@@ -1320,7 +1320,11 @@ use to decide whether a caller may see private pages without gating the route. B
 attachment middlewares bind the MCP token from the current runtime snapshot
 instead of retaining a token captured at startup, so disabling MCP at runtime
 immediately revokes that credential; web-token admission is independent of MCP
-state in both.
+state in both. Every authentication `401` Hatchdoor sends carries
+`X-Hatchdoor-Auth: required` (`AUTH_REQUIRED_HEADER`), which the private
+manual pages (`src/handlers/docs.rs`) and MCP's token gate (`src/mcp/auth.rs`)
+reuse, so the web app can tell its own refusals from a sign-in proxy's `401`
+(#812). A `401` without it is never Hatchdoor's.
 
 The upload middleware accepts the MCP token only while MCP *and* MCP writes are
 enabled, so a write-mode disable revokes upload capability. With no web token
@@ -4015,8 +4019,10 @@ with `200`, `spa_note_handler` answers the note address
 `SPA_RESERVED_PREFIXES` (`/api/`, `/vault-assets/`, `/docs/`, `/llms.txt`,
 `/cdn-cgi/`, and anything starting `/health`) keep a bare `404`. The
 `/cdn-cgi/` exclusion lets Cloudflare handle its own sign-in return (#798).
-That list mirrors the service worker's `navigateFallbackDenylist` in
-`frontend/vite.config.ts`, and a test in `spa.rs` fails if the two drift.
+That list mirrors the path prefixes in the service worker's
+`NAVIGATION_DENYLIST` in `frontend/vite.config.ts`, and a test in `spa.rs`
+fails if the two drift. The list's one query pattern, the sign-in marker
+(#812), reserves no path and is left out of that comparison.
 Outside demo mode all three return the built `index.html` byte for byte. In
 demo mode they write a link preview (#512, ADR-47) in place of its `<title>`:
 `link_preview.rs` builds the tags, the
@@ -4618,7 +4624,17 @@ update check runs on a one-hour interval and when the tab becomes visible
 rejection `update()` gives while offline (#332). `vite.config.ts` keeps
 everything only a Mermaid or PDF.js dynamic import reaches out of the
 install-time precache, found from the bundle graph by `findLazyChunks`, and
-caches those chunks CacheFirst on first use instead; the manifest's splash
+caches those chunks CacheFirst on first use instead. Its exported
+`NAVIGATION_DENYLIST` lists the navigations the worker leaves to the network
+instead of the precached shell: the server's reserved prefixes and the
+sign-in marker's query pattern (#812), which `pwaPrecache.test.ts` holds to
+`SIGN_IN_MARKER`. Startup keeps the shell cache-first; only a marked
+navigation reaches the network. `main.tsx` calls `takeSignInMarker` before
+the router reads the address, and `AppSession` in `App.tsx` answers a sign-in
+proxy's refusal: one trip to the marked address, or the sign-in prompt when
+the page is back from a trip that is still refused or an edit holds reloads.
+Hatchdoor's own refusal opens the token prompt and wins over a proxy's. The
+manifest's splash
 colours are the dark theme's, since the manifest has no light/dark form.
 Both those and `index.html`'s two `theme-color` tags come from `--bg` in
 `base.css` at build time (`readThemeBackgrounds`, `fillThemeColors`, #648),
@@ -4842,7 +4858,7 @@ for good when a reconnect answers anything but 200, as a reverse proxy's 502
 during a restart or a 401 after a token change does; the store then reopens it
 with a fresh `withAccessToken` URL after a backoff of 1 s doubling to 30 s,
 and reads the collection again through `apiFetch`, so a 401 reaches the app's
-token prompt. Every reopen after the first, a `visibilitychange` back to
+token prompt, or a sign-in proxy's refusal its sign-in trip (#812). Every reopen after the first, a `visibilitychange` back to
 visible and an `online` event also read it again; the last two reopen a
 closed stream at once. Collection and count reads are numbered when sent, and
 an answer is dropped once a later-sent read of the same kind has published.
@@ -4886,6 +4902,8 @@ the client and then owned locally.
 
 - `frontend/src/api/api.ts`
 - `frontend/src/api/apiError.ts`
+- `frontend/src/api/proxySignIn.ts`
+- `frontend/src/components/SignInPrompt.tsx`
 - `frontend/src/components/TokenPrompt.tsx`
 
 **Shared path:** `frontend/src/types.ts`.
@@ -4893,11 +4911,29 @@ the client and then owned locally.
 **Contract and responsibility:** authenticated/time-bounded fetch, unauthorized
 notification, tokenized asset/download/SSE URLs, error extraction, login prompt
 (whose "Where do I find my token?" and "Help" links open the Help reader, #417),
+the sign-in marker and sign-in prompt for a proxy in front of Hatchdoor (#812),
 and cross-capability TypeScript representations of backend payloads. A feature
 may own its wire types when all consumers go through that feature's public
 entry point, as Search now does.
 
-The login prompt has no stylesheet of its own (#547). It is built from Shared UI: `UiButton`, and the `.modal-backdrop`, `.modal-panel`, `.field-input` and `.modal-actions` rules in `App.css`, so a change to any of those reaches it. Its three own rules (`.modal-backdrop.token-prompt`, `.token-prompt-lede`, `.token-prompt-help`) sit beside them in `App.css`. Its `z-index: 1000` is one below `.help-panel.is-above-dialogs` in `help.css`, because Help opens over the prompt; change the two together.
+`apiFetch` does not follow redirects, since Hatchdoor's API sends none, and
+tells the unauthorized handler who refused a request (`AuthRefusal`): a `401`
+marked `X-Hatchdoor-Auth: required` is `"hatchdoor"`; an unmarked `401` or an
+`opaqueredirect` is `"proxy"`. `notifyUnauthorized()` reports `"hatchdoor"`.
+`proxySignIn.ts` owns `SIGN_IN_MARKER`, the query parameter that sends one
+navigation past the worker to the proxy: `signInAddress` builds the marked
+address, `startProxySignIn` notes the trip in session storage and replaces
+the page with it, and `takeSignInMarker` strips the marker at boot and
+remembers the trip for the page's life. The marker is the loop guard; the
+note, which counts once and for a minute, covers a proxy that returns without
+the query, and the marker alone still guards with site data blocked. An
+admitted request does not end the trip, since a proxy may admit some paths
+and refuse others. `SignInPrompt` offers "Try sign-in again" and "Enter web
+token", because a proxy that strips the marker header makes Hatchdoor's own
+`401` look like the proxy's; its help link is `CONTEXTUAL_HELP.signInRequired`.
+
+The login prompt has no stylesheet of its own (#547). The sign-in prompt has
+none either and uses the login prompt's rules. It is built from Shared UI: `UiButton`, and the `.modal-backdrop`, `.modal-panel`, `.field-input` and `.modal-actions` rules in `App.css`, so a change to any of those reaches it. Its three own rules (`.modal-backdrop.token-prompt`, `.token-prompt-lede`, `.token-prompt-help`) sit beside them in `App.css`. Its `z-index: 1000` is one below `.help-panel.is-above-dialogs` in `help.css`, because Help opens over the prompt; change the two together.
 
 **Consumers:** almost every data-backed frontend capability.
 
@@ -4912,9 +4948,9 @@ check each call. Never log or render tokens. When the browser refuses to
 store the web token, `setToken` keeps it in page memory, prefers it over any
 older stored token, and returns `false`; a caller must then apply it without a
 page reload, which would forget it (Unlock remounts the app in place). The
-unauthorized notification fires only for a 401 answering a request sent with
-the token still current, so answers in flight from before an Unlock cannot
-lock the new session (#339).
+unauthorized notification fires only for a refusal answering a request sent
+with the token still current, so answers in flight from before an Unlock
+cannot lock the new session (#339).
 
 **Validation:** API/error tests, affected feature/consumer tests, and typecheck.
 `clientAuditContracts.test.ts` audits UI, PWA, and CSS source contracts; it does
@@ -5281,7 +5317,9 @@ come from `/docs/<page>.md` and search from `/docs/search`, through plain
 token prompt. A page the public address refuses with 401 is asked for once
 more at `/api/v1/docs/<page>.md` (#582), the same way; a 401 or 403 there
 means a private page too, which is what a signed-out reader and demo mode
-get. Links resolve against the page's own `/docs/` address and stay
+get. Only a 401 marked `X-Hatchdoor-Auth: required` counts: an unmarked one
+came from a sign-in proxy in front of Hatchdoor and reads as a failed load
+(#812). Links resolve against the page's own `/docs/` address and stay
 inside Help; other links open in a new tab. Pages render through
 `createManualMarkdownComponents`, so the manual looks like a note, and
 through `hideComments`, so a comment is hidden in a page and in a search
@@ -5305,8 +5343,9 @@ styles, and Shared UI's `.state-block` and `.icon-button`.
 **Coordination paths:** `App.tsx` (mounts `HelpProvider` in `AppSession`, wires
 the topbar, and passes `onOpenSetupChecklist` while signed in and not in demo
 mode), `App.css`, `app/AppTopbar.tsx` (the `?` button on wide screens and
-the first `…` menu item on phones), and `components/TokenPrompt.tsx` (its two
-Help links). The contextual links (#423) sit in `App.tsx` (No Vaults Yet, Vaults
+the first `…` menu item on phones), `components/TokenPrompt.tsx` (its two
+Help links) and `components/SignInPrompt.tsx` (its "How does this work?" and
+"Help" links, #812). The contextual links (#423) sit in `App.tsx` (No Vaults Yet, Vaults
 Unavailable and the registry recovery screens), `startup/StartupGate.tsx` (the
 model choice), `features/settings/SettingsPage.tsx` (each section head, and the
 MCP writes row or its "Managed outside this page" entry) and

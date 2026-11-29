@@ -12,8 +12,8 @@ use crate::vault_read::VaultReads;
 const INDEX_PATH: &str = "frontend/dist/index.html";
 
 /// Path prefixes that are never answered with the app, matched with
-/// `starts_with`. They mirror the service worker's `navigateFallbackDenylist`
-/// in `frontend/vite.config.ts`, so an address answers the same way whether a
+/// `starts_with`. They mirror the path prefixes in the service worker's
+/// `NAVIGATION_DENYLIST` in `frontend/vite.config.ts`, so an address answers the same way whether a
 /// returning visitor's worker serves it or a cold load reaches the server.
 const SPA_RESERVED_PREFIXES: [&str; 6] = [
     "/api/",
@@ -219,12 +219,13 @@ mod tests {
         // The service worker serves its cached index for every navigation it
         // does not deny. If these prefixes drifted from that list, the same
         // address would answer differently for a returning visitor and a cold
-        // load again.
+        // load again. Only the list's path prefixes (`/^...`) are compared:
+        // its query pattern, the sign-in marker (#812), reserves no path.
         let config = std::fs::read_to_string("frontend/vite.config.ts").expect("vite config");
         let start = config
-            .find("navigateFallbackDenylist: [")
+            .find("NAVIGATION_DENYLIST = [")
             .expect("denylist present");
-        let end = start + config[start..].find("],").expect("denylist end");
+        let end = start + config[start..].find("];").expect("denylist end");
         let mut denylist: Vec<String> = config[start..end]
             .lines()
             .filter_map(|line| line.trim().strip_prefix("/^"))

@@ -546,10 +546,19 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Marks a `401` as Hatchdoor's own refusal for want of a token. A sign-in
+/// proxy in front of Hatchdoor answers `401` too; the web app opens its token
+/// prompt only for a marked one and sends the browser to sign in otherwise
+/// (#812). The private manual pages and MCP's token gate carry it as well.
+pub(crate) const AUTH_REQUIRED_HEADER: (header::HeaderName, &str) = (
+    header::HeaderName::from_static("x-hatchdoor-auth"),
+    "required",
+);
+
 fn unauthorized() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        [(header::WWW_AUTHENTICATE, "Bearer")],
+        [(header::WWW_AUTHENTICATE, "Bearer"), AUTH_REQUIRED_HEADER],
         axum::Json(ErrorResponse {
             error: "Unauthorized".to_string(),
         }),

@@ -52,7 +52,7 @@ Select the **?** button in the top bar to open Help, this manual, beside whateve
 
 Help works before you sign in, too. The token prompt links straight to [[Install Hatchdoor with Docker Compose#Where do I find my token?|where to find your token]].
 
-Where you might get stuck, a **How does this work?** link opens Help at the section that explains what you are looking at: the "No Vaults Yet" screen, the search model choice, a Vault list that will not load, each section of **Settings**, the folder list in **Add a Vault**, and a Vault's own page in **Settings**. On a Vault's page the link follows what is going on with that Vault, such as a paused Vault, a folder Hatchdoor cannot read, or a failing Git sync.
+Where you might get stuck, a **How does this work?** link opens Help at the section that explains what you are looking at: the "No Vaults Yet" screen, the search model choice, a Vault list that will not load, the "Sign-in may be required" message, each section of **Settings**, the folder list in **Add a Vault**, and a Vault's own page in **Settings**. On a Vault's page the link follows what is going on with that Vault, such as a paused Vault, a folder Hatchdoor cannot read, or a failing Git sync.
 
 ## The setup checklist
 

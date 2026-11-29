@@ -48,10 +48,19 @@ export function clearToken(): void {
   }
 }
 
-type UnauthorizedHandler = () => void;
+/** Who refused a request: Hatchdoor itself, which wants its web token, or a
+ * sign-in proxy in front of it, which wants the browser to sign in (#812). */
+export type AuthRefusal = "hatchdoor" | "proxy";
+type UnauthorizedHandler = (source: AuthRefusal) => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 
-/** Register a callback fired whenever a request comes back 401. */
+/** The header Hatchdoor puts on its own authentication 401s
+ * (`AUTH_REQUIRED_HEADER` in src/auth.rs). A 401 without it came from
+ * something in front of Hatchdoor. */
+const AUTH_REQUIRED_HEADER = "X-Hatchdoor-Auth";
+
+/** Register a callback fired whenever a request is refused for want of
+ * authentication, told which side refused it. */
 export function onUnauthorized(handler: UnauthorizedHandler | null): void {
   unauthorizedHandler = handler;
 }
@@ -63,8 +72,14 @@ export type ApiFetchInit = RequestInit & { timeoutMs?: number };
 
 /**
  * Fetch wrapper that attaches the bearer token when one is stored and notifies
- * the unauthorized handler on a 401. When no token is stored the call is
- * forwarded unchanged so unauthenticated deployments behave exactly as before.
+ * the unauthorized handler of a refused request. When no token is stored the
+ * call is forwarded with no header, so unauthenticated deployments behave
+ * exactly as before.
+ *
+ * Redirects are not followed. Hatchdoor's API sends none, so one means a
+ * sign-in proxy redirected the request to its login page. Followed, that
+ * redirect would end in a cross-origin failure indistinguishable from being
+ * offline; not followed, it arrives as an `opaqueredirect` response.
  */
 export async function apiFetch(
   input: RequestInfo | URL,
@@ -103,13 +118,15 @@ export async function apiFetch(
   try {
     const res = await fetch(input, {
       ...finalInit,
+      redirect: "manual",
       signal: timeoutController.signal,
     });
-    // A 401 for a request sent with a token that has since changed says
+    const source = refusalSource(res);
+    // A refusal of a request sent with a token that has since changed says
     // nothing about the new one. An Unlock applied in place (#339) would
     // otherwise be locked again by the answers still in flight from before it.
-    if (res.status === 401 && getToken() === token) {
-      unauthorizedHandler?.();
+    if (source && getToken() === token) {
+      unauthorizedHandler?.(source);
     }
     return res;
   } finally {
@@ -118,8 +135,21 @@ export async function apiFetch(
   }
 }
 
+function refusalSource(res: Response): AuthRefusal | null {
+  if (res.type === "opaqueredirect") {
+    return "proxy";
+  }
+  if (res.status !== 401) {
+    return null;
+  }
+  return res.headers.get(AUTH_REQUIRED_HEADER) === "required"
+    ? "hatchdoor"
+    : "proxy";
+}
+
+/** Report a request Hatchdoor refused for want of its web token. */
 export function notifyUnauthorized(): void {
-  unauthorizedHandler?.();
+  unauthorizedHandler?.("hatchdoor");
 }
 
 /**

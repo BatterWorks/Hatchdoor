@@ -9,6 +9,7 @@ Find what you are seeing in the list below and jump to its section. Each section
 - Hatchdoor stops right after starting, or the container keeps restarting: [[#Hatchdoor won't start]]
 - The browser says "Vaults Unavailable": [[#The workspace says "Vaults Unavailable"]]
 - The browser asks for a token or password, and you don't know it: [[#The browser asks for a token you don't have]]
+- The browser says "Sign-in may be required": [[#Sign-in may be required]]
 - Your agent cannot connect, or gets "not found", "unauthorized" or "forbidden": [[#An agent can't connect over MCP]]
 - Your agent cannot download or upload a file: [[#An agent can't download or upload a file]]
 - The search model will not download: [[#Model download is stuck or failed]]
@@ -47,6 +48,14 @@ Fix: check that Hatchdoor is running (`docker compose ps`) and reachable from th
 The browser asks for the web token, the password that protects Hatchdoor in the browser. You did not choose it: Hatchdoor made it on the first start, and you pasted it into `.env`. It is the value after `HATCHDOOR_WEB_BEARER_TOKEN=` in the `.env` file next to your `compose.yaml`. [[Install Hatchdoor with Docker Compose#Where do I find my token?]] has the details, including how to set a new one if it is lost.
 
 Don't confuse it with the MCP password, which only agents use. The web token signs in a browser; the MCP password connects an agent.
+
+## Sign-in may be required
+
+Something in front of Hatchdoor refused the browser's request, and it was not Hatchdoor. It is usually a sign-in proxy such as Cloudflare Access whose session has ended. Hatchdoor already sent the browser to that proxy once to sign in again, and the proxy still refused.
+
+Choose **Try sign-in again** to go back to the proxy's sign-in page. It brings you back to the same address once you are signed in. If you have an unsaved edit, Hatchdoor asks first rather than leaving the page on its own.
+
+If the message keeps coming back after you sign in, the proxy is refusing requests it should let through. Check its access rules and its session. Also check that it passes Hatchdoor's `X-Hatchdoor-Auth` response header on unchanged: Hatchdoor marks its own refusals with it, and a refusal without it looks like the proxy's. **Enter web token** opens Hatchdoor's token prompt in the meantime.
 
 ## An agent can't connect over MCP
 

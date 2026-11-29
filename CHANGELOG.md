@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Behind a sign-in proxy such as Cloudflare Access, opening Hatchdoor after the proxy's session has ended takes you to the proxy's sign-in page and back to the same address, instead of asking for Hatchdoor's web token. If the proxy still refuses after that, Hatchdoor says "Sign-in may be required" and offers to try again or to enter the web token. Hatchdoor's own authentication refusals now carry an `X-Hatchdoor-Auth: required` header so the app can tell them apart, and the installed app still opens from its saved copy, with no network wait. [#812]
+
+[#812]: https://github.com/BatterWorks/Hatchdoor/issues/812
+
 ## v2.10.1 - 2026-11-25
 
 ### Changed
