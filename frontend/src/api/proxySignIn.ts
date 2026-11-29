@@ -9,6 +9,12 @@
 // `frontend/vite.config.ts`), so that one navigation reaches the network, and
 // the proxy signs the browser in and sends it back to the marked address.
 //
+// A proxy may sign in through pages on this same address, so the worker also
+// lets every other navigation through until the trip ends (#814,
+// `frontend/public/sign-in-trip.js`). The marker's value is the trip's id: the
+// page that comes back tells the worker which trip that was, and the trip of
+// another tab goes on.
+//
 // The marker is also the loop guard. A page that arrives with it has already
 // tried, so a refusal there gets the sign-in prompt instead of another trip,
 // for as long as the page lives. Any request admitted in between proves
@@ -21,6 +27,9 @@
  * pattern in the worker's denylist must match it. */
 export const SIGN_IN_MARKER = "hatchdoor-sign-in";
 
+/** The message that tells the worker a trip has ended. */
+export const SIGN_IN_END = "hatchdoor-sign-in-end";
+
 const TRIP_KEY = "hatchdoor_sign_in_trip";
 /** How long a noted trip counts. Coming back from a proxy that already has a
  * session takes seconds; a later visit is a new expiry. */
@@ -28,22 +37,33 @@ const TRIP_WINDOW_MS = 60_000;
 
 let tried = false;
 
-/** The address with the marker added, its path, query and fragment kept. */
-export function signInAddress(href: string = window.location.href): string {
+/** The address with the trip's marker added, its path, query and fragment
+ * kept. */
+export function signInAddress(
+  id: string,
+  href: string = window.location.href,
+): string {
   const url = new URL(href);
-  url.searchParams.set(SIGN_IN_MARKER, "1");
+  url.searchParams.set(SIGN_IN_MARKER, id);
   return url.toString();
 }
 
 /**
  * Remove the marker from the address and remember whether this page is back
  * from a trip to the proxy. Runs once, before the router reads the address,
- * so no route ever sees the marker.
+ * so no route ever sees the marker. Ends the trip for the worker too.
  */
 export function takeSignInMarker(): void {
-  tried = takeNotedTrip();
+  const noted = takeNotedTrip();
+  tried = noted !== null && Date.now() - startedAt(noted) < TRIP_WINDOW_MS;
   const url = new URL(window.location.href);
-  if (!url.searchParams.has(SIGN_IN_MARKER)) {
+  const marked = url.searchParams.get(SIGN_IN_MARKER);
+  for (const id of new Set([noted, marked])) {
+    if (id !== null) {
+      endWorkerTrip(id);
+    }
+  }
+  if (marked === null) {
     return;
   }
   url.searchParams.delete(SIGN_IN_MARKER);
@@ -59,26 +79,38 @@ export function signInAlreadyTried(): boolean {
 /** Leave for the marked address. `replace` keeps it out of the history, so
  * Back never returns to it. */
 export function startProxySignIn(): void {
+  // Not `crypto.randomUUID`, which plain HTTP on a LAN does not have.
+  const id = `${Date.now()}.${Math.random().toString(36).slice(2)}`;
   try {
-    sessionStorage.setItem(TRIP_KEY, String(Date.now()));
+    sessionStorage.setItem(TRIP_KEY, id);
   } catch {
     // Site data blocked: the marker still guards.
   }
-  window.location.replace(signInAddress());
+  window.location.replace(signInAddress(id));
 }
 
-/** Whether a trip was noted within the window. A note counts once. */
-function takeNotedTrip(): boolean {
+/** The noted trip's id. A note counts once. */
+function takeNotedTrip(): string | null {
   try {
     const noted = sessionStorage.getItem(TRIP_KEY);
-    if (noted === null) {
-      return false;
-    }
     sessionStorage.removeItem(TRIP_KEY);
-    return Date.now() - Number(noted) < TRIP_WINDOW_MS;
+    return noted;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/** When a noted trip started: the part of its id before the dot. */
+function startedAt(id: string): number {
+  return Number(id.split(".")[0]);
+}
+
+/** Tell the worker the app is back, so it answers navigations again. Without
+ * a worker nobody is told: `ready` never settles. */
+function endWorkerTrip(id: string): void {
+  void navigator.serviceWorker?.ready.then((registration) =>
+    registration.active?.postMessage({ type: SIGN_IN_END, id }),
+  );
 }
 
 /** Test seam: forget any attempt. */

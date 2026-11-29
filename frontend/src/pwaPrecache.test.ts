@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
   findLazyChunks,
   NAVIGATION_DENYLIST,
+  SIGN_IN_TRIP_SCRIPT,
   type ChunkGraphNode,
 } from "../vite.config.ts";
 import { signInAddress } from "./api/proxySignIn";
@@ -108,12 +111,32 @@ describe("service-worker navigations", () => {
     );
   });
 
+  it("loads the script that follows a sign-in trip (#814)", async () => {
+    const { default: viteConfig } = await import("../vite.config.ts?raw");
+    expect(viteConfig).toMatch(/importScripts:\s*\[SIGN_IN_TRIP_SCRIPT\],/);
+    // A changed script is a new address, so an updated worker never loads the
+    // browser's cached copy of the old one.
+    const script = readFileSync(
+      `${import.meta.dirname}/../public/sign-in-trip.js`,
+    );
+    const [path, version] = SIGN_IN_TRIP_SCRIPT.split("?v=");
+    expect(path).toBe("sign-in-trip.js");
+    expect(version).toMatch(/^[0-9a-f]{12}$/);
+    expect(
+      createHash("sha256").update(script).digest("hex").startsWith(version),
+    ).toBe(true);
+    // The browser keeps it with the worker, so it stays out of the precache.
+    expect(viteConfig).toMatch(/globIgnores:\s*\[[^\]]*"sign-in-trip\.js"/);
+  });
+
   it("lets the navigation meant for a sign-in proxy reach the network (#812)", () => {
     expect(
-      reachesNetwork(signInAddress("https://notes.example/v/main/n/garden")),
+      reachesNetwork(
+        signInAddress("a1", "https://notes.example/v/main/n/garden"),
+      ),
     ).toBe(true);
     expect(
-      reachesNetwork(signInAddress("https://notes.example/?view=read")),
+      reachesNetwork(signInAddress("a1", "https://notes.example/?view=read")),
     ).toBe(true);
   });
 
