@@ -139,6 +139,29 @@ function themeColorsFromTokens(): Plugin {
   };
 }
 
+// Navigations the service worker leaves to the network instead of answering
+// with the precached app shell. Workbox tests each against the address's path
+// and query.
+//
+// The path prefixes keep the fallback from swallowing server routes. On iOS
+// standalone PWAs the `download` attribute is ignored and the anchor click
+// becomes a navigation; without them the service worker serves the cached
+// index.html, so a `.md` download arrives as an HTML file. They mirror
+// `SPA_RESERVED_PREFIXES` in src/handlers/spa.rs, which a test there checks.
+//
+// The query pattern is the sign-in marker (`SIGN_IN_MARKER` in
+// src/api/proxySignIn.ts): an address carrying it is a trip to the sign-in
+// proxy in front of Hatchdoor, which only the network can make (#812).
+export const NAVIGATION_DENYLIST = [
+  /^\/api\//,
+  /^\/vault-assets\//,
+  /^\/health/,
+  /^\/docs\//,
+  /^\/llms\.txt/,
+  /^\/cdn-cgi\//,
+  /[?&]hatchdoor-sign-in=/,
+];
+
 export default defineConfig({
   plugins: [
     react(),
@@ -214,19 +237,7 @@ export default defineConfig({
             },
           },
         ],
-        // Keep the SPA navigation fallback from swallowing server routes. On
-        // iOS standalone PWAs the `download` attribute is ignored and the
-        // anchor click becomes a navigation; without this denylist the service
-        // worker serves the cached index.html, so a `.md` download arrives as
-        // an HTML file. Let these requests reach the network instead.
-        navigateFallbackDenylist: [
-          /^\/api\//,
-          /^\/vault-assets\//,
-          /^\/health/,
-          /^\/docs\//,
-          /^\/llms\.txt/,
-          /^\/cdn-cgi\//,
-        ],
+        navigateFallbackDenylist: NAVIGATION_DENYLIST,
       },
     }),
   ],

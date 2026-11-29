@@ -87,7 +87,14 @@ function mockServer(overrides: Partial<Server> = {}): Server {
         new Headers(init?.headers).get("Authorization") !==
           `Bearer ${server.requiredToken}`
       ) {
-        return jsonResponse({ error: "unauthorized" }, 401);
+        // Marked, as the real server marks its own refusals (#812).
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Hatchdoor-Auth": "required",
+          },
+        });
       }
       if (url.endsWith("/api/v1/vaults")) {
         return jsonResponse(discoveryResponse([VAULT], server.demo));

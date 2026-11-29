@@ -175,12 +175,13 @@ Copy this for a new record:
 
 ## ADR-08 — Bearer-token auth with a query-param fallback
 
-- **Status:** Accepted; amended in #703: the query token works on three GET routes only.
+- **Status:** Accepted; amended in #703: the query token works on three GET routes only; amended in #812: Hatchdoor marks its own 401s so a sign-in proxy's refusal goes to the proxy.
 - **Context:** When set, a bearer token must protect `/api/*`, `/vault-assets/*`, and downloads. But images, SSE streams, and download links can't carry an `Authorization` header from the browser.
 - **Decision:** Accept the token via `Authorization: Bearer` or, where headers can't be set, an `access_token` query parameter. Compare tokens in constant time; redact them from logs. The PWA prompts for the token on a 401 and stores it locally.
 - **Consequences:** Works with header-less browser contexts; the query-param path is a deliberate, documented tradeoff (tokens can appear in URLs/proxy logs).
 - **Amendment (#703):** The query form is accepted on `GET` requests to three routes only, the ones the browser builds such URLs for: `/api/v1/vaults/{vault_id}/assets/{*path}` (`<img>`, PDF previews, file downloads), `/api/v1/vaults/{vault_id}/notes/{slug}/download` (note download) and `/api/v1/vaults/events` (`EventSource`). Every other route, every write, the token-reveal routes and the manual's private pages included, takes the header alone and answers `401` to a query-only token. A leaked URL can then fetch a file or follow the event stream, but cannot write or reveal a token. The list is `QUERY_TOKEN_ROUTES` in `auth.rs`; a test holds every frontend `withAccessToken` call to it. Transfer links (ADR-27) and MCP auth are unaffected.
-- **Evidence:** `config.rs` (`web_bearer_token`); `auth.rs` (`constant_time_eq`, redaction, `QUERY_TOKEN_ROUTES`); CHANGELOG F-01, F-06, #703.
+- **Amendment (#812):** Hatchdoor marks its own authentication `401`s, on the web API, the manual's private pages and MCP's token gate, with `X-Hatchdoor-Auth: required`. The PWA prompts for the token only on a marked `401`. An unmarked `401`, or a redirect on an API request (the API sends none), comes from a sign-in proxy in front of Hatchdoor: the PWA reopens the same address once with a `hatchdoor-sign-in` query marker, which the service worker lets through to the network so the proxy can sign the browser in, and asks before a second trip. Startup still answers from the precached shell.
+- **Evidence:** `config.rs` (`web_bearer_token`); `auth.rs` (`constant_time_eq`, redaction, `QUERY_TOKEN_ROUTES`, `AUTH_REQUIRED_HEADER`); `frontend/src/api/proxySignIn.ts`; CHANGELOG F-01, F-06, #703, #812.
 
 ## ADR-09 — MCP off by default, own token, Origin allowlist
 

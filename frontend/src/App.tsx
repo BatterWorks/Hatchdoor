@@ -49,10 +49,18 @@ import {
 } from "./lib/storage";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useTheme } from "./hooks/useTheme";
-import { onUnauthorized, setToken, withAccessToken } from "./api/api";
+import {
+  type AuthRefusal,
+  onUnauthorized,
+  setToken,
+  withAccessToken,
+} from "./api/api";
+import { signInAlreadyTried, startProxySignIn } from "./api/proxySignIn";
+import { isAppReloadHeld } from "./lib/reloadGuard";
 import { copyText } from "./lib/clipboard";
 import { NoteActionsDialog } from "./components/NoteActionsDialog";
 import { NotePage } from "./components/NotePage";
+import { SignInPrompt } from "./components/SignInPrompt";
 import { TokenPrompt } from "./components/TokenPrompt";
 import { GraphPage } from "./components/graph/GraphPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
@@ -1328,7 +1336,10 @@ export function App() {
 
 function AppSession({ onUnlockInPlace }: { onUnlockInPlace: () => void }) {
   const navigate = useNavigate();
-  const [authRequired, setAuthRequired] = useState(false);
+  // Which prompt a refusal raised: Hatchdoor's wants the web token, a sign-in
+  // proxy's the sign-in prompt (#812).
+  const [authRefusal, setAuthRefusal] = useState<AuthRefusal | null>(null);
+  const authRequired = authRefusal !== null;
   const collection = useVaultCollection();
   const hasRegistryRecovery = Boolean(collection.recovery);
   // Only a discovery that answered can say there are no Vaults; a failed one
@@ -1346,7 +1357,24 @@ function AppSession({ onUnlockInPlace }: { onUnlockInPlace: () => void }) {
   );
 
   useEffect(() => {
-    onUnauthorized(() => setAuthRequired(true));
+    let leaving = false;
+    onUnauthorized((source) => {
+      if (leaving) {
+        return;
+      }
+      // A proxy that refused the API gets one trip to sign the browser in,
+      // the first refusal's: the ones arriving with it are the same expiry.
+      // A page back from a trip that is still refused, or one holding an
+      // unsaved edit, asks first instead.
+      if (source === "proxy" && !signInAlreadyTried() && !isAppReloadHeld()) {
+        leaving = true;
+        startProxySignIn();
+        return;
+      }
+      // Hatchdoor's own refusal wins over a proxy's: it is the one the
+      // reader can answer here.
+      setAuthRefusal((current) => (current === "hatchdoor" ? current : source));
+    });
     return () => onUnauthorized(null);
   }, []);
 
@@ -1363,10 +1391,16 @@ function AppSession({ onUnlockInPlace }: { onUnlockInPlace: () => void }) {
             }
       }
     >
-      {authRequired ? (
+      {authRefusal === "proxy" ? (
+        <SignInPrompt
+          onTrySignIn={startProxySignIn}
+          onEnterToken={() => setAuthRefusal("hatchdoor")}
+        />
+      ) : null}
+      {authRefusal === "hatchdoor" ? (
         <TokenPrompt
           onSubmit={(token) => {
-            setAuthRequired(false);
+            setAuthRefusal(null);
             if (setToken(token)) {
               window.location.reload();
             } else {

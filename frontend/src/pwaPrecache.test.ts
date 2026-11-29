@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { findLazyChunks, type ChunkGraphNode } from "../vite.config.ts";
+import {
+  findLazyChunks,
+  NAVIGATION_DENYLIST,
+  type ChunkGraphNode,
+} from "../vite.config.ts";
+import { signInAddress } from "./api/proxySignIn";
 
 function chunk(
   fileName: string,
@@ -83,5 +88,43 @@ describe("service-worker precache wiring", () => {
     expect(viteConfig).toMatch(
       /cacheName:\s*"hatchdoor-lazy-chunks"[\s\S]*handler|handler:\s*"CacheFirst"[\s\S]*cacheName:\s*"hatchdoor-lazy-chunks"/,
     );
+  });
+});
+
+// Workbox tests a navigation's path and query against the denylist; a match
+// goes to the network instead of the precached shell.
+function reachesNetwork(href: string): boolean {
+  const url = new URL(href);
+  return NAVIGATION_DENYLIST.some((pattern) =>
+    pattern.test(url.pathname + url.search),
+  );
+}
+
+describe("service-worker navigations", () => {
+  it("hands the generated worker this denylist", async () => {
+    const { default: viteConfig } = await import("../vite.config.ts?raw");
+    expect(viteConfig).toMatch(
+      /navigateFallbackDenylist:\s*NAVIGATION_DENYLIST,/,
+    );
+  });
+
+  it("lets the navigation meant for a sign-in proxy reach the network (#812)", () => {
+    expect(
+      reachesNetwork(signInAddress("https://notes.example/v/main/n/garden")),
+    ).toBe(true);
+    expect(
+      reachesNetwork(signInAddress("https://notes.example/?view=read")),
+    ).toBe(true);
+  });
+
+  it("answers an ordinary navigation from the installed shell", () => {
+    for (const href of [
+      "https://notes.example/",
+      "https://notes.example/v/main/n/garden?view=read",
+      "https://notes.example/v/main/n/hatchdoor-sign-in",
+      "https://notes.example/?not-hatchdoor-sign-in=1",
+    ]) {
+      expect(reachesNetwork(href), href).toBe(false);
+    }
   });
 });
