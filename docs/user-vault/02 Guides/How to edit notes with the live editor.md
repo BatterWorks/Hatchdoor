@@ -47,7 +47,7 @@ Tap into the text to edit. There is no floating toolbar on a phone, because the 
 
 ## Properties
 
-You can also edit a note's properties, the frontmatter block with its tags, status and so on, in place above the note body, in the Editing and Reading views. **Source** shows them as fields above the Markdown.
+You can also edit a note's properties, the frontmatter block with its tags, status and so on, in place above the note body, in the Editing and Reading views. **Source** shows them as fields above the Markdown. A list, such as the tags, edits as values separated by commas and is saved in the style the note already used: a list written as `tags: [a, b]` keeps its brackets, and one written as `- item` lines keeps its lines. Properties you did not change are saved exactly as they were, and opening one without changing it saves nothing.
 
 ## Saving
 

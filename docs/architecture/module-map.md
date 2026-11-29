@@ -6163,7 +6163,12 @@ safety; every mutation continues through backend `vault/write` (ADR-03/11).
 The frontmatter builder's optional `preserveBom` argument keeps an existing
 leading byte order mark through property creation, editing and removal;
 `NoteEditor` and the reading view's property editor pass the original note's
-marker state (#633).
+marker state (#633). The frontmatter parser reads a one-line flow sequence
+(`tags: [a, b]`) as a list, and the builder writes an edited list back in the
+style the note used; an entry whose key, value and kind are unchanged is
+written back as the note had it, quotes and blank lines included, and the
+reading view's property editor saves nothing when a commit changes no text
+(#817).
 
 **nothing re-serializes a note** — the editor's document is the file's text,
 the body is put back under the current frontmatter in the file's own line
