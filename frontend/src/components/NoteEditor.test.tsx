@@ -89,6 +89,69 @@ describe("NoteEditor frontmatter properties", () => {
   });
 });
 
+describe("NoteEditor frontmatter round trip (#817)", () => {
+  const NOTE =
+    '---\ntitle: Example\ntags: [debops, ansible]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body';
+
+  it("leaves the frontmatter exactly as it was when only the body is typed in", () => {
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness initialContent={NOTE} onSaveContent={saveContent} />,
+    );
+
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Markdown content" }),
+      {
+        target: { value: "# Body\nMore" },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(saveContent).toHaveBeenCalledWith(
+      '---\ntitle: Example\ntags: [debops, ansible]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body\nMore',
+    );
+  });
+
+  it("keeps a comma typed at the end of a list field while typing goes on", () => {
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness initialContent={NOTE} onSaveContent={saveContent} />,
+    );
+
+    const field = screen.getByLabelText("Property tags");
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "debops, ansible," } });
+    expect(field).toHaveValue("debops, ansible,");
+    fireEvent.change(field, { target: { value: "debops, ansible, python" } });
+    fireEvent.blur(field);
+    expect(field).toHaveValue("debops, ansible, python");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(saveContent).toHaveBeenCalledWith(
+      '---\ntitle: Example\ntags: [debops, ansible, python]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body',
+    );
+  });
+
+  it("edits a flow-style tag list as a list and keeps its brackets", () => {
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness initialContent={NOTE} onSaveContent={saveContent} />,
+    );
+
+    expect(screen.getByLabelText("Property tags")).toHaveValue(
+      "debops, ansible",
+    );
+    fireEvent.change(screen.getByLabelText("Property tags"), {
+      target: { value: "debops, ansible, python" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(saveContent).toHaveBeenCalledWith(
+      '---\ntitle: Example\ntags: [debops, ansible, python]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body',
+    );
+  });
+});
+
 describe("NoteEditor attachment uploads", () => {
   it("uploads a pasted image and inserts an Obsidian image embed", async () => {
     const uploadAttachment = vi.fn().mockResolvedValue({

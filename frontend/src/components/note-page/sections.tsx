@@ -65,7 +65,13 @@ export function NoteProperties({
       content.startsWith("\uFEFF"),
     );
     const ending = detectLineEnding(content);
-    onChange(ending === "\n" ? rebuilt : rebuilt.split("\n").join("\r\n"));
+    const nextContent =
+      ending === "\n" ? rebuilt : rebuilt.split("\n").join("\r\n");
+    // Opening a value and leaving it is not an edit: writing it anyway would
+    // save, and commit, a note nobody changed (#817).
+    if (nextContent !== content) {
+      onChange(nextContent);
+    }
   };
 
   const canEdit = editable && !!content && !!onChange;
