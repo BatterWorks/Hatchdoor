@@ -4629,7 +4629,14 @@ caches those chunks CacheFirst on first use instead. Its exported
 instead of the precached shell: the server's reserved prefixes and the
 sign-in marker's query pattern (#812), which `pwaPrecache.test.ts` holds to
 `SIGN_IN_MARKER`. Startup keeps the shell cache-first; only a marked
-navigation reaches the network. `main.tsx` calls `takeSignInMarker` before
+navigation, and those that follow it until the sign-in trip ends, reach the
+network. The second half is `frontend/public/sign-in-trip.js` (#814), which
+the generated worker loads ahead of Workbox through `importScripts`, under an
+address that carries its content hash (`SIGN_IN_TRIP_SCRIPT`), and which stays
+out of the precache. It notes each trip by the marker's value, in memory and
+in Cache Storage for a worker the browser restarts, and drops it on
+`SIGN_IN_END` or after five minutes. An updated worker reads the trips again
+when it takes over. `main.tsx` calls `takeSignInMarker` before
 the router reads the address, and `AppSession` in `App.tsx` answers a sign-in
 proxy's refusal: one trip to the marked address, or the sign-in prompt when
 the page is back from a trip that is still refused or an edit holds reloads.
@@ -4924,7 +4931,13 @@ marked `X-Hatchdoor-Auth: required` is `"hatchdoor"`; an unmarked `401` or an
 navigation past the worker to the proxy: `signInAddress` builds the marked
 address, `startProxySignIn` notes the trip in session storage and replaces
 the page with it, and `takeSignInMarker` strips the marker at boot and
-remembers the trip for the page's life. The marker is the loop guard; the
+remembers the trip for the page's life. The marker's value is the trip's id,
+which starts with the time it began; at boot it goes to the worker in a
+`SIGN_IN_END` message, so the worker stops letting navigations through for
+that tab's trip and keeps on for another's (#814). The worker's half,
+`frontend/public/sign-in-trip.js`, is outside the module inventory and changes
+with this module; `signInTripWorker.test.ts` is its focused test. `sign-in-trip.js` repeats
+the marker's and the message's names, which `proxySignIn.test.ts` holds. The marker is the loop guard; the
 note, which counts once and for a minute, covers a proxy that returns without
 the query, and the marker alone still guards with site data blocked. An
 admitted request does not end the trip, since a proxy may admit some paths

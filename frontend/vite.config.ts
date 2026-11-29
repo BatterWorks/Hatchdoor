@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
@@ -162,6 +163,14 @@ export const NAVIGATION_DENYLIST = [
   /[?&]hatchdoor-sign-in=/,
 ];
 
+// The script the worker loads ahead of Workbox to follow a sign-in trip
+// (#814). The worker's own file is always revalidated, but a script it imports
+// may come from the browser's HTTP cache, so its address changes with it.
+export const SIGN_IN_TRIP_SCRIPT = `sign-in-trip.js?v=${createHash("sha256")
+  .update(readFileSync(`${import.meta.dirname}/public/sign-in-trip.js`))
+  .digest("hex")
+  .slice(0, 12)}`;
+
 export default defineConfig({
   plugins: [
     react(),
@@ -207,7 +216,13 @@ export default defineConfig({
         // worker out of the install-time precache preserves that lazy boundary.
         // The link preview picture is fetched by chat apps, never by the app
         // itself, so no visitor's browser should download it at install.
-        globIgnores: ["**/pdf-*.js", "**/pdf.worker*.mjs", "link-preview.png"],
+        // The sign-in script is the worker's own, kept by the browser with it.
+        globIgnores: [
+          "**/pdf-*.js",
+          "**/pdf.worker*.mjs",
+          "link-preview.png",
+          "sign-in-trip.js",
+        ],
         // The same boundary for everything else those two imports pull in,
         // above all Mermaid's diagram tree (see `trackLazyChunks`).
         manifestTransforms: [
@@ -237,6 +252,7 @@ export default defineConfig({
             },
           },
         ],
+        importScripts: [SIGN_IN_TRIP_SCRIPT],
         navigateFallbackDenylist: NAVIGATION_DENYLIST,
       },
     }),
