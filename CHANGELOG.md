@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.10.2 - 2026-12-01
 
 ### Added
 - The Docker Hub page and the install guide now describe `battermanz/hatchdoor:nightly`, the newest published development build: what it is, its dated tags, what to back up before switching to it, how to go back to a release or an earlier night, and where to report a problem. [#813]
