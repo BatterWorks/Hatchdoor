@@ -76,7 +76,7 @@ RUN npm ci
 COPY frontend ./
 RUN npm run build
 
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:532c7a94f9e96ba9db75eb9388f4227751131c7cb0a411d1a8521af4096135de AS runtime
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime
 WORKDIR /app
 
 # Keep Microsoft ONNX Runtime telemetry disabled if a future runtime includes it.
