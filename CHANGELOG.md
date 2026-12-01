@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- The Docker Hub page and the install guide now describe `battermanz/hatchdoor:nightly`, the newest published development build: what it is, its dated tags, what to back up before switching to it, how to go back to a release or an earlier night, and where to report a problem. [#813]
+
 ### Fixed
 - Behind a sign-in proxy such as Cloudflare Access, opening Hatchdoor after the proxy's session has ended takes you to the proxy's sign-in page and back to the same address, instead of asking for Hatchdoor's web token. If the proxy still refuses after that, Hatchdoor says "Sign-in may be required" and offers to try again or to enter the web token. Hatchdoor's own authentication refusals now carry an `X-Hatchdoor-Auth: required` header so the app can tell them apart, and the installed app still opens from its saved copy, with no network wait. [#812]
 - A sign-in proxy whose login pages are on Hatchdoor's own address, such as oauth2-proxy, Authentik's embedded outpost or Pomerium, can sign you in again after its session has ended. The installed app used to answer those pages itself, so the login never ran and "Sign-in may be required" kept coming back. While a sign-in is under way, for at most five minutes, page loads go to the network; otherwise the app still opens from its saved copy. [#814]
@@ -9,6 +12,7 @@
 
 [#817]: https://github.com/BatterWorks/Hatchdoor/issues/817
 [#814]: https://github.com/BatterWorks/Hatchdoor/issues/814
+[#813]: https://github.com/BatterWorks/Hatchdoor/issues/813
 [#812]: https://github.com/BatterWorks/Hatchdoor/issues/812
 
 ## v2.10.1 - 2026-11-25
