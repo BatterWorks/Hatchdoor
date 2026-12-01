@@ -9,6 +9,14 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.10.2 - 2026-12-01
+
+- Behind a sign-in proxy such as Cloudflare Access, Hatchdoor now takes you to the proxy's sign-in page when its session has ended, instead of asking for Hatchdoor's web token. [[How to troubleshoot common problems#Sign-in may be required]]
+- Signing in again also works with a proxy whose login pages are on Hatchdoor's own address, such as oauth2-proxy, Authentik or Pomerium.
+- Editing a note's properties in the web app no longer turns a list such as `tags: [a, b]` into the single tag `a, b`. [[How to edit notes with the live editor#Properties]]
+- A note that bug already changed still reads `tags: a, b`, and counts as one tag until you put the brackets back by hand.
+- You can try changes before a release with the nightly image. [[Install Hatchdoor with Docker Compose#Optional: try the nightly build]]
+
 ## v2.10.1 - 2026-11-25
 
 - Going back to a note while it is still saving no longer stops it saving with "Edits aren't saving. This note changed somewhere else."

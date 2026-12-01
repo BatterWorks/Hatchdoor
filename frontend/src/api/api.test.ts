@@ -9,6 +9,11 @@ import {
   setToken,
   withAccessToken,
 } from "./api";
+import {
+  resetProxySignIn,
+  signInAlreadyTried,
+  takeSignInMarker,
+} from "./proxySignIn";
 
 afterEach(() => {
   clearToken();
@@ -190,17 +195,74 @@ describe("unauthorized notifications", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it("reports a 401 for the token currently in use", async () => {
+  it("reports Hatchdoor's own marked 401 as a Hatchdoor refusal", async () => {
     const handler = vi.fn();
     onUnauthorized(handler);
     setToken("wrong-token");
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response("", { status: 401 }),
+      new Response("", {
+        status: 401,
+        headers: { "X-Hatchdoor-Auth": "required" },
+      }),
     );
 
     await apiFetch("/api/v1/vaults");
 
-    expect(handler).toHaveBeenCalledOnce();
+    expect(handler).toHaveBeenCalledExactlyOnceWith("hatchdoor");
+  });
+
+  it("reports an unmarked 401 as a sign-in proxy's refusal (#812)", async () => {
+    const handler = vi.fn();
+    onUnauthorized(handler);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response('{"error":"invalid_token"}', {
+        status: 401,
+        headers: { "WWW-Authenticate": 'Bearer realm="OAuth"' },
+      }),
+    );
+
+    await apiFetch("/api/v1/vaults");
+
+    expect(handler).toHaveBeenCalledExactlyOnceWith("proxy");
+  });
+
+  it("reports a redirect away from the API as a sign-in proxy's refusal (#812)", async () => {
+    const handler = vi.fn();
+    onUnauthorized(handler);
+    // What a browser hands back for a redirect when fetch is told not to
+    // follow it: no status, no headers, no way to read where it pointed.
+    const redirect = new Response(null, { status: 200 });
+    Object.defineProperty(redirect, "type", { value: "opaqueredirect" });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(redirect);
+
+    await apiFetch("/api/v1/vaults");
+
+    expect(fetchSpy.mock.calls[0]?.[1]?.redirect).toBe("manual");
+    expect(handler).toHaveBeenCalledExactlyOnceWith("proxy");
+  });
+
+  it("reports nothing for an admitted request", async () => {
+    const handler = vi.fn();
+    onUnauthorized(handler);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]"));
+
+    await apiFetch("/api/v1/vaults");
+
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("keeps the trip on a page whose requests are partly admitted (#812)", async () => {
+    window.history.replaceState(null, "", "/?hatchdoor-sign-in=1");
+    takeSignInMarker();
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("{}"))
+      .mockResolvedValueOnce(new Response("", { status: 401 }));
+
+    await apiFetch("/api/startup-status");
+    await apiFetch("/api/v1/vaults");
+
+    expect(signInAlreadyTried()).toBe(true);
+    resetProxySignIn();
   });
 });
 

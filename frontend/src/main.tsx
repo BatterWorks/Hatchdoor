@@ -5,6 +5,7 @@ import { registerSW } from "virtual:pwa-register";
 import "katex/dist/katex.min.css";
 import "./index.css";
 import App from "./App";
+import { takeSignInMarker } from "./api/proxySignIn";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
 import { isAppReloadHeld, whenAppReloadReleased } from "./lib/reloadGuard";
 import { clearLegacyNoteScopedBrowserState } from "./lib/storage";
@@ -17,6 +18,9 @@ const SW_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 // reflect the migration, regardless of which route mounts first.
 collectLegacyHeldDrafts();
 clearLegacyNoteScopedBrowserState();
+// Before the router reads the address: a page back from a sign-in proxy
+// (#812) drops the marker that sent it there and remembers the trip.
+takeSignInMarker();
 
 registerSW({
   immediate: true,

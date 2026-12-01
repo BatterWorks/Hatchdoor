@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.10.2 - 2026-12-01
+
+### Added
+- The Docker Hub page and the install guide now describe `battermanz/hatchdoor:nightly`, the newest published development build: what it is, its dated tags, what to back up before switching to it, how to go back to a release or an earlier night, and where to report a problem. [#813]
+
+### Changed
+- The Docker image is built on the newest build of its Debian 13 distroless runtime image.
+
+### Fixed
+- Behind a sign-in proxy such as Cloudflare Access, opening Hatchdoor after the proxy's session has ended takes you to the proxy's sign-in page and back to the same address, instead of asking for Hatchdoor's web token. If the proxy still refuses after that, Hatchdoor says "Sign-in may be required" and offers to try again or to enter the web token. Hatchdoor's own authentication refusals now carry an `X-Hatchdoor-Auth: required` header so the app can tell them apart, and the installed app still opens from its saved copy, with no network wait. [#812]
+- A sign-in proxy whose login pages are on Hatchdoor's own address, such as oauth2-proxy, Authentik's embedded outpost or Pomerium, can sign you in again after its session has ended. The installed app used to answer those pages itself, so the login never ran and "Sign-in may be required" kept coming back. While a sign-in is under way, for at most five minutes, page loads go to the network; otherwise the app still opens from its saved copy. [#814]
+- Editing a note's properties in the web app no longer turns a list written as `tags: [a, b]` into the single tag `a, b`. Clicking the tags in the Properties panel and clicking away was enough to do it, and aliases and any other property written that way broke the same way. Such a list now stays a list, written back in brackets. Properties nobody changed stay exactly as the note had them, quotes included, also when only the body is typed in, and opening a property without changing it saves nothing. This does not repair notes the bug already rewrote: a line such as `tags: a, b` still counts as one tag until its brackets are put back by hand. [#817]
+- The README and `.env.example` no longer say that a first start without a web token prints one. It saves the token in `data/state/new-web-token.env`.
+
+[#817]: https://github.com/BatterWorks/Hatchdoor/issues/817
+[#814]: https://github.com/BatterWorks/Hatchdoor/issues/814
+[#813]: https://github.com/BatterWorks/Hatchdoor/issues/813
+[#812]: https://github.com/BatterWorks/Hatchdoor/issues/812
+
 ## v2.10.1 - 2026-11-25
 
 ### Changed

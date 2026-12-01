@@ -59,6 +59,13 @@ export const CONTEXTUAL_HELP = {
     heading: "start-with-a-new-empty-folder",
     topic: "Making a new folder",
   },
+  /** A sign-in proxy in front of Hatchdoor still refuses after a trip to sign
+   * in (#812). */
+  signInRequired: {
+    page: TROUBLESHOOTING,
+    heading: "sign-in-may-be-required",
+    topic: "The Sign-in may be required message",
+  },
   /** The workspace could not load the Vault list. */
   vaultsUnavailable: {
     page: TROUBLESHOOTING,

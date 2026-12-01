@@ -88,6 +88,41 @@ describe("editable frontmatter properties", () => {
     );
   });
 
+  it("saves nothing when a property is opened and left unchanged (#817)", () => {
+    const onChange = vi.fn();
+    const note = '---\ntitle: "Home"\ntags: [debops, ansible]\n---\n# Body\n';
+    render(<Harness initialContent={note} onContentChange={onChange} />);
+
+    fireEvent.click(screen.getByText("#debops"));
+    expect(screen.getByRole("textbox")).toHaveValue("debops, ansible");
+    fireEvent.blur(screen.getByRole("textbox"));
+
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps a flow-style tag list a list when it is edited (#817)", () => {
+    const onChange = vi.fn();
+    const note =
+      '---\ntitle: Example\ntags: [debops, ansible]\nfirst_seen: "2026-11-23"\n---\n# Body\n';
+    render(<Harness initialContent={note} onContentChange={onChange} />);
+
+    fireEvent.click(screen.getByText("#debops"));
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: "debops, ansible, python" },
+    });
+    fireEvent.blur(screen.getByRole("textbox"));
+
+    const written = onChange.mock.calls.at(-1)?.[0] as string;
+    expect(written).toBe(
+      '---\ntitle: Example\ntags: [debops, ansible, python]\nfirst_seen: "2026-11-23"\n---\n# Body\n',
+    );
+    expect(parseFrontmatter(written).properties.tags).toEqual([
+      "debops",
+      "ansible",
+      "python",
+    ]);
+  });
+
   it("does not open an input in a read-only vault", () => {
     render(<Harness initialContent={NOTE} editable={false} />);
 

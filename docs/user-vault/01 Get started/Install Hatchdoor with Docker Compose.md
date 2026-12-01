@@ -146,7 +146,61 @@ Everything on this page works with Podman, with the same image. Use `podman` and
 
 In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data models` in place of `sudo chown`. Do the same for a custom `HOST_CACHE_PATH`, `HOST_STATE_PATH` or `HOST_MODELS_PATH`.
 
+## Optional: try the nightly build
+
+`battermanz/hatchdoor:nightly` is the newest published build of Hatchdoor's development version, for people who want changes before the next release. It is one image for Docker and Podman, on amd64 and arm64. A build is published only after it has passed the test suite and run healthy on the maintainer's own instance. A night with no new or healthy build publishes nothing, and `nightly` stays where it was.
+
+It may still break, and it can carry unfinished features. A nightly may also store its Vault list or its settings in a way an older release cannot read, so make a backup before you switch.
+
+The commands below use the default folders. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
+
+1. Stop Hatchdoor with `docker compose stop`.
+2. Copy the state folder and `settings.json` to a new folder. Both can hold passwords and tokens, so protect the copy. The search data needs no backup. [[Understand where your data lives]] describes each folder.
+
+   ```bash
+   mkdir -m 700 backup-before-nightly
+   sudo cp -a data/state backup-before-nightly/state
+   sudo cp -a data/cache/settings.json backup-before-nightly/settings.json
+   ```
+
+   If you never changed a setting there may be no `settings.json`, and the last command says so. If `backup-before-nightly` already exists, use another name, so that you keep the older backup.
+
+3. In `compose.yaml`, change the image line to `image: battermanz/hatchdoor:nightly`.
+4. Run `docker compose pull`, then `docker compose up -d`. Run the same two commands again later to get a newer nightly.
+
+Each published build also has a tag of its own that never changes, `nightly-YYYYMMDD-<shortsha>`: its date and the short form of its commit. The [list of tags](https://hub.docker.com/r/battermanz/hatchdoor/tags) shows them. Docker Hub keeps a dated tag for 14 days, and longer while `nightly` still points to it. If your `compose.yaml` names one that is gone, `docker compose pull` fails: choose another.
+
+### Go back from a nightly
+
+Stop Hatchdoor and change the image line to the dated tag of an earlier nightly, or to `latest` for the newest release. Then run `docker compose pull` and `docker compose up -d`. Your notes stay as they are.
+
+If the older build cannot read what the nightly stored, put back only the file at fault. Stop Hatchdoor, run the commands for that file, then run `docker compose up -d`. They keep the nightly's file beside it, in case you return to a nightly.
+
+Hatchdoor starts but shows no Vaults, and the log names `vaults.json`:
+
+```bash
+sudo mv data/state/vaults.json data/state/vaults.json.nightly
+sudo cp -a backup-before-nightly/state/vaults.json data/state/vaults.json
+```
+
+Hatchdoor does not start, and the log names `settings.json` or a setting. Without a backed-up `settings.json`, run only the first command:
+
+```bash
+sudo mv data/cache/settings.json data/cache/settings.json.nightly
+sudo cp -a backup-before-nightly/settings.json data/cache/settings.json
+```
+
+You lose the changes you made since the backup in the Vault list or in Settings, whichever you put back, and make them again. A Vault you added on the nightly leaves the list. If it was cloned by Hatchdoor, its notes are still in `data/state/vaults`, and adding it again makes a new clone, so first copy any note that was not yet pushed.
+
+Do not put the whole state folder back. It can hold the clones of Git-backed Vaults, with notes changed since the backup.
+
+### Report a problem with a nightly
+
+A nightly says which build it is in its first log lines, such as `Hatchdoor 2.10.1 (dev 593b532)`; `docker compose logs` shows them. Put that line in your report on the [issue tracker](https://github.com/BatterWorks/Hatchdoor/issues). If you turned the [[Usage report reference|usage report]] on, a nightly reports `channel: dev`.
+
 ## Behind a reverse proxy
+
+If the proxy also signs people in, as Cloudflare Access or an SSO gateway does, pass Hatchdoor's `X-Hatchdoor-Auth` response header through unchanged. Hatchdoor marks its own refusals with it, so the browser can tell a request for the web token from a proxy session that has ended, and send you to sign in again. See [[How to troubleshoot common problems#Sign-in may be required]].
 
 Agents download and upload files through short-lived links that carry the server's address. Behind a proxy that adds HTTPS, Hatchdoor learns the address agents used from the proxy's `Forwarded` header, or its `X-Forwarded-Proto` and `X-Forwarded-Host` headers. Caddy, Traefik and Nginx Proxy Manager send them by default. Plain nginx and openresty need `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-Host $http_host;` (`$http_host` keeps a non-standard port, `$host` drops it) in the `location` block. If your proxy cannot send them, or serves Hatchdoor under a path such as `/notes`, set **Public address** in **Settings** → **Agent access (MCP)** instead.
 

@@ -475,18 +475,50 @@ function FrontmatterFields({
   return (
     <div className="note-editor-properties" aria-label="Frontmatter properties">
       {entries.map((entry) => (
-        <label className="note-editor-property" key={entry.id}>
-          <span className="note-editor-property-label">{entry.key}</span>
-          <input
-            type="text"
-            value={entry.value}
-            aria-label={`Property ${entry.key}`}
-            disabled={saving}
-            onChange={(event) => onFieldChange(entry.id, event.target.value)}
-          />
-        </label>
+        <FrontmatterField
+          key={entry.id}
+          entry={entry}
+          saving={saving}
+          onFieldChange={onFieldChange}
+        />
       ))}
     </div>
+  );
+}
+
+/**
+ * The field shows what was typed while it has focus. Its value otherwise
+ * comes back from the rebuilt note, which cannot hold a list's trailing
+ * comma, so the comma that starts a new item would vanish as it is typed
+ * (#817).
+ */
+function FrontmatterField({
+  entry,
+  saving,
+  onFieldChange,
+}: {
+  entry: FrontmatterEntry;
+  saving: boolean;
+  onFieldChange: (id: string, value: string) => void;
+}) {
+  const [typed, setTyped] = useState<string | null>(null);
+
+  return (
+    <label className="note-editor-property">
+      <span className="note-editor-property-label">{entry.key}</span>
+      <input
+        type="text"
+        value={typed ?? entry.value}
+        aria-label={`Property ${entry.key}`}
+        disabled={saving}
+        onFocus={() => setTyped(entry.value)}
+        onBlur={() => setTyped(null)}
+        onChange={(event) => {
+          setTyped(event.target.value);
+          onFieldChange(entry.id, event.target.value);
+        }}
+      />
+    </label>
   );
 }
 

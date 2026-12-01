@@ -16,6 +16,9 @@ The runtime image is **distroless and rootless**. It is built on `gcr.io/distrol
 
 - `latest` and `<version>`: the image, for Docker and Podman alike
 - `podman-latest` and `podman-<version>`: the same image under an older name, for installs set up before Docker and Podman shared one image. They will soon stop receiving new versions: switch to `latest` or `<version>`.
+- `nightly` and `nightly-YYYYMMDD-<shortsha>`: development builds, see below
+
+`nightly` is the newest development build that has run healthy on the maintainer's own instance, for amd64 and arm64. Each published build also has a dated tag, which never changes and is kept for 14 days, longer while `nightly` still points to it. A nightly may break, can carry unfinished features, and reports itself as `2.x.y (dev <sha>)` in its startup log. Before switching, stop Hatchdoor and back up `data/state` and `data/cache/settings.json`: an older release may be unable to read what a nightly stored. [Try the nightly build](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0bcb3def/n/install-hatchdoor-with-docker-compose#optional-try-the-nightly-build) explains the backup, how to go back to a release, and where to report a problem.
 
 ## Quick start
 
