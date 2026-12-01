@@ -21,7 +21,7 @@ The first command downloads the newest image for the tag your `compose.yaml` nam
 
 If your `compose.yaml` names a fixed version, such as `battermanz/hatchdoor:2.7.0`, change that line to the new version first. The `latest` tag always means the newest release. Podman users run the same two commands with `podman compose`. Docker and Podman use the same image and tags. If your `image:` line still names a `podman-` tag, such as `podman-latest`, change it to the plain tag, such as `latest`: the `podman-` tags will soon stop receiving new versions.
 
-Want to go back? Put the previous version in the `image:` line and run the same two commands. Your notes are plain Markdown files, so no version can lock you out of them.
+Want to go back? Put the previous version in the `image:` line and run the same two commands. Your notes are plain Markdown files, so no version can lock you out of them. Leaving a nightly build may also need the backup you made before switching to it: see [[Install Hatchdoor with Docker Compose#Go back from a nightly]].
 
 ## Coming from 2.4.x or earlier
 
