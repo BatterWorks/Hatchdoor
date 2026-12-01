@@ -387,8 +387,9 @@ per Vault through Settings, the HTTP API, or MCP, not through `.env`.
 Two defaults worth knowing before you deploy:
 
 - Hatchdoor refuses to start on `HOST=0.0.0.0` or another non-loopback bind
-  unless `HATCHDOOR_WEB_BEARER_TOKEN` is set. On refusal it prints a fresh
-  token and the `.env` line to add; that's the fix, not a bug.
+  unless `HATCHDOOR_WEB_BEARER_TOKEN` is set. On refusal it saves a fresh token
+  in `data/state/new-web-token.env`, as the `.env` line to add; that's the fix,
+  not a bug.
 - `HATCHDOOR_DEMO_MODE=true` runs a read-only, unauthenticated instance for
   public browsing. It has no rate limiting of its own (search embeds every
   query, note downloads bundle attachments in memory), so put a
