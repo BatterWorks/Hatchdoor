@@ -117,7 +117,7 @@ that production inventory are still checked for stale paths and duplicates.
   `vault_work`, `managed_git`, `startup_sqlite`, `embedder`,
   `runtime_embedder`, `mcp_tools_changed`), startup or posture
   (`model_setup`, `model_setup_started`,
-  `web_auth_enabled`, `demo_mode`, `startup`), live configuration
+  `web_auth_enabled`, `demo_mode`, `demo_analytics`, `startup`), live configuration
   (`runtime_config`), folder listing (`vault_mount_root`, the configured
   `VAULT_PATH`), instance state (`instance_versions`, the version record
   `run_server` takes once from `instance_state` after
@@ -225,6 +225,12 @@ that production inventory are still checked for stale paths and duplicates.
   and unsupported hostnames fail with guidance rather than depending on DNS.
   The built-in `--healthcheck` selects a local target in the listener's address
   family, preserving the IPv6 listener path in the shell-free runtime image.
+- `config.rs` reads `HATCHDOOR_DEMO_UMAMI_SCRIPT` and
+  `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` through `DemoAnalytics::from_settings`
+  only in demo mode (ADR-55, #823): both or neither, a plain `http(s)`
+  address with a host name or IPv4 address, and a UUID. Anything else is an
+  error naming the setting, never its value, which `server.rs` logs once as a
+  warning before it sets `AppState::demo_analytics` to `None`.
 - `config.rs` also holds the test-only `log_capture::CapturedLogs`, the one
   way a test in any module captures log lines, formatted as `init_logging`
   formats them. Its `dispatch(level)` keeps a second, idle dispatcher alive
@@ -3709,6 +3715,7 @@ vault_runtime`.
 - `src/handlers/mod.rs`
 - `src/handlers/api.rs`
 - `src/handlers/assets.rs`
+- `src/handlers/demo_analytics.rs`
 - `src/handlers/diagnostics.rs`
 - `src/handlers/docs.rs`
 - `src/handlers/downloads.rs`
@@ -3725,7 +3732,11 @@ vault_runtime`.
 
 **Public contract:** handler functions intentionally re-exported by
 `src/handlers/mod.rs`; their route, authentication, status, and serialized HTTP
-behavior — and nothing else. The one non-handler seam this module used to export
+behavior — and nothing else. `demo_analytics.rs` answers
+`GET /api/v1/demo/analytics` (ADR-55, #823) with `{"umami": {"script",
+"website_id"}}` or `{"umami": null}` from `AppState::demo_analytics`, with
+`Cache-Control: no-store`; `server.rs` mounts it in demo mode only, so a
+regular install answers that address with a bare `404`. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
 now belong to the read core (`src/vault_read/assets.rs`), which applies
@@ -4537,6 +4548,7 @@ boundaries are currently documentation-enforced.
 - `frontend/src/app/vaultSlotLogic.ts`
 - `frontend/src/app/vaultAccordion.ts`
 - `frontend/src/app/constants.ts`
+- `frontend/src/app/demoAnalytics.ts`
 - `frontend/src/hooks/useIsMobile.ts`
 - `frontend/src/hooks/useTheme.ts`
 - `frontend/src/hooks/useVaultScope.ts`
@@ -4545,7 +4557,13 @@ boundaries are currently documentation-enforced.
 
 **Contract and responsibility:** bootstraps React/router/PWA, composes feature
 hooks and routes, owns responsive shell state, navigation, persistent shell
-preferences, topbar actions, and explorer placement. `app/HomePage.tsx` (#530)
+preferences, topbar actions, and explorer placement. `app/demoAnalytics.ts`
+(ADR-55, #823) is the one place the app loads an outside script: `App.tsx`
+calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
+`/api/v1/demo/analytics` once per page load and adds one deferred Umami
+`<script>` when the demo names one. It must stay app-side, not a tag the
+server writes into the page, because the service worker answers a returning
+visitor with the page it keeps. `app/HomePage.tsx` (#530)
 is the landing route with no note open: two lists built from state the shell
 already holds for the sidebar (Changed on disk, Recently viewed, each capped
 at six rows with the shared `VaultPrefix` and Settings' `formatWhen`), the

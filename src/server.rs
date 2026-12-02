@@ -31,16 +31,16 @@ use crate::config::AppConfig;
 use crate::embed::{Embedder, FastembedEmbedder, RuntimeEmbedder};
 use crate::handlers::{
     MAX_IN_MEMORY_UPLOAD_BYTES, app_docs_page_handler, create_folder_handler, create_vault_handler,
-    demo_read_only_response, disable_vault_handler, disconnect_vault_handler, docs_router,
-    download_transfer_handler, edit_vault_handler, enable_vault_handler,
-    generate_mcp_token_handler, get_settings_handler, health_handler, list_folders_handler,
-    list_vaults_handler, patch_settings_handler, publish_recovery_branch_handler,
-    refresh_vault_handler, retry_vault_handler, reveal_mcp_token_handler, reveal_web_token_handler,
-    spa_index_handler, spa_not_found_handler, spa_note_handler, sync_vault_handler,
-    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
-    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
-    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
-    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    demo_analytics_handler, demo_read_only_response, disable_vault_handler,
+    disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
+    enable_vault_handler, generate_mcp_token_handler, get_settings_handler, health_handler,
+    list_folders_handler, list_vaults_handler, patch_settings_handler,
+    publish_recovery_branch_handler, refresh_vault_handler, retry_vault_handler,
+    reveal_mcp_token_handler, reveal_web_token_handler, spa_index_handler, spa_not_found_handler,
+    spa_note_handler, sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
+    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
+    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
+    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
@@ -640,6 +640,14 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
         None => folders,
     };
 
+    // ADR-55: what a demo counts its visits with. The address exists in demo
+    // mode only, so a regular install answers it like any unknown API path.
+    let demo_analytics = if state.demo_mode {
+        Router::new().route("/api/v1/demo/analytics", get(demo_analytics_handler))
+    } else {
+        Router::new()
+    };
+
     // ADR-42: the version record and the release highlights up to the
     // running version. The answer names the running version, so it sits
     // behind the web token, and demo mode refuses it like the folder listing
@@ -681,6 +689,7 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
         .merge(transfers)
         .merge(folders)
         .merge(version_routes)
+        .merge(demo_analytics)
         .route("/", get(spa_index_handler))
         // Canonical Vault-qualified browser Note URL (issue #62): unambiguous
         // when multiple Vaults contain the same slug. The legacy slug-only
@@ -1356,6 +1365,16 @@ pub async fn run_server() {
         std::process::exit(1);
     }
 
+    // ADR-55: one warning naming what is wrong, never the values, and the
+    // demo counts nothing.
+    let demo_analytics = match &config.demo_analytics {
+        Ok(analytics) => analytics.clone(),
+        Err(message) => {
+            warn!("{message}");
+            None
+        }
+    };
+
     if let Err(message) = check_demo_mode_posture(config.demo_mode, mcp_config.enabled) {
         error!("{message}");
         std::process::exit(1);
@@ -1501,6 +1520,7 @@ pub async fn run_server() {
         model_setup_started: Arc::new(AtomicBool::new(false)),
         web_auth_enabled: config.web_bearer_token.is_some(),
         demo_mode: config.demo_mode,
+        demo_analytics,
         runtime_config,
         startup,
         transfer_links: Default::default(),
@@ -2606,6 +2626,7 @@ mod tests {
             model_setup_started: Arc::new(AtomicBool::new(true)),
             web_auth_enabled: web_bearer_token.is_some(),
             demo_mode,
+            demo_analytics: None,
             runtime_config: crate::runtime_config::RuntimeConfig::for_tests(),
             startup: StartupTracker::ready(),
             transfer_links: Default::default(),
@@ -2693,6 +2714,7 @@ mod tests {
             model_setup_started: Arc::new(AtomicBool::new(true)),
             web_auth_enabled: web_bearer_token.is_some(),
             demo_mode: false,
+            demo_analytics: None,
             runtime_config,
             startup: StartupTracker::ready(),
             transfer_links: Default::default(),
@@ -5464,6 +5486,77 @@ mod tests {
             // No directive besides frame-ancestors.
             assert_framing_refused(&response, uri, FRAME_ANCESTORS_NONE);
         }
+    }
+
+    async fn demo_analytics_answer(state: AppState) -> Response {
+        build_router(state, None)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/demo/analytics")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+    }
+
+    /// ADR-55: a demo given its Umami script names it to the app, fresh on
+    /// every page load, and the policy every response carries is unchanged.
+    #[tokio::test]
+    async fn a_counting_demo_names_its_umami_script_to_the_app() {
+        let (_app, _tmp, mut state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        state.demo_analytics = Some(crate::config::DemoAnalytics {
+            script: "https://counter.example.com/script.js".to_string(),
+            website_id: "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b".to_string(),
+        });
+        let response = demo_analytics_answer(state).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+        assert_framing_refused(&response, "/api/v1/demo/analytics", FRAME_ANCESTORS_NONE);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({
+                "umami": {
+                    "script": "https://counter.example.com/script.js",
+                    "website_id": "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_demo_without_a_counter_says_so() {
+        let (_app, _tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let response = demo_analytics_answer(state).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({ "umami": null })
+        );
+    }
+
+    /// Outside demo mode the address does not exist, even with a counter
+    /// somehow on the state, and the policy is the one every response carries.
+    #[tokio::test]
+    async fn outside_demo_mode_there_is_no_analytics_address() {
+        let (_app, _tmp, mut state) = app_for_tests_with_web_auth(None);
+        state.demo_analytics = Some(crate::config::DemoAnalytics {
+            script: "https://counter.example.com/script.js".to_string(),
+            website_id: "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b".to_string(),
+        });
+        let response = demo_analytics_answer(state).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_framing_refused(&response, "/api/v1/demo/analytics", FRAME_ANCESTORS_NONE);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert!(
+            !String::from_utf8_lossy(&body).contains("counter.example.com"),
+            "the address leaked outside demo mode"
+        );
     }
 
     /// #702: an SVG asset already carries `sandbox`, which must survive next to

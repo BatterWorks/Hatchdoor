@@ -19,6 +19,7 @@ import {
 import "./App.css";
 import "./noteEnhancements.css";
 import { AppTopbar } from "./app/AppTopbar";
+import { loadDemoAnalytics } from "./app/demoAnalytics";
 import {
   DRAWER_OPEN_KEY,
   EXPLORER_SCROLL_TOP_KEY,
@@ -1355,6 +1356,14 @@ function AppSession({ onUnlockInPlace }: { onUnlockInPlace: () => void }) {
   const startup = useStartupStatus(
     !collection.loading && !hasRegistryRecovery && !hasNoVaults,
   );
+
+  // ADR-55: a demo may count its visits. Only a demo asks, once discovery
+  // has said it is one, and the loader asks once per page load.
+  useEffect(() => {
+    if (collection.demoMode) {
+      void loadDemoAnalytics();
+    }
+  }, [collection.demoMode]);
 
   useEffect(() => {
     let leaving = false;

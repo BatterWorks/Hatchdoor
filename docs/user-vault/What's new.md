@@ -9,6 +9,12 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.10.3 - 2026-12-02
+
+- Nothing changes for an install that does not run in demo mode, so this upgrade is optional.
+- A public demo can now count its visits with Umami, set with two environment variables. [[Settings and environment variables reference#Web access (environment-only)]]
+- A regular install ignores those two settings and never loads an outside script.
+
 ## v2.10.2 - 2026-12-01
 
 - Behind a sign-in proxy such as Cloudflare Access, Hatchdoor now takes you to the proxy's sign-in page when its session has ended, instead of asking for Hatchdoor's web token. [[How to troubleshoot common problems#Sign-in may be required]]

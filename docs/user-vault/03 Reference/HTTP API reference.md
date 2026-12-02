@@ -28,6 +28,7 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | `/api/v1/vaults/{vault_id}/attachments` (upload) | Web bearer token **or** a live MCP bearer token; same demo-mode refusal as other writes |
 | `/api/v1/folders` (`GET` and `POST`) | Web bearer token (if configured); **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/whats-new`, `/api/v1/docs/*` | Web bearer token (if configured); **refused with `403 demo_read_only` in demo mode** |
+| `/api/v1/demo/analytics` | None. **Exists in demo mode only**; elsewhere it is a plain `404` |
 | `/api/v1/vaults/{vault_id}/transfers/{*path}` | No token: the transfer link's own signed query string is the credential, and only while MCP is enabled, see [[#Transfer links]] |
 
 > [!warning]
@@ -294,6 +295,16 @@ Exactly one directory is made and nothing is written into it. The parent is reac
 | `422` | `folder_not_writable` | Hatchdoor could not write to `parent`: it is read-only, or the process lacks permission. |
 | `422` | `invalid_request_body` | The body is not the JSON object above. |
 | `503` | `folder_vaults_unknown` | Hatchdoor cannot read its Vault registry, so it cannot tell whether `parent` belongs to a Vault. Nothing is made. |
+
+## Demo visit counting
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/demo/analytics` | Demo mode only. The Umami script the demo counts its visits with, from `HATCHDOOR_DEMO_UMAMI_SCRIPT` and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID`, or `null` when it counts nothing. The app asks once per page load and adds the script itself. `Cache-Control: no-store`. |
+
+```json
+{ "umami": { "script": "https://umami.example.com/script.js", "website_id": "00000000-0000-0000-0000-000000000000" } }
+```
 
 ## What's new
 
