@@ -635,6 +635,7 @@ mod tests {
             model_setup_started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             web_auth_enabled: false,
             demo_mode: false,
+            demo_analytics: None,
             runtime_config: RuntimeConfig::for_tests(),
             startup: crate::startup::StartupTracker::ready(),
             transfer_links: Default::default(),

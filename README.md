@@ -394,6 +394,10 @@ Two defaults worth knowing before you deploy:
   public browsing. It has no rate limiting of its own (search embeds every
   query, note downloads bundle attachments in memory), so put a
   rate-limiting reverse proxy in front before exposing it publicly.
+  A demo can count its visits with Umami: set `HATCHDOOR_DEMO_UMAMI_SCRIPT`
+  to the script's address and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` to the website
+  ID Umami gave the site. Both are needed. Outside demo mode Hatchdoor ignores
+  them, and a regular install never loads an outside script.
 
 One optional setting is left out of `.env.example` on purpose:
 `HATCHDOOR_USAGE_REPORT_ENABLED`. It is telemetry, and it is off unless you

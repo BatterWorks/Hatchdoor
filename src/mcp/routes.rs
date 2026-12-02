@@ -482,6 +482,7 @@ mod tests {
             model_setup_started: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             web_auth_enabled: false,
             demo_mode: false,
+            demo_analytics: None,
             runtime_config: mcp_runtime_config(false),
             startup: crate::startup::StartupTracker::ready(),
             transfer_links: Default::default(),
