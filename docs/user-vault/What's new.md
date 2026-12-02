@@ -11,7 +11,9 @@ Agents read this page with `read_docs` and the page name `whats-new`.
 
 ## v2.10.3 - 2026-12-02
 
-- A demo can count its visits with Umami.
+- Nothing changes for an install that does not run in demo mode, so this upgrade is optional.
+- A public demo can now count its visits with Umami, set with two environment variables. [[Settings and environment variables reference#Web access (environment-only)]]
+- A regular install ignores those two settings and never loads an outside script.
 
 ## v2.10.2 - 2026-12-01
 
