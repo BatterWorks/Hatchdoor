@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.10.3 - 2026-12-02
 
 ### Added
 - A demo can count its visits with Umami. Set `HATCHDOOR_DEMO_UMAMI_SCRIPT` to the Umami script's address and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` to the website ID Umami gave the site, and every page of the demo loads that script, returning visitors included. Both are needed, and outside demo mode Hatchdoor ignores them and loads no outside script. [#823]

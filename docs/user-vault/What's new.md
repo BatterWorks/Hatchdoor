@@ -9,6 +9,10 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.10.3 - 2026-12-02
+
+- A demo can count its visits with Umami.
+
 ## v2.10.2 - 2026-12-01
 
 - Behind a sign-in proxy such as Cloudflare Access, Hatchdoor now takes you to the proxy's sign-in page when its session has ended, instead of asking for Hatchdoor's web token. [[How to troubleshoot common problems#Sign-in may be required]]
