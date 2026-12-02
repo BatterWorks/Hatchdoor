@@ -52,6 +52,9 @@ pub struct AppState {
     pub web_auth_enabled: bool,
     /// True when public demo browsing is enabled and app-level writes are blocked.
     pub demo_mode: bool,
+    /// The Umami script a demo counts its visits with (ADR-55). Always `None`
+    /// outside demo mode; read by the demo-only analytics route.
+    pub demo_analytics: Option<crate::config::DemoAnalytics>,
     /// Captured environment plus durable live-applicable settings. Consumers
     /// bind an immutable snapshot once per operation.
     pub runtime_config: crate::runtime_config::RuntimeConfig,

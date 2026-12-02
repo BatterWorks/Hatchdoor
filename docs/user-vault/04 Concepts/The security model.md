@@ -127,7 +127,9 @@ A public, read-only demo (`HATCHDOOR_DEMO_MODE=true`) changes these rules, and n
 - Vault write and Vault control routes exist and answer `403 demo_read_only`.
 - The page the browser loads carries a link preview, so a demo link shared in a chat app shows a title, a short description and a picture. A note's link previews that note's title and opening words, and only for a note the demo already serves to anyone: a missing note, a disabled Vault or a note on a demoted layer previews as Hatchdoor itself. The picture and the page's own address appear only when **Public address** (`HATCHDOOR_PUBLIC_URL`) is set, because Hatchdoor never builds them from the `Host` or forwarded headers a request carries.
 
-Outside demo mode none of this applies. The page is sent before any token is checked, so it stays the same file for every address and names no note.
+- A demo can count its visits with Umami, when both `HATCHDOOR_DEMO_UMAMI_SCRIPT` and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` are set. The app then loads that one script on every page, so visitors' browsers contact the Umami server the operator named. It sets no cookie and asks for no consent.
+
+Outside demo mode none of this applies, and the Umami settings are ignored, so a regular install never makes a visitor's browser contact an outside service. The page is sent before any token is checked, so it stays the same file for every address and names no note.
 
 Demo mode and MCP cannot run together: Hatchdoor refuses to start with both `HATCHDOOR_DEMO_MODE=true` and `HATCHDOOR_MCP_ENABLED=true`. A demo has no operator to hold an MCP token.
 

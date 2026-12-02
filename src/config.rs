@@ -145,6 +145,10 @@ pub struct AppConfig {
     /// Public demo mode: allows unauthenticated public browsing while disabling
     /// every app-level write surface.
     pub demo_mode: bool,
+    /// What a demo counts its visits with (ADR-55): nothing, an Umami script,
+    /// or two settings Hatchdoor could not use, logged once at startup. Read
+    /// only in demo mode.
+    pub demo_analytics: Result<Option<DemoAnalytics>, String>,
     /// Folder prefix (with trailing slash) treated as archived in resolve results.
     pub archive_prefix: String,
     /// Whether demoted-layer vectors are embedded (`HATCHDOOR_EMBED_LAYERS`,
@@ -177,6 +181,16 @@ impl AppConfig {
         let demo_mode = env::var("HATCHDOOR_DEMO_MODE")
             .map(|value| crate::runtime_config::is_truthy(&value))
             .unwrap_or(false);
+        // ADR-55: outside demo mode the two settings are never read.
+        let demo_analytics = if demo_mode {
+            DemoAnalytics::from_settings(
+                true,
+                env::var(DEMO_UMAMI_SCRIPT).ok().as_deref(),
+                env::var(DEMO_UMAMI_WEBSITE_ID).ok().as_deref(),
+            )
+        } else {
+            Ok(None)
+        };
         let port = parse_port(&port_raw)?;
 
         Ok(Self {
@@ -186,6 +200,7 @@ impl AppConfig {
             port,
             web_bearer_token,
             demo_mode,
+            demo_analytics,
             archive_prefix: "90-archive/".to_string(),
             embed_layers: true,
         })
@@ -210,6 +225,113 @@ impl AppConfig {
     pub fn socket_addr(&self) -> Result<SocketAddr, String> {
         socket_addr_for_host(&self.host, self.port)
     }
+}
+
+pub const DEMO_UMAMI_SCRIPT: &str = "HATCHDOOR_DEMO_UMAMI_SCRIPT";
+pub const DEMO_UMAMI_WEBSITE_ID: &str = "HATCHDOOR_DEMO_UMAMI_WEBSITE_ID";
+
+/// The Umami script a demo counts its visits with (ADR-55). Only a demo reads
+/// the two settings, so an instance that is none loads nothing, whatever is
+/// set.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DemoAnalytics {
+    pub script: String,
+    pub website_id: String,
+}
+
+impl DemoAnalytics {
+    /// The demo's counter from its two settings. `Ok(None)` outside demo mode
+    /// or with neither set; an error, naming the setting but never its value,
+    /// when only one is set or one does not validate. The caller logs it once
+    /// and counts nothing.
+    pub fn from_settings(
+        demo_mode: bool,
+        script: Option<&str>,
+        website_id: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        if !demo_mode {
+            return Ok(None);
+        }
+        let script = script.map(str::trim).filter(|value| !value.is_empty());
+        let website_id = website_id.map(str::trim).filter(|value| !value.is_empty());
+        let (script, website_id) = match (script, website_id) {
+            (None, None) => return Ok(None),
+            (Some(_), None) => {
+                return Err(format!(
+                    "{DEMO_UMAMI_SCRIPT} is set but {DEMO_UMAMI_WEBSITE_ID} is not: the demo counts no visits until both are set."
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(format!(
+                    "{DEMO_UMAMI_WEBSITE_ID} is set but {DEMO_UMAMI_SCRIPT} is not: the demo counts no visits until both are set."
+                ));
+            }
+            (Some(script), Some(website_id)) => (script, website_id),
+        };
+        if !is_plain_script_address(script) {
+            return Err(format!(
+                "{DEMO_UMAMI_SCRIPT} must be an http:// or https:// address with a host name or IPv4 address and a plain path, without a query or fragment: the demo counts no visits."
+            ));
+        }
+        if !is_uuid(website_id) {
+            return Err(format!(
+                "{DEMO_UMAMI_WEBSITE_ID} must be the website ID Umami shows, a UUID such as 00000000-0000-0000-0000-000000000000: the demo counts no visits."
+            ));
+        }
+        Ok(Some(Self {
+            script: script.to_string(),
+            website_id: website_id.to_string(),
+        }))
+    }
+}
+
+/// An `http(s)` address made only of characters that cannot widen a policy or
+/// leave an attribute: a host name or IPv4 address, an optional port, and a
+/// path of letters, digits and `/._~-`. No user info, query or fragment.
+fn is_plain_script_address(raw: &str) -> bool {
+    // A scheme is case-insensitive, so `HTTPS://` is the same address.
+    let lower = raw
+        .get(..8)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let rest = if lower == "https://" {
+        &raw[8..]
+    } else if lower.starts_with("http://") {
+        &raw[7..]
+    } else {
+        return false;
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => rest.split_at(index),
+        None => (rest, ""),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let host_ok = !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    let port_ok = port.is_none_or(|port| {
+        !port.is_empty() && port.len() <= 5 && port.chars().all(|c| c.is_ascii_digit())
+    });
+    let path_ok = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '~' | '-'));
+    host_ok && port_ok && path_ok
+}
+
+fn is_uuid(raw: &str) -> bool {
+    let groups: Vec<&str> = raw.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Convert the supported `HOST` forms to a socket address without DNS lookup.
@@ -520,6 +642,7 @@ mod tests {
                 port: 42824,
                 web_bearer_token: None,
                 demo_mode: true,
+                demo_analytics: Ok(None),
                 archive_prefix: "90-archive/".to_string(),
                 embed_layers: true,
             };
@@ -567,6 +690,128 @@ mod tests {
         assert_eq!(
             keys,
             vec!["HATCHDOOR_VAULT_SOURCE", "HATCHDOOR_VAULT_GIT_URL"]
+        );
+    }
+
+    const SCRIPT: &str = "https://counter.example.com/script.js";
+    const WEBSITE_ID: &str = "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    #[test]
+    fn a_demo_given_both_settings_counts_with_them() {
+        let analytics = DemoAnalytics::from_settings(true, Some(SCRIPT), Some(WEBSITE_ID));
+        assert_eq!(
+            analytics,
+            Ok(Some(DemoAnalytics {
+                script: SCRIPT.to_string(),
+                website_id: WEBSITE_ID.to_string(),
+            }))
+        );
+    }
+
+    #[test]
+    fn outside_demo_mode_the_settings_are_ignored_whatever_they_hold() {
+        for (script, id) in [
+            (Some(SCRIPT), Some(WEBSITE_ID)),
+            (Some("not an address"), None),
+            (None, Some("nope")),
+        ] {
+            assert_eq!(DemoAnalytics::from_settings(false, script, id), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_demo_with_neither_setting_counts_nothing_and_says_nothing() {
+        assert_eq!(DemoAnalytics::from_settings(true, None, None), Ok(None));
+        assert_eq!(
+            DemoAnalytics::from_settings(true, Some("  "), Some("")),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_demo_with_one_setting_counts_nothing_and_names_the_missing_one() {
+        let missing_id = DemoAnalytics::from_settings(true, Some(SCRIPT), None).unwrap_err();
+        assert!(
+            missing_id.contains("HATCHDOOR_DEMO_UMAMI_WEBSITE_ID"),
+            "{missing_id}"
+        );
+        let missing_script =
+            DemoAnalytics::from_settings(true, None, Some(WEBSITE_ID)).unwrap_err();
+        assert!(
+            missing_script.contains("HATCHDOOR_DEMO_UMAMI_SCRIPT"),
+            "{missing_script}"
+        );
+    }
+
+    #[test]
+    fn a_script_address_that_could_widen_a_policy_is_refused_without_echoing_it() {
+        for script in [
+            "https://*.example.com/script.js",
+            "javascript:alert(1)",
+            "https://counter.example.com/script.js; script-src *",
+            "https://counter.example.com/s'cript.js",
+            "https://counter.example.com/script.js?x=1",
+            "https://counter.example.com/script.js#top",
+            "ftp://counter.example.com/script.js",
+            "//counter.example.com/script.js",
+            "https://user@counter.example.com/script.js",
+            "https://[::1]/script.js",
+            "https:///script.js",
+        ] {
+            let error = DemoAnalytics::from_settings(true, Some(script), Some(WEBSITE_ID))
+                .expect_err(script);
+            assert!(error.contains("HATCHDOOR_DEMO_UMAMI_SCRIPT"), "{error}");
+            assert!(
+                !error.contains(script),
+                "the warning echoed {script}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_addresses_with_a_port_or_an_ipv4_host_are_accepted() {
+        for script in [
+            "http://127.0.0.1:3000/script.js",
+            "https://counter.example.com:8443/umami/script.js",
+            "https://counter-1.example.com/s.js",
+            "HTTPS://counter.example.com/script.js",
+            "Http://127.0.0.1/s.js",
+        ] {
+            assert!(
+                DemoAnalytics::from_settings(true, Some(script), Some(WEBSITE_ID))
+                    .is_ok_and(|analytics| analytics.is_some()),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_website_id_that_is_not_a_uuid_is_refused_without_echoing_it() {
+        for id in [
+            "abc",
+            "0b6f6f4e1c2d4e5f8a9b0c1d2e3f4a5b",
+            "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5g",
+            "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b\"",
+        ] {
+            let error = DemoAnalytics::from_settings(true, Some(SCRIPT), Some(id)).expect_err(id);
+            assert!(error.contains("HATCHDOOR_DEMO_UMAMI_WEBSITE_ID"), "{error}");
+            assert!(!error.contains(id), "the warning echoed {id}: {error}");
+        }
+    }
+
+    #[test]
+    fn surrounding_spaces_are_trimmed() {
+        let analytics = DemoAnalytics::from_settings(
+            true,
+            Some(&format!("  {SCRIPT} ")),
+            Some(&format!(" {WEBSITE_ID}\n")),
+        );
+        assert_eq!(
+            analytics,
+            Ok(Some(DemoAnalytics {
+                script: SCRIPT.to_string(),
+                website_id: WEBSITE_ID.to_string(),
+            }))
         );
     }
 }
