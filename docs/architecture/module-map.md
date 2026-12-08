@@ -2953,6 +2953,16 @@ and embedder identity/dimensions.
 - Every shared snapshot row and relationship is Vault-ID-qualified; failed
   replacement retains the prior snapshot as stale, disabling removes only
   participation, and disconnect deletes only that Vault's disposable rows.
+- Publication writes only what differs from the published generation, in
+  one transaction (#827). A note is compared by a digest of its row and its
+  chunks with their keyword text and vectors. A matching note keeps every
+  row and id; a changed note at the same path has its row updated and its
+  chunks and text replaced, so links other notes hold to it stay; a note
+  that left or moved is deleted and the new and moved ones copied in; links,
+  tags and snapshot metadata are synced as set differences. The snapshot row,
+  the Vault key and the shared embedder stamp are written only when their
+  value changes, so a turn that changed nothing commits nothing. The result
+  equals the candidate's generation whatever changed.
 - Saved embedding progress (`vault_embedding_progress`, ADR-35) is disposable
   and never searchable. An Index turn saves the vectors it computes there as it
   goes, at least every `SAVE_EMBEDDINGS_EVERY` of embedding and whenever the
@@ -2974,8 +2984,8 @@ and embedder identity/dimensions.
   yield's stop question says its Vault is stopping; it publishes nothing,
   flushes its saved progress, and reports `SnapshotPublication::Paused`
   without marking the retained generation stale again.
-  The table has no foreign key to `vault_snapshots`, whose row each
-  publication deletes and re-inserts.
+  The table has no foreign key to `vault_snapshots`, whose row disconnect
+  deletes.
 - A population pass drops every cached note row that will not still hold its
   slug when the pass ends - the notes that left the Vault and the notes whose
   slug moved to another path - before it writes any row. A slug is unique and

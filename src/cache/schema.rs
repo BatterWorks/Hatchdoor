@@ -380,7 +380,8 @@ pub(super) fn vault_chunk_keyword_index_sql() -> String {
 /// a KNN query filters by Vault inside sqlite-vec and stays on the KNN plan.
 /// It must never be TEXT: sqlite-vec leaks the SQL it formats to write or
 /// delete every text metadata value longer than 12 bytes
-/// (asg017/sqlite-vec#265), and publication rewrites every vector (#600).
+/// (asg017/sqlite-vec#265), and publication rewrites the vectors of every
+/// note that changed (#600).
 pub(super) fn vault_vector_tables_sql(embedding_dim: usize) -> String {
     format!(
         r#"
@@ -607,8 +608,8 @@ fn create_schema(conn: &rusqlite::Connection, embedding_dim: usize) -> Result<()
         {keyword_index}
 
         -- The integer each Vault's vectors are filed under. Kept apart from
-        -- `vault_snapshots`, whose row every publication deletes and
-        -- re-inserts, so a Vault keeps its key for the life of the cache.
+        -- `vault_snapshots`, whose row goes when a Vault is disconnected, so
+        -- a Vault keeps its key for the life of the cache.
         CREATE TABLE IF NOT EXISTS vault_keys (
             vault_key INTEGER PRIMARY KEY,
             vault_id TEXT NOT NULL UNIQUE
@@ -621,10 +622,10 @@ fn create_schema(conn: &rusqlite::Connection, embedding_dim: usize) -> Result<()
         -- re-embedding from zero. Never searched: search reads only the
         -- published `vault_chunk_vectors` tables. Keyed by the hash of the
         -- embedded input, the same key published vectors are reused by. No
-        -- foreign key to `vault_snapshots`, because every publication deletes
-        -- and re-inserts that row and a cascade would take the progress with
-        -- it. Created with IF NOT EXISTS, so an existing cache gains it
-        -- without a schema bump and the full re-embed that would cost.
+        -- foreign key to `vault_snapshots`: a Vault saves progress before its
+        -- first publication creates that row. Created with IF NOT EXISTS, so
+        -- an existing cache gains it without a schema bump and the full
+        -- re-embed that would cost.
         CREATE TABLE IF NOT EXISTS vault_embedding_progress (
             vault_id TEXT NOT NULL,
             content_hash TEXT NOT NULL,
