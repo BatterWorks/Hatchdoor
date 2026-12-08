@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- An index pass that finds nothing new no longer rewrites the Vault's whole search cache. Each pass used to delete and write back every note, link, tag, text piece and vector the Vault had in the cache file, which on a Vault of about a thousand notes came to roughly 175 MiB a pass and over 10 GiB a day of disk writes for no change. A pass now writes only the notes that changed, and nothing at all when none did. [#827]
+
+[#827]: https://github.com/BatterWorks/Hatchdoor/issues/827
+
 ## v2.10.3 - 2026-12-02
 
 ### Added
