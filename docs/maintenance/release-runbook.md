@@ -34,7 +34,7 @@ The first run:
 2. Cuts `docs/release-v2.7.0` from `origin/development`.
 3. Sets the version in `Cargo.toml`, `Cargo.lock`, `frontend/package.json` and `frontend/package-lock.json` and in the README's version example (the `e.g. 2.7.0` on the image line), renames `## Unreleased` in `CHANGELOG.md` to `## v2.7.0 - <today>`, drafts the release's highlights in `docs/user-vault/What's new.md` (see [Highlights](#highlights)), and commits.
 4. Runs the quick checks: the four files agree on the version, the README's version example names it, the dated section has entries, every `[#N]` in it has a `[#N]: <url>` definition somewhere in the file, and the What's new section has 3 to 6 lines with action-needed lines first. It refuses once, naming every check that failed, before any long test run. The usual refusal is a draft with too many highlights: the draft is already committed on the bump branch and the refusal says how many lines to cut (see [Highlights](#highlights)).
-5. Runs `just check-full`, once all the quick checks pass. A cold build takes tens of minutes, and its output streams to the terminal.
+5. Runs `just check-full`, once all the quick checks pass, and remembers the commit it passed on (see [What a review fix runs](#what-a-review-fix-runs)). A cold build takes tens of minutes, and its output streams to the terminal.
 6. Pushes the branch.
 7. Runs `just docs-freshness main` on the bump branch, after fast-forwarding the local `main` to `origin/main` so the list covers this release and no more.
 8. Opens **Prepare the v2.7.0 release** into `development`, carrying the judgment checklist with the docs-freshness output pasted under its item.
@@ -56,7 +56,24 @@ git commit -m 'docs: <what the fix does>'
 just release-prepare 2.7.0
 ```
 
-With the bump open, `release-prepare` opens nothing new. It checks the branch again, runs `just check-full` on the new commit, and pushes it, so the fix merges with the bump and ships in this release. Push the bump branch only this way, never by hand: `release-prepare` skips `just check-full` when the remote branch already holds the commit, because it pushes only after a passing run. A commit pushed any other way makes it refuse with `bump branch`.
+With the bump open, `release-prepare` opens nothing new. It repeats the quick checks, runs the tests the new commit needs, and pushes it, so the fix merges with the bump and ships in this release.
+
+Push the bump branch only this way, never by hand, not even for a one-word fix. `release-prepare` runs no tests when the remote branch already holds the commit, because it pushes only after the checks have passed. A commit pushed by hand would therefore ship untested. When the remote branch holds a commit this clone lacks, it refuses with `bump branch`.
+
+#### What a review fix runs
+
+`release-prepare` compares the branch with the last commit `just check-full` passed on, and prints the case it picked, the reason, and what it runs:
+
+| Case | What changed since the full pass | What runs |
+| --- | --- | --- |
+| `docs-only` | Only text the build and the tests do not read: Markdown at the repository root, `docs/` outside the manual, `demo-vaults/`, or an edit to `.env.example` | The script checks, in seconds |
+| `manual` | Edits to existing pages of `docs/user-vault`, with or without the text above | The script checks and the tests that read the manual |
+| `full` | Anything else, a comment in a code file included | `just check-full` |
+| `nothing` | No file, as when the push failed after the suite had passed | Nothing |
+
+The comparison is always with the last full pass, so a README fix that follows a manual fix runs the manual tests again.
+
+The pass is remembered under the Git directory, in `hatchdoor-release/v<version>/suite-passed`, with the Rust version it ran on. The record is local to the clone. `just check-full` runs whenever the record is missing or unreadable, names a commit that is not part of the branch, or was made with another Rust version than the machine has now. Deleting the file forces a full run on the next commit.
 
 A fix that adds a changelog entry goes under the dated `## v2.7.0` section, not under a new `## Unreleased`.
 
@@ -129,7 +146,7 @@ These are the checks only a reader can make. `release-prepare` puts them on the 
 - **An MCP conformance run is recorded, if MCP behavior changed.** If the release touches `/mcp`, the MCP tools or MCP-facing security, record a clean run per [`mcp-conformance-run.md`](./mcp-conformance-run.md): on the bump branch, `just dev-start`, `just dev-wait`, then `just conformance`. Write the account of the run beside the result directories it wrote, commit them all to the bump branch, and run `release-prepare` again, which refuses while they are uncommitted. Otherwise tick the box.
 - **The base images the release builds from are the newest.** A release ships whatever base images the Dockerfile names, and a pinned one never moves by itself: v2.10.0 went out on an old runtime digest and missed Debian's OpenSSL and zlib fixes. On the bump branch, bring each one up to date:
   - The runtime, `gcr.io/distroless/cc-debian13:nonroot`, is pinned by digest. Set the digest to the one `docker buildx imagetools inspect gcr.io/distroless/cc-debian13:nonroot` prints on its `Digest:` line.
-  - Rust is not pinned. The Dockerfile builds on `rust:slim-trixie`, a moving tag for the newest stable Rust on Debian 13, the runtime's Debian, and `rust-toolchain.toml` names the `stable` channel. Before `just check-full`, run `rustup update stable` so the local build uses the same Rust the image will. A new Rust can bring new clippy warnings; `just check-full` finds them, and they are fixed on the bump branch. When the runtime moves to a newer Debian, move the builder's `-trixie` suffix with it.
+  - Rust is not pinned. The Dockerfile builds on `rust:slim-trixie`, a moving tag for the newest stable Rust on Debian 13, the runtime's Debian, and `rust-toolchain.toml` names the `stable` channel. Before `just check-full`, run `rustup update stable` so the local build uses the same Rust the image will. After an update, the next commit on the bump branch runs `just check-full` whatever it changes. A new Rust can bring new clippy warnings; `just check-full` finds them, and they are fixed on the bump branch. When the runtime moves to a newer Debian, move the builder's `-trixie` suffix with it.
   - The frontend builder, `node:<major>-slim`, is a moving tag, so a build fetches its newest image. Check that its major is still supported upstream, and move it when a newer major is the current release.
   - When nothing above changed, tick the box. Otherwise commit, add a line under the dated `## v<version>` section of `CHANGELOG.md` saying the image is built on updated base images, and run `release-prepare` again, as in step 2. The smoke-install run below then builds the image on them.
 - **`just smoke-install` passed against an image built from the version-bump branch.** On the bump branch, with no other build or test running, run `just smoke-install`. It builds the image with Docker, as the release does, and follows the README Quick Start with rootless Podman in a throwaway folder; [CONTRIBUTING.md](../../CONTRIBUTING.md#install-smoke-test) says what it needs and how long it takes. A failure names the step that broke: fix the install, the README or the guides on the bump branch, and run it again.
@@ -224,12 +241,14 @@ Every refusal names its check in brackets, as in `release-prepare refused (chang
 | `changelog links` | A `[#N]` in the section has no `[#N]: <url>` definition. | Add the definition above the first release heading on the bump branch, commit, and run again. |
 | `highlights` | `docs/user-vault/What's new.md` is missing, has no `## v<version>` section, or its section is not 3 to 6 one-line items with action-needed lines first. | Rewrite the section on the bump branch as in [Highlights](#highlights), commit, and run again. |
 | `just check-full` | A test or check failed, on the bump or on a review fix committed after it. | Fix it on the bump branch, commit, and run again. Nothing is pushed until it passes. |
+| `just _check-scripts`, `just _check-manual` | The same, on a review fix that needed only the [narrower checks](#what-a-review-fix-runs). | Fix it on the bump branch, commit, and run again. Nothing is pushed until it passes. |
+| `bump branch` | A commit landed on the local bump branch while the checks ran, so they did not cover it. | Run again. |
 | `bump branch` | `origin/docs/release-v<version>` holds commits the local branch lacks, pushed by hand, from another clone or through GitHub. | Bring them in with `git pull --ff-only`, run `just check-full` yourself, since `release-prepare` does not test a commit already on `origin`, and run again. |
 | `bump pull request` | The version-bump pull request was closed without merging. | Reopen it, or delete `docs/release-v<version>` on `origin` and locally to start the version over. |
 | `release pull request` | A pull request from `development` into `main` is already open under another title. | Finish or close that release first. GitHub allows only one. |
 | `docs-freshness` | The local `main` could not be fast-forwarded to `origin/main`, or `just docs-freshness main` failed for a reason other than handing over its reading list. The bump branch is pushed but no pull request is open. | Make the local `main` match `origin/main` (it should never carry its own commits), or fix what the output names, and run again. |
 
-While the version-bump pull request is open, the command opens nothing. It tests and pushes any commit on the local bump branch that the remote does not have, creates the draft release if a crash lost it, and prints both URLs.
+While the version-bump pull request is open, the command opens nothing. It runs the checks any commit on the local bump branch needs, pushes what the remote does not have, creates the draft release if a crash lost it, and prints both URLs.
 
 ### `release-publish`
 

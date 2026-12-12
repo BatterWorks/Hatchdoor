@@ -12,7 +12,8 @@
 // `development`, carrying the judgment checklist, beside a draft
 // GitHub Release made from the changelog section. The review happens on that
 // pull request, so a fix it needs is committed to the bump branch; a run while
-// the pull request is open tests and pushes such a commit. Once the bump has
+// the pull request is open runs the checks that commit needs, judged against
+// the last commit the full suite passed on, and pushes it. Once the bump has
 // merged, the next run opens the `development` to `main` release pull
 // request, which carries no checklist.
 //
@@ -21,10 +22,18 @@
 // resumes at the first step not yet done instead of repeating one.
 
 import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  DOCS_ONLY,
+  FULL,
+  MANUAL_MODE,
+  branchChanges,
+  classify,
+} from "./check-mode.mjs";
 import {
   MAX_HIGHLIGHTS,
   MIN_HIGHLIGHTS,
@@ -325,14 +334,171 @@ async function applyBump(version) {
   console.log(`Committed the version bump to ${version}.`);
 }
 
-// Step 3. Every cheap check runs before `just check-full`, and all of their
+// Which checks the branch's tip needs (#821). The full suite runs once; after
+// it has passed, a later commit is judged by what it changed since the commit
+// that passed. The comparison is always with the last full pass, never with a
+// narrower one, so a manual edit keeps its tests until the suite passes again.
+
+const NOTHING = "nothing";
+
+// The last full pass for this version's bump branch, kept under the git
+// directory beside the step markers of release-publish: local to this clone,
+// never committed. It holds the commit and the Rust compiler the suite ran
+// with. Rust is not pinned, and the release checklist updates it, so a pass
+// with another compiler says nothing about the one the image will use.
+function fullPassMarker(version) {
+  return path.resolve(
+    repositoryRoot,
+    git(
+      "rev-parse",
+      "--git-path",
+      `hatchdoor-release/v${version}/suite-passed`,
+    ),
+  );
+}
+
+function rustVersion() {
+  // Not `run`, which throws when the program is missing.
+  const result = spawnSync("rustc", ["--version"], {
+    cwd: repositoryRoot,
+    encoding: "utf8",
+  });
+  return result.status === 0 ? result.stdout.trim() : null;
+}
+
+function readFullPass(version) {
+  try {
+    const { commit, rust } = JSON.parse(
+      readFileSync(fullPassMarker(version), "utf8"),
+    );
+    return /^[0-9a-f]{40,64}$/.test(commit) && typeof rust === "string"
+      ? { commit, rust }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function recordFullPass(version, commit, rust) {
+  if (rust === null || git("status", "--porcelain") !== "") {
+    console.log(
+      "This pass is not remembered: the Rust version is unknown, or files changed while the checks ran.",
+    );
+    return;
+  }
+  const marker = fullPassMarker(version);
+  mkdirSync(path.dirname(marker), { recursive: true });
+  writeFileSync(marker, `${JSON.stringify({ commit, rust })}\n`);
+}
+
+// `.env.example` is text neither the build nor `check-full` reads; only
+// `just smoke-install`, a checklist item of its own, uses it. It counts here
+// and not in check-mode.mjs, whose list also decides what `just check` runs.
+function isReleaseText({ file, status }) {
+  return file === ".env.example" && status === "M";
+}
+
+function planChecks(version, rust) {
+  const pass = readFullPass(version);
+  if (pass === null) {
+    return {
+      mode: FULL,
+      reason: "this clone holds no record of a full pass on this branch",
+    };
+  }
+  const since = pass.commit.slice(0, 12);
+  if (
+    run("git", ["merge-base", "--is-ancestor", pass.commit, "HEAD"]).status !==
+    0
+  ) {
+    return {
+      mode: FULL,
+      reason: `the full suite last passed on ${since}, which is not part of this branch`,
+    };
+  }
+  if (pass.rust !== rust) {
+    return {
+      mode: FULL,
+      reason: `the full suite passed on ${since} with ${pass.rust}, and this machine now has ${rust ?? "no working rustc"}`,
+    };
+  }
+  const changes = branchChanges(repositoryRoot, pass.commit);
+  if (changes.length === 0) {
+    return {
+      mode: NOTHING,
+      reason: `the full suite passed on ${since} and no file changed since`,
+    };
+  }
+  const judged = changes.filter((change) => !isReleaseText(change));
+  const { mode, reason } =
+    judged.length === 0 ? { mode: DOCS_ONLY } : classify(judged);
+  const files = changes.map(({ file }) => file).join(", ");
+  return {
+    mode,
+    reason:
+      mode === DOCS_ONLY
+        ? `since the full suite passed on ${since}, only text the build and the tests do not read changed: ${files}`
+        : `since the full suite passed on ${since}, ${reason}`,
+  };
+}
+
+const RECIPES = {
+  [NOTHING]: { recipes: [], what: "Nothing to run." },
+  [DOCS_ONLY]: {
+    recipes: ["_check-scripts"],
+    what: "Running the script checks alone, which take seconds.",
+  },
+  [MANUAL_MODE]: {
+    recipes: ["_check-scripts", "_check-manual"],
+    what: "Running the script checks and the tests that read the manual.",
+  },
+  [FULL]: {
+    recipes: ["check-full"],
+    what: "Running `just check-full`: every backend test in both feature configurations, the model tests and the frontend checks. A cold build takes tens of minutes; its output follows.",
+  },
+};
+
+function runChecks(version, branch) {
+  const commit = git("rev-parse", "HEAD");
+  const rust = rustVersion();
+  const { mode, reason } = planChecks(version, rust);
+  const { recipes, what } = RECIPES[mode];
+  console.log(`\nChecks for ${commit.slice(0, 12)}: ${mode} (${reason}).`);
+  console.log(`${what}\n`);
+  for (const recipe of recipes) {
+    const result = spawnSync("just", [recipe], {
+      cwd: repositoryRoot,
+      stdio: "inherit",
+    });
+    if (result.error) {
+      throw result.error;
+    }
+    if (result.status !== 0) {
+      refuse(
+        `just ${recipe}`,
+        `it exited with status ${result.status}. Fix the failure on ${branch}, commit it, and run this again.`,
+      );
+    }
+  }
+  if (git("rev-parse", "HEAD") !== commit) {
+    refuse(
+      "bump branch",
+      `a commit landed on ${branch} while the checks ran on ${commit.slice(0, 12)}, so they did not cover it. Run this again.`,
+    );
+  }
+  if (mode === FULL) {
+    recordFullPass(version, commit, rust);
+  }
+}
+
+// Step 3. Every cheap check runs before the test recipes, and all of their
 // problems are named in one refusal, so a release never pays for a full test
 // run that a fix found afterwards repeats. A highlights section drafted with
 // too many lines is the usual case: the draft is already committed on the
 // branch, the refusal names how many lines to cut, and the run after the cut
-// goes on to `just check-full` once. The branch is pushed only after
-// `just check-full` passes, so when the remote branch already holds this exact
-// commit, that run is not repeated.
+// goes on to `just check-full` once. The branch is pushed only after the
+// checks its tip needs have passed, so when the remote branch already holds
+// this exact commit, nothing is repeated.
 async function checkBump(version, branch) {
   const problems = [];
   const problem = (check, detail) => problems.push({ check, detail });
@@ -407,27 +573,12 @@ async function checkBump(version, branch) {
 
   if (isPushed(branch)) {
     console.log(
-      `${branch} is already pushed at this commit, which passed \`just check-full\` before the push.`,
+      `${branch} is already pushed at this commit, which passed the checks it needed before the push.`,
     );
     return;
   }
 
-  console.log(
-    "\nRunning `just check-full`: every backend test in both feature configurations, the model tests and the frontend checks. A cold build takes tens of minutes; its output follows.\n",
-  );
-  const result = spawnSync("just", ["check-full"], {
-    cwd: repositoryRoot,
-    stdio: "inherit",
-  });
-  if (result.error) {
-    throw result.error;
-  }
-  if (result.status !== 0) {
-    refuse(
-      "just check-full",
-      `it exited with status ${result.status}. Fix the failure on ${branch}, commit it, and run this again.`,
-    );
-  }
+  runChecks(version, branch);
 }
 
 // The remote branch must not hold a commit the local one lacks. Such a commit
@@ -466,7 +617,7 @@ function bumpPullRequestBody(version, branch, freshness) {
 
 The version files and the README's version example agree, every \`[#N]\` in the section has a link definition, the highlights have ${MIN_HIGHLIGHTS} to ${MAX_HIGHLIGHTS} lines with action-needed lines first, and \`just check-full\` passed on this branch.
 
-The release is reviewed here, before this merges. Commit any fix the review needs to \`${branch}\` and run \`just release-prepare ${version}\` again, which tests and pushes it, so the fix ships in this release. \`just release-publish ${version}\` refuses while any box below is unticked. Tick each box only after doing the check it names. Publishing waits for the maintainer to approve the release title and notes.
+The release is reviewed here, before this merges. Commit any fix the review needs to \`${branch}\` and run \`just release-prepare ${version}\` again, which runs the checks the fix needs and pushes it, so the fix ships in this release. \`just release-publish ${version}\` refuses while any box below is unticked. Tick each box only after doing the check it names. Publishing waits for the maintainer to approve the release title and notes.
 
 Made by \`just release-prepare ${version}\`. Once this has merged, run it again to open the release pull request into \`${MAIN}\`.
 
@@ -501,8 +652,8 @@ function ensureDraftRelease(version, release, changelog) {
 }
 
 // A run while the bump is open brings it up to date instead of opening a
-// second one: a commit made on the branch for the review is checked,
-// including `just check-full`, and pushed, and a draft release lost to a crash
+// second one: a commit made on the branch for the review gets the checks it
+// needs and is pushed, and a draft release lost to a crash
 // is created.
 async function prepareBump(version, branch, bump, release) {
   switchToBumpBranch(branch);
