@@ -6821,6 +6821,12 @@ packet scope:
   `.dev/check-pass.json`. It shares the base and merge-base lookup in
   `scripts/git-changes.mjs` with `scripts/check-docs-freshness.mjs`. Validate
   with `node --test scripts/check-mode.test.mjs`.
+  `scripts/release-prepare.mjs` (`just release-prepare`, ADR-36 and ADR-37)
+  imports `classify` and `branchChanges` from it to pick what a fix on the
+  version-bump branch runs (#821), against the last full pass it records under
+  the Git directory, and calls the `_check-scripts`, `_check-manual` and
+  `check-full` recipes by name. Validate with
+  `node --test scripts/release-prepare.test.mjs`.
 
 Dependency or build configuration is never implicitly owned by the module that
 wants a new dependency.
