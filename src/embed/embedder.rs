@@ -8,6 +8,9 @@ use tokenizers::{Tokenizer, models::wordlevel::WordLevel, pre_tokenizers::whites
 /// [`crate::cache::SqliteCache::reset_if_embedder_changed`].
 pub const PENDING_IDENTITY: &str = "model-setup-pending-768";
 
+/// [`RuntimeEmbedder`]'s kind for an external search model.
+const EXTERNAL_KIND: u8 = 3;
+
 /// In-process text embedder. Loaded once at startup, shared via Arc.
 #[allow(dead_code)]
 pub trait Embedder: Send + Sync {
@@ -44,14 +47,38 @@ pub trait Embedder: Send + Sync {
     fn token_count(&self, text: &str, add_special_tokens: bool) -> Result<usize, String>;
 
     /// Task-instruction prefix prepended to documents before embedding.
-    /// Empty for models that don't use prefixes; required by Nomic v1.5.
-    fn doc_prefix(&self) -> &'static str {
-        ""
+    /// Empty for models that don't use prefixes; required by Nomic v1.5. Owned,
+    /// because an external search model's prefix is the operator's text.
+    fn doc_prefix(&self) -> String {
+        String::new()
     }
 
     /// Task-instruction prefix prepended to queries before embedding.
-    fn query_prefix(&self) -> &'static str {
-        ""
+    fn query_prefix(&self) -> String {
+        String::new()
+    }
+
+    /// The most inputs of one note an Index turn hands to one `embed` call.
+    /// The built-in models take one at a time; an external search model
+    /// takes a batch per request (ADR-56).
+    fn preferred_batch_size(&self) -> usize {
+        1
+    }
+
+    /// Whether the last call failed because the model's server could not be
+    /// reached. Only an external search model has a server; a failed Index
+    /// turn keeps retrying while this holds (ADR-56 decision 9).
+    fn waits_for_server(&self) -> bool {
+        false
+    }
+
+    /// Whether one failed `embed` call stops the whole build instead of
+    /// skipping its note. A built-in model's failure belongs to the note; an
+    /// external search model's belongs to its server, and a build that
+    /// skipped every note would publish a Vault with no vectors as if it
+    /// were searchable (ADR-56 decision 9).
+    fn stops_the_build_on_failure(&self) -> bool {
+        false
     }
 
     /// Complete document-side input for contextual embeddings. Most models use
@@ -91,6 +118,14 @@ impl RuntimeEmbedder {
         );
     }
 
+    /// Install an external search model (ADR-56). Its prefixes are its own,
+    /// read from the model rather than from a built-in model's constants.
+    pub fn set_external(&self, embedder: Arc<dyn Embedder>) {
+        *self.inner.write().expect("runtime embedder poisoned") = Some(embedder);
+        self.kind
+            .store(EXTERNAL_KIND, std::sync::atomic::Ordering::Release);
+    }
+
     fn active(&self) -> Result<Arc<dyn Embedder>, String> {
         self.inner
             .read()
@@ -111,8 +146,12 @@ impl Embedder for RuntimeEmbedder {
         self.active()?.embed(texts)
     }
 
+    /// The installed model's dimension; 768, the built-in models' own,
+    /// until one is installed.
     fn embedding_dim(&self) -> usize {
-        768
+        self.active()
+            .map(|embedder| embedder.embedding_dim())
+            .unwrap_or(768)
     }
 
     fn is_ready(&self) -> bool {
@@ -129,19 +168,37 @@ impl Embedder for RuntimeEmbedder {
         self.active()?.token_count(text, add_special_tokens)
     }
 
-    fn doc_prefix(&self) -> &'static str {
+    fn doc_prefix(&self) -> String {
         match self.kind.load(std::sync::atomic::Ordering::Acquire) {
-            1 => "search_document: ",
-            _ => "",
+            1 => "search_document: ".to_string(),
+            EXTERNAL_KIND => self.active().map(|e| e.doc_prefix()).unwrap_or_default(),
+            _ => String::new(),
         }
     }
 
-    fn query_prefix(&self) -> &'static str {
+    fn query_prefix(&self) -> String {
         match self.kind.load(std::sync::atomic::Ordering::Acquire) {
-            1 => "search_query: ",
-            2 => "task: search result | query: ",
-            _ => "",
+            1 => "search_query: ".to_string(),
+            2 => "task: search result | query: ".to_string(),
+            EXTERNAL_KIND => self.active().map(|e| e.query_prefix()).unwrap_or_default(),
+            _ => String::new(),
         }
+    }
+
+    fn preferred_batch_size(&self) -> usize {
+        self.active()
+            .map(|embedder| embedder.preferred_batch_size())
+            .unwrap_or(1)
+    }
+
+    fn waits_for_server(&self) -> bool {
+        self.active()
+            .is_ok_and(|embedder| embedder.waits_for_server())
+    }
+
+    fn stops_the_build_on_failure(&self) -> bool {
+        self.active()
+            .is_ok_and(|embedder| embedder.stops_the_build_on_failure())
     }
 
     fn document_input(&self, title: &str, heading_path: Option<&str>, body: &str) -> String {
@@ -273,5 +330,33 @@ mod tests {
         runtime.set(Arc::new(StubEmbedder::new(768)), false);
         assert_eq!(runtime.embed(&["hello".to_string()]).unwrap()[0].len(), 768);
         assert_eq!(runtime.query_prefix(), "search_query: ");
+    }
+
+    #[test]
+    fn runtime_embedder_reports_the_installed_models_dimension_and_prefixes() {
+        let runtime = RuntimeEmbedder::new();
+        assert_eq!(runtime.embedding_dim(), 768);
+        assert_eq!(runtime.preferred_batch_size(), 1);
+
+        let gemma = RuntimeEmbedder::new();
+        gemma.set(Arc::new(StubEmbedder::new(768)), true);
+        assert_eq!(gemma.query_prefix(), "task: search result | query: ");
+        assert_eq!(gemma.doc_prefix(), "");
+
+        let external = crate::embed::ExternalSearchModel::new(
+            "http://127.0.0.1:9/v1",
+            "m",
+            None,
+            "q: ",
+            "d: ",
+        );
+        runtime.set_external(Arc::new(crate::embed::ExternalEmbedder::with_dimension(
+            external, 1024,
+        )));
+        assert_eq!(runtime.embedding_dim(), 1024);
+        assert_eq!(runtime.query_prefix(), "q: ");
+        assert_eq!(runtime.doc_prefix(), "d: ");
+        assert_eq!(runtime.preferred_batch_size(), 32);
+        assert!(!runtime.waits_for_server());
     }
 }

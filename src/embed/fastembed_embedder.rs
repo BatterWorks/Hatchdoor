@@ -326,12 +326,12 @@ impl Embedder for FastembedEmbedder {
             .map_err(|error| format!("failed tokenizing text: {error}"))
     }
 
-    fn doc_prefix(&self) -> &'static str {
-        self.doc_prefix
+    fn doc_prefix(&self) -> String {
+        self.doc_prefix.to_string()
     }
 
-    fn query_prefix(&self) -> &'static str {
-        self.query_prefix
+    fn query_prefix(&self) -> String {
+        self.query_prefix.to_string()
     }
 
     fn document_input(&self, title: &str, heading_path: Option<&str>, body: &str) -> String {
@@ -529,6 +529,65 @@ mod tests {
             e.identity(),
             "EmbeddingGemma300MQ4-768-max2048-fastembed-v5-ctx1-gemma-retrieval-v1"
         );
+    }
+
+    /// The stand-in count an external search model's chunks are cut with
+    /// must never count fewer tokens than the Gemma tokenizer, so a chunk
+    /// never runs longer than a built-in chunk would (ADR-56 decision 7).
+    #[test]
+    fn stand_in_count_is_never_below_the_gemma_tokenizer() {
+        let e = {
+            let _loading = model_load_lock();
+            FastembedEmbedder::embedding_gemma_300m_q4().expect("load")
+        };
+        let samples = [
+            (
+                "English",
+                "Restore the nightly backup before you upgrade the database. If the restore \
+                 fails, check the snapshot's checksum (sha256: 9f86d081884c7d65) and retry \
+                 with `restic restore latest --target /srv/data`. Version 2.10.3 changed this.",
+            ),
+            (
+                "French",
+                "Avant la mise à jour, restaurez la sauvegarde de la nuit. Si la restauration \
+                 échoue, vérifiez l'empreinte de l'instantané et réessayez : c'est déjà arrivé \
+                 deux fois cette année, à cause d'un disque défectueux.",
+            ),
+            (
+                "Chinese",
+                "在升级数据库之前，请先恢复每晚的备份。如果恢复失败，请检查快照的校验和，然后重试。\
+                 今年已经发生过两次，原因是硬盘有故障。",
+            ),
+            (
+                "Japanese",
+                "データベースをアップグレードする前に、毎晩のバックアップを復元してください。\
+                 復元に失敗した場合は、スナップショットのチェックサムを確認してから再試行します。",
+            ),
+            (
+                "Arabic",
+                "قبل ترقية قاعدة البيانات، استعد النسخة الاحتياطية الليلية. إذا فشلت الاستعادة، \
+                 فتحقق من المجموع الاختباري للّقطة ثم أعد المحاولة.",
+            ),
+            (
+                "Emoji",
+                "Backup done ✅ 🎉🎉 restore ok 👍🏽 next: 🧪 tests, 🚀 deploy, 🦀🐍🐘 stacks, 👨‍👩‍👧 family photos 📸",
+            ),
+        ];
+        for (language, text) in samples {
+            for special in [false, true] {
+                let gemma = e.token_count(text, special).expect("count");
+                let stand_in =
+                    crate::embed::ExternalSearchModel::new("http://x/v1", "m", None, "", "");
+                let stand_in = crate::embed::ExternalEmbedder::with_dimension(stand_in, 768)
+                    .token_count(text, special)
+                    .expect("count");
+                assert!(
+                    stand_in >= gemma,
+                    "{language} (special tokens {special}): stand-in {stand_in} < Gemma {gemma}"
+                );
+                eprintln!("{language} special={special}: stand-in {stand_in}, Gemma {gemma}");
+            }
+        }
     }
 
     #[test]

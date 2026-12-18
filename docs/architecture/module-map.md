@@ -225,6 +225,19 @@ that production inventory are still checked for stale paths and duplicates.
   and unsupported hostnames fail with guidance rather than depending on DNS.
   The built-in `--healthcheck` selects a local target in the listener's address
   family, preserving the IPv6 listener path in the shell-free runtime image.
+- `config.rs` reads the five `HATCHDOOR_SEARCH_MODEL_*` settings through
+  `external_search_model_from_settings` (ADR-56, #829): URL and name together,
+  an `http(s)` address with no user information, or the start is refused with
+  a message naming the settings, never a value; a key or prefix without a URL
+  is a warning `server.rs` logs. `ModelSetup::with_external` carries the model
+  for the process's life, and `external_report` is what Settings, the startup
+  status and `get_model_setup_status` show. `server.rs` logs the one line that
+  says where note text goes, skips the terms and the download, and
+  `spawn_external_model_startup` holds the model-setup claim for good, so an
+  accept, decline or retry answers as a change of the running model. It reuses
+  the dimension a matching stored identity records, or asks the server every
+  `EXTERNAL_CONNECT_RETRY_EVERY` while `StartupTracker::set_connecting` shows
+  the `connect` step and why it waits, ending on shutdown.
 - `config.rs` reads `HATCHDOOR_DEMO_UMAMI_SCRIPT` and
   `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` through `DemoAnalytics::from_settings`
   only in demo mode (ADR-55, #823): both or neither, a plain `http(s)`
@@ -680,7 +693,10 @@ entries, under the Vault's exclusions and without its mutation guard (#373).
 `publish_outcome` also retries a retryable Index failure (other than `embedder_not_ready`)
 through `request_if_idle` after a backoff that starts at
 `INDEX_RETRY_BASE_DELAY` and doubles, at most `INDEX_RETRY_LIMIT` times per
-run of consecutive failures; a success resets the count. A turn that
+run of consecutive failures; a success resets the count. While the embedder
+`waits_for_server` (an external search model whose server cannot be reached,
+ADR-56) the limit is lifted and the backoff stays at its longest, 16 times the
+base. A turn that
 panicked (`TURN_PANICKED`) gets its Vault's failed search status published
 here, since the turn never reached its own publication. `publish_outcome` logs the outcome first and contains a panic in its own work, because it runs on the shared dispatch loop outside the turn's panic boundary; the Vault control block's status lock tolerates poisoning so a turn that panicked while holding it cannot make every later read or publication of that Vault panic. Per ADR-13/ADR-18 this is a plain module with a
 small public surface — no trait and no framework. Which turns overlap is the
@@ -2915,7 +2931,12 @@ and embedder identity/dimensions.
   one exception (ADR-50, ADR-52): a cache on a version `migrate.rs` has a step from
   (back to the latest release's) is left alone at open and migrated right
   after `reset_if_embedder_changed`
-  has found the same embedder identity. Runtime composition calls
+  has found the same embedder identity. A cache with no stored identity whose
+  vector tables (`vector_dimension`) are not the model's size is rebuilt at
+  the model's size, since a cache opens at 768 before the model is known
+  (ADR-56). An Index build asks the embedder for its `preferred_batch_size`
+  and, for an embedder that `stops_the_build_on_failure`, returns the first
+  failed call's error instead of skipping the note, so nothing is published. Runtime composition calls
   `prepare_for_embedder` when a model loads and before it installs it, so no
   search reaches a cache still waiting to migrate. If that call fails, the
   model is installed anyway and semantic search reports `search_unavailable`
@@ -3132,12 +3153,27 @@ and evaluation-only checks when retrieval semantics change.
 - `src/embed/candle_embedder.rs`
 - `src/embed/context.rs`
 - `src/embed/embedder.rs`
+- `src/embed/external.rs`
 - `src/embed/fastembed_embedder.rs`
 - `src/embed/hub.rs`
 - `src/embed/matryoshka.rs`
 
 **Public contract:** `Embedder`, `RuntimeEmbedder`, concrete embedders,
-`MatryoshkaEmbedder`, `StubEmbedder`, and contextual-document formatting. The
+`MatryoshkaEmbedder`, `StubEmbedder`, and contextual-document formatting.
+`Embedder`'s prefixes are owned `String`s, because an external search model's
+are the operator's text; `preferred_batch_size` (1 for the built-in models, so
+their calls are unchanged), `waits_for_server` and `stops_the_build_on_failure`
+default to the built-in behaviour. `RuntimeEmbedder` reports its installed
+model's dimension (768 while empty) and takes an external search model through
+`set_external`, which reads that model's own prefixes. `ExternalSearchModel`
+and `ExternalEmbedder` (ADR-56) speak the OpenAI embeddings call over `ureq`,
+32 texts a request, normalise every vector, refuse a wrong count or dimension,
+count tokens with `estimate_tokens` (never below the Gemma tokenizer on the
+tested scripts), and keep the key out of `Debug`, every message and the
+identity, which hashes the address, name and prefixes and ends in the
+dimension (`dimension_from_identity` reads it back). Under `cfg(test)`,
+`external::fake_server` is a fake OpenAI-compatible server other modules'
+tests use. The
 ONNX embedders are exported unconditionally; `NomicV2Embedder` and
 `Qwen3Embedder` are exported only under the `eval` feature, so a default build
 of the crate does not carry them.
@@ -3153,7 +3189,8 @@ evaluation binaries, and tests.
 chunking, Docker model prefetch, `Cargo.toml`'s `eval` feature, and evaluation
 documentation.
 
-**Invariants:** local inference only (ADR-04); embedder identity must encode
+**Invariants:** local inference only unless the operator names an external
+search model in the environment (ADR-04, ADR-56); embedder identity must encode
 behavior affecting stored vectors; the `Embedder` trait remains the deliberate
 test seam rather than proliferating model abstractions (ADR-13); the production
 ONNX embedders are unconditional, while `src/embed/candle_embedder.rs` and the
@@ -3815,7 +3852,9 @@ partial PATCH saves returning the full refreshed document, plus the read-only `l
 `update_check` (#425, `update_check::status` read from the instance state file
 beside the registry) fields, and the read-only `usage_report` (#477,
 `usage_report::status`: whether the report is on, the install ID while it is,
-the exact report as text, and since #478 the time of the last report sent). A save reconciles `AppState::usage_report`
+the exact report as text, and since #478 the time of the last report sent),
+and `external_search_model` (#829, `ModelSetup::external_report`) only when
+one is set. A save reconciles `AppState::usage_report`
 before it answers, so the response to the save that turns the report on
 already carries the new install ID. MCP enablement and its bearer token validate together
 against one prospective snapshot, so an invalid combination saves nothing and
@@ -5016,7 +5055,9 @@ the server's `error` sentence or a connection sentence, without throwing
 (#642); `StartupGate` shows it as a `role="alert"` under the terms choice,
 and `SearchDialog` under its **Retry setup** block (`modelSetupError`,
 threaded through `App.tsx`'s `VaultWorkspace`). The gate reads the status's
-`step` to say "Loading" once the download has finished. The poll runs once a second while it succeeds;
+`step` to say "Loading" once the download has finished, and "Connecting",
+with the external search model's address and the server's `message`, for the
+`connect` step (ADR-56). The poll runs once a second while it succeeds;
 after a failed or unreachable poll it backs off (`startupPollDelay`: 2s, 4s,
 8s, capped at 30s) and returns to 1s on the first success (#333). Production `App.tsx` resolves Vault discovery
 before enabling this polling, so broken-registry and zero-Vault workspaces
@@ -6553,7 +6594,10 @@ own `types.ts` coordination entry).
 The **Agent access (MCP)** section shows the settings response's read-only
 `last_agent` (`LastAgentConnection` in `frontend/src/types.ts`) as "<name>
 connected <relative time>" through `formatWhen`, or "No agent has connected
-yet" (#426). The **Updates** section holds the
+yet" (#426). The **Notes handling** section shows the response's read-only
+`external_search_model` (`ExternalSearchModel`, imported from
+`frontend/src/startup/useStartupStatus.ts`) as one line naming the model, its
+address and its note, only when one is set in `.env` (ADR-56, #829). The **Updates** section holds the
 `HATCHDOOR_UPDATE_CHECK_ENABLED` switch, whose help sentence states exactly
 what the daily request sends (#425); the banner itself is the Update banner's.
 

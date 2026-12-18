@@ -1281,9 +1281,11 @@ function deriveStartupProgress(
     const percent = status.percent ?? null;
     return {
       label:
-        percent === null
-          ? "Downloading search model"
-          : `Downloading search model ${percent}%`,
+        status.step === "connect"
+          ? "Connecting to the search model"
+          : percent === null
+            ? "Downloading search model"
+            : `Downloading search model ${percent}%`,
       percent,
       eta: null,
     };

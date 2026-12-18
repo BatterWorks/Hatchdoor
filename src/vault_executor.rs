@@ -158,17 +158,22 @@ struct IndexRetries(Arc<Mutex<BTreeMap<VaultId, u32>>>);
 impl IndexRetries {
     /// Count one more failure for `vault_id` and return how long to wait
     /// before retrying it, or `None` once its retries are spent.
-    fn next_delay(&self, vault_id: VaultId) -> Option<Duration> {
+    ///
+    /// `waiting_for_server` lifts the limit: an external search model's
+    /// server that cannot be reached is waited for, at the longest backoff,
+    /// for as long as it takes (ADR-56 decision 9).
+    fn next_delay(&self, vault_id: VaultId, waiting_for_server: bool) -> Option<Duration> {
         let mut failures = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let attempt = failures.entry(vault_id).or_insert(0);
-        if *attempt >= INDEX_RETRY_LIMIT {
+        if *attempt >= INDEX_RETRY_LIMIT && !waiting_for_server {
             return None;
         }
-        let delay = INDEX_RETRY_BASE_DELAY.saturating_mul(1 << *attempt);
-        *attempt += 1;
+        let delay =
+            INDEX_RETRY_BASE_DELAY.saturating_mul(1 << (*attempt).min(INDEX_RETRY_LIMIT - 1));
+        *attempt = attempt.saturating_add(1);
         Some(delay)
     }
 
@@ -390,7 +395,8 @@ impl VaultWorkExecutor {
     /// run of failures has used up its retries. Nothing else would: a failed
     /// turn otherwise waits for an unrelated change or a manual refresh.
     fn schedule_index_retry(&self, vault_id: VaultId) {
-        let Some(delay) = self.index_retries.next_delay(vault_id) else {
+        let waiting_for_server = self.embedder.waits_for_server();
+        let Some(delay) = self.index_retries.next_delay(vault_id, waiting_for_server) else {
             warn!(
                 %vault_id,
                 "Vault indexing keeps failing; automatic retries stopped until the next change \

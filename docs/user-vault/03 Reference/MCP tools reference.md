@@ -26,7 +26,7 @@ These work with write mode on or off. With the manual tools below and the Vault 
 
 | Tool | Purpose |
 | --- | --- |
-| `get_model_setup_status` | Report setup state, the Gemma terms/policy links, and the Nomic fallback notice. No parameters. |
+| `get_model_setup_status` | Report setup state, the Gemma terms/policy links, and the Nomic fallback notice. With an external search model set in `.env`, also `external_search_model`: its name, its address and the note that every note and search is sent there and that Hatchdoor has not tested its quality, never the key. No parameters. |
 | `accept_gemma_terms` | Accept Gemma's terms, then download it and begin indexing. No parameters. |
 | `decline_gemma_terms` | Decline Gemma, remove any partial Gemma download, download Nomic Embed Text v1.5 instead, and begin indexing. No parameters. |
 

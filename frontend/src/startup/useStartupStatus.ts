@@ -3,17 +3,28 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "../api/api";
 import { safeGetItem, safeSetItem } from "../lib/storage";
 
-export type StartupStatus =
+/** The external search model the operator named in `.env` (ADR-56): its
+ * name, its address and the note that its quality is not vouched for. */
+export type ExternalSearchModel = {
+  model: string;
+  address: string;
+  note: string;
+};
+
+export type StartupStatus = (
   | { state: "terms_required" }
   | {
       state: "downloading";
       /** `download` while the files arrive, `load` once they are on disk
-       * and the model is loading (#642). */
-      step?: "download" | "load";
+       * and the model is loading (#642). `connect` while an external search
+       * model's server is reached, with `message` saying why it has not
+       * answered yet (ADR-56). */
+      step?: "download" | "load" | "connect";
       model?: string;
       downloaded_bytes?: number;
       total_bytes?: number;
       percent?: number;
+      message?: string;
     }
   | { state: "scanning" }
   | {
@@ -28,7 +39,8 @@ export type StartupStatus =
       eta_seconds?: number;
     }
   | { state: "ready" }
-  | { state: "failed"; message?: string };
+  | { state: "failed"; message?: string }
+) & { external_search_model?: ExternalSearchModel };
 
 const POLL_INTERVAL_MS = 1_000;
 /** Ceiling for the retry delay while the status route keeps failing. Doubling

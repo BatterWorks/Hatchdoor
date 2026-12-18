@@ -3791,6 +3791,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn model_setup_status_names_an_external_search_model_without_its_key() {
+        let (mut state, tmp) = test_state();
+        let built_in = call_tool(&state, "get_model_setup_status", json!({})).await;
+        assert!(
+            built_in["result"]["structuredContent"]
+                .get("external_search_model")
+                .is_none(),
+            "{built_in}"
+        );
+
+        let model = crate::embed::ExternalSearchModel::new(
+            "http://gpu:8000/v1",
+            "nomic-embed-text",
+            Some("sk-do-not-show"),
+            "",
+            "",
+        );
+        state.model_setup = std::sync::Arc::new(
+            crate::model_setup::ModelSetup::new(tmp.path().join("models"))
+                .with_external(Some(model.clone())),
+        );
+        state
+            .startup
+            .set_external_search_model(crate::model_setup::ExternalSearchModelReport::new(&model));
+        let body = call_tool(&state, "get_model_setup_status", json!({})).await;
+        let content = &body["result"]["structuredContent"];
+        assert_eq!(
+            content["external_search_model"]["model"],
+            "nomic-embed-text"
+        );
+        assert_eq!(
+            content["external_search_model"]["address"],
+            "http://gpu:8000/v1"
+        );
+        assert_eq!(
+            content["external_search_model"]["note"],
+            crate::model_setup::EXTERNAL_SEARCH_MODEL_NOTE
+        );
+        assert_eq!(
+            content["state"]["external_search_model"]["model"],
+            "nomic-embed-text"
+        );
+        assert!(!body.to_string().contains("sk-do-not-show"));
+    }
+
+    #[tokio::test]
     async fn exact_reads_require_vault_qualified_slug_identity() {
         let (state, _tmp) = layered_test_state();
         let body = call_tool(&state, "get_note", json!({"slug": "clip"})).await;

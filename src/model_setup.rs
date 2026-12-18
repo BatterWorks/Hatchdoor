@@ -150,14 +150,59 @@ pub enum CacheIntegrity {
     Invalid,
 }
 
+/// What Settings, the startup status and `get_model_setup_status` say about
+/// an external search model (ADR-56): its name and address, never its key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub struct ExternalSearchModelReport {
+    pub model: String,
+    pub address: String,
+    pub note: &'static str,
+}
+
+/// The note every report of an external search model carries.
+pub const EXTERNAL_SEARCH_MODEL_NOTE: &str = "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality.";
+
+impl ExternalSearchModelReport {
+    pub fn new(model: &crate::embed::ExternalSearchModel) -> Self {
+        Self {
+            model: model.name().to_string(),
+            address: model.url().to_string(),
+            note: EXTERNAL_SEARCH_MODEL_NOTE,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ModelSetup {
     models_dir: PathBuf,
+    /// The external search model the operator named, which replaces the
+    /// built-in choice for the life of the process (ADR-56).
+    external: Option<crate::embed::ExternalSearchModel>,
 }
 
 impl ModelSetup {
     pub fn new(models_dir: PathBuf) -> Self {
-        Self { models_dir }
+        Self {
+            models_dir,
+            external: None,
+        }
+    }
+
+    /// The same setup with an external search model in place of the
+    /// built-in choice, when one is named.
+    pub fn with_external(mut self, external: Option<crate::embed::ExternalSearchModel>) -> Self {
+        self.external = external;
+        self
+    }
+
+    /// The external search model the operator named, if any.
+    pub fn external(&self) -> Option<&crate::embed::ExternalSearchModel> {
+        self.external.as_ref()
+    }
+
+    /// The report of the external search model, if one is named.
+    pub fn external_report(&self) -> Option<ExternalSearchModelReport> {
+        self.external.as_ref().map(ExternalSearchModelReport::new)
     }
 
     pub fn default_models_dir() -> PathBuf {

@@ -655,6 +655,13 @@ impl SqliteCache {
                         tracing::info!("Pausing embedding; progress is saved");
                         return Err(error);
                     }
+                    // The server's failure, not this note's: the candidate
+                    // is never published, and progress already saved stays
+                    // for the retry (ADR-56).
+                    Err(error) if embedder.stops_the_build_on_failure() => {
+                        tracing::warn!(slug = %slug, error = %error, "Embedding stopped; the index is not published until the search model answers");
+                        return Err(error);
+                    }
                     Err(error) => {
                         per_note_failures += 1;
                         progress
@@ -2104,7 +2111,9 @@ fn embed_prepared_note(
     // The backend pads a batch to its longest input. Keep the batches within a
     // note so vectors retain their original chunk order; the eval harness uses
     // this controlled variant before considering a larger cross-note scheduler.
-    let batch_size = embedding_batch_size.max(1);
+    // An external search model asks for a batch per request (ADR-56); the
+    // built-in models ask for one, which keeps their calls as they were.
+    let batch_size = embedding_batch_size.max(embedder.preferred_batch_size());
     let mut embedding_padded_tokens = 0;
     let embedding_started = Instant::now();
     let mut new_vectors = Vec::with_capacity(texts_to_embed.len());

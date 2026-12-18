@@ -353,6 +353,7 @@ fn model_setup_status_result(state: &AppState) -> crate::mcp::results::ModelSetu
             model: crate::model_setup::NOMIC_MODEL_ID,
             notice: "Nomic is the fallback if you decline Gemma. It supports English only and still provides solid search, but Gemma performed better in Hatchdoor's tests, including English searches. Nomic uses about 1.3 GB of RAM while indexing; Gemma uses about 0.5 GB.".to_string(),
         },
+        external_search_model: state.model_setup.external_report(),
     }
 }
 

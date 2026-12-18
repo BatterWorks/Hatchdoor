@@ -15,6 +15,7 @@ import {
   ContextualHelpLink,
   type ContextualHelp,
 } from "../help";
+import type { ExternalSearchModel } from "../../startup/useStartupStatus";
 import type { LastAgentConnection, VaultSummary } from "../../types";
 import {
   discardHeldDraft,
@@ -366,6 +367,8 @@ export function SettingsPage({
   const [usageReport, setUsageReport] = useState<UsageReportStatus | null>(
     null,
   );
+  const [externalSearchModel, setExternalSearchModel] =
+    useState<ExternalSearchModel | null>(null);
   const [active, setActive] = useState<SectionId>("notes");
   const [showDrafts, setShowDrafts] = useState(false);
   const [heldDrafts, setHeldDrafts] = useState<HeldDraft[]>(() =>
@@ -402,9 +405,11 @@ export function SettingsPage({
       settings: Setting[];
       last_agent?: LastAgentConnection | null;
       usage_report?: UsageReportStatus;
+      external_search_model?: ExternalSearchModel;
     };
     setSettings(payload.settings);
     setLastAgent(payload.last_agent ?? null);
+    setExternalSearchModel(payload.external_search_model ?? null);
     setUsageReport(payload.usage_report ?? null);
     setDrafts({});
     setErrors({});
@@ -912,6 +917,18 @@ export function SettingsPage({
                           formatWhen(lastAgent.connected_at) ?? "just now"
                         }`
                       : "No agent has connected yet"}
+                  </p>
+                ) : null}
+                {/* Set in .env only (ADR-56), so a line, not a row: there is
+                    nothing here to edit, and no line for a built-in model. */}
+                {active === "notes" && externalSearchModel ? (
+                  <p
+                    className="settings-sec-blurb"
+                    data-testid="external-search-model"
+                  >
+                    Search model: {externalSearchModel.model} at{" "}
+                    <code>{externalSearchModel.address}</code>, set in{" "}
+                    <code>.env</code>. {externalSearchModel.note}
                   </p>
                 ) : null}
               </div>

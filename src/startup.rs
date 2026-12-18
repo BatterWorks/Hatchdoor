@@ -217,6 +217,13 @@ pub struct StartupTracker {
     /// and the model is loading, so a reader can tell a slow load from a
     /// download that has stopped moving (#642).
     model_loading: Arc<AtomicBool>,
+    /// While the phase is `Downloading` for an external search model:
+    /// `Some`, holding why the server has not answered yet, if it has
+    /// failed to (ADR-56).
+    connecting: Arc<Mutex<Option<Option<String>>>>,
+    /// The external search model, when the operator named one. Set once at
+    /// startup and reported on every status.
+    external: Arc<std::sync::OnceLock<crate::model_setup::ExternalSearchModelReport>>,
 }
 
 impl StartupTracker {
@@ -225,7 +232,31 @@ impl StartupTracker {
             runtime,
             pass: Arc::default(),
             model_loading: Arc::default(),
+            connecting: Arc::default(),
+            external: Arc::default(),
         }
+    }
+
+    /// Report the external search model on every status from now on.
+    pub fn set_external_search_model(&self, report: crate::model_setup::ExternalSearchModelReport) {
+        let _ = self.external.set(report);
+    }
+
+    fn set_connecting_state(&self, state: Option<Option<String>>) {
+        *self
+            .connecting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// An external search model is being reached, the setup screen's
+    /// `connect` step. `message` says why the last attempt failed, while it
+    /// keeps trying.
+    pub fn set_connecting(&self, model: &'static str, message: Option<String>) {
+        self.restart_pass();
+        self.model_loading.store(false, Ordering::Release);
+        self.set_connecting_state(Some(message));
+        self.runtime.set_downloading(model, None, None);
     }
 
     pub fn terms_required() -> Self {
@@ -280,6 +311,7 @@ impl StartupTracker {
     ) {
         self.restart_pass();
         self.model_loading.store(false, Ordering::Release);
+        self.set_connecting_state(None);
         self.runtime
             .set_downloading(model, downloaded_bytes, total_bytes);
     }
@@ -289,6 +321,7 @@ impl StartupTracker {
     /// reading's `step` changes.
     pub fn set_model_loading(&self, model: &'static str) {
         self.restart_pass();
+        self.set_connecting_state(None);
         self.runtime.set_downloading(model, None, None);
         self.model_loading.store(true, Ordering::Release);
     }
@@ -458,7 +491,25 @@ impl StartupTracker {
     }
 
     pub fn status(&self) -> StartupStatusResponse {
+        let mut status = self.phase_status();
+        status.external_search_model = self.external.get().cloned();
+        status
+    }
+
+    fn phase_status(&self) -> StartupStatusResponse {
         let snapshot = self.runtime.snapshot();
+        let connecting = self
+            .connecting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let (VaultPhase::Downloading, Some(message)) = (snapshot.phase, connecting) {
+            return StartupStatusResponse {
+                step: Some("connect"),
+                model: snapshot.model,
+                ..StartupStatusResponse::simple("downloading", message)
+            };
+        }
         match snapshot.phase {
             VaultPhase::TermsRequired => StartupStatusResponse::simple("terms_required", None),
             VaultPhase::Downloading => StartupStatusResponse {
@@ -480,6 +531,7 @@ impl StartupTracker {
                 percent: download_percent(snapshot.downloaded_bytes, snapshot.total_bytes),
                 eta_seconds: None,
                 message: None,
+                external_search_model: None,
             },
             VaultPhase::Validating | VaultPhase::Scanning => {
                 StartupStatusResponse::simple("scanning", None)
@@ -502,6 +554,7 @@ impl StartupTracker {
                     percent: Some(percent),
                     eta_seconds,
                     message: None,
+                    external_search_model: None,
                 }
             }
             VaultPhase::Ready => StartupStatusResponse::simple("ready", None),
@@ -516,7 +569,9 @@ impl StartupTracker {
 pub struct StartupStatusResponse {
     pub state: &'static str,
     /// While `downloading`: `download` while the model's files arrive, then
-    /// `load` once they are on disk and the model is loading. Bytes and
+    /// `load` once they are on disk and the model is loading. For an
+    /// external search model, `connect` while its server is reached, with
+    /// `message` saying why it has not answered yet. Bytes and
     /// percent move only during `download`; a download that stops moving
     /// fails within a minute (#642).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -552,6 +607,10 @@ pub struct StartupStatusResponse {
     pub eta_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// The external search model the operator named, never its key
+    /// (ADR-56). Absent while a built-in model runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_search_model: Option<crate::model_setup::ExternalSearchModelReport>,
 }
 
 impl StartupStatusResponse {
@@ -571,6 +630,7 @@ impl StartupStatusResponse {
             percent: None,
             eta_seconds: None,
             message,
+            external_search_model: None,
         }
     }
 }
@@ -593,6 +653,56 @@ mod tests {
         let status = tracker.status();
         assert_eq!(status.state, "terms_required");
         assert!(status.percent.is_none());
+    }
+
+    #[test]
+    fn an_external_search_model_connects_and_says_why_it_waits() {
+        let tracker = StartupTracker::terms_required();
+        tracker.set_external_search_model(crate::model_setup::ExternalSearchModelReport::new(
+            &crate::embed::ExternalSearchModel::new(
+                "http://gpu:8000/v1",
+                "nomic",
+                Some("sk-1"),
+                "",
+                "",
+            ),
+        ));
+        tracker.set_connecting("nomic", None);
+        let status = serde_json::to_value(tracker.status()).unwrap();
+        assert_eq!(status["state"], "downloading");
+        assert_eq!(status["step"], "connect");
+        assert_eq!(status["model"], "nomic");
+        assert_eq!(status["external_search_model"]["model"], "nomic");
+        assert_eq!(
+            status["external_search_model"]["address"],
+            "http://gpu:8000/v1"
+        );
+        assert!(!status.to_string().contains("sk-1"));
+        assert_eq!(tracker.model_setup_hold(), Some(ModelSetupHold::Preparing));
+
+        tracker.set_connecting(
+            "nomic",
+            Some("Can't reach the search model at http://gpu:8000/v1.".into()),
+        );
+        let status = tracker.status();
+        assert_eq!(
+            status.message.as_deref(),
+            Some("Can't reach the search model at http://gpu:8000/v1.")
+        );
+
+        tracker.set_scanning();
+        let status = serde_json::to_value(tracker.status()).unwrap();
+        assert_eq!(status["state"], "scanning");
+        assert_eq!(status["external_search_model"]["model"], "nomic");
+    }
+
+    #[test]
+    fn a_built_in_model_reports_no_external_search_model() {
+        let tracker = StartupTracker::terms_required();
+        tracker.set_downloading("Nomic Embed Text v1.5", None, None);
+        let status = serde_json::to_value(tracker.status()).unwrap();
+        assert_eq!(status["step"], "download");
+        assert!(status.get("external_search_model").is_none());
     }
 
     #[test]

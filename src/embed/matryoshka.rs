@@ -61,11 +61,11 @@ impl Embedder for MatryoshkaEmbedder {
         self.inner.token_count(text, add_special_tokens)
     }
 
-    fn doc_prefix(&self) -> &'static str {
+    fn doc_prefix(&self) -> String {
         self.inner.doc_prefix()
     }
 
-    fn query_prefix(&self) -> &'static str {
+    fn query_prefix(&self) -> String {
         self.inner.query_prefix()
     }
 

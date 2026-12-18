@@ -42,6 +42,24 @@ Hatchdoor reads these once, when it starts. The Compose file already sets most o
 | `HATCHDOOR_DEMO_UMAMI_SCRIPT` | unset | A demo only: the address of the Umami script that counts the demo's visits, such as `https://umami.example.com/script.js`. Needs `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` too. Every page of the demo then loads it, returning visitors included. An `http://` or `https://` address with a host name or IPv4 address and no query; anything else counts nothing and logs one warning at startup. Ignored outside demo mode, so a regular install never loads an outside script. No cookie, no consent prompt. |
 | `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` | unset | A demo only: the website ID Umami gave the site, a UUID. Needs `HATCHDOOR_DEMO_UMAMI_SCRIPT` too; one without the other counts nothing and logs one warning at startup. Ignored outside demo mode. |
 
+## External search model (environment-only)
+
+Off by default. With none of these set, Hatchdoor downloads and runs its own search model, as [[How indexing and search work]] describes. Set the first two to use a search model running on another server instead: any server that speaks the OpenAI embeddings call, such as Lemonade Server, Ollama, llama.cpp's server or a paid cloud API. Hatchdoor then skips the first-run model screen, the Gemma terms and the download. None of these can be set from **Settings** or by an agent; **Settings** shows the model and its address, read-only, under **Notes handling**.
+
+> [!warning] Your notes leave Hatchdoor
+> Every note and every search query is sent to the address you set, which may be another machine or a paid service. Hatchdoor logs a line saying so at every start. Hatchdoor has not tested the external model's search quality and does not vouch for it; it vouches only for its built-in models.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HATCHDOOR_SEARCH_MODEL_URL` | unset | The server's base address in the OpenAI convention, the part before `/embeddings`: `http://localhost:11434/v1` for Ollama, `http://localhost:13305/v1` for Lemonade Server. Hatchdoor posts to `<address>/embeddings`. It must be `http://` or `https://` and must not carry a user name or password. Inside Docker, `localhost` is the Hatchdoor container itself: use the other machine's address, or `host.docker.internal` with `extra_hosts: ["host.docker.internal:host-gateway"]` in `compose.yaml` for a server on the same computer. |
+| `HATCHDOOR_SEARCH_MODEL_NAME` | unset | The model name sent with each request, as the server knows it, such as `nomic-embed-text`. Needed with the address: one without the other stops Hatchdoor at startup with a message naming both. |
+| `HATCHDOOR_SEARCH_MODEL_API_KEY` | unset | Sent as `Authorization: Bearer <key>`, for a server that asks for one. Never shown in **Settings**, logged or stored with the index. |
+| `HATCHDOOR_SEARCH_MODEL_QUERY_PREFIX` | empty | Text put in front of every search query, for a model trained with one, such as `search_query: ` for Nomic Embed Text. Kept exactly as written, trailing space included, so quote it in `.env`. |
+| `HATCHDOOR_SEARCH_MODEL_DOCUMENT_PREFIX` | empty | Text put in front of every piece of a note, such as `search_document: ` for Nomic Embed Text. |
+
+A key or a prefix set without the address is ignored, with one warning at startup. Changing the address, the name or either prefix, or going back to a built-in model by removing them, rebuilds every Vault's index at the next start. While the server cannot be reached, browsing and exact-word search keep working and search by meaning says it is unavailable; [[How to troubleshoot common problems]] covers that.
+
+## Live settings
 ## Live settings
 
 These live in `settings.json`. Leave them out of `.env` to manage them from **Settings** with no restart. A non-empty `.env` value pins that one setting until you remove it from `.env` and restart. Each entry's **Class** says what a change costs: `instant` applies immediately, `reindex` rebuilds each Vault's search index in the background. A `reindex` save asks you to confirm first, then queues one rebuild per Vault that's turned on: each Vault's `search` status reads `stale` while its own rebuild runs, and searching or browsing it keeps working the whole time, answering from the previous index until the new one is ready. Vaults you've turned off aren't touched.

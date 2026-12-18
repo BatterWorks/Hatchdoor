@@ -298,6 +298,8 @@ export function SearchDialog({
     startupStatus?.state === "indexing" ? startupStatus.percent : null;
   const startupFailed = startupStatus?.state === "failed";
   const startupDownloading = startupStatus?.state === "downloading";
+  const startupConnecting =
+    startupStatus?.state === "downloading" && startupStatus.step === "connect";
   const startupDownloadPercent =
     startupStatus?.state === "downloading" &&
     startupStatus.percent !== undefined
@@ -588,9 +590,11 @@ export function SearchDialog({
             percent={startupDownloadPercent}
             keyword={includeContent}
             lead={
-              startupDownloadPercent === null
-                ? "Downloading the search model."
-                : `Downloading the search model (${startupDownloadPercent}%).`
+              startupConnecting
+                ? "Waiting for the search model's server to answer."
+                : startupDownloadPercent === null
+                  ? "Downloading the search model."
+                  : `Downloading the search model (${startupDownloadPercent}%).`
             }
           />
         ) : null}
