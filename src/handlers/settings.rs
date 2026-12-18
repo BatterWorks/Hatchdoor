@@ -686,7 +686,7 @@ mod tests {
                 )),
             ),
         );
-        let external = settings_json(state).await;
+        let external = settings_json(state.clone()).await;
 
         let line = &external["external_search_model"];
         assert_eq!(line["model"], "nomic-embed-text");
@@ -696,6 +696,34 @@ mod tests {
             "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality."
         );
         assert!(!external.to_string().contains("sk-do-not-show"));
+
+        // The usage report preview says `external`, whatever the model choice
+        // file says, and names nothing about the model (ADR-57).
+        let report_of = |settings: &serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(settings["usage_report"]["report"].as_str().unwrap()).unwrap()
+        };
+        let word = |settings: &serde_json::Value| {
+            report_of(settings)["payload"]["data"]["search_model"].clone()
+        };
+        // No earlier choice.
+        assert_eq!(word(&built_in), "none");
+        assert_eq!(word(&external), "external");
+        let text = report_of(&external).to_string();
+        for detail in [
+            "gpu:8000",
+            "nomic-embed-text",
+            "sk-do-not-show",
+            "search_query",
+        ] {
+            assert!(!text.contains(detail), "{detail} in {text}");
+        }
+        // A Gemma choice left over from before the switch.
+        state.model_setup.accept_gemma().unwrap();
+        assert_eq!(word(&settings_json(state.clone()).await), "external");
+        state.model_setup = Arc::new(crate::model_setup::ModelSetup::new(
+            directory.path().join("models"),
+        ));
+        assert_eq!(word(&settings_json(state).await), "gemma");
     }
 
     /// Commit one `Local` Vault definition and activate it in the collection,

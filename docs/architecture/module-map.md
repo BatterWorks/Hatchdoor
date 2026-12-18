@@ -1547,8 +1547,9 @@ and its channel `stable`, only when the `VERSION` build argument names the
 crate's own version, #504), the Vault collection registry (which
 Vaults are enabled and their Git mode), the cache's
 `SqliteCache::snapshot_note_count` (one row count per enabled Vault, never
-its notes), model setup (the chosen model), and `getrandom` for the install
-ID.
+its notes), model setup (the chosen model, and whether an external search
+model is named, which the report calls `external`, ADR-57), and `getrandom`
+for the install ID.
 
 **Coordination paths:** `src/lib.rs`, `src/app_state.rs`, `src/server.rs`,
 `src/runtime_config.rs` (the setting's default), `src/instance_state.rs`
