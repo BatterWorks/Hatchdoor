@@ -590,11 +590,20 @@ impl Build {
     }
 }
 
+/// The search model an install runs. An external search model named in the
+/// environment (ADR-56) takes the place of the built-in choice, whatever the
+/// model choice file says (ADR-57).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchModelInUse {
+    External,
+    BuiltIn(SelectedModel),
+}
+
 /// What the install's current state says, before it is reduced to words and
 /// buckets.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct InstallFacts {
-    search_model: Option<SelectedModel>,
+    search_model: Option<SearchModelInUse>,
     enabled_vaults: usize,
     notes: usize,
     /// The Git mode of each enabled Vault that has a remote.
@@ -611,6 +620,11 @@ impl InstallFacts {
         let registry = state.vault_registry.clone();
         let cache = state.startup_sqlite.clone();
         let model_setup = state.model_setup.clone();
+        // Read here, not in the blocking task, so the fallback below keeps it.
+        let external = model_setup
+            .external()
+            .is_some()
+            .then_some(SearchModelInUse::External);
         let mcp_enabled = setting_on(snapshot, "HATCHDOOR_MCP_ENABLED");
         let mcp_writes = setting_on(snapshot, "HATCHDOOR_MCP_WRITE_ENABLED");
         tokio::task::spawn_blocking(move || {
@@ -622,7 +636,10 @@ impl InstallFacts {
                 _ => Vec::new(),
             };
             Self {
-                search_model: Some(model_setup.selected()),
+                // The choice file is read only when no external model is named.
+                search_model: Some(
+                    external.unwrap_or_else(|| SearchModelInUse::BuiltIn(model_setup.selected())),
+                ),
                 enabled_vaults: enabled.len(),
                 // A Vault with nothing indexed yet counts no notes.
                 notes: enabled
@@ -643,6 +660,7 @@ impl InstallFacts {
         })
         .await
         .unwrap_or_else(|_| Self {
+            search_model: external,
             mcp_enabled,
             mcp_writes,
             ..Self::default()
@@ -661,11 +679,12 @@ fn remote_mode(source: &VaultSource) -> Option<VaultGitMode> {
     }
 }
 
-fn search_model_word(model: Option<SelectedModel>) -> &'static str {
+fn search_model_word(model: Option<SearchModelInUse>) -> &'static str {
     match model {
-        Some(SelectedModel::Gemma) => "gemma",
-        Some(SelectedModel::Nomic) => "nomic",
-        Some(SelectedModel::TermsRequired) | None => "none",
+        Some(SearchModelInUse::External) => "external",
+        Some(SearchModelInUse::BuiltIn(SelectedModel::Gemma)) => "gemma",
+        Some(SearchModelInUse::BuiltIn(SelectedModel::Nomic)) => "nomic",
+        Some(SearchModelInUse::BuiltIn(SelectedModel::TermsRequired)) | None => "none",
     }
 }
 
@@ -1423,7 +1442,7 @@ mod tests {
     #[test]
     fn the_report_for_a_known_state_is_exactly_this() {
         let facts = InstallFacts {
-            search_model: Some(SelectedModel::Gemma),
+            search_model: Some(SearchModelInUse::BuiltIn(SelectedModel::Gemma)),
             enabled_vaults: 2,
             notes: 1_234,
             remote_modes: vec![VaultGitMode::TwoWay],
@@ -1520,11 +1539,19 @@ mod tests {
     }
 
     #[test]
-    fn the_search_model_is_one_of_three_words() {
-        assert_eq!(search_model_word(Some(SelectedModel::Gemma)), "gemma");
-        assert_eq!(search_model_word(Some(SelectedModel::Nomic)), "nomic");
+    fn the_search_model_is_one_of_four_words() {
+        let word = |model| search_model_word(Some(model));
+        assert_eq!(word(SearchModelInUse::External), "external");
         assert_eq!(
-            search_model_word(Some(SelectedModel::TermsRequired)),
+            word(SearchModelInUse::BuiltIn(SelectedModel::Gemma)),
+            "gemma"
+        );
+        assert_eq!(
+            word(SearchModelInUse::BuiltIn(SelectedModel::Nomic)),
+            "nomic"
+        );
+        assert_eq!(
+            word(SearchModelInUse::BuiltIn(SelectedModel::TermsRequired)),
             "none"
         );
         assert_eq!(search_model_word(None), "none");
