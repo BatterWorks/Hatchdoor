@@ -70,13 +70,16 @@ export function StartupGate({
   const termsRequired = status?.state === "terms_required";
   const downloading = status?.state === "downloading" ? status : null;
   const loading = downloading?.step === "load";
+  const connecting = downloading?.step === "connect";
   const percent = downloading?.percent ?? 0;
   const progressLabel =
     downloading?.percent !== undefined
       ? `${percent}% of model download complete`
       : loading
         ? "Loading the search model"
-        : "Measuring the vault";
+        : connecting
+          ? "Connecting to the search model"
+          : "Measuring the vault";
 
   return (
     <div className="startup-shell">
@@ -176,9 +179,11 @@ export function StartupGate({
                 ? "Waiting for Hatchdoor to respond…"
                 : loading
                   ? `Loading ${downloading?.model ?? "the search model"}. Your vault stays locked until setup is complete.`
-                  : downloading
-                    ? `Downloading ${downloading.model ?? "the search model"}. Your vault stays locked until setup is complete.`
-                    : "Scanning notes and measuring the work ahead…"}
+                  : connecting
+                    ? "Connecting to the external search model set in .env. Your vault stays locked until it answers."
+                    : downloading
+                      ? `Downloading ${downloading.model ?? "the search model"}. Your vault stays locked until setup is complete.`
+                      : "Scanning notes and measuring the work ahead…"}
             </p>
 
             <div
@@ -200,17 +205,21 @@ export function StartupGate({
                   ? `${percent}%`
                   : loading
                     ? "Loading"
-                    : downloading
-                      ? "Downloading"
-                      : "Scanning"}
+                    : connecting
+                      ? "Connecting"
+                      : downloading
+                        ? "Downloading"
+                        : "Scanning"}
               </strong>
               <span>
                 {loading
                   ? "Download complete"
-                  : formatDownload(
-                      downloading?.downloaded_bytes,
-                      downloading?.total_bytes,
-                    )}
+                  : connecting
+                    ? (downloading?.message ?? "Waiting for its first answer")
+                    : formatDownload(
+                        downloading?.downloaded_bytes,
+                        downloading?.total_bytes,
+                      )}
               </span>
             </div>
           </>

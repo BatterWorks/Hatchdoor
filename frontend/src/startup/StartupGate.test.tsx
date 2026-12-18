@@ -261,6 +261,33 @@ describe("StartupGate's How does this work? link (#423)", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
+  it("waits for an external search model without naming its server", () => {
+    renderGate({
+      status: {
+        state: "downloading",
+        step: "connect",
+        model: "the external search model",
+        message:
+          "The external search model has not answered yet. Hatchdoor keeps trying; the log and get_model_setup_status say why.",
+      },
+    });
+
+    expect(
+      screen.getByText(
+        "Connecting to the external search model set in .env. Your vault stays locked until it answers.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/has not answered yet\. Hatchdoor keeps trying/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", {
+        name: "Connecting to the search model",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Gemma/)).not.toBeInTheDocument();
+  });
+
   it("tells a finished download that is loading apart from a download (#642)", () => {
     renderGate({
       status: {

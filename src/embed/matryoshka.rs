@@ -61,12 +61,24 @@ impl Embedder for MatryoshkaEmbedder {
         self.inner.token_count(text, add_special_tokens)
     }
 
-    fn doc_prefix(&self) -> &'static str {
+    fn doc_prefix(&self) -> String {
         self.inner.doc_prefix()
     }
 
-    fn query_prefix(&self) -> &'static str {
+    fn query_prefix(&self) -> String {
         self.inner.query_prefix()
+    }
+
+    fn preferred_batch_size(&self) -> usize {
+        self.inner.preferred_batch_size()
+    }
+
+    fn waits_for_server(&self) -> bool {
+        self.inner.waits_for_server()
+    }
+
+    fn last_failure_was_server_wide(&self) -> bool {
+        self.inner.last_failure_was_server_wide()
     }
 
     fn document_input(&self, title: &str, heading_path: Option<&str>, body: &str) -> String {

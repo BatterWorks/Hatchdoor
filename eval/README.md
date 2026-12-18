@@ -60,6 +60,26 @@ dimension. `run`, `rerank`, `hybrid`, and `compare` refuse a missing or
 mismatched stamp; rebuild the disposable cache with the same model, dimension,
 and document representation before querying it.
 
+## Evaluate an external search model
+
+`--model External` builds and queries with the external search model the
+`HATCHDOOR_SEARCH_MODEL_*` variables name, as the server reads them (ADR-56):
+`HATCHDOOR_SEARCH_MODEL_URL`, `HATCHDOOR_SEARCH_MODEL_NAME`, and the optional
+key and query and document prefixes. The harness asks the server once for the
+vector size. Chunks are cut with the stand-in token count, as on a server, and
+sent 32 to a request. Its numbers describe that one model and setup; ADR-15's
+gate covers the built-in models only.
+
+```
+HATCHDOOR_SEARCH_MODEL_URL=http://127.0.0.1:11434/v1 \
+HATCHDOOR_SEARCH_MODEL_NAME=nomic-embed-text \
+HATCHDOOR_SEARCH_MODEL_QUERY_PREFIX='search_query: ' \
+HATCHDOOR_SEARCH_MODEL_DOCUMENT_PREFIX='search_document: ' \
+cargo run --release --features eval --bin eval -- build --model External --cache data/cache/external.sqlite3
+```
+
+Run `eval run --model External` with the same variables against that cache.
+
 ## Rerank an existing cache
 
 The `rerank` subcommand applies a cross-encoder reranker on top of an existing

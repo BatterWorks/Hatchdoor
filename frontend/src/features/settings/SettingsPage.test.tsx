@@ -223,6 +223,7 @@ function mockPage(
   onPatch?: (updates: Record<string, string>) => void,
   lastAgent: { name: string; connected_at: string } | null = null,
   loadedUsageReport = usageReport(false),
+  externalSearchModel?: { model: string; address: string; note: string },
 ) {
   mockedApiFetch.mockImplementation(async (input, init) => {
     const url = String(input);
@@ -245,6 +246,9 @@ function mockPage(
         settings,
         last_agent: lastAgent,
         usage_report: loadedUsageReport,
+        ...(externalSearchModel
+          ? { external_search_model: externalSearchModel }
+          : {}),
       });
     if (url === "/api/v1/vaults")
       return json({
@@ -463,6 +467,34 @@ describe("SettingsPage", () => {
     expect(await screen.findByTestId("last-agent")).toHaveTextContent(
       "Claude Code connected 2 minutes ago",
     );
+  });
+
+  it("names an external search model under Notes handling, read-only", async () => {
+    mockPage([vault("Field notes")], undefined, null, usageReport(false), {
+      model: "nomic-embed-text",
+      address: "http://gpu:8000/v1",
+      note: "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality.",
+    });
+    renderSettingsPage();
+
+    expect(
+      await screen.findByTestId("external-search-model"),
+    ).toHaveTextContent(
+      "Search model: nomic-embed-text at http://gpu:8000/v1, set in .env. Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality.",
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Agent access/ }),
+    );
+    expect(screen.queryByTestId("external-search-model")).toBeNull();
+  });
+
+  it("shows no search model line for a built-in model", async () => {
+    mockPage();
+    renderSettingsPage();
+    expect(
+      await screen.findByRole("heading", { name: /Notes handling/ }),
+    ).toBeVisible();
+    expect(screen.queryByTestId("external-search-model")).toBeNull();
   });
 
   it("shows the last agent only under Agent access", async () => {

@@ -13,6 +13,7 @@ Find what you are seeing in the list below and jump to its section. Each section
 - Your agent cannot connect, or gets "not found", "unauthorized" or "forbidden": [[#An agent can't connect over MCP]]
 - Your agent cannot download or upload a file: [[#An agent can't download or upload a file]]
 - The search model will not download: [[#Model download is stuck or failed]]
+- You set an external search model and Hatchdoor waits for it, or search by meaning says it is unavailable: [[#The external search model can't be reached]]
 - Notes are missing, or not showing up in the sidebar or in search: [[#Notes are missing or not showing up]]
 - A Vault shows an error, says "waiting", or never finishes indexing: [[#A Vault won't index or stays in a bad state]]
 - "Permission denied", or you can read notes but not edit them: [[#Permission denied reading or writing the Vault]]
@@ -34,6 +35,8 @@ Fix: with the shipped `compose.yaml` that file is `data/state/new-web-token.env`
 > Docker restarts Hatchdoor after each refusal. Every attempt keeps the token already saved in the file, so it does not matter when you copy it. If the log says Hatchdoor could not save a token, the state folder is not writable by user `65532`: see step 3 of [[Install Hatchdoor with Docker Compose]], or set any long random value, such as the output of `openssl rand -hex 32`, as `HATCHDOOR_WEB_BEARER_TOKEN` in `.env` yourself.
 
 If the log says `HATCHDOOR_MCP_ENABLED is set but HATCHDOOR_MCP_BEARER_TOKEN is missing`, you turned on agent access in `.env` without giving it a password. Either add `HATCHDOOR_MCP_BEARER_TOKEN` to `.env`, or remove `HATCHDOOR_MCP_ENABLED` from `.env` and turn agent access on in **Settings** instead (see [[Connect your agent]]), which is the usual way.
+
+If the log names `HATCHDOOR_SEARCH_MODEL_URL` or `HATCHDOOR_SEARCH_MODEL_NAME`, the external search model settings in `.env` cannot be used: one is set without the other, the address does not start with `http://` or `https://`, or it carries a user name and password. The message says which. Fix the line it names, or remove both to use the built-in search model. See [[Settings and environment variables reference#External search model (environment-only)]].
 
 If the log says `This install still has the single-Vault setup of Hatchdoor 2.4.x or earlier`, the install is too old to upgrade straight to this version. Hatchdoor stops rather than open on an empty screen that would look like lost notes. Nothing was changed. Fix: run a 2.5.0 to 2.7.x image once, which moves your Vault into the Vault list, then upgrade to this version again.
 
@@ -98,7 +101,19 @@ Before every load, Hatchdoor checks each model file against a fingerprint it shi
 Two related, more specific errors:
 
 - **`409`, "Gemma terms must be accepted or declined first."**: you tried to retry before choosing a model at all. Accept or decline Gemma first.
-- **`409`, "The running search model cannot be changed until Hatchdoor restarts."`**: a model is already active, and Hatchdoor cannot switch models while it runs. Restart the instance if you need a different model.
+- **`409`, "The running search model cannot be changed until Hatchdoor restarts."`**: a model is already active, and Hatchdoor cannot switch models while it runs. Restart the instance if you need a different model. With an external search model set in `.env`, Accept, Decline and **Retry setup** always answer this: the model comes from `.env`, not from a choice.
+
+## The external search model can't be reached
+
+This applies only when `HATCHDOOR_SEARCH_MODEL_URL` is set in `.env`. Hatchdoor then sends every note and search to that server, so search by meaning needs it to be up.
+
+- **On the first start with that model**, or after changing its address, name or prefixes, Hatchdoor waits at the setup screen saying **Connecting**. It tries again every 10 seconds, so nothing needs restarting once the server answers. The setup screen and `GET /api/startup-status` need no sign-in, so they do not say why it waits; the log does, and so does `get_model_setup_status` under `external_search_model.waiting_because`: "Can't reach the search model at http://…", or the server's own answer (`HTTP 401` for a wrong key, `HTTP 404` for a wrong model name or a wrong address).
+- **On a later start**, Hatchdoor gives the server 5 seconds to answer, then opens without it: browsing and Keyword search work while the server is down.
+- **While running**, a search by meaning answers `search_unavailable`, naming the address, and Keyword search keeps answering. A Vault being indexed stops embedding, publishes nothing half-built, and tries again on its own every few minutes for as long as the server stays down; the Vault keeps answering from its previous index meanwhile. A wrong key, model name or address stops indexing the same way, but retries only a few times: fix the setting and restart. A single note the server refuses on its own (too long, say) is skipped and tried again at the next index, as with a built-in model.
+
+Fix: check that the server is running and that the computer running Hatchdoor can reach it. Inside Docker, `localhost` is the Hatchdoor container itself, not your computer: see the address row in [[Settings and environment variables reference#External search model (environment-only)]]. Hatchdoor never falls back to a built-in model on its own. To go back to one, remove the `HATCHDOOR_SEARCH_MODEL_*` lines from `.env` and restart; every Vault's index is then rebuilt.
+
+If search works but finds poor matches, the model's quality is the likely cause: Hatchdoor has not tested it. Check that the query and document prefixes match what the model's documentation asks for, and note that a server that changes the model behind the same name is not detected unless the vector size changes. A change of size makes search by meaning fail until the next start, which notices it and rebuilds every index. After a change of the same size, use **Rebuild index** on each Vault.
 
 ## Notes are missing or not showing up
 

@@ -45,6 +45,14 @@ Nothing jumps the queue. A paused Vault goes behind every Vault already waiting,
 
 While a Vault waits, its `index_turn` is `waiting` and the sidebar shows **waiting** where it would otherwise show it indexing; see [[Vault lifecycle states]]. Its search keeps answering from whatever it already had. The time left on the **All Vaults** row counts only embedding, so it does not tick down while the Vault waits.
 
+## The search model
+
+The search model turns each piece of a note, and each search, into a list of numbers that Semantic search compares. By default Hatchdoor downloads one and runs it itself: EmbeddingGemma, or Nomic Embed Text v1.5 for someone who declines Gemma's terms. Those are the models Hatchdoor's search quality was measured with, along with the way it cuts notes into pieces of about 800 tokens.
+
+An operator can name an **external search model** instead, in `.env` only: a model running on another server that speaks the OpenAI embeddings call, such as Lemonade Server or Ollama. Hatchdoor then sends every note and every search query to that server, and does not vouch for its quality, because it was never measured here. The model's own tokenizer is not available to Hatchdoor, so it counts tokens with an estimate that never counts fewer than the Gemma tokenizer would, and the pieces come out somewhat shorter than with a built-in model. A model that accepts fewer than about 1,000 tokens per input may still have long pieces cut short by its server. Every vector that comes back is scaled to length 1, and an answer with the wrong number of vectors or numbers is refused rather than stored. [[Settings and environment variables reference#External search model (environment-only)]] lists the settings.
+
+An instance uses one search model at a time. Changing it, between built-in models, between external ones, or from one kind to the other, rebuilds every Vault's index. For an external model the index remembers the address, the model name, both prefixes and the vector size, never the key; it cannot tell when a server swaps the model behind the same name, unless the vector size changes, which each start checks.
+
 ## Two search modes, not one fused "hybrid" search
 
 Hatchdoor has two search modes, **Semantic** (the default) and **Keyword**, and you choose between them. It never blends the two into one ranking.
