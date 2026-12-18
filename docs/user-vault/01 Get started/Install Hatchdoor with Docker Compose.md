@@ -124,6 +124,8 @@ Open `http://localhost:42824` in your browser and enter the web token. Hatchdoor
 
 Hatchdoor downloads the model you chose, which can take a few minutes, and keeps it in the `models` folder so it never downloads it again.
 
+If you already run a model server such as Lemonade Server or Ollama, you can name it in `.env` instead, and Hatchdoor skips this step and the download. Every note and every search is then sent to that server, and Hatchdoor has not tested its search quality: see [[Settings and environment variables reference#External search model (environment-only)]].
+
 A fresh install has no Vaults yet, so there is nothing to index. Once the model is ready, Hatchdoor opens the **Set up Hatchdoor** checklist. Continue with [[Connect your first Vault]].
 
 ## Optional: expose Hatchdoor to your LAN
