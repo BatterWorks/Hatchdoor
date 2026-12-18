@@ -134,6 +134,11 @@ async fn dispatch_tools_call(
                 // after a model was chosen is retried from the web app, which
                 // keeps that model; a terms tool would switch it (#775).
                 let notice = match hold {
+                    crate::startup::ModelSetupHold::Preparing
+                        if state.model_setup.external().is_some() =>
+                    {
+                        EXTERNAL_MODEL_PREPARING_NOTICE
+                    }
                     crate::startup::ModelSetupHold::Preparing => MODEL_PREPARING_NOTICE,
                     crate::startup::ModelSetupHold::Failed
                         if state.model_setup.selected()
@@ -230,6 +235,10 @@ const MODEL_CHOICE_NOTICE: &str = "Hatchdoor is still being set up. Use get_mode
 /// A tool's answer while the chosen model downloads, or is checked and
 /// loaded after a restart. It names no terms tool: there is nothing to
 /// choose, only to wait for (#762).
+/// The same wait as [`MODEL_PREPARING_NOTICE`] for an external search model
+/// (ADR-56), whose server may stay away for any length of time.
+const EXTERNAL_MODEL_PREPARING_NOTICE: &str = "Hatchdoor is waiting for its external search model's server to answer. Retry this call later; get_model_setup_status says why it is waiting.";
+
 const MODEL_PREPARING_NOTICE: &str = "Hatchdoor's search model is downloading or loading. Retry this call in a moment: after a restart this takes a few seconds, a first download a few minutes. get_model_setup_status shows the progress.";
 
 /// A tool's answer after setup failed on an instance whose model is
@@ -353,7 +362,12 @@ fn model_setup_status_result(state: &AppState) -> crate::mcp::results::ModelSetu
             model: crate::model_setup::NOMIC_MODEL_ID,
             notice: "Nomic is the fallback if you decline Gemma. It supports English only and still provides solid search, but Gemma performed better in Hatchdoor's tests, including English searches. Nomic uses about 1.3 GB of RAM while indexing; Gemma uses about 0.5 GB.".to_string(),
         },
-        external_search_model: state.model_setup.external_report(),
+        external_search_model: state.model_setup.external_report().map(|report| {
+            crate::model_setup::ExternalSearchModelReport {
+                waiting_because: state.startup.connect_failure(),
+                ..report
+            }
+        }),
     }
 }
 

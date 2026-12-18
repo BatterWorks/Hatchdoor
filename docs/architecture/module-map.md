@@ -231,13 +231,16 @@ that production inventory are still checked for stale paths and duplicates.
   a message naming the settings, never a value; a key or prefix without a URL
   is a warning `server.rs` logs. `ModelSetup::with_external` carries the model
   for the process's life, and `external_report` is what Settings, the startup
-  status and `get_model_setup_status` show. `server.rs` logs the one line that
-  says where note text goes, skips the terms and the download, and
-  `spawn_external_model_startup` holds the model-setup claim for good, so an
-  accept, decline or retry answers as a change of the running model. It reuses
-  the dimension a matching stored identity records, or asks the server every
-  `EXTERNAL_CONNECT_RETRY_EVERY` while `StartupTracker::set_connecting` shows
-  the `connect` step and why it waits, ending on shutdown.
+  and `get_model_setup_status` show (the startup status needs no token and
+  names neither the model nor its server). `server.rs` logs the one line that
+  says where note text goes and skips the terms and the download;
+  `select_model_and_start`, `spawn_model_startup` and the retry route refuse
+  while an external model is named, so nothing replaces it.
+  `connect_external_search_model` asks the server for up to
+  `EXTERNAL_LATER_START_CHECK` when a stored identity matches and otherwise
+  reuses its dimension, or asks every `EXTERNAL_CONNECT_RETRY_EVERY` while
+  `StartupTracker::set_connecting`/`set_connect_waiting` show the `connect`
+  step, keeping the reason for `connect_failure`, ending on shutdown.
 - `config.rs` reads `HATCHDOOR_DEMO_UMAMI_SCRIPT` and
   `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` through `DemoAnalytics::from_settings`
   only in demo mode (ADR-55, #823): both or neither, a plain `http(s)`
@@ -2931,12 +2934,13 @@ and embedder identity/dimensions.
   one exception (ADR-50, ADR-52): a cache on a version `migrate.rs` has a step from
   (back to the latest release's) is left alone at open and migrated right
   after `reset_if_embedder_changed`
-  has found the same embedder identity. A cache with no stored identity whose
-  vector tables (`vector_dimension`) are not the model's size is rebuilt at
-  the model's size, since a cache opens at 768 before the model is known
-  (ADR-56). An Index build asks the embedder for its `preferred_batch_size`
-  and, for an embedder that `stops_the_build_on_failure`, returns the first
-  failed call's error instead of skipping the note, so nothing is published. Runtime composition calls
+  has found the same embedder identity. A cache whose identity did not change
+  but whose vector tables (`vector_dimension`) are not the model's size,
+  which in practice means one with no stored identity, since a cache opens at
+  768 before the model is known, is rebuilt at the model's size (ADR-56). An
+  Index build asks the embedder for its `preferred_batch_size` and, when
+  `last_failure_was_server_wide` after a failed call, returns that error
+  instead of skipping the note, so nothing is published. Runtime composition calls
   `prepare_for_embedder` when a model loads and before it installs it, so no
   search reaches a cache still waiting to migrate. If that call fails, the
   model is installed anyway and semantic search reports `search_unavailable`
@@ -3162,12 +3166,16 @@ and evaluation-only checks when retrieval semantics change.
 `MatryoshkaEmbedder`, `StubEmbedder`, and contextual-document formatting.
 `Embedder`'s prefixes are owned `String`s, because an external search model's
 are the operator's text; `preferred_batch_size` (1 for the built-in models, so
-their calls are unchanged), `waits_for_server` and `stops_the_build_on_failure`
-default to the built-in behaviour. `RuntimeEmbedder` reports its installed
+their calls are unchanged), `waits_for_server` and
+`last_failure_was_server_wide` default to the built-in behaviour;
+`MatryoshkaEmbedder` forwards all three. `RuntimeEmbedder` reports its installed
 model's dimension (768 while empty) and takes an external search model through
 `set_external`, which reads that model's own prefixes. `ExternalSearchModel`
 and `ExternalEmbedder` (ADR-56) speak the OpenAI embeddings call over `ureq`,
-32 texts a request, normalise every vector, refuse a wrong count or dimension,
+32 texts a request, with a 10-second connect timeout, normalise every vector,
+refuse a wrong count or dimension, sort each failure into unreachable (a
+shared flag `waits_for_server` reads), refused settings or one input (a
+thread-local `last_failure_was_server_wide` reads),
 count tokens with `estimate_tokens` (never below the Gemma tokenizer on the
 tested scripts), and keep the key out of `Debug`, every message and the
 identity, which hashes the address, name and prefixes and ends in the
@@ -5056,8 +5064,8 @@ the server's `error` sentence or a connection sentence, without throwing
 and `SearchDialog` under its **Retry setup** block (`modelSetupError`,
 threaded through `App.tsx`'s `VaultWorkspace`). The gate reads the status's
 `step` to say "Loading" once the download has finished, and "Connecting",
-with the external search model's address and the server's `message`, for the
-`connect` step (ADR-56). The poll runs once a second while it succeeds;
+with the status's `message`, for the `connect` step, which never names the
+server (ADR-56). The poll runs once a second while it succeeds;
 after a failed or unreachable poll it backs off (`startupPollDelay`: 2s, 4s,
 8s, capped at 30s) and returns to 1s on the first success (#333). Production `App.tsx` resolves Vault discovery
 before enabling this polling, so broken-registry and zero-Vault workspaces
@@ -6595,8 +6603,7 @@ The **Agent access (MCP)** section shows the settings response's read-only
 `last_agent` (`LastAgentConnection` in `frontend/src/types.ts`) as "<name>
 connected <relative time>" through `formatWhen`, or "No agent has connected
 yet" (#426). The **Notes handling** section shows the response's read-only
-`external_search_model` (`ExternalSearchModel`, imported from
-`frontend/src/startup/useStartupStatus.ts`) as one line naming the model, its
+`external_search_model` (`ExternalSearchModel` in `frontend/src/types.ts`) as one line naming the model, its
 address and its note, only when one is set in `.env` (ADR-56, #829). The **Updates** section holds the
 `HATCHDOOR_UPDATE_CHECK_ENABLED` switch, whose help sentence states exactly
 what the daily request sends (#425); the banner itself is the Update banner's.

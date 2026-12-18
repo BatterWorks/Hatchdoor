@@ -658,7 +658,7 @@ impl SqliteCache {
                     // The server's failure, not this note's: the candidate
                     // is never published, and progress already saved stays
                     // for the retry (ADR-56).
-                    Err(error) if embedder.stops_the_build_on_failure() => {
+                    Err(error) if embedder.last_failure_was_server_wide() => {
                         tracing::warn!(slug = %slug, error = %error, "Embedding stopped; the index is not published until the search model answers");
                         return Err(error);
                     }

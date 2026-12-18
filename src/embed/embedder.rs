@@ -8,7 +8,9 @@ use tokenizers::{Tokenizer, models::wordlevel::WordLevel, pre_tokenizers::whites
 /// [`crate::cache::SqliteCache::reset_if_embedder_changed`].
 pub const PENDING_IDENTITY: &str = "model-setup-pending-768";
 
-/// [`RuntimeEmbedder`]'s kind for an external search model.
+/// [`RuntimeEmbedder`]'s kinds: which model's prefixes it answers with.
+const NOMIC_KIND: u8 = 1;
+const GEMMA_KIND: u8 = 2;
 const EXTERNAL_KIND: u8 = 3;
 
 /// In-process text embedder. Loaded once at startup, shared via Arc.
@@ -72,12 +74,14 @@ pub trait Embedder: Send + Sync {
         false
     }
 
-    /// Whether one failed `embed` call stops the whole build instead of
-    /// skipping its note. A built-in model's failure belongs to the note; an
-    /// external search model's belongs to its server, and a build that
-    /// skipped every note would publish a Vault with no vectors as if it
-    /// were searchable (ADR-56 decision 9).
-    fn stops_the_build_on_failure(&self) -> bool {
+    /// Whether the last failed `embed` call on this thread failed for a
+    /// reason every input shares (an external search model's server down or
+    /// refusing the settings, or a changed model) rather than for its own
+    /// input. A build stops on such a failure instead of skipping the note,
+    /// since skipping every note would publish a Vault with no vectors as if
+    /// it were searchable (ADR-56 decision 9). A built-in model's failure
+    /// always belongs to its note.
+    fn last_failure_was_server_wide(&self) -> bool {
         false
     }
 
@@ -113,7 +117,7 @@ impl RuntimeEmbedder {
     pub fn set(&self, embedder: Arc<dyn Embedder>, gemma: bool) {
         *self.inner.write().expect("runtime embedder poisoned") = Some(embedder);
         self.kind.store(
-            if gemma { 2 } else { 1 },
+            if gemma { GEMMA_KIND } else { NOMIC_KIND },
             std::sync::atomic::Ordering::Release,
         );
     }
@@ -170,7 +174,7 @@ impl Embedder for RuntimeEmbedder {
 
     fn doc_prefix(&self) -> String {
         match self.kind.load(std::sync::atomic::Ordering::Acquire) {
-            1 => "search_document: ".to_string(),
+            NOMIC_KIND => "search_document: ".to_string(),
             EXTERNAL_KIND => self.active().map(|e| e.doc_prefix()).unwrap_or_default(),
             _ => String::new(),
         }
@@ -178,8 +182,8 @@ impl Embedder for RuntimeEmbedder {
 
     fn query_prefix(&self) -> String {
         match self.kind.load(std::sync::atomic::Ordering::Acquire) {
-            1 => "search_query: ".to_string(),
-            2 => "task: search result | query: ".to_string(),
+            NOMIC_KIND => "search_query: ".to_string(),
+            GEMMA_KIND => "task: search result | query: ".to_string(),
             EXTERNAL_KIND => self.active().map(|e| e.query_prefix()).unwrap_or_default(),
             _ => String::new(),
         }
@@ -196,9 +200,9 @@ impl Embedder for RuntimeEmbedder {
             .is_ok_and(|embedder| embedder.waits_for_server())
     }
 
-    fn stops_the_build_on_failure(&self) -> bool {
+    fn last_failure_was_server_wide(&self) -> bool {
         self.active()
-            .is_ok_and(|embedder| embedder.stops_the_build_on_failure())
+            .is_ok_and(|embedder| embedder.last_failure_was_server_wide())
     }
 
     fn document_input(&self, title: &str, heading_path: Option<&str>, body: &str) -> String {

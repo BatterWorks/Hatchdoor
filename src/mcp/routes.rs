@@ -3814,7 +3814,7 @@ mod tests {
         );
         state
             .startup
-            .set_external_search_model(crate::model_setup::ExternalSearchModelReport::new(&model));
+            .set_connect_waiting("Can't reach the search model at http://gpu:8000/v1".to_string());
         let body = call_tool(&state, "get_model_setup_status", json!({})).await;
         let content = &body["result"]["structuredContent"];
         assert_eq!(
@@ -3830,8 +3830,21 @@ mod tests {
             crate::model_setup::EXTERNAL_SEARCH_MODEL_NOTE
         );
         assert_eq!(
-            content["state"]["external_search_model"]["model"],
-            "nomic-embed-text"
+            content["external_search_model"]["waiting_because"],
+            "Can't reach the search model at http://gpu:8000/v1"
+        );
+        assert!(content["state"].get("external_search_model").is_none());
+        let notice = call_tool(
+            &state,
+            "search_notes",
+            json!({"scope": "all", "query": "x"}),
+        )
+        .await;
+        assert!(
+            notice
+                .to_string()
+                .contains("external search model's server"),
+            "{notice}"
         );
         assert!(!body.to_string().contains("sk-do-not-show"));
     }

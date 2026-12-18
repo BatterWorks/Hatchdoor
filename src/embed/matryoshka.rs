@@ -69,6 +69,18 @@ impl Embedder for MatryoshkaEmbedder {
         self.inner.query_prefix()
     }
 
+    fn preferred_batch_size(&self) -> usize {
+        self.inner.preferred_batch_size()
+    }
+
+    fn waits_for_server(&self) -> bool {
+        self.inner.waits_for_server()
+    }
+
+    fn last_failure_was_server_wide(&self) -> bool {
+        self.inner.last_failure_was_server_wide()
+    }
+
     fn document_input(&self, title: &str, heading_path: Option<&str>, body: &str) -> String {
         self.inner.document_input(title, heading_path, body)
     }

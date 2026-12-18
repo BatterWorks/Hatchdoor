@@ -868,6 +868,10 @@ async fn decline_gemma_handler(State(state): State<AppState>) -> Response {
 }
 
 async fn retry_model_setup_handler(State(state): State<AppState>) -> Response {
+    // The model comes from the environment, and its start never gives up.
+    if state.model_setup.external().is_some() {
+        return model_setup_conflict();
+    }
     match state.model_setup.selected() {
         selected @ (SelectedModel::Gemma | SelectedModel::Nomic) => {
             if spawn_model_startup(state, selected) {
@@ -919,7 +923,10 @@ pub(crate) fn select_model_and_start(
     state: AppState,
     selected: SelectedModel,
 ) -> Result<(), ModelChoiceError> {
-    if !claim_model_setup(&state) {
+    // An external search model named in the environment is the running
+    // model for the life of the process (ADR-56); the claim alone would
+    // let a choice replace it once startup has settled.
+    if state.model_setup.external().is_some() || !claim_model_setup(&state) {
         return Err(ModelChoiceError::AlreadyActive);
     }
 
@@ -947,7 +954,7 @@ fn claim_model_setup(state: &AppState) -> bool {
 }
 
 pub(crate) fn spawn_model_startup(state: AppState, selected: SelectedModel) -> bool {
-    if !claim_model_setup(&state) {
+    if state.model_setup.external().is_some() || !claim_model_setup(&state) {
         return false;
     }
     spawn_claimed_model_startup(state, selected);
@@ -1083,25 +1090,30 @@ fn spawn_claimed_model_startup(state: AppState, selected: SelectedModel) {
 /// that has not answered (ADR-56).
 const EXTERNAL_CONNECT_RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long a later start waits for the external search model's server to
+/// confirm the dimension the index was built with, before it starts on the
+/// stored one without the server.
+const EXTERNAL_LATER_START_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Start the external search model the operator named (ADR-56) in place of
-/// a built-in one: no licence gate and no download. It holds the one model
-/// setup claim for the life of the process, so a Gemma choice or a retry
-/// made meanwhile is refused as a change of the running model.
-fn spawn_external_model_startup(state: AppState, model_name: &'static str) {
+/// a built-in one: no licence gate and no download. A Gemma choice or a
+/// retry is refused while one is named (`select_model_and_start`,
+/// `spawn_model_startup`), so nothing replaces it.
+fn spawn_external_model_startup(state: AppState) {
     let Some(model) = state.model_setup.external().cloned() else {
         return;
     };
     if !claim_model_setup(&state) {
         return;
     }
-    state.startup.set_connecting(model_name, None);
+    state.startup.set_connecting();
     tokio::spawn(async move {
         let Some(embedder) = connect_external_search_model(
             state.startup_sqlite.clone(),
             model,
             state.startup.clone(),
-            model_name,
             EXTERNAL_CONNECT_RETRY_EVERY,
+            EXTERNAL_LATER_START_CHECK,
             state.shutdown.clone(),
         )
         .await
@@ -1114,16 +1126,18 @@ fn spawn_external_model_startup(state: AppState, model_name: &'static str) {
 }
 
 /// The external search model, ready to embed. A cache whose stored identity
-/// is this model's gives its dimension, so a later start serves browsing and
-/// keyword search without the server. Otherwise the server is asked, every
-/// `retry_every` until it answers, while the setup screen says why it waits.
-/// `None` when the process shuts down first.
+/// is this model's gives its dimension: the server is asked once, for up to
+/// `later_start_check`, whether the model still has it (a new dimension then
+/// rebuilds the index), and without an answer the start goes on with the
+/// stored one, so browsing and keyword search work while the server is
+/// down. Otherwise the server is asked every `retry_every` until it answers,
+/// while the setup screen waits. `None` when the process shuts down first.
 async fn connect_external_search_model(
     sqlite: Arc<SqliteCache>,
     model: ExternalSearchModel,
     tracker: StartupTracker,
-    model_name: &'static str,
     retry_every: std::time::Duration,
+    later_start_check: std::time::Duration,
     shutdown: crate::app_state::ShutdownSignal,
 ) -> Option<Arc<ExternalEmbedder>> {
     let stored = tokio::task::spawn_blocking(move || sqlite.stored_embedder_identity())
@@ -1135,13 +1149,40 @@ async fn connect_external_search_model(
         .as_deref()
         .and_then(|stored| model.dimension_from_identity(stored))
     {
-        info!(
-            model = model.name(),
-            address = model.url(),
-            dimension,
-            "External search model matches the index; starting without waiting for its server"
-        );
-        return Some(Arc::new(ExternalEmbedder::with_dimension(model, dimension)));
+        let attempt = model.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            ExternalEmbedder::connect_within(attempt, later_start_check)
+        })
+        .await;
+        return Some(Arc::new(match checked {
+            Ok(Ok(embedder)) => {
+                if embedder.embedding_dim() != dimension {
+                    warn!(
+                        model = model.name(),
+                        address = model.url(),
+                        old = dimension,
+                        new = embedder.embedding_dim(),
+                        "External search model now answers with another vector size; the index \
+                         is rebuilt"
+                    );
+                }
+                embedder
+            }
+            Ok(Err(error)) => {
+                warn!("{error}");
+                info!(
+                    model = model.name(),
+                    address = model.url(),
+                    dimension,
+                    "External search model matches the index; starting without its server"
+                );
+                ExternalEmbedder::with_dimension(model, dimension)
+            }
+            Err(error) => {
+                warn!("External search model check failed: {error}");
+                ExternalEmbedder::with_dimension(model, dimension)
+            }
+        }));
     }
     loop {
         let attempt = model.clone();
@@ -1156,14 +1197,11 @@ async fn connect_external_search_model(
                 return Some(Arc::new(embedder));
             }
             Ok(Err(error)) => {
-                warn!("{error}");
-                tracker.set_connecting(
-                    model_name,
-                    Some(format!(
-                        "{error} Hatchdoor tries again every {} seconds.",
-                        retry_every.as_secs().max(1)
-                    )),
+                warn!(
+                    retry_seconds = retry_every.as_secs().max(1),
+                    "{error} Hatchdoor tries again."
                 );
+                tracker.set_connect_waiting(error);
             }
             Err(error) => warn!("External search model check failed: {error}"),
         }
@@ -1563,19 +1601,16 @@ pub async fn run_server() {
     for warning in &config.external_search_model_warnings {
         warn!("{warning}");
     }
-    // ADR-56: the one line that says where note text goes. The name lives
-    // for the whole process, which the startup status's model name needs.
-    let external_model_name: Option<&'static str> =
-        config.external_search_model.as_ref().map(|model| {
-            warn!(
-                model = model.name(),
-                address = model.url(),
-                "External search model in use: every note and every search query is sent to {}. \
-                 Hatchdoor has not tested this model's search quality.",
-                model.url()
-            );
-            &*Box::leak(model.name().to_string().into_boxed_str())
-        });
+    // ADR-56: the one line that says where note text goes.
+    if let Some(model) = &config.external_search_model {
+        warn!(
+            model = model.name(),
+            address = model.url(),
+            "External search model in use: every note and every search query is sent to {}. \
+             Hatchdoor has not tested this model's search quality.",
+            model.url()
+        );
+    }
     let model_setup = Arc::new(
         ModelSetup::new(ModelSetup::default_models_dir())
             .with_external(config.external_search_model.clone()),
@@ -1627,11 +1662,8 @@ pub async fn run_server() {
     }
     let runtime = VaultRuntime::new(config.vault_source.clone());
     let startup = StartupTracker::new(runtime);
-    if let Some(report) = model_setup.external_report() {
-        startup.set_external_search_model(report);
-    }
-    if let Some(model_name) = external_model_name {
-        startup.set_connecting(model_name, None);
+    if model_setup.external().is_some() {
+        startup.set_connecting();
     } else if selected_model == SelectedModel::TermsRequired {
         startup.set_terms_required();
     } else {
@@ -1798,8 +1830,8 @@ pub async fn run_server() {
     // Startup deliberately spawns no watcher of its own: audit findings
     // C01-F02/C01-F03 were detached replacement watchers accumulating from
     // exactly that, with no handle to cancel.
-    if let Some(model_name) = external_model_name {
-        spawn_external_model_startup(state.clone(), model_name);
+    if state.model_setup.external().is_some() {
+        spawn_external_model_startup(state.clone());
     } else if selected_model != SelectedModel::TermsRequired {
         spawn_model_startup(state.clone(), selected_model);
     }
@@ -11966,31 +11998,28 @@ mod tests {
         assert!(store.section::<serde_json::Value>("usage_report").is_none());
     }
 
-    /// An address nothing listens on.
-    fn closed_search_model_address() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{address}/v1")
-    }
-
     #[tokio::test]
     async fn a_later_start_reuses_the_stored_dimension_without_the_server() {
-        let model = ExternalSearchModel::new(&closed_search_model_address(), "m", None, "", "");
+        let model = ExternalSearchModel::new(
+            &crate::embed::external::fake_server::closed_address(),
+            "m",
+            None,
+            "",
+            "",
+        );
         let sqlite = Arc::new(SqliteCache::in_memory(768).expect("cache"));
         sqlite
             .set_metadata("embedder_id", &model.identity(1024))
             .expect("stamp");
-        let tracker = StartupTracker::terms_required();
 
         let embedder = tokio::time::timeout(
             Duration::from_secs(5),
             connect_external_search_model(
                 sqlite,
                 model.clone(),
-                tracker,
-                "m",
+                StartupTracker::terms_required(),
                 Duration::from_secs(60),
+                Duration::from_secs(2),
                 crate::app_state::ShutdownSignal::default(),
             ),
         )
@@ -12003,8 +12032,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_later_start_takes_the_new_dimension_a_server_answers_with() {
+        let server = crate::embed::external::fake_server::FakeServer::answering(vec![1.0; 3]);
+        let model = ExternalSearchModel::new(&server.url, "m", None, "", "");
+        let sqlite = Arc::new(SqliteCache::in_memory(768).expect("cache"));
+        sqlite
+            .set_metadata("embedder_id", &model.identity(2))
+            .expect("stamp");
+
+        let embedder = connect_external_search_model(
+            sqlite,
+            model.clone(),
+            StartupTracker::terms_required(),
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+            crate::app_state::ShutdownSignal::default(),
+        )
+        .await
+        .expect("embedder");
+
+        assert_eq!(embedder.embedding_dim(), 3);
+        assert_ne!(
+            embedder.identity(),
+            model.identity(2),
+            "the index is rebuilt"
+        );
+    }
+
+    #[tokio::test]
     async fn a_first_start_waits_at_the_setup_screen_while_the_server_is_down() {
-        let url = closed_search_model_address();
+        let url = crate::embed::external::fake_server::closed_address();
         let model = ExternalSearchModel::new(&url, "m", Some("sk-hidden"), "", "");
         let sqlite = Arc::new(SqliteCache::in_memory(768).expect("cache"));
         // Another model's index does not give this one a dimension.
@@ -12015,32 +12072,37 @@ mod tests {
             )
             .expect("stamp");
         let tracker = StartupTracker::terms_required();
-        tracker.set_connecting("m", None);
+        tracker.set_connecting();
         let shutdown = crate::app_state::ShutdownSignal::default();
         let task = tokio::spawn(connect_external_search_model(
             sqlite,
             model,
             tracker.clone(),
-            "m",
             Duration::from_millis(50),
+            Duration::from_secs(5),
             shutdown.clone(),
         ));
 
-        let mut message = None;
+        let mut reason = None;
         for _ in 0..100 {
             tokio::time::sleep(Duration::from_millis(20)).await;
-            message = tracker.status().message;
-            if message.is_some() {
+            reason = tracker.connect_failure();
+            if reason.is_some() {
                 break;
             }
         }
-        let message = message.expect("the setup screen says why it waits");
+        let reason = reason.expect("get_model_setup_status can say why it waits");
         assert!(
-            message.contains(&format!("Can't reach the search model at {url}")),
-            "{message}"
+            reason.contains(&format!("Can't reach the search model at {url}")),
+            "{reason}"
         );
-        assert!(!message.contains("sk-hidden"), "{message}");
-        assert_eq!(tracker.status().step, Some("connect"));
+        assert!(!reason.contains("sk-hidden"), "{reason}");
+        let status = tracker.status();
+        assert_eq!(status.step, Some("connect"));
+        assert_eq!(
+            status.message.as_deref(),
+            Some(crate::startup::EXTERNAL_MODEL_WAITING)
+        );
         assert!(!task.is_finished(), "it keeps trying");
 
         shutdown.trigger();
@@ -12073,8 +12135,8 @@ mod tests {
                 Arc::new(SqliteCache::in_memory(768).expect("cache")),
                 model,
                 StartupTracker::terms_required(),
-                "m",
                 Duration::from_millis(20),
+                Duration::from_secs(5),
                 crate::app_state::ShutdownSignal::default(),
             ),
         )
@@ -12084,5 +12146,45 @@ mod tests {
 
         assert_eq!(embedder.embedding_dim(), 3);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// The external search model comes from the environment for the life of
+    /// the process (ADR-56): neither a Gemma choice nor a retry replaces it,
+    /// even once startup has settled and released the setup claim.
+    #[tokio::test]
+    async fn no_model_choice_replaces_an_external_search_model() {
+        let (_app, tmp, mut state) = app_for_tests_with_state();
+        state.model_setup =
+            Arc::new(
+                ModelSetup::new(tmp.path().join("models")).with_external(Some(
+                    ExternalSearchModel::new("http://gpu:8000/v1", "m", None, "", ""),
+                )),
+            );
+        state
+            .model_setup
+            .decline_gemma()
+            .expect("an earlier Nomic choice");
+        state.model_setup_started.store(false, Ordering::Release);
+        let app = build_router(state.clone(), None);
+        for path in [
+            "/api/model/accept-gemma",
+            "/api/model/decline-gemma",
+            "/api/model/retry",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .method("POST")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{path}");
+        }
+        assert!(!spawn_model_startup(state.clone(), SelectedModel::Nomic));
+        assert!(!state.model_setup_started.load(Ordering::Acquire));
     }
 }

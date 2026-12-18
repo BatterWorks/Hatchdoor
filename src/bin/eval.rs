@@ -392,6 +392,11 @@ fn main() -> ExitCode {
             let dim_str = dim
                 .map(|d| d.to_string())
                 .unwrap_or_else(|| "native".to_string());
+            // The build sends at least the model's own batch: 32 for an
+            // external search model, whatever `--batch-size` asked.
+            let batch_size = opts
+                .embedding_batch_size
+                .max(embedder.preferred_batch_size());
             for (k, v) in [
                 ("build_started_at", started_iso.clone()),
                 ("build_finished_at", finished_iso.clone()),
@@ -399,7 +404,7 @@ fn main() -> ExitCode {
                 ("build_max_tokens", opts.chunk.max_tokens.to_string()),
                 ("build_overlap", opts.chunk.overlap_tokens.to_string()),
                 ("build_context", opts.context.to_string()),
-                ("build_batch_size", opts.embedding_batch_size.to_string()),
+                ("build_batch_size", batch_size.to_string()),
                 ("build_dim", dim_str),
             ] {
                 if let Err(e) = sqlite.set_metadata(k, &v) {
@@ -409,10 +414,7 @@ fn main() -> ExitCode {
 
             println!(
                 "build config: max_tokens={} overlap={} batch_size={} context={}",
-                opts.chunk.max_tokens,
-                opts.chunk.overlap_tokens,
-                opts.embedding_batch_size,
-                opts.context
+                opts.chunk.max_tokens, opts.chunk.overlap_tokens, batch_size, opts.context
             );
             println!(
                 "build complete: model={model} cache={} elapsed={:.1}s peak_rss={peak_rss_mb:.1}MB",

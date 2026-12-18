@@ -304,16 +304,20 @@ pub fn external_search_model_from_settings(
         }
         (Some(url), Some(name)) => (url, name),
     };
-    let uri: axum::http::Uri = url.parse().map_err(|_| {
-        format!("{SEARCH_MODEL_URL} must be an http:// or https:// address, such as http://localhost:8000/api/v1.")
-    })?;
+    let not_an_address = || {
+        format!(
+            "{SEARCH_MODEL_URL} must be an http:// or https:// address without a query or fragment, such as http://localhost:11434/v1."
+        )
+    };
+    let uri: axum::http::Uri = url.parse().map_err(|_| not_an_address())?;
     let scheme_ok = uri.scheme_str().is_some_and(|scheme| {
         scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
     });
-    let Some(authority) = uri.authority().filter(|_| scheme_ok) else {
-        return Err(format!(
-            "{SEARCH_MODEL_URL} must be an http:// or https:// address, such as http://localhost:8000/api/v1."
-        ));
+    // Hatchdoor appends `/embeddings` to the address, which a query or a
+    // fragment would swallow.
+    let plain = uri.query().is_none() && !url.contains('#');
+    let Some(authority) = uri.authority().filter(|_| scheme_ok && plain) else {
+        return Err(not_an_address());
     };
     if authority.as_str().contains('@') {
         return Err(format!(
@@ -983,7 +987,7 @@ mod tests {
     #[test]
     fn unusable_search_model_settings_refuse_the_start_naming_the_settings() {
         type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
-        let cases: [Case; 6] = [
+        let cases: [Case; 8] = [
             (
                 &[
                     (SEARCH_MODEL_URL, "http://localhost:1/v1"),
@@ -1013,6 +1017,20 @@ mod tests {
             (
                 &[
                     (SEARCH_MODEL_URL, "not an address"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://host/v1?api-version=1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://host/v1#part"),
                     (SEARCH_MODEL_NAME, "m"),
                 ],
                 &[SEARCH_MODEL_URL],

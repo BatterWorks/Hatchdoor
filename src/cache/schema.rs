@@ -117,7 +117,7 @@ impl SqliteCache {
 
     /// How many numbers the cache's vector tables hold per vector, read from
     /// their definition, or `None` when they do not exist yet.
-    pub(crate) fn vector_dimension(&self) -> Result<Option<usize>, String> {
+    fn vector_dimension(&self) -> Result<Option<usize>, String> {
         let sql: Option<String> = self
             .connection()?
             .query_row(

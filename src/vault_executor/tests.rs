@@ -452,6 +452,7 @@ async fn an_index_turn_with_the_search_model_server_down_publishes_no_vectors() 
         "# Sleep\n\nmelatonin regulates the circadian rhythm",
     )
     .expect("write note");
+    std::fs::write(vault_path.join("Diet.md"), "# Diet\n\nfibre and protein").expect("write note");
     let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
     let empty = match registry.load().expect("load empty registry") {
         crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
@@ -465,13 +466,25 @@ async fn an_index_turn_with_the_search_model_server_down_publishes_no_vectors() 
     collection
         .reconcile_and_reconstruct(&registry, &snapshot, &coordinator, &managed_git)
         .await;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    drop(listener);
+    // The server answers the first note, then goes down: a build that
+    // skipped the second note would publish the first note's vectors.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let server = crate::embed::external::fake_server::FakeServer::start(Box::new(move |_| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            (
+                200,
+                r#"{"data":[{"index":0,"embedding":[1.0,2.0,3.0]}]}"#.to_string(),
+            )
+        } else {
+            (503, "down".to_string())
+        }
+    }));
+    let url = server.url.clone();
     let cache = Arc::new(SqliteCache::in_memory(768).expect("open shared cache"));
     let model = crate::embed::ExternalSearchModel::new(&url, "m", Some("sk-hidden"), "", "");
     let embedder: Arc<dyn Embedder> =
-        Arc::new(crate::embed::ExternalEmbedder::with_dimension(model, 384));
+        Arc::new(crate::embed::ExternalEmbedder::with_dimension(model, 3));
 
     let outcome = worker
         .run_next({
@@ -493,6 +506,11 @@ async fn an_index_turn_with_the_search_model_server_down_publishes_no_vectors() 
         .expect("queued Index turn");
 
     let error = outcome.result.expect_err("no vectors without the server");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one note answered, one refused"
+    );
     assert!(error.retryable());
     assert!(error.message().contains(&url), "{}", error.message());
     assert!(!error.message().contains("sk-hidden"));

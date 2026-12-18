@@ -261,29 +261,24 @@ describe("StartupGate's How does this work? link (#423)", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("says which external search model it waits for, and why", () => {
+  it("waits for an external search model without naming its server", () => {
     renderGate({
       status: {
         state: "downloading",
         step: "connect",
-        model: "nomic-embed-text",
+        model: "the external search model",
         message:
-          "Can't reach the search model at http://gpu:8000/v1: connection refused Hatchdoor tries again every 10 seconds.",
-        external_search_model: {
-          model: "nomic-embed-text",
-          address: "http://gpu:8000/v1",
-          note: "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality.",
-        },
+          "The external search model has not answered yet. Hatchdoor keeps trying; the log and get_model_setup_status say why.",
       },
     });
 
     expect(
       screen.getByText(
-        "Connecting to nomic-embed-text at http://gpu:8000/v1. Your vault stays locked until it answers.",
+        "Connecting to the external search model set in .env. Your vault stays locked until it answers.",
       ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Can't reach the search model at http:\/\/gpu:8000\/v1/),
+      screen.getByText(/has not answered yet\. Hatchdoor keeps trying/),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("progressbar", {

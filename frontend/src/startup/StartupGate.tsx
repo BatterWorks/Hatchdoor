@@ -71,7 +71,6 @@ export function StartupGate({
   const downloading = status?.state === "downloading" ? status : null;
   const loading = downloading?.step === "load";
   const connecting = downloading?.step === "connect";
-  const external = status?.external_search_model;
   const percent = downloading?.percent ?? 0;
   const progressLabel =
     downloading?.percent !== undefined
@@ -181,7 +180,7 @@ export function StartupGate({
                 : loading
                   ? `Loading ${downloading?.model ?? "the search model"}. Your vault stays locked until setup is complete.`
                   : connecting
-                    ? `Connecting to ${downloading?.model ?? "the search model"}${external ? ` at ${external.address}` : ""}. Your vault stays locked until it answers.`
+                    ? "Connecting to the external search model set in .env. Your vault stays locked until it answers."
                     : downloading
                       ? `Downloading ${downloading.model ?? "the search model"}. Your vault stays locked until setup is complete.`
                       : "Scanning notes and measuring the work ahead…"}

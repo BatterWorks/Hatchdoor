@@ -15,8 +15,11 @@ import {
   ContextualHelpLink,
   type ContextualHelp,
 } from "../help";
-import type { ExternalSearchModel } from "../../startup/useStartupStatus";
-import type { LastAgentConnection, VaultSummary } from "../../types";
+import type {
+  ExternalSearchModel,
+  LastAgentConnection,
+  VaultSummary,
+} from "../../types";
 import {
   discardHeldDraft,
   listHeldDrafts,

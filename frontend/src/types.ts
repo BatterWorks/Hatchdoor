@@ -533,6 +533,15 @@ export type LastAgentConnection = {
   connected_at: string;
 };
 
+/** The external search model the operator named in `.env` (ADR-56), as
+ * Settings shows it: its name, its address and the note that its quality is
+ * not vouched for. Never the key. */
+export type ExternalSearchModel = {
+  model: string;
+  address: string;
+  note: string;
+};
+
 /** How many Markdown notes a folder holds, counted recursively. `at_least`
  * means counting stopped early (a cap or the time budget) and the real
  * number is higher. */

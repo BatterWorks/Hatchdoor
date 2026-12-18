@@ -6,7 +6,7 @@ tags: [type/tutorial, audience/self-hoster]
 
 This short path takes you from nothing to an AI agent that can search your notes. At the end you will have Hatchdoor running on your own computer, your notes added to it, and an agent connected that can read them. You can then let the agent make one small change and check it in the browser.
 
-Hatchdoor runs on your machine and keeps your notes as ordinary Markdown files. It does not send them to a cloud service, and it does not replace the app you write notes in: you can keep using Obsidian or any other Markdown editor on the same folder. [[What Hatchdoor is]] explains the idea in more detail.
+Hatchdoor runs on your machine and keeps your notes as ordinary Markdown files. It does not send them to a cloud service unless you point it at an outside search model yourself, and it does not replace the app you write notes in: you can keep using Obsidian or any other Markdown editor on the same folder. [[What Hatchdoor is]] explains the idea in more detail.
 
 ## What you need
 

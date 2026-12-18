@@ -23,8 +23,34 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 /// about 3 MB.
 const RESPONSE_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How long a connection to the server may take before the server counts
+/// as unreachable, so a host that is switched off fails a search in seconds
+/// rather than at the request timeout.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The text the first contact embeds to learn the model's dimension.
 const PROBE_TEXT: &str = "Hatchdoor search model check";
+
+/// Why a call to the server failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Failure {
+    /// The server could not be reached, or said it is busy or failing on its
+    /// own side (408, 429, 502, 503, 504): worth waiting for.
+    Unreachable,
+    /// The server refuses these settings (401, 403, 404, 405), does not
+    /// speak the embeddings call, or now answers for another model: every
+    /// input fails the same way until a setting changes.
+    Settings,
+    /// The server refused or mangled this input only.
+    Input,
+}
+
+thread_local! {
+    /// The last failed call's reason on this thread, read right after the
+    /// call by the same thread (an Index build), so concurrent searches
+    /// cannot change what the build sees.
+    static LAST_FAILURE: std::cell::Cell<Option<Failure>> = const { std::cell::Cell::new(None) };
+}
 
 /// What the operator named in the environment. The key is kept out of
 /// `Debug`, the identity and every message.
@@ -129,8 +155,8 @@ pub struct ExternalEmbedder {
     model: ExternalSearchModel,
     dimension: usize,
     agent: ureq::Agent,
-    /// Whether the last call failed because the server could not be reached
-    /// or failed on its own side. Cleared by the next answer.
+    /// Whether the last call, from any thread, failed because the server
+    /// could not be reached or was busy. Cleared by the next answer.
     unreachable: AtomicBool,
 }
 
@@ -147,8 +173,18 @@ impl ExternalEmbedder {
 
     /// Ask the server once to learn the model's dimension.
     pub fn connect(model: ExternalSearchModel) -> Result<Self, String> {
-        let agent = agent();
-        let vectors = request(&agent, &model, &[PROBE_TEXT.to_string()])
+        Self::connect_with(model, agent())
+    }
+
+    /// [`Self::connect`], giving up after `timeout`: a later start asks the
+    /// server whether the model still has the stored dimension, and must not
+    /// wait long for a server that is down.
+    pub fn connect_within(model: ExternalSearchModel, timeout: Duration) -> Result<Self, String> {
+        Self::connect_with(model, agent_with_timeout(timeout))
+    }
+
+    fn connect_with(model: ExternalSearchModel, probe: ureq::Agent) -> Result<Self, String> {
+        let vectors = request(&probe, &model, &[PROBE_TEXT.to_string()])
             .map_err(|failure| failure.message)?;
         let dimension = vectors.first().map(Vec::len).unwrap_or(0);
         if dimension == 0 {
@@ -160,53 +196,44 @@ impl ExternalEmbedder {
         Ok(Self {
             model,
             dimension,
-            agent,
+            agent: agent(),
             unreachable: AtomicBool::new(false),
         })
     }
 
-    pub fn model(&self) -> &ExternalSearchModel {
-        &self.model
-    }
-
-    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
-        let vectors = match request(&self.agent, &self.model, texts) {
-            Ok(vectors) => {
-                self.unreachable.store(false, Ordering::Release);
-                vectors
-            }
-            Err(failure) => {
-                self.unreachable
-                    .store(failure.unreachable, Ordering::Release);
-                return Err(failure.message);
-            }
+    fn embed_batch(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, RequestFailure> {
+        let vectors = request(&self.agent, &self.model, texts)?;
+        let settings = |message: String| RequestFailure {
+            message,
+            failure: Failure::Settings,
         };
         if vectors.len() != texts.len() {
-            return Err(format!(
+            return Err(settings(format!(
                 "The search model at {} answered {} vectors for {} texts; nothing was stored.",
                 self.model.url,
                 vectors.len(),
                 texts.len()
-            ));
+            )));
         }
         vectors
             .into_iter()
             .map(|vector| {
                 if vector.len() != self.dimension {
-                    return Err(format!(
+                    return Err(settings(format!(
                         "The search model at {} answered a vector of {} numbers where {} were expected; \
                          nothing was stored. A changed model needs a restart, which rebuilds the index.",
                         self.model.url,
                         vector.len(),
                         self.dimension
-                    ));
+                    )));
                 }
-                normalised(vector).ok_or_else(|| {
-                    format!(
+                normalised(vector).ok_or_else(|| RequestFailure {
+                    message: format!(
                         "The search model at {} answered a vector that cannot be used (zero or not a number); \
                          nothing was stored.",
                         self.model.url
-                    )
+                    ),
+                    failure: Failure::Input,
                 })
             })
             .collect()
@@ -217,8 +244,18 @@ impl Embedder for ExternalEmbedder {
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
         let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(REQUEST_BATCH) {
-            vectors.extend(self.embed_batch(batch)?);
+            match self.embed_batch(batch) {
+                Ok(batch_vectors) => vectors.extend(batch_vectors),
+                Err(failure) => {
+                    self.unreachable
+                        .store(failure.failure == Failure::Unreachable, Ordering::Release);
+                    LAST_FAILURE.set(Some(failure.failure));
+                    return Err(failure.message);
+                }
+            }
         }
+        self.unreachable.store(false, Ordering::Release);
+        LAST_FAILURE.set(None);
         Ok(vectors)
     }
 
@@ -250,19 +287,27 @@ impl Embedder for ExternalEmbedder {
         self.unreachable.load(Ordering::Acquire)
     }
 
-    fn stops_the_build_on_failure(&self) -> bool {
-        true
+    fn last_failure_was_server_wide(&self) -> bool {
+        matches!(
+            LAST_FAILURE.get(),
+            Some(Failure::Unreachable | Failure::Settings)
+        )
     }
 }
 
 fn agent() -> ureq::Agent {
+    agent_with_timeout(REQUEST_TIMEOUT)
+}
+
+fn agent_with_timeout(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .tls_config(
             ureq::tls::TlsConfig::builder()
                 .provider(ureq::tls::TlsProvider::NativeTls)
                 .build(),
         )
-        .timeout_global(Some(REQUEST_TIMEOUT))
+        .timeout_global(Some(timeout))
+        .timeout_connect(Some(CONNECT_TIMEOUT.min(timeout)))
         .http_status_as_error(false)
         .user_agent(concat!("Hatchdoor/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -271,9 +316,7 @@ fn agent() -> ureq::Agent {
 
 struct RequestFailure {
     message: String,
-    /// The server could not be reached, or failed on its own side (5xx,
-    /// 429): worth waiting for. A refusal (4xx) is a setting to fix.
-    unreachable: bool,
+    failure: Failure,
 }
 
 #[derive(Deserialize)]
@@ -305,7 +348,7 @@ fn request(
             "Can't reach the search model at {}: {error}",
             model.url
         )),
-        unreachable: true,
+        failure: Failure::Unreachable,
     })?;
     let status = response.status().as_u16();
     if !(200..300).contains(&status) {
@@ -322,7 +365,11 @@ fn request(
                 model.url,
                 excerpt.trim()
             )),
-            unreachable: status >= 500 || status == 429,
+            failure: match status {
+                408 | 429 | 502 | 503 | 504 => Failure::Unreachable,
+                401 | 403 | 404 | 405 => Failure::Settings,
+                _ => Failure::Input,
+            },
         });
     }
     let answer: EmbeddingsAnswer = response
@@ -335,7 +382,7 @@ fn request(
                 "The search model at {} answered something that is not an embeddings answer: {error}",
                 model.url
             )),
-            unreachable: false,
+            failure: Failure::Settings,
         })?;
     let mut items = answer.data;
     if items.iter().all(|item| item.index.is_some()) {
@@ -367,23 +414,26 @@ fn normalised(mut vector: Vec<f32>) -> Option<Vec<f32>> {
 /// A stand-in for the model's own tokenizer, which Hatchdoor does not have
 /// for an external search model. It leans high, so chunks lean short: it
 /// must never count fewer tokens than the Gemma tokenizer does on English,
-/// French, Chinese, Japanese, Arabic or emoji text (ADR-56 decision 7).
+/// French, Chinese, Japanese, Arabic, emoji, base64 or hash text (ADR-56
+/// decision 7).
 ///
-/// A run of ASCII letters counts one token per three letters, rounded up;
-/// every ASCII digit, punctuation mark and line break counts one; spaces and
-/// tabs count nothing; a letter outside ASCII counts one; anything else
-/// outside ASCII (emoji, symbols) counts one per UTF-8 byte, the most a
+/// A run of ASCII letters that reads as a word, all lower case or with only
+/// its first letter capitalised, counts one token per three letters, rounded
+/// up; any other run of letters (base64, identifiers, capitals) counts one
+/// per letter. Every ASCII digit, punctuation mark and line break counts one;
+/// spaces and tabs count nothing; a letter outside ASCII counts one; anything
+/// else outside ASCII (emoji, symbols) counts one per UTF-8 byte, the most a
 /// byte-fallback tokenizer can spend on it.
 pub fn estimate_tokens(text: &str) -> usize {
     let mut tokens = 0usize;
-    let mut letters = 0usize;
+    let mut run = String::new();
     for character in text.chars() {
         if character.is_ascii_alphabetic() {
-            letters += 1;
+            run.push(character);
             continue;
         }
-        tokens += letters.div_ceil(3);
-        letters = 0;
+        tokens += letter_run_tokens(&run);
+        run.clear();
         tokens += if character == ' ' || character == '\t' {
             0
         } else if character.is_ascii() || character.is_alphabetic() {
@@ -392,7 +442,19 @@ pub fn estimate_tokens(text: &str) -> usize {
             character.len_utf8()
         };
     }
-    tokens + letters.div_ceil(3)
+    tokens + letter_run_tokens(&run)
+}
+
+fn letter_run_tokens(run: &str) -> usize {
+    let reads_as_word = run
+        .chars()
+        .skip(1)
+        .all(|letter| letter.is_ascii_lowercase());
+    if reads_as_word {
+        run.len().div_ceil(3)
+    } else {
+        run.len()
+    }
 }
 
 /// A fake OpenAI-compatible embeddings server for tests across the crate.
@@ -493,13 +555,20 @@ pub(crate) mod fake_server {
             self.received.lock().unwrap().clone()
         }
     }
+
+    /// An address nothing listens on.
+    pub(crate) fn closed_address() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let address = listener.local_addr().expect("address");
+        drop(listener);
+        format!("http://{address}/v1")
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fake_server::FakeServer;
+    use super::fake_server::{FakeServer, closed_address};
     use super::*;
-    use std::net::TcpListener;
 
     fn model(url: &str) -> ExternalSearchModel {
         ExternalSearchModel::new(
@@ -509,14 +578,6 @@ mod tests {
             "search_query: ",
             "search_document: ",
         )
-    }
-
-    /// An address nothing listens on.
-    fn closed_address() -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{address}/v1")
     }
 
     #[test]
@@ -659,11 +720,43 @@ mod tests {
         assert!(error.contains("HTTP 401"), "{error}");
         assert!(!error.contains("sk-secret-key-123"), "{error}");
         assert!(!embedder.waits_for_server());
+        assert!(embedder.last_failure_was_server_wide());
 
         let busy = FakeServer::start(Box::new(|_| (503, "loading".to_string())));
         let embedder = ExternalEmbedder::with_dimension(model(&busy.url), 2);
         assert!(embedder.embed(&["a".to_string()]).is_err());
         assert!(embedder.waits_for_server());
+        assert!(embedder.last_failure_was_server_wide());
+    }
+
+    #[test]
+    fn a_refused_input_belongs_to_that_input_alone() {
+        let server = FakeServer::start(Box::new(|body| {
+            if body["input"][0] == "too long" {
+                (500, "input is too large to process".to_string())
+            } else {
+                (
+                    200,
+                    r#"{"data":[{"index":0,"embedding":[1.0,0.0]}]}"#.to_string(),
+                )
+            }
+        }));
+        let embedder = ExternalEmbedder::with_dimension(model(&server.url), 2);
+
+        assert!(embedder.embed(&["too long".to_string()]).is_err());
+        assert!(!embedder.last_failure_was_server_wide());
+        assert!(!embedder.waits_for_server());
+        embedder.embed(&["fine".to_string()]).expect("embed");
+        assert!(!embedder.last_failure_was_server_wide());
+    }
+
+    #[test]
+    fn a_changed_dimension_is_server_wide() {
+        let server = FakeServer::answering(vec![1.0, 0.0, 0.0]);
+        let embedder = ExternalEmbedder::with_dimension(model(&server.url), 2);
+        assert!(embedder.embed(&["a".to_string()]).is_err());
+        assert!(embedder.last_failure_was_server_wide());
+        assert!(!embedder.waits_for_server());
     }
 
     #[test]
@@ -716,5 +809,8 @@ mod tests {
         assert_eq!(estimate_tokens("東京"), 2);
         assert_eq!(estimate_tokens("🙂"), 4);
         assert_eq!(estimate_tokens("a\nb"), 3);
+        assert_eq!(estimate_tokens("Hatchdoor"), 3);
+        assert_eq!(estimate_tokens("aGVsbG8"), 7);
+        assert_eq!(estimate_tokens("NASA"), 4);
     }
 }

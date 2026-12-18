@@ -11,6 +11,6 @@ pub mod matryoshka;
 pub use candle_embedder::{NomicV2Embedder, Qwen3Embedder};
 pub use context::contextual_document;
 pub use embedder::{Embedder, PENDING_IDENTITY, RuntimeEmbedder, StubEmbedder};
-pub use external::{ExternalEmbedder, ExternalSearchModel, estimate_tokens};
+pub use external::{ExternalEmbedder, ExternalSearchModel};
 pub use fastembed_embedder::{FastembedEmbedder, identity_without_revision};
 pub use matryoshka::MatryoshkaEmbedder;

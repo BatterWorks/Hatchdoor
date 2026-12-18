@@ -157,6 +157,10 @@ pub struct ExternalSearchModelReport {
     pub model: String,
     pub address: String,
     pub note: &'static str,
+    /// Why its server has not answered, while the first start waits for it.
+    /// Only `get_model_setup_status` fills it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_because: Option<String>,
 }
 
 /// The note every report of an external search model carries.
@@ -168,6 +172,7 @@ impl ExternalSearchModelReport {
             model: model.name().to_string(),
             address: model.url().to_string(),
             note: EXTERNAL_SEARCH_MODEL_NOTE,
+            waiting_because: None,
         }
     }
 }
