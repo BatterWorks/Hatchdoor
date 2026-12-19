@@ -327,6 +327,9 @@ export type WriteCapabilities = {
    * outside editor can race; `null` means the filesystem could not be asked.
    * It answers for the filesystem, not for whether this Vault is writable. */
   atomic_compare_and_swap: boolean | null;
+  /** Zero-based index of the swap warning in warnings, or null if absent.
+   * Older servers omit this field. */
+  atomic_swap_warning_index?: number | null;
   warnings: string[];
 };
 

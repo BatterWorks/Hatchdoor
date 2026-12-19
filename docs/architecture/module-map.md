@@ -4029,10 +4029,12 @@ application API in the same change (#101): `POST .../notes`, `PUT
 `DELETE .../notes/{slug}`, `POST .../attachments` (mounted separately from the
 rest of this group so it can also accept a live MCP bearer token, mirroring
 the retired `/api/attachment` route), and `GET .../write-capabilities`, whose
-payload is `{vault_id, enabled, atomic_compare_and_swap, warnings}`. The
+payload is `{vault_id, enabled, atomic_compare_and_swap, atomic_swap_warning_index, warnings}`. The
 `atomic_compare_and_swap` field and one matching `warnings` sentence say that
 this Vault's filesystem saves without the atomic swap (ADR-26, #345); that
-sentence is this surface's own wording, like the web-auth warning beside it. Since
+sentence is this surface's own wording, like the web-auth warning beside it.
+`atomic_swap_warning_index` identifies that sentence by its zero-based position
+in `warnings`, or is null when absent (#834). Since
 #186 every one of those eight routes has ADR-19's shape: it parses its path
 and body, calls `VaultMutationCore` once, and maps the typed outcome or the
 structured `VaultOperationError` onto a status code — including this surface's
@@ -6186,6 +6188,12 @@ render, no request needed) and `revision` (every collection revision re-asks
 calls. A first read for a Vault fails closed on any error; a re-read that
 fails for any reason other than a demo refusal keeps the answer already held,
 so a dropped connection mid-edit does not tear the editor down.
+The notice strip calls `dismissWarnings` to clear the current warnings and
+remember the identified swap warning per Vault ID in browser storage (#834).
+Each response filters that warning before rendering, even on a re-read. Other
+warnings remain eligible to show on the next answer. Older responses without
+the warning index are shown in full. The shell hides the warnings of another
+Vault while the addressed note loads, avoiding a flash of the wrong warning.
 `writeApi.ts` exports `DEMO_READ_ONLY_CODE`/`isDemoReadOnlyError`, reading
 the `code` every write error now carries (`parseError` returns `{message,
 code}` rather than a bare string) so a demo refusal can be told apart from
@@ -6216,7 +6224,8 @@ vault" banner the hook's own `"error"` status would otherwise show —
 message and carries no instruction either way).
 
 **Consumed dependencies:** shared API/types/UI, router navigation, vault tree
-note candidates, backend HTTP write endpoints, and (#544) Note reading and
+note candidates, backend HTTP write endpoints, Application shell's
+`lib/storage.ts` safe accessors (#834), and (#544) Note reading and
 rendering's `MermaidDiagram`, `PdfPreview`, `SavedQueryBlock`,
 `resolveNoteTargets` and `cachedAssetHref`, drawn or called as they are and
 never edited here; (#577) its `highlightColourMarker`, the one list of
@@ -6263,7 +6272,7 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
 `live-editor/noteLinks`, and
 `properties` tests;
-`useNoteActions.test.tsx` (#152); plus `App.write-mode.test.tsx`,
+`useNoteActions.test.tsx` (#152), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.
 
 ### Graph

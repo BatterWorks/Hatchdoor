@@ -6912,6 +6912,10 @@ mod tests {
         assert_eq!(payload["vault_id"], vault_id);
         assert_eq!(payload["enabled"], true);
         assert_eq!(
+            payload.get("atomic_swap_warning_index"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
             payload["atomic_compare_and_swap"], true,
             "an ordinary filesystem commits a save in one step (#345)"
         );
@@ -6963,15 +6967,12 @@ mod tests {
             "the Vault is still writable, just not atomically"
         );
         assert_eq!(payload["atomic_compare_and_swap"], false);
+        assert_eq!(payload["atomic_swap_warning_index"], 1);
         assert!(
-            payload["warnings"]
-                .as_array()
-                .expect("warnings")
-                .iter()
-                .any(|warning| warning
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("cannot swap two files in one step"))
+            payload["warnings"][1]
+                .as_str()
+                .unwrap_or("")
+                .contains("cannot swap two files in one step")
         );
     }
 
@@ -7065,6 +7066,10 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let payload = json_body(response).await;
         assert_eq!(payload["enabled"], false);
+        assert_eq!(
+            payload.get("atomic_swap_warning_index"),
+            Some(&serde_json::Value::Null)
+        );
         assert_ne!(
             payload["atomic_compare_and_swap"], false,
             "a read-only Vault has its own reason to report and must never be \
