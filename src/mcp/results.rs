@@ -100,6 +100,11 @@ pub struct ModelSetupStatusResult {
     pub state: crate::startup::StartupStatusResponse,
     pub gemma: ModelSetupModelInfo,
     pub fallback: ModelSetupFallbackInfo,
+    /// The external search model the operator named in the environment, in
+    /// place of Gemma and Nomic (ADR-56): name, address and the note that
+    /// Hatchdoor has not tested its quality, never its key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_search_model: Option<crate::model_setup::ExternalSearchModelReport>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

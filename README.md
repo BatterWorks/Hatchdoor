@@ -288,9 +288,16 @@ Hatchdoor images include no model weights. On first launch, before it
 downloads anything, Hatchdoor asks you to pick one: **Gemma** (multilingual,
 recommended, requires accepting its terms) or **Nomic Embed Text v1.5**
 (English-only, no terms to accept). Either way the model and its acceptance
-receipt stay in `HOST_MODELS_PATH` and persist across restarts; Hatchdoor
-never sends vault content anywhere. Vault features stay unavailable until
-setup finishes.
+receipt stay in `HOST_MODELS_PATH` and persist across restarts, and
+Hatchdoor sends no vault content anywhere. Vault features stay unavailable
+until setup finishes.
+
+If you already run a model server such as Lemonade Server or Ollama, you can
+name it in `.env` with `HATCHDOOR_SEARCH_MODEL_URL` and
+`HATCHDOOR_SEARCH_MODEL_NAME` instead, and Hatchdoor skips the choice and the
+download. Every note and every search is then sent to that server, and
+Hatchdoor has not tested that model's search quality. See the settings
+reference in the manual.
 
 A fresh install has no Vaults. Once the model is ready it opens on the **Set up
 Hatchdoor** checklist: add your notes folder as a Vault, connect your agent, and
@@ -302,7 +309,7 @@ version you are running.
 The image is published on [Docker Hub](https://hub.docker.com/r/battermanz/hatchdoor):
 
 ```text
-battermanz/hatchdoor:latest          # also version tags, e.g. 2.10.3
+battermanz/hatchdoor:latest          # also version tags, e.g. 2.11.0
 ```
 
 The runtime image is **distroless and rootless**. It is built on

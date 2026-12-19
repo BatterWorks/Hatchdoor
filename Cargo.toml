@@ -1,6 +1,6 @@
 [package]
 name = "hatchdoor"
-version = "2.10.3"
+version = "2.11.0"
 edition = "2024"
 default-run = "hatchdoor"
 license = "AGPL-3.0-only"
@@ -33,7 +33,7 @@ notify = "8"
 # SHA-256 for checking model files against the digests `model_setup.rs`
 # ships (#643). Already compiled through ureq's rustls; this only makes the edge direct.
 ring = "0.17"
-rmcp = { version = "=3.8.0", features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

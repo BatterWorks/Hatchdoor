@@ -8,12 +8,16 @@ export type StartupStatus =
   | {
       state: "downloading";
       /** `download` while the files arrive, `load` once they are on disk
-       * and the model is loading (#642). */
-      step?: "download" | "load";
+       * and the model is loading (#642). `connect` while an external search
+       * model's server is reached, with `message` once it has not answered;
+       * this status needs no sign-in, so it never names the server
+       * (ADR-56). */
+      step?: "download" | "load" | "connect";
       model?: string;
       downloaded_bytes?: number;
       total_bytes?: number;
       percent?: number;
+      message?: string;
     }
   | { state: "scanning" }
   | {

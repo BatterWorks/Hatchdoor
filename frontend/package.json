@@ -1,7 +1,7 @@
 {
   "name": "frontend",
   "private": true,
-  "version": "2.10.3",
+  "version": "2.11.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -25,7 +25,7 @@
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.1",
     "d3-force": "^3.0.1",
-    "katex": "^0.16.47",
+    "katex": "^0.18.10",
     "mdast-util-from-markdown": "^2.1.0",
     "mermaid": "^12.3.0",
     "micromark-util-chunked": "^2.0.1",
@@ -68,5 +68,11 @@
     "unified": "^11.0.5",
     "vite": "^8.3.5",
     "vitest": "^5.1.0"
+  },
+  "overrides": {
+    "katex": "$katex",
+    "workbox-build": {
+      "glob": "^14.0.6"
+    }
   }
 }

@@ -225,6 +225,22 @@ that production inventory are still checked for stale paths and duplicates.
   and unsupported hostnames fail with guidance rather than depending on DNS.
   The built-in `--healthcheck` selects a local target in the listener's address
   family, preserving the IPv6 listener path in the shell-free runtime image.
+- `config.rs` reads the five `HATCHDOOR_SEARCH_MODEL_*` settings through
+  `external_search_model_from_settings` (ADR-56, #829): URL and name together,
+  an `http(s)` address with no user information, or the start is refused with
+  a message naming the settings, never a value; a key or prefix without a URL
+  is a warning `server.rs` logs. `ModelSetup::with_external` carries the model
+  for the process's life, and `external_report` is what Settings, the startup
+  and `get_model_setup_status` show (the startup status needs no token and
+  names neither the model nor its server). `server.rs` logs the one line that
+  says where note text goes and skips the terms and the download;
+  `select_model_and_start`, `spawn_model_startup` and the retry route refuse
+  while an external model is named, so nothing replaces it.
+  `connect_external_search_model` asks the server for up to
+  `EXTERNAL_LATER_START_CHECK` when a stored identity matches and otherwise
+  reuses its dimension, or asks every `EXTERNAL_CONNECT_RETRY_EVERY` while
+  `StartupTracker::set_connecting`/`set_connect_waiting` show the `connect`
+  step, keeping the reason for `connect_failure`, ending on shutdown.
 - `config.rs` reads `HATCHDOOR_DEMO_UMAMI_SCRIPT` and
   `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` through `DemoAnalytics::from_settings`
   only in demo mode (ADR-55, #823): both or neither, a plain `http(s)`
@@ -680,7 +696,10 @@ entries, under the Vault's exclusions and without its mutation guard (#373).
 `publish_outcome` also retries a retryable Index failure (other than `embedder_not_ready`)
 through `request_if_idle` after a backoff that starts at
 `INDEX_RETRY_BASE_DELAY` and doubles, at most `INDEX_RETRY_LIMIT` times per
-run of consecutive failures; a success resets the count. A turn that
+run of consecutive failures; a success resets the count. While the embedder
+`waits_for_server` (an external search model whose server cannot be reached,
+ADR-56) the limit is lifted and the backoff stays at its longest, 16 times the
+base. A turn that
 panicked (`TURN_PANICKED`) gets its Vault's failed search status published
 here, since the turn never reached its own publication. `publish_outcome` logs the outcome first and contains a panic in its own work, because it runs on the shared dispatch loop outside the turn's panic boundary; the Vault control block's status lock tolerates poisoning so a turn that panicked while holding it cannot make every later read or publication of that Vault panic. Per ADR-13/ADR-18 this is a plain module with a
 small public surface — no trait and no framework. Which turns overlap is the
@@ -1528,8 +1547,9 @@ and its channel `stable`, only when the `VERSION` build argument names the
 crate's own version, #504), the Vault collection registry (which
 Vaults are enabled and their Git mode), the cache's
 `SqliteCache::snapshot_note_count` (one row count per enabled Vault, never
-its notes), model setup (the chosen model), and `getrandom` for the install
-ID.
+its notes), model setup (the chosen model, and whether an external search
+model is named, which the report calls `external`, ADR-57), and `getrandom`
+for the install ID.
 
 **Coordination paths:** `src/lib.rs`, `src/app_state.rs`, `src/server.rs`,
 `src/runtime_config.rs` (the setting's default), `src/instance_state.rs`
@@ -2915,7 +2935,13 @@ and embedder identity/dimensions.
   one exception (ADR-50, ADR-52): a cache on a version `migrate.rs` has a step from
   (back to the latest release's) is left alone at open and migrated right
   after `reset_if_embedder_changed`
-  has found the same embedder identity. Runtime composition calls
+  has found the same embedder identity. A cache whose identity did not change
+  but whose vector tables (`vector_dimension`) are not the model's size,
+  which in practice means one with no stored identity, since a cache opens at
+  768 before the model is known, is rebuilt at the model's size (ADR-56). An
+  Index build asks the embedder for its `preferred_batch_size` and, when
+  `last_failure_was_server_wide` after a failed call, returns that error
+  instead of skipping the note, so nothing is published. Runtime composition calls
   `prepare_for_embedder` when a model loads and before it installs it, so no
   search reaches a cache still waiting to migrate. If that call fails, the
   model is installed anyway and semantic search reports `search_unavailable`
@@ -2953,6 +2979,16 @@ and embedder identity/dimensions.
 - Every shared snapshot row and relationship is Vault-ID-qualified; failed
   replacement retains the prior snapshot as stale, disabling removes only
   participation, and disconnect deletes only that Vault's disposable rows.
+- Publication writes only what differs from the published generation, in
+  one transaction (#827). A note is compared by a digest of its row and its
+  chunks with their keyword text and vectors. A matching note keeps every
+  row and id; a changed note at the same path has its row updated and its
+  chunks and text replaced, so links other notes hold to it stay; a note
+  that left or moved is deleted and the new and moved ones copied in; links,
+  tags and snapshot metadata are synced as set differences. The snapshot row,
+  the Vault key and the shared embedder stamp are written only when their
+  value changes, so a turn that changed nothing commits nothing. The result
+  equals the candidate's generation whatever changed.
 - Saved embedding progress (`vault_embedding_progress`, ADR-35) is disposable
   and never searchable. An Index turn saves the vectors it computes there as it
   goes, at least every `SAVE_EMBEDDINGS_EVERY` of embedding and whenever the
@@ -2974,8 +3010,8 @@ and embedder identity/dimensions.
   yield's stop question says its Vault is stopping; it publishes nothing,
   flushes its saved progress, and reports `SnapshotPublication::Paused`
   without marking the retained generation stale again.
-  The table has no foreign key to `vault_snapshots`, whose row each
-  publication deletes and re-inserts.
+  The table has no foreign key to `vault_snapshots`, whose row disconnect
+  deletes.
 - A population pass drops every cached note row that will not still hold its
   slug when the pass ends - the notes that left the Vault and the notes whose
   slug moved to another path - before it writes any row. A slug is unique and
@@ -3122,12 +3158,31 @@ and evaluation-only checks when retrieval semantics change.
 - `src/embed/candle_embedder.rs`
 - `src/embed/context.rs`
 - `src/embed/embedder.rs`
+- `src/embed/external.rs`
 - `src/embed/fastembed_embedder.rs`
 - `src/embed/hub.rs`
 - `src/embed/matryoshka.rs`
 
 **Public contract:** `Embedder`, `RuntimeEmbedder`, concrete embedders,
-`MatryoshkaEmbedder`, `StubEmbedder`, and contextual-document formatting. The
+`MatryoshkaEmbedder`, `StubEmbedder`, and contextual-document formatting.
+`Embedder`'s prefixes are owned `String`s, because an external search model's
+are the operator's text; `preferred_batch_size` (1 for the built-in models, so
+their calls are unchanged), `waits_for_server` and
+`last_failure_was_server_wide` default to the built-in behaviour;
+`MatryoshkaEmbedder` forwards all three. `RuntimeEmbedder` reports its installed
+model's dimension (768 while empty) and takes an external search model through
+`set_external`, which reads that model's own prefixes. `ExternalSearchModel`
+and `ExternalEmbedder` (ADR-56) speak the OpenAI embeddings call over `ureq`,
+32 texts a request, with a 10-second connect timeout, normalise every vector,
+refuse a wrong count or dimension, sort each failure into unreachable (a
+shared flag `waits_for_server` reads), refused settings or one input (a
+thread-local `last_failure_was_server_wide` reads),
+count tokens with `estimate_tokens` (never below the Gemma tokenizer on the
+tested scripts), and keep the key out of `Debug`, every message and the
+identity, which hashes the address, name and prefixes and ends in the
+dimension (`dimension_from_identity` reads it back). Under `cfg(test)`,
+`external::fake_server` is a fake OpenAI-compatible server other modules'
+tests use. The
 ONNX embedders are exported unconditionally; `NomicV2Embedder` and
 `Qwen3Embedder` are exported only under the `eval` feature, so a default build
 of the crate does not carry them.
@@ -3143,7 +3198,8 @@ evaluation binaries, and tests.
 chunking, Docker model prefetch, `Cargo.toml`'s `eval` feature, and evaluation
 documentation.
 
-**Invariants:** local inference only (ADR-04); embedder identity must encode
+**Invariants:** local inference only unless the operator names an external
+search model in the environment (ADR-04, ADR-56); embedder identity must encode
 behavior affecting stored vectors; the `Embedder` trait remains the deliberate
 test seam rather than proliferating model abstractions (ADR-13); the production
 ONNX embedders are unconditional, while `src/embed/candle_embedder.rs` and the
@@ -3805,7 +3861,9 @@ partial PATCH saves returning the full refreshed document, plus the read-only `l
 `update_check` (#425, `update_check::status` read from the instance state file
 beside the registry) fields, and the read-only `usage_report` (#477,
 `usage_report::status`: whether the report is on, the install ID while it is,
-the exact report as text, and since #478 the time of the last report sent). A save reconciles `AppState::usage_report`
+the exact report as text, and since #478 the time of the last report sent),
+and `external_search_model` (#829, `ModelSetup::external_report`) only when
+one is set. A save reconciles `AppState::usage_report`
 before it answers, so the response to the save that turns the report on
 already carries the new install ID. MCP enablement and its bearer token validate together
 against one prospective snapshot, so an invalid combination saves nothing and
@@ -3971,10 +4029,12 @@ application API in the same change (#101): `POST .../notes`, `PUT
 `DELETE .../notes/{slug}`, `POST .../attachments` (mounted separately from the
 rest of this group so it can also accept a live MCP bearer token, mirroring
 the retired `/api/attachment` route), and `GET .../write-capabilities`, whose
-payload is `{vault_id, enabled, atomic_compare_and_swap, warnings}`. The
+payload is `{vault_id, enabled, atomic_compare_and_swap, atomic_swap_warning_index, warnings}`. The
 `atomic_compare_and_swap` field and one matching `warnings` sentence say that
 this Vault's filesystem saves without the atomic swap (ADR-26, #345); that
-sentence is this surface's own wording, like the web-auth warning beside it. Since
+sentence is this surface's own wording, like the web-auth warning beside it.
+`atomic_swap_warning_index` identifies that sentence by its zero-based position
+in `warnings`, or is null when absent (#834). Since
 #186 every one of those eight routes has ADR-19's shape: it parses its path
 and body, calls `VaultMutationCore` once, and maps the typed outcome or the
 structured `VaultOperationError` onto a status code — including this surface's
@@ -5006,7 +5066,9 @@ the server's `error` sentence or a connection sentence, without throwing
 (#642); `StartupGate` shows it as a `role="alert"` under the terms choice,
 and `SearchDialog` under its **Retry setup** block (`modelSetupError`,
 threaded through `App.tsx`'s `VaultWorkspace`). The gate reads the status's
-`step` to say "Loading" once the download has finished. The poll runs once a second while it succeeds;
+`step` to say "Loading" once the download has finished, and "Connecting",
+with the status's `message`, for the `connect` step, which never names the
+server (ADR-56). The poll runs once a second while it succeeds;
 after a failed or unreachable poll it backs off (`startupPollDelay`: 2s, 4s,
 8s, capped at 30s) and returns to 1s on the first success (#333). Production `App.tsx` resolves Vault discovery
 before enabling this polling, so broken-registry and zero-Vault workspaces
@@ -6126,6 +6188,12 @@ render, no request needed) and `revision` (every collection revision re-asks
 calls. A first read for a Vault fails closed on any error; a re-read that
 fails for any reason other than a demo refusal keeps the answer already held,
 so a dropped connection mid-edit does not tear the editor down.
+The notice strip calls `dismissWarnings` to clear the current warnings and
+remember the identified swap warning per Vault ID in browser storage (#834).
+Each response filters that warning before rendering, even on a re-read. Other
+warnings remain eligible to show on the next answer. Older responses without
+the warning index are shown in full. The shell hides the warnings of another
+Vault while the addressed note loads, avoiding a flash of the wrong warning.
 `writeApi.ts` exports `DEMO_READ_ONLY_CODE`/`isDemoReadOnlyError`, reading
 the `code` every write error now carries (`parseError` returns `{message,
 code}` rather than a bare string) so a demo refusal can be told apart from
@@ -6156,7 +6224,8 @@ vault" banner the hook's own `"error"` status would otherwise show —
 message and carries no instruction either way).
 
 **Consumed dependencies:** shared API/types/UI, router navigation, vault tree
-note candidates, backend HTTP write endpoints, and (#544) Note reading and
+note candidates, backend HTTP write endpoints, Application shell's
+`lib/storage.ts` safe accessors (#834), and (#544) Note reading and
 rendering's `MermaidDiagram`, `PdfPreview`, `SavedQueryBlock`,
 `resolveNoteTargets` and `cachedAssetHref`, drawn or called as they are and
 never edited here; (#577) its `highlightColourMarker`, the one list of
@@ -6203,7 +6272,7 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
 `live-editor/noteLinks`, and
 `properties` tests;
-`useNoteActions.test.tsx` (#152); plus `App.write-mode.test.tsx`,
+`useNoteActions.test.tsx` (#152), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.
 
 ### Graph
@@ -6543,7 +6612,9 @@ own `types.ts` coordination entry).
 The **Agent access (MCP)** section shows the settings response's read-only
 `last_agent` (`LastAgentConnection` in `frontend/src/types.ts`) as "<name>
 connected <relative time>" through `formatWhen`, or "No agent has connected
-yet" (#426). The **Updates** section holds the
+yet" (#426). The **Notes handling** section shows the response's read-only
+`external_search_model` (`ExternalSearchModel` in `frontend/src/types.ts`) as one line naming the model, its
+address and its note, only when one is set in `.env` (ADR-56, #829). The **Updates** section holds the
 `HATCHDOOR_UPDATE_CHECK_ENABLED` switch, whose help sentence states exactly
 what the daily request sends (#425); the banner itself is the Update banner's.
 
@@ -6811,6 +6882,13 @@ packet scope:
   `.dev/check-pass.json`. It shares the base and merge-base lookup in
   `scripts/git-changes.mjs` with `scripts/check-docs-freshness.mjs`. Validate
   with `node --test scripts/check-mode.test.mjs`.
+  `scripts/release-prepare.mjs` (`just release-prepare`, ADR-36 and ADR-37)
+  refreshes stable Rust and the pinned Distroless runtime, audits Cargo and npm, scans both runtime platforms with Trivy before pushing, and
+  imports `classify` and `branchChanges` from it to pick what a fix on the
+  version-bump branch runs (#821), against the last full pass it records under
+  the Git directory, and calls the `_check-scripts`, `_check-manual` and
+  `check-full` recipes by name. Validate with
+  `node --test scripts/release-prepare.test.mjs`.
 
 Dependency or build configuration is never implicitly owned by the module that
 wants a new dependency.

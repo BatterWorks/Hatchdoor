@@ -34,6 +34,12 @@ pub struct SettingsResponse {
     /// while it is, and the exact report the next send would carry.
     /// Read-only; `HATCHDOOR_USAGE_REPORT_ENABLED` above turns it on.
     pub usage_report: crate::usage_report::UsageReportStatus,
+    /// The external search model the operator named in the environment
+    /// (ADR-56): its name, address and the note that its quality is not
+    /// vouched for, never its key. Absent while a built-in model runs, so
+    /// Settings shows no line for those. Read-only: no setting here sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_search_model: Option<crate::model_setup::ExternalSearchModelReport>,
 }
 
 #[derive(Debug, Serialize)]
@@ -205,13 +211,15 @@ const SETTINGS: &[(&str, &str, &str)] = &[
 
 pub async fn get_settings_handler(State(state): State<AppState>) -> impl IntoResponse {
     let snapshot = state.runtime_snapshot();
-    Json(settings_response(
+    let mut response = settings_response(
         &snapshot,
         state.demo_mode,
         state.agent_connections.latest(),
         update_check_status(&state, &snapshot),
         crate::usage_report::status(&state, &snapshot).await,
-    ))
+    );
+    response.external_search_model = state.model_setup.external_report();
+    Json(response)
 }
 
 /// Read from the instance state file beside the registry, where the update
@@ -369,14 +377,15 @@ async fn finish_patch(state: &AppState, plan: PatchPlan, saved: &ConfigSnapshot)
     // The usage report's install ID follows its setting (ADR-45): created
     // when the save turns the report on, cleared when it turns it off.
     state.usage_report.reconcile();
-    Json(settings_response(
+    let mut response = settings_response(
         saved,
         state.demo_mode,
         state.agent_connections.latest(),
         update_check_status(state, saved),
         crate::usage_report::status(state, saved).await,
-    ))
-    .into_response()
+    );
+    response.external_search_model = state.model_setup.external_report();
+    Json(response).into_response()
 }
 
 fn validation_response(errors: Vec<FieldError>) -> Response {
@@ -503,6 +512,7 @@ fn settings_response(
         last_agent,
         update_check,
         usage_report,
+        external_search_model: None,
     }
 }
 
@@ -646,6 +656,74 @@ mod tests {
             shutdown: Default::default(),
         };
         (state, worker, directory)
+    }
+
+    async fn settings_json(state: AppState) -> serde_json::Value {
+        let response = get_settings_handler(State(state)).await.into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        serde_json::from_slice(&body).expect("json")
+    }
+
+    #[tokio::test]
+    async fn settings_name_an_external_search_model_without_its_key() {
+        let (mut state, _worker, directory) = test_state();
+        let built_in = settings_json(state.clone()).await;
+        assert!(
+            built_in.get("external_search_model").is_none(),
+            "{built_in}"
+        );
+
+        state.model_setup = Arc::new(
+            crate::model_setup::ModelSetup::new(directory.path().join("models")).with_external(
+                Some(crate::embed::ExternalSearchModel::new(
+                    "http://gpu:8000/api/v1",
+                    "nomic-embed-text",
+                    Some("sk-do-not-show"),
+                    "search_query: ",
+                    "",
+                )),
+            ),
+        );
+        let external = settings_json(state.clone()).await;
+
+        let line = &external["external_search_model"];
+        assert_eq!(line["model"], "nomic-embed-text");
+        assert_eq!(line["address"], "http://gpu:8000/api/v1");
+        assert_eq!(
+            line["note"],
+            "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality."
+        );
+        assert!(!external.to_string().contains("sk-do-not-show"));
+
+        // The usage report preview says `external`, whatever the model choice
+        // file says, and names nothing about the model (ADR-57).
+        let report_of = |settings: &serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(settings["usage_report"]["report"].as_str().unwrap()).unwrap()
+        };
+        let word = |settings: &serde_json::Value| {
+            report_of(settings)["payload"]["data"]["search_model"].clone()
+        };
+        // No earlier choice.
+        assert_eq!(word(&built_in), "none");
+        assert_eq!(word(&external), "external");
+        let text = report_of(&external).to_string();
+        for detail in [
+            "gpu:8000",
+            "nomic-embed-text",
+            "sk-do-not-show",
+            "search_query",
+        ] {
+            assert!(!text.contains(detail), "{detail} in {text}");
+        }
+        // A Gemma choice left over from before the switch.
+        state.model_setup.accept_gemma().unwrap();
+        assert_eq!(word(&settings_json(state.clone()).await), "external");
+        state.model_setup = Arc::new(crate::model_setup::ModelSetup::new(
+            directory.path().join("models"),
+        ));
+        assert_eq!(word(&settings_json(state).await), "gemma");
     }
 
     /// Commit one `Local` Vault definition and activate it in the collection,

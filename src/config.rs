@@ -155,6 +155,11 @@ pub struct AppConfig {
     /// default true). Surfaced here only for the effective-config startup log;
     /// the cache reads the same env var when it persists the value.
     pub embed_layers: bool,
+    /// The external search model the operator named (ADR-56), or `None` for
+    /// a built-in one. Settings that cannot be used refuse the start.
+    pub external_search_model: Option<crate::embed::ExternalSearchModel>,
+    /// Settings that were set but ignored, logged once at startup.
+    pub external_search_model_warnings: Vec<String>,
 }
 
 impl AppConfig {
@@ -192,6 +197,10 @@ impl AppConfig {
             Ok(None)
         };
         let port = parse_port(&port_raw)?;
+        let ExternalSearchModelSettings {
+            model: external_search_model,
+            warnings: external_search_model_warnings,
+        } = external_search_model_from_settings(|key| env::var(key).ok())?;
 
         Ok(Self {
             vault_source,
@@ -203,6 +212,8 @@ impl AppConfig {
             demo_analytics,
             archive_prefix: "90-archive/".to_string(),
             embed_layers: true,
+            external_search_model,
+            external_search_model_warnings,
         })
     }
 
@@ -225,6 +236,104 @@ impl AppConfig {
     pub fn socket_addr(&self) -> Result<SocketAddr, String> {
         socket_addr_for_host(&self.host, self.port)
     }
+}
+
+pub const SEARCH_MODEL_URL: &str = "HATCHDOOR_SEARCH_MODEL_URL";
+pub const SEARCH_MODEL_NAME: &str = "HATCHDOOR_SEARCH_MODEL_NAME";
+pub const SEARCH_MODEL_API_KEY: &str = "HATCHDOOR_SEARCH_MODEL_API_KEY";
+pub const SEARCH_MODEL_QUERY_PREFIX: &str = "HATCHDOOR_SEARCH_MODEL_QUERY_PREFIX";
+pub const SEARCH_MODEL_DOCUMENT_PREFIX: &str = "HATCHDOOR_SEARCH_MODEL_DOCUMENT_PREFIX";
+
+/// What the five external search model settings resolve to (ADR-56).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ExternalSearchModelSettings {
+    pub model: Option<crate::embed::ExternalSearchModel>,
+    /// One sentence per setting that was set but is ignored.
+    pub warnings: Vec<String>,
+}
+
+/// Read the external search model from its five settings, through `lookup`
+/// (the environment in production). With no URL and no name nothing
+/// changes: a built-in model runs. An error refuses the start and names the
+/// settings involved, never a value.
+pub fn external_search_model_from_settings(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<ExternalSearchModelSettings, String> {
+    let trimmed = |key: &str| {
+        lookup(key)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    // A prefix is the operator's exact text: its trailing space matters.
+    let prefix = |key: &str| lookup(key).filter(|value| !value.is_empty());
+    let url = trimmed(SEARCH_MODEL_URL);
+    let name = trimmed(SEARCH_MODEL_NAME);
+    let api_key = trimmed(SEARCH_MODEL_API_KEY);
+    let query_prefix = prefix(SEARCH_MODEL_QUERY_PREFIX);
+    let document_prefix = prefix(SEARCH_MODEL_DOCUMENT_PREFIX);
+
+    let (url, name) = match (url, name) {
+        (None, None) => {
+            let warnings = [
+                (SEARCH_MODEL_API_KEY, api_key.is_some()),
+                (SEARCH_MODEL_QUERY_PREFIX, query_prefix.is_some()),
+                (SEARCH_MODEL_DOCUMENT_PREFIX, document_prefix.is_some()),
+            ]
+            .into_iter()
+            .filter(|(_, set)| *set)
+            .map(|(key, _)| {
+                format!(
+                    "{key} is set but {SEARCH_MODEL_URL} is not, so it is ignored and the built-in search model runs."
+                )
+            })
+            .collect();
+            return Ok(ExternalSearchModelSettings {
+                model: None,
+                warnings,
+            });
+        }
+        (Some(_), None) => {
+            return Err(format!(
+                "{SEARCH_MODEL_URL} is set but {SEARCH_MODEL_NAME} is not. Set both to use an external search model, or neither for the built-in one."
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(format!(
+                "{SEARCH_MODEL_NAME} is set but {SEARCH_MODEL_URL} is not. Set both to use an external search model, or neither for the built-in one."
+            ));
+        }
+        (Some(url), Some(name)) => (url, name),
+    };
+    let not_an_address = || {
+        format!(
+            "{SEARCH_MODEL_URL} must be an http:// or https:// address without a query or fragment, such as http://localhost:11434/v1."
+        )
+    };
+    let uri: axum::http::Uri = url.parse().map_err(|_| not_an_address())?;
+    let scheme_ok = uri.scheme_str().is_some_and(|scheme| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
+    // Hatchdoor appends `/embeddings` to the address, which a query or a
+    // fragment would swallow.
+    let plain = uri.query().is_none() && !url.contains('#');
+    let Some(authority) = uri.authority().filter(|_| scheme_ok && plain) else {
+        return Err(not_an_address());
+    };
+    if authority.as_str().contains('@') {
+        return Err(format!(
+            "{SEARCH_MODEL_URL} must not carry a user name or password. Put a key in {SEARCH_MODEL_API_KEY} instead."
+        ));
+    }
+    Ok(ExternalSearchModelSettings {
+        model: Some(crate::embed::ExternalSearchModel::new(
+            &url,
+            &name,
+            api_key.as_deref(),
+            query_prefix.as_deref().unwrap_or(""),
+            document_prefix.as_deref().unwrap_or(""),
+        )),
+        warnings: Vec::new(),
+    })
 }
 
 pub const DEMO_UMAMI_SCRIPT: &str = "HATCHDOOR_DEMO_UMAMI_SCRIPT";
@@ -645,6 +754,8 @@ mod tests {
                 demo_analytics: Ok(None),
                 archive_prefix: "90-archive/".to_string(),
                 embed_layers: true,
+                external_search_model: None,
+                external_search_model_warnings: Vec::new(),
             };
 
             assert_eq!(cfg.socket_addr().expect(host).to_string(), expected);
@@ -813,5 +924,154 @@ mod tests {
                 website_id: WEBSITE_ID.to_string(),
             }))
         );
+    }
+
+    fn search_model_settings(
+        pairs: &[(&str, &str)],
+    ) -> Result<ExternalSearchModelSettings, String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        external_search_model_from_settings(move |key| {
+            pairs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        })
+    }
+
+    const KEY: &str = "sk-do-not-print";
+
+    #[test]
+    fn no_search_model_settings_keep_the_built_in_model() {
+        assert_eq!(
+            search_model_settings(&[]),
+            Ok(ExternalSearchModelSettings::default())
+        );
+        assert_eq!(
+            search_model_settings(&[(SEARCH_MODEL_URL, "  "), (SEARCH_MODEL_NAME, "")]),
+            Ok(ExternalSearchModelSettings::default())
+        );
+    }
+
+    #[test]
+    fn url_and_name_name_an_external_search_model() {
+        let settings = search_model_settings(&[
+            (SEARCH_MODEL_URL, " http://localhost:11434/v1/ "),
+            (SEARCH_MODEL_NAME, "nomic-embed-text"),
+            (SEARCH_MODEL_API_KEY, KEY),
+            (SEARCH_MODEL_QUERY_PREFIX, "search_query: "),
+            (SEARCH_MODEL_DOCUMENT_PREFIX, "search_document: "),
+        ])
+        .expect("valid");
+        assert_eq!(settings.warnings, Vec::<String>::new());
+        assert_eq!(
+            settings.model,
+            Some(crate::embed::ExternalSearchModel::new(
+                "http://localhost:11434/v1",
+                "nomic-embed-text",
+                Some(KEY),
+                "search_query: ",
+                "search_document: ",
+            ))
+        );
+        let https = search_model_settings(&[
+            (SEARCH_MODEL_URL, "HTTPS://api.example.com/v1"),
+            (SEARCH_MODEL_NAME, "m"),
+        ])
+        .expect("valid");
+        assert!(https.model.is_some());
+    }
+
+    #[test]
+    fn unusable_search_model_settings_refuse_the_start_naming_the_settings() {
+        type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+        let cases: [Case; 8] = [
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://localhost:1/v1"),
+                    (SEARCH_MODEL_API_KEY, KEY),
+                ],
+                &[SEARCH_MODEL_URL, SEARCH_MODEL_NAME],
+            ),
+            (
+                &[(SEARCH_MODEL_NAME, "m"), (SEARCH_MODEL_API_KEY, KEY)],
+                &[SEARCH_MODEL_URL, SEARCH_MODEL_NAME],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "ftp://host/v1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                    (SEARCH_MODEL_API_KEY, KEY),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "localhost:8000/v1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "not an address"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://host/v1?api-version=1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://host/v1#part"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "https://user:pass@api.example.com/v1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                    (SEARCH_MODEL_API_KEY, KEY),
+                ],
+                &[SEARCH_MODEL_URL, SEARCH_MODEL_API_KEY],
+            ),
+        ];
+        for (settings, named) in cases {
+            let error = search_model_settings(settings).expect_err("refused");
+            for key in named {
+                assert!(error.contains(key), "{error} should name {key}");
+            }
+            assert!(!error.contains(KEY), "{error}");
+            assert!(!error.contains("user:pass"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_key_or_prefix_without_a_url_is_ignored_with_a_warning() {
+        let settings = search_model_settings(&[
+            (SEARCH_MODEL_API_KEY, KEY),
+            (SEARCH_MODEL_QUERY_PREFIX, "q: "),
+            (SEARCH_MODEL_DOCUMENT_PREFIX, "d: "),
+        ])
+        .expect("starts");
+        assert_eq!(settings.model, None);
+        assert_eq!(settings.warnings.len(), 3);
+        for (warning, key) in settings.warnings.iter().zip([
+            SEARCH_MODEL_API_KEY,
+            SEARCH_MODEL_QUERY_PREFIX,
+            SEARCH_MODEL_DOCUMENT_PREFIX,
+        ]) {
+            assert!(warning.contains(key), "{warning}");
+            assert!(warning.contains(SEARCH_MODEL_URL), "{warning}");
+            assert!(!warning.contains(KEY), "{warning}");
+        }
     }
 }

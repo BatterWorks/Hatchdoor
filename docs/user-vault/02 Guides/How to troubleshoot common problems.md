@@ -13,6 +13,7 @@ Find what you are seeing in the list below and jump to its section. Each section
 - Your agent cannot connect, or gets "not found", "unauthorized" or "forbidden": [[#An agent can't connect over MCP]]
 - Your agent cannot download or upload a file: [[#An agent can't download or upload a file]]
 - The search model will not download: [[#Model download is stuck or failed]]
+- You set an external search model and Hatchdoor waits for it, or search by meaning says it is unavailable: [[#The external search model can't be reached]]
 - Notes are missing, or not showing up in the sidebar or in search: [[#Notes are missing or not showing up]]
 - A Vault shows an error, says "waiting", or never finishes indexing: [[#A Vault won't index or stays in a bad state]]
 - "Permission denied", or you can read notes but not edit them: [[#Permission denied reading or writing the Vault]]
@@ -34,6 +35,8 @@ Fix: with the shipped `compose.yaml` that file is `data/state/new-web-token.env`
 > Docker restarts Hatchdoor after each refusal. Every attempt keeps the token already saved in the file, so it does not matter when you copy it. If the log says Hatchdoor could not save a token, the state folder is not writable by user `65532`: see step 3 of [[Install Hatchdoor with Docker Compose]], or set any long random value, such as the output of `openssl rand -hex 32`, as `HATCHDOOR_WEB_BEARER_TOKEN` in `.env` yourself.
 
 If the log says `HATCHDOOR_MCP_ENABLED is set but HATCHDOOR_MCP_BEARER_TOKEN is missing`, you turned on agent access in `.env` without giving it a password. Either add `HATCHDOOR_MCP_BEARER_TOKEN` to `.env`, or remove `HATCHDOOR_MCP_ENABLED` from `.env` and turn agent access on in **Settings** instead (see [[Connect your agent]]), which is the usual way.
+
+If the log names `HATCHDOOR_SEARCH_MODEL_URL` or `HATCHDOOR_SEARCH_MODEL_NAME`, the external search model settings in `.env` cannot be used: one is set without the other, the address does not start with `http://` or `https://`, or it carries a user name and password. The message says which. Fix the line it names, or remove both to use the built-in search model. See [[Settings and environment variables reference#External search model (environment-only)]].
 
 If the log says `This install still has the single-Vault setup of Hatchdoor 2.4.x or earlier`, the install is too old to upgrade straight to this version. Hatchdoor stops rather than open on an empty screen that would look like lost notes. Nothing was changed. Fix: run a 2.5.0 to 2.7.x image once, which moves your Vault into the Vault list, then upgrade to this version again.
 
@@ -98,7 +101,19 @@ Before every load, Hatchdoor checks each model file against a fingerprint it shi
 Two related, more specific errors:
 
 - **`409`, "Gemma terms must be accepted or declined first."**: you tried to retry before choosing a model at all. Accept or decline Gemma first.
-- **`409`, "The running search model cannot be changed until Hatchdoor restarts."`**: a model is already active, and Hatchdoor cannot switch models while it runs. Restart the instance if you need a different model.
+- **`409`, "The running search model cannot be changed until Hatchdoor restarts."`**: a model is already active, and Hatchdoor cannot switch models while it runs. Restart the instance if you need a different model. With an external search model set in `.env`, Accept, Decline and **Retry setup** always answer this: the model comes from `.env`, not from a choice.
+
+## The external search model can't be reached
+
+This applies only when `HATCHDOOR_SEARCH_MODEL_URL` is set in `.env`. Hatchdoor then sends every note and search to that server, so search by meaning needs it to be up.
+
+- **On the first start with that model**, or after changing its address, name or prefixes, Hatchdoor waits at the setup screen saying **Connecting**. It tries again every 10 seconds, so nothing needs restarting once the server answers. The setup screen and `GET /api/startup-status` need no sign-in, so they do not say why it waits; the log does, and so does `get_model_setup_status` under `external_search_model.waiting_because`: "Can't reach the search model at http://…", or the server's own answer (`HTTP 401` for a wrong key, `HTTP 404` for a wrong model name or a wrong address).
+- **On a later start**, Hatchdoor gives the server 5 seconds to answer, then opens without it: browsing and Keyword search work while the server is down.
+- **While running**, a search by meaning answers `search_unavailable`, naming the address, and Keyword search keeps answering. A Vault being indexed stops embedding, publishes nothing half-built, and tries again on its own every few minutes for as long as the server stays down; the Vault keeps answering from its previous index meanwhile. A wrong key, model name or address stops indexing the same way, but retries only a few times: fix the setting and restart. A single note the server refuses on its own (too long, say) is skipped and tried again at the next index, as with a built-in model.
+
+Fix: check that the server is running and that the computer running Hatchdoor can reach it. Inside Docker, `localhost` is the Hatchdoor container itself, not your computer: see the address row in [[Settings and environment variables reference#External search model (environment-only)]]. Hatchdoor never falls back to a built-in model on its own. To go back to one, remove the `HATCHDOOR_SEARCH_MODEL_*` lines from `.env` and restart; every Vault's index is then rebuilt.
+
+If search works but finds poor matches, the model's quality is the likely cause: Hatchdoor has not tested it. Check that the query and document prefixes match what the model's documentation asks for, and note that a server that changes the model behind the same name is not detected unless the vector size changes. A change of size makes search by meaning fail until the next start, which notices it and rebuilds every index. After a change of the same size, use **Rebuild index** on each Vault.
 
 ## Notes are missing or not showing up
 
@@ -153,14 +168,14 @@ An agent's failed write reports `write_failed`. This section covers one cause of
 
 The pattern was easy to recognise: creating a note succeeded, and every edit, append, rename, move, archive, delete and attachment change failed with `write_failed` and a message of `Invalid argument (os error 22)`. Reading, search and Git sync all worked, and `local_content` reported `read_write`, correctly, so permissions were never the cause and `chown` could not fix it.
 
-The cause was the filesystem. Hatchdoor commits a save by swapping the new copy of the note with the old one in a single step, and not every filesystem can do that. ZFS gained the ability in OpenZFS 2.2, and Ubuntu 22.04's standard kernel ships 2.1.5; anything mounted through FUSE cannot do it either. Confirm with `zfs version` on the host and look for `zfs-kmod-2.1.x`.
+The cause was the filesystem. Hatchdoor commits a save by swapping the new copy of the note with the old one in a single step, and not every filesystem can do that. ZFS gained the ability in OpenZFS 2.2, and Ubuntu 22.04's standard kernel ships 2.1.5. Confirm with `zfs version` on the host and look for `zfs-kmod-2.1.x`. btrfs gained the ability in Linux 4.7, so some NAS systems, such as Synology DSM on Linux 4.4, lack it too. Check the host kernel with `uname -r`. Anything mounted through FUSE cannot do the swap either.
 
 Since 2.7.0 Hatchdoor falls back to checking the note and then replacing it, so every write works on those filesystems. If you see the pattern, the install is older than that: [[How to upgrade Hatchdoor|upgrade it]], and nothing else is needed. Nothing was damaged while it was failing: those writes were refused, not half applied.
 
 A Vault on such a filesystem writes with slightly weaker protection, and Hatchdoor tells you so in two places:
 
 - The server log carries one line per Vault at startup, naming the Vault and what the weaker protection costs.
-- `GET /api/v1/vaults/{vault_id}/write-capabilities` reports `atomic_compare_and_swap: false` and adds a matching sentence to its `warnings`, which is also what the Web UI shows above the note.
+- `GET /api/v1/vaults/{vault_id}/write-capabilities` reports `atomic_compare_and_swap: false` and adds a matching sentence to its `warnings`, which is also what the Web UI shows above the note. Closing the warning hides it for that Vault in that browser.
 
 [[Install Hatchdoor with Docker Compose]] has the full explanation of what that weaker protection means in practice.
 
@@ -180,7 +195,7 @@ Read the failure from the Vault's Git console first. It is headed **Sync** on a 
 - **Authentication failed** (`managed_git_authentication_failed`): the remote rejected the stored HTTPS token, with a 401 or a 403. Hatchdoor sends the token once per attempt and then stops: it does not retry on its own, so an expired token never turns into a stream of failed logins your Git host might block. Save a new token under **Sign-in** on the Vault's page, then press **Try again**. See [[How to set up a Git-backed Vault]]. A remote that redirects to a different host is reported the same way, because Hatchdoor sends the token only to the host in the Vault's repository URL. Put the address the redirect points at in the URL instead.
 - **Branch not found** (`managed_git_branch_not_found`): the remote has no branch with the name set on the Vault, often a typo such as `mian`. Hatchdoor tries once and then waits rather than downloading the repository again on every retry. Correct the branch name, or create the branch on your Git host, then press **Try again**. A name Git itself does not allow, such as `a..b`, is refused when you save the Vault.
 - **Clone/fetch failed, or the remote is unreachable**: a network or DNS problem, or the repository URL itself is wrong. Check that the URL resolves from the machine the container runs on, which may differ from your own. A remote that stops answering is reported the same way: Hatchdoor gives up after 15 seconds trying to connect or 120 seconds without data, and retries on its own. An interrupted clone needs no cleanup: the next attempt removes what it left behind and clones again.
-- **The checkout could not be installed**: the clone itself worked, but Hatchdoor could not move it into place. The message says why, with the underlying error. A common cause is a filesystem that cannot swap two files in one step, described in [[Install Hatchdoor with Docker Compose#If your notes are in a Windows folder, on ZFS or on a FUSE mount]].
+- **The checkout could not be installed**: the clone itself worked, but Hatchdoor could not move it into place. The message says why, with the underlying error. A common cause is a filesystem that cannot swap two files in one step, described in [[Install Hatchdoor with Docker Compose#If your filesystem cannot swap two files in one step]].
 - **The push was rejected by the remote** (`managed_git_push_rejected`): Hatchdoor reached the remote and sent its commits, and the remote refused them, because of a protected branch, a server-side hook or a quota. The message carries the remote's own reason. Nothing landed on the remote, and nothing local was lost. Change the remote's rules or point the Vault at a branch it may push to, then press **Try again**.
 - **A conflict with the remote** (`managed_git_conflict`): the same notes changed on both sides. Hatchdoor puts the checkout back exactly as it was before the merge, with no conflict markers left in your notes, and lists the conflicting files. The failure stays on the Vault's status while Hatchdoor keeps committing your saves locally, until a sync succeeds. Hatchdoor never chooses a winner. Publish its side to a branch on the remote and merge it there. See [[#Resolving a sync conflict]].
 - **A conflict over a note Git ignores** (also `managed_git_conflict`, on a Two-way or Pull-only Vault): the listed files sit where the checkout's `.gitignore`, `.git/info/exclude` or `core.excludesFile` says Git should not look. Hatchdoor writes notes there but never commits them, so they exist only on the server. The remote now holds a file at the same path, or a file named like the ignored folder, or a folder named like the ignored file, and taking it would destroy your note, so the sync stops before writing anything. Publishing a recovery branch does not help here, because the ignored note is never committed to it. Move or rename the listed notes out of the remote's way, or remove the remote's file, or, on a Two-way Vault, stop ignoring that path so Hatchdoor commits the note and the conflict becomes an ordinary one, then press **Try again**.

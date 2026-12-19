@@ -304,10 +304,7 @@ check: _prepare-cargo
         env -u HATCHDOOR_VAULT_REGISTRY_PATH cargo test --all --features eval
         {{just_executable()}} _check-frontend
     elif [ "$mode" = manual ]; then
-        mapfile -t rust < <(node scripts/check-mode.mjs manual-tests rust)
-        mapfile -t front < <(node scripts/check-mode.mjs manual-tests frontend)
-        env -u HATCHDOOR_VAULT_REGISTRY_PATH cargo test --features eval --lib -- "${rust[@]}"
-        (cd frontend && npx vitest run "${front[@]}")
+        {{just_executable()}} _check-manual
     fi
     node scripts/check-mode.mjs record "$mode" "$tree"
 
@@ -325,6 +322,16 @@ _check-scripts: _prepare-cargo
     node scripts/check-module-map.mjs
     node scripts/check-docs-freshness.mjs --validate-table
     node --test scripts/*.test.mjs
+
+# The tests that read the manual's text. `check` runs them for a branch that
+# edits manual pages, and `release-prepare` for such a fix on a bump branch.
+_check-manual: _prepare-cargo
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t rust < <(node scripts/check-mode.mjs manual-tests rust)
+    mapfile -t front < <(node scripts/check-mode.mjs manual-tests frontend)
+    env -u HATCHDOOR_VAULT_REGISTRY_PATH cargo test --features eval --lib -- "${rust[@]}"
+    cd frontend && npx vitest run "${front[@]}"
 
 _check-static: _prepare-cargo
     cargo fmt --all -- --check

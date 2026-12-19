@@ -327,6 +327,9 @@ export type WriteCapabilities = {
    * outside editor can race; `null` means the filesystem could not be asked.
    * It answers for the filesystem, not for whether this Vault is writable. */
   atomic_compare_and_swap: boolean | null;
+  /** Zero-based index of the swap warning in warnings, or null if absent.
+   * Older servers omit this field. */
+  atomic_swap_warning_index?: number | null;
   warnings: string[];
 };
 
@@ -531,6 +534,15 @@ export type MermaidApi = {
 export type LastAgentConnection = {
   name: string;
   connected_at: string;
+};
+
+/** The external search model the operator named in `.env` (ADR-56), as
+ * Settings shows it: its name, its address and the note that its quality is
+ * not vouched for. Never the key. */
+export type ExternalSearchModel = {
+  model: string;
+  address: string;
+  note: string;
 };
 
 /** How many Markdown notes a folder holds, counted recursively. `at_least`

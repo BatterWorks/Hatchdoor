@@ -321,7 +321,7 @@ On Windows, expect the long end of that. After the model's download has finished
 curl -sf -X POST "$HD/api/model/retry" -H "Authorization: Bearer $WEB_TOKEN"
 ```
 
-The log on Windows also warns that compare-and-swap is unavailable on the Vault's filesystem. Every Windows folder used through Docker Desktop gets that warning. It needs no action and no line in the hand-over; [[Install Hatchdoor with Docker Compose#If your notes are in a Windows folder, on ZFS or on a FUSE mount]] explains it.
+The log on Windows also warns that compare-and-swap is unavailable on the Vault's filesystem. Every Windows folder used through Docker Desktop gets that warning. It needs no action and no line in the hand-over. [[Install Hatchdoor with Docker Compose#If your filesystem cannot swap two files in one step]] explains it.
 
 Then read the Vault list once more:
 

@@ -119,6 +119,8 @@ pub struct VaultWriteCapabilitiesResponse {
     /// at all. It answers for the filesystem, not for the Vault's
     /// permissions (#345).
     pub atomic_compare_and_swap: Option<bool>,
+    /// Zero-based index of the swap warning in `warnings`, when present.
+    pub atomic_swap_warning_index: Option<usize>,
     pub warnings: Vec<String>,
 }
 
@@ -706,12 +708,18 @@ pub async fn vault_scoped_write_capabilities_handler(
         warnings
             .push("This Vault's current source and lifecycle do not allow mutation.".to_string());
     }
-    if capabilities.enabled() && capabilities.atomic_compare_and_swap == Some(false) {
+    let atomic_swap_warning_index = if capabilities.enabled()
+        && capabilities.atomic_compare_and_swap == Some(false)
+    {
+        let index = warnings.len();
         warnings.push(
             "This Vault's filesystem cannot swap two files in one step, so a save checks the note and then replaces it as two operations. A change made in another editor in between is overwritten instead of refused."
                 .to_string(),
         );
-    }
+        Some(index)
+    } else {
+        None
+    };
 
     (
         StatusCode::OK,
@@ -719,6 +727,7 @@ pub async fn vault_scoped_write_capabilities_handler(
             vault_id,
             enabled: capabilities.enabled(),
             atomic_compare_and_swap: capabilities.atomic_compare_and_swap,
+            atomic_swap_warning_index,
             warnings,
         }),
     )

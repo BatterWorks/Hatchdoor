@@ -438,6 +438,126 @@ async fn index_turn_defers_while_the_embedding_model_is_still_being_set_up() {
     );
 }
 
+/// An external search model whose server is down (ADR-56): the Index turn
+/// fails, retryably, naming the address, and publishes no vectors. The Vault
+/// is browsable and keyword search answers; meaning search answers
+/// `search_unavailable` naming the address.
+#[tokio::test]
+async fn an_index_turn_with_the_search_model_server_down_publishes_no_vectors() {
+    let directory = tempdir().expect("temporary state directory");
+    let vault_path = directory.path().join("vault");
+    std::fs::create_dir_all(&vault_path).expect("create Vault directory");
+    std::fs::write(
+        vault_path.join("Sleep.md"),
+        "# Sleep\n\nmelatonin regulates the circadian rhythm",
+    )
+    .expect("write note");
+    std::fs::write(vault_path.join("Diet.md"), "# Diet\n\nfibre and protein").expect("write note");
+    let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
+    let empty = match registry.load().expect("load empty registry") {
+        crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
+        crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+    };
+    let snapshot = add_local_vault(&registry, &empty, "Only", vault_path);
+    let vault_id = vault_id_named(&snapshot, "Only");
+    let collection = VaultCollectionRuntime::new();
+    let (coordinator, mut worker) = VaultWorkCoordinator::new();
+    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+    collection
+        .reconcile_and_reconstruct(&registry, &snapshot, &coordinator, &managed_git)
+        .await;
+    // The server answers the first note, then goes down: a build that
+    // skipped the second note would publish the first note's vectors.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let server = crate::embed::external::fake_server::FakeServer::start(Box::new(move |_| {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            (
+                200,
+                r#"{"data":[{"index":0,"embedding":[1.0,2.0,3.0]}]}"#.to_string(),
+            )
+        } else {
+            (503, "down".to_string())
+        }
+    }));
+    let url = server.url.clone();
+    let cache = Arc::new(SqliteCache::in_memory(768).expect("open shared cache"));
+    let model = crate::embed::ExternalSearchModel::new(&url, "m", Some("sk-hidden"), "", "");
+    let embedder: Arc<dyn Embedder> =
+        Arc::new(crate::embed::ExternalEmbedder::with_dimension(model, 3));
+
+    let outcome = worker
+        .run_next({
+            let collection = collection.clone();
+            let cache = cache.clone();
+            let embedder = embedder.clone();
+            move |request| async move {
+                dispatch_vault_index_turn_with_embed_layers(
+                    &collection,
+                    cache,
+                    embedder,
+                    true,
+                    request,
+                )
+                .await
+            }
+        })
+        .await
+        .expect("queued Index turn");
+
+    let error = outcome.result.expect_err("no vectors without the server");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "one note answered, one refused"
+    );
+    assert!(error.retryable());
+    assert!(error.message().contains(&url), "{}", error.message());
+    assert!(!error.message().contains("sk-hidden"));
+    assert!(embedder.waits_for_server());
+    let vectors: i64 = cache
+        .connection()
+        .expect("conn")
+        .query_row("SELECT COUNT(*) FROM vault_chunk_vectors", [], |row| {
+            row.get(0)
+        })
+        .expect("count");
+    assert_eq!(vectors, 0, "nothing partial is published");
+    assert_ne!(
+        collection
+            .runtime(vault_id)
+            .expect("runtime")
+            .snapshot()
+            .search,
+        crate::vault_runtime::VaultSearchStatus::Ready
+    );
+
+    let search = VaultSearchCore::new(&cache, &collection, embedder.as_ref());
+    let keyword = search
+        .search(VaultSearchRequest {
+            scope: VaultScope::One(vault_id),
+            query: "melatonin".to_string(),
+            mode: SearchMode::Keyword,
+            limit: 10,
+            per_note_cap: 1,
+            layers: LayerSelection::default_surface(),
+        })
+        .expect("keyword search answers");
+    assert_eq!(keyword.data.results.len(), 1);
+    let semantic = search
+        .search(VaultSearchRequest {
+            scope: VaultScope::One(vault_id),
+            query: "sleep hormones".to_string(),
+            mode: SearchMode::Semantic,
+            limit: 10,
+            per_note_cap: 1,
+            layers: LayerSelection::default_surface(),
+        })
+        .expect_err("meaning search is unavailable");
+    assert_eq!(semantic.code, "search_unavailable");
+    assert!(semantic.message.contains(&url), "{}", semantic.message);
+}
+
 /// The per-Vault Index dispatcher must carry the immutable embed-layer setting
 /// into its candidate cache.  A demoted layer remains in the keyword read
 /// model, while false explicitly suppresses its semantic vectors.
@@ -3977,6 +4097,71 @@ async fn a_retryable_index_failure_is_retried_with_a_bounded_backoff() {
     });
     tokio::time::sleep(INDEX_RETRY_BASE_DELAY * 4).await;
     assert!(!executor.work.has_work(second, VaultWorkKind::Index));
+}
+
+/// An external search model whose server cannot be reached.
+struct UnreachableServer(StubEmbedder);
+
+impl Embedder for UnreachableServer {
+    fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+        Err("Can't reach the search model at http://gpu:8000/v1".to_string())
+    }
+    fn embedding_dim(&self) -> usize {
+        self.0.embedding_dim()
+    }
+    fn token_count(&self, text: &str, add_special_tokens: bool) -> Result<usize, String> {
+        self.0.token_count(text, add_special_tokens)
+    }
+    fn waits_for_server(&self) -> bool {
+        true
+    }
+}
+
+/// While an external search model's server cannot be reached, a failed
+/// Index turn keeps asking for another one past the usual limit, at the
+/// longest backoff (ADR-56 decision 9).
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_search_model_server_is_retried_without_a_limit() {
+    let directory = tempdir().expect("temporary state directory");
+    let (executor, mut worker, first, _second, _) = two_vault_executor(directory.path()).await;
+    let executor = VaultWorkExecutor {
+        embedder: Arc::new(UnreachableServer(StubEmbedder::new(384))),
+        ..executor
+    };
+    for _ in 0..2 {
+        worker
+            .run_next(|_| async { Ok::<(), VaultWorkError>(()) })
+            .await
+            .expect("reconstructed turn");
+    }
+    let failure = VaultWorkOutcome {
+        request: VaultWorkRequest::for_tests(first, VaultWorkKind::Index),
+        result: Err(VaultWorkError::new(
+            "vault_index_failed",
+            "Can't reach the search model at http://gpu:8000/v1",
+            true,
+        )),
+    };
+
+    let longest = INDEX_RETRY_BASE_DELAY * 16;
+    for attempt in 0..INDEX_RETRY_LIMIT + 3 {
+        executor.publish_outcome(&failure);
+        tokio::time::sleep(longest + Duration::from_secs(1)).await;
+        assert!(
+            executor.work.has_work(first, VaultWorkKind::Index),
+            "attempt {attempt} is requested"
+        );
+        worker
+            .run_next(|_| async { Ok::<(), VaultWorkError>(()) })
+            .await
+            .expect("retried turn");
+    }
+    // The backoff stops growing at its longest.
+    executor.publish_outcome(&failure);
+    tokio::time::sleep(longest - Duration::from_secs(1)).await;
+    assert!(!executor.work.has_work(first, VaultWorkKind::Index));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(executor.work.has_work(first, VaultWorkKind::Index));
 }
 
 /// A panic in a turn's async shell is caught by the worker (#326). The turn

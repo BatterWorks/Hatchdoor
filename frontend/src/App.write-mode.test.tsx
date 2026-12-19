@@ -42,7 +42,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mockReadAndWriteApi() {
+function mockReadAndWriteApi(swapWarning = false) {
   return vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(
@@ -58,7 +58,11 @@ function mockReadAndWriteApi() {
           return jsonResponse({
             vault_id: VAULT_ID,
             enabled: true,
-            warnings: [],
+            atomic_compare_and_swap: !swapWarning,
+            atomic_swap_warning_index: swapWarning ? 1 : null,
+            warnings: swapWarning
+              ? ["Unauthenticated writes", "File swap unavailable"]
+              : [],
           });
         }
 
@@ -187,6 +191,90 @@ function mockReadAndWriteApi() {
 }
 
 describe("App write mode", () => {
+  it("remembers only the swap warning when the notice strip is dismissed", async () => {
+    mockReadAndWriteApi(true);
+    const workspace = () => (
+      <MemoryRouter initialEntries={[`/v/${VAULT_ID}/n/home`]}>
+        <App startupStatus={{ state: "ready" }} onRetryModelSetup={() => {}} />
+      </MemoryRouter>
+    );
+    const first = render(workspace());
+    expect(
+      await screen.findByText("File swap unavailable"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notice" }));
+    expect(screen.queryByText("File swap unavailable")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Unauthenticated writes"),
+    ).not.toBeInTheDocument();
+    first.unmount();
+
+    render(workspace());
+    expect(
+      await screen.findByText("Unauthenticated writes"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("File swap unavailable")).not.toBeInTheDocument();
+  });
+
+  it("does not flash another Vault's warning while the addressed note loads", async () => {
+    const otherVault = healthyVault("Other Vault");
+    const fetchMock = mockReadAndWriteApi(true);
+    const defaultResponse = fetchMock.getMockImplementation()!;
+    let finishNote!: (response: Response) => void;
+    const pendingNote = new Promise<Response>((resolve) => {
+      finishNote = resolve;
+    });
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/vaults")) {
+        return jsonResponse(discoveryResponse([VAULT, otherVault]));
+      }
+      if (url.endsWith(`/vaults/${otherVault.vault_id}/write-capabilities`)) {
+        return jsonResponse({
+          vault_id: otherVault.vault_id,
+          enabled: true,
+          atomic_compare_and_swap: true,
+          atomic_swap_warning_index: null,
+          warnings: ["Other Vault warning"],
+        });
+      }
+      if (url.endsWith(`/vaults/${otherVault.vault_id}/notes/home`)) {
+        return pendingNote;
+      }
+      return defaultResponse(input, init);
+    });
+    render(
+      <MemoryRouter initialEntries={[`/v/${otherVault.vault_id}/n/home`]}>
+        <App startupStatus={{ state: "ready" }} onRetryModelSetup={() => {}} />
+      </MemoryRouter>,
+    );
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining(`/vaults/${VAULT_ID}/write-capabilities`),
+        expect.anything(),
+      ),
+    );
+    await act(async () => {});
+    expect(screen.queryByText("File swap unavailable")).not.toBeInTheDocument();
+    await act(async () => {
+      finishNote(
+        jsonResponse({
+          vault_id: otherVault.vault_id,
+          note: {
+            title: "Home",
+            slug: "home",
+            relative_path: "Home",
+            content: "# Home\nOriginal",
+            content_hash: "hash-1",
+            layer: null,
+          },
+        }),
+      );
+    });
+    expect(await screen.findByText("Other Vault warning")).toBeInTheDocument();
+    expect(screen.queryByText("File swap unavailable")).not.toBeInTheDocument();
+  });
+
   it("opens inline edit mode and saves the note with the current content hash", async () => {
     let noteCalls = 0;
     const fetchMock = vi

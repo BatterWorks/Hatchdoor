@@ -37,7 +37,7 @@ The report is a fixed list. Every value is a word from a short list, a yes or no
 | `os` | Such as `linux` | The operating system Hatchdoor itself runs on. Inside Docker that is Linux, whatever the computer runs. |
 | `arch` | Such as `x86_64`, `aarch64` | The processor type. |
 | `image` | `docker`, `podman`, `source` | Whether the install runs the published image under Docker or under Podman, or `source` for anything else. |
-| `search_model` | `gemma`, `nomic`, `none` | Which search model is chosen. `none` means no model is chosen yet. |
+| `search_model` | `gemma`, `nomic`, `external`, `none` | Which search model the install uses. `external` means a search model on another server, set in the environment; nothing about that model, its name and address included, is sent. Otherwise it is the built-in model chosen, and `none` means none is chosen yet. |
 | `vaults` | `0`, `1`, `2-3`, `4+` | How many Vaults are turned on. |
 | `notes` | `0`, `1-99`, `100-999`, `1k-9k`, `10k+` | How many notes those Vaults hold in total. |
 | `git_sync` | `none`, `pull_only`, `two_way`, `mixed` | How the Vaults that sync with a Git remote do it. `none` means no Vault has a remote. `mixed` means they do not all use the same mode. |

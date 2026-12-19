@@ -1,7 +1,7 @@
 //! Vault-qualified snapshot storage for the shared disposable SQLite cache.
 #![allow(dead_code)] // #92 is the first shared-core consumer of this internal cache seam.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1176,24 +1176,30 @@ impl SqliteCache {
             .transaction()
             .map_err(|error| format!("start Vault snapshot publication: {error}"))?;
 
-        delete_vault_snapshot(&tx, &vault_id)?;
+        // Only what differs is written: an Index turn that changed nothing
+        // commits nothing, and one that changed a note rewrites that note's
+        // rows alone (#827). The result is still exactly the candidate's
+        // generation, published in this one transaction (ADR-02).
         let freshness = match freshness {
             VaultSnapshotFreshness::Fresh => "fresh",
             VaultSnapshotFreshness::Stale => "stale",
         };
         tx.execute(
             "INSERT INTO vault_snapshots(vault_id, participating, freshness, searchable) \
-             VALUES (?1, 1, ?2, ?3)",
+             VALUES (?1, 1, ?2, ?3) \
+             ON CONFLICT(vault_id) DO UPDATE SET participating = 1, \
+             freshness = excluded.freshness, searchable = excluded.searchable \
+             WHERE participating IS NOT 1 OR freshness IS NOT excluded.freshness \
+             OR searchable IS NOT excluded.searchable",
             params![vault_id, freshness, i64::from(searchable)],
         )
-        .map_err(|error| format!("create Vault snapshot: {error}"))?;
+        .map_err(|error| format!("record Vault snapshot: {error}"))?;
 
-        copy_metadata(&tx, &source, &vault_id)?;
-        copy_notes(&tx, &source, &vault_id)?;
-        copy_links(&tx, &source, &vault_id)?;
-        copy_tags(&tx, &source, &vault_id)?;
+        sync_metadata(&tx, &source, &vault_id)?;
         let vault_key = assign_vault_key(&tx, &vault_id)?;
-        copy_chunks_and_vectors(&tx, &source, &vault_id, vault_key)?;
+        sync_notes(&tx, &source, &vault_id, vault_key)?;
+        sync_pairs(&tx, &source, &vault_id, &LINKS)?;
+        sync_pairs(&tx, &source, &vault_id, &TAGS)?;
         // A searchable generation carries a vector for every chunk, so the
         // progress saved on the way to it has nothing left to resume. A
         // structure-only one does not, and the embedding pass that follows
@@ -1203,7 +1209,8 @@ impl SqliteCache {
         }
         tx.execute(
             "INSERT INTO metadata(key, value) VALUES ('embedder_id', ?1) \
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value \
+             WHERE value IS NOT excluded.value",
             params![embedder_identity],
         )
         .map_err(|error| format!("stamp shared embedder identity: {error}"))?;
@@ -1218,16 +1225,635 @@ impl SqliteCache {
 }
 
 /// The integer this Vault's vectors are filed under, assigned on its first
-/// publication and kept for the life of the cache.
+/// publication and kept for the life of the cache. Read before it is written,
+/// so a publication that changes nothing writes nothing here either.
 fn assign_vault_key(tx: &Transaction<'_>, vault_id: &str) -> Result<i64, String> {
+    let existing = tx
+        .query_row(
+            "SELECT vault_key FROM vault_keys WHERE vault_id = ?1",
+            params![vault_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| format!("look up the Vault's vector key: {error}"))?;
+    if let Some(vault_key) = existing {
+        return Ok(vault_key);
+    }
     tx.query_row(
-        "INSERT INTO vault_keys(vault_id) VALUES (?1) \
-         ON CONFLICT(vault_id) DO UPDATE SET vault_id = excluded.vault_id \
-         RETURNING vault_key",
+        "INSERT INTO vault_keys(vault_id) VALUES (?1) RETURNING vault_key",
         params![vault_id],
         |row| row.get(0),
     )
-    .map_err(|error| format!("look up the Vault's vector key: {error}"))
+    .map_err(|error| format!("assign the Vault's vector key: {error}"))
+}
+
+/// Make the Vault's snapshot metadata the candidate's, writing only the keys
+/// whose value differs.
+fn sync_metadata(
+    tx: &Transaction<'_>,
+    source: &rusqlite::Connection,
+    vault_id: &str,
+) -> Result<(), String> {
+    let wanted: BTreeMap<String, String> = string_rows(
+        source,
+        "SELECT key, value FROM metadata",
+        [],
+        "candidate metadata",
+    )?;
+    let published: BTreeMap<String, String> = string_rows(
+        tx,
+        "SELECT key, value FROM vault_snapshot_metadata WHERE vault_id = ?1",
+        params![vault_id],
+        "snapshot metadata",
+    )?;
+    for key in published.keys().filter(|key| !wanted.contains_key(*key)) {
+        tx.execute(
+            "DELETE FROM vault_snapshot_metadata WHERE vault_id = ?1 AND key = ?2",
+            params![vault_id, key],
+        )
+        .map_err(|error| format!("remove snapshot metadata: {error}"))?;
+    }
+    for (key, value) in &wanted {
+        if published.get(key) == Some(value) {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO vault_snapshot_metadata(vault_id, key, value) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(vault_id, key) DO UPDATE SET value = excluded.value",
+            params![vault_id, key, value],
+        )
+        .map_err(|error| format!("copy candidate metadata: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Every row of a two-text-column query, gathered into a map or a set.
+fn string_rows<C: FromIterator<(String, String)>>(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    label: &str,
+) -> Result<C, String> {
+    let mut statement = conn
+        .prepare(sql)
+        .map_err(|error| format!("prepare {label}: {error}"))?;
+    let rows = statement
+        .query_map(params, |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| format!("query {label}: {error}"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(|error| format!("read {label}: {error}"))
+}
+
+/// The columns a note's row is published with, `slug` first, in one order for
+/// the candidate's `notes` and the snapshot's `vault_notes`.
+const NOTE_COLUMNS: [&str; 12] = [
+    "slug",
+    "title",
+    "relative_path",
+    "absolute_path",
+    "content",
+    "content_hash",
+    "layer",
+    "aliases_json",
+    "frontmatter_json",
+    "mtime_ns",
+    "size_bytes",
+    "indexed_at",
+];
+const NOTE_TITLE: usize = 1;
+const NOTE_PATH: usize = 2;
+const NOTE_CONTENT: usize = 4;
+
+/// A chunk's columns, its vectors and the demoted vector's layer, `note_slug`
+/// first. `KEYWORD_TEXT` names the column the snapshot stores and the
+/// candidate does not: publication derives it from the chunk's content.
+const CHUNK_COLUMNS: [&str; 13] = [
+    "c.note_slug",
+    "c.ordinal",
+    "c.heading_path",
+    "c.content",
+    "c.byte_start",
+    "c.byte_end",
+    "c.content_hash",
+    "c.tags",
+    "c.aliases",
+    KEYWORD_TEXT,
+    "v.embedding",
+    "d.embedding",
+    "d.layer",
+];
+const KEYWORD_TEXT: &str = "c.keyword_text";
+const CHUNK_CONTENT: usize = 3;
+
+/// Which generation a digest or a row is read from.
+#[derive(Clone, Copy)]
+enum Generation<'a> {
+    /// One Vault's rows in the shared cache.
+    Published { vault_id: &'a str },
+    /// The candidate a build filled, which holds that one Vault alone.
+    Candidate,
+}
+
+impl Generation<'_> {
+    fn notes_sql(self) -> String {
+        let columns = NOTE_COLUMNS.join(", ");
+        match self {
+            Self::Published { .. } => {
+                format!("SELECT {columns} FROM vault_notes WHERE vault_id = ?1")
+            }
+            Self::Candidate => format!("SELECT {columns} FROM notes"),
+        }
+    }
+
+    fn chunks_sql(self) -> String {
+        let (columns, chunks, vectors, scope) = match self {
+            Self::Published { .. } => (
+                CHUNK_COLUMNS.join(", "),
+                "vault_chunks",
+                "vault_chunk_vectors",
+                "WHERE c.vault_id = ?1",
+            ),
+            Self::Candidate => (
+                CHUNK_COLUMNS
+                    .map(|column| {
+                        if column == KEYWORD_TEXT {
+                            "NULL"
+                        } else {
+                            column
+                        }
+                    })
+                    .join(", "),
+                "chunks",
+                "chunk_vectors",
+                "",
+            ),
+        };
+        format!(
+            "SELECT {columns} FROM {chunks} c \
+             LEFT JOIN {vectors} v ON v.chunk_id = c.id \
+             LEFT JOIN {vectors}_demoted d ON d.chunk_id = c.id \
+             {scope} ORDER BY c.note_slug, c.ordinal, c.id"
+        )
+    }
+
+    fn prepare<'conn>(
+        self,
+        conn: &'conn rusqlite::Connection,
+        sql: &str,
+        label: &str,
+    ) -> Result<rusqlite::Statement<'conn>, String> {
+        let mut statement = conn
+            .prepare(sql)
+            .map_err(|error| format!("prepare {label}: {error}"))?;
+        if let Self::Published { vault_id } = self {
+            statement
+                .raw_bind_parameter(1, vault_id)
+                .map_err(|error| format!("bind {label}: {error}"))?;
+        }
+        Ok(statement)
+    }
+}
+
+/// What publication compares a note by: a digest of everything published for
+/// it, and its path, which decides whether a changed note can be rewritten in
+/// place.
+#[derive(PartialEq, Eq)]
+struct NoteDigest {
+    digest: [u8; 32],
+    relative_path: String,
+}
+
+/// Make the Vault's published notes the candidate's. A note whose digest
+/// matches keeps every row and id it has. A changed note at the same path
+/// gets its row updated and its chunks and text replaced, so the links other
+/// notes hold to it stay where they are. A note that left, or whose path
+/// changed, is deleted, and the candidate's new and moved notes are copied
+/// in after every deletion: a note can take over a path or a slug that
+/// another changed note held.
+fn sync_notes(
+    tx: &Transaction<'_>,
+    source: &rusqlite::Connection,
+    vault_id: &str,
+    vault_key: i64,
+) -> Result<(), String> {
+    let published = note_digests(tx, Generation::Published { vault_id })?;
+    let candidate = note_digests(source, Generation::Candidate)?;
+    let mut removed = Vec::new();
+    let mut updated = Vec::new();
+    for (slug, note) in &published {
+        match candidate.get(slug) {
+            Some(wanted) if wanted == note => {}
+            Some(wanted) if wanted.relative_path == note.relative_path => {
+                updated.push(slug.as_str())
+            }
+            _ => removed.push(slug.as_str()),
+        }
+    }
+    let added = candidate
+        .iter()
+        .filter(|(slug, wanted)| {
+            published
+                .get(*slug)
+                .is_none_or(|note| note.relative_path != wanted.relative_path)
+        })
+        .map(|(slug, _)| slug.as_str())
+        .collect::<Vec<_>>();
+    if removed.is_empty() && updated.is_empty() && added.is_empty() {
+        return Ok(());
+    }
+
+    let mut text_rows = published_note_text_rows(tx, vault_id)?;
+    for slug in &removed {
+        clear_published_note(tx, vault_id, slug, text_rows.remove(*slug))?;
+        tx.execute(
+            "DELETE FROM vault_notes WHERE vault_id = ?1 AND slug = ?2",
+            params![vault_id, slug],
+        )
+        .map_err(|error| format!("remove published note: {error}"))?;
+    }
+    for slug in updated {
+        clear_published_note(tx, vault_id, slug, text_rows.remove(slug))?;
+        copy_note(tx, source, vault_id, vault_key, slug, NoteRow::Update)?;
+    }
+    for slug in added {
+        copy_note(tx, source, vault_id, vault_key, slug, NoteRow::Insert)?;
+    }
+    Ok(())
+}
+
+/// One digest per note slug, over the note's row and then its chunks in
+/// order, keyword text and vectors included.
+fn note_digests(
+    conn: &rusqlite::Connection,
+    generation: Generation<'_>,
+) -> Result<BTreeMap<String, NoteDigest>, String> {
+    let mut notes: BTreeMap<String, (blake3::Hasher, String)> = BTreeMap::new();
+    let mut statement = generation.prepare(conn, &generation.notes_sql(), "notes")?;
+    let mut rows = statement.raw_query();
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| format!("read notes: {error}"))?
+    {
+        let slug: String = row
+            .get(0)
+            .map_err(|error| format!("read note slug: {error}"))?;
+        let relative_path: String = row
+            .get(NOTE_PATH)
+            .map_err(|error| format!("read note path: {error}"))?;
+        let mut hasher = blake3::Hasher::new();
+        for column in 1..NOTE_COLUMNS.len() {
+            let value = row
+                .get_ref(column)
+                .map_err(|error| format!("read note: {error}"))?;
+            digest_value(&mut hasher, value);
+        }
+        notes.insert(slug, (hasher, relative_path));
+    }
+
+    let mut statement = generation.prepare(conn, &generation.chunks_sql(), "chunks")?;
+    let mut rows = statement.raw_query();
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| format!("read chunks: {error}"))?
+    {
+        let slug: String = row
+            .get(0)
+            .map_err(|error| format!("read chunk note: {error}"))?;
+        // A chunk always has its note: both sides constrain it by foreign
+        // key. One that somehow did not would only make its note differ.
+        let (hasher, _) = notes.entry(slug).or_default();
+        // Marks where one chunk starts, so two chunks cannot hash like one.
+        hasher.update(b"chunk");
+        for (column, name) in CHUNK_COLUMNS.iter().enumerate().skip(1) {
+            if *name == KEYWORD_TEXT && matches!(generation, Generation::Candidate) {
+                let content: String = row
+                    .get(CHUNK_CONTENT)
+                    .map_err(|error| format!("read chunk: {error}"))?;
+                let keyword = super::keyword::keyword_index_text(&content);
+                digest_value(
+                    hasher,
+                    match &keyword {
+                        Some(text) => rusqlite::types::ValueRef::Text(text.as_bytes()),
+                        None => rusqlite::types::ValueRef::Null,
+                    },
+                );
+                continue;
+            }
+            let value = row
+                .get_ref(column)
+                .map_err(|error| format!("read chunk: {error}"))?;
+            digest_value(hasher, value);
+        }
+    }
+    Ok(notes
+        .into_iter()
+        .map(|(slug, (hasher, relative_path))| {
+            let digest = *hasher.finalize().as_bytes();
+            (
+                slug,
+                NoteDigest {
+                    digest,
+                    relative_path,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Feed one SQL value to a digest with its type and length, so no two
+/// different rows can produce the same byte stream.
+fn digest_value(hasher: &mut blake3::Hasher, value: rusqlite::types::ValueRef<'_>) {
+    use rusqlite::types::ValueRef;
+    let (tag, bytes): (u8, &[u8]) = match value {
+        ValueRef::Null => (0, &[]),
+        ValueRef::Integer(number) => {
+            hasher.update(&[1]).update(&number.to_le_bytes());
+            return;
+        }
+        ValueRef::Real(number) => {
+            hasher.update(&[2]).update(&number.to_le_bytes());
+            return;
+        }
+        ValueRef::Text(text) => (3, text),
+        ValueRef::Blob(blob) => (4, blob),
+    };
+    hasher
+        .update(&[tag])
+        .update(&(bytes.len() as u64).to_le_bytes())
+        .update(bytes);
+}
+
+/// The rowids of this Vault's note text rows, by slug. The note text table is
+/// full-text, so finding one note's row means reading the Vault's: done once
+/// per publication that changes anything.
+fn published_note_text_rows(
+    tx: &Transaction<'_>,
+    vault_id: &str,
+) -> Result<BTreeMap<String, Vec<i64>>, String> {
+    let mut rows_by_slug: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    let mut statement = tx
+        .prepare("SELECT slug, rowid FROM vault_note_fts WHERE vault_id = ?1")
+        .map_err(|error| format!("prepare note text rows: {error}"))?;
+    let rows = statement
+        .query_map(params![vault_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(|error| format!("query note text rows: {error}"))?;
+    for row in rows {
+        let (slug, rowid) = row.map_err(|error| format!("read note text row: {error}"))?;
+        rows_by_slug.entry(slug).or_default().push(rowid);
+    }
+    Ok(rows_by_slug)
+}
+
+/// Remove a published note's chunks, their vectors and keyword rows, and its
+/// note text row, leaving the note row itself. Vectors and note text sit in
+/// virtual tables no foreign key reaches, so they go by hand; deleting a
+/// chunk fires the trigger that clears its keyword row.
+fn clear_published_note(
+    tx: &Transaction<'_>,
+    vault_id: &str,
+    slug: &str,
+    text_rows: Option<Vec<i64>>,
+) -> Result<(), String> {
+    let chunk_ids = {
+        let mut statement = tx
+            .prepare_cached("SELECT id FROM vault_chunks WHERE vault_id = ?1 AND note_slug = ?2")
+            .map_err(|error| format!("prepare published chunk ids: {error}"))?;
+        statement
+            .query_map(params![vault_id, slug], |row| row.get::<_, i64>(0))
+            .map_err(|error| format!("query published chunk ids: {error}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("read published chunk id: {error}"))?
+    };
+    for chunk_id in chunk_ids {
+        tx.execute(
+            "DELETE FROM vault_chunk_vectors WHERE chunk_id = ?1",
+            params![chunk_id],
+        )
+        .map_err(|error| format!("remove published default vector: {error}"))?;
+        tx.execute(
+            "DELETE FROM vault_chunk_vectors_demoted WHERE chunk_id = ?1",
+            params![chunk_id],
+        )
+        .map_err(|error| format!("remove published demoted vector: {error}"))?;
+    }
+    tx.execute(
+        "DELETE FROM vault_chunks WHERE vault_id = ?1 AND note_slug = ?2",
+        params![vault_id, slug],
+    )
+    .map_err(|error| format!("remove published chunks: {error}"))?;
+    for rowid in text_rows.into_iter().flatten() {
+        tx.execute(
+            "DELETE FROM vault_note_fts WHERE rowid = ?1",
+            params![rowid],
+        )
+        .map_err(|error| format!("remove published note text: {error}"))?;
+    }
+    Ok(())
+}
+
+/// Whether `copy_note` writes a new note row or updates the one the note
+/// already has.
+enum NoteRow {
+    Insert,
+    Update,
+}
+
+/// Copy one candidate note into the Vault's published generation: its row,
+/// its note text row, its chunks with their vectors. `NoteRow::Update` is for
+/// a note `clear_published_note` has just emptied.
+fn copy_note(
+    tx: &Transaction<'_>,
+    source: &rusqlite::Connection,
+    vault_id: &str,
+    vault_key: i64,
+    slug: &str,
+    write: NoteRow,
+) -> Result<(), String> {
+    let values = source
+        .prepare_cached(&format!(
+            "{} WHERE slug = ?1",
+            Generation::Candidate.notes_sql()
+        ))
+        .map_err(|error| format!("prepare candidate note: {error}"))?
+        .query_row(params![slug], |row| {
+            (0..NOTE_COLUMNS.len())
+                .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|error| format!("read candidate note {slug}: {error}"))?;
+    let text = |column: usize| match &values[column] {
+        rusqlite::types::Value::Text(text) => text.clone(),
+        _ => String::new(),
+    };
+    let (title, relative_path, content) = (text(NOTE_TITLE), text(NOTE_PATH), text(NOTE_CONTENT));
+    let sql = match write {
+        NoteRow::Insert => format!(
+            "INSERT INTO vault_notes(vault_id, {}) VALUES (?1, {})",
+            NOTE_COLUMNS.join(", "),
+            (2..=NOTE_COLUMNS.len() + 1)
+                .map(|n| format!("?{n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        NoteRow::Update => format!(
+            "UPDATE vault_notes SET {} WHERE vault_id = ?1 AND slug = ?2",
+            NOTE_COLUMNS
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(index, column)| format!("{column} = ?{}", index + 2))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    tx.execute(
+        &sql,
+        rusqlite::params_from_iter(
+            std::iter::once(rusqlite::types::Value::Text(vault_id.to_string())).chain(values),
+        ),
+    )
+    .map_err(|error| format!("copy candidate note: {error}"))?;
+    tx.execute(
+        "INSERT INTO vault_note_fts(vault_id, title, relative_path, content, slug) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![vault_id, title, relative_path, content, slug],
+    )
+    .map_err(|error| format!("copy candidate note FTS: {error}"))?;
+
+    let mut statement = source
+        .prepare_cached(
+            "SELECT c.ordinal, c.heading_path, c.content, c.byte_start, c.byte_end, \
+             c.content_hash, c.tags, c.aliases, v.embedding, d.embedding, d.layer \
+             FROM chunks c \
+             LEFT JOIN chunk_vectors v ON v.chunk_id = c.id \
+             LEFT JOIN chunk_vectors_demoted d ON d.chunk_id = c.id \
+             WHERE c.note_slug = ?1 ORDER BY c.id",
+        )
+        .map_err(|error| format!("prepare candidate chunks: {error}"))?;
+    let rows = statement
+        .query_map(params![slug], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<Vec<u8>>>(8)?,
+                row.get::<_, Option<Vec<u8>>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+            ))
+        })
+        .map_err(|error| format!("query candidate chunks: {error}"))?;
+    for row in rows {
+        let (
+            ordinal,
+            heading_path,
+            content,
+            byte_start,
+            byte_end,
+            content_hash,
+            tags,
+            aliases,
+            default_embedding,
+            demoted_embedding,
+            demoted_layer,
+        ) = row.map_err(|error| format!("read candidate chunk: {error}"))?;
+        let chunk_id: i64 = tx
+            .query_row(
+                "INSERT INTO vault_chunks(vault_id, note_slug, ordinal, heading_path, content, \
+                 byte_start, byte_end, content_hash, tags, aliases, keyword_text) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
+                params![
+                    vault_id,
+                    slug,
+                    ordinal,
+                    heading_path,
+                    content,
+                    byte_start,
+                    byte_end,
+                    content_hash,
+                    tags,
+                    aliases,
+                    super::keyword::keyword_index_text(&content),
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("copy candidate chunk: {error}"))?;
+        if let Some(embedding) = default_embedding {
+            tx.execute(
+                "INSERT INTO vault_chunk_vectors(chunk_id, embedding, vault_key) VALUES (?1, ?2, ?3)",
+                params![chunk_id, embedding, vault_key],
+            )
+            .map_err(|error| format!("copy candidate default vector: {error}"))?;
+        }
+        if let Some(embedding) = demoted_embedding {
+            tx.execute(
+                "INSERT INTO vault_chunk_vectors_demoted(chunk_id, embedding, layer, vault_key) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![chunk_id, embedding, demoted_layer, vault_key],
+            )
+            .map_err(|error| format!("copy candidate demoted vector: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// A two-column relation published per Vault: links, and tags.
+struct PublishedPairs {
+    candidate: &'static str,
+    published: &'static str,
+    delete: &'static str,
+    insert: &'static str,
+    label: &'static str,
+}
+
+const LINKS: PublishedPairs = PublishedPairs {
+    candidate: "SELECT source_slug, target_slug FROM note_links",
+    published: "SELECT source_slug, target_slug FROM vault_note_links WHERE vault_id = ?1",
+    delete: "DELETE FROM vault_note_links \
+             WHERE vault_id = ?1 AND source_slug = ?2 AND target_slug = ?3",
+    insert: "INSERT INTO vault_note_links(vault_id, source_slug, target_slug) VALUES (?1, ?2, ?3)",
+    label: "links",
+};
+
+const TAGS: PublishedPairs = PublishedPairs {
+    candidate: "SELECT note_slug, tag FROM tags",
+    published: "SELECT note_slug, tag FROM vault_tags WHERE vault_id = ?1",
+    delete: "DELETE FROM vault_tags WHERE vault_id = ?1 AND note_slug = ?2 AND tag = ?3",
+    insert: "INSERT INTO vault_tags(vault_id, note_slug, tag) VALUES (?1, ?2, ?3)",
+    label: "tags",
+};
+
+/// Make the Vault's published rows of one relation the candidate's, deleting
+/// and inserting only the pairs that differ. Runs after the notes are synced,
+/// so it also restores a pair the note sync's cascade took with a note that
+/// was removed or moved.
+fn sync_pairs(
+    tx: &Transaction<'_>,
+    source: &rusqlite::Connection,
+    vault_id: &str,
+    relation: &PublishedPairs,
+) -> Result<(), String> {
+    let wanted: BTreeSet<(String, String)> =
+        string_rows(source, relation.candidate, [], relation.label)?;
+    let published: BTreeSet<(String, String)> =
+        string_rows(tx, relation.published, params![vault_id], relation.label)?;
+    for (first, second) in published.difference(&wanted) {
+        tx.execute(relation.delete, params![vault_id, first, second])
+            .map_err(|error| format!("remove published {}: {error}", relation.label))?;
+    }
+    for (first, second) in wanted.difference(&published) {
+        tx.execute(relation.insert, params![vault_id, first, second])
+            .map_err(|error| format!("copy candidate {}: {error}", relation.label))?;
+    }
+    Ok(())
 }
 
 fn delete_vault_snapshot(tx: &Transaction<'_>, vault_id: &str) -> Result<(), String> {
@@ -1262,106 +1888,6 @@ fn delete_saved_embeddings(tx: &Transaction<'_>, vault_id: &str) -> Result<(), S
         params![vault_id],
     )
     .map_err(|error| format!("clear Vault saved embedding progress: {error}"))?;
-    Ok(())
-}
-
-fn copy_metadata(
-    tx: &Transaction<'_>,
-    source: &rusqlite::Connection,
-    vault_id: &str,
-) -> Result<(), String> {
-    let mut statement = source
-        .prepare("SELECT key, value FROM metadata")
-        .map_err(|error| format!("prepare candidate metadata: {error}"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|error| format!("query candidate metadata: {error}"))?;
-    for row in rows {
-        let (key, value) = row.map_err(|error| format!("read candidate metadata: {error}"))?;
-        tx.execute(
-            "INSERT INTO vault_snapshot_metadata(vault_id, key, value) VALUES (?1, ?2, ?3)",
-            params![vault_id, key, value],
-        )
-        .map_err(|error| format!("copy candidate metadata: {error}"))?;
-    }
-    Ok(())
-}
-
-fn copy_notes(
-    tx: &Transaction<'_>,
-    source: &rusqlite::Connection,
-    vault_id: &str,
-) -> Result<(), String> {
-    let mut statement = source
-        .prepare(
-            "SELECT slug, title, relative_path, absolute_path, content, content_hash, layer, \
-                    aliases_json, frontmatter_json, mtime_ns, size_bytes, indexed_at FROM notes",
-        )
-        .map_err(|error| format!("prepare candidate notes: {error}"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, String>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, String>(8)?,
-                row.get::<_, i64>(9)?,
-                row.get::<_, i64>(10)?,
-                row.get::<_, i64>(11)?,
-            ))
-        })
-        .map_err(|error| format!("query candidate notes: {error}"))?;
-    for row in rows {
-        let (
-            slug,
-            title,
-            relative_path,
-            absolute_path,
-            content,
-            content_hash,
-            layer,
-            aliases_json,
-            frontmatter_json,
-            mtime_ns,
-            size_bytes,
-            indexed_at,
-        ) = row.map_err(|error| format!("read candidate note: {error}"))?;
-        tx.execute(
-            "INSERT INTO vault_notes(vault_id, slug, title, relative_path, absolute_path, \
-             content, content_hash, layer, aliases_json, frontmatter_json, mtime_ns, size_bytes, \
-             indexed_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                vault_id,
-                slug,
-                title,
-                relative_path,
-                absolute_path,
-                content,
-                content_hash,
-                layer,
-                aliases_json,
-                frontmatter_json,
-                mtime_ns,
-                size_bytes,
-                indexed_at,
-            ],
-        )
-        .map_err(|error| format!("copy candidate note: {error}"))?;
-        tx.execute(
-            "INSERT INTO vault_note_fts(vault_id, title, relative_path, content, slug) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![vault_id, title, relative_path, content, slug],
-        )
-        .map_err(|error| format!("copy candidate note FTS: {error}"))?;
-    }
     Ok(())
 }
 
@@ -1589,153 +2115,9 @@ fn seed_chunks_and_vectors(
     Ok(())
 }
 
-fn copy_links(
-    tx: &Transaction<'_>,
-    source: &rusqlite::Connection,
-    vault_id: &str,
-) -> Result<(), String> {
-    copy_two_string_rows(
-        tx,
-        source,
-        vault_id,
-        "SELECT source_slug, target_slug FROM note_links",
-        "INSERT INTO vault_note_links(vault_id, source_slug, target_slug) VALUES (?1, ?2, ?3)",
-        "candidate links",
-    )
-}
-
-fn copy_tags(
-    tx: &Transaction<'_>,
-    source: &rusqlite::Connection,
-    vault_id: &str,
-) -> Result<(), String> {
-    copy_two_string_rows(
-        tx,
-        source,
-        vault_id,
-        "SELECT note_slug, tag FROM tags",
-        "INSERT INTO vault_tags(vault_id, note_slug, tag) VALUES (?1, ?2, ?3)",
-        "candidate tags",
-    )
-}
-
-fn copy_two_string_rows(
-    tx: &Transaction<'_>,
-    source: &rusqlite::Connection,
-    vault_id: &str,
-    select: &str,
-    insert: &str,
-    label: &str,
-) -> Result<(), String> {
-    let mut statement = source
-        .prepare(select)
-        .map_err(|error| format!("prepare {label}: {error}"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })
-        .map_err(|error| format!("query {label}: {error}"))?;
-    for row in rows {
-        let (first, second) = row.map_err(|error| format!("read {label}: {error}"))?;
-        tx.execute(insert, params![vault_id, first, second])
-            .map_err(|error| format!("copy {label}: {error}"))?;
-    }
-    Ok(())
-}
-
-fn copy_chunks_and_vectors(
-    tx: &Transaction<'_>,
-    source: &rusqlite::Connection,
-    vault_id: &str,
-    vault_key: i64,
-) -> Result<(), String> {
-    let mut statement = source
-        .prepare(
-            "SELECT c.id, c.note_slug, c.ordinal, c.heading_path, c.content, c.byte_start, \
-                    c.byte_end, c.content_hash, c.tags, c.aliases, v.embedding, \
-                    d.embedding, d.layer \
-             FROM chunks c \
-             LEFT JOIN chunk_vectors v ON v.chunk_id = c.id \
-             LEFT JOIN chunk_vectors_demoted d ON d.chunk_id = c.id",
-        )
-        .map_err(|error| format!("prepare candidate chunks: {error}"))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, Option<String>>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, Option<String>>(8)?,
-                row.get::<_, Option<String>>(9)?,
-                row.get::<_, Option<Vec<u8>>>(10)?,
-                row.get::<_, Option<Vec<u8>>>(11)?,
-                row.get::<_, Option<String>>(12)?,
-            ))
-        })
-        .map_err(|error| format!("query candidate chunks: {error}"))?;
-    for row in rows {
-        let (
-            _candidate_id,
-            note_slug,
-            ordinal,
-            heading_path,
-            content,
-            byte_start,
-            byte_end,
-            content_hash,
-            tags,
-            aliases,
-            default_embedding,
-            demoted_embedding,
-            demoted_layer,
-        ) = row.map_err(|error| format!("read candidate chunk: {error}"))?;
-        let chunk_id: i64 = tx
-            .query_row(
-                "INSERT INTO vault_chunks(vault_id, note_slug, ordinal, heading_path, content, \
-                 byte_start, byte_end, content_hash, tags, aliases, keyword_text) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
-                params![
-                    vault_id,
-                    note_slug,
-                    ordinal,
-                    heading_path,
-                    content,
-                    byte_start,
-                    byte_end,
-                    content_hash,
-                    tags,
-                    aliases,
-                    super::keyword::keyword_index_text(&content),
-                ],
-                |row| row.get(0),
-            )
-            .map_err(|error| format!("copy candidate chunk: {error}"))?;
-        if let Some(embedding) = default_embedding {
-            tx.execute(
-                "INSERT INTO vault_chunk_vectors(chunk_id, embedding, vault_key) VALUES (?1, ?2, ?3)",
-                params![chunk_id, embedding, vault_key],
-            )
-            .map_err(|error| format!("copy candidate default vector: {error}"))?;
-        }
-        if let Some(embedding) = demoted_embedding {
-            tx.execute(
-                "INSERT INTO vault_chunk_vectors_demoted(chunk_id, embedding, layer, vault_key) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![chunk_id, embedding, demoted_layer, vault_key],
-            )
-            .map_err(|error| format!("copy candidate demoted vector: {error}"))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::str::FromStr;
     use std::sync::{Arc, Barrier};
 
@@ -1745,6 +2127,7 @@ mod tests {
     use crate::cache::SqliteCache;
     use crate::cache::{BuildHandles, BuildOptions};
     use crate::embed::{Embedder, StubEmbedder};
+    use crate::search::LayerSelection;
     use crate::vault::VaultIndex;
     use crate::vault_registry::VaultId;
     use rusqlite::params;
@@ -2087,10 +2470,13 @@ mod tests {
     }
 
     /// sqlite-vec never frees the SQL it formats to write or delete a text
-    /// metadata value longer than 12 bytes (asg017/sqlite-vec#265). Every
-    /// publication deletes and rewrites each of the Vault's vectors, so a
-    /// 36-byte Vault ID stored that way leaked two strings per chunk per
-    /// publication, without limit (#600).
+    /// metadata value longer than 12 bytes (asg017/sqlite-vec#265). A
+    /// publication deletes and rewrites the vectors of every note that
+    /// changed, so a 36-byte Vault ID stored that way leaked two strings per
+    /// rewritten chunk, without limit (#600). The Vault here alternates
+    /// between two versions, so every publication rewrites every vector:
+    /// republishing an unchanged Vault writes none (#827) and would prove
+    /// nothing.
     ///
     /// `sqlite3_memory_used` counts for the whole process and other tests run
     /// beside this one, so the measurement runs alone in a child process.
@@ -2120,24 +2506,35 @@ mod tests {
         let directory = tempdir().expect("tempdir");
         let cache = SqliteCache::open(directory.path().join("cache.sqlite3"), 384).expect("open");
         let id = vault_id("12345678-1234-4567-89ab-1234567890ab");
-        let notes = (0..200)
-            .map(|n| {
-                (
-                    format!("Note {n}.md"),
-                    format!("# Note {n}\n\nbody of note {n}"),
-                )
-            })
-            .collect::<Vec<_>>();
-        let files = notes
-            .iter()
-            .map(|(path, content)| (path.as_str(), content.as_str()))
-            .collect::<Vec<_>>();
-        let (_vault, index) = index(&files);
+        let version = |label: &str| {
+            let notes = (0..200)
+                .map(|n| {
+                    (
+                        format!("Note {n}.md"),
+                        format!("# Note {n}\n\n{label} body of note {n}"),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let files = notes
+                .iter()
+                .map(|(path, content)| (path.as_str(), content.as_str()))
+                .collect::<Vec<_>>();
+            index(&files)
+        };
+        let (_first_vault, first) = version("first");
+        let (_second_vault, second) = version("second");
         let embedder = StubEmbedder::new(384);
+        let publications = std::cell::Cell::new(0_usize);
         let publish = || {
+            let index = if publications.get().is_multiple_of(2) {
+                &first
+            } else {
+                &second
+            };
+            publications.set(publications.get() + 1);
             assert_eq!(
                 cache
-                    .replace_vault_snapshot(id, &index, &embedder)
+                    .replace_vault_snapshot(id, index, &embedder)
                     .expect("publish"),
                 SnapshotPublication::Published
             );
@@ -2156,7 +2553,7 @@ mod tests {
         // 400 KB. What remains is allocator and page-cache noise.
         assert!(
             grown < 64 * 1024,
-            "SQLite memory grew {grown} bytes over 20 publications of an unchanged Vault"
+            "SQLite memory grew {grown} bytes over 20 publications"
         );
     }
 
@@ -3434,6 +3831,583 @@ mod tests {
         }
         fn token_count(&self, text: &str, add: bool) -> Result<usize, String> {
             self.inner.token_count(text, add)
+        }
+    }
+
+    /// Every row identity this Vault has in the shared cache: a note's rowid,
+    /// its full-text row, each chunk's id, each link's and tag's rowid. A
+    /// publication that rewrites a row gives it a new one.
+    fn published_row_ids(cache: &SqliteCache, vault_id: VaultId) -> Vec<String> {
+        let conn = cache.read().expect("read connection");
+        let vault_id = vault_id.to_string();
+        let mut ids = Vec::new();
+        for (label, sql) in [
+            (
+                "note",
+                "SELECT slug, rowid FROM vault_notes WHERE vault_id = ?1 ORDER BY slug",
+            ),
+            (
+                "note text",
+                "SELECT slug, rowid FROM vault_note_fts WHERE vault_id = ?1 ORDER BY slug",
+            ),
+            (
+                "chunk",
+                "SELECT note_slug || '#' || ordinal, id FROM vault_chunks \
+                 WHERE vault_id = ?1 ORDER BY note_slug, ordinal",
+            ),
+            (
+                "link",
+                "SELECT source_slug || '>' || target_slug, rowid FROM vault_note_links \
+                 WHERE vault_id = ?1 ORDER BY source_slug, target_slug",
+            ),
+            (
+                "tag",
+                "SELECT note_slug || ':' || tag, rowid FROM vault_tags \
+                 WHERE vault_id = ?1 ORDER BY note_slug, tag",
+            ),
+        ] {
+            let mut statement = conn.prepare(sql).expect("prepare row ids");
+            let rows = statement
+                .query_map(params![vault_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
+                .expect("query row ids");
+            for row in rows {
+                let (key, id) = row.expect("row id");
+                ids.push(format!("{label} {key} = {id}"));
+            }
+        }
+        ids
+    }
+
+    const FRESH_AND_SEARCHABLE: Option<VaultSnapshotStatus> = Some(VaultSnapshotStatus {
+        participating: true,
+        freshness: VaultSnapshotFreshness::Fresh,
+        searchable: true,
+    });
+
+    /// An Index turn that finds nothing to update used to delete every row
+    /// the Vault had in the shared cache and write it all back: about 175 MiB
+    /// a pass on a 962-note Vault (#827). It must commit nothing at all.
+    #[test]
+    fn republishing_an_unchanged_vault_writes_nothing_to_the_cache_file() {
+        let directory = tempdir().expect("tempdir");
+        let path = directory.path().join("cache.sqlite3");
+        let cache = SqliteCache::open(&path, 384).expect("open cache");
+        let id = vault_id("12345678-1234-4567-89ab-1234567890ab");
+        let (_vault, index) = index(&[
+            (
+                "Home.md",
+                "---\ntags: [home]\n---\n# Home\n\nhome body\n\n[[Shared]]",
+            ),
+            ("Shared.md", "# Shared\n\nshared body"),
+        ]);
+        let embedder = StubEmbedder::new(384);
+        assert_eq!(
+            cache
+                .replace_vault_snapshot(id, &index, &embedder)
+                .expect("first publication"),
+            SnapshotPublication::Published
+        );
+        let ids_before = published_row_ids(&cache, id);
+        assert!(
+            ids_before.iter().any(|id| id.starts_with("tag ")),
+            "the fixture must publish a tag so tags are covered"
+        );
+
+        // `data_version` moves for another connection's committed write and
+        // for nothing else.
+        let watcher = rusqlite::Connection::open(&path).expect("watcher connection");
+        let data_version = || {
+            watcher
+                .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+                .expect("read data_version")
+        };
+        let version_before = data_version();
+
+        assert_eq!(
+            cache
+                .replace_vault_snapshot(id, &index, &embedder)
+                .expect("republish the unchanged Vault"),
+            SnapshotPublication::Published
+        );
+
+        assert_eq!(
+            data_version(),
+            version_before,
+            "a turn that changed nothing must commit nothing to the cache file"
+        );
+        assert_eq!(published_row_ids(&cache, id), ids_before);
+        assert_eq!(
+            cache.snapshot_status(id).expect("status"),
+            FRESH_AND_SEARCHABLE
+        );
+    }
+
+    /// The Index turn marks the Vault stale before it starts, so a turn that
+    /// finds nothing to write still has to put the verdict back: `fresh`, or
+    /// `stale` when a foreground write overlapped its embedding (#223).
+    #[test]
+    fn an_unchanged_republication_still_records_the_turns_verdict() {
+        let directory = tempdir().expect("tempdir");
+        let cache =
+            SqliteCache::open(directory.path().join("cache.sqlite3"), 384).expect("open cache");
+        let id = vault_id("12345678-1234-4567-89ab-1234567890ab");
+        let (_vault, index) = index(&[("Home.md", "# Home\n\nhome body")]);
+        let embedder = StubEmbedder::new(384);
+        cache
+            .replace_vault_snapshot(id, &index, &embedder)
+            .expect("first publication");
+
+        cache.mark_vault_snapshot_stale(id).expect("mark stale");
+        cache
+            .replace_vault_snapshot(id, &index, &embedder)
+            .expect("unchanged turn");
+        assert_eq!(
+            cache.snapshot_status(id).expect("status"),
+            FRESH_AND_SEARCHABLE,
+            "a turn that wrote no rows must still clear the stale mark it began with"
+        );
+
+        let candidate = SqliteCache::in_memory(384).expect("open candidate");
+        cache
+            .seed_candidate_from_snapshot(id, &candidate)
+            .expect("seed candidate");
+        candidate
+            .replace_with_options(
+                &index,
+                &embedder,
+                BuildHandles::default(),
+                true,
+                &BuildOptions::default(),
+            )
+            .expect("build candidate");
+        let attempt = cache.begin_vault_snapshot_attempt(id).expect("attempt");
+        assert_eq!(
+            cache
+                .publish_vault_candidate(
+                    id,
+                    attempt,
+                    &candidate,
+                    &embedder.identity(),
+                    true,
+                    VaultSnapshotFreshness::Stale,
+                )
+                .expect("publish a stale verdict"),
+            SnapshotPublication::Published
+        );
+        assert_eq!(
+            cache
+                .snapshot_status(id)
+                .expect("status")
+                .map(|status| status.freshness),
+            Some(VaultSnapshotFreshness::Stale),
+            "an unchanged generation published under a stale verdict is labelled stale"
+        );
+    }
+
+    /// Keyword hits for one query in one Vault, as note slug and chunk text.
+    fn keyword_hits(cache: &SqliteCache, vault_id: VaultId, query: &str) -> Vec<String> {
+        let conn = cache.read().expect("read connection");
+        cache
+            .vault_fts_search_chunks(&conn, &[vault_id], query, &LayerSelection::all(), 20)
+            .expect("keyword search")
+            .into_iter()
+            .map(|hit| {
+                format!(
+                    "{} | {:?} | {} | {}",
+                    hit.note_slug, hit.heading_path, hit.content, hit.bm25
+                )
+            })
+            .collect()
+    }
+
+    /// Semantic hits across every layer for one fixed query, as note slug,
+    /// chunk text and distance.
+    fn semantic_hits(
+        cache: &SqliteCache,
+        vault_id: VaultId,
+        embedder: &StubEmbedder,
+    ) -> Vec<String> {
+        let query = embedder
+            .embed(&["home body".to_string()])
+            .expect("embed query")
+            .remove(0);
+        let conn = cache.read().expect("read connection");
+        cache
+            .vault_semantic_search_layered_with_vector(
+                &conn,
+                &[vault_id],
+                &query,
+                20,
+                &LayerSelection::all(),
+            )
+            .expect("semantic search")
+            .into_iter()
+            .map(|hit| {
+                format!(
+                    "{} | {:?} | {} | {}",
+                    hit.note_slug, hit.heading_path, hit.content, hit.distance
+                )
+            })
+            .collect()
+    }
+
+    /// A pass that edits one note rewrites that note's rows and leaves every
+    /// other note's rows where they are, the links other notes hold to it
+    /// included (#827).
+    #[test]
+    fn editing_one_note_rewrites_only_that_notes_rows() {
+        let directory = tempdir().expect("tempdir");
+        let cache =
+            SqliteCache::open(directory.path().join("cache.sqlite3"), 384).expect("open cache");
+        let id = vault_id("12345678-1234-4567-89ab-1234567890ab");
+        let (vault, first) = index(&[
+            (
+                "Home.md",
+                "---\ntags: [home]\n---\n# Home\n\nhome body\n\n[[Shared]]",
+            ),
+            // Its link to Home is the first link row, and Other's link is
+            // the last, so deleting and inserting the first could not give it
+            // its old rowid back.
+            ("Aardvark.md", "# Aardvark\n\naardvark body [[Home]]"),
+            ("Shared.md", "# Shared\n\nshared body"),
+            (
+                "Other.md",
+                "---\ntags: [other]\n---\n# Other\n\nother body [[Shared]]",
+            ),
+        ]);
+        let embedder = StubEmbedder::new(384);
+        cache
+            .replace_vault_snapshot(id, &first, &embedder)
+            .expect("first publication");
+        let before = published_row_ids(&cache, id);
+        assert!(before.contains(&"link aardvark>home = 1".to_string()));
+
+        std::fs::write(
+            vault.path().join("Home.md"),
+            "---\ntags: [home]\n---\n# Home\n\nhome prose, rewritten\n\n[[Shared]]",
+        )
+        .expect("edit Home");
+        let edited = VaultIndex::build(vault.path()).expect("rebuild index");
+        cache
+            .replace_vault_snapshot(id, &edited, &embedder)
+            .expect("publish the edit");
+
+        let after = published_row_ids(&cache, id);
+        let changed = |ids: &[String]| {
+            ids.iter()
+                .filter(|id| !before.contains(id) || !after.contains(id))
+                .map(|id| id.split(" = ").next().expect("key").to_string())
+                .collect::<BTreeSet<_>>()
+        };
+        let changed = changed(&before)
+            .into_iter()
+            .chain(changed(&after))
+            .collect::<BTreeSet<_>>();
+        // A row SQLite deletes and inserts again may get its old rowid back,
+        // so some of the edited note's rows can look untouched. What may not
+        // happen is any other note's row moving.
+        let homes_own = |key: &str| {
+            [
+                "note home",
+                "note text home",
+                "chunk home#",
+                "link home>",
+                "tag home:",
+            ]
+            .iter()
+            .any(|prefix| key.starts_with(prefix))
+        };
+        assert!(
+            changed.iter().all(|key| homes_own(key)),
+            "only the edited note's own rows may be rewritten: {changed:?}"
+        );
+        assert!(
+            changed.contains("chunk home#0"),
+            "the edited note's text must be rewritten: {changed:?}"
+        );
+        assert_eq!(
+            cache
+                .snapshot_note_content(id, "home")
+                .expect("content")
+                .as_deref(),
+            Some("---\ntags: [home]\n---\n# Home\n\nhome prose, rewritten\n\n[[Shared]]")
+        );
+        let prose = keyword_hits(&cache, id, "prose");
+        assert!(
+            prose.len() == 1 && prose[0].starts_with("home |"),
+            "search must find the new text: {prose:?}"
+        );
+        assert!(
+            keyword_hits(&cache, id, "body")
+                .iter()
+                .all(|hit| !hit.starts_with("home |")),
+            "search must no longer find the old text"
+        );
+    }
+
+    /// The rows a generation holds, apart from row ids and the time each
+    /// note was indexed, read either from a Vault's published snapshot
+    /// (`Some(vault_id)`) or from a candidate cache a build filled (`None`).
+    /// The two read the same rows in the same shape, so a publication is
+    /// faithful exactly when its snapshot's dump equals its candidate's.
+    fn generation_dump(cache: &SqliteCache, vault_id: Option<VaultId>) -> Vec<String> {
+        let conn = cache.read().expect("read connection");
+        let (scope, prefix, vault_key) = match vault_id {
+            Some(_) => (
+                "WHERE vault_id = ?1",
+                "vault_",
+                "WHERE vault_key = (SELECT vault_key FROM vault_keys WHERE vault_id = ?1)",
+            ),
+            None => ("WHERE ?1 IS NULL", "", "WHERE ?1 IS NULL"),
+        };
+        let (notes, note_text, chunks, links, tags, metadata) = match vault_id {
+            Some(_) => (
+                "vault_notes",
+                "vault_note_fts",
+                "vault_chunks",
+                "vault_note_links",
+                "vault_tags",
+                "vault_snapshot_metadata",
+            ),
+            None => (
+                "notes",
+                "note_fts",
+                "chunks",
+                "note_links",
+                "tags",
+                "metadata",
+            ),
+        };
+        let chunk_scope = scope.replace("vault_id", "c.vault_id");
+        let mut dump = Vec::new();
+        for sql in [
+            format!("SELECT 'metadata', key, value FROM {metadata} {scope} ORDER BY key"),
+            format!(
+                "SELECT 'note', slug, title, relative_path, absolute_path, content, \
+                 content_hash, layer, aliases_json, frontmatter_json, mtime_ns, size_bytes \
+                 FROM {notes} {scope} ORDER BY slug"
+            ),
+            format!(
+                "SELECT 'note text', slug, title, relative_path, content \
+                 FROM {note_text} {scope} ORDER BY slug"
+            ),
+            format!(
+                "SELECT 'chunk', c.note_slug, c.ordinal, c.heading_path, c.content, \
+                 c.byte_start, c.byte_end, c.content_hash, c.tags, c.aliases, \
+                 hex(v.embedding), hex(d.embedding), d.layer \
+                 FROM {chunks} c \
+                 LEFT JOIN {prefix}chunk_vectors v ON v.chunk_id = c.id \
+                 LEFT JOIN {prefix}chunk_vectors_demoted d ON d.chunk_id = c.id \
+                 {chunk_scope} ORDER BY c.note_slug, c.ordinal"
+            ),
+            format!("SELECT 'default vectors', COUNT(*) FROM {prefix}chunk_vectors {vault_key}"),
+            format!(
+                "SELECT 'demoted vectors', COUNT(*) FROM {prefix}chunk_vectors_demoted {vault_key}"
+            ),
+            format!(
+                "SELECT 'link', source_slug, target_slug FROM {links} {scope} \
+                 ORDER BY source_slug, target_slug"
+            ),
+            format!("SELECT 'tag', note_slug, tag FROM {tags} {scope} ORDER BY note_slug, tag"),
+        ] {
+            let mut statement = conn.prepare(&sql).expect("prepare dump");
+            let columns = statement.column_count();
+            let mut rows = statement
+                .query(params![vault_id.map(|id| id.to_string())])
+                .expect("query dump");
+            while let Some(row) = rows.next().expect("read dump") {
+                let line = (0..columns)
+                    .map(|column| {
+                        format!(
+                            "{:?}",
+                            row.get::<_, rusqlite::types::Value>(column)
+                                .expect("dump value")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                dump.push(line);
+            }
+        }
+        dump
+    }
+
+    /// Republishing after a change must give exactly the generation a cache
+    /// built from scratch would hold, whatever kind of change it was: what
+    /// publication leaves alone has to be what a full replacement would have
+    /// written again (#827).
+    #[test]
+    fn a_republished_generation_matches_one_built_from_scratch() {
+        type Change = fn(&std::path::Path);
+        let cases: [(&str, bool, bool, Change); 11] = [
+            ("nothing changed", true, true, |_| {}),
+            ("a linked note edited", true, true, |vault| {
+                std::fs::write(
+                    vault.join("Shared.md"),
+                    "# Shared\n\nshared body, edited\n\n[[Home]] [[Plan]]",
+                )
+                .expect("edit")
+            }),
+            ("a note added", true, true, |vault| {
+                std::fs::write(vault.join("Projects/New.md"), "# New\n\nnew body [[Home]]")
+                    .expect("add")
+            }),
+            ("a linked note removed", true, true, |vault| {
+                std::fs::remove_file(vault.join("Shared.md")).expect("remove")
+            }),
+            ("a note moved to another folder", true, true, |vault| {
+                std::fs::create_dir_all(vault.join("Archive")).expect("dir");
+                std::fs::rename(vault.join("Shared.md"), vault.join("Archive/Shared.md"))
+                    .expect("move")
+            }),
+            ("a slug handed to another note", true, true, |vault| {
+                std::fs::create_dir_all(vault.join("Archive")).expect("dir");
+                std::fs::write(
+                    vault.join("Archive/Overview.md"),
+                    "# Overview\n\narchive body",
+                )
+                .expect("add")
+            }),
+            ("a broken link resolved", true, true, |vault| {
+                std::fs::write(vault.join("Missing.md"), "# Missing\n\nnow here").expect("add")
+            }),
+            ("a note's modified time changed", true, true, |vault| {
+                std::fs::File::options()
+                    .write(true)
+                    .open(vault.join("Projects/Plan.md"))
+                    .expect("open")
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
+                    .expect("set modified")
+            }),
+            ("a layer marker added", true, true, |vault| {
+                std::fs::write(vault.join("Projects/.hatchdoor-layer"), "projects").expect("marker")
+            }),
+            ("demoted layers no longer embedded", true, false, |vault| {
+                std::fs::write(vault.join("Projects/.hatchdoor-layer"), "projects").expect("marker")
+            }),
+            ("demoted layers embedded again", false, true, |_| {}),
+        ];
+        let embedder = StubEmbedder::new(384);
+        let id = vault_id("12345678-1234-4567-89ab-1234567890ab");
+        for (case, embed_before, embed_after, change) in cases {
+            let (vault, first) = index(&[
+                (
+                    "Home.md",
+                    "---\ntags: [home]\n---\n# Home\n\nhome body\n\n[[Shared]] [[Missing]]",
+                ),
+                ("Shared.md", "# Shared\n\nshared body\n\n[[Home]]"),
+                ("Projects/Overview.md", "# Overview\n\nprojects body"),
+                ("Projects/Plan.md", "# Plan\n\nplan body [[Overview]]"),
+                ("Notes/東京.md", "# 東京\n\n東京の天気は晴れです"),
+            ]);
+            if !embed_before {
+                std::fs::write(vault.path().join("Projects/.hatchdoor-layer"), "projects")
+                    .expect("marker");
+            }
+            let first = if embed_before {
+                first
+            } else {
+                VaultIndex::build(vault.path()).expect("index with marker")
+            };
+            let directory = tempdir().expect("tempdir");
+            let cache =
+                SqliteCache::open(directory.path().join("cache.sqlite3"), 384).expect("open cache");
+            cache
+                .replace_vault_snapshot_with_embed_layers(id, &first, &embedder, embed_before)
+                .expect("first publication");
+
+            change(vault.path());
+            let changed = VaultIndex::build(vault.path()).expect("rebuild index");
+            cache
+                .replace_vault_snapshot_with_embed_layers(id, &changed, &embedder, embed_after)
+                .expect("republish");
+            // The reference is the build's own output for the changed Vault,
+            // read straight from a candidate, not through publication.
+            let scratch = SqliteCache::in_memory(384).expect("open scratch candidate");
+            scratch
+                .replace_with_options(
+                    &changed,
+                    &embedder,
+                    BuildHandles::default(),
+                    embed_after,
+                    &BuildOptions::default(),
+                )
+                .expect("build from scratch");
+
+            assert_eq!(
+                generation_dump(&cache, Some(id)),
+                generation_dump(&scratch, None),
+                "{case}: the republished generation differs from a scratch build"
+            );
+            assert_eq!(
+                cache.snapshot_status(id).expect("status"),
+                FRESH_AND_SEARCHABLE,
+                "{case}"
+            );
+            let keyword_rows = {
+                let conn = cache.read().expect("read connection");
+                let mut statement = conn
+                    .prepare("SELECT content, keyword_text FROM vault_chunks WHERE vault_id = ?1")
+                    .expect("prepare keyword rows");
+                statement
+                    .query_map(params![id.to_string()], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    })
+                    .expect("query keyword rows")
+                    .collect::<Result<Vec<_>, _>>()
+                    .expect("read keyword rows")
+            };
+            assert!(
+                keyword_rows.iter().any(|(_, keyword)| keyword.is_some()),
+                "{case}: the fixture must hold a chunk with its own keyword text"
+            );
+            for (content, keyword) in keyword_rows {
+                assert_eq!(
+                    keyword,
+                    crate::cache::keyword::keyword_index_text(&content),
+                    "{case}: a chunk's keyword text must be derived from its content"
+                );
+            }
+            // `rank = 1` makes FTS5 compare an external-content index with
+            // its content; without it, only the index's own structure is
+            // checked.
+            let conn = cache.connection().expect("write connection");
+            for table in ["vault_chunk_fts", "vault_note_fts"] {
+                conn.execute(
+                    &format!("INSERT INTO {table}({table}, rank) VALUES ('integrity-check', 1)"),
+                    [],
+                )
+                .unwrap_or_else(|error| panic!("{case}: {table} is inconsistent: {error}"));
+            }
+            drop(conn);
+
+            // And every read and search answers as it would on a cache that
+            // published the changed Vault in one go.
+            let fresh = SqliteCache::in_memory(384).expect("open fresh cache");
+            fresh
+                .replace_vault_snapshot_with_embed_layers(id, &changed, &embedder, embed_after)
+                .expect("publish into a fresh cache");
+            let read = |cache: &SqliteCache| {
+                cache
+                    .read_vault_snapshot(id, NoteBodies::Load)
+                    .expect("read snapshot")
+                    .expect("snapshot participates")
+            };
+            assert_eq!(read(&cache), read(&fresh), "{case}: snapshot reads differ");
+            for query in ["body", "shared", "東京", "plan overview"] {
+                assert_eq!(
+                    keyword_hits(&cache, id, query),
+                    keyword_hits(&fresh, id, query),
+                    "{case}: keyword search for {query:?} differs"
+                );
+            }
+            assert_eq!(
+                semantic_hits(&cache, id, &embedder),
+                semantic_hits(&fresh, id, &embedder),
+                "{case}: semantic search differs"
+            );
         }
     }
 }

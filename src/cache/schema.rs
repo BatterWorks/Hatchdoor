@@ -94,7 +94,44 @@ impl SqliteCache {
             create_schema(&conn, embedder.embedding_dim())?;
             return Ok(());
         }
+        // A cache is opened before the model is known, at the built-in
+        // models' 768. An external search model of another size finds the
+        // vector tables at the wrong size; with no identity stamped they hold
+        // no vectors worth keeping (ADR-56).
+        if let Some(dimension) = self.vector_dimension()?
+            && dimension != embedder.embedding_dim()
+        {
+            warn!(
+                old = dimension,
+                new = embedder.embedding_dim(),
+                "search model dimension differs from the cache's vector tables; rebuilding the \
+                 SQLite cache from scratch"
+            );
+            let conn = self.connection()?;
+            wipe_schema(&conn)?;
+            create_schema(&conn, embedder.embedding_dim())?;
+            return Ok(());
+        }
         self.migrate_if_behind(embedder.embedding_dim())
+    }
+
+    /// How many numbers the cache's vector tables hold per vector, read from
+    /// their definition, or `None` when they do not exist yet.
+    fn vector_dimension(&self) -> Result<Option<usize>, String> {
+        let sql: Option<String> = self
+            .connection()?
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'vault_chunk_vectors'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| format!("read vector table definition: {error}"))?;
+        Ok(sql.and_then(|sql| {
+            let start = sql.find("FLOAT[")? + "FLOAT[".len();
+            let end = start + sql[start..].find(']')?;
+            sql[start..end].trim().parse().ok()
+        }))
     }
 
     /// Run the model check, and so any pending migration, as soon as a model
@@ -121,7 +158,7 @@ impl SqliteCache {
 
     /// The embedder identity the cache was built with: the shared stamp, or
     /// a published Vault's when the shared one is missing.
-    fn stored_embedder_identity(&self) -> Result<Option<String>, String> {
+    pub(crate) fn stored_embedder_identity(&self) -> Result<Option<String>, String> {
         if let Some(identity) = self.get_metadata("embedder_id")? {
             return Ok(Some(identity));
         }
@@ -380,7 +417,8 @@ pub(super) fn vault_chunk_keyword_index_sql() -> String {
 /// a KNN query filters by Vault inside sqlite-vec and stays on the KNN plan.
 /// It must never be TEXT: sqlite-vec leaks the SQL it formats to write or
 /// delete every text metadata value longer than 12 bytes
-/// (asg017/sqlite-vec#265), and publication rewrites every vector (#600).
+/// (asg017/sqlite-vec#265), and publication rewrites the vectors of every
+/// note that changed (#600).
 pub(super) fn vault_vector_tables_sql(embedding_dim: usize) -> String {
     format!(
         r#"
@@ -607,8 +645,8 @@ fn create_schema(conn: &rusqlite::Connection, embedding_dim: usize) -> Result<()
         {keyword_index}
 
         -- The integer each Vault's vectors are filed under. Kept apart from
-        -- `vault_snapshots`, whose row every publication deletes and
-        -- re-inserts, so a Vault keeps its key for the life of the cache.
+        -- `vault_snapshots`, whose row goes when a Vault is disconnected, so
+        -- a Vault keeps its key for the life of the cache.
         CREATE TABLE IF NOT EXISTS vault_keys (
             vault_key INTEGER PRIMARY KEY,
             vault_id TEXT NOT NULL UNIQUE
@@ -621,10 +659,10 @@ fn create_schema(conn: &rusqlite::Connection, embedding_dim: usize) -> Result<()
         -- re-embedding from zero. Never searched: search reads only the
         -- published `vault_chunk_vectors` tables. Keyed by the hash of the
         -- embedded input, the same key published vectors are reused by. No
-        -- foreign key to `vault_snapshots`, because every publication deletes
-        -- and re-inserts that row and a cascade would take the progress with
-        -- it. Created with IF NOT EXISTS, so an existing cache gains it
-        -- without a schema bump and the full re-embed that would cost.
+        -- foreign key to `vault_snapshots`: a Vault saves progress before its
+        -- first publication creates that row. Created with IF NOT EXISTS, so
+        -- an existing cache gains it without a schema bump and the full
+        -- re-embed that would cost.
         CREATE TABLE IF NOT EXISTS vault_embedding_progress (
             vault_id TEXT NOT NULL,
             content_hash TEXT NOT NULL,
@@ -690,6 +728,51 @@ mod tests {
             )
             .expect("query");
         assert_eq!(chunks, 1, "the schema must not have been wiped");
+    }
+
+    #[test]
+    fn a_model_of_another_size_gets_vector_tables_of_its_size() {
+        let cache = SqliteCache::in_memory(768).expect("open");
+        assert_eq!(cache.vector_dimension().expect("read"), Some(768));
+
+        cache
+            .reset_if_embedder_changed(&StubEmbedder::new(1024))
+            .expect("prepare");
+
+        assert_eq!(cache.vector_dimension().expect("read"), Some(1024));
+    }
+
+    #[test]
+    fn a_model_of_the_same_size_keeps_the_cache() {
+        let cache = SqliteCache::in_memory(768).expect("open");
+        cache.set_metadata("marker", "kept").expect("mark");
+
+        cache
+            .reset_if_embedder_changed(&StubEmbedder::new(768))
+            .expect("prepare");
+
+        assert_eq!(
+            cache.get_metadata("marker").expect("get").as_deref(),
+            Some("kept")
+        );
+    }
+
+    #[test]
+    fn a_change_of_external_search_model_rebuilds_at_the_new_size() {
+        let cache = SqliteCache::in_memory(768).expect("open");
+        let first = crate::embed::ExternalSearchModel::new("http://a/v1", "m", None, "", "");
+        cache
+            .set_metadata("embedder_id", &first.identity(768))
+            .expect("stamp");
+        let second = crate::embed::ExternalEmbedder::with_dimension(
+            crate::embed::ExternalSearchModel::new("http://a/v1", "other", None, "", ""),
+            384,
+        );
+
+        cache.reset_if_embedder_changed(&second).expect("prepare");
+
+        assert_eq!(cache.get_metadata("embedder_id").expect("get"), None);
+        assert_eq!(cache.vector_dimension().expect("read"), Some(384));
     }
 
     #[test]

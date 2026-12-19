@@ -203,6 +203,30 @@ pub enum ModelSetupHold {
     Preparing,
 }
 
+/// Where the setup screen's `connect` step stands for an external search
+/// model.
+#[derive(Clone, Debug, Default)]
+enum Connecting {
+    /// No external search model is being reached.
+    #[default]
+    No,
+    /// Its server is being asked for the first time.
+    FirstTry,
+    /// Its server has not answered; `reason` says why, for the log and
+    /// `get_model_setup_status` only, since the startup status needs no
+    /// sign-in and the reason names the server.
+    Waiting { reason: String },
+}
+
+/// What the startup status says while an external search model's server
+/// has not answered. It names neither the address nor the server's answer,
+/// because the startup status needs no sign-in.
+pub const EXTERNAL_MODEL_WAITING: &str = "The external search model has not answered yet. Hatchdoor keeps trying; the log and get_model_setup_status say why.";
+
+/// The `model` the startup status names while an external search model is
+/// reached: not its name, which is kept to signed-in readers.
+pub const EXTERNAL_MODEL_LABEL: &str = "the external search model";
+
 /// The code [`StartupTracker::set_model_setup_failed`] publishes. It is what
 /// tells a failed model setup apart from every other reason this tracker can
 /// be `Unavailable`, which is the distinction
@@ -217,6 +241,9 @@ pub struct StartupTracker {
     /// and the model is loading, so a reader can tell a slow load from a
     /// download that has stopped moving (#642).
     model_loading: Arc<AtomicBool>,
+    /// Where reaching an external search model stands while the phase is
+    /// `Downloading` (ADR-56).
+    connecting: Arc<Mutex<Connecting>>,
 }
 
 impl StartupTracker {
@@ -225,6 +252,46 @@ impl StartupTracker {
             runtime,
             pass: Arc::default(),
             model_loading: Arc::default(),
+            connecting: Arc::default(),
+        }
+    }
+
+    fn set_connecting_state(&self, state: Connecting) {
+        *self
+            .connecting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    fn connecting_state(&self) -> Connecting {
+        self.connecting
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// An external search model is being reached, the setup screen's
+    /// `connect` step (ADR-56).
+    pub fn set_connecting(&self) {
+        self.restart_pass();
+        self.model_loading.store(false, Ordering::Release);
+        self.set_connecting_state(Connecting::FirstTry);
+        self.runtime
+            .set_downloading(EXTERNAL_MODEL_LABEL, None, None);
+    }
+
+    /// The external search model's server has not answered, for `reason`.
+    pub fn set_connect_waiting(&self, reason: String) {
+        self.set_connecting();
+        self.set_connecting_state(Connecting::Waiting { reason });
+    }
+
+    /// Why the external search model's server has not answered, while the
+    /// setup screen waits for it. For signed-in readers only.
+    pub fn connect_failure(&self) -> Option<String> {
+        match (self.runtime.snapshot().phase, self.connecting_state()) {
+            (VaultPhase::Downloading, Connecting::Waiting { reason }) => Some(reason),
+            _ => None,
         }
     }
 
@@ -280,6 +347,7 @@ impl StartupTracker {
     ) {
         self.restart_pass();
         self.model_loading.store(false, Ordering::Release);
+        self.set_connecting_state(Connecting::No);
         self.runtime
             .set_downloading(model, downloaded_bytes, total_bytes);
     }
@@ -289,6 +357,7 @@ impl StartupTracker {
     /// reading's `step` changes.
     pub fn set_model_loading(&self, model: &'static str) {
         self.restart_pass();
+        self.set_connecting_state(Connecting::No);
         self.runtime.set_downloading(model, None, None);
         self.model_loading.store(true, Ordering::Release);
     }
@@ -459,6 +528,20 @@ impl StartupTracker {
 
     pub fn status(&self) -> StartupStatusResponse {
         let snapshot = self.runtime.snapshot();
+        if snapshot.phase == VaultPhase::Downloading {
+            let message = match self.connecting_state() {
+                Connecting::No => None,
+                Connecting::FirstTry => Some(None),
+                Connecting::Waiting { .. } => Some(Some(EXTERNAL_MODEL_WAITING.to_string())),
+            };
+            if let Some(message) = message {
+                return StartupStatusResponse {
+                    step: Some("connect"),
+                    model: snapshot.model,
+                    ..StartupStatusResponse::simple("downloading", message)
+                };
+            }
+        }
         match snapshot.phase {
             VaultPhase::TermsRequired => StartupStatusResponse::simple("terms_required", None),
             VaultPhase::Downloading => StartupStatusResponse {
@@ -516,7 +599,9 @@ impl StartupTracker {
 pub struct StartupStatusResponse {
     pub state: &'static str,
     /// While `downloading`: `download` while the model's files arrive, then
-    /// `load` once they are on disk and the model is loading. Bytes and
+    /// `load` once they are on disk and the model is loading. For an
+    /// external search model, `connect` while its server is reached, with
+    /// `message` saying it has not answered yet, never naming the server. Bytes and
     /// percent move only during `download`; a download that stops moving
     /// fails within a minute (#642).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -593,6 +678,38 @@ mod tests {
         let status = tracker.status();
         assert_eq!(status.state, "terms_required");
         assert!(status.percent.is_none());
+    }
+
+    #[test]
+    fn an_external_search_model_connects_without_naming_its_server() {
+        let tracker = StartupTracker::terms_required();
+        tracker.set_connecting();
+        let status = serde_json::to_value(tracker.status()).unwrap();
+        assert_eq!(status["state"], "downloading");
+        assert_eq!(status["step"], "connect");
+        assert_eq!(status["model"], EXTERNAL_MODEL_LABEL);
+        assert!(status.get("message").is_none());
+        assert_eq!(tracker.model_setup_hold(), Some(ModelSetupHold::Preparing));
+        assert_eq!(tracker.connect_failure(), None);
+
+        let reason = "Can't reach the search model at http://gpu:8000/v1: refused";
+        tracker.set_connect_waiting(reason.to_string());
+        let status = tracker.status();
+        assert_eq!(status.message.as_deref(), Some(EXTERNAL_MODEL_WAITING));
+        assert!(!serde_json::to_string(&status).unwrap().contains("gpu"));
+        assert_eq!(tracker.connect_failure().as_deref(), Some(reason));
+
+        tracker.set_scanning();
+        assert_eq!(tracker.status().state, "scanning");
+        assert_eq!(tracker.connect_failure(), None);
+    }
+
+    #[test]
+    fn a_built_in_model_download_has_no_connect_step() {
+        let tracker = StartupTracker::terms_required();
+        tracker.set_downloading("Nomic Embed Text v1.5", None, None);
+        let status = serde_json::to_value(tracker.status()).unwrap();
+        assert_eq!(status["step"], "download");
     }
 
     #[test]

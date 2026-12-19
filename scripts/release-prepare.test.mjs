@@ -7,6 +7,7 @@ import {
   mkdtemp,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -87,7 +88,16 @@ state.calls.push(["just", ...args, head]);
 fs.writeFileSync(file, JSON.stringify(state, null, 2));
 if (args[0] === "check-full") {
   console.log("stub check-full");
+  if (process.env.STUB_COMMIT_DURING_CHECK) {
+    execFileSync("git", ["commit", "--quiet", "--allow-empty", "-m", "meanwhile"]);
+  }
+  if (process.env.STUB_EDIT_DURING_CHECK) {
+    fs.writeFileSync("docs/meanwhile.md", "meanwhile");
+  }
   process.exit(Number(process.env.STUB_CHECK_FULL_EXIT ?? 0));
+}
+if (args[0] === "_check-scripts" || args[0] === "_check-manual") {
+  process.exit(args[0] === process.env.STUB_FAIL_RECIPE ? 1 : 0);
 }
 if (args[0] === "docs-freshness" && args[1] === "main") {
   if (process.env.STUB_FRESHNESS_CHANGELOG_ONLY) {
@@ -100,6 +110,12 @@ if (args[0] === "docs-freshness" && args[1] === "main") {
 }
 console.error("just stub: unexpected " + args.join(" "));
 process.exit(3);
+`;
+
+// The Rust compiler, for the version the suite ran with.
+const RUSTC_STUB = `#!/usr/bin/env node
+if (process.env.STUB_RUSTC === "broken") process.exit(1);
+console.log("rustc " + (process.env.STUB_RUSTC ?? "1.0.0"));
 `;
 
 const CARGO_TOML = `[package]
@@ -239,10 +255,21 @@ async function fixture({
   await write(root, "frontend/package-lock.json", PACKAGE_LOCK);
   await write(root, "CHANGELOG.md", changelog);
   await write(root, "README.md", README);
+  await write(
+    root,
+    "Dockerfile",
+    `FROM gcr.io/distroless/cc-debian13:nonroot@sha256:${"a".repeat(64)} AS runtime\n`,
+  );
   if (whatsNew !== null) {
     await write(root, WHATS_NEW_PATH, whatsNew);
   }
-  for (const script of ["release-prepare.mjs", "release-common.mjs"]) {
+  await write(root, ".env.example", "# A setting.\nSETTING=\n");
+  for (const script of [
+    "check-mode.mjs",
+    "git-changes.mjs",
+    "release-common.mjs",
+    "release-prepare.mjs",
+  ]) {
     await mkdir(path.join(root, "scripts"), { recursive: true });
     await copyFile(
       path.join(scriptsDirectory, script),
@@ -256,7 +283,28 @@ async function fixture({
   git(root, "push", "--quiet", "origin", "main", "development", "--tags");
 
   await write(bin, "gh", GH_STUB);
+  for (const command of ["rustup", "docker", "cargo", "npm"]) {
+    await write(
+      bin,
+      command,
+      `#!/bin/sh
+if [ "$1" = buildx ]; then
+  echo "Digest: sha256:${"a".repeat(64)}"
+elif [ "$1" = run ] && [ -n "$CHANGE_DURING_SCAN" ]; then
+  echo edit >> Dockerfile
+  if [ "$CHANGE_DURING_SCAN" = commit ]; then
+    git commit -qm edit -- Dockerfile
+  fi
+elif [ "$FAIL_SCAN" = "${command}" ]; then
+  exit 1
+fi
+`,
+    );
+    await chmod(path.join(bin, command), 0o755);
+  }
   await write(bin, "just", JUST_STUB);
+  await write(bin, "rustc", RUSTC_STUB);
+  await chmod(path.join(bin, "rustc"), 0o755);
   await chmod(path.join(bin, "gh"), 0o755);
   await chmod(path.join(bin, "just"), 0o755);
   await writeFile(
@@ -320,6 +368,65 @@ function today() {
   const pad = (value) => String(value).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
+
+test("refreshes the runtime pin even when resuming an already pushed bump", async () => {
+  const context = await fixture();
+  const first = prepare(context);
+  assert.equal(first.status, 0, first.stderr);
+  const digest = "b".repeat(64);
+  await write(
+    context.bin,
+    "docker",
+    `#!/bin/sh
+if [ "$1" = buildx ]; then
+  echo 'Digest: sha256:${digest}'
+else
+  echo "$@" >> "$STUB_STATE.scans"
+fi\n`,
+  );
+  const resumed = prepare(context);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  const scans = (await readFile(context.state + ".scans", "utf8"))
+    .trim()
+    .split("\n");
+  assert.equal(scans.length, 2);
+  for (const [index, arch] of ["amd64", "arm64"].entries()) {
+    assert.ok(scans[index].includes(`--platform linux/${arch} `));
+    assert.ok(scans[index].includes("--exit-code 1 "));
+    assert.ok(
+      scans[index].endsWith(
+        `gcr.io/distroless/cc-debian13:nonroot@sha256:${digest}`,
+      ),
+    );
+  }
+  assert.ok(
+    git(context.root, "show", `origin/${BRANCH}:Dockerfile`).includes(digest),
+  );
+  assert.equal((await calls(context, "just", "check-full")).length, 2);
+});
+
+test("refuses edits and commits during scans", async () => {
+  for (const CHANGE_DURING_SCAN of ["edit", "commit"]) {
+    const context = await fixture();
+    assertRefused(
+      prepare(context, ["1.1.0"], { CHANGE_DURING_SCAN }),
+      "security",
+    );
+    assert.match(
+      await readFile(path.join(context.root, "Dockerfile"), "utf8"),
+      /edit/,
+    );
+  }
+});
+
+test("security checks fail closed before pushing a bump", async () => {
+  const context = await fixture();
+  for (const FAIL_SCAN of ["rustup", "cargo", "npm", "docker"]) {
+    assertRefused(prepare(context, ["1.1.0"], { FAIL_SCAN }), "security");
+    assert.equal((await stubState(context)).pulls.length, 0);
+    assert.equal((await calls(context, "just", "check-full")).length, 0);
+  }
+});
 
 test("opens the bump with the checklist and draft release, ships a review fix through it, then opens the release pull request, without duplicating any", async () => {
   const context = await fixture();
@@ -796,7 +903,10 @@ test("drafts the highlights above older releases, and keeps a section written be
   const written = await fixture({
     whatsNew: `${WHATS_NEW.replace("Intro.\n", "Intro.\n\n## v1.1.0 - 2026-02-02\n\n- **Action needed:** Hand.\n- Written.\n- Lines.\n")}`,
   });
-  const before = await readFile(path.join(written.root, WHATS_NEW_PATH), "utf8");
+  const before = await readFile(
+    path.join(written.root, WHATS_NEW_PATH),
+    "utf8",
+  );
   const kept = prepare(written);
   assert.equal(kept.status, 0, kept.stderr);
   assert.equal(
@@ -831,14 +941,20 @@ test("refuses a draft with too few lines, before running the tests", async () =>
   const context = await fixture({ changelog });
   const first = prepare(context);
   assertRefused(first, "highlights");
-  assert.match(first.stderr, /it has 2 lines; a release has 3 to 6\. Add 1 or more\./);
+  assert.match(
+    first.stderr,
+    /it has 2 lines; a release has 3 to 6\. Add 1 or more\./,
+  );
   assert.equal((await calls(context, "just", "check-full")).length, 0);
   assert.equal((await stubState(context)).pulls.length, 0);
 
   // The fix is committed on the bump branch, and the next run carries on.
   const pagePath = path.join(context.root, WHATS_NEW_PATH);
   const page = await readFile(pagePath, "utf8");
-  await writeFile(pagePath, page.replace("- An old thing.\n", "- An old thing.\n- A third line.\n"));
+  await writeFile(
+    pagePath,
+    page.replace("- An old thing.\n", "- An old thing.\n- A third line.\n"),
+  );
   git(context.root, "commit", "--quiet", "-am", "docs: fix the highlights");
   const second = prepare(context);
   assert.equal(second.status, 0, second.stderr);
@@ -854,12 +970,18 @@ test("refuses when the What's new page is missing", async () => {
 });
 
 test("stops a 13-line draft before check-full, naming the cut, and the run after the cut tests once", async () => {
-  const extra = Array.from({ length: 10 }, (_, index) => `- Extra ${index}.`).join("\n");
+  const extra = Array.from(
+    { length: 10 },
+    (_, index) => `- Extra ${index}.`,
+  ).join("\n");
   const changelog = CHANGELOG.replace("### Fixed\n", `${extra}\n\n### Fixed\n`);
   const context = await fixture({ changelog });
   const first = prepare(context);
   assertRefused(first, "highlights");
-  assert.match(first.stderr, /it has 13 lines; a release has 3 to 6\. Cut 7 or more/);
+  assert.match(
+    first.stderr,
+    /it has 13 lines; a release has 3 to 6\. Cut 7 or more/,
+  );
   assert.equal((await calls(context, "just", "check-full")).length, 0);
   assert.equal((await stubState(context)).pulls.length, 0);
 
@@ -894,7 +1016,10 @@ test("the bump sets the README's version example and leaves other versions alone
 });
 
 test("names every failing cheap check in one refusal, before running the tests", async () => {
-  const extra = Array.from({ length: 5 }, (_, index) => `- Extra ${index}.`).join("\n");
+  const extra = Array.from(
+    { length: 5 },
+    (_, index) => `- Extra ${index}.`,
+  ).join("\n");
   const changelog = CHANGELOG.replace("### Fixed\n", `${extra}\n\n### Fixed\n`);
   const context = await fixture({ changelog });
   assertRefused(prepare(context), "highlights");
@@ -910,7 +1035,268 @@ test("names every failing cheap check in one refusal, before running the tests",
   const result = prepare(context);
   assertRefused(result, "readme, highlights");
   assert.match(result.stderr, /`just check-full` did not run/);
-  assert.match(result.stderr, /- readme: README\.md gives 1\.0\.0 as a version example where it should say 1\.1\.0\./);
-  assert.match(result.stderr, /- highlights: docs\/user-vault\/What's new\.md is missing\./);
+  assert.match(
+    result.stderr,
+    /- readme: README\.md gives 1\.0\.0 as a version example where it should say 1\.1\.0\./,
+  );
+  assert.match(
+    result.stderr,
+    /- highlights: docs\/user-vault\/What's new\.md is missing\./,
+  );
   assert.equal((await calls(context, "just", "check-full")).length, 0);
+});
+
+const BUMPED_README = README.replace("e.g. 1.0.0", "e.g. 1.1.0");
+
+// A bump branch whose full suite has passed once, with its pull request open.
+async function passedBump() {
+  const context = await fixture();
+  const first = prepare(context);
+  assert.equal(first.status, 0, first.stderr);
+  return context;
+}
+
+// Commits the given files, `{ path: contents }`, on the bump branch, and
+// returns the commit.
+async function commitFix(context, files) {
+  for (const [file, contents] of Object.entries(files)) {
+    await write(context.root, file, contents);
+  }
+  git(context.root, "add", ".");
+  git(context.root, "commit", "--quiet", "-m", "a review fix");
+  return git(context.root, "rev-parse", "HEAD");
+}
+
+// The check recipes run on one commit, in order.
+async function recipesRunOn(context, commit) {
+  return (await stubState(context)).calls
+    .filter(
+      (call) =>
+        call[0] === "just" &&
+        call[1].includes("check") &&
+        call.at(-1) === commit,
+    )
+    .map((call) => call[1]);
+}
+
+function pushedCommit(context) {
+  return git(context.root, "ls-remote", "--heads", "origin", BRANCH).split(
+    /\s/,
+  )[0];
+}
+
+function suiteMarker(context) {
+  return path.resolve(
+    context.root,
+    git(
+      context.root,
+      "rev-parse",
+      "--git-path",
+      "hatchdoor-release/v1.1.0/suite-passed",
+    ),
+  );
+}
+
+test("a fix to documentation and .env.example is pushed after the script checks alone", async () => {
+  const context = await passedBump();
+  const passed = git(context.root, "rev-parse", "HEAD");
+  const fix = await commitFix(context, {
+    "README.md": `${BUMPED_README}\nOne more line.\n`,
+    ".env.example": "# A setting, explained better.\nSETTING=\n",
+  });
+
+  const result = prepare(context);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(await recipesRunOn(context, fix), ["_check-scripts"]);
+  assert.equal(pushedCommit(context), fix);
+  assert.match(result.stdout, /docs-only/);
+  assert.ok(result.stdout.includes(passed.slice(0, 12)), result.stdout);
+  assert.match(result.stdout, /\.env\.example, README\.md/);
+});
+
+test("a fix to a manual page runs the manual tests, and so does the text fix after it", async () => {
+  const context = await passedBump();
+  const page = await readFile(path.join(context.root, WHATS_NEW_PATH), "utf8");
+  const edit = await commitFix(context, {
+    [WHATS_NEW_PATH]: page.replace("Intro.", "Intro, reworded."),
+  });
+  const first = prepare(context);
+  assert.equal(first.status, 0, first.stderr);
+  assert.deepEqual(await recipesRunOn(context, edit), [
+    "_check-scripts",
+    "_check-manual",
+  ]);
+  assert.equal(pushedCommit(context), edit);
+  assert.match(first.stdout, /manual \(.*What's new\.md is a text edit/);
+
+  // Judged against the last full pass, which did not see the page edit.
+  const text = await commitFix(context, {
+    "README.md": `${BUMPED_README}\nOne more line.\n`,
+  });
+  const second = prepare(context);
+  assert.equal(second.status, 0, second.stderr);
+  assert.deepEqual(await recipesRunOn(context, text), [
+    "_check-scripts",
+    "_check-manual",
+  ]);
+});
+
+test("any other change runs the full suite, even beside a text fix", async () => {
+  for (const file of [
+    "src/lib.rs",
+    "scripts/some.test.mjs",
+    "docs/user-vault/New page.md",
+    "frontend/.env.example",
+  ]) {
+    const context = await passedBump();
+    const fix = await commitFix(context, {
+      "README.md": `${BUMPED_README}\nOne more line.\n`,
+      [file]: "// only a comment\n",
+    });
+    const result = prepare(context);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await recipesRunOn(context, fix), ["check-full"], file);
+    assert.ok(
+      result.stdout.includes(`full (since the full suite passed on`) &&
+        result.stdout.includes(file),
+      result.stdout,
+    );
+  }
+});
+
+test("a text fix runs the full suite when no usable pass is on record", async () => {
+  const unrelated = (context) =>
+    git(context.root, "commit-tree", "HEAD^{tree}", "-m", "not an ancestor");
+  const cases = {
+    missing: [(context) => rm(suiteMarker(context)), /holds no record/],
+    unreadable: [
+      (context) => writeFile(suiteMarker(context), "not json\n"),
+      /holds no record/,
+    ],
+    "not an ancestor": [
+      (context) =>
+        writeFile(
+          suiteMarker(context),
+          JSON.stringify({ commit: unrelated(context), rust: "rustc 1.0.0" }),
+        ),
+      /not part of this branch/,
+    ],
+    "unknown commit": [
+      (context) =>
+        writeFile(
+          suiteMarker(context),
+          JSON.stringify({ commit: "a".repeat(40), rust: "rustc 1.0.0" }),
+        ),
+      /not part of this branch/,
+    ],
+  };
+  for (const [name, [spoil, reason]] of Object.entries(cases)) {
+    const context = await passedBump();
+    await spoil(context);
+    const fix = await commitFix(context, {
+      "README.md": `${BUMPED_README}\nOne more line.\n`,
+    });
+    const result = prepare(context);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await recipesRunOn(context, fix), ["check-full"], name);
+    assert.match(result.stdout, reason, name);
+  }
+});
+
+test("a text fix runs the full suite after Rust was updated, or when its version is unknown", async () => {
+  for (const STUB_RUSTC of ["1.1.0", "broken"]) {
+    const context = await passedBump();
+    const fix = await commitFix(context, {
+      "README.md": `${BUMPED_README}\nOne more line.\n`,
+    });
+    const result = prepare(context, ["1.1.0"], { STUB_RUSTC });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await recipesRunOn(context, fix), ["check-full"]);
+  }
+});
+
+test("without rustc the full suite runs and its pass is not remembered", async () => {
+  const context = await fixture();
+  // A PATH holding the stubs and what they and the command need, and no rustc.
+  await rm(path.join(context.bin, "rustc"));
+  git(context.root, "config", "commit.gpgsign", "false");
+  for (const tool of ["git", "node", "sh"]) {
+    const found = spawnSync("sh", ["-c", `command -v ${tool}`], {
+      encoding: "utf8",
+    });
+    await symlink(found.stdout.trim(), path.join(context.bin, tool));
+  }
+  const result = prepare(context, ["1.1.0"], { PATH: context.bin });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal((await calls(context, "just", "check-full")).length, 1);
+  assert.match(result.stdout, /This pass is not remembered/);
+});
+
+test("a failed narrowed check stops before the push", async () => {
+  const context = await passedBump();
+  const before = pushedCommit(context);
+  await commitFix(context, {
+    "README.md": `${BUMPED_README}\nOne more line.\n`,
+  });
+  const result = prepare(context, ["1.1.0"], {
+    STUB_FAIL_RECIPE: "_check-scripts",
+  });
+  assertRefused(result, "just _check-scripts");
+  assert.equal(pushedCommit(context), before);
+});
+
+test("a failed full run leaves the earlier pass as the one to compare with", async () => {
+  const context = await passedBump();
+  await commitFix(context, { "src/lib.rs": "broken\n" });
+  assertRefused(
+    prepare(context, ["1.1.0"], { STUB_CHECK_FULL_EXIT: "1" }),
+    "just check-full",
+  );
+  const text = await commitFix(context, {
+    "README.md": `${BUMPED_README}\nOne more line.\n`,
+  });
+  const result = prepare(context);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(await recipesRunOn(context, text), ["check-full"]);
+});
+
+test("a push that failed after the full pass is retried without testing again", async () => {
+  const context = await fixture();
+  const hook = path.join(context.origin, "hooks", "pre-receive");
+  await writeFile(hook, "#!/bin/sh\nexit 1\n");
+  await chmod(hook, 0o755);
+  assert.notEqual(prepare(context).status, 0);
+  assert.equal(pushedCommit(context), "");
+  await rm(hook);
+
+  const result = prepare(context);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Nothing to run/);
+  assert.equal(pushedCommit(context), git(context.root, "rev-parse", "HEAD"));
+  assert.equal((await calls(context, "just", "check-full")).length, 1);
+});
+
+test("a commit made while the suite runs is neither pushed nor remembered as passed", async () => {
+  const context = await fixture();
+  const result = prepare(context, ["1.1.0"], { STUB_COMMIT_DURING_CHECK: "1" });
+  assertRefused(result, "bump branch");
+  assert.match(result.stderr, /landed on .* while the checks ran/);
+  assert.equal(pushedCommit(context), "");
+
+  const again = prepare(context);
+  assert.equal(again.status, 0, again.stderr);
+  assert.equal((await calls(context, "just", "check-full")).length, 2);
+});
+
+test("a full pass over files that changed while it ran is not remembered", async () => {
+  const context = await fixture();
+  const first = prepare(context, ["1.1.0"], { STUB_EDIT_DURING_CHECK: "1" });
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /This pass is not remembered/);
+  const fix = await commitFix(context, {
+    "README.md": `${BUMPED_README}\nOne more line.\n`,
+  });
+  const result = prepare(context);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(await recipesRunOn(context, fix), ["check-full"]);
 });

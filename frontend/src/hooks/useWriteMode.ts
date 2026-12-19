@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getWriteCapabilities, isDemoReadOnlyError } from "../api/writeApi";
+import { safeGetItem, safeSetItem } from "../lib/storage";
 import type { VaultId } from "../types";
+
+function swapWarningKey(vaultId: VaultId): string {
+  return `hatchdoor_atomic_swap_warning_dismissed:${vaultId}`;
+}
 
 /**
  * Write-capability state for one Vault: whether the server accepts writes,
  * any posture warnings to surface, and the transient notice shown after a
- * write. The setters are exposed because note-action handlers and NotePage
- * also drive the notice/warnings. `vaultId` is the note currently open where
- * one is, else the primary Vault (`resolvePrimaryVaultId`) — settings-page
+ * write. Note-action handlers and NotePage also drive the transient notice.
+ * `vaultId` is the note currently open where one is, else the primary Vault
+ * (`resolvePrimaryVaultId`) — settings-page
  * visibility no longer comes from here (`write-capabilities` dropped
  * `settings_enabled` in #101); the shell derives it from Vault discovery's
  * `demo_mode` instead.
@@ -41,7 +46,12 @@ export function useWriteMode(
   }: { demoMode?: boolean; revision?: number | null } = {},
 ) {
   const [serverWriteEnabled, setServerWriteEnabled] = useState(false);
-  const [writeWarnings, setWriteWarnings] = useState<string[]>([]);
+  const [warnings, setWarnings] = useState<{
+    vaultId: VaultId;
+    messages: string[];
+    swapShown: boolean;
+  } | null>(null);
+  const dismissedSwaps = useRef(new Set<VaultId>());
   const [writeNotice, setWriteNotice] = useState<string | null>(null);
   const [recheckId, setRecheckId] = useState(0);
   // The Vault the held answer belongs to: a read for a different Vault is a
@@ -54,7 +64,7 @@ export function useWriteMode(
     if (!vaultId || demoMode) {
       answeredVaultRef.current = undefined;
       setServerWriteEnabled(false);
-      setWriteWarnings([]);
+      setWarnings(null);
       return;
     }
 
@@ -67,9 +77,27 @@ export function useWriteMode(
         if (!cancelled) {
           answeredVaultRef.current = vaultId;
           setServerWriteEnabled(Boolean(capabilities.enabled));
-          setWriteWarnings(
-            Array.isArray(capabilities.warnings) ? capabilities.warnings : [],
-          );
+          const messages = Array.isArray(capabilities.warnings)
+            ? capabilities.warnings
+            : [];
+          const swapIndex = capabilities.atomic_swap_warning_index;
+          const hasSwapWarning =
+            capabilities.atomic_compare_and_swap === false &&
+            typeof swapIndex === "number" &&
+            Number.isInteger(swapIndex) &&
+            swapIndex >= 0 &&
+            swapIndex < messages.length;
+          const dismissed =
+            dismissedSwaps.current.has(vaultId) ||
+            safeGetItem(swapWarningKey(vaultId)) === "1";
+          setWarnings({
+            vaultId,
+            messages:
+              hasSwapWarning && dismissed
+                ? messages.filter((_, index) => index !== swapIndex)
+                : messages,
+            swapShown: hasSwapWarning && !dismissed,
+          });
         }
       } catch (error) {
         if (cancelled || (rereading && !isDemoReadOnlyError(error))) {
@@ -77,7 +105,7 @@ export function useWriteMode(
         }
         answeredVaultRef.current = undefined;
         setServerWriteEnabled(false);
-        setWriteWarnings([]);
+        setWarnings(null);
       }
     })();
 
@@ -86,10 +114,20 @@ export function useWriteMode(
     };
   }, [vaultId, demoMode, revision, recheckId]);
 
+  const visibleWarnings = warnings?.vaultId === vaultId ? warnings : null;
+
+  function dismissWarnings() {
+    if (visibleWarnings?.swapShown) {
+      dismissedSwaps.current.add(visibleWarnings.vaultId);
+      safeSetItem(swapWarningKey(visibleWarnings.vaultId), "1");
+    }
+    setWarnings(null);
+  }
+
   return {
     writeEnabled: serverWriteEnabled && !demoMode,
-    writeWarnings,
-    setWriteWarnings,
+    writeWarnings: visibleWarnings?.messages ?? [],
+    dismissWarnings,
     writeNotice,
     setWriteNotice,
     recheck,
