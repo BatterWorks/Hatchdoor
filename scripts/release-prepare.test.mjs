@@ -255,6 +255,11 @@ async function fixture({
   await write(root, "frontend/package-lock.json", PACKAGE_LOCK);
   await write(root, "CHANGELOG.md", changelog);
   await write(root, "README.md", README);
+  await write(
+    root,
+    "Dockerfile",
+    `FROM gcr.io/distroless/cc-debian13:nonroot@sha256:${"a".repeat(64)} AS runtime\n`,
+  );
   if (whatsNew !== null) {
     await write(root, WHATS_NEW_PATH, whatsNew);
   }
@@ -278,6 +283,25 @@ async function fixture({
   git(root, "push", "--quiet", "origin", "main", "development", "--tags");
 
   await write(bin, "gh", GH_STUB);
+  for (const command of ["rustup", "docker", "cargo", "npm"]) {
+    await write(
+      bin,
+      command,
+      `#!/bin/sh
+if [ "$1" = buildx ]; then
+  echo "Digest: sha256:${"a".repeat(64)}"
+elif [ "$1" = run ] && [ -n "$CHANGE_DURING_SCAN" ]; then
+  echo edit >> Dockerfile
+  if [ "$CHANGE_DURING_SCAN" = commit ]; then
+    git commit -qm edit -- Dockerfile
+  fi
+elif [ "$FAIL_SCAN" = "${command}" ]; then
+  exit 1
+fi
+`,
+    );
+    await chmod(path.join(bin, command), 0o755);
+  }
   await write(bin, "just", JUST_STUB);
   await write(bin, "rustc", RUSTC_STUB);
   await chmod(path.join(bin, "rustc"), 0o755);
@@ -344,6 +368,65 @@ function today() {
   const pad = (value) => String(value).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
+
+test("refreshes the runtime pin even when resuming an already pushed bump", async () => {
+  const context = await fixture();
+  const first = prepare(context);
+  assert.equal(first.status, 0, first.stderr);
+  const digest = "b".repeat(64);
+  await write(
+    context.bin,
+    "docker",
+    `#!/bin/sh
+if [ "$1" = buildx ]; then
+  echo 'Digest: sha256:${digest}'
+else
+  echo "$@" >> "$STUB_STATE.scans"
+fi\n`,
+  );
+  const resumed = prepare(context);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  const scans = (await readFile(context.state + ".scans", "utf8"))
+    .trim()
+    .split("\n");
+  assert.equal(scans.length, 2);
+  for (const [index, arch] of ["amd64", "arm64"].entries()) {
+    assert.ok(scans[index].includes(`--platform linux/${arch} `));
+    assert.ok(scans[index].includes("--exit-code 1 "));
+    assert.ok(
+      scans[index].endsWith(
+        `gcr.io/distroless/cc-debian13:nonroot@sha256:${digest}`,
+      ),
+    );
+  }
+  assert.ok(
+    git(context.root, "show", `origin/${BRANCH}:Dockerfile`).includes(digest),
+  );
+  assert.equal((await calls(context, "just", "check-full")).length, 2);
+});
+
+test("refuses edits and commits during scans", async () => {
+  for (const CHANGE_DURING_SCAN of ["edit", "commit"]) {
+    const context = await fixture();
+    assertRefused(
+      prepare(context, ["1.1.0"], { CHANGE_DURING_SCAN }),
+      "security",
+    );
+    assert.match(
+      await readFile(path.join(context.root, "Dockerfile"), "utf8"),
+      /edit/,
+    );
+  }
+});
+
+test("security checks fail closed before pushing a bump", async () => {
+  const context = await fixture();
+  for (const FAIL_SCAN of ["rustup", "cargo", "npm", "docker"]) {
+    assertRefused(prepare(context, ["1.1.0"], { FAIL_SCAN }), "security");
+    assert.equal((await stubState(context)).pulls.length, 0);
+    assert.equal((await calls(context, "just", "check-full")).length, 0);
+  }
+});
 
 test("opens the bump with the checklist and draft release, ships a review fix through it, then opens the release pull request, without duplicating any", async () => {
   const context = await fixture();
@@ -820,7 +903,10 @@ test("drafts the highlights above older releases, and keeps a section written be
   const written = await fixture({
     whatsNew: `${WHATS_NEW.replace("Intro.\n", "Intro.\n\n## v1.1.0 - 2026-02-02\n\n- **Action needed:** Hand.\n- Written.\n- Lines.\n")}`,
   });
-  const before = await readFile(path.join(written.root, WHATS_NEW_PATH), "utf8");
+  const before = await readFile(
+    path.join(written.root, WHATS_NEW_PATH),
+    "utf8",
+  );
   const kept = prepare(written);
   assert.equal(kept.status, 0, kept.stderr);
   assert.equal(
@@ -855,14 +941,20 @@ test("refuses a draft with too few lines, before running the tests", async () =>
   const context = await fixture({ changelog });
   const first = prepare(context);
   assertRefused(first, "highlights");
-  assert.match(first.stderr, /it has 2 lines; a release has 3 to 6\. Add 1 or more\./);
+  assert.match(
+    first.stderr,
+    /it has 2 lines; a release has 3 to 6\. Add 1 or more\./,
+  );
   assert.equal((await calls(context, "just", "check-full")).length, 0);
   assert.equal((await stubState(context)).pulls.length, 0);
 
   // The fix is committed on the bump branch, and the next run carries on.
   const pagePath = path.join(context.root, WHATS_NEW_PATH);
   const page = await readFile(pagePath, "utf8");
-  await writeFile(pagePath, page.replace("- An old thing.\n", "- An old thing.\n- A third line.\n"));
+  await writeFile(
+    pagePath,
+    page.replace("- An old thing.\n", "- An old thing.\n- A third line.\n"),
+  );
   git(context.root, "commit", "--quiet", "-am", "docs: fix the highlights");
   const second = prepare(context);
   assert.equal(second.status, 0, second.stderr);
@@ -878,12 +970,18 @@ test("refuses when the What's new page is missing", async () => {
 });
 
 test("stops a 13-line draft before check-full, naming the cut, and the run after the cut tests once", async () => {
-  const extra = Array.from({ length: 10 }, (_, index) => `- Extra ${index}.`).join("\n");
+  const extra = Array.from(
+    { length: 10 },
+    (_, index) => `- Extra ${index}.`,
+  ).join("\n");
   const changelog = CHANGELOG.replace("### Fixed\n", `${extra}\n\n### Fixed\n`);
   const context = await fixture({ changelog });
   const first = prepare(context);
   assertRefused(first, "highlights");
-  assert.match(first.stderr, /it has 13 lines; a release has 3 to 6\. Cut 7 or more/);
+  assert.match(
+    first.stderr,
+    /it has 13 lines; a release has 3 to 6\. Cut 7 or more/,
+  );
   assert.equal((await calls(context, "just", "check-full")).length, 0);
   assert.equal((await stubState(context)).pulls.length, 0);
 
@@ -918,7 +1016,10 @@ test("the bump sets the README's version example and leaves other versions alone
 });
 
 test("names every failing cheap check in one refusal, before running the tests", async () => {
-  const extra = Array.from({ length: 5 }, (_, index) => `- Extra ${index}.`).join("\n");
+  const extra = Array.from(
+    { length: 5 },
+    (_, index) => `- Extra ${index}.`,
+  ).join("\n");
   const changelog = CHANGELOG.replace("### Fixed\n", `${extra}\n\n### Fixed\n`);
   const context = await fixture({ changelog });
   assertRefused(prepare(context), "highlights");
@@ -934,8 +1035,14 @@ test("names every failing cheap check in one refusal, before running the tests",
   const result = prepare(context);
   assertRefused(result, "readme, highlights");
   assert.match(result.stderr, /`just check-full` did not run/);
-  assert.match(result.stderr, /- readme: README\.md gives 1\.0\.0 as a version example where it should say 1\.1\.0\./);
-  assert.match(result.stderr, /- highlights: docs\/user-vault\/What's new\.md is missing\./);
+  assert.match(
+    result.stderr,
+    /- readme: README\.md gives 1\.0\.0 as a version example where it should say 1\.1\.0\./,
+  );
+  assert.match(
+    result.stderr,
+    /- highlights: docs\/user-vault\/What's new\.md is missing\./,
+  );
   assert.equal((await calls(context, "just", "check-full")).length, 0);
 });
 
