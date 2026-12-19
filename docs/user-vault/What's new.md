@@ -9,6 +9,12 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.11.0 - 2026-12-19
+
+- You can use a search model on another server. This is off by default. If you turn it on, Hatchdoor sends your notes and searches to that server.
+- When nothing has changed, Hatchdoor no longer rewrites the search cache.
+- If you dismiss the filesystem warning, it stays dismissed for that Vault in this browser.
+
 ## v2.10.3 - 2026-12-02
 
 - Nothing changes for an install that does not run in demo mode, so this upgrade is optional.
