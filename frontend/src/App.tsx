@@ -140,7 +140,8 @@ function VaultWorkspace({
   // The one route that shows a note, and so the one state a scope switch is
   // allowed to navigate out of. Matched by the router itself rather than by a
   // second spelling of the path.
-  const onNoteRoute = useMatch("/v/:vaultId/n/:slug") !== null;
+  const noteRoute = useMatch("/v/:vaultId/n/:slug");
+  const onNoteRoute = noteRoute !== null;
   usePageTitle(activeNote);
   const isMobile = useIsMobile(920);
   const { theme, setTheme } = useTheme();
@@ -196,7 +197,7 @@ function VaultWorkspace({
   const {
     writeEnabled,
     writeWarnings,
-    setWriteWarnings,
+    dismissWarnings,
     writeNotice,
     setWriteNotice,
     recheck: recheckWriteMode,
@@ -204,6 +205,13 @@ function VaultWorkspace({
     demoMode,
     revision: collectionRevision,
   });
+  // While a note in another Vault loads, write mode may still describe the
+  // previous or first Vault. Do not show or remember that Vault's warnings
+  // as if they belonged to the addressed note.
+  const visibleWriteWarnings =
+    noteRoute && noteRoute.params.vaultId !== primaryVaultId
+      ? []
+      : writeWarnings;
   // A stored scope whose Vault left the browsing list has already been put
   // back to All Vaults by `useVaultScope` (#335); the shared notice strip says
   // why, so the explorer widening on its own is not a mystery.
@@ -918,10 +926,10 @@ function VaultWorkspace({
           the settings response, which demo mode does not serve. */}
       {settingsEnabled ? <UpdateBanner /> : null}
 
-      {writeWarnings.length > 0 || writeNotice ? (
+      {visibleWriteWarnings.length > 0 || writeNotice ? (
         <div className="write-notice" role="status">
           <div className="write-notice-messages">
-            {writeWarnings.map((warning) => (
+            {visibleWriteWarnings.map((warning) => (
               <span key={warning}>{warning}</span>
             ))}
             {writeNotice ? <span>{writeNotice}</span> : null}
@@ -932,7 +940,7 @@ function VaultWorkspace({
             aria-label="Dismiss notice"
             onClick={() => {
               setWriteNotice(null);
-              setWriteWarnings([]);
+              if (visibleWriteWarnings.length > 0) dismissWarnings();
             }}
           >
             ×

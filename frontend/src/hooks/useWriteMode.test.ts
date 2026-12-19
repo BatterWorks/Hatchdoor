@@ -1,0 +1,137 @@
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { useWriteMode } from "./useWriteMode";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+function mockCapabilities(
+  warnings = ["Unauthenticated writes", "File swap unavailable"],
+  swapIndex: number | null = 1,
+) {
+  return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const vaultId = String(input).split("/").at(-2);
+    return new Response(
+      JSON.stringify({
+        vault_id: vaultId,
+        enabled: true,
+        atomic_compare_and_swap: false,
+        ...(swapIndex === null ? {} : { atomic_swap_warning_index: swapIndex }),
+        warnings,
+      }),
+    );
+  });
+}
+
+it("remembers only the swap warning for the Vault across reloads", async () => {
+  mockCapabilities();
+  const first = renderHook(() => useWriteMode("vault-a"));
+  await waitFor(() =>
+    expect(first.result.current.writeWarnings).toEqual([
+      "Unauthenticated writes",
+      "File swap unavailable",
+    ]),
+  );
+  act(() => first.result.current.dismissWarnings());
+  expect(first.result.current.writeWarnings).toEqual([]);
+  first.unmount();
+
+  const second = renderHook(() => useWriteMode("vault-a"));
+  await waitFor(() =>
+    expect(second.result.current.writeWarnings).toEqual([
+      "Unauthenticated writes",
+    ]),
+  );
+});
+
+it("handles an index of zero and shows all warnings from an older server", async () => {
+  mockCapabilities(["File swap unavailable"], 0);
+  const first = renderHook(() => useWriteMode("vault-a"));
+  await waitFor(() =>
+    expect(first.result.current.writeWarnings).toEqual([
+      "File swap unavailable",
+    ]),
+  );
+  act(() => first.result.current.dismissWarnings());
+  first.unmount();
+
+  mockCapabilities(["File swap unavailable", "Other warning"], 0);
+  const second = renderHook(() => useWriteMode("vault-a"));
+  await waitFor(() =>
+    expect(second.result.current.writeWarnings).toEqual(["Other warning"]),
+  );
+  mockCapabilities(["File swap unavailable", "Other warning"], null);
+  act(() => second.result.current.recheck());
+  await waitFor(() =>
+    expect(second.result.current.writeWarnings).toEqual([
+      "File swap unavailable",
+      "Other warning",
+    ]),
+  );
+});
+
+it("keeps the dismissal across revisions and Vault switches, even after rewording", async () => {
+  mockCapabilities();
+  const { result, rerender } = renderHook(
+    ({ vaultId, revision }) => useWriteMode(vaultId, { revision }),
+    { initialProps: { vaultId: "vault-a", revision: 1 } },
+  );
+  await waitFor(() =>
+    expect(result.current.writeWarnings).toContain("File swap unavailable"),
+  );
+  act(() => result.current.dismissWarnings());
+
+  mockCapabilities(["Other warning", "Reworded swap warning"]);
+  rerender({ vaultId: "vault-a", revision: 2 });
+  await waitFor(() =>
+    expect(result.current.writeWarnings).toEqual(["Other warning"]),
+  );
+
+  rerender({ vaultId: "vault-b", revision: 2 });
+  await waitFor(() =>
+    expect(result.current.writeWarnings).toEqual([
+      "Other warning",
+      "Reworded swap warning",
+    ]),
+  );
+  rerender({ vaultId: "vault-a", revision: 2 });
+  await waitFor(() =>
+    expect(result.current.writeWarnings).toEqual(["Other warning"]),
+  );
+});
+
+it("dismisses for the visit when storage is blocked and shows the warning next load", async () => {
+  mockCapabilities();
+  const storage = vi
+    .spyOn(window, "localStorage", "get")
+    .mockImplementation(() => {
+      throw new DOMException("Blocked", "SecurityError");
+    });
+  const first = renderHook(() => useWriteMode("vault-a"));
+  await waitFor(() =>
+    expect(first.result.current.writeWarnings).toContain(
+      "File swap unavailable",
+    ),
+  );
+  act(() => first.result.current.dismissWarnings());
+  expect(first.result.current.writeWarnings).toEqual([]);
+  act(() => first.result.current.recheck());
+  await waitFor(() =>
+    expect(first.result.current.writeWarnings).toEqual([
+      "Unauthenticated writes",
+    ]),
+  );
+  first.unmount();
+
+  const second = renderHook(() => useWriteMode("vault-a"));
+  await waitFor(() =>
+    expect(second.result.current.writeWarnings).toContain(
+      "File swap unavailable",
+    ),
+  );
+  storage.mockRestore();
+});
