@@ -6883,6 +6883,7 @@ packet scope:
   `scripts/git-changes.mjs` with `scripts/check-docs-freshness.mjs`. Validate
   with `node --test scripts/check-mode.test.mjs`.
   `scripts/release-prepare.mjs` (`just release-prepare`, ADR-36 and ADR-37)
+  refreshes stable Rust and the pinned Distroless runtime, audits Cargo and npm, scans both runtime platforms with Trivy before pushing, and
   imports `classify` and `branchChanges` from it to pick what a fix on the
   version-bump branch runs (#821), against the last full pass it records under
   the Git directory, and calls the `_check-scripts`, `_check-manual` and

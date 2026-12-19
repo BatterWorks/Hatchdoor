@@ -571,13 +571,9 @@ async function checkBump(version, branch) {
     );
   }
 
-  if (isPushed(branch)) {
-    console.log(
-      `${branch} is already pushed at this commit, which passed the checks it needed before the push.`,
-    );
-    return;
-  }
-
+  checkSecurity(branch);
+  if (isPushed(branch))
+    console.log(`${branch} is already pushed at this commit.`);
   runChecks(version, branch);
 }
 
@@ -592,7 +588,7 @@ function requireRemoteNotAhead(branch) {
   ) {
     refuse(
       "bump branch",
-      `${REMOTE}/${branch} has commits the local ${branch} lacks, so they were pushed without this command testing them. Bring them in with \`git pull --ff-only\`, run \`just check-full\` yourself, since this command does not test a commit already on ${REMOTE}, and run this again.`,
+      `${REMOTE}/${branch} has commits the local ${branch} lacks, so they were pushed without this command testing them. Bring them in with \`git pull --ff-only\` and run this again.`,
     );
   }
 }
@@ -651,10 +647,90 @@ function ensureDraftRelease(version, release, changelog) {
   return url;
 }
 
-// A run while the bump is open brings it up to date instead of opening a
-// second one: a commit made on the branch for the review gets the checks it
-// needs and is pushed, and a draft release lost to a crash
-// is created.
+const runtime = "gcr.io/distroless/cc-debian13:nonroot";
+const trivy =
+  "aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36";
+
+function securityCommand(command, ...args) {
+  console.log(`Checking release security with ${command} ${args.join(" ")}`);
+  const result = run(command, args, { stdio: "inherit" });
+  if (result.status !== 0)
+    refuse(
+      "security",
+      `${command} failed. Resolve the findings or scanner error and retry.`,
+    );
+}
+
+function checkSecurity(branch) {
+  const commit = git("rev-parse", "HEAD");
+  securityCommand("rustup", "update", "stable", "--no-self-update");
+  securityCommand("cargo", "audit");
+  securityCommand(
+    "npm",
+    "--prefix",
+    "frontend",
+    "audit",
+    "--audit-level=low",
+    "--include=dev",
+  );
+  const manifest = checked("docker", [
+    "buildx",
+    "imagetools",
+    "inspect",
+    runtime,
+  ]);
+  const digest = /^Digest:\s+(sha256:[a-f0-9]{64})\s*$/m.exec(manifest)?.[1];
+  if (!digest) refuse("security", "Cannot identify the Distroless image.");
+  const image = `${runtime}@${digest}`;
+  const file = path.join(repositoryRoot, "Dockerfile");
+  const source = readFileSync(file, "utf8");
+  const pin =
+    /^FROM gcr\.io\/distroless\/cc-debian13:nonroot@sha256:[a-f0-9]{64} AS runtime$/gm;
+  if (source.match(pin)?.length !== 1)
+    refuse("security", "Expected one pinned Distroless runtime in Dockerfile.");
+  for (const platform of ["linux/amd64", "linux/arm64"]) {
+    securityCommand(
+      "docker",
+      "run",
+      "--rm",
+      trivy,
+      "image",
+      "--image-src",
+      "remote",
+      "--platform",
+      platform,
+      "--scanners",
+      "vuln",
+      "--ignore-unfixed",
+      "--exit-code",
+      "1",
+      image,
+    );
+  }
+  if (
+    git("branch", "--show-current") !== branch ||
+    git("rev-parse", "HEAD") !== commit ||
+    git("status", "--porcelain") !== ""
+  )
+    refuse(
+      "security",
+      "The checkout changed during the scans. Check your edits and retry.",
+    );
+  const refreshed = source.replace(pin, `FROM ${image} AS runtime`);
+  if (source !== refreshed) {
+    writeFileSync(file, refreshed);
+    git(
+      "commit",
+      "--quiet",
+      "-m",
+      "build: refresh the scanned Distroless runtime",
+      "--",
+      "Dockerfile",
+    );
+  }
+}
+
+// Resume the open bump and recreate a draft lost to a crash.
 async function prepareBump(version, branch, bump, release) {
   switchToBumpBranch(branch);
   requireRemoteNotAhead(branch);

@@ -6,10 +6,12 @@
 - Hatchdoor can use a search model running on another server, such as Lemonade Server, Ollama or llama.cpp, instead of downloading its own: set `HATCHDOOR_SEARCH_MODEL_URL` and `HATCHDOOR_SEARCH_MODEL_NAME` (plus an optional key and the model's query and document prefixes) to any server that speaks the OpenAI embeddings call. It is off by default and set in `.env` only, every note and search is sent to that server, Hatchdoor has not tested the model's search quality, and Settings says so. [#829]
 
 ### Fixed
+- Updated the Debian runtime and the dependencies Hatchdoor uses to build the app and render notes. Release preparation now checks for security fixes before pushing a release branch. [#836]
 - Closing the warning about a Vault's filesystem being unable to swap two files in one step now remembers the dismissal for that Vault in that browser. The manual also explains why older Linux kernels, including those on some Synology NAS systems, can lack the swap on btrfs. [#834]
 - The usage report says `external` in its `search_model` field when the install uses a search model on another server. It used to report the built-in choice, `none` or an earlier `gemma` or `nomic`, which was wrong. Nothing about the external model is sent. [#831]
 - An index pass that finds nothing new no longer rewrites the Vault's whole search cache. Each pass used to delete and write back every note, link, tag, text piece and vector the Vault had in the cache file, which on a Vault of about a thousand notes came to roughly 175 MiB a pass and over 10 GiB a day of disk writes for no change. A pass now writes only the notes that changed, and nothing at all when none did. [#827]
 
+[#836]: https://github.com/BatterWorks/Hatchdoor/issues/836
 [#834]: https://github.com/BatterWorks/Hatchdoor/issues/834
 [#831]: https://github.com/BatterWorks/Hatchdoor/issues/831
 [#829]: https://github.com/BatterWorks/Hatchdoor/issues/829
