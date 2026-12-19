@@ -9,6 +9,14 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.11.0 - 2026-12-19
+
+- Hatchdoor can use a search model running on another server, such as Lemonade Server, Ollama or llama.cpp, instead of downloading its own: set `HATCHDOOR_SEARCH_MODEL_URL` and `HATCHDOOR_SEARCH_MODEL_NAME` (plus an optional key and the model's query and document prefixes) to any server that speaks the OpenAI embeddings call.
+- Updated the Debian runtime and the dependencies Hatchdoor uses to build the app and render notes.
+- Closing the warning about a Vault's filesystem being unable to swap two files in one step now remembers the dismissal for that Vault in that browser.
+- The usage report says `external` in its `search_model` field when the install uses a search model on another server.
+- An index pass that finds nothing new no longer rewrites the Vault's whole search cache.
+
 ## v2.10.3 - 2026-12-02
 
 - Nothing changes for an install that does not run in demo mode, so this upgrade is optional.

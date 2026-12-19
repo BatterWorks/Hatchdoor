@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.11.0 - 2026-12-19
 
 ### Added
 - Hatchdoor can use a search model running on another server, such as Lemonade Server, Ollama or llama.cpp, instead of downloading its own: set `HATCHDOOR_SEARCH_MODEL_URL` and `HATCHDOOR_SEARCH_MODEL_NAME` (plus an optional key and the model's query and document prefixes) to any server that speaks the OpenAI embeddings call. It is off by default and set in `.env` only, every note and search is sent to that server, Hatchdoor has not tested the model's search quality, and Settings says so. [#829]
