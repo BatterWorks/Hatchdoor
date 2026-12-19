@@ -11,11 +11,9 @@ Agents read this page with `read_docs` and the page name `whats-new`.
 
 ## v2.11.0 - 2026-12-19
 
-- Hatchdoor can use a search model running on another server, such as Lemonade Server, Ollama or llama.cpp, instead of downloading its own: set `HATCHDOOR_SEARCH_MODEL_URL` and `HATCHDOOR_SEARCH_MODEL_NAME` (plus an optional key and the model's query and document prefixes) to any server that speaks the OpenAI embeddings call.
-- Updated the Debian runtime and the dependencies Hatchdoor uses to build the app and render notes.
-- Closing the warning about a Vault's filesystem being unable to swap two files in one step now remembers the dismissal for that Vault in that browser.
-- The usage report says `external` in its `search_model` field when the install uses a search model on another server.
-- An index pass that finds nothing new no longer rewrites the Vault's whole search cache.
+- You can use a search model on another server. This is off by default. If you turn it on, Hatchdoor sends your notes and searches to that server.
+- When nothing has changed, Hatchdoor no longer rewrites the search cache.
+- If you dismiss the filesystem warning, it stays dismissed for that Vault in this browser.
 
 ## v2.10.3 - 2026-12-02
 
