@@ -15,6 +15,20 @@ import {
   renameNote,
 } from "../api/writeApi";
 
+/** What to say when a write failed. A request that never got an answer
+ * (offline, a server mid-restart, a timeout) rejects with the browser's own
+ * words, "Failed to fetch" or "Load failed", which name neither the cause nor
+ * what to do (#844). Anything the server said is passed on as it is. */
+export function describeWriteFailure(error: unknown, fallback: string): string {
+  if (
+    error instanceof TypeError ||
+    (error instanceof DOMException && error.name === "AbortError")
+  ) {
+    return "Could not reach the Hatchdoor server. Nothing was changed: try again when the connection is back.";
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 interface UseNoteActionsParams {
   activeNote: ActiveNoteMeta | null;
   vaults: VaultSummary[];
@@ -151,9 +165,7 @@ export function useNoteActions({
         if (handleDemoRefusal(error)) {
           return;
         }
-        setNoteActionError(
-          error instanceof Error ? error.message : "Create failed",
-        );
+        setNoteActionError(describeWriteFailure(error, "Create failed"));
       }
     },
     [handleDemoRefusal, navigate, refreshVault, setWriteNotice],
@@ -190,9 +202,7 @@ export function useNoteActions({
         if (handleDemoRefusal(error)) {
           return false;
         }
-        setWriteNotice(
-          error instanceof Error ? error.message : "Create failed",
-        );
+        setWriteNotice(describeWriteFailure(error, "Create failed"));
         return false;
       }
     },
@@ -224,9 +234,7 @@ export function useNoteActions({
         if (handleDemoRefusal(error)) {
           return;
         }
-        setNoteActionError(
-          error instanceof Error ? error.message : "Rename failed",
-        );
+        setNoteActionError(describeWriteFailure(error, "Rename failed"));
       }
     },
     [
@@ -271,9 +279,7 @@ export function useNoteActions({
         if (handleDemoRefusal(error)) {
           return;
         }
-        setNoteActionError(
-          error instanceof Error ? error.message : "Move failed",
-        );
+        setNoteActionError(describeWriteFailure(error, "Move failed"));
       }
     },
     [
@@ -304,9 +310,7 @@ export function useNoteActions({
       if (handleDemoRefusal(error)) {
         return;
       }
-      setNoteActionError(
-        error instanceof Error ? error.message : "Archive failed",
-      );
+      setNoteActionError(describeWriteFailure(error, "Archive failed"));
     }
   }, [
     handleDemoRefusal,
@@ -334,9 +338,7 @@ export function useNoteActions({
       if (handleDemoRefusal(error)) {
         return;
       }
-      setNoteActionError(
-        error instanceof Error ? error.message : "Delete failed",
-      );
+      setNoteActionError(describeWriteFailure(error, "Delete failed"));
     }
   }, [
     handleDemoRefusal,

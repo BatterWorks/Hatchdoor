@@ -1879,6 +1879,15 @@ export function NotePage({
         } catch {
           // The generic conflict error still leaves the draft safe in the editor.
         }
+      } else if (
+        saveError instanceof TypeError ||
+        (saveError instanceof DOMException && saveError.name === "AbortError")
+      ) {
+        // No answer at all: the browser's "Failed to fetch" said neither
+        // what happened nor that the text was safe (#844).
+        setEditorError(
+          "Could not reach the Hatchdoor server, so this was not saved. Your text is still here: press Save again when the connection is back.",
+        );
       } else if (saveError instanceof Error) {
         setEditorError(saveError.message);
       } else {
