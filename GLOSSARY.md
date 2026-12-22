@@ -154,7 +154,7 @@ _Avoid_: Instance ID, device ID, user ID
 ### People and access (planned for 3.0)
 
 **Person**:
-Someone who uses a shared instance under their own sign-in, with agents of their own. A person reaches only the Vaults they own or have been granted.
+Someone who uses a shared instance under their own sign-in, with agents of their own. A person reaches only the Vaults they own or have been granted, on their own or through a group.
 _Avoid_: User, account, member (when meant as the human)
 
 **Admin**:
@@ -170,5 +170,9 @@ The person whose home folder holds a Vault. The owner and the admin decide who e
 _Avoid_: Creator, author
 
 **Grant**:
-Access to one whole Vault given to one person, at one of two levels: read, or read and write. A grant never lets its holder share the Vault or change its settings; those stay with the owner and the admin.
+Access to one whole Vault given to one person or one group, at one of two levels: read, or read and write. A person granted the same Vault more than once, on their own and through groups, holds the highest of those levels. A grant never lets its holder share the Vault or change its settings; those stay with the owner and the admin.
 _Avoid_: Permission, share, role, ACL
+
+**Group**:
+A named list of people, kept by the admins, that a Vault can be granted to. A person in a group holds every grant the group holds, for as long as they are in it. A group lists people only, never another group. It owns no Vault and makes nobody an admin.
+_Avoid_: Team, role, circle, member (say a person in the group)
