@@ -176,3 +176,15 @@ _Avoid_: Permission, share, role, ACL
 **Group**:
 A named list of people, kept by the admins, that a Vault can be granted to. A person in a group holds every grant the group holds, for as long as they are in it. A group lists people only, never another group. It owns no Vault and makes nobody an admin.
 _Avoid_: Team, role, circle, member (say a person in the group)
+
+**Sign-in name**:
+The short name a person types, with their password, to sign in to an instance. The admin who adds the person picks it. It is not an email address, and an instance asks for none.
+_Avoid_: Username, login, handle, email
+
+**Outside sign-in service**:
+A separate program, run by whoever runs the instance, where people sign in once for several apps and which then vouches for them to Hatchdoor. An admin may connect one to an instance. It lets in only people an admin has already added, and a person who uses it needs no password of their own on the instance.
+_Avoid_: Identity provider, IdP, SSO provider, OIDC provider, external login
+
+**One-time link**:
+An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them.
+_Avoid_: Magic link, activation code, temporary password, token
