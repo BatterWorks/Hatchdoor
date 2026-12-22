@@ -154,11 +154,11 @@ _Avoid_: Instance ID, device ID, user ID
 ### People and access (planned for 3.0)
 
 **Person**:
-Someone who uses a shared instance under their own sign-in, with agents of their own. A person reaches only the Vaults they own or have been granted, on their own or through a group.
+Someone who uses an instance under their own sign-in, with agents of their own. A person reaches only the Vaults they own or have been granted, on their own or through a group. Every instance has at least one person, and someone who uses an instance alone is its admin.
 _Avoid_: User, account, member (when meant as the human)
 
 **Admin**:
-A person who manages the other people on an instance and can reach every Vault. An instance has at least one admin, and all its admins have the same powers. Only an admin can add a Vault from a folder that already exists on the server.
+A person who manages the other people on an instance and can reach every Vault. An instance has at least one admin, and all its admins have the same powers. Only an admin can add a Vault from a folder that already exists on the server, and the admin who does owns it.
 _Avoid_: Superuser, root, owner (an owner holds one Vault, an admin the instance)
 
 **Home folder**:
@@ -166,7 +166,7 @@ The folder on the server that belongs to one person, made when that person is ad
 _Avoid_: Personal Vault (a home folder holds Vaults, it is not one), user directory
 
 **Owner**:
-The person whose home folder holds a Vault. The owner and the admin decide who else is granted that Vault. A Vault outside every home folder has no owner, and any admin manages it.
+The person a Vault belongs to: the one whose home folder holds it, or the admin who added it from a folder elsewhere on the server. The owner and the admin decide who else is granted that Vault. A Vault whose owner was removed has no owner, and any admin manages it.
 _Avoid_: Creator, author
 
 **Grant**:
@@ -200,3 +200,7 @@ _Avoid_: Scope (a Vault scope is which Vaults a read covers), permission, role
 **Admin key**:
 An agent key at the admin level, which only an admin can make and which always has an end date. Its agent can add and remove people, keep the groups, share any Vault, and help people who are not admins with their sign-in and their keys. It cannot change who is an admin, an admin's sign-in or keys, or how the instance signs people in and protects itself.
 _Avoid_: Root key, master key, service account
+
+**Carried-over key**:
+The agent key an instance makes from its one shared MCP token when it is updated from 2.x, so that the agents holding that token keep working. It belongs to the first admin, ends 30 days after the update, and can be cut short but never extended. Every agent that held the token uses it, so the instance cannot tell them apart.
+_Avoid_: Legacy token, old token, shared key
