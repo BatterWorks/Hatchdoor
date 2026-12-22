@@ -662,14 +662,18 @@ export function NotePage({
     [noteKey, notePath, ownNoteOrMoved],
   );
 
-  // Whether the open Source editor's note differs on disk from the version
-  // its save is checked against. A failed read says nothing either way: the
-  // save itself is still refused when the note moved on.
+  // Whether the note being edited, in Source or in place, differs on disk
+  // from the version its save is checked against. A failed read says nothing
+  // either way: the save itself is still refused when the note moved on.
   const flagIfChangedOnDisk = useCallback(async () => {
     const base = sourceBaseHashRef.current;
+    const inSource = editingRef.current;
     try {
       const res = await apiFetch(notePath);
-      if (noteKey !== currentNoteKeyRef.current || !editingRef.current) {
+      if (
+        noteKey !== currentNoteKeyRef.current ||
+        editingRef.current !== inSource
+      ) {
         return;
       }
       if (res.status === 404) {
@@ -680,7 +684,10 @@ export function NotePage({
         return;
       }
       const json = (await res.json()) as VaultQualifiedNote;
-      if (noteKey !== currentNoteKeyRef.current || !editingRef.current) {
+      if (
+        noteKey !== currentNoteKeyRef.current ||
+        editingRef.current !== inSource
+      ) {
         return;
       }
       const onDisk = json.note.content_hash;
@@ -842,14 +849,18 @@ export function NotePage({
       // ever cleared by a save landing, so once autosave has stopped, "quiet
       // again" never arrives and the page would ignore every later revision
       // for the rest of the session (#330).
-      // The bump is therefore someone else's. It is flagged rather than
-      // followed: refetching here would replace unsaved inline text with the
-      // version on disk, which is the loss this issue exists to prevent.
+      // The bump is therefore someone else's, but not always about this
+      // note: the collection's revision moves for any note in any Vault, and
+      // for the stream reconnecting after a network drop, which is exactly
+      // when a save has just failed. So the note itself is read and compared,
+      // as the Source editor does (#844). It is flagged rather than followed:
+      // refetching into the page would replace unsaved inline text with the
+      // version on disk, which is the loss #330 exists to prevent.
       if (
         autosaveStatusRef.current === "error" ||
         autosaveStatusRef.current === "conflict"
       ) {
-        setNoteChangedOnDisk(true);
+        void flagIfChangedOnDisk();
       }
       return;
     }

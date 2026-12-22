@@ -911,6 +911,9 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     // `inlineDirty` never clears on a Vault that refuses the write, so without
     // this the page would ignore every later revision for the rest of the
     // session. The edit itself is not written over: the change is flagged.
+    mockVault("Rewritten elsewhere.\n", "hash-elsewhere", "vault-1", {
+      refuseWrites: true,
+    });
     setRevision(2);
 
     expect(
@@ -918,6 +921,28 @@ describe("NotePage crash-safe inline editing (#330)", () => {
         /This note changed on disk while your edit was waiting to save/,
       ),
     ).toBeInTheDocument();
+    expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
+  });
+
+  it("does not call a held edit's note changed when another note moved the revision (#844)", async () => {
+    mockVault("First paragraph.\n", "hash", "vault-1", { refuseWrites: true });
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByText("First paragraph."));
+    typeInOpenBlock("First paragraph, edited.");
+    fireEvent.blur(screen.getByRole("textbox"));
+    await screen.findByText(/Hatchdoor could not reach the vault/);
+
+    // The revision moves for any note, and when the stream reconnects after
+    // the very drop that failed the save. This note is as it was on disk.
+    setRevision(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(
+      screen.queryByText(
+        /This note changed on disk while your edit was waiting to save/,
+      ),
+    ).not.toBeInTheDocument();
     expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
   });
 

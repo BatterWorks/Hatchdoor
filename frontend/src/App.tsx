@@ -556,6 +556,13 @@ function VaultWorkspace({
   }, [activeNote]);
 
   useEffect(() => {
+    // The restore is for a visit that starts on "/". One that started on a
+    // note and comes to "/" later asked for the notes list, by the wordmark
+    // or after a delete, and used to be sent back to the note it had just
+    // left, or to the one it had just deleted (#844).
+    if (!restoredLastNoteRef.current && location.pathname !== "/") {
+      restoredLastNoteRef.current = true;
+    }
     if (restoredLastNoteRef.current || location.pathname !== "/") {
       return;
     }
