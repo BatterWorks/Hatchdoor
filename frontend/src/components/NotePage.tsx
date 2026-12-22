@@ -1292,6 +1292,20 @@ export function NotePage({
     autosaveStatusRef.current = autosave.status;
   }, [autosave]);
 
+  // The connection is back: send the edit that could not reach the server.
+  // The page used to stay on "Not saving" until the next keystroke (#844). A
+  // conflict is not retried, since that one waits for the reader's choice.
+  const autosaveCanRetry =
+    autosave.status === "error" && !autosaveDemoRefusal && !isEditing;
+  useEffect(() => {
+    if (!autosaveCanRetry) {
+      return;
+    }
+    const onOnline = () => autosaveRef.current?.retry(latestContentRef.current);
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [autosaveCanRetry]);
+
   // The slug names another file, but that alone does not say whose move it
   // was (#627), so the server is asked who is at the opened path now.
   // `taken`: another slug is there, so the slug changed hands and the notice
@@ -2102,20 +2116,28 @@ export function NotePage({
                   <SaveState
                     status={autosave.status}
                     savedAt={autosave.savedAt}
+                    unsaved={inlineDirty}
                   />
+                  {/* One label, pressed while it is on. It used to name the
+                      view a press would lead to, so in the Reading view it
+                      read "Editing" and looked pressed, and neither state
+                      said which view was showing (#844). */}
                   <UiButton
                     className="close-note note-view-toggle"
                     aria-pressed={readingView}
                     onClick={toggleReadingView}
                   >
-                    {readingView ? "Editing" : "Reading"}
+                    Reading
                   </UiButton>
                   <UiButton
                     className="close-note note-edit-button"
                     onClick={startEditing}
                   >
                     Source
-                    {isMobile ? null : (
+                    {/* Shown only where the key works. With the note
+                        editable in place a click puts the caret in it, and
+                        E then types an "e" into the note (#844). */}
+                    {isMobile || liveEditingEnabled ? null : (
                       <span className="shortcut-hint" aria-hidden="true">
                         E
                       </span>

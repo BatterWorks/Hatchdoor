@@ -35,6 +35,22 @@
   min-width: 0;
 }
 
+/* The wordmark's link to the notes list. It takes the wordmark's place in the
+   brand column and its ink, so the mark looks as it did. */
+.brand-home {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 1;
+  color: inherit;
+  text-decoration: none;
+}
+
+.brand-home:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 4px;
+}
+
 .brand-wordmark {
   height: 1.45rem;
   width: auto;

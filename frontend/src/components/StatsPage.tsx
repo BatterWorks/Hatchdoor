@@ -168,10 +168,16 @@ function ActivityChart({
         ))}
       </div>
       <div className="stats-activity-meta">
-        <span>
-          Peak: {fmtMonth(peak.month)} · {peak.created_count} new{" "}
-          {peak.created_count === 1 ? "note" : "notes"}
-        </span>
+        {/* A month with nothing in it is no peak: an empty Vault used to
+            read "Peak: Jul · 0 new notes" (#844). */}
+        {peak.created_count > 0 ? (
+          <span>
+            Peak: {fmtMonth(peak.month)} · {peak.created_count} new{" "}
+            {peak.created_count === 1 ? "note" : "notes"}
+          </span>
+        ) : (
+          <span>No new notes in these months</span>
+        )}
         <span>Avg: {avg.toFixed(1)} / month</span>
       </div>
       {notice ? (

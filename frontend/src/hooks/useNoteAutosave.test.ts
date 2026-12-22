@@ -188,6 +188,34 @@ describe("useNoteAutosave", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it("sends again on retry after a save that could not reach the server (#844)", async () => {
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ content_hash: "h1" });
+    const { hook } = setup(save);
+
+    await act(async () => {
+      hook.result.current.commit("two");
+    });
+    expect(hook.result.current.status).toBe("error");
+
+    await act(async () => {
+      hook.result.current.retry("two");
+    });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith("two", "h0");
+    expect(hook.result.current.status).toBe("saved");
+  });
+
+  it("retries nothing while autosave is running", async () => {
+    const { hook, save } = setup();
+    await act(async () => {
+      hook.result.current.retry("two");
+    });
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("reports the saving and saved states around a write", async () => {
     const { hook, save } = setup();
     expect(hook.result.current.status).toBe("idle");

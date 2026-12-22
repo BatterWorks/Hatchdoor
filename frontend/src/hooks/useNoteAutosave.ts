@@ -490,6 +490,23 @@ export function useNoteAutosave({
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
 
+  /** Send again after a save that failed without a refusal, as when the
+   * connection comes back (#844): the page used to stay on "Not saving" until
+   * the next keystroke or a reload. The hash stays the one the failed send
+   * went against, so had that send landed after all, the hash check refuses
+   * this one rather than write over it (#807). */
+  const retry = useCallback(
+    (next: string) => {
+      if (!stoppedRef.current) {
+        return;
+      }
+      stoppedRef.current = false;
+      unsavedRef.current = true;
+      void write(next);
+    },
+    [write],
+  );
+
   const resume = useCallback((hash: string, saved = false) => {
     stoppedRef.current = false;
     hashRef.current = hash;
@@ -573,6 +590,7 @@ export function useNoteAutosave({
     commitRestored,
     touch,
     flushNow,
+    retry,
     isOwnWrite,
     resume,
     discard,

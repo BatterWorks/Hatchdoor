@@ -320,6 +320,19 @@ function VaultWorkspace({
     refreshVault,
     setWriteNotice,
     onDemoRefusal: handleDemoRefusal,
+    // The page that held it is gone: leaving it in Recently viewed, or as
+    // the note the next visit reopens, led straight to "Note not found".
+    onNoteDeleted: (vaultId, slug) => {
+      setRecentNotes((prev) =>
+        prev.filter(
+          (item) => !(item.vaultId === vaultId && item.slug === slug),
+        ),
+      );
+      const last = getStoredLastNote();
+      if (last?.vaultId === vaultId && last.slug === slug) {
+        clearStoredLastNote();
+      }
+    },
   });
 
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(

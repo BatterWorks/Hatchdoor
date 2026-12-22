@@ -26,6 +26,9 @@ interface UseNoteActionsParams {
    * demo refusal (and so already handled) so each catch block can fall back
    * to its ordinary inline-error path otherwise. */
   onDemoRefusal?: (error: unknown) => boolean;
+  /** A note was deleted: the shell forgets it, so it does not stay in
+   * Recently viewed or come back as the note to reopen (#844). */
+  onNoteDeleted?: (vaultId: VaultId, slug: string) => void;
 }
 
 /**
@@ -58,6 +61,7 @@ export function useNoteActions({
   refreshVault,
   setWriteNotice,
   onDemoRefusal,
+  onNoteDeleted,
 }: UseNoteActionsParams) {
   const navigate = useNavigate();
   const [noteActionDialog, setNoteActionDialog] =
@@ -323,6 +327,7 @@ export function useNoteActions({
       // collection reloaded, the page it left open re-read a note that was
       // gone and showed "Note not found", and stayed there when the reload
       // failed (#844).
+      onNoteDeleted?.(vaultId, slug);
       navigate("/");
       await refreshVault();
     } catch (error) {

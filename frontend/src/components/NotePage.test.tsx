@@ -1895,8 +1895,40 @@ describe("NotePage reading chrome (#530)", () => {
 
     renderNote(vaultId);
 
+    // Editable in place: a click puts the caret in the note and E types
+    // there, so the hint would promise a key that does something else (#844).
     const edit = await screen.findByRole("button", { name: "Source" });
-    expect(edit.querySelector(".shortcut-hint")).toHaveTextContent("E");
+    expect(edit.querySelector(".shortcut-hint")).toBeNull();
+
+    // The Reading view takes no typing, so the key always works there.
+    fireEvent.click(screen.getByRole("button", { name: "Reading" }));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Source" })
+          .querySelector(".shortcut-hint"),
+      ).toHaveTextContent("E"),
+    );
+  });
+
+  it("keeps one label on the view toggle and presses it in the Reading view (#844)", async () => {
+    const vaultId = "vault-1";
+    mockNote(vaultId, async () =>
+      jsonResponse({ vault_id: vaultId, results: [] }),
+    );
+
+    renderNote(vaultId);
+
+    const toggle = await screen.findByRole("button", { name: "Reading" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Reading" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    expect(screen.queryByRole("button", { name: "Editing" })).toBeNull();
   });
 
   it("leaves the shortcut hint off the Source button on a phone", async () => {
@@ -2417,7 +2449,12 @@ describe("NotePage note width (#698)", () => {
       serveNote("vault-1");
       renderNote("vault-1", { noteWidth });
       fireEvent.click(await screen.findByRole("button", { name: "Reading" }));
-      await screen.findByRole("button", { name: "Editing" });
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Reading" })).toHaveAttribute(
+          "aria-pressed",
+          "true",
+        ),
+      );
       expect(layout()).toHaveAttribute("data-note-width", noteWidth);
       fireEvent.click(screen.getByRole("button", { name: "Source" }));
       await screen.findByRole("textbox");

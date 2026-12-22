@@ -9,6 +9,7 @@ import {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+import { Link } from "react-router-dom";
 import { ShortcutKeys, StatusBadge, UiButton } from "../components/ui";
 import {
   ContrastIcon,
@@ -404,33 +405,37 @@ export function AppTopbar({
               <MenuIcon />
             </button>
           ) : null}
-          <svg
-            className="brand-wordmark"
-            viewBox="0 0 340 60"
-            aria-label="Hatchdoor"
-            role="img"
-            focusable="false"
-          >
-            {/* Left bracket */}
-            <rect x="4" y="4" width="9" height="52" fill="currentColor" />
-            <rect x="4" y="4" width="16" height="9" fill="currentColor" />
-            <rect x="4" y="47" width="16" height="9" fill="currentColor" />
-            {/* Right bracket */}
-            <rect x="47" y="4" width="9" height="52" fill="currentColor" />
-            <rect x="40" y="4" width="16" height="9" fill="currentColor" />
-            <rect x="40" y="47" width="16" height="9" fill="currentColor" />
-            {/* Accent square */}
-            <rect x="24" y="24" width="12" height="12" fill="var(--hot)" />
-            {/* Wordmark text */}
-            <text
-              className="brand-wordmark-text"
-              x="76"
-              y="47"
+          {/* The wordmark leads to the notes list, as a logo does on most
+              sites. No control led there, so once a note was open the list
+              could only be reached by editing the address (#844). */}
+          <Link className="brand-home" to="/" aria-label="Hatchdoor, all notes">
+            <svg
+              className="brand-wordmark"
+              viewBox="0 0 340 60"
               aria-hidden="true"
+              focusable="false"
             >
-              HATCHDOOR
-            </text>
-          </svg>
+              {/* Left bracket */}
+              <rect x="4" y="4" width="9" height="52" fill="currentColor" />
+              <rect x="4" y="4" width="16" height="9" fill="currentColor" />
+              <rect x="4" y="47" width="16" height="9" fill="currentColor" />
+              {/* Right bracket */}
+              <rect x="47" y="4" width="9" height="52" fill="currentColor" />
+              <rect x="40" y="4" width="16" height="9" fill="currentColor" />
+              <rect x="40" y="47" width="16" height="9" fill="currentColor" />
+              {/* Accent square */}
+              <rect x="24" y="24" width="12" height="12" fill="var(--hot)" />
+              {/* Wordmark text */}
+              <text
+                className="brand-wordmark-text"
+                x="76"
+                y="47"
+                aria-hidden="true"
+              >
+                HATCHDOOR
+              </text>
+            </svg>
+          </Link>
         </div>
 
         {/* Col 2 — Breadcrumb */}

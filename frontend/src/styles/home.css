@@ -103,8 +103,12 @@
   transform: none;
 }
 
+/* A column of one width, so every title starts at the same edge. Sized by
+   its content, each row's title began wherever its Vault's name ended and
+   the list read as ragged (#844). */
 .home-list .path-vault {
-  max-width: 30%;
+  flex: 0 0 30%;
+  max-width: 9rem;
 }
 
 .home-note-title {
