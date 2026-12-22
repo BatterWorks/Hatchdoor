@@ -249,7 +249,7 @@ describe("Notes created reads as a calendar (#298)", () => {
     expect(screen.getByText(/Peak: Jun · 1 new note$/)).toBeTruthy();
   });
 
-  it("draws finite bars and a peak for a window nobody wrote in", async () => {
+  it("draws finite bars and names no peak for a window nobody wrote in", async () => {
     const { container } = await renderActivity(
       activityWindow([0, 0, 0, 0, 0, 0]),
     );
@@ -260,7 +260,9 @@ describe("Notes created reads as a calendar (#298)", () => {
     expect(bars).toHaveLength(6);
     // Scaling against a zero maximum would ask for a NaN height.
     expect(bars.map((bar) => bar.style.height)).toEqual(Array(6).fill("2px"));
-    expect(screen.getByText(/Peak: Apr · 0 new notes/)).toBeTruthy();
+    // An empty month is no peak (#844).
+    expect(screen.queryByText(/Peak:/)).toBeNull();
+    expect(screen.getByText("No new notes in these months")).toBeTruthy();
     expect(screen.getByText("Avg: 0.0 / month")).toBeTruthy();
   });
 

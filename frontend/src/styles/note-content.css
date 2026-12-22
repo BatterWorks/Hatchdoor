@@ -1854,6 +1854,16 @@
   font-weight: 600;
   letter-spacing: 0.04em;
 }
+/* Done stays at the bar's right edge while the tools scroll under it. At
+   390px it sat past the edge with Undo and Redo, so the way out of the
+   keyboard was hidden until the bar was dragged sideways (#844). */
+.live-editor-keyboard-bar .live-editor-keyboard-done {
+  position: sticky;
+  right: 0;
+  padding: 0 0.6rem;
+  background: var(--paper);
+  box-shadow: -1px 0 0 var(--rule);
+}
 
 .note-inline-actions {
   display: inline-flex;
