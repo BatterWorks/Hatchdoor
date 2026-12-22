@@ -24,7 +24,9 @@ export function describeWriteOutcome(outcome: WriteOutcome): string | null {
 
   const qualityWarnings = outcome.quality_warnings ?? [];
   if (qualityWarnings.length > 0) {
-    parts.push(`Write quality: ${qualityWarnings.join(" ")}`);
+    // Said as what happened to the note: "Write quality:" read as a verdict
+    // on the writer, with the changes run together unpunctuated (#844).
+    parts.push(`Tidied on save: ${qualityWarnings.join("; ")}.`);
   }
   if (outcome.rewritten_notes > 0) {
     parts.push(

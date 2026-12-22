@@ -264,7 +264,7 @@ describe("writeApi", () => {
       describeWriteOutcome(
         outcome({ quality_warnings: ["added final newline"] }),
       ),
-    ).toBe("Write quality: added final newline");
+    ).toBe("Tidied on save: added final newline.");
     expect(describeWriteOutcome(outcome({ rewritten_notes: 1 }))).toBe(
       "Updated 1 linking note.",
     );

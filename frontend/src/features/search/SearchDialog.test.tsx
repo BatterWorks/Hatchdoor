@@ -97,6 +97,47 @@ describe("SearchDialog", () => {
     fireEvent.click(getByRole("button", { name: "Keyword" }));
     expect(props.onIncludeContentChange).toHaveBeenCalledWith(true);
   });
+
+  const hit = (slug: string): SearchResult => ({
+    vault_id: "vault-1",
+    chunk_id: slug.length,
+    note_slug: slug,
+    note_title: slug,
+    note_path: `Notes/${slug}`,
+    heading_path: null,
+    content: `plan in ${slug}`,
+    score: 0.9,
+    layer: null,
+    outbound_links: [],
+  });
+
+  it("opens the first result on Enter in the search field (#844)", () => {
+    const { props } = renderDialog({
+      results: [hit("first"), hit("second")],
+    });
+
+    fireEvent.keyDown(screen.getByPlaceholderText("Search notes…"), {
+      key: "Enter",
+    });
+
+    expect(props.onSelect).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: "first" }),
+    );
+  });
+
+  it("does not open a result on Enter while a search is still running", () => {
+    const { props } = renderDialog({
+      loading: true,
+      results: [hit("stale")],
+    });
+
+    fireEvent.keyDown(screen.getByPlaceholderText("Search notes…"), {
+      key: "Enter",
+    });
+
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
 });
 
 function resultFor(

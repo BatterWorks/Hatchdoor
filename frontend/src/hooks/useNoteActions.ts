@@ -319,8 +319,12 @@ export function useNoteActions({
       const outcome = await deleteNote(vaultId, slug, contentHash);
       setNoteActionDialog(null);
       setWriteNotice(describeWriteOutcome(outcome));
-      await refreshVault();
+      // Leave the deleted note's address before anything else: while the
+      // collection reloaded, the page it left open re-read a note that was
+      // gone and showed "Note not found", and stayed there when the reload
+      // failed (#844).
       navigate("/");
+      await refreshVault();
     } catch (error) {
       if (handleDemoRefusal(error)) {
         return;

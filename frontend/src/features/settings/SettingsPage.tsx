@@ -6,7 +6,7 @@
  * record in the "Managed outside this page" plaque below it.
  */
 
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { apiFetch } from "../../api/api";
@@ -389,6 +389,19 @@ export function SettingsPage({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [selectedVaultId, setSelectedVaultId] = useState<string | null>(null);
+  // Below 900px the index stacks above the page it opens, so choosing a row
+  // changed nothing on screen (#844): bring the opened page into view.
+  const indexRef = useRef<HTMLElement>(null);
+  const revealOpenedPage = () => {
+    if (!window.matchMedia?.("(max-width: 900px)")?.matches) {
+      return;
+    }
+    requestAnimationFrame(() => {
+      indexRef.current?.nextElementSibling?.scrollIntoView?.({
+        block: "start",
+      });
+    });
+  };
 
   const handleDiscardHeldDraft = (id: string) => {
     discardHeldDraft(id);
@@ -795,12 +808,13 @@ export function SettingsPage({
   return (
     <div className="settings-page">
       <div className="settings-layout">
-        <aside className="settings-index">
+        <aside className="settings-index" ref={indexRef}>
           <VaultSettingsIndex
             selectedVaultId={selectedVaultId}
             onSelectVault={(vaultId) => {
               setShowDrafts(false);
               setSelectedVaultId(vaultId);
+              revealOpenedPage();
             }}
             autoOpenCreation={autoOpenCreation}
           />
@@ -814,6 +828,7 @@ export function SettingsPage({
                 onClick={() => {
                   setSelectedVaultId(null);
                   setShowDrafts(true);
+                  revealOpenedPage();
                 }}
               >
                 <span className="settings-index-title">Unsaved drafts</span>
@@ -832,11 +847,16 @@ export function SettingsPage({
                   key={item.id}
                   type="button"
                   className="settings-index-item"
-                  data-active={!showDrafts && item.id === active}
+                  // A Vault's page is open instead while one is selected, and
+                  // the row lit up beside it claimed two pages at once.
+                  data-active={
+                    !showDrafts && !selectedVaultId && item.id === active
+                  }
                   onClick={() => {
                     setSelectedVaultId(null);
                     setShowDrafts(false);
                     setActive(item.id);
+                    revealOpenedPage();
                   }}
                 >
                   <span className="settings-index-num">{item.number}</span>

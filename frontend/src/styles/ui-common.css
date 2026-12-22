@@ -12,6 +12,11 @@
   font-size: 0.74rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
+  /* A note's body lets text break anywhere, and a button inside it inherited
+     that: on a phone "Save" drew as "SAV" over "E" (#844). A label breaks
+     between its words or not at all. */
+  overflow-wrap: normal;
+  word-break: normal;
   padding: 0.45rem 0.85rem;
   border: 1px solid var(--rule);
   background: var(--bg);
@@ -112,6 +117,9 @@
   font-size: 0.92rem;
   line-height: 1.5;
   color: var(--muted);
+  /* A message can carry a path or a slug with no space in it, which ran off
+     the card's edge on a phone (#844). */
+  overflow-wrap: anywhere;
 }
 
 /* A state block that explains itself in parts (#583): a small label over

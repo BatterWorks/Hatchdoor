@@ -344,9 +344,11 @@
 /* ── RESPONSIVE ──────────────────────────────────────────────── */
 @media (max-width: 700px) {
   /* Slim single-row HUD bar */
+  /* The title row keeps the bar's 44px, which the tag overlay below starts
+     at. The header itself grows: fixed at 44px, a "could not be drawn" line
+     pushed the title up under the bar above it (#844). */
   .graph-header {
     padding: 0 0.75rem;
-    height: 44px;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -360,6 +362,7 @@
     display: flex;
     align-items: center;
     gap: 0.6rem;
+    min-height: 44px;
     margin-bottom: 0;
   }
 
@@ -384,6 +387,10 @@
 
   .graph-hint {
     display: none;
+  }
+
+  .graph-not-drawn {
+    margin: 0 0 0.5rem;
   }
 
   .graph-selection {
@@ -445,5 +452,14 @@
   .graph-tag-chip {
     font-size: 0.7rem;
     padding: 0.18rem 0.55rem;
+  }
+}
+
+/* On a touch screen the tag filter and its chips hold the 44px floor the
+   design system sets for mobile (#844). */
+@media (pointer: coarse) {
+  .graph-filter-toggle,
+  .graph-tag-chip {
+    min-height: 2.75rem;
   }
 }

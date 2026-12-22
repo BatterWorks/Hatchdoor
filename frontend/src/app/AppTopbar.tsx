@@ -9,7 +9,7 @@ import {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-import { StatusBadge, UiButton } from "../components/ui";
+import { ShortcutKeys, StatusBadge, UiButton } from "../components/ui";
 import {
   ContrastIcon,
   DarkModeIcon,
@@ -461,7 +461,7 @@ export function AppTopbar({
             >
               <span>Search</span>
               <span className="shortcut-hint" aria-hidden="true">
-                ⌘K
+                <ShortcutKeys keys="K" />
               </span>
             </button>
           ) : (

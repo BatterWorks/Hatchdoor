@@ -243,3 +243,71 @@ describe("NoteActionsDialog focus (#648)", () => {
     expect(opener).toHaveFocus();
   });
 });
+
+describe("NoteActionsDialog on the open note (#844)", () => {
+  function renderAction(
+    kind: "rename" | "delete",
+    props: Partial<Parameters<typeof NoteActionsDialog>[0]> = {},
+  ) {
+    render(
+      <NoteActionsDialog
+        kind={kind}
+        error={null}
+        noteTitle="Meeting notse"
+        onClose={() => {}}
+        onCreate={() => {}}
+        onRename={() => {}}
+        onMove={() => {}}
+        onArchive={() => {}}
+        onDelete={() => {}}
+        {...props}
+      />,
+    );
+  }
+
+  it("opens the rename field on the current name, so a typo is an edit", () => {
+    const onRename = vi.fn();
+    renderAction("rename", { onRename });
+
+    const field = screen.getByLabelText("New title");
+    expect(field).toHaveValue("Meeting notse");
+
+    fireEvent.change(field, { target: { value: "Meeting notes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    expect(onRename).toHaveBeenCalledWith("Meeting notes");
+  });
+
+  it("names the note it deletes and starts on Cancel", () => {
+    renderAction("delete");
+
+    expect(screen.getByText(/"Meeting notse"/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+});
+
+describe("NoteActionsDialog Vaults that cannot take a note (#844)", () => {
+  const MIXED = [
+    { vaultId: "archive", name: "Archive", writable: false },
+    { vaultId: "work", name: "Work notes", writable: true },
+  ];
+
+  it("lists such a Vault unselectable, and says why", () => {
+    renderCreateDialog({ vaults: MIXED, initialVaultId: "work" });
+
+    const option = screen.getByRole("option", {
+      name: "Archive (cannot take notes now)",
+    });
+    expect(option).toBeDisabled();
+  });
+
+  it("starts on a Vault that can take the note when the one asked for cannot", () => {
+    renderCreateDialog({
+      vaults: MIXED,
+      initialVaultId: "archive",
+      initialFolder: "Old",
+    });
+
+    expect(screen.getByLabelText("Vault")).toHaveValue("work");
+    expect(screen.getByLabelText("Folder")).toHaveValue("");
+  });
+});

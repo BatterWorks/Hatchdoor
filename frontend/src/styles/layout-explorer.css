@@ -751,3 +751,25 @@ button.side-head[data-open="true"] .side-caret {
 .sidebar-resizer:focus-visible::before {
   background: var(--hot);
 }
+
+/* ── TOUCH TARGETS ───────────────────────────────────────────────
+   On a touch screen every tapped row holds the 44px floor the design system
+   sets for mobile (#844): the Vault heads were 17px tall on a 25px pitch.
+   The height replaces the margin that spaced the heads, so the list grows
+   by the difference and no more. A pointer keeps the dense rows. */
+@media (pointer: coarse) {
+  .side-head {
+    min-height: 2.75rem;
+    margin-bottom: 0;
+  }
+
+  .folder-item summary,
+  .tree .note-link {
+    min-height: 2.75rem;
+  }
+
+  .folder-new-note {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

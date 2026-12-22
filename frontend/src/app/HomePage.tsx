@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 
 import { SideHead } from "../components/Explorer";
-import { UiButton, VaultPrefix } from "../components/ui";
+import { ShortcutKeys, UiButton, VaultPrefix } from "../components/ui";
 import {
   ALL_SIDEBAR_SECTIONS,
   formatWhen,
@@ -122,7 +122,7 @@ export function HomePage({
           <UiButton className="close-note" onClick={onOpenSearch}>
             Search
             <span className="shortcut-hint" aria-hidden="true">
-              ⌘K
+              <ShortcutKeys keys="K" />
             </span>
           </UiButton>
         </div>

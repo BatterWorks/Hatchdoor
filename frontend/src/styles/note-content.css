@@ -95,6 +95,7 @@
 
 .note-editor-toolbar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.6rem;
 }
@@ -1153,6 +1154,42 @@
   flex: none;
 }
 
+/* On a phone the label, the save state and both buttons do not fit one line,
+   and the label broke mid-word (#844). The disclosure takes a line of its
+   own, a full-width thumb target, and the actions sit under it, so nothing
+   moves when the save state appears. */
+@media (max-width: 640px) {
+  .note-properties-head {
+    flex-wrap: wrap;
+    row-gap: 0.35rem;
+  }
+
+  .note-properties-head-title {
+    flex: 1 1 100%;
+  }
+
+  .note-properties-head-title:empty {
+    display: none;
+  }
+
+  .note-properties-toggle {
+    min-height: 2.75rem;
+  }
+
+  .note-properties-actions {
+    flex: 1 1 100%;
+  }
+
+  .note-properties-actions .note-inline-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .note-properties-actions .save-state {
+    margin-right: auto;
+  }
+}
+
 /* The whole heading line is the toggle, so the hit area is the full width
    rather than a small button at the end of it. */
 .note-properties-toggle {
@@ -1170,6 +1207,7 @@
   font-size: 0.66rem;
   letter-spacing: 0.22em;
   text-transform: uppercase;
+  white-space: nowrap;
   color: var(--muted);
   transition: color var(--dur) var(--ease);
 }

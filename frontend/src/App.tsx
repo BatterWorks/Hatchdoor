@@ -187,6 +187,7 @@ function VaultWorkspace({
       vaults.map((vault) => ({
         vaultId: vault.vault_id,
         name: vault.name,
+        writable: vault.capabilities.mutate,
       })),
     [vaults],
   );
@@ -1244,6 +1245,12 @@ function VaultWorkspace({
           folderPathsByVault={folderPathsByVault}
           initialVaultId={noteActionInitialVaultId}
           initialFolder={noteActionInitialFolder}
+          // The file's name, which is what a rename changes; a note's
+          // displayed title can come from its first heading instead.
+          noteTitle={
+            activeNote?.relativePath.split("/").pop()?.replace(/\.md$/i, "") ??
+            ""
+          }
           onClose={closeNoteActionDialog}
           onCreate={(targetVaultId, relativePath) =>
             void handleCreateNote(targetVaultId, relativePath)

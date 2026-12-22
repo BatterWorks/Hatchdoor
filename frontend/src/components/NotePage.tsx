@@ -257,6 +257,9 @@ export function NotePage({
   const [noteLinks, setNoteLinks] = useState<NoteLinks | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The read was refused because no note has this address, which trying
+  // again cannot change.
+  const [noteMissing, setNoteMissing] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   // An upload reads the Vault's link style after re-reading the Vault list,
   // so it needs the Vault as it stands then, not as this render saw it.
@@ -386,6 +389,16 @@ export function NotePage({
   const editVersionRef = useRef(0);
   const editingRef = useRef(isEditing);
   editingRef.current = isEditing;
+  // The version the Source editor's save is checked against, and whether the
+  // collection changed at all while it was open (the links may have moved).
+  const sourceBaseHashRef = useRef("");
+  sourceBaseHashRef.current = editBaseHash || (note?.content_hash ?? "");
+  const revisionMovedWhileEditingRef = useRef(false);
+  useEffect(() => {
+    if (isEditing) {
+      revisionMovedWhileEditingRef.current = false;
+    }
+  }, [isEditing]);
   const autosaveStatusRef = useRef<string>("idle");
   const editorFocusedRef = useRef(false);
   const latestContentRef = useRef("");
@@ -599,7 +612,17 @@ export function NotePage({
       }
 
       try {
-        const res = await apiFetch(notePath);
+        let res: Response;
+        try {
+          res = await apiFetch(notePath);
+        } catch {
+          // Offline or a server mid-restart: the browser's own wording
+          // ("Failed to fetch", "Load failed") names neither (#844).
+          throw new Error("Could not reach the Hatchdoor server.");
+        }
+        if (noteKey === currentNoteKeyRef.current) {
+          setNoteMissing(res.status === 404);
+        }
         if (!res.ok) {
           throw new Error(await readErrorMessage(res, "Failed loading note"));
         }
@@ -638,6 +661,36 @@ export function NotePage({
     },
     [noteKey, notePath, ownNoteOrMoved],
   );
+
+  // Whether the open Source editor's note differs on disk from the version
+  // its save is checked against. A failed read says nothing either way: the
+  // save itself is still refused when the note moved on.
+  const flagIfChangedOnDisk = useCallback(async () => {
+    const base = sourceBaseHashRef.current;
+    try {
+      const res = await apiFetch(notePath);
+      if (noteKey !== currentNoteKeyRef.current || !editingRef.current) {
+        return;
+      }
+      if (res.status === 404) {
+        setNoteChangedOnDisk(true);
+        return;
+      }
+      if (!res.ok) {
+        return;
+      }
+      const json = (await res.json()) as VaultQualifiedNote;
+      if (noteKey !== currentNoteKeyRef.current || !editingRef.current) {
+        return;
+      }
+      const onDisk = json.note.content_hash;
+      if (onDisk !== base && !autosaveRef.current?.isOwnWrite(onDisk)) {
+        setNoteChangedOnDisk(true);
+      }
+    } catch {
+      // Unreachable for now; the next revision asks again.
+    }
+  }, [noteKey, notePath]);
 
   const loadNoteLinks = useCallback(async () => {
     try {
@@ -743,8 +796,14 @@ export function NotePage({
     // D16: our own writes bump the revision twice. Refetching while the
     // document is dirty or a write is in flight would move the hash the next
     // save is made against and defeat the concurrency guard.
+    // The revision counts every change in the collection, so a bump is not
+    // a change to this note: another note saving, or this page's own inline
+    // save a moment before Source opened, moves it too (#844). Ask what the
+    // note holds now and warn only when it differs from what the editor saves
+    // against. Nothing read here reaches the editor.
     if (isEditing) {
-      setNoteChangedOnDisk(true);
+      revisionMovedWhileEditingRef.current = true;
+      void flagIfChangedOnDisk();
       return;
     }
 
@@ -775,7 +834,14 @@ export function NotePage({
 
     void loadNote(false, true);
     void loadNoteLinks();
-  }, [loadNote, loadNoteLinks, vaultRevision, isEditing, inlineDirty]);
+  }, [
+    flagIfChangedOnDisk,
+    loadNote,
+    loadNoteLinks,
+    vaultRevision,
+    isEditing,
+    inlineDirty,
+  ]);
 
   // The key moves when the window crosses 920px (a tablet rotating), and the
   // fold follows the key's own stored answer rather than carrying the other
@@ -1572,13 +1638,31 @@ export function NotePage({
     return <NoteSkeleton />;
   }
   if (error && !note) {
-    return (
+    // A note that is gone gets the way out, not a Retry that cannot bring it
+    // back (#844). Any other failure may pass, so it keeps Retry beside it.
+    return noteMissing ? (
+      <StateBlock
+        tone="error"
+        title="Note Unavailable"
+        description={error}
+        details={
+          <p>
+            It may have been renamed, moved or deleted. Search finds it under
+            its new name.
+          </p>
+        }
+        actionLabel="Go to notes"
+        onAction={() => navigate("/")}
+      />
+    ) : (
       <StateBlock
         tone="error"
         title="Note Unavailable"
         description={error}
         actionLabel="Retry"
         onAction={() => void loadNote(true)}
+        secondaryActionLabel="Go to notes"
+        onSecondaryAction={() => navigate("/")}
       />
     );
   }
@@ -1611,7 +1695,8 @@ export function NotePage({
 
     // If the note changed on disk while we held the editor open, pick up the
     // latest now that the editor is closed.
-    if (noteChangedOnDisk) {
+    if (noteChangedOnDisk || revisionMovedWhileEditingRef.current) {
+      revisionMovedWhileEditingRef.current = false;
       setNoteChangedOnDisk(false);
       setLoading(true);
       void loadNoteLinks();

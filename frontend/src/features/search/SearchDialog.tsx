@@ -496,6 +496,21 @@ export function SearchDialog({
                 ?.querySelector<HTMLButtonElement>("button")
                 ?.focus();
             }
+            // Enter opens the first result, as a search field is expected
+            // to: it did nothing until an arrow key had moved into the list
+            // (#844). Not while a search is running, when the list still
+            // answers the words typed before.
+            if (
+              event.key === "Enter" &&
+              !event.nativeEvent.isComposing &&
+              !loading &&
+              results.length > 0
+            ) {
+              event.preventDefault();
+              resultsListRef.current
+                ?.querySelector<HTMLButtonElement>("button")
+                ?.click();
+            }
           }}
         />
 

@@ -312,3 +312,11 @@
     scroll-margin-top: calc(3px + 118px + env(safe-area-inset-top));
   }
 }
+
+/* The touch status bar is 13px taller (topbar.css), so a heading jumped to
+   clears it by the same amount. */
+@media (max-width: 920px) and (pointer: coarse) {
+  .note-body :is(h1, h2, h3, h4, h5, h6) {
+    scroll-margin-top: calc(3px + 131px + env(safe-area-inset-top));
+  }
+}

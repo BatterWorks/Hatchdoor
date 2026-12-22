@@ -1292,3 +1292,19 @@
     "wght" 620;
   font-size: 0.95rem;
 }
+
+/* On a touch screen the tapped controls hold the 44px floor the design
+   system sets for mobile, and a field's text is 16px so iOS does not zoom
+   the page when it takes focus (#844). */
+@media (pointer: coarse) {
+  .settings-index-item,
+  .settings-btn,
+  .settings-toggle {
+    min-height: 2.75rem;
+  }
+
+  .settings-input {
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+}

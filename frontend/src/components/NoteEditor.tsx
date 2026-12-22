@@ -27,7 +27,7 @@ import {
   splitFrontmatter,
   type FrontmatterEntry,
 } from "./note-page/frontmatter";
-import { UiButton } from "./ui";
+import { ShortcutKeys, UiButton } from "./ui";
 
 type NoteEditorProps = {
   content: string;
@@ -114,6 +114,16 @@ export function NoteEditor({
       ? matchNoteCandidates(noteCandidates, trigger.query)
       : [];
   const showAutocomplete = !preview && trigger !== null && acItems.length > 0;
+
+  // Opening Source is asking to type, so the caret starts in the text; it
+  // stayed on the page and the first keys went nowhere (#844). Not on a touch
+  // screen, where focus raises the keyboard over the note before it is read.
+  useEffect(() => {
+    if (window.matchMedia?.("(pointer: coarse)")?.matches) {
+      return;
+    }
+    textareaRef.current?.focus({ preventScroll: true });
+  }, []);
 
   // Restore the caret after a controlled update from selecting a suggestion.
   useEffect(() => {
@@ -448,7 +458,7 @@ export function NoteEditor({
           Cancel
         </UiButton>
         <span className="note-editor-hint" aria-hidden="true">
-          ⌘S to save · [[ to link
+          <ShortcutKeys keys="S" /> to save · [[ to link
         </span>
       </div>
     </form>

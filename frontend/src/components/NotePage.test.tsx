@@ -921,6 +921,40 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
   });
 
+  it("does not warn in Source when another note moved the revision (#844)", async () => {
+    mockVault("First paragraph.\n");
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    await screen.findByRole("textbox");
+
+    // The revision counts every change in the collection. This note still
+    // holds what the editor opened on, so there is nothing to warn about.
+    setRevision(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(
+      screen.queryByText(/This note changed on disk while you were editing/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("warns in Source when the open note itself changed on disk", async () => {
+    mockVault("First paragraph.\n");
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    await screen.findByRole("textbox");
+
+    mockVault("Rewritten elsewhere.\n", "hash-elsewhere");
+    setRevision(2);
+
+    expect(
+      await screen.findByText(
+        /This note changed on disk while you were editing/,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("holds off the service-worker reload until the edit is saved", async () => {
     const sent = mockVault("First paragraph.\n");
 

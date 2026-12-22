@@ -163,6 +163,13 @@
   border-radius: 0;
 }
 
+/* The same ring every other control shows; without it the browser drew its
+   own thin dark outline here (#844). */
+.topbar-search-trigger:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 1px;
+}
+
 @media (hover: hover) {
   .topbar-search-trigger:hover {
     background: var(--ink);
@@ -183,6 +190,14 @@
   border: 1px solid var(--rule);
   padding: 0.05rem 0.36rem;
   border-radius: var(--radius-pill);
+}
+
+/* A touch screen has no keyboard to press the shortcut on (#844). */
+@media (pointer: coarse) {
+  .shortcut-hint,
+  .note-editor-hint {
+    display: none;
+  }
 }
 
 /* Icon button — square, 2.1rem.
@@ -607,4 +622,18 @@
 .toc-sheet-row[data-level="6"] {
   padding-left: 2.8rem;
   color: var(--muted);
+}
+
+/* On a touch screen the scope control and the contents chip are tapped, so
+   their row holds the 44px floor (#844). The bar gives up its own vertical
+   padding for it and ends 13px taller than with a pointer. */
+@media (pointer: coarse) {
+  .topbar-mobile-meta {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .topbar-meta-row {
+    min-height: 2.75rem;
+  }
 }

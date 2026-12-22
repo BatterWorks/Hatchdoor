@@ -238,6 +238,10 @@
   border: none;
   background: transparent;
   color: var(--ink);
+  /* A button takes the system font unless told otherwise, and this list
+     drew in it beside the editor's own type (#844). */
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
   padding: 0.4rem 0.5rem;
   border-radius: var(--radius-none);
   cursor: pointer;
