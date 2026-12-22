@@ -183,10 +183,14 @@
   padding-left: 1rem;
   color: var(--muted);
 }
+/* Deeper levels are as quiet as level 3: they used to fall back to the
+   darker ink of levels 1 and 2, so a sub-sub-heading stood out over its
+   parent (#844). */
 .note-toc-link[data-level="4"],
 .note-toc-link[data-level="5"],
 .note-toc-link[data-level="6"] {
   padding-left: 1.3rem;
+  color: var(--muted);
 }
 
 .note-toc-desktop {

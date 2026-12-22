@@ -94,6 +94,15 @@
   }
 }
 
+/* A row is a tap target on a touch screen: 44px, as the design system asks
+   of every control there (#844). */
+@media (pointer: coarse) {
+  .home-list a {
+    align-items: center;
+    min-height: 2.75rem;
+  }
+}
+
 .home-list a:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: -2px;
@@ -109,6 +118,13 @@
 .home-list .path-vault {
   flex: 0 0 30%;
   max-width: 9rem;
+}
+
+/* On a phone the title needs the room more than the Vault's name does. */
+@media (max-width: 640px) {
+  .home-list .path-vault {
+    flex-basis: 4.75rem;
+  }
 }
 
 .home-note-title {

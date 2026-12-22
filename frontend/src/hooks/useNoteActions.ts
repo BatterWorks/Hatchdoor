@@ -341,6 +341,7 @@ export function useNoteActions({
   }, [
     handleDemoRefusal,
     navigate,
+    onNoteDeleted,
     refreshVault,
     requireActiveNoteHash,
     setWriteNotice,

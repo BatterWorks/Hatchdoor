@@ -63,7 +63,12 @@ export function useSearch() {
   useEffect(() => {
     if (searchOpen) {
       prevFocusRef.current = document.activeElement;
-      const id = window.setTimeout(() => searchInputRef.current?.focus(), 0);
+      const id = window.setTimeout(() => {
+        searchInputRef.current?.focus();
+        // A query kept from the last search is selected, so typing a new
+        // one replaces it and the arrow keys still reach its results.
+        searchInputRef.current?.select();
+      }, 0);
       return () => window.clearTimeout(id);
     } else {
       if (prevFocusRef.current instanceof HTMLElement) {
@@ -91,9 +96,12 @@ export function useSearch() {
       return;
     }
 
+    // Searching from the keystroke, not from the end of the pause before the
+    // request: for that pause the dialog held a new query, no results and no
+    // search in flight, and flashed "No matching notes." (#844).
+    setSearchLoading(true);
     const id = window.setTimeout(() => {
       void (async () => {
-        setSearchLoading(true);
         setSearchError(null);
         try {
           const params = new URLSearchParams({

@@ -13,6 +13,12 @@ export type ScopeFallbackNotice = { id: number; message: string };
 
 let nextFallbackId = 1;
 
+/** Every mounted instance's setter, so a change made in one reaches them all.
+ * Graph and Statistics hold their own copy, and used to go on showing the
+ * scope they mounted with after the sidebar changed it, until a reload: the
+ * breadcrumb said "Healthy / Graph" over a graph of all Vaults (#844). */
+const scopeListeners = new Set<(next: VaultScope) => void>();
+
 /**
  * The selected Vault scope, reconciled against the live collection. Persists
  * per browser across navigation and reloads via `lib/storage`'s
@@ -52,9 +58,18 @@ export function useVaultScope(): [
   const collection = useVaultCollection();
   const fallback = scopeFallbackMessage(storedScope, collection);
 
+  useEffect(() => {
+    scopeListeners.add(setScopeState);
+    return () => {
+      scopeListeners.delete(setScopeState);
+    };
+  }, []);
+
   const setScope = useCallback((next: VaultScope) => {
-    setScopeState(next);
     setStoredScope(next);
+    for (const listener of scopeListeners) {
+      listener(next);
+    }
   }, []);
 
   useEffect(() => {

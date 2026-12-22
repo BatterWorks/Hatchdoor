@@ -46,6 +46,32 @@
   border-color: var(--hot);
 }
 
+/* A button that is on: the Reading toggle above a note and the tab showing
+   in the Source editor. They carried the state for assistive technology and
+   drew nothing for it, so neither said which view was on screen (#844). The
+   fill is the one the search mode switch and the settings choices use. */
+.note-view-toggle[aria-pressed="true"],
+.note-editor-modes [aria-selected="true"] {
+  background: var(--hot);
+  color: var(--bg);
+  border-color: var(--hot);
+}
+
+/* The button that removes something, in the alarm ink Settings already
+   gives its own (`.settings-btn-danger`). In the delete dialog it was drawn
+   exactly like Cancel beside it (#844). */
+.ui-button.is-destructive {
+  color: var(--err-fg);
+  border-color: var(--err-border);
+}
+
+@media (hover: hover) {
+  .ui-button.is-destructive:hover {
+    color: var(--err-fg);
+    border-color: var(--err-fg);
+  }
+}
+
 .ui-button:focus-visible,
 .close-note:focus-visible,
 .note-link:focus-visible,

@@ -25,6 +25,18 @@ afterEach(() => {
 });
 
 describe("useVaultScope", () => {
+  it("tells every mounted instance of a change made in one (#844)", () => {
+    const sidebar = renderHook(() => useVaultScope());
+    const graph = renderHook(() => useVaultScope());
+    expect(graph.result.current[0]).toBe("all");
+
+    act(() => sidebar.result.current[1]("vault-a"));
+
+    expect(graph.result.current[0]).toBe("vault-a");
+    sidebar.unmount();
+    graph.unmount();
+  });
+
   it("defaults to all and persists a selected scope across instances", () => {
     const { result, unmount } = renderHook(() => useVaultScope());
     expect(result.current[0]).toBe("all");

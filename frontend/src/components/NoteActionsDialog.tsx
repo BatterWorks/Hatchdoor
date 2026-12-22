@@ -336,7 +336,9 @@ function CreateForm({
           return;
         }
         const trimmedFolder = folder.trim();
-        const trimmedName = name.trim();
+        // The line under the field promises "Untitled.md" for an empty
+        // name; submitting one used to create nothing and say nothing (#844).
+        const trimmedName = name.trim() || "Untitled";
         const relativePath = trimmedFolder
           ? `${trimmedFolder}/${trimmedName}`
           : trimmedName;
@@ -564,7 +566,9 @@ function DeleteForm({
       </p>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton onClick={onDelete}>Delete</UiButton>
+        <UiButton className="is-destructive" onClick={onDelete}>
+          Delete
+        </UiButton>
         <UiButton className="close-note" onClick={onClose} data-initial-focus>
           Cancel
         </UiButton>

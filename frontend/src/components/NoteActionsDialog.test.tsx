@@ -331,4 +331,26 @@ describe("NoteActionsDialog Vaults that cannot take a note (#844)", () => {
       "projects/alpha",
     );
   });
+
+  it("creates Untitled, as the path line promises, when the name is left empty (#844)", () => {
+    const onCreate = vi.fn();
+    render(
+      <NoteActionsDialog
+        kind="create"
+        error={null}
+        initialVaultId={"vault-a" as never}
+        vaults={[{ vaultId: "vault-a" as never, name: "Alpha" }]}
+        folderPathsByVault={{ "vault-a": ["inbox"] } as never}
+        initialFolder="inbox"
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        onRename={vi.fn()}
+        onMove={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Create and open" }));
+    expect(onCreate).toHaveBeenCalledWith("vault-a", "inbox/Untitled");
+  });
 });

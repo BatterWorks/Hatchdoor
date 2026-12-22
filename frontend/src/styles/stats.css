@@ -157,6 +157,14 @@
   gap: 2rem;
 }
 
+/* A grid child is as wide as its longest word unless told otherwise: one
+   long note title stretched a column to three screens' width on a phone and
+   cut off everything beside it (#844). */
+.stats-two-col > *,
+.stats-three-col > * {
+  min-width: 0;
+}
+
 /* ── BAR LIST (tags) ────────────────────────────────────────── */
 .stats-bar-list {
   display: grid;
@@ -423,9 +431,20 @@
   background: var(--paper);
   padding: 0.16rem 0.55rem;
   text-decoration: none;
+  /* A long title wraps inside its pill instead of running off the page. */
+  max-width: 100%;
+  overflow-wrap: anywhere;
   transition:
     background var(--dur) var(--ease),
     color var(--dur) var(--ease);
+}
+
+@media (pointer: coarse) {
+  .stats-pill {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
 }
 
 .stats-pill:hover {
@@ -550,13 +569,20 @@
 
 /* ── RESPONSIVE ──────────────────────────────────────────────── */
 @media (max-width: 700px) {
+  /* Five tiles: three above, two below sharing the full width. In three
+     equal columns the second row left an empty sixth cell and a tile with
+     no line above it (#844). */
   .stats-metric-strip {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(6, 1fr);
+  }
+  .stats-metric-cell {
+    grid-column: span 2;
   }
   .stats-metric-cell:nth-child(3) {
     border-right: none;
   }
-  .stats-metric-cell:nth-child(4) {
+  .stats-metric-cell:nth-child(n + 4) {
+    grid-column: span 3;
     border-top: 1px solid var(--rule);
   }
   .stats-two-col,

@@ -78,7 +78,7 @@ import { useWriteMode } from "./hooks/useWriteMode";
 import { pruneNoteDrafts } from "./lib/writeDrafts";
 import { isDemoReadOnlyError } from "./api/writeApi";
 import type { NoteHeading } from "./lib/noteHeadings";
-import type { ActiveNoteMeta, RecentNote, VaultScope } from "./types";
+import type { ActiveNoteMeta, RecentNote, VaultId, VaultScope } from "./types";
 import { StartupGate } from "./startup/StartupGate";
 import {
   useStartupStatus,
@@ -300,6 +300,18 @@ function VaultWorkspace({
       recordSearchResults(searchQuery, searchResults.length);
     }
   }, [searchLoading, searchError, searchResults, searchQuery]);
+  // The page that held it is gone: leaving it in Recently viewed, or as the
+  // note the next visit reopens, led straight to "Note not found" (#844).
+  const forgetDeletedNote = useCallback((vaultId: VaultId, slug: string) => {
+    setRecentNotes((prev) =>
+      prev.filter((item) => !(item.vaultId === vaultId && item.slug === slug)),
+    );
+    const last = getStoredLastNote();
+    if (last?.vaultId === vaultId && last.slug === slug) {
+      clearStoredLastNote();
+    }
+  }, []);
+
   const {
     noteActionDialog,
     noteActionError,
@@ -320,19 +332,7 @@ function VaultWorkspace({
     refreshVault,
     setWriteNotice,
     onDemoRefusal: handleDemoRefusal,
-    // The page that held it is gone: leaving it in Recently viewed, or as
-    // the note the next visit reopens, led straight to "Note not found".
-    onNoteDeleted: (vaultId, slug) => {
-      setRecentNotes((prev) =>
-        prev.filter(
-          (item) => !(item.vaultId === vaultId && item.slug === slug),
-        ),
-      );
-      const last = getStoredLastNote();
-      if (last?.vaultId === vaultId && last.slug === slug) {
-        clearStoredLastNote();
-      }
-    },
+    onNoteDeleted: forgetDeletedNote,
   });
 
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(
@@ -1296,8 +1296,10 @@ function VaultWorkspace({
           onQueryChange={setSearchQuery}
           onIncludeContentChange={setSearchIncludeContent}
           onSelect={(selection) => {
+            // The query stays: reopening search shows the same results, so
+            // the next one down is a keystroke away instead of a retype. It
+            // opens selected, and typing replaces it (#844).
             setSearchOpen(false);
-            setSearchQuery("");
             const params = new URLSearchParams();
             if (selection.query) {
               params.set("q", selection.query);
