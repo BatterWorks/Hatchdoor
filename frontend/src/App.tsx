@@ -14,6 +14,7 @@ import {
   useLocation,
   useMatch,
   useNavigate,
+  useNavigationType,
 } from "react-router-dom";
 
 import "./App.css";
@@ -326,6 +327,60 @@ function VaultWorkspace({
   );
   const topbarRef = useRef<HTMLElement | null>(null);
   const explorerScrollRef = useRef<HTMLElement | null>(null);
+  // Back and Forward return to where the reader was (#844). The pane scrolls,
+  // not the window, so the browser's own scroll restoration never sees it:
+  // following a link from deep in a long note and pressing Back landed at
+  // the top. Each history entry's position is kept for the session.
+  const notePaneRef = useRef<HTMLElement | null>(null);
+  const paneScrollByEntryRef = useRef(new Map<string, number>());
+  const navigationType = useNavigationType();
+  useEffect(() => {
+    const pane = notePaneRef.current;
+    if (!pane) {
+      return;
+    }
+    const entry = location.key;
+    const remember = () => {
+      paneScrollByEntryRef.current.set(entry, pane.scrollTop);
+    };
+    pane.addEventListener("scroll", remember, { passive: true });
+    return () => pane.removeEventListener("scroll", remember);
+  }, [location.key]);
+  useEffect(() => {
+    const pane = notePaneRef.current;
+    const target = paneScrollByEntryRef.current.get(location.key);
+    // A heading in the address has its own jump, which wins.
+    if (navigationType !== "POP" || !pane || !target || location.hash) {
+      return;
+    }
+    // The note is read after the route changes, so the pane is not yet tall
+    // enough to scroll there: wait for it, for two seconds at most, and give
+    // up the moment the reader scrolls or types.
+    const deadline = performance.now() + 2000;
+    let frame = 0;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      pane.removeEventListener("wheel", stop);
+      pane.removeEventListener("touchstart", stop);
+      window.removeEventListener("keydown", stop);
+    };
+    const attempt = () => {
+      const reachable = pane.scrollHeight - pane.clientHeight >= target;
+      if (reachable || performance.now() > deadline) {
+        pane.scrollTop = target;
+        stop();
+        return;
+      }
+      frame = requestAnimationFrame(attempt);
+    };
+    pane.addEventListener("wheel", stop, { passive: true });
+    pane.addEventListener("touchstart", stop, { passive: true });
+    window.addEventListener("keydown", stop);
+    frame = requestAnimationFrame(attempt);
+    return stop;
+    // Runs once per history entry; `location.hash` belongs to that entry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key, navigationType]);
   // Recently viewed remembers whether it is folded away; the design is
   // explicit that leaving it closed is a fine way to use the sidebar.
   const [recentCollapsed, setRecentCollapsed] = useState<boolean>(
@@ -1041,6 +1096,7 @@ function VaultWorkspace({
         ) : null}
 
         <main
+          ref={notePaneRef}
           className={`note-pane${location.pathname === "/graph" ? " graph-host" : ""}`}
         >
           <Routes>

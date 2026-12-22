@@ -396,6 +396,9 @@ function CreateForm({
           className="field-input"
           name="name"
           aria-label="Note name"
+          // Where typing starts: the dialog used to open on the Vault list,
+          // and a name typed straight away changed the Vault instead (#844).
+          data-initial-focus
           value={name}
           onChange={(event) => {
             setName(event.target.value);

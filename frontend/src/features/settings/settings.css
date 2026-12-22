@@ -1299,7 +1299,8 @@
 @media (pointer: coarse) {
   .settings-index-item,
   .settings-btn,
-  .settings-toggle {
+  .settings-toggle,
+  .settings-segmented button {
     min-height: 2.75rem;
   }
 

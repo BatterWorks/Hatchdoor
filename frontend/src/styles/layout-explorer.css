@@ -704,6 +704,14 @@ button.side-head[data-open="true"] .side-caret {
   }
 }
 
+/* The ring every other row shows; a folder row drew the browser's own thin
+   outline instead (#844). Inside the row, which the scrolling nav clips. */
+.folder-item summary:focus-visible,
+.folder-new-note:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: -2px;
+}
+
 .folder-label {
   min-width: 0;
   overflow: hidden;

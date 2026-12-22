@@ -692,6 +692,28 @@ export function NotePage({
     }
   }, [noteKey, notePath]);
 
+  // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
+  // after a pause, but the habit is older than autosave, and unhandled the
+  // key opened the browser's own "Save page" box over the note (#844).
+  useEffect(() => {
+    if (!writeEnabled || isEditing) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.key.toLowerCase() !== "s"
+      ) {
+        return;
+      }
+      event.preventDefault();
+      autosaveRef.current?.flushNow();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [writeEnabled, isEditing]);
+
   const loadNoteLinks = useCallback(async () => {
     try {
       const res = await apiFetch(`${notePath}/links`);

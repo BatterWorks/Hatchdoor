@@ -431,6 +431,18 @@ export function useNoteAutosave({
     [commit],
   );
 
+  /** Write what is waiting out its idle pause now, as Ctrl+S asks (#844).
+   * The same text the pause would have written, only sooner. */
+  const flushNow = useCallback(() => {
+    const value = pendingRef.current;
+    if (value === null) {
+      return;
+    }
+    clearTimer();
+    pendingRef.current = null;
+    void write(value);
+  }, [write]);
+
   /** Still typing inside one unit: flush after the idle pause. */
   const touch = useCallback(
     (next: string) => {
@@ -560,6 +572,7 @@ export function useNoteAutosave({
     commit,
     commitRestored,
     touch,
+    flushNow,
     isOwnWrite,
     resume,
     discard,
