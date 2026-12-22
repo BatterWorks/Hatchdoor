@@ -29,6 +29,14 @@
   font-size: 0.9rem;
 }
 
+/* Inside a note the strip keeps to the note's column. The side margin is
+   the shell strip's, and there it left the notice 16px short of the text on
+   both sides (#844). */
+.note-page-layout .write-notice {
+  margin-left: 0;
+  margin-right: 0;
+}
+
 .write-notice-messages {
   display: grid;
   gap: 0.25rem;

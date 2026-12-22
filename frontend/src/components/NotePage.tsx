@@ -2196,6 +2196,7 @@ export function NotePage({
           <NoteEditor
             content={draftContent}
             saving={saving}
+            unsaved={draftContent !== note.content}
             error={editorError}
             notice={
               noteChangedOnDisk

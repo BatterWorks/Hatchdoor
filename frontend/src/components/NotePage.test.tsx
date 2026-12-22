@@ -946,6 +946,18 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
   });
 
+  it("says Unsaved beside Save once the Source text differs from the note (#844)", async () => {
+    mockVault("First paragraph.\n");
+    renderNote("vault-1", { vaults: [] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    const source = await screen.findByRole("textbox");
+    expect(screen.queryByText("Unsaved")).not.toBeInTheDocument();
+
+    fireEvent.change(source, { target: { value: "First paragraph, more.\n" } });
+    expect(await screen.findByText("Unsaved")).toBeInTheDocument();
+  });
+
   it("does not warn in Source when another note moved the revision (#844)", async () => {
     mockVault("First paragraph.\n");
     const { setRevision } = renderNoteAtRevision("vault-1", [], 1);

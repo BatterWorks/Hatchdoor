@@ -32,6 +32,9 @@ import { ShortcutKeys, UiButton } from "./ui";
 type NoteEditorProps = {
   content: string;
   saving: boolean;
+  /** The text differs from the note on disk. Said beside Save, because the
+   * editor showed nothing between typing and saving (#844). */
+  unsaved?: boolean;
   error: string | null;
   notice?: string | null;
   canReload?: boolean;
@@ -70,6 +73,7 @@ type AttachmentNotice = {
 export function NoteEditor({
   content,
   saving,
+  unsaved = false,
   error,
   notice,
   canReload,
@@ -436,6 +440,9 @@ export function NoteEditor({
         </div>
       )}
       <div className="note-editor-toolbar">
+        {unsaved && !saving ? (
+          <span className="save-state note-editor-unsaved">Unsaved</span>
+        ) : null}
         <UiButton className="close-note" type="submit" disabled={saving}>
           {saving ? "Saving..." : "Save"}
         </UiButton>

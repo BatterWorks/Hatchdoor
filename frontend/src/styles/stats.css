@@ -590,3 +590,19 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* On a touch screen a row's link is as tall as a thumb needs: the row holds
+   44px and the link fills it (#844). The title's line height does the
+   filling, which keeps the ellipsis of a long title working. */
+@media (pointer: coarse) {
+  .stats-ranked-row,
+  .stats-note-row {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .stats-ranked-title,
+  .stats-note-title {
+    line-height: 2.75rem;
+  }
+}

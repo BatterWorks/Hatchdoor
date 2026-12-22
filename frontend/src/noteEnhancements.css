@@ -38,6 +38,12 @@
   padding: 0.6rem 0;
 }
 
+@media (pointer: coarse) {
+  .note-links-panel summary {
+    min-height: 2.75rem;
+  }
+}
+
 .note-links-panel summary::-webkit-details-marker {
   display: none;
 }

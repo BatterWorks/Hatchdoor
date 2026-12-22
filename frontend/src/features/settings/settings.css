@@ -120,6 +120,16 @@
   font: inherit;
 }
 
+/* A text link in a sentence cannot grow to 44px without opening the lines
+   around it, so on a touch screen its tap area grows instead: the padding
+   takes taps and the negative margin gives the space back (#844). */
+@media (pointer: coarse) {
+  .settings-link {
+    padding: 0.75rem 0.25rem;
+    margin: -0.75rem -0.25rem;
+  }
+}
+
 .settings-notice {
   border: 1px solid var(--rule-strong);
   background: var(--paper-2);
