@@ -115,6 +115,14 @@ describe("HomePage (#530)", () => {
     expect(document.querySelector(".path-vault")).toBeNull();
   });
 
+  it("drops the Vault prefix once the scope is narrowed to one Vault (#844)", () => {
+    renderHome({
+      scope: ALPHA.vault_id,
+      modifiedNotes: changed(ALPHA.vault_id, 1),
+    });
+    expect(document.querySelector(".path-vault")).toBeNull();
+  });
+
   it("offers New note only with write mode, and Search always", () => {
     const props = renderHome({ writeEnabled: false });
     expect(

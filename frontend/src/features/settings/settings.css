@@ -1308,4 +1308,11 @@
     min-height: 2.75rem;
     font-size: 1rem;
   }
+
+  /* Spelled as its own rule is, which sets a shorter row than the server
+     sections' and would otherwise win. */
+  .settings-index .settings-vault-index-item {
+    min-height: 2.75rem;
+    align-items: center;
+  }
 }

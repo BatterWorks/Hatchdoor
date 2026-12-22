@@ -1469,8 +1469,13 @@
 /* Callouts (#544): the reading view's accent, by the same `.callout-<kind>`
    rules, on each line of the quote. The spine replaces the library's
    blockquote rail and the tint is the reading view's 12% mix. */
-.live-editor .cm-line.live-editor-callout {
+/* The fallback for a kind with no accent of its own. Set at no specificity:
+   on the rule below it outranked every `.callout-<kind>` rule, so each
+   callout drew in the same grey and a warning looked like a tip (#844). */
+:where(.live-editor-callout) {
   --callout-accent: var(--muted);
+}
+.live-editor .cm-line.live-editor-callout {
   border-left: 3px solid var(--callout-accent);
   background: color-mix(in oklab, var(--callout-accent) 12%, var(--paper));
   color: var(--ink-soft);

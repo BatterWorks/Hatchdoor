@@ -40,6 +40,7 @@ export function NoteActionsDialog({
   initialVaultId,
   initialFolder = "",
   noteTitle = "",
+  noteFolder = "",
   onClose,
   onCreate,
   onRename,
@@ -53,6 +54,9 @@ export function NoteActionsDialog({
    * field opens on the name being changed and the delete question names
    * what it deletes (#844). */
   noteTitle?: string;
+  /** Move: the folder the note is in now, where the picker starts. It used
+   * to start on the Vault root whatever the note's place (#844). */
+  noteFolder?: string;
   vaults?: DialogVault[];
   /** Each Vault's own folders. A Vault whose tree has not loaded is absent
    * rather than empty-listed; both offer the root and a new folder. */
@@ -171,6 +175,7 @@ export function NoteActionsDialog({
             folderPaths={
               initialVaultId ? (folderPathsByVault[initialVaultId] ?? []) : []
             }
+            noteFolder={noteFolder}
             onClose={onClose}
             onMove={onMove}
           />
@@ -475,15 +480,21 @@ function RenameForm({
 function MoveForm({
   error,
   folderPaths,
+  noteFolder,
   onClose,
   onMove,
 }: {
   error: string | null;
   folderPaths: string[];
+  noteFolder: string;
   onClose: () => void;
   onMove: (targetFolder: string) => void;
 }) {
-  const [targetFolder, setTargetFolder] = useState("");
+  // Starts where the note is, when the list knows that folder; a folder the
+  // picker cannot show falls back to the root, as before.
+  const [targetFolder, setTargetFolder] = useState(() =>
+    folderPaths.includes(noteFolder) ? noteFolder : "",
+  );
   return (
     <form
       onSubmit={(event) => {

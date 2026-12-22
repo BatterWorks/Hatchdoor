@@ -310,4 +310,25 @@ describe("NoteActionsDialog Vaults that cannot take a note (#844)", () => {
     expect(screen.getByLabelText("Vault")).toHaveValue("work");
     expect(screen.getByLabelText("Folder")).toHaveValue("");
   });
+
+  it("starts the move on the folder the note is in (#844)", () => {
+    render(
+      <NoteActionsDialog
+        kind="move"
+        error={null}
+        initialVaultId={"vault-a" as never}
+        folderPathsByVault={{ "vault-a": ["inbox", "projects/alpha"] } as never}
+        noteFolder="projects/alpha"
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        onRename={vi.fn()}
+        onMove={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText("Target folder")).toHaveValue(
+      "projects/alpha",
+    );
+  });
 });

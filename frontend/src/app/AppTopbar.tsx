@@ -536,6 +536,11 @@ export function AppTopbar({
               aria-haspopup="menu"
               aria-expanded={actionsMenuOpen}
               aria-label="More actions"
+              // Every action in the menu is about the open note. With none
+              // open the button opened an empty box (#844); it stays in its
+              // place, dimmed, so the bar does not rearrange between pages.
+              disabled={!activeNote}
+              title={activeNote ? undefined : "Open a note to see its actions"}
             >
               <MoreHorizIcon />
             </button>

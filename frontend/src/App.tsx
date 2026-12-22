@@ -1307,6 +1307,9 @@ function VaultWorkspace({
             activeNote?.relativePath.split("/").pop()?.replace(/\.md$/i, "") ??
             ""
           }
+          noteFolder={
+            activeNote?.relativePath.split("/").slice(0, -1).join("/") ?? ""
+          }
           onClose={closeNoteActionDialog}
           onCreate={(targetVaultId, relativePath) =>
             void handleCreateNote(targetVaultId, relativePath)

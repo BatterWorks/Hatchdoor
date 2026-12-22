@@ -134,6 +134,7 @@ export function HomePage({
             label="Changed on disk"
             rows={changed}
             vaults={vaults}
+            scope={scope}
             empty="Nothing has changed on disk yet."
           />
         ) : null}
@@ -142,6 +143,7 @@ export function HomePage({
             label="Recently viewed"
             rows={recent}
             vaults={vaults}
+            scope={scope}
             empty="Notes you open show up here. Pick one from the explorer, or search."
           />
         ) : null}
@@ -156,14 +158,18 @@ function HomeList({
   label,
   rows,
   vaults,
+  scope,
   empty,
 }: {
   label: string;
   rows: HomeRow[];
   vaults: VaultSummary[];
+  scope: VaultScope;
   empty: string;
 }) {
-  const showVaultPrefix = vaults.length > 1;
+  // Narrowed to one Vault, every row is from it: the name on each row said
+  // nothing and took the width the title needed, most of it on a phone (#844).
+  const showVaultPrefix = vaults.length > 1 && scope === "all";
   const vaultNameOf = (vaultId: VaultId) =>
     vaults.find((vault) => vault.vault_id === vaultId)?.name ?? vaultId;
   return (

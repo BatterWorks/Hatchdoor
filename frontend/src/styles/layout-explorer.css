@@ -776,8 +776,11 @@ button.side-head[data-open="true"] .side-caret {
     min-height: 2.75rem;
   }
 
-  .folder-new-note {
+  /* Shown at rest: with no hover to reveal it, the button was an unseen
+     target at the end of every folder row. */
+  .folder-item .folder-new-note {
     min-width: 2.75rem;
     min-height: 2.75rem;
+    opacity: 0.55;
   }
 }
