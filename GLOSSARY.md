@@ -188,3 +188,15 @@ _Avoid_: Identity provider, IdP, SSO provider, OIDC provider, external login
 **One-time link**:
 An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them.
 _Avoid_: Magic link, activation code, temporary password, token
+
+**Agent key**:
+A secret a person makes on an instance and pastes into one agent app, so that the agent's requests count as that person's. Each key has a name, a key level and the Vaults it reaches: every Vault its person can reach, or the ones the person picked. A key never reaches further than its person. It stops working when it is cancelled, when its end date passes, or when its person is removed.
+_Avoid_: API key, token, MCP token (the one shared secret before 3.0), password
+
+**Key level**:
+How much an agent key lets its agent do. There are four, each including the one before: read, read and write, manage, and admin. The first two match a grant's two levels. Manage adds what a Vault's owner can do, on the Vaults the key's person owns. On any Vault a key acts at the lower of its own level and what its person holds there.
+_Avoid_: Scope (a Vault scope is which Vaults a read covers), permission, role
+
+**Admin key**:
+An agent key at the admin level, which only an admin can make and which always has an end date. Its agent can add and remove people, keep the groups, share any Vault, and help people who are not admins with their sign-in and their keys. It cannot change who is an admin, an admin's sign-in or keys, or how the instance signs people in and protects itself.
+_Avoid_: Root key, master key, service account
