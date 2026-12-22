@@ -1771,7 +1771,7 @@ export function NotePage({
       }
       cancelDraftWrite();
       autosave.discard();
-      autosave.resume(outcome.content_hash ?? note.content_hash);
+      autosave.resume(outcome.content_hash ?? note.content_hash, true);
       setConflict(false);
       setConflictDisk(null);
       setNoteChangedOnDisk(false);

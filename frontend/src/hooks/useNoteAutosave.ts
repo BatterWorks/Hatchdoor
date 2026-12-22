@@ -478,11 +478,17 @@ export function useNoteAutosave({
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
 
-  const resume = useCallback((hash: string) => {
+  const resume = useCallback((hash: string, saved = false) => {
     stoppedRef.current = false;
     hashRef.current = hash;
     ownHashesRef.current.add(hash);
-    setStatus("idle");
+    // `saved`: the caller has just written the note itself, as the Source
+    // editor's Save does, so the page says so the way an autosave would. A
+    // Source save used to close the editor with no word that it landed (#844).
+    setStatus(saved ? "saved" : "idle");
+    if (saved) {
+      setSavedAt(new Date());
+    }
   }, []);
 
   // Leaving the page must not drop an unflushed pause.
