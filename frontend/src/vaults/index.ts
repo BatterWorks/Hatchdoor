@@ -10,6 +10,7 @@
 export { useVaultCollection, useVaultProjection } from "./useVaultCollection";
 export {
   fetchRegistryRevision,
+  recheckVault,
   refreshVaultCollection,
   type VaultCollectionState,
 } from "./vaultCollectionStore";

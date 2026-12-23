@@ -26,10 +26,14 @@ import {
 } from "../lib/writeDrafts";
 import {
   conflictVault,
+  discoveryResponse,
+  healthyVault,
   staleVault,
   syncStoppedVault,
   unavailableVault,
 } from "../test/fixtures/vaults";
+import type { VaultSummary } from "../types";
+import { refreshVaultCollection, useVaultCollection } from "../vaults";
 import { NotePage } from "./NotePage";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -454,6 +458,233 @@ describe("NotePage read escalation (#141)", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(/os error/)).not.toBeInTheDocument();
+  });
+});
+
+describe("NotePage and a folder the server has to look at again (#867)", () => {
+  const RAW = "failed to read note 'home': No such file (os error 2)";
+  const SENTENCE = /^Hatchdoor can't find this Vault's folder: \/srv\/notes\./;
+  const active = healthyVault("Gone", {
+    source: { type: "local", path: "/srv/notes" },
+  });
+  const missing: VaultSummary = {
+    ...unavailableVault("Gone"),
+    vault_id: active.vault_id,
+    source: active.source,
+    activation_error: {
+      code: "vault_path_unavailable",
+      message: "Vault path '/srv/notes' is unavailable: (os error 2)",
+      retryable: true,
+    },
+  };
+
+  /** The page fed by the real Vault collection, as the app does it. */
+  function Page() {
+    const { vaults, demoMode, revision } = useVaultCollection();
+    return (
+      <NotePage
+        onActiveNoteChange={vi.fn()}
+        onTagSelect={vi.fn()}
+        propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+        vaultRevision={revision}
+        writeEnabled={!demoMode}
+        editRequestId={0}
+        vaults={vaults}
+        demoMode={demoMode}
+      />
+    );
+  }
+
+  function renderPage() {
+    return render(
+      <MemoryRouter initialEntries={[`/v/${active.vault_id}/n/home`]}>
+        <Routes>
+          <Route path="/v/:vaultId/n/:slug" element={<Page />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  /** `folder` is what is on disk; the server reports it as it was when it
+   * last looked, which is `noticed`. */
+  function mockServer({
+    present,
+    noticed = present,
+    vanishes = true,
+    demoMode = false,
+  }: {
+    present: boolean;
+    noticed?: boolean;
+    vanishes?: boolean;
+    demoMode?: boolean;
+  }) {
+    const server = { present, noticed, posts: [] as string[] };
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST" && url.includes("/api/v1/vaults/")) {
+          if (url.includes("/resolve-batch")) {
+            return jsonResponse({ vault_id: active.vault_id, results: [] });
+          }
+          server.posts.push(url);
+          if (vanishes) server.noticed = server.present;
+          return jsonResponse({}, server.noticed ? 202 : 409);
+        }
+        if (url.endsWith("/api/v1/vaults")) {
+          return jsonResponse(
+            discoveryResponse([server.noticed ? active : missing], demoMode),
+          );
+        }
+        if (url.endsWith("/notes/home")) {
+          return server.present && server.noticed
+            ? jsonResponse({
+                vault_id: active.vault_id,
+                note: {
+                  title: "Home",
+                  slug: "home",
+                  relative_path: "Home",
+                  content: "Back again",
+                  content_hash: "hash",
+                  layer: null,
+                },
+              })
+            : jsonResponse(
+                {
+                  code: "vault_read_unavailable",
+                  message: RAW,
+                  retryable: true,
+                },
+                503,
+              );
+        }
+        return jsonResponse({ data: [], partial: false, participants: [] });
+      },
+    );
+    return server;
+  }
+
+  it("has the server look at the folder before reading again on Try again", async () => {
+    const server = mockServer({ present: false });
+    renderPage();
+    expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+    expect(server.posts).toEqual([]);
+
+    server.present = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("Back again")).toBeInTheDocument();
+    expect(server.posts).toEqual([expect.stringMatching(/\/refresh$/)]);
+  });
+
+  it("says a folder that has just vanished is missing, never the raw message", async () => {
+    const server = mockServer({ present: false, noticed: true });
+    const { container } = renderPage();
+    const seen: string[] = [];
+    const observer = new MutationObserver(() =>
+      seen.push(container.textContent ?? ""),
+    );
+    observer.observe(container, { subtree: true, childList: true });
+
+    expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+    observer.disconnect();
+    expect(seen.join()).not.toMatch(/os error|no longer exists/);
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it("shows the server's message once the folder turns out to be there", async () => {
+    const server = mockServer({
+      present: false,
+      noticed: true,
+      vanishes: false,
+    });
+    renderPage();
+
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    // Looked at once: its answer moves the revision, which reads the note
+    // again, and that must not ask once more.
+    await act(async () => {
+      await refreshVaultCollection();
+    });
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it("says a sync found the subfolder gone, and asks for another on Try again", async () => {
+    // Git alone reports it: the Vault still says it is active.
+    const synced = healthyVault("Gone", {
+      vault_id: active.vault_id,
+      source: {
+        type: "managed_git",
+        repository_url: "https://git.example/notes.git",
+        vault_subdirectory: "notes",
+        mode: "pull_only",
+        poll_interval_secs: 300,
+      },
+      git: "unavailable",
+      git_error: {
+        code: "managed_git_validation_failed",
+        message: "managed checkout validation failed",
+        retryable: false,
+      },
+    });
+    const posts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") posts.push(String(input));
+        return jsonResponse(
+          { code: "vault_read_unavailable", message: RAW, retryable: true },
+          503,
+        );
+      },
+    );
+    renderNote(synced.vault_id, { vaults: [synced] });
+
+    const sentence =
+      "This Vault's folder is not in the downloaded Git repository. Check the subfolder in this Vault's settings.";
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    expect(posts).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    expect(posts).toEqual([expect.stringMatching(/\/retry$/)]);
+  });
+
+  it("asks nothing of a demo, whose reader may not", async () => {
+    const server = mockServer({
+      present: false,
+      noticed: true,
+      demoMode: true,
+    });
+    renderPage();
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    expect(server.posts).toEqual([]);
+  });
+
+  it("keeps the failure up while a later revision reads the note again", async () => {
+    let release: () => void = () => {};
+    let held: Promise<void> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (held) await held;
+      return jsonResponse(
+        { code: "vault_read_unavailable", message: RAW, retryable: true },
+        503,
+      );
+    });
+    const { setRevision } = renderNoteAtRevision(
+      missing.vault_id,
+      [missing],
+      1,
+    );
+    expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    setRevision(2);
+    expect(screen.queryByText(/no longer exists/)).not.toBeInTheDocument();
+    expect(screen.getByText(SENTENCE)).toBeInTheDocument();
+    await act(async () => release());
   });
 });
 

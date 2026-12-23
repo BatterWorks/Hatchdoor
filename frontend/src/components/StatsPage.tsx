@@ -8,9 +8,12 @@ import {
   SERVER_AWAY,
   SERVER_UNREACHABLE,
 } from "../api/apiError";
-import { readFailureSentence } from "../app/vaultSlotLogic";
+import {
+  failedOnMissingVault,
+  readFailureSentence,
+} from "../app/vaultSlotLogic";
 import { useVaultScope } from "../hooks/useVaultScope";
-import { useVaultCollection } from "../vaults";
+import { recheckVault, useVaultCollection } from "../vaults";
 
 import { StateBlock } from "./ui";
 import type {
@@ -359,6 +362,7 @@ export function StatsPage() {
   const [loading, setLoading] = useState(true);
   // Bumped by Try again, which reads every Vault in scope afresh.
   const [attempt, setAttempt] = useState(0);
+  const [rechecking, setRechecking] = useState(false);
 
   useEffect(() => {
     if (loadingVaults) {
@@ -424,7 +428,7 @@ export function StatsPage() {
     };
   }, [results, historyRetries]);
 
-  if (loadingVaults || loading) {
+  if (loadingVaults || loading || rechecking) {
     return (
       <div className="stats-loading">
         <div className="stats-loading-strip" />
@@ -465,7 +469,27 @@ export function StatsPage() {
     );
   }
 
-  const tryAgain = () => setAttempt((count) => count + 1);
+  // The Vault as it is now, or as it was when asked if it has come back since
+  // and is being read again.
+  const vaultBehind = (result: VaultStatsResult) =>
+    vaults.find(
+      (vault) =>
+        vault.vault_id === result.vault.vault_id &&
+        vault.activation === "unavailable",
+    ) ?? result.vault;
+  // The server looks at the pressed section's missing folder first: it would
+  // otherwise answer from its last look, up to a minute ago (#867). Only that
+  // one, because for a Vault downloaded from Git looking means a sync.
+  const tryAgain = async (pressed?: VaultStatsResult) => {
+    const vault = pressed && vaultBehind(pressed);
+    if (pressed?.failure && failedOnMissingVault(pressed.failure, vault)) {
+      setRechecking(true);
+      await recheckVault(vault ?? pressed.vault);
+      setLoading(true);
+      setRechecking(false);
+    }
+    setAttempt((count) => count + 1);
+  };
   // The server being away is one fact, not one per Vault: said once, over
   // whatever answered before it went (#845).
   const answered = results.filter((result) => !result.failure?.serverAway);
@@ -476,7 +500,7 @@ export function StatsPage() {
         title="Stats Unavailable"
         description={SERVER_AWAY}
         actionLabel="Try again"
-        onAction={tryAgain}
+        onAction={() => void tryAgain()}
       />
     ) : null;
   if (serverAway && answered.length === 0) {
@@ -522,13 +546,7 @@ export function StatsPage() {
                 result.failure
                   ? readFailureSentence(
                       result.failure,
-                      // The Vault as it is now, or as it was when asked if it
-                      // has come back since and is being read again.
-                      vaults.find(
-                        (vault) =>
-                          vault.vault_id === result.vault.vault_id &&
-                          vault.activation === "unavailable",
-                      ) ?? result.vault,
+                      vaultBehind(result),
                       demoMode,
                     )
                   : "Could not load vault stats."
@@ -536,7 +554,7 @@ export function StatsPage() {
               actionLabel={
                 result.failure?.retryable === false ? undefined : "Try again"
               }
-              onAction={tryAgain}
+              onAction={() => void tryAgain(result)}
             />
           )}
         </section>

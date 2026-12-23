@@ -60,11 +60,28 @@ function slotTier(demoMode: boolean, tier: "warn" | "error"): "warn" | "error" {
   return demoMode ? "warn" : tier;
 }
 
+/** The folder of its repository a Vault is kept in, or `""` for all of it. */
+function insideFolder(subdirectory?: string): string {
+  return subdirectory?.replace(/^\/+|\/+$/g, "") ?? "";
+}
+
 /** A Git checkout's Vault folder: the repository, or the folder in it the
  * Vault is kept in. */
 function joinedPath(repository: string, subdirectory?: string): string {
-  const inside = subdirectory?.replace(/^\/+|\/+$/g, "");
+  const inside = insideFolder(subdirectory);
   return inside ? `${repository.replace(/\/+$/, "")}/${inside}` : repository;
+}
+
+const SUBFOLDER_MISSING =
+  "This Vault's folder is not in the downloaded Git repository. Check the subfolder in this Vault's settings.";
+
+/** Whether Git refused the checkout of a Vault kept in a subfolder of it. */
+function checkoutRefusedForSubfolder(vault: VaultSummary): boolean {
+  return (
+    vault.source?.type === "managed_git" &&
+    insideFolder(vault.source.vault_subdirectory) !== "" &&
+    vault.git_error?.code === CHECKOUT_REFUSED_CODE
+  );
 }
 
 /** Why a Vault is not answering, in words that say what to do (#845), or the
@@ -78,9 +95,20 @@ function activationSentence(vault: VaultSummary): string | undefined {
   }
   // A managed Git Vault's folder is Hatchdoor's own, made by the first clone:
   // its path means nothing to the reader, and its absence means no clone yet.
-  // Unless Git is healthy: then the notes did download, and what is gone is
-  // the Vault's own subfolder of them.
+  // Unless the repository did download and what is missing is the subfolder of
+  // it this Vault is kept in: a pull removed it and Git is healthy, or the
+  // checkout was refused for it.
   if (vault.source?.type === "managed_git") {
+    if (vault.git === "pending") {
+      return "This Vault's notes are being downloaded from Git for the first time.";
+    }
+    if (
+      checkoutRefusedForSubfolder(vault) ||
+      (vault.git === "ready" &&
+        insideFolder(vault.source.vault_subdirectory) !== "")
+    ) {
+      return SUBFOLDER_MISSING;
+    }
     if (vault.git === "ready") {
       return error.message;
     }
@@ -98,6 +126,11 @@ function activationSentence(vault: VaultSummary): string | undefined {
         );
   return `Hatchdoor can't find this Vault's folder: ${folder}. Check that it still exists and that the server can reach it, then press Try again.`;
 }
+
+// The Git status code for a checkout that does not match the Vault's settings.
+// A first download is refused with it when the Vault's subfolder is not in the
+// repository (`contained_vault_path` in `src/git/managed_checkout.rs`).
+const CHECKOUT_REFUSED_CODE = "managed_git_validation_failed";
 
 // The Git status codes the server sends for a sync halted on a merge conflict
 // (ADR-30) and for one halted on files changed by hand where the sync cannot
@@ -250,10 +283,39 @@ export function deriveVaultSlot(
 // The two codes the server sends for a read of a Vault it cannot open: the
 // first from the note routes, the second from the tree, graph, statistics and
 // a retry that found the folder still missing.
-const VAULT_UNAVAILABLE_CODES = new Set([
-  "vault_read_unavailable",
-  "vault_unavailable",
-]);
+const NOTE_READ_CODE = "vault_read_unavailable";
+const VAULT_UNAVAILABLE_CODES = new Set([NOTE_READ_CODE, "vault_unavailable"]);
+
+/** Whether a read failed because its Vault, as listed, has no folder to read.
+ * A sync that finds the subfolder gone from the repository reports that on
+ * `git` alone and leaves the Vault `active`, so a note, which is read from the
+ * folder itself, is refused while the listing says nothing is wrong (#867). */
+export function failedOnMissingVault(
+  failure: Pick<ReadFailure, "code">,
+  vault: VaultSummary | undefined,
+): boolean {
+  return (
+    VAULT_UNAVAILABLE_CODES.has(failure.code ?? "") &&
+    vault !== undefined &&
+    (vault.activation === "unavailable" ||
+      (failure.code === NOTE_READ_CODE && checkoutRefusedForSubfolder(vault)))
+  );
+}
+
+/** Whether a read may have failed because the Vault's folder went away and
+ * the server, which looks at it once a minute, has not noticed (#867). Never
+ * for a folder Hatchdoor downloads itself: only a sync looks at that one. */
+export function folderMayHaveGone(
+  failure: Pick<ReadFailure, "code">,
+  vault: VaultSummary | undefined,
+): boolean {
+  return (
+    VAULT_UNAVAILABLE_CODES.has(failure.code ?? "") &&
+    vault?.activation === "active" &&
+    vault.source !== undefined &&
+    vault.source.type !== "managed_git"
+  );
+}
 
 /**
  * What a read of one Vault that failed says (#845). The server answers a read
@@ -266,11 +328,11 @@ export function readFailureSentence(
   vault: VaultSummary | undefined,
   demoMode = false,
 ): string {
-  if (
-    !VAULT_UNAVAILABLE_CODES.has(failure.code ?? "") ||
-    vault?.activation !== "unavailable"
-  ) {
+  if (!vault || !failedOnMissingVault(failure, vault)) {
     return failure.message;
+  }
+  if (vault.activation === "active") {
+    return SUBFOLDER_MISSING;
   }
   const slot = deriveVaultSlot(vault, undefined, demoMode);
   return slot.kind === "condition" ? slot.sentence : failure.message;

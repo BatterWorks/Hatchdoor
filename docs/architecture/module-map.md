@@ -4841,11 +4841,14 @@ A searchable Vault whose own Index turn is `running` reports `stale` with no
 error and keeps its count, so a routine reindex changes nothing on screen
 (#483). A Vault that is not answering says why in the slot's `sentence`: for a
 retryable `vault_path_unavailable` that is this app's wording, one for a folder
-that is missing and one for a managed Git Vault never cloned, and for any other
-activation error, or a managed Git Vault whose Git is `ready`, the server's
-message (#845). `readFailureSentence` gives a
+that is missing, one for a managed Git Vault never cloned, one while its first clone
+runs (`git: "pending"`) and one for a managed Git Vault kept in a subfolder its
+repository does not have (#867), and for any other activation error the
+server's message (#845). `readFailureSentence` gives a
 failed read of such a Vault the same sentence, for Statistics, the note page and
-a Vault's Try again in Settings.
+a Vault's Try again in Settings. `failedOnMissingVault` tells such a failed read
+apart, and `folderMayHaveGone` one that may be a folder the server has not yet
+noticed is gone (#867).
 `vaultSlotLogic.ts`'s `noteInSyncConflict` is also imported by Note reading's
 `NotePage.tsx` (ADR-30) to tell whether the open note is on its Vault's
 conflict list; this is a deliberate cross-capability import of one pure
@@ -5003,7 +5006,10 @@ It exposes the collection snapshot (`readState`, the derived read state
 list; `allVaults`, the registry list Vault management renders; `demoMode`,
 `loading`, `error`, `recovery`, `registryRevision`,
 `revision`, `noteCounts`, `noteCountsPartial`), `refresh`,
-`fetchRegistryRevision`, and the demo-aware slot projection (`slotFor`,
+`fetchRegistryRevision`, `recheckVault` (#867: has the server look at one
+Vault's folder now, through `/refresh`, or `/retry` for a managed Git Vault,
+whose folder only a sync looks at, then refreshes; sends nothing on a demo or
+while a first clone runs), and the demo-aware slot projection (`slotFor`,
 `describeScope`).
 
 `readState` (#333) is what a surface branches on to tell a failed read from an
@@ -5068,7 +5074,7 @@ Vault array and relayout the graph. `VaultSettingsDetail` seeds its editable
 drafts once per Vault but adopts every genuinely new record for display, so it
 cannot describe a Vault the Settings index disagrees with.
 
-**Consumers:** `App.tsx`, `hooks/useVaultTree.ts`, `hooks/useVaultScope.ts`
+**Consumers:** `App.tsx`, `components/NotePage.tsx`, `hooks/useVaultTree.ts`, `hooks/useVaultScope.ts`
 (#335, reconciles the persisted browsing scope against the live collection),
 `components/graph/GraphPage.tsx`, `components/StatsPage.tsx`,
 `features/settings/VaultSettingsIndex.tsx`, and
@@ -6062,7 +6068,9 @@ fails to load renders `StateBlock tone="error"` (#141) — the documented red
 heading, not the plain empty shell "Note Unavailable" used to share with
 "Not Found". It offers Try again only when the failed read is retryable; a
 missing note and a failure the server calls final offer the way out alone
-(#845). No Vault condition blocks a save before it is attempted (#372,
+(#845). Try again has the server look at a missing folder before it reads, and
+a refusal that may come from a folder that has just gone has it look once,
+under the skeleton, before the page says why (#867). No Vault condition blocks a save before it is attempted (#372,
 which removed #141's slot-driven write block): `SaveState` and the
 `.write-notice` strip show `Not saving` only for a save the server actually
 refused, from autosave's own status. `NotePage`'s `onTagSelect` prop is
@@ -6147,7 +6155,9 @@ generic `onWriteNotice` fallback.
 **Consumed dependencies:** API/auth helpers, router state, Markdown/rendering
 libraries, shared types/UI, note editing (including its held-draft recovery
 model, #151), and `app/vaultSlotLogic.ts`'s `noteInSyncConflict` (Application
-shell and navigation, ADR-30) and `readFailureSentence` (#845). Undo is the live editor's own (CodeMirror
+shell and navigation, ADR-30), `readFailureSentence` (#845),
+`failedOnMissingVault` and `folderMayHaveGone`, and the Vault collection
+client's `recheckVault` (#867). Undo is the live editor's own (CodeMirror
 history), so the page keeps no document history and no undo listener.
 
 **Coordination paths:** `App.tsx`, `types.ts`, `app/vaultSlotLogic.ts`,
@@ -6554,11 +6564,13 @@ received (#298). It shows a one-line notice when `created_date_status` is
 is not (#300). Reads that failed because the server is away are one block with
 Try again, however many Vaults are in scope, above the Vaults that did answer;
 a Vault's own failure stays in its section, in the words of its condition, with
-Try again unless the server says it cannot help. A Vault that starts or stops
+Try again unless the server says it cannot help, which has the server look at
+that Vault's missing folder before reading again (#867). A Vault that starts or stops
 answering is read again by itself (#845).
 
 **Consumed dependencies:** shared API/error/types/UI, `app/vaultSlotLogic.ts`'s
-`readFailureSentence`, and router links.
+`readFailureSentence` and `failedOnMissingVault`, `vaults/`'s `recheckVault`,
+and router links.
 
 **Coordination paths:** `App.tsx`, `types.ts`, backend stats wire types/handler,
 `app/vaultSlotLogic.ts`, and responsive CSS.
