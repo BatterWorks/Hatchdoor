@@ -9,7 +9,8 @@ import {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-import { StatusBadge, UiButton } from "../components/ui";
+import { Link } from "react-router-dom";
+import { ShortcutKeys, StatusBadge, UiButton } from "../components/ui";
 import {
   ContrastIcon,
   DarkModeIcon,
@@ -196,6 +197,21 @@ export function AppTopbar({
       setTocSheetOpen(false);
     }
   }, [showTocChip]);
+  // Escape closes the sheet wherever the focus is. The sheet's own handler
+  // hears the key only once focus is inside it, and opening it leaves the
+  // focus on the chip (#844).
+  useEffect(() => {
+    if (!tocSheetOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setTocSheetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tocSheetOpen]);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
   // A chosen item closes the menu and hands focus back to its trigger (#648).
@@ -404,33 +420,37 @@ export function AppTopbar({
               <MenuIcon />
             </button>
           ) : null}
-          <svg
-            className="brand-wordmark"
-            viewBox="0 0 340 60"
-            aria-label="Hatchdoor"
-            role="img"
-            focusable="false"
-          >
-            {/* Left bracket */}
-            <rect x="4" y="4" width="9" height="52" fill="currentColor" />
-            <rect x="4" y="4" width="16" height="9" fill="currentColor" />
-            <rect x="4" y="47" width="16" height="9" fill="currentColor" />
-            {/* Right bracket */}
-            <rect x="47" y="4" width="9" height="52" fill="currentColor" />
-            <rect x="40" y="4" width="16" height="9" fill="currentColor" />
-            <rect x="40" y="47" width="16" height="9" fill="currentColor" />
-            {/* Accent square */}
-            <rect x="24" y="24" width="12" height="12" fill="var(--hot)" />
-            {/* Wordmark text */}
-            <text
-              className="brand-wordmark-text"
-              x="76"
-              y="47"
+          {/* The wordmark leads to the notes list, as a logo does on most
+              sites. No control led there, so once a note was open the list
+              could only be reached by editing the address (#844). */}
+          <Link className="brand-home" to="/" aria-label="Hatchdoor, all notes">
+            <svg
+              className="brand-wordmark"
+              viewBox="0 0 340 60"
               aria-hidden="true"
+              focusable="false"
             >
-              HATCHDOOR
-            </text>
-          </svg>
+              {/* Left bracket */}
+              <rect x="4" y="4" width="9" height="52" fill="currentColor" />
+              <rect x="4" y="4" width="16" height="9" fill="currentColor" />
+              <rect x="4" y="47" width="16" height="9" fill="currentColor" />
+              {/* Right bracket */}
+              <rect x="47" y="4" width="9" height="52" fill="currentColor" />
+              <rect x="40" y="4" width="16" height="9" fill="currentColor" />
+              <rect x="40" y="47" width="16" height="9" fill="currentColor" />
+              {/* Accent square */}
+              <rect x="24" y="24" width="12" height="12" fill="var(--hot)" />
+              {/* Wordmark text */}
+              <text
+                className="brand-wordmark-text"
+                x="76"
+                y="47"
+                aria-hidden="true"
+              >
+                HATCHDOOR
+              </text>
+            </svg>
+          </Link>
         </div>
 
         {/* Col 2 — Breadcrumb */}
@@ -444,6 +464,10 @@ export function AppTopbar({
             </>
           ) : null}
           <span className="topbar-crumb-here">{crumbText}</span>
+          {/* Filled by the note page once its own save state has scrolled
+              out of view, so "Saved" or "Not saving" stays on screen deep in
+              a long note (#844, chosen 2026-12-23). */}
+          <span className="topbar-save-slot" id="topbar-save-slot" />
           {!isOnline && (
             <span style={{ marginLeft: "0.5rem" }}>
               <StatusBadge tone="error" text="Offline" />
@@ -461,7 +485,7 @@ export function AppTopbar({
             >
               <span>Search</span>
               <span className="shortcut-hint" aria-hidden="true">
-                ⌘K
+                <ShortcutKeys keys="K" />
               </span>
             </button>
           ) : (
@@ -536,6 +560,11 @@ export function AppTopbar({
               aria-haspopup="menu"
               aria-expanded={actionsMenuOpen}
               aria-label="More actions"
+              // Every action in the menu is about the open note. With none
+              // open the button opened an empty box (#844); it stays in its
+              // place, dimmed, so the bar does not rearrange between pages.
+              disabled={!activeNote}
+              title={activeNote ? undefined : "Open a note to see its actions"}
             >
               <MoreHorizIcon />
             </button>
@@ -682,6 +711,13 @@ export function AppTopbar({
             ) : (
               <span className="topbar-meta-spacer" aria-hidden="true" />
             )}
+            {/* A phone has no breadcrumb to say it in (#844). */}
+            {!isOnline ? (
+              <span className="topbar-meta-offline">
+                <StatusBadge tone="error" text="Offline" />
+              </span>
+            ) : null}
+            <span className="topbar-save-slot" id="topbar-save-slot-phone" />
             {showTocChip ? (
               <button
                 type="button"

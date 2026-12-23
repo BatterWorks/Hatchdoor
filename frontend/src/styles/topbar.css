@@ -35,6 +35,31 @@
   min-width: 0;
 }
 
+/* The wordmark's link to the notes list. It takes the wordmark's place in the
+   brand column and its ink, so the mark looks as it did. */
+.brand-home {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex-shrink: 1;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* A thumb-sized way home on a touch screen: the wordmark alone is 23px
+   tall (#844). */
+@media (pointer: coarse) {
+  .brand-home {
+    align-self: stretch;
+    min-height: 2.75rem;
+  }
+}
+
+.brand-home:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 4px;
+}
+
 .brand-wordmark {
   height: 1.45rem;
   width: auto;
@@ -163,6 +188,13 @@
   border-radius: 0;
 }
 
+/* The same ring every other control shows; without it the browser drew its
+   own thin dark outline here (#844). */
+.topbar-search-trigger:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 1px;
+}
+
 @media (hover: hover) {
   .topbar-search-trigger:hover {
     background: var(--ink);
@@ -183,6 +215,14 @@
   border: 1px solid var(--rule);
   padding: 0.05rem 0.36rem;
   border-radius: var(--radius-pill);
+}
+
+/* A touch screen has no keyboard to press the shortcut on (#844). */
+@media (pointer: coarse) {
+  .shortcut-hint,
+  .note-editor-hint {
+    display: none;
+  }
 }
 
 /* Icon button — square, 2.1rem.
@@ -402,6 +442,34 @@
   flex: 1 1 auto;
 }
 
+/* Where the note page puts its save state once the note's own has scrolled
+   away. Empty, it takes no room. */
+.topbar-save-slot {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.topbar-crumb .topbar-save-slot:not(:empty) {
+  margin-left: 1rem;
+}
+
+.topbar-meta-row .topbar-save-slot:not(:empty),
+.topbar-meta-offline {
+  align-self: center;
+  padding-left: 0.6rem;
+}
+
+/* The strip holds the scope, the save state and the contents chip on 390px
+   only if one gives way: the chip keeps its icon and count and drops its
+   words, so the scope's name stays whole. */
+.topbar-meta-row:has(.topbar-save-slot:not(:empty)) .topbar-toc-label,
+.topbar-meta-row:has(.topbar-meta-offline) .topbar-toc-label,
+.topbar-meta-row:has(.vault-slot-shortfall) .topbar-toc-label,
+.topbar-meta-row:has(.vault-slot-condition) .topbar-toc-label {
+  display: none;
+}
+
 /* The chip: a glyph and the heading count, set off from the scope control by
    a hairline. Opens the heading sheet below. */
 .topbar-toc-chip {
@@ -607,4 +675,18 @@
 .toc-sheet-row[data-level="6"] {
   padding-left: 2.8rem;
   color: var(--muted);
+}
+
+/* On a touch screen the scope control and the contents chip are tapped, so
+   their row holds the 44px floor (#844). The bar gives up its own vertical
+   padding for it and ends 13px taller than with a pointer. */
+@media (pointer: coarse) {
+  .topbar-mobile-meta {
+    padding-top: 0;
+    padding-bottom: 0;
+  }
+
+  .topbar-meta-row {
+    min-height: 2.75rem;
+  }
 }

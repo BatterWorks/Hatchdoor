@@ -146,9 +146,10 @@ function vaultTreeFor(vault: VaultSummary, folderName = "Journal"): VaultTree {
 }
 
 function accordionHeads() {
-  return screen
-    .getAllByRole("button")
-    .filter((button) => button.className.includes("vault-accordion-head"));
+  // A button, or a link for a Vault with nothing to unfold (#844).
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(".vault-accordion-head"),
+  );
 }
 
 /** The accordion head for a given Vault name — never the Scope zone's row of
@@ -1094,10 +1095,28 @@ describe("ExplorerPane accordion (#142)", () => {
     expect(getStoredUnfoldedVault()).toBeNull();
   });
 
-  it("marks an unavailable Vault's head aria-disabled and refuses to unfold it", () => {
-    const vaults = [THREE_VAULTS[0], unavailableVault("Down"), THREE_VAULTS[2]];
+  it("sends an unavailable Vault's head to that Vault's Settings page (#844)", () => {
+    const down = unavailableVault("Down");
+    const vaults = [THREE_VAULTS[0], down, THREE_VAULTS[2]];
     const vaultTrees = vaults.map((vault) => vaultTreeFor(vault));
     renderPane({ vaults, vaultTrees, scope: "all", locationPathname: "/" });
+
+    const head = headFor("Down");
+    expect(head.tagName).toBe("A");
+    expect(head).toHaveAttribute("href", `/settings?vault=${down.vault_id}`);
+    expect(head).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("marks an unavailable Vault's head aria-disabled where there is no Settings page, and refuses to unfold it", () => {
+    const vaults = [THREE_VAULTS[0], unavailableVault("Down"), THREE_VAULTS[2]];
+    const vaultTrees = vaults.map((vault) => vaultTreeFor(vault));
+    renderPane({
+      vaults,
+      vaultTrees,
+      scope: "all",
+      locationPathname: "/",
+      settingsEnabled: false,
+    });
 
     const head = headFor("Down");
     expect(head).toHaveAttribute("aria-disabled", "true");

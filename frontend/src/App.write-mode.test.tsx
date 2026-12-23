@@ -1088,7 +1088,7 @@ describe("live editor autosave", () => {
     );
     expect(
       screen.queryByText(
-        "Edits aren't saving. Hatchdoor could not reach the vault.",
+        /Edits aren't saving\. Hatchdoor could not reach the vault\./,
       ),
     ).not.toBeInTheDocument();
   });

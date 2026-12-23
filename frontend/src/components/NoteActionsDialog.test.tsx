@@ -243,3 +243,114 @@ describe("NoteActionsDialog focus (#648)", () => {
     expect(opener).toHaveFocus();
   });
 });
+
+describe("NoteActionsDialog on the open note (#844)", () => {
+  function renderAction(
+    kind: "rename" | "delete",
+    props: Partial<Parameters<typeof NoteActionsDialog>[0]> = {},
+  ) {
+    render(
+      <NoteActionsDialog
+        kind={kind}
+        error={null}
+        noteTitle="Meeting notse"
+        onClose={() => {}}
+        onCreate={() => {}}
+        onRename={() => {}}
+        onMove={() => {}}
+        onArchive={() => {}}
+        onDelete={() => {}}
+        {...props}
+      />,
+    );
+  }
+
+  it("opens the rename field on the current name, so a typo is an edit", () => {
+    const onRename = vi.fn();
+    renderAction("rename", { onRename });
+
+    const field = screen.getByLabelText("New title");
+    expect(field).toHaveValue("Meeting notse");
+
+    fireEvent.change(field, { target: { value: "Meeting notes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    expect(onRename).toHaveBeenCalledWith("Meeting notes");
+  });
+
+  it("names the note it deletes and starts on Cancel", () => {
+    renderAction("delete");
+
+    expect(screen.getByText(/"Meeting notse"/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+});
+
+describe("NoteActionsDialog Vaults that cannot take a note (#844)", () => {
+  const MIXED = [
+    { vaultId: "archive", name: "Archive", writable: false },
+    { vaultId: "work", name: "Work notes", writable: true },
+  ];
+
+  it("lists such a Vault unselectable, and says why", () => {
+    renderCreateDialog({ vaults: MIXED, initialVaultId: "work" });
+
+    const option = screen.getByRole("option", {
+      name: "Archive (cannot take notes now)",
+    });
+    expect(option).toBeDisabled();
+  });
+
+  it("starts on a Vault that can take the note when the one asked for cannot", () => {
+    renderCreateDialog({
+      vaults: MIXED,
+      initialVaultId: "archive",
+      initialFolder: "Old",
+    });
+
+    expect(screen.getByLabelText("Vault")).toHaveValue("work");
+    expect(screen.getByLabelText("Folder")).toHaveValue("");
+  });
+
+  it("starts the move on the folder the note is in (#844)", () => {
+    render(
+      <NoteActionsDialog
+        kind="move"
+        error={null}
+        initialVaultId={"vault-a" as never}
+        folderPathsByVault={{ "vault-a": ["inbox", "projects/alpha"] } as never}
+        noteFolder="projects/alpha"
+        onClose={vi.fn()}
+        onCreate={vi.fn()}
+        onRename={vi.fn()}
+        onMove={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText("Target folder")).toHaveValue(
+      "projects/alpha",
+    );
+  });
+
+  it("creates Untitled, as the path line promises, when the name is left empty (#844)", () => {
+    const onCreate = vi.fn();
+    render(
+      <NoteActionsDialog
+        kind="create"
+        error={null}
+        initialVaultId={"vault-a" as never}
+        vaults={[{ vaultId: "vault-a" as never, name: "Alpha" }]}
+        folderPathsByVault={{ "vault-a": ["inbox"] } as never}
+        initialFolder="inbox"
+        onClose={vi.fn()}
+        onCreate={onCreate}
+        onRename={vi.fn()}
+        onMove={vi.fn()}
+        onArchive={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Create and open" }));
+    expect(onCreate).toHaveBeenCalledWith("vault-a", "inbox/Untitled");
+  });
+});

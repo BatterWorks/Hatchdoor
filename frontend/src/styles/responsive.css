@@ -21,9 +21,12 @@ body.resizing {
     padding-right: 0.5rem;
   }
 
+  /* No min-height of its own: the shell's column already gives the layout
+     what is left under the top bar and the status strip. Sized from the
+     drawer's top, it ignored the strip and ran that much past the bottom of
+     the screen, where the end of a page was cut off (#844). */
   .app-layout {
     grid-template-columns: minmax(0, 1fr);
-    min-height: calc(100dvh - var(--mobile-drawer-top, 0px));
   }
 
   .explorer-pane {

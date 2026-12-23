@@ -91,9 +91,12 @@ export function useSearch() {
       return;
     }
 
+    // Searching from the keystroke, not from the end of the pause before the
+    // request: for that pause the dialog held a new query, no results and no
+    // search in flight, and flashed "No matching notes." (#844).
+    setSearchLoading(true);
     const id = window.setTimeout(() => {
       void (async () => {
-        setSearchLoading(true);
         setSearchError(null);
         try {
           const params = new URLSearchParams({
@@ -105,9 +108,18 @@ export function useSearch() {
             limit: "50",
             per_note_cap: "2",
           });
-          const res = await apiFetch(
-            `/api/v1/vaults/all/search?${params.toString()}`,
-          );
+          let res: Response;
+          try {
+            res = await apiFetch(
+              `/api/v1/vaults/all/search?${params.toString()}`,
+            );
+          } catch {
+            // Offline or a server mid-restart: the browser's own wording
+            // ("Failed to fetch", "Load failed") names neither (#844).
+            throw new Error(
+              "Could not reach the Hatchdoor server. Check the connection, then search again.",
+            );
+          }
           if (!res.ok) {
             throw new Error(await readErrorMessage(res, "Search failed"));
           }

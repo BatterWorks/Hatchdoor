@@ -1,0 +1,135 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createMemoryRouter,
+  Link,
+  MemoryRouter,
+  RouterProvider,
+} from "react-router-dom";
+
+import { LeaveGuard, LeaveGuardProvider } from "./LeaveGuard";
+
+function renderGuarded(props: {
+  when: boolean;
+  onSave?: () => Promise<boolean>;
+  onDiscard?: () => void;
+  keepsWork?: boolean;
+}) {
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/work",
+        element: (
+          <LeaveGuardProvider>
+            <LeaveGuard
+              when={props.when}
+              message="Something is not saved yet."
+              onSave={props.onSave ?? (async () => true)}
+              onDiscard={props.onDiscard}
+              keepsWork={
+                props.keepsWork
+                  ? (next, current) => next.pathname === current.pathname
+                  : undefined
+              }
+            />
+            <Link to="/elsewhere">Away</Link>
+            <Link to="/work?page=two">Same page</Link>
+          </LeaveGuardProvider>
+        ),
+      },
+      { path: "/elsewhere", element: <p>Elsewhere</p> },
+    ],
+    { initialEntries: ["/work"] },
+  );
+  render(<RouterProvider router={router} />);
+  return router;
+}
+
+describe("LeaveGuard (#844)", () => {
+  afterEach(cleanup);
+
+  it("lets a navigation through when nothing is unsaved", async () => {
+    renderGuarded({ when: false });
+    fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+  });
+
+  it("holds the navigation and opens on Stay, which keeps the page", async () => {
+    const router = renderGuarded({ when: true });
+    fireEvent.click(screen.getByRole("link", { name: "Away" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Unsaved changes",
+    });
+    expect(dialog).toHaveTextContent("Something is not saved yet.");
+    const stay = screen.getByRole("button", { name: "Stay" });
+    expect(stay).toHaveFocus();
+
+    fireEvent.click(stay);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.pathname).toBe("/work");
+  });
+
+  it("drops the work and leaves on Leave without saving", async () => {
+    const onDiscard = vi.fn();
+    renderGuarded({ when: true, onDiscard });
+    fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+
+    expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+    expect(onDiscard).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves after a save that went through", async () => {
+    const onSave = vi.fn(async () => true);
+    renderGuarded({ when: true, onSave });
+    fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
+
+    expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the page when the save did not go through", async () => {
+    const router = renderGuarded({ when: true, onSave: async () => false });
+    fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.pathname).toBe("/work");
+  });
+
+  it("does not ask for a move that keeps the work", async () => {
+    const router = renderGuarded({ when: true, keepsWork: true });
+    fireEvent.click(screen.getByRole("link", { name: "Same page" }));
+
+    await waitFor(() => expect(router.state.location.search).toBe("?page=two"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("stays out of the way under a router that cannot hold a navigation", () => {
+    render(
+      <MemoryRouter>
+        <LeaveGuard
+          when={true}
+          message="Something is not saved yet."
+          onSave={async () => true}
+        />
+        <p>Rendered</p>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Rendered")).toBeInTheDocument();
+  });
+});

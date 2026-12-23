@@ -6,8 +6,10 @@
  * record in the "Managed outside this page" plaque below it.
  */
 
-import { Fragment, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+
+import { LeaveGuard } from "../../app/LeaveGuard";
 
 import { apiFetch } from "../../api/api";
 import {
@@ -358,7 +360,10 @@ export function SettingsPage({
   );
   useEffect(() => {
     if (autoOpenCreation) {
-      navigate(location.pathname, { replace: true, state: null });
+      navigate(location.pathname + location.search, {
+        replace: true,
+        state: null,
+      });
     }
     // Only ever runs once, right after the initial render consumed the
     // navigation state above — location/navigate are stable across
@@ -372,8 +377,6 @@ export function SettingsPage({
   );
   const [externalSearchModel, setExternalSearchModel] =
     useState<ExternalSearchModel | null>(null);
-  const [active, setActive] = useState<SectionId>("notes");
-  const [showDrafts, setShowDrafts] = useState(false);
   const [heldDrafts, setHeldDrafts] = useState<HeldDraft[]>(() =>
     listHeldDrafts(),
   );
@@ -388,7 +391,45 @@ export function SettingsPage({
   const [replacing, setReplacing] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [selectedVaultId, setSelectedVaultId] = useState<string | null>(null);
+  // The open page is in the address (`?page=layout`, `?vault=<id>`), so Back
+  // steps through the pages opened, a reload stays put and a page can be
+  // linked (#844, chosen 2026-12-23). It was component state on one address:
+  // Back left Settings altogether. A query, not a longer path, because the
+  // server answers `/settings` alone as a page it knows.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const pageParam = searchParams.get("page");
+  const selectedVaultId = searchParams.get("vault");
+  const active: SectionId =
+    SECTIONS.find((item) => item.id === pageParam)?.id ?? "notes";
+  const showDrafts =
+    !selectedVaultId && pageParam === "drafts" && heldDrafts.length > 0;
+  // Below 900px the index stacks above the page it opens, so choosing a row
+  // changed nothing on screen (#844): bring the opened page into view.
+  const indexRef = useRef<HTMLElement>(null);
+  const revealOpenedPage = () => {
+    if (!window.matchMedia?.("(max-width: 900px)")?.matches) {
+      return;
+    }
+    const reveal = () =>
+      indexRef.current?.nextElementSibling?.scrollIntoView?.({
+        block: "start",
+      });
+    requestAnimationFrame(reveal);
+    // And once more when the page has its height: a Vault's page arrives
+    // after a read, and the first scroll stopped where the short page ended,
+    // with the heading at the foot of the screen.
+    window.setTimeout(reveal, 350);
+  };
+
+  // A page opened by its address (a link from the sidebar, a reload, Back)
+  // gets the same treatment as one opened by a tap on its row: on a phone
+  // it used to sit below the fold, under the whole index. Plain `/settings`
+  // names no page and stays at the top.
+  const openedByAddress = selectedVaultId ?? pageParam;
+  useEffect(() => {
+    if (openedByAddress && !loading) revealOpenedPage();
+    // `revealOpenedPage` reads refs and the viewport only.
+  }, [openedByAddress, loading]);
 
   const handleDiscardHeldDraft = (id: string) => {
     discardHeldDraft(id);
@@ -397,7 +438,7 @@ export function SettingsPage({
     // Recovery is a migration artefact, not a standing feature: once the
     // last held draft is dealt with, the section withdraws for good.
     if (next.length === 0) {
-      setShowDrafts(false);
+      setSearchParams({}, { replace: true });
     }
   };
 
@@ -487,10 +528,11 @@ export function SettingsPage({
     setReplacing((old) => withoutKeys(old, sectionKeys));
   };
 
+  /** Answers whether the settings were saved. */
   const send = async (
     updates: Record<string, string>,
     confirm: Consequence[] = [],
-  ) => {
+  ): Promise<boolean> => {
     setSaving(true);
     setErrors({});
     setBanner(null);
@@ -512,11 +554,11 @@ export function SettingsPage({
           updates,
           confirm,
         });
-        return;
+        return false;
       }
       if (response.status === 409) {
         setBusy(BUSY_MESSAGE);
-        return;
+        return false;
       }
       if (!response.ok) {
         const fields = payload.fields ?? [];
@@ -538,7 +580,7 @@ export function SettingsPage({
             ? general.join(" ")
             : (payload.error ?? "Nothing was saved."),
         );
-        return;
+        return false;
       }
       const sentKeys = new Set(Object.keys(updates));
       setSettings(payload.settings ?? settings);
@@ -548,8 +590,10 @@ export function SettingsPage({
       setRevealed((old) => withoutKeys(old, sentKeys));
       setReplacing((old) => withoutKeys(old, sentKeys));
       setSaved("Saved");
+      return true;
     } catch {
       setBanner("Settings could not be saved. Try again.");
+      return false;
     } finally {
       setSaving(false);
     }
@@ -579,6 +623,28 @@ export function SettingsPage({
       return;
     }
     void send(updates);
+  };
+
+  // Every section's unsaved rows, for the question asked on the way out of
+  // Settings: the page's own Save names one section, and leaving drops all.
+  const unsavedRows = settings.filter(
+    (item) => !item.locked && drafts[item.key] !== undefined,
+  );
+  const saveEverything = async (): Promise<boolean> => {
+    const updates = Object.fromEntries(
+      unsavedRows.map((item) => [
+        item.key,
+        item.key.includes("BYTES")
+          ? fromMb(drafts[item.key])
+          : drafts[item.key],
+      ]),
+    );
+    if (unsavedRows.some((item) => item.class === "reindex")) {
+      // Stay, and show what this save sets off before anything is sent.
+      setConfirmation({ consequence: "reindex", updates, confirm: [] });
+      return false;
+    }
+    return send(updates);
   };
 
   const generateMcpToken = async () => {
@@ -794,13 +860,24 @@ export function SettingsPage({
 
   return (
     <div className="settings-page">
+      <LeaveGuard
+        when={unsavedRows.length > 0}
+        message={
+          unsavedRows.length === 1
+            ? "One setting you changed is not saved yet."
+            : `${unsavedRows.length} settings you changed are not saved yet.`
+        }
+        // Another page of Settings keeps the changes: they wait there.
+        keepsWork={(next, current) => next.pathname === current.pathname}
+        onSave={saveEverything}
+      />
       <div className="settings-layout">
-        <aside className="settings-index">
+        <aside className="settings-index" ref={indexRef}>
           <VaultSettingsIndex
             selectedVaultId={selectedVaultId}
             onSelectVault={(vaultId) => {
-              setShowDrafts(false);
-              setSelectedVaultId(vaultId);
+              setSearchParams({ vault: vaultId });
+              revealOpenedPage();
             }}
             autoOpenCreation={autoOpenCreation}
           />
@@ -812,8 +889,8 @@ export function SettingsPage({
                 className="settings-index-item"
                 data-active={showDrafts}
                 onClick={() => {
-                  setSelectedVaultId(null);
-                  setShowDrafts(true);
+                  setSearchParams({ page: "drafts" });
+                  revealOpenedPage();
                 }}
               >
                 <span className="settings-index-title">Unsaved drafts</span>
@@ -832,11 +909,14 @@ export function SettingsPage({
                   key={item.id}
                   type="button"
                   className="settings-index-item"
-                  data-active={!showDrafts && item.id === active}
+                  // A Vault's page is open instead while one is selected, and
+                  // the row lit up beside it claimed two pages at once.
+                  data-active={
+                    !showDrafts && !selectedVaultId && item.id === active
+                  }
                   onClick={() => {
-                    setSelectedVaultId(null);
-                    setShowDrafts(false);
-                    setActive(item.id);
+                    setSearchParams({ page: item.id });
+                    revealOpenedPage();
                   }}
                 >
                   <span className="settings-index-num">{item.number}</span>
@@ -893,7 +973,7 @@ export function SettingsPage({
                   (item) => item.key === "HATCHDOOR_GIT_AUTHOR_EMAIL",
                 )?.value ?? "",
             }}
-            onDisconnect={() => setSelectedVaultId(null)}
+            onDisconnect={() => setSearchParams({}, { replace: true })}
           />
         ) : showDrafts ? (
           <UnsavedDrafts

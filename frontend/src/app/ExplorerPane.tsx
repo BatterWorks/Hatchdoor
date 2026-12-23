@@ -361,6 +361,7 @@ function VaultAccordion({
   onCreateNoteInFolder,
   treeAnswered,
   demoMode = false,
+  settingsEnabled = false,
 }: {
   vaults: VaultSummary[];
   vaultTrees: VaultTree[];
@@ -376,6 +377,9 @@ function VaultAccordion({
    * Vault with no tree is simply not loaded yet; after, it did not answer. */
   treeAnswered: boolean;
   demoMode?: boolean;
+  /** Whether this session has a Settings page to send an unavailable Vault's
+   * head to. */
+  settingsEnabled?: boolean;
 }) {
   const treesByVault = new Map(
     vaultTrees.map((entry) => [entry.vault_id, entry.tree]),
@@ -402,6 +406,12 @@ function VaultAccordion({
               collapsible
               open={isOpen}
               disabled={!unfoldable}
+              linkTo={
+                !unfoldable && settingsEnabled
+                  ? `/settings?vault=${encodeURIComponent(vault.vault_id)}`
+                  : undefined
+              }
+              linkTitle={`${vault.name} is unavailable. Open its settings to see why.`}
               className="vault-accordion-head"
               onToggle={() => onUnfold(vault.vault_id)}
             />
@@ -810,6 +820,7 @@ export function ExplorerPane({
             onCreateNoteInFolder={onCreateNoteInFolder}
             treeAnswered={treeAnswered}
             demoMode={demoMode}
+            settingsEnabled={settingsEnabled}
           />
         ) : (
           <>

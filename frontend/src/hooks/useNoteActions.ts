@@ -15,6 +15,33 @@ import {
   renameNote,
 } from "../api/writeApi";
 
+/** What to say when a write failed. A request that never got an answer
+ * (offline, a server mid-restart, a timeout) rejects with the browser's own
+ * words, "Failed to fetch" or "Load failed", which name neither the cause nor
+ * what to do (#844). Anything the server said is passed on as it is. */
+export function describeWriteFailure(error: unknown, fallback: string): string {
+  if (
+    error instanceof TypeError ||
+    (error instanceof DOMException && error.name === "AbortError")
+  ) {
+    return "Could not reach the Hatchdoor server. Nothing was changed: try again when the connection is back.";
+  }
+  // The server's own sentence for this one names two content hashes, which
+  // tell the person nothing (#844).
+  // Only that one: a name already taken is refused under the same code, and
+  // its sentence ("'x.md' already exists") says what to change. Told apart
+  // by how the server's sentence starts, since it sends one code for both;
+  // anything else is passed on as the server wrote it.
+  if (
+    error instanceof Error &&
+    error.name === "ConflictError" &&
+    error.message.startsWith("note changed since it was read")
+  ) {
+    return "This note changed after it was opened, so nothing was done. Close this, look at the note as it is now, then try again.";
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 interface UseNoteActionsParams {
   activeNote: ActiveNoteMeta | null;
   vaults: VaultSummary[];
@@ -26,6 +53,9 @@ interface UseNoteActionsParams {
    * demo refusal (and so already handled) so each catch block can fall back
    * to its ordinary inline-error path otherwise. */
   onDemoRefusal?: (error: unknown) => boolean;
+  /** A note was deleted: the shell forgets it, so it does not stay in
+   * Recently viewed or come back as the note to reopen (#844). */
+  onNoteDeleted?: (vaultId: VaultId, slug: string) => void;
 }
 
 /**
@@ -58,6 +88,7 @@ export function useNoteActions({
   refreshVault,
   setWriteNotice,
   onDemoRefusal,
+  onNoteDeleted,
 }: UseNoteActionsParams) {
   const navigate = useNavigate();
   const [noteActionDialog, setNoteActionDialog] =
@@ -139,17 +170,18 @@ export function useNoteActions({
         setWriteNotice(describeWriteOutcome(outcome));
         await refreshVault();
         if (outcome.slug) {
+          // `created`: the page puts the caret in the new note, which is
+          // what "Create and open" was pressed for (#844).
           navigate(
             `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
+            { state: { created: true } },
           );
         }
       } catch (error) {
         if (handleDemoRefusal(error)) {
           return;
         }
-        setNoteActionError(
-          error instanceof Error ? error.message : "Create failed",
-        );
+        setNoteActionError(describeWriteFailure(error, "Create failed"));
       }
     },
     [handleDemoRefusal, navigate, refreshVault, setWriteNotice],
@@ -186,9 +218,7 @@ export function useNoteActions({
         if (handleDemoRefusal(error)) {
           return false;
         }
-        setWriteNotice(
-          error instanceof Error ? error.message : "Create failed",
-        );
+        setWriteNotice(describeWriteFailure(error, "Create failed"));
         return false;
       }
     },
@@ -213,21 +243,29 @@ export function useNoteActions({
         if (outcome.slug) {
           navigate(
             `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
-            { state: noteMovedHere(relativePath, outcome.relative_path) },
+            {
+              // The old address names nothing now: it leaves the history,
+              // where Back used to find "Note not found", and the list of
+              // recently viewed notes (#844).
+              replace: true,
+              state: noteMovedHere(relativePath, outcome.relative_path),
+            },
           );
+          if (outcome.slug !== slug) {
+            onNoteDeleted?.(vaultId, slug);
+          }
         }
       } catch (error) {
         if (handleDemoRefusal(error)) {
           return;
         }
-        setNoteActionError(
-          error instanceof Error ? error.message : "Rename failed",
-        );
+        setNoteActionError(describeWriteFailure(error, "Rename failed"));
       }
     },
     [
       handleDemoRefusal,
       navigate,
+      onNoteDeleted,
       refreshVault,
       requireActiveNoteHash,
       setWriteNotice,
@@ -260,21 +298,29 @@ export function useNoteActions({
         if (outcome.slug) {
           navigate(
             `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
-            { state: noteMovedHere(relativePath, outcome.relative_path) },
+            {
+              // The old address names nothing now: it leaves the history,
+              // where Back used to find "Note not found", and the list of
+              // recently viewed notes (#844).
+              replace: true,
+              state: noteMovedHere(relativePath, outcome.relative_path),
+            },
           );
+          if (outcome.slug !== slug) {
+            onNoteDeleted?.(vaultId, slug);
+          }
         }
       } catch (error) {
         if (handleDemoRefusal(error)) {
           return;
         }
-        setNoteActionError(
-          error instanceof Error ? error.message : "Move failed",
-        );
+        setNoteActionError(describeWriteFailure(error, "Move failed"));
       }
     },
     [
       handleDemoRefusal,
       navigate,
+      onNoteDeleted,
       refreshVault,
       requireActiveNoteHash,
       setWriteNotice,
@@ -293,20 +339,25 @@ export function useNoteActions({
       if (outcome.slug) {
         navigate(
           `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
-          { state: noteMovedHere(relativePath, outcome.relative_path) },
+          {
+            replace: true,
+            state: noteMovedHere(relativePath, outcome.relative_path),
+          },
         );
+        if (outcome.slug !== slug) {
+          onNoteDeleted?.(vaultId, slug);
+        }
       }
     } catch (error) {
       if (handleDemoRefusal(error)) {
         return;
       }
-      setNoteActionError(
-        error instanceof Error ? error.message : "Archive failed",
-      );
+      setNoteActionError(describeWriteFailure(error, "Archive failed"));
     }
   }, [
     handleDemoRefusal,
     navigate,
+    onNoteDeleted,
     refreshVault,
     requireActiveNoteHash,
     setWriteNotice,
@@ -319,19 +370,23 @@ export function useNoteActions({
       const outcome = await deleteNote(vaultId, slug, contentHash);
       setNoteActionDialog(null);
       setWriteNotice(describeWriteOutcome(outcome));
-      await refreshVault();
+      // Leave the deleted note's address before anything else: while the
+      // collection reloaded, the page it left open re-read a note that was
+      // gone and showed "Note not found", and stayed there when the reload
+      // failed (#844).
+      onNoteDeleted?.(vaultId, slug);
       navigate("/");
+      await refreshVault();
     } catch (error) {
       if (handleDemoRefusal(error)) {
         return;
       }
-      setNoteActionError(
-        error instanceof Error ? error.message : "Delete failed",
-      );
+      setNoteActionError(describeWriteFailure(error, "Delete failed"));
     }
   }, [
     handleDemoRefusal,
     navigate,
+    onNoteDeleted,
     refreshVault,
     requireActiveNoteHash,
     setWriteNotice,

@@ -263,6 +263,10 @@ a:hover {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  /* `hidden` still scrolls when a script asks: jumping to a heading scrolled
+     the shell itself and cut the top bar off (#844). `clip` cannot scroll;
+     `hidden` stays for a browser without it. */
+  overflow: clip;
 }
 
 /* Screen-reader-only content — present in the accessibility tree, invisible

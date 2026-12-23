@@ -14,6 +14,7 @@ import {
   useLocation,
   useMatch,
   useNavigate,
+  useNavigationType,
 } from "react-router-dom";
 
 import "./App.css";
@@ -77,7 +78,7 @@ import { useWriteMode } from "./hooks/useWriteMode";
 import { pruneNoteDrafts } from "./lib/writeDrafts";
 import { isDemoReadOnlyError } from "./api/writeApi";
 import type { NoteHeading } from "./lib/noteHeadings";
-import type { ActiveNoteMeta, RecentNote, VaultScope } from "./types";
+import type { ActiveNoteMeta, RecentNote, VaultId, VaultScope } from "./types";
 import { StartupGate } from "./startup/StartupGate";
 import {
   useStartupStatus,
@@ -187,6 +188,7 @@ function VaultWorkspace({
       vaults.map((vault) => ({
         vaultId: vault.vault_id,
         name: vault.name,
+        writable: vault.capabilities.mutate,
       })),
     [vaults],
   );
@@ -196,6 +198,7 @@ function VaultWorkspace({
   }, [loadModifiedNotes, loadTree]);
   const {
     writeEnabled,
+    writeRefused,
     writeWarnings,
     dismissWarnings,
     writeNotice,
@@ -298,6 +301,18 @@ function VaultWorkspace({
       recordSearchResults(searchQuery, searchResults.length);
     }
   }, [searchLoading, searchError, searchResults, searchQuery]);
+  // The page that held it is gone: leaving it in Recently viewed, or as the
+  // note the next visit reopens, led straight to "Note not found" (#844).
+  const forgetDeletedNote = useCallback((vaultId: VaultId, slug: string) => {
+    setRecentNotes((prev) =>
+      prev.filter((item) => !(item.vaultId === vaultId && item.slug === slug)),
+    );
+    const last = getStoredLastNote();
+    if (last?.vaultId === vaultId && last.slug === slug) {
+      clearStoredLastNote();
+    }
+  }, []);
+
   const {
     noteActionDialog,
     noteActionError,
@@ -318,6 +333,7 @@ function VaultWorkspace({
     refreshVault,
     setWriteNotice,
     onDemoRefusal: handleDemoRefusal,
+    onNoteDeleted: forgetDeletedNote,
   });
 
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(
@@ -325,6 +341,60 @@ function VaultWorkspace({
   );
   const topbarRef = useRef<HTMLElement | null>(null);
   const explorerScrollRef = useRef<HTMLElement | null>(null);
+  // Back and Forward return to where the reader was (#844). The pane scrolls,
+  // not the window, so the browser's own scroll restoration never sees it:
+  // following a link from deep in a long note and pressing Back landed at
+  // the top. Each history entry's position is kept for the session.
+  const notePaneRef = useRef<HTMLElement | null>(null);
+  const paneScrollByEntryRef = useRef(new Map<string, number>());
+  const navigationType = useNavigationType();
+  useEffect(() => {
+    const pane = notePaneRef.current;
+    if (!pane) {
+      return;
+    }
+    const entry = location.key;
+    const remember = () => {
+      paneScrollByEntryRef.current.set(entry, pane.scrollTop);
+    };
+    pane.addEventListener("scroll", remember, { passive: true });
+    return () => pane.removeEventListener("scroll", remember);
+  }, [location.key]);
+  useEffect(() => {
+    const pane = notePaneRef.current;
+    const target = paneScrollByEntryRef.current.get(location.key);
+    // A heading in the address has its own jump, which wins.
+    if (navigationType !== "POP" || !pane || !target || location.hash) {
+      return;
+    }
+    // The note is read after the route changes, so the pane is not yet tall
+    // enough to scroll there: wait for it, for two seconds at most, and give
+    // up the moment the reader scrolls or types.
+    const deadline = performance.now() + 2000;
+    let frame = 0;
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      pane.removeEventListener("wheel", stop);
+      pane.removeEventListener("touchstart", stop);
+      window.removeEventListener("keydown", stop);
+    };
+    const attempt = () => {
+      const reachable = pane.scrollHeight - pane.clientHeight >= target;
+      if (reachable || performance.now() > deadline) {
+        pane.scrollTop = target;
+        stop();
+        return;
+      }
+      frame = requestAnimationFrame(attempt);
+    };
+    pane.addEventListener("wheel", stop, { passive: true });
+    pane.addEventListener("touchstart", stop, { passive: true });
+    window.addEventListener("keydown", stop);
+    frame = requestAnimationFrame(attempt);
+    return stop;
+    // Runs once per history entry; `location.hash` belongs to that entry.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key, navigationType]);
   // Recently viewed remembers whether it is folded away; the design is
   // explicit that leaving it closed is a fine way to use the sidebar.
   const [recentCollapsed, setRecentCollapsed] = useState<boolean>(
@@ -487,6 +557,13 @@ function VaultWorkspace({
   }, [activeNote]);
 
   useEffect(() => {
+    // The restore is for a visit that starts on "/". One that started on a
+    // note and comes to "/" later asked for the notes list, by the wordmark
+    // or after a delete, and used to be sent back to the note it had just
+    // left, or to the one it had just deleted (#844).
+    if (!restoredLastNoteRef.current && location.pathname !== "/") {
+      restoredLastNoteRef.current = true;
+    }
     if (restoredLastNoteRef.current || location.pathname !== "/") {
       return;
     }
@@ -628,6 +705,11 @@ function VaultWorkspace({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        // The editor took the key for a link around the selection: one
+        // press does one thing (#844).
+        if (event.defaultPrevented) {
+          return;
+        }
         event.preventDefault();
         setSearchOpen(true);
         return;
@@ -825,14 +907,26 @@ function VaultWorkspace({
     // for its match navigator, which a link handed to someone else should
     // not replay (#530). The router's own path, so it holds under a memory
     // router too.
-    await copyText(`${window.location.origin}${location.pathname}`);
-  }, [activeNote, location.pathname]);
+    // Said out loud: the menu closed and nothing showed whether the copy
+    // had happened (#844).
+    const copied = await copyText(
+      `${window.location.origin}${location.pathname}`,
+    );
+    setWriteNotice(
+      copied
+        ? "Copied the link to this note."
+        : "Could not copy the link. Copy it from the address bar instead.",
+    );
+  }, [activeNote, location.pathname, setWriteNotice]);
   const copyPageContent = useCallback(async () => {
     if (!activeNote) {
       return;
     }
-    await copyText(activeNote.exportContent ?? "");
-  }, [activeNote]);
+    const copied = await copyText(activeNote.exportContent ?? "");
+    setWriteNotice(
+      copied ? "Copied the note's text." : "Could not copy the note's text.",
+    );
+  }, [activeNote, setWriteNotice]);
   const downloadMarkdown = useCallback(() => {
     if (!activeNote) {
       return;
@@ -926,8 +1020,12 @@ function VaultWorkspace({
           the settings response, which demo mode does not serve. */}
       {settingsEnabled ? <UpdateBanner /> : null}
 
+      {/* A report of what just happened ("Moved to trash", "Tidied on
+          save"), so it floats in the bottom corner: as a strip above the
+          page it pushed everything down, and back up when dismissed (#844,
+          chosen 2026-12-23). Warnings that need an action stay in the note. */}
       {visibleWriteWarnings.length > 0 || writeNotice ? (
-        <div className="write-notice" role="status">
+        <div className="write-notice is-toast" role="status">
           <div className="write-notice-messages">
             {visibleWriteWarnings.map((warning) => (
               <span key={warning}>{warning}</span>
@@ -1040,6 +1138,7 @@ function VaultWorkspace({
         ) : null}
 
         <main
+          ref={notePaneRef}
           className={`note-pane${location.pathname === "/graph" ? " graph-host" : ""}`}
         >
           <Routes>
@@ -1168,6 +1267,7 @@ function VaultWorkspace({
                     }
                     vaultRevision={vaultRevision}
                     writeEnabled={writeEnabled}
+                    readOnlyVault={writeRefused}
                     editRequestId={editRequestId}
                     onWriteNotice={setWriteNotice}
                     onDemoRefusal={handleDemoRefusal}
@@ -1219,8 +1319,10 @@ function VaultWorkspace({
           onQueryChange={setSearchQuery}
           onIncludeContentChange={setSearchIncludeContent}
           onSelect={(selection) => {
+            // The query stays: reopening search shows the same results, so
+            // the next one down is a keystroke away instead of a retype. It
+            // opens selected, and typing replaces it (#844).
             setSearchOpen(false);
-            setSearchQuery("");
             const params = new URLSearchParams();
             if (selection.query) {
               params.set("q", selection.query);
@@ -1244,6 +1346,15 @@ function VaultWorkspace({
           folderPathsByVault={folderPathsByVault}
           initialVaultId={noteActionInitialVaultId}
           initialFolder={noteActionInitialFolder}
+          // The file's name, which is what a rename changes; a note's
+          // displayed title can come from its first heading instead.
+          noteTitle={
+            activeNote?.relativePath.split("/").pop()?.replace(/\.md$/i, "") ??
+            ""
+          }
+          noteFolder={
+            activeNote?.relativePath.split("/").slice(0, -1).join("/") ?? ""
+          }
           onClose={closeNoteActionDialog}
           onCreate={(targetVaultId, relativePath) =>
             void handleCreateNote(targetVaultId, relativePath)

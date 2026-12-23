@@ -15,8 +15,13 @@ export function scrollElementIntoView(
 
 export function jumpToHeading(id: string): void {
   const heading = document.getElementById(id);
+  // A reader who asked the system for less motion gets the jump at once: a
+  // long note took up to two seconds of gliding (#844).
+  const still =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   scrollElementIntoView(heading, {
-    behavior: "smooth",
+    behavior: still ? "auto" : "smooth",
     block: "start",
     inline: "nearest",
   });

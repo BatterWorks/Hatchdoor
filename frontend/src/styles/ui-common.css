@@ -12,6 +12,11 @@
   font-size: 0.74rem;
   letter-spacing: 0.12em;
   text-transform: uppercase;
+  /* A note's body lets text break anywhere, and a button inside it inherited
+     that: on a phone "Save" drew as "SAV" over "E" (#844). A label breaks
+     between its words or not at all. */
+  overflow-wrap: normal;
+  word-break: normal;
   padding: 0.45rem 0.85rem;
   border: 1px solid var(--rule);
   background: var(--bg);
@@ -39,6 +44,40 @@
   background: var(--hot);
   color: var(--bg);
   border-color: var(--hot);
+}
+
+/* A button that is on: the Reading toggle above a note and the tab showing
+   in the Source editor. They carried the state for assistive technology and
+   drew nothing for it, so neither said which view was on screen (#844). The
+   fill is the one the search mode switch and the settings choices use. */
+.note-view-toggle[aria-pressed="true"],
+.note-editor-modes [aria-selected="true"] {
+  background: var(--hot);
+  color: var(--bg);
+  border-color: var(--hot);
+}
+
+/* The button that removes something, in the alarm ink Settings already
+   gives its own (`.settings-btn-danger`). In the delete dialog it was drawn
+   exactly like Cancel beside it (#844). */
+/* The one action a form is waiting for, in the fill `settings-btn-hot` gives
+   a section's Save. */
+.ui-button.is-primary {
+  background: var(--hot);
+  color: var(--bg);
+  border-color: var(--hot);
+}
+
+.ui-button.is-destructive {
+  color: var(--err-fg);
+  border-color: var(--err-border);
+}
+
+@media (hover: hover) {
+  .ui-button.is-destructive:hover {
+    color: var(--err-fg);
+    border-color: var(--err-fg);
+  }
 }
 
 .ui-button:focus-visible,
@@ -112,6 +151,9 @@
   font-size: 0.92rem;
   line-height: 1.5;
   color: var(--muted);
+  /* A message can carry a path or a slug with no space in it, which ran off
+     the card's edge on a phone (#844). */
+  overflow-wrap: anywhere;
 }
 
 /* A state block that explains itself in parts (#583): a small label over

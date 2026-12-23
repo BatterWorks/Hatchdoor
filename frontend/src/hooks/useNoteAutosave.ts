@@ -431,6 +431,18 @@ export function useNoteAutosave({
     [commit],
   );
 
+  /** Write what is waiting out its idle pause now, as Ctrl+S asks (#844).
+   * The same text the pause would have written, only sooner. */
+  const flushNow = useCallback(() => {
+    const value = pendingRef.current;
+    if (value === null) {
+      return;
+    }
+    clearTimer();
+    pendingRef.current = null;
+    void write(value);
+  }, [write]);
+
   /** Still typing inside one unit: flush after the idle pause. */
   const touch = useCallback(
     (next: string) => {
@@ -478,11 +490,34 @@ export function useNoteAutosave({
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
 
-  const resume = useCallback((hash: string) => {
+  /** Send again after a save that failed without a refusal, as when the
+   * connection comes back (#844): the page used to stay on "Not saving" until
+   * the next keystroke or a reload. The hash stays the one the failed send
+   * went against, so had that send landed after all, the hash check refuses
+   * this one rather than write over it (#807). */
+  const retry = useCallback(
+    (next: string) => {
+      if (!stoppedRef.current) {
+        return;
+      }
+      stoppedRef.current = false;
+      unsavedRef.current = true;
+      void write(next);
+    },
+    [write],
+  );
+
+  const resume = useCallback((hash: string, saved = false) => {
     stoppedRef.current = false;
     hashRef.current = hash;
     ownHashesRef.current.add(hash);
-    setStatus("idle");
+    // `saved`: the caller has just written the note itself, as the Source
+    // editor's Save does, so the page says so the way an autosave would. A
+    // Source save used to close the editor with no word that it landed (#844).
+    setStatus(saved ? "saved" : "idle");
+    if (saved) {
+      setSavedAt(new Date());
+    }
   }, []);
 
   // Leaving the page must not drop an unflushed pause.
@@ -554,6 +589,8 @@ export function useNoteAutosave({
     commit,
     commitRestored,
     touch,
+    flushNow,
+    retry,
     isOwnWrite,
     resume,
     discard,

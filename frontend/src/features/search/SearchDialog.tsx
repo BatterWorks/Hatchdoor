@@ -1,4 +1,10 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import {
   StateBlock,
@@ -291,6 +297,25 @@ export function SearchDialog({
   onIncludeContentChange: (value: boolean) => void;
   onSelect: (selection: SearchSelection) => void;
 }) {
+  // Closing without choosing a result gives the focus back to where it was:
+  // the Search button, or the note being written. It used to land on the
+  // page, so the next key went nowhere (#844). Choosing a result changes the
+  // address, and then the page it opens decides.
+  // Read on the first render: by the time an effect runs, the search field
+  // has taken the focus for itself.
+  const [opener] = useState(() => document.activeElement);
+  useEffect(() => {
+    const openedAt = window.location.href;
+    return () => {
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        window.location.href === openedAt
+      ) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [opener]);
   const trimmedQuery = query.trim();
   const startupWorkInFlight =
     startupStatus?.state === "scanning" || startupStatus?.state === "indexing";
@@ -309,6 +334,9 @@ export function SearchDialog({
   const vaultName = (vaultId: string) =>
     vaults.find((vault) => vault.vault_id === vaultId)?.name ?? vaultId;
   const resultsListRef = useRef<HTMLUListElement | null>(null);
+  // The kept query is selected once, as the dialog opens; a later return to
+  // the field keeps the caret where it was.
+  const selectedKeptQueryRef = useRef(false);
   const resultsKey = [
     trimmedQuery,
     ...results.map((result) => `${groupKey(result)}:${result.chunk_id}`),
@@ -487,6 +515,16 @@ export function SearchDialog({
           className="search-input"
           placeholder="Search notes…"
           autoFocus
+          // A query kept from the last search is selected as the field takes
+          // focus, so typing a new one replaces it. Done here, in the same
+          // moment as the focus: selecting a tick later swallowed the first
+          // letters of a query typed straight after Ctrl+K (#844).
+          onFocus={(event) => {
+            if (!selectedKeptQueryRef.current) {
+              selectedKeptQueryRef.current = true;
+              event.currentTarget.select();
+            }
+          }}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
@@ -495,6 +533,21 @@ export function SearchDialog({
               resultsListRef.current
                 ?.querySelector<HTMLButtonElement>("button")
                 ?.focus();
+            }
+            // Enter opens the first result, as a search field is expected
+            // to: it did nothing until an arrow key had moved into the list
+            // (#844). Not while a search is running, when the list still
+            // answers the words typed before.
+            if (
+              event.key === "Enter" &&
+              !event.nativeEvent.isComposing &&
+              !loading &&
+              results.length > 0
+            ) {
+              event.preventDefault();
+              resultsListRef.current
+                ?.querySelector<HTMLButtonElement>("button")
+                ?.click();
             }
           }}
         />
@@ -515,14 +568,21 @@ export function SearchDialog({
             <button
               type="button"
               aria-pressed={!includeContent}
-              onClick={() => onIncludeContentChange(false)}
+              onClick={() => {
+                onIncludeContentChange(false);
+                // Back to the field: the switch is a detour from typing.
+                inputRef.current?.focus();
+              }}
             >
               Semantic
             </button>
             <button
               type="button"
               aria-pressed={includeContent}
-              onClick={() => onIncludeContentChange(true)}
+              onClick={() => {
+                onIncludeContentChange(true);
+                inputRef.current?.focus();
+              }}
             >
               Keyword
             </button>
@@ -664,7 +724,9 @@ export function SearchDialog({
                 <StateBlock
                   tone="error"
                   title="Nothing Found"
-                  description={partialSentence}
+                  // Both halves: that nothing matched, which the line used
+                  // to leave out, and that some Vaults were not asked.
+                  description={`No note matched in the Vaults that answered. ${partialSentence}`}
                 />
               ) : (
                 <p>No matching notes.</p>

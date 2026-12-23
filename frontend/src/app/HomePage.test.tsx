@@ -66,6 +66,17 @@ describe("HomePage (#530)", () => {
     expect(screen.getByText("3 Vaults, 6 notes")).toBeInTheDocument();
   });
 
+  it("says how many Vaults answer when some do not (#844)", () => {
+    renderHome({
+      vaults: [
+        THREE_VAULTS[0],
+        THREE_VAULTS[1],
+        { ...THREE_VAULTS[2], activation: "unavailable" },
+      ],
+    });
+    expect(screen.getByText("3 Vaults, 2 answering")).toBeInTheDocument();
+  });
+
   it("names the narrowed Vault and counts within it", () => {
     renderHome({
       scope: BETA.vault_id,
@@ -110,6 +121,14 @@ describe("HomePage (#530)", () => {
     cleanup();
     renderHome({
       vaults: [ALPHA],
+      modifiedNotes: changed(ALPHA.vault_id, 1),
+    });
+    expect(document.querySelector(".path-vault")).toBeNull();
+  });
+
+  it("drops the Vault prefix once the scope is narrowed to one Vault (#844)", () => {
+    renderHome({
+      scope: ALPHA.vault_id,
       modifiedNotes: changed(ALPHA.vault_id, 1),
     });
     expect(document.querySelector(".path-vault")).toBeNull();

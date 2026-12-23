@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import {
   useCallback,
   useEffect,
@@ -65,6 +66,7 @@ import { NoteEditor, type UploadedAttachment } from "./NoteEditor";
 import type { NoteCandidate } from "../lib/noteCandidates";
 import { refreshVaultCollection } from "../vaults";
 import { linkStyleOf, noteLinkText } from "./note-page/linkStyle";
+import { LeaveDialog, LeaveGuard } from "../app/LeaveGuard";
 import { NoteSkeleton, StateBlock, StatusBadge, UiButton } from "./ui";
 import { SaveState } from "./note-page/SaveState";
 import {
@@ -154,6 +156,43 @@ function isCoarsePointer(): boolean {
   return window.matchMedia?.("(pointer: coarse)").matches ?? false;
 }
 
+const SOURCE_UNSAVED_MESSAGE =
+  "This note has text in Source that is not saved yet.";
+
+/** The folder a note sits in, with " / " between its parts; empty at a
+ * Vault's top. */
+function noteFolderOf(relativePath: string): string {
+  const parts = relativePath.split("/");
+  parts.pop();
+  return parts.join(" / ");
+}
+
+/** How long after each failed save the page sends the edit again by itself. */
+const AUTOSAVE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 60_000];
+
+/**
+ * The line of the note body the Source editor's caret is on, or null when it
+ * is near the top, where there is no place to keep. The Source field holds
+ * either the whole file or the body alone (when the frontmatter is shown as
+ * fields above it), and the two are told apart by length.
+ */
+function sourceCaretBodyLine(content: string): number | null {
+  const field = document.querySelector<HTMLTextAreaElement>(
+    ".note-editor-textarea",
+  );
+  if (!field) {
+    return null;
+  }
+  const fieldLine = field.value
+    .slice(0, field.selectionStart)
+    .split("\n").length;
+  const wholeFile = field.value.length >= content.length;
+  const line = wholeFile
+    ? fieldLine - frontmatterLineOffset(content)
+    : fieldLine;
+  return line > 12 ? line - 3 : null;
+}
+
 /**
  * The note split into the lines before the body (the frontmatter block, when
  * there is one) and the body with `\n` endings, which is what the editor
@@ -202,6 +241,7 @@ export function NotePage({
   propertiesCollapsedStorageKey,
   vaultRevision,
   writeEnabled,
+  readOnlyVault = false,
   editRequestId,
   onWriteNotice,
   onDemoRefusal,
@@ -221,6 +261,10 @@ export function NotePage({
   /** `null` until the collection client has discovered anything. */
   vaultRevision: number | null;
   writeEnabled: boolean;
+  /** The server has answered that this Vault takes no writes. Said on the
+   * note itself, where the view switch would be: the reason used to live
+   * only in a notice that came back with every note (#844). */
+  readOnlyVault?: boolean;
   editRequestId: number;
   onWriteNotice?: (message: string | null) => void;
   /** A demo_read_only refusal on save takes over entirely (#152): the app's
@@ -257,6 +301,9 @@ export function NotePage({
   const [noteLinks, setNoteLinks] = useState<NoteLinks | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // The read was refused because no note has this address, which trying
+  // again cannot change.
+  const [noteMissing, setNoteMissing] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   // An upload reads the Vault's link style after re-reading the Vault list,
   // so it needs the Vault as it stands then, not as this render saw it.
@@ -316,12 +363,89 @@ export function NotePage({
   const [readingView, setReadingView] = useState<boolean>(
     () => safeGetItem(READING_VIEW_KEY) === "1",
   );
-  const toggleReadingView = useCallback(() => {
-    setReadingView((prev) => {
-      safeSetItem(READING_VIEW_KEY, prev ? "0" : "1");
-      return !prev;
-    });
+  // Each listed heading's line in the note body, for the jumps below.
+  const headingLinesRef = useRef(new Map<string, number>());
+  // Where the reader was when the view changed, as a line of the note body.
+  // Editing and Reading are two renderings of different heights, and the
+  // switch used to land at the top of the note from anywhere in it (#844).
+  const viewSwitchLineRef = useRef<number | null>(null);
+  const chooseReadingView = useCallback((reading: boolean) => {
+    const pane = document.querySelector(".note-pane");
+    const paneTop = pane?.getBoundingClientRect().top ?? 0;
+    let line: number | null = null;
+    if ((pane?.scrollTop ?? 0) > 40) {
+      if (reading) {
+        line = liveEditorRef.current?.topLine() ?? null;
+      } else {
+        // The Reading view carries no line numbers: the last heading at or
+        // above the top of the pane stands for the place.
+        for (const [id, headingLine] of headingLinesRef.current) {
+          const top = document.getElementById(id)?.getBoundingClientRect().top;
+          if (top !== undefined && top <= paneTop + 120) {
+            line = Math.max(line ?? 0, headingLine);
+          }
+        }
+      }
+    }
+    viewSwitchLineRef.current = line;
+    safeSetItem(READING_VIEW_KEY, reading ? "1" : "0");
+    setReadingView(reading);
   }, []);
+  useEffect(() => {
+    const line = viewSwitchLineRef.current;
+    if (line === null) {
+      return;
+    }
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      let done = false;
+      if (readingView) {
+        // The nearest heading at or above the line, once Reading has drawn it.
+        let target: string | null = null;
+        let targetLine = 0;
+        for (const [headingId, headingLine] of headingLinesRef.current) {
+          if (headingLine <= line && headingLine >= targetLine) {
+            target = headingId;
+            targetLine = headingLine;
+          }
+        }
+        const heading = target ? document.getElementById(target) : null;
+        if (heading?.closest(".note-body")) {
+          heading.scrollIntoView({ block: "start" });
+          done = true;
+        } else if (!target) {
+          done = true;
+        }
+      } else if (liveEditorRef.current) {
+        liveEditorRef.current.scrollToLine(line);
+        done = true;
+      }
+      if (done || tries >= 20) {
+        viewSwitchLineRef.current = null;
+        window.clearInterval(id);
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [readingView]);
+  const [askLeaveSource, setAskLeaveSource] = useState(false);
+  // The row with the save state and the view switch, watched so the top bar
+  // can take over the save state once the row has scrolled out of view.
+  const [inlineActionsEl, setInlineActionsEl] = useState<HTMLElement | null>(
+    null,
+  );
+  const [saveStateAway, setSaveStateAway] = useState(false);
+  useEffect(() => {
+    if (!inlineActionsEl || typeof IntersectionObserver === "undefined") {
+      setSaveStateAway(false);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) =>
+      setSaveStateAway(!entry.isIntersecting),
+    );
+    observer.observe(inlineActionsEl);
+    return () => observer.disconnect();
+  }, [inlineActionsEl]);
   const [editorSearchHits, setEditorSearchHits] = useState(0);
   const [saving, setSaving] = useState(false);
   // The phone remembers its own answer (#530): a grid opened once on a wide
@@ -386,6 +510,16 @@ export function NotePage({
   const editVersionRef = useRef(0);
   const editingRef = useRef(isEditing);
   editingRef.current = isEditing;
+  // The version the Source editor's save is checked against, and whether the
+  // collection changed at all while it was open (the links may have moved).
+  const sourceBaseHashRef = useRef("");
+  sourceBaseHashRef.current = editBaseHash || (note?.content_hash ?? "");
+  const revisionMovedWhileEditingRef = useRef(false);
+  useEffect(() => {
+    if (isEditing) {
+      revisionMovedWhileEditingRef.current = false;
+    }
+  }, [isEditing]);
   const autosaveStatusRef = useRef<string>("idle");
   const editorFocusedRef = useRef(false);
   const latestContentRef = useRef("");
@@ -599,7 +733,17 @@ export function NotePage({
       }
 
       try {
-        const res = await apiFetch(notePath);
+        let res: Response;
+        try {
+          res = await apiFetch(notePath);
+        } catch {
+          // Offline or a server mid-restart: the browser's own wording
+          // ("Failed to fetch", "Load failed") names neither (#844).
+          throw new Error("Could not reach the Hatchdoor server.");
+        }
+        if (noteKey === currentNoteKeyRef.current) {
+          setNoteMissing(res.status === 404);
+        }
         if (!res.ok) {
           throw new Error(await readErrorMessage(res, "Failed loading note"));
         }
@@ -638,6 +782,65 @@ export function NotePage({
     },
     [noteKey, notePath, ownNoteOrMoved],
   );
+
+  // Whether the note being edited, in Source or in place, differs on disk
+  // from the version its save is checked against. A failed read says nothing
+  // either way: the save itself is still refused when the note moved on.
+  const flagIfChangedOnDisk = useCallback(async () => {
+    const base = sourceBaseHashRef.current;
+    const inSource = editingRef.current;
+    try {
+      const res = await apiFetch(notePath);
+      if (
+        noteKey !== currentNoteKeyRef.current ||
+        editingRef.current !== inSource
+      ) {
+        return;
+      }
+      if (res.status === 404) {
+        setNoteChangedOnDisk(true);
+        return;
+      }
+      if (!res.ok) {
+        return;
+      }
+      const json = (await res.json()) as VaultQualifiedNote;
+      if (
+        noteKey !== currentNoteKeyRef.current ||
+        editingRef.current !== inSource
+      ) {
+        return;
+      }
+      const onDisk = json.note.content_hash;
+      if (onDisk !== base && !autosaveRef.current?.isOwnWrite(onDisk)) {
+        setNoteChangedOnDisk(true);
+      }
+    } catch {
+      // Unreachable for now; the next revision asks again.
+    }
+  }, [noteKey, notePath]);
+
+  // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
+  // after a pause, but the habit is older than autosave, and unhandled the
+  // key opened the browser's own "Save page" box over the note (#844).
+  useEffect(() => {
+    if (!writeEnabled || isEditing) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.key.toLowerCase() !== "s"
+      ) {
+        return;
+      }
+      event.preventDefault();
+      autosaveRef.current?.flushNow();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [writeEnabled, isEditing]);
 
   const loadNoteLinks = useCallback(async () => {
     try {
@@ -743,8 +946,14 @@ export function NotePage({
     // D16: our own writes bump the revision twice. Refetching while the
     // document is dirty or a write is in flight would move the hash the next
     // save is made against and defeat the concurrency guard.
+    // The revision counts every change in the collection, so a bump is not
+    // a change to this note: another note saving, or this page's own inline
+    // save a moment before Source opened, moves it too (#844). Ask what the
+    // note holds now and warn only when it differs from what the editor saves
+    // against. Nothing read here reaches the editor.
     if (isEditing) {
-      setNoteChangedOnDisk(true);
+      revisionMovedWhileEditingRef.current = true;
+      void flagIfChangedOnDisk();
       return;
     }
 
@@ -761,21 +970,32 @@ export function NotePage({
       // ever cleared by a save landing, so once autosave has stopped, "quiet
       // again" never arrives and the page would ignore every later revision
       // for the rest of the session (#330).
-      // The bump is therefore someone else's. It is flagged rather than
-      // followed: refetching here would replace unsaved inline text with the
-      // version on disk, which is the loss this issue exists to prevent.
+      // The bump is therefore someone else's, but not always about this
+      // note: the collection's revision moves for any note in any Vault, and
+      // for the stream reconnecting after a network drop, which is exactly
+      // when a save has just failed. So the note itself is read and compared,
+      // as the Source editor does (#844). It is flagged rather than followed:
+      // refetching into the page would replace unsaved inline text with the
+      // version on disk, which is the loss #330 exists to prevent.
       if (
         autosaveStatusRef.current === "error" ||
         autosaveStatusRef.current === "conflict"
       ) {
-        setNoteChangedOnDisk(true);
+        void flagIfChangedOnDisk();
       }
       return;
     }
 
     void loadNote(false, true);
     void loadNoteLinks();
-  }, [loadNote, loadNoteLinks, vaultRevision, isEditing, inlineDirty]);
+  }, [
+    flagIfChangedOnDisk,
+    loadNote,
+    loadNoteLinks,
+    vaultRevision,
+    isEditing,
+    inlineDirty,
+  ]);
 
   // The key moves when the window crosses 920px (a tablet rotating), and the
   // fold follows the key's own stored answer rather than carrying the other
@@ -886,7 +1106,6 @@ export function NotePage({
 
   // The space has to be in the DOM before the scroll, or the jump clamps short.
   // In the editor a heading is a line, not an element, so the editor scrolls.
-  const headingLinesRef = useRef(new Map<string, number>());
   const jumpToHeadingWithTail = useCallback((id: string) => {
     setTailArmed(true);
     window.requestAnimationFrame(() => {
@@ -1204,6 +1423,110 @@ export function NotePage({
     autosaveStatusRef.current = autosave.status;
   }, [autosave]);
 
+  // Where the caret was in Source when it was saved, as a line of the note
+  // body. The page came back at the top of the note after every save, however
+  // far down the edit was (#844).
+  const returnToLineRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (isEditing || returnToLineRef.current === null) {
+      return;
+    }
+    const line = returnToLineRef.current;
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      const editor = liveEditorRef.current;
+      if (editor) {
+        returnToLineRef.current = null;
+        editor.scrollToLine(line);
+      }
+      if (editor || tries >= 20) {
+        returnToLineRef.current = null;
+        window.clearInterval(id);
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [isEditing]);
+
+  // A note created a moment ago opens with the caret in it. It used to open
+  // with nothing focused: typing went nowhere, and an "e" opened Source
+  // (#844). Once per note, so coming Back to it later does not grab focus.
+  // The marker is remembered here because the hand-off effect above wipes
+  // the history entry's state as soon as the page holds its note.
+  // Named by address, not by `noteKey`: that one counts visits, and wiping
+  // the state is a visit.
+  const createdAddress = `${vaultId}:${slug}`;
+  const createdNoteKeyRef = useRef<string | null>(null);
+  if ((location.state as { created?: boolean } | null)?.created === true) {
+    createdNoteKeyRef.current = createdAddress;
+  }
+  const noteLoaded = note !== null;
+  useEffect(() => {
+    if (
+      createdNoteKeyRef.current !== createdAddress ||
+      !noteLoaded ||
+      !liveEditingEnabled
+    ) {
+      return;
+    }
+    // The editor is loaded on demand and settles over a few frames, and a
+    // focus given too early does not hold: ask until the caret is in it, for
+    // two seconds at most, then leave the focus where it is.
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      const held = document.activeElement?.closest(".live-editor") != null;
+      if (held || tries >= 40) {
+        createdNoteKeyRef.current = null;
+        window.clearInterval(id);
+        return;
+      }
+      liveEditorRef.current?.focus();
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [noteLoaded, liveEditingEnabled, createdAddress]);
+
+  // The connection is back: send the edit that could not reach the server.
+  // The page used to stay on "Not saving" until the next keystroke (#844). A
+  // conflict is not retried, since that one waits for the reader's choice.
+  const autosaveCanRetry =
+    autosave.status === "error" && !autosaveDemoRefusal && !isEditing;
+  //
+  // It is also sent again a few times by the clock, further apart each time:
+  // a server that restarted never makes the browser say "online", and the
+  // page sat on "Not saving" for good. Five tries, about three minutes, then
+  // the notice's Try again is the way; a save the server refuses every time
+  // should not fill its log all day. The count starts over once a save lands.
+  const autosaveRetriesRef = useRef(0);
+  useEffect(() => {
+    if (autosave.status === "saved") {
+      autosaveRetriesRef.current = 0;
+    }
+  }, [autosave.status]);
+  const retryAutosave = useCallback(() => {
+    autosaveRef.current?.retry(latestContentRef.current);
+  }, []);
+  useEffect(() => {
+    if (!autosaveCanRetry) {
+      return;
+    }
+    window.addEventListener("online", retryAutosave);
+    const delay = AUTOSAVE_RETRY_DELAYS_MS[autosaveRetriesRef.current];
+    const id =
+      delay === undefined
+        ? null
+        : window.setTimeout(() => {
+            autosaveRetriesRef.current += 1;
+            retryAutosave();
+          }, delay);
+    return () => {
+      window.removeEventListener("online", retryAutosave);
+      if (id !== null) {
+        window.clearTimeout(id);
+      }
+    };
+  }, [autosaveCanRetry, retryAutosave]);
+
   // The slug names another file, but that alone does not say whose move it
   // was (#627), so the server is asked who is at the opened path now.
   // `taken`: another slug is there, so the slug changed hands and the notice
@@ -1305,6 +1628,24 @@ export function NotePage({
     // The new visit is also what renders the new `noteId`.
     setVisit((current) => current + 1);
   };
+
+  // "Create and open" on a note named like the one on screen: the new note
+  // takes this address and the open one moves to another, so the page kept
+  // showing the old note under a notice that the address had changed hands,
+  // and the note just created was never shown (#844). An arrival that says
+  // "created" at the address already open is a fresh visit of that address.
+  const arrivedAtAddressRef = useRef<string | null>(null);
+  const arrivalIsCreation =
+    (location.state as { created?: boolean } | null)?.created === true;
+  useEffect(() => {
+    const sameAddress = arrivedAtAddressRef.current === address;
+    arrivedAtAddressRef.current = address;
+    if (arrivalIsCreation && sameAddress) {
+      openAddressAfresh();
+    }
+    // One run per history entry: the rest is read as it stood on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key]);
 
   // A refused save stopped autosave. When the page has its note back under
   // this slug, saving carries on from the version read.
@@ -1561,6 +1902,18 @@ export function NotePage({
     jumpToHeadingWithTail(hashTarget);
   });
 
+  // Leaving the entry forgets its jump. The page outlives the visit, so
+  // coming Back to a section's address found its jump already spent and
+  // opened the note at the top (#844).
+  useEffect(() => {
+    const key = hashJumpKey;
+    return () => {
+      if (lastHashJumpRef.current === key) {
+        lastHashJumpRef.current = null;
+      }
+    };
+  }, [hashJumpKey]);
+
   useEffect(() => {
     if (searchHitsRef.current.length === 0) {
       return;
@@ -1572,13 +1925,31 @@ export function NotePage({
     return <NoteSkeleton />;
   }
   if (error && !note) {
-    return (
+    // A note that is gone gets the way out, not a Retry that cannot bring it
+    // back (#844). Any other failure may pass, so it keeps Retry beside it.
+    return noteMissing ? (
+      <StateBlock
+        tone="error"
+        title="Note Unavailable"
+        description={error}
+        details={
+          <p>
+            It may have been renamed, moved or deleted. Search finds it under
+            its new name.
+          </p>
+        }
+        actionLabel="Go to notes"
+        onAction={() => navigate("/")}
+      />
+    ) : (
       <StateBlock
         tone="error"
         title="Note Unavailable"
         description={error}
         actionLabel="Retry"
         onAction={() => void loadNote(true)}
+        secondaryActionLabel="Go to notes"
+        onSecondaryAction={() => navigate("/")}
       />
     );
   }
@@ -1588,15 +1959,34 @@ export function NotePage({
     );
   }
 
+  const sourceDirty = isEditing && draftContent !== note.content;
+  // The top bar's place for the save state: beside the note's name on a wide
+  // screen, in the strip under the bar on a phone.
+  const saveStateSlot =
+    saveStateAway && writeEnabled && !isEditing
+      ? document.getElementById(
+          isMobile ? "topbar-save-slot-phone" : "topbar-save-slot",
+        )
+      : null;
+
   const handleCancelEditing = () => {
-    const isDirty = draftContent !== note.content;
-    if (
-      isDirty &&
-      !window.confirm("Discard your unsaved draft for this note?")
-    ) {
+    // The app's own question, with a way to save: the browser's box could
+    // only discard or stay (#844).
+    if (draftContent !== note.content) {
+      setAskLeaveSource(true);
       return;
     }
+    discardEditing();
+  };
 
+  /** Drops what Source holds for this note, so it cannot come back later as
+   * a restored draft and be saved on its own. */
+  const dropSourceDraft = () => {
+    cancelDraftWrite();
+    clearNoteDraft(vaultId, note.relative_path);
+  };
+
+  const discardEditing = () => {
     cancelDraftWrite();
     clearNoteDraft(vaultId, note.relative_path);
     setDraftContent(note.content);
@@ -1611,7 +2001,8 @@ export function NotePage({
 
     // If the note changed on disk while we held the editor open, pick up the
     // latest now that the editor is closed.
-    if (noteChangedOnDisk) {
+    if (noteChangedOnDisk || revisionMovedWhileEditingRef.current) {
+      revisionMovedWhileEditingRef.current = false;
       setNoteChangedOnDisk(false);
       setLoading(true);
       void loadNoteLinks();
@@ -1665,7 +2056,7 @@ export function NotePage({
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     setSaving(true);
     setEditorError(null);
     // Everything after the round trip describes this note. If the user has
@@ -1682,17 +2073,18 @@ export function NotePage({
       );
       clearNoteDraft(vaultId, note.relative_path, draftContent);
       if (savedKey !== currentNoteKeyRef.current) {
-        return;
+        return true;
       }
       cancelDraftWrite();
       autosave.discard();
-      autosave.resume(outcome.content_hash ?? note.content_hash);
+      autosave.resume(outcome.content_hash ?? note.content_hash, true);
       setConflict(false);
       setConflictDisk(null);
       setNoteChangedOnDisk(false);
       setDraftStale(false);
       setDraftNotice(null);
       setRecoveredDraftNotice(null);
+      returnToLineRef.current = sourceCaretBodyLine(draftContent);
       setIsEditing(false);
       setInlineDirty(false);
       onWriteNotice?.(describeWriteOutcome(outcome));
@@ -1709,16 +2101,17 @@ export function NotePage({
       );
       await loadNote(false);
       await loadNoteLinks();
+      return true;
     } catch (saveError) {
       if (onDemoRefusal?.(saveError)) {
         if (savedKey !== currentNoteKeyRef.current) {
-          return;
+          return false;
         }
         setIsEditing(false);
         setInlineDirty(false);
       } else if (savedKey !== currentNoteKeyRef.current) {
         // The draft for the note that failed is still in its store.
-        return;
+        return false;
       } else if (isNoteMovedError(saveError)) {
         // Nothing was written. The draft stays filed under this note's path
         // and comes back when the note is opened at its new address (#627).
@@ -1747,11 +2140,21 @@ export function NotePage({
         } catch {
           // The generic conflict error still leaves the draft safe in the editor.
         }
+      } else if (
+        saveError instanceof TypeError ||
+        (saveError instanceof DOMException && saveError.name === "AbortError")
+      ) {
+        // No answer at all: the browser's "Failed to fetch" said neither
+        // what happened nor that the text was safe (#844).
+        setEditorError(
+          "Could not reach the Hatchdoor server, so this was not saved. Your text is still here: press Save again when the connection is back.",
+        );
       } else if (saveError instanceof Error) {
         setEditorError(saveError.message);
       } else {
         setEditorError("Failed saving note.");
       }
+      return false;
     } finally {
       setSaving(false);
       setLoading(false);
@@ -1870,7 +2273,58 @@ export function NotePage({
 
   return (
     <div className="note-page-layout" data-note-width={noteWidth}>
+      <LeaveGuard
+        when={sourceDirty}
+        message={SOURCE_UNSAVED_MESSAGE}
+        onSave={handleSave}
+        onDiscard={dropSourceDraft}
+      />
+      {askLeaveSource ? (
+        <LeaveDialog
+          message={SOURCE_UNSAVED_MESSAGE}
+          saving={saving}
+          onStay={() => setAskLeaveSource(false)}
+          onLeave={() => {
+            setAskLeaveSource(false);
+            discardEditing();
+          }}
+          onSave={() => {
+            // Closed first: a save that fails says why in the editor, and
+            // the question would cover it.
+            setAskLeaveSource(false);
+            void handleSave();
+          }}
+        />
+      ) : null}
+      {saveStateSlot
+        ? createPortal(
+            <SaveState
+              status={autosave.status}
+              savedAt={autosave.savedAt}
+              unsaved={inlineDirty}
+            />,
+            saveStateSlot,
+          )
+        : null}
       <article className="note-content" data-tail={tailArmed}>
+        {/* On a phone the top bar's breadcrumb is hidden, and nothing else
+            said which Vault and folder the note is in (#844, chosen
+            2026-12-23). */}
+        {isMobile ? (
+          <p className="note-page-place">
+            {vaultName ? <span>{vaultName}</span> : null}
+            {vaultName && noteFolderOf(note.relative_path) ? (
+              <span className="note-page-place-sep" aria-hidden="true">
+                /
+              </span>
+            ) : null}
+            {noteFolderOf(note.relative_path) ? (
+              <span className="note-page-place-here">
+                {noteFolderOf(note.relative_path)}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
         <div className="note-page-heading">
           <h2 className="note-page-title">{note.title}</h2>
         </div>
@@ -1923,8 +2377,16 @@ export function NotePage({
             <div className="write-notice-messages">
               {autosave.status === "conflict"
                 ? "Edits aren't saving. This note changed somewhere else."
-                : "Edits aren't saving. Hatchdoor could not reach the vault."}
+                : "Edits aren't saving. Hatchdoor could not reach the vault. Your text is kept in this browser."}
             </div>
+            {/* A save that simply failed is sent again; Review, the way into
+                the comparison, was the only button, and it opened a conflict
+                screen for a dropped connection (#844). */}
+            {autosave.status === "error" ? (
+              <UiButton className="close-note" onClick={retryAutosave}>
+                Try again
+              </UiButton>
+            ) : null}
             <UiButton className="close-note" onClick={reviewConflict}>
               Review
             </UiButton>
@@ -1969,6 +2431,12 @@ export function NotePage({
           <SearchHitNavigator
             totalHits={liveEditingEnabled ? editorSearchHits : searchHitCount}
             activeHit={activeSearchHit}
+            onClose={() =>
+              navigate(
+                { pathname: location.pathname, hash: location.hash },
+                { replace: true },
+              )
+            }
             onSelect={(nextIndex) => {
               setActiveSearchHit(nextIndex);
               if (liveEditingEnabled) {
@@ -1991,30 +2459,60 @@ export function NotePage({
             // wrapped around them.
             actions={
               writeEnabled ? (
-                <div className="note-inline-actions">
+                <div className="note-inline-actions" ref={setInlineActionsEl}>
                   <SaveState
                     status={autosave.status}
                     savedAt={autosave.savedAt}
+                    unsaved={inlineDirty}
                   />
-                  <UiButton
-                    className="close-note note-view-toggle"
-                    aria-pressed={readingView}
-                    onClick={toggleReadingView}
+                  {/* The three views as one joined switch, the one showing
+                      filled. The view a note opens in had no name: there
+                      were two buttons for three states, and neither was lit
+                      while you could type (#844, chosen 2026-12-23). Source
+                      is never the lit one here, since it replaces this row
+                      with its own. */}
+                  <div
+                    className="note-view-switch"
+                    role="group"
+                    aria-label="View"
                   >
-                    {readingView ? "Editing" : "Reading"}
-                  </UiButton>
-                  <UiButton
-                    className="close-note note-edit-button"
-                    onClick={startEditing}
-                  >
-                    Source
-                    {isMobile ? null : (
-                      <span className="shortcut-hint" aria-hidden="true">
-                        E
-                      </span>
-                    )}
-                  </UiButton>
+                    <UiButton
+                      className="close-note note-view-toggle"
+                      aria-pressed={!readingView}
+                      onClick={() => chooseReadingView(false)}
+                    >
+                      Editing
+                    </UiButton>
+                    <UiButton
+                      className="close-note note-view-toggle"
+                      aria-pressed={readingView}
+                      onClick={() => chooseReadingView(true)}
+                    >
+                      Reading
+                    </UiButton>
+                    <UiButton
+                      className="close-note note-edit-button"
+                      onClick={startEditing}
+                    >
+                      Source
+                      {/* Shown only where the key works. With the note
+                          editable in place a click puts the caret in it, and
+                          E then types an "e" into the note (#844). */}
+                      {isMobile || liveEditingEnabled ? null : (
+                        <span className="shortcut-hint" aria-hidden="true">
+                          E
+                        </span>
+                      )}
+                    </UiButton>
+                  </div>
                 </div>
+              ) : readOnlyVault ? (
+                <span
+                  className="note-inline-actions"
+                  title="This Vault is read-only here: you can read and search its notes, not change them."
+                >
+                  <StatusBadge tone="warn" text="Read-only" />
+                </span>
               ) : null
             }
             properties={parsed.properties}
@@ -2056,6 +2554,7 @@ export function NotePage({
           <NoteEditor
             content={draftContent}
             saving={saving}
+            unsaved={draftContent !== note.content}
             error={editorError}
             notice={
               noteChangedOnDisk
@@ -2080,7 +2579,9 @@ export function NotePage({
                 : null
             }
             onChange={setDraftContent}
-            onSave={handleSave}
+            onSave={async () => {
+              await handleSave();
+            }}
             onReload={handleReloadLatest}
             onCancel={handleCancelEditing}
             onUploadAttachment={handleUploadAttachment}

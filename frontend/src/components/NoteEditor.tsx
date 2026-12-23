@@ -27,11 +27,14 @@ import {
   splitFrontmatter,
   type FrontmatterEntry,
 } from "./note-page/frontmatter";
-import { UiButton } from "./ui";
+import { ShortcutKeys, UiButton } from "./ui";
 
 type NoteEditorProps = {
   content: string;
   saving: boolean;
+  /** The text differs from the note on disk. Said beside Save, because the
+   * editor showed nothing between typing and saving (#844). */
+  unsaved?: boolean;
   error: string | null;
   notice?: string | null;
   canReload?: boolean;
@@ -70,6 +73,7 @@ type AttachmentNotice = {
 export function NoteEditor({
   content,
   saving,
+  unsaved = false,
   error,
   notice,
   canReload,
@@ -114,6 +118,16 @@ export function NoteEditor({
       ? matchNoteCandidates(noteCandidates, trigger.query)
       : [];
   const showAutocomplete = !preview && trigger !== null && acItems.length > 0;
+
+  // Opening Source is asking to type, so the caret starts in the text; it
+  // stayed on the page and the first keys went nowhere (#844). Not on a touch
+  // screen, where focus raises the keyboard over the note before it is read.
+  useEffect(() => {
+    if (window.matchMedia?.("(pointer: coarse)")?.matches) {
+      return;
+    }
+    textareaRef.current?.focus({ preventScroll: true });
+  }, []);
 
   // Restore the caret after a controlled update from selecting a suggestion.
   useEffect(() => {
@@ -426,7 +440,13 @@ export function NoteEditor({
         </div>
       )}
       <div className="note-editor-toolbar">
-        <UiButton className="close-note" type="submit" disabled={saving}>
+        {/* Lit once there is something to save, so Save and Cancel no longer
+            look alike at the moment the choice matters (#844). */}
+        <UiButton
+          className={unsaved ? "close-note is-primary" : "close-note"}
+          type="submit"
+          disabled={saving}
+        >
           {saving ? "Saving..." : "Save"}
         </UiButton>
         {canReload && onReload ? (
@@ -447,8 +467,12 @@ export function NoteEditor({
         >
           Cancel
         </UiButton>
+        {/* After the buttons, so they do not move when it appears (#844). */}
+        {unsaved && !saving ? (
+          <span className="save-state note-editor-unsaved">Unsaved</span>
+        ) : null}
         <span className="note-editor-hint" aria-hidden="true">
-          ⌘S to save · [[ to link
+          <ShortcutKeys keys="S" /> to save · [[ to link
         </span>
       </div>
     </form>

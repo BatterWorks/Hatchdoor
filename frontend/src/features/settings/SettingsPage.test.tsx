@@ -6,12 +6,18 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  RouterProvider,
+  useLocation,
+} from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { apiFetch } from "../../api/api";
 import { CONTEXTUAL_HELP, type ContextualHelp, helpLinkName } from "../help";
 import { HelpContext } from "../help/useHelp";
+import { LeaveGuardProvider } from "../../app/LeaveGuard";
 import { SettingsPage } from "./SettingsPage";
 
 function renderSettingsPage() {
@@ -982,5 +988,121 @@ describe("How does this work? links (#423)", () => {
       CONTEXTUAL_HELP.agentWrites.page,
       undefined,
     );
+  });
+
+  describe("keeps the open page in the address (#844)", () => {
+    function Address() {
+      const location = useLocation();
+      return <p data-testid="address">{location.search}</p>;
+    }
+
+    function renderAt(address: string) {
+      return render(
+        <MemoryRouter initialEntries={[address]}>
+          <SettingsPage />
+          <Address />
+        </MemoryRouter>,
+      );
+    }
+
+    it("opens the section the address names", async () => {
+      mockPage();
+      renderAt("/settings?page=uploads");
+
+      expect(
+        await screen.findByLabelText("Largest file from this app"),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Uploads/ })).toHaveAttribute(
+        "data-active",
+        "true",
+      );
+    });
+
+    it("writes the section a click opens into the address", async () => {
+      mockPage();
+      renderAt("/settings");
+
+      fireEvent.click(await screen.findByRole("button", { name: /Uploads/ }));
+      await waitFor(() =>
+        expect(screen.getByTestId("address")).toHaveTextContent(
+          "?page=uploads",
+        ),
+      );
+    });
+
+    it("falls back to the first section for a page it does not know", async () => {
+      mockPage();
+      renderAt("/settings?page=nonsense");
+
+      expect(
+        await screen.findByRole("button", { name: /Notes handling/ }),
+      ).toHaveAttribute("data-active", "true");
+    });
+  });
+
+  describe("asks before leaving with unsaved settings (#844)", () => {
+    function renderLeavable() {
+      const router = createMemoryRouter(
+        [
+          {
+            path: "/settings",
+            element: (
+              <LeaveGuardProvider>
+                <SettingsPage />
+              </LeaveGuardProvider>
+            ),
+          },
+          { path: "/", element: <p>Home</p> },
+        ],
+        { initialEntries: ["/settings?page=uploads"] },
+      );
+      render(<RouterProvider router={router} />);
+      return router;
+    }
+
+    it("saves every section's changes on Save and leave", async () => {
+      const sent: Record<string, string>[] = [];
+      mockPage(undefined, (updates) => sent.push(updates));
+      const router = renderLeavable();
+      fireEvent.change(
+        await screen.findByLabelText("Largest file from this app"),
+        { target: { value: "20" } },
+      );
+
+      // Another page of Settings keeps the change, so it does not ask.
+      await router.navigate("/settings?page=layout");
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      void router.navigate("/");
+      const dialog = await screen.findByRole("dialog", {
+        name: "Unsaved changes",
+      });
+      expect(dialog).toHaveTextContent(
+        "One setting you changed is not saved yet.",
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Save and leave" }));
+
+      expect(await screen.findByText("Home")).toBeInTheDocument();
+      expect(sent).toHaveLength(1);
+      expect(Object.keys(sent[0])).toEqual(["HATCHDOOR_MAX_ATTACHMENT_BYTES"]);
+    });
+
+    it("leaves without sending anything on Leave without saving", async () => {
+      const sent: Record<string, string>[] = [];
+      mockPage(undefined, (updates) => sent.push(updates));
+      const router = renderLeavable();
+      fireEvent.change(
+        await screen.findByLabelText("Largest file from this app"),
+        { target: { value: "20" } },
+      );
+
+      void router.navigate("/");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Leave without saving" }),
+      );
+
+      expect(await screen.findByText("Home")).toBeInTheDocument();
+      expect(sent).toHaveLength(0);
+    });
   });
 });

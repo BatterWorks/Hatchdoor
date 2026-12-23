@@ -39,6 +39,7 @@ import {
   highlightActiveLine,
   highlightSpecialChars,
   keymap,
+  placeholder,
 } from "@codemirror/view";
 import {
   atomicEditorTheme,
@@ -79,6 +80,9 @@ export type LiveEditorHandle = {
   blur: () => void;
   /** Scroll a 1-based body line to the top of the pane. */
   scrollToLine: (line: number) => void;
+  /** The 1-based body line at the top of the pane, or null before the
+   * editor exists. */
+  topLine: () => number | null;
   /** Select and centre the n-th search hit. */
   scrollToHit: (index: number) => void;
 };
@@ -300,6 +304,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             ),
             propsRef.current.touch ? [] : selectionToolbar,
             highlightRef.current.extension,
+            // An empty note said nothing about being a place to type (#844).
+            placeholder("Start writing…"),
             EditorView.contentAttributes.of({
               "aria-label": "Note body",
               spellcheck: "true",
@@ -429,6 +435,20 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               yMargin: 24,
             }),
           });
+        },
+        topLine: () => {
+          const view = viewRef.current;
+          if (!view) {
+            return null;
+          }
+          const paneTop =
+            view.dom.closest(".note-pane")?.getBoundingClientRect().top ?? 0;
+          // Measured a little below the edge: `scrollToLine` leaves a 24px
+          // margin above its line, so a point nearer the edge named the
+          // line before it and each round trip between the views crept
+          // one heading up.
+          const block = view.lineBlockAtHeight(paneTop - view.documentTop + 48);
+          return view.state.doc.lineAt(block.from).number;
         },
         scrollToHit: (index) => {
           const view = viewRef.current;

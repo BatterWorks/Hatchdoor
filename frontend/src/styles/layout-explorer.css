@@ -402,7 +402,8 @@ button.side-head {
   background: var(--bg);
 }
 
-button.side-head:focus-visible {
+button.side-head:focus-visible,
+a.side-head:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: 1px;
 }
@@ -526,7 +527,33 @@ button.side-head[data-open="true"] .side-caret {
   opacity: 0.5;
 }
 
+/* An unavailable Vault's head, as a link to its Settings page: still muted,
+   since it has no notes to show, but it answers the pointer. */
+a.vault-accordion-head.is-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.vault-accordion-head.is-link .side-label {
+  color: var(--muted);
+}
+
+a.vault-accordion-head.is-link .side-caret {
+  visibility: hidden;
+}
+
+/* A Vault's head answers the pointer as its folders and notes do: it was the
+   one row in the tree that did not (#844). */
 @media (hover: hover) {
+  .vault-accordion-head:hover {
+    background: var(--paper-2);
+  }
+
+  .vault-accordion-head[data-open="true"]:hover {
+    background: var(--hot-soft);
+  }
+
   .vault-accordion-head[aria-disabled="true"]:hover {
     background: transparent;
   }
@@ -704,6 +731,14 @@ button.side-head[data-open="true"] .side-caret {
   }
 }
 
+/* The ring every other row shows; a folder row drew the browser's own thin
+   outline instead (#844). Inside the row, which the scrolling nav clips. */
+.folder-item summary:focus-visible,
+.folder-new-note:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: -2px;
+}
+
 .folder-label {
   min-width: 0;
   overflow: hidden;
@@ -715,6 +750,16 @@ button.side-head[data-open="true"] .side-caret {
 .tree .tree {
   border-left: 1px solid var(--rule);
   margin-left: 0.4rem;
+}
+
+/* On a phone the indent all but stops growing after six folders deep: each
+   further level took another 21px from a 390px screen, until a name had no
+   room left at all (#844). The guide lines still count the levels. */
+@media (max-width: 640px) {
+  .tree .tree .tree .tree .tree .tree .tree {
+    margin-left: 0.1rem;
+    padding-left: 0.2rem;
+  }
 }
 
 .note-item {
@@ -750,4 +795,29 @@ button.side-head[data-open="true"] .side-caret {
 
 .sidebar-resizer:focus-visible::before {
   background: var(--hot);
+}
+
+/* ── TOUCH TARGETS ───────────────────────────────────────────────
+   On a touch screen every tapped row holds the 44px floor the design system
+   sets for mobile (#844): the Vault heads were 17px tall on a 25px pitch.
+   The height replaces the margin that spaced the heads, so the list grows
+   by the difference and no more. A pointer keeps the dense rows. */
+@media (pointer: coarse) {
+  .side-head {
+    min-height: 2.75rem;
+    margin-bottom: 0;
+  }
+
+  .folder-item summary,
+  .tree .note-link {
+    min-height: 2.75rem;
+  }
+
+  /* Shown at rest: with no hover to reveal it, the button was an unseen
+     target at the end of every folder row. */
+  .folder-item .folder-new-note {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    opacity: 0.55;
+  }
 }

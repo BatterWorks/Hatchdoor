@@ -38,6 +38,12 @@
   padding: 0.6rem 0;
 }
 
+@media (pointer: coarse) {
+  .note-links-panel summary {
+    min-height: 2.75rem;
+  }
+}
+
 .note-links-panel summary::-webkit-details-marker {
   display: none;
 }
@@ -122,6 +128,21 @@
   background-position: 0 100%;
 }
 
+/* On a touch screen each linked note is a 44px row, and the link's padding
+   takes the tap. The underline is a background, so it is moved back up
+   under the text (#844). */
+@media (pointer: coarse) {
+  .note-links-list li {
+    margin: 0;
+    line-height: 2.75rem;
+  }
+
+  .note-links-list a {
+    padding: 0.8rem 0;
+    background-position: 0 calc(100% - 0.8rem);
+  }
+}
+
 .note-links-list a:hover {
   background-color: var(--hot);
   color: var(--bg);
@@ -183,10 +204,14 @@
   padding-left: 1rem;
   color: var(--muted);
 }
+/* Deeper levels are as quiet as level 3: they used to fall back to the
+   darker ink of levels 1 and 2, so a sub-sub-heading stood out over its
+   parent (#844). */
 .note-toc-link[data-level="4"],
 .note-toc-link[data-level="5"],
 .note-toc-link[data-level="6"] {
   padding-left: 1.3rem;
+  color: var(--muted);
 }
 
 .note-toc-desktop {
@@ -310,5 +335,13 @@
 
   .note-body :is(h1, h2, h3, h4, h5, h6) {
     scroll-margin-top: calc(3px + 118px + env(safe-area-inset-top));
+  }
+}
+
+/* The touch status bar is 13px taller (topbar.css), so a heading jumped to
+   clears it by the same amount. */
+@media (max-width: 920px) and (pointer: coarse) {
+  .note-body :is(h1, h2, h3, h4, h5, h6) {
+    scroll-margin-top: calc(3px + 131px + env(safe-area-inset-top));
   }
 }

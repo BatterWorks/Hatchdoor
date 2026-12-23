@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { useState } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NoteActionsDialog } from "../components/NoteActionsDialog";
@@ -55,9 +56,24 @@ function renderTopbar(
     ...overrides,
   };
 
-  render(<AppTopbar {...props} />);
+  render(
+    <MemoryRouter>
+      <AppTopbar {...props} />
+    </MemoryRouter>,
+  );
   return props;
 }
+
+describe("the wordmark (#844)", () => {
+  afterEach(cleanup);
+
+  it("links to the notes list", () => {
+    renderTopbar();
+    expect(
+      screen.getByRole("link", { name: "Hatchdoor, all notes" }),
+    ).toHaveAttribute("href", "/");
+  });
+});
 
 describe("AppTopbar scope echo", () => {
   afterEach(cleanup);
@@ -675,7 +691,11 @@ describe("More actions to a note dialog and back (#648)", () => {
   it.each(["Rename note", "Move note", "Archive note", "Delete note"])(
     "returns focus to More actions after %s is closed with Escape",
     (item) => {
-      render(<Shell />);
+      render(
+        <MemoryRouter>
+          <Shell />
+        </MemoryRouter>,
+      );
       const trigger = screen.getByRole("button", { name: "More actions" });
       trigger.focus();
       fireEvent.click(trigger);

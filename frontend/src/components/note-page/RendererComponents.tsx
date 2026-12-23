@@ -274,7 +274,9 @@ export function MermaidDiagram({ chart }: { chart: string }) {
         api.initialize({
           startOnLoad: false,
           securityLevel: "strict",
-          theme: dark ? "dark" : "default",
+          // "neutral" in light: the library's default is lavender, which
+          // no part of the palette is (#844).
+          theme: dark ? "dark" : "neutral",
           fontFamily: mermaidFontFamily,
           themeVariables: {
             fontFamily: mermaidFontFamily,

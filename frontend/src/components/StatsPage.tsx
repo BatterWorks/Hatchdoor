@@ -168,10 +168,16 @@ function ActivityChart({
         ))}
       </div>
       <div className="stats-activity-meta">
-        <span>
-          Peak: {fmtMonth(peak.month)} · {peak.created_count} new{" "}
-          {peak.created_count === 1 ? "note" : "notes"}
-        </span>
+        {/* A month with nothing in it is no peak: an empty Vault used to
+            read "Peak: Jul · 0 new notes" (#844). */}
+        {peak.created_count > 0 ? (
+          <span>
+            Peak: {fmtMonth(peak.month)} · {peak.created_count} new{" "}
+            {peak.created_count === 1 ? "note" : "notes"}
+          </span>
+        ) : (
+          <span>No new notes in these months</span>
+        )}
         <span>Avg: {avg.toFixed(1)} / month</span>
       </div>
       {notice ? (
@@ -186,17 +192,20 @@ function ActivityChart({
 function FolderList({ folders }: { folders: FolderStat[] }) {
   return (
     <div className="stats-folder-list">
-      {folders.map((f) => (
-        <div key={f.folder} className="stats-folder-row">
-          <span className="stats-folder-name">
-            <span className="stats-folder-slash">
-              {f.folder === "(root)" ? "·" : "/"}
-            </span>{" "}
-            {f.folder === "(root)" ? "root" : f.folder}
-          </span>
-          <span className="stats-folder-count">{f.note_count}</span>
-        </div>
-      ))}
+      {folders.map((f) => {
+        // Notes at the top of a Vault come back under "(root)" or under an
+        // empty name; the empty one drew a bare "/" and no name (#844).
+        const atRoot = f.folder === "(root)" || f.folder.trim() === "";
+        return (
+          <div key={f.folder} className="stats-folder-row">
+            <span className="stats-folder-name">
+              <span className="stats-folder-slash">{atRoot ? "·" : "/"}</span>{" "}
+              {atRoot ? "root" : f.folder}
+            </span>
+            <span className="stats-folder-count">{f.note_count}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -234,17 +243,7 @@ function NoteWordList({
 
 function PillList({ vaultId, notes }: { vaultId: VaultId; notes: NoteRef[] }) {
   if (notes.length === 0) {
-    return (
-      <p
-        style={{
-          fontFamily: "var(--font-mono)",
-          fontSize: "0.72rem",
-          color: "var(--muted)",
-        }}
-      >
-        None found.
-      </p>
-    );
+    return <p className="stats-none">None found.</p>;
   }
   return (
     <div className="stats-pill-list">
@@ -330,6 +329,11 @@ function vaultsInScope(
   }
   const narrowed = vaults.find((vault) => vault.vault_id === scope);
   return narrowed ? [narrowed] : [];
+}
+
+function localIsoDate(date: Date): string {
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
 export function StatsPage() {
@@ -470,7 +474,10 @@ export function StatsPage() {
       {/* Header */}
       <div className="stats-page-header">
         <p className="stats-eyebrow">
-          Vault · {new Date().toISOString().slice(0, 10)}
+          {/* The reader's own date: the UTC one read a day behind in the
+              small hours east of Greenwich (#844). */}
+          {targets.length === 1 ? targets[0].name : "All Vaults"} ·{" "}
+          {localIsoDate(new Date())}
         </p>
         <h1 className="stats-title">Stats</h1>
       </div>
@@ -629,32 +636,12 @@ function VaultStatsReport({
       <div className="stats-two-col">
         <div className="stats-section">
           <SectionHead num="09" title="Orphan Notes" />
-          <p
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: "0.66rem",
-              color: "var(--muted)",
-              marginBottom: "0.65rem",
-              lineHeight: "1.5",
-            }}
-          >
-            No incoming or outgoing links.
-          </p>
+          <p className="stats-section-note">No incoming or outgoing links.</p>
           <PillList vaultId={vaultId} notes={stats.orphan_notes} />
         </div>
         <div className="stats-section">
           <SectionHead num="10" title="Notes with No Tags" />
-          <p
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: "0.66rem",
-              color: "var(--muted)",
-              marginBottom: "0.65rem",
-              lineHeight: "1.5",
-            }}
-          >
-            Missing all tags.
-          </p>
+          <p className="stats-section-note">Missing all tags.</p>
           <PillList vaultId={vaultId} notes={stats.no_tag_notes} />
         </div>
       </div>

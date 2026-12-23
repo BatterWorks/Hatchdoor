@@ -94,6 +94,15 @@
   }
 }
 
+/* A row is a tap target on a touch screen: 44px, as the design system asks
+   of every control there (#844). */
+@media (pointer: coarse) {
+  .home-list a {
+    align-items: center;
+    min-height: 2.75rem;
+  }
+}
+
 .home-list a:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: -2px;
@@ -103,8 +112,52 @@
   transform: none;
 }
 
+/* A column of one width, so every title starts at the same edge. Sized by
+   its content, each row's title began wherever its Vault's name ended and
+   the list read as ragged (#844). */
 .home-list .path-vault {
-  max-width: 30%;
+  flex: 0 0 30%;
+  max-width: 9rem;
+}
+
+/* On a phone a row that names its Vault is two lines: the title has the
+   first to itself, the Vault and the time share the second. On one line the
+   title was left 124px and read "Project dashbo…" beside a Vault name and a
+   time that kept their full width (#844). */
+@media (max-width: 640px) {
+  .home-list a:has(.path-vault) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: var(--space-3);
+    row-gap: 0;
+    align-items: baseline;
+    padding: 0.45rem 0;
+  }
+
+  .home-list a:has(.path-vault) .idx {
+    grid-area: 1 / 1;
+  }
+
+  .home-list a:has(.path-vault) .home-note-title {
+    grid-area: 1 / 2 / 2 / 4;
+  }
+
+  .home-list a:has(.path-vault) .path-vault {
+    grid-area: 2 / 2;
+    max-width: none;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .home-list a:has(.path-vault) .home-note-meta {
+    grid-area: 2 / 3;
+  }
+
+  /* Nothing follows the Vault's name on its line, so no separator. */
+  .home-list a:has(.path-vault) .path-sep {
+    display: none;
+  }
 }
 
 .home-note-title {
@@ -128,7 +181,8 @@
   white-space: nowrap;
 }
 
-.home-empty {
+.home-empty,
+.home-more {
   margin: var(--space-2) 0 0;
   font-size: 0.88rem;
   color: var(--muted);

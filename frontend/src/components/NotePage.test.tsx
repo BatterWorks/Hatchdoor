@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { act } from "react";
 import { EditorView } from "@codemirror/view";
@@ -163,6 +164,38 @@ describe("NotePage saves through every Vault condition (#372)", () => {
     expect(screen.queryByText("Not saving")).not.toBeInTheDocument();
     expect(screen.queryByText(/Edits aren.t saving/)).not.toBeInTheDocument();
     await saveFromSourceMode(saved);
+  });
+
+  it("asks in its own dialog when Source is cancelled with unsaved text (#844)", async () => {
+    const vault = syncStoppedVault("Beta");
+    const saved = serveWritable(vault.vault_id);
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    renderNote(vault.vault_id, { vaults: [vault] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByRole("textbox"), {
+      target: { value: "Body, edited." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Unsaved changes",
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    // Stay keeps Source open with the text in it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
+    expect(screen.getByRole("textbox")).toHaveValue("Body, edited.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".note-editor-textarea")).toBeNull(),
+    );
+    expect(saved).toHaveLength(0);
+    confirmSpy.mockRestore();
   });
 
   it("saves a note in a Vault whose sync stopped on files changed by hand, with no notice", async () => {
@@ -675,6 +708,24 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     ).toBeInTheDocument();
   });
 
+  it("sends a failed inline edit again from Try again (#844)", async () => {
+    mockVault("Body\n", "hash", "vault-1", { refuseWrites: true });
+    renderNote("vault-1", { vaults: [] });
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Kept edit\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await screen.findByText(/Your text is kept in this browser/);
+    vi.restoreAllMocks();
+    const sent = mockVault("Body\n");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Hatchdoor could not reach the vault/),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
   it("stops warning about a refused inline edit after a successful Source save", async () => {
     mockVault("Body\n", "hash", "vault-1", { refuseWrites: true });
     renderNote("vault-1", { vaults: [] });
@@ -911,6 +962,9 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     // `inlineDirty` never clears on a Vault that refuses the write, so without
     // this the page would ignore every later revision for the rest of the
     // session. The edit itself is not written over: the change is flagged.
+    mockVault("Rewritten elsewhere.\n", "hash-elsewhere", "vault-1", {
+      refuseWrites: true,
+    });
     setRevision(2);
 
     expect(
@@ -919,6 +973,74 @@ describe("NotePage crash-safe inline editing (#330)", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
+  });
+
+  it("does not call a held edit's note changed when another note moved the revision (#844)", async () => {
+    mockVault("First paragraph.\n", "hash", "vault-1", { refuseWrites: true });
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByText("First paragraph."));
+    typeInOpenBlock("First paragraph, edited.");
+    fireEvent.blur(screen.getByRole("textbox"));
+    await screen.findByText(/Hatchdoor could not reach the vault/);
+
+    // The revision moves for any note, and when the stream reconnects after
+    // the very drop that failed the save. This note is as it was on disk.
+    setRevision(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(
+      screen.queryByText(
+        /This note changed on disk while your edit was waiting to save/,
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
+  });
+
+  it("says Unsaved beside Save once the Source text differs from the note (#844)", async () => {
+    mockVault("First paragraph.\n");
+    renderNote("vault-1", { vaults: [] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    const source = await screen.findByRole("textbox");
+    expect(screen.queryByText("Unsaved")).not.toBeInTheDocument();
+
+    fireEvent.change(source, { target: { value: "First paragraph, more.\n" } });
+    expect(await screen.findByText("Unsaved")).toBeInTheDocument();
+  });
+
+  it("does not warn in Source when another note moved the revision (#844)", async () => {
+    mockVault("First paragraph.\n");
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    await screen.findByRole("textbox");
+
+    // The revision counts every change in the collection. This note still
+    // holds what the editor opened on, so there is nothing to warn about.
+    setRevision(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(
+      screen.queryByText(/This note changed on disk while you were editing/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("warns in Source when the open note itself changed on disk", async () => {
+    mockVault("First paragraph.\n");
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    await screen.findByRole("textbox");
+
+    mockVault("Rewritten elsewhere.\n", "hash-elsewhere");
+    setRevision(2);
+
+    expect(
+      await screen.findByText(
+        /This note changed on disk while you were editing/,
+      ),
+    ).toBeInTheDocument();
   });
 
   it("holds off the service-worker reload until the edit is saved", async () => {
@@ -1861,8 +1983,67 @@ describe("NotePage reading chrome (#530)", () => {
 
     renderNote(vaultId);
 
+    // Editable in place: a click puts the caret in the note and E types
+    // there, so the hint would promise a key that does something else (#844).
     const edit = await screen.findByRole("button", { name: "Source" });
-    expect(edit.querySelector(".shortcut-hint")).toHaveTextContent("E");
+    expect(edit.querySelector(".shortcut-hint")).toBeNull();
+
+    // The Reading view takes no typing, so the key always works there.
+    fireEvent.click(screen.getByRole("button", { name: "Reading" }));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Source" })
+          .querySelector(".shortcut-hint"),
+      ).toHaveTextContent("E"),
+    );
+  });
+
+  it("says Read-only where the view switch would be, on a Vault that takes no writes (#844)", async () => {
+    const vaultId = "vault-1";
+    mockNote(vaultId, async () =>
+      jsonResponse({ vault_id: vaultId, results: [] }),
+    );
+
+    renderNote(vaultId, { writeEnabled: false, readOnlyVault: true });
+
+    expect(await screen.findByText("Read-only")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+  });
+
+  it("names all three views in one switch and presses the one showing (#844)", async () => {
+    const vaultId = "vault-1";
+    mockNote(vaultId, async () =>
+      jsonResponse({ vault_id: vaultId, results: [] }),
+    );
+
+    renderNote(vaultId);
+
+    const group = await screen.findByRole("group", { name: "View" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Editing", "Reading", "Source"]);
+    const editing = within(group).getByRole("button", { name: "Editing" });
+    const reading = within(group).getByRole("button", { name: "Reading" });
+    expect(editing).toHaveAttribute("aria-pressed", "true");
+    expect(reading).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(reading);
+    await waitFor(() =>
+      expect(reading).toHaveAttribute("aria-pressed", "true"),
+    );
+    expect(editing).toHaveAttribute("aria-pressed", "false");
+
+    // Pressing the view that is showing keeps it: it used to flip back.
+    fireEvent.click(reading);
+    expect(reading).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(editing);
+    await waitFor(() =>
+      expect(editing).toHaveAttribute("aria-pressed", "true"),
+    );
   });
 
   it("leaves the shortcut hint off the Source button on a phone", async () => {
@@ -2383,7 +2564,12 @@ describe("NotePage note width (#698)", () => {
       serveNote("vault-1");
       renderNote("vault-1", { noteWidth });
       fireEvent.click(await screen.findByRole("button", { name: "Reading" }));
-      await screen.findByRole("button", { name: "Editing" });
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Reading" })).toHaveAttribute(
+          "aria-pressed",
+          "true",
+        ),
+      );
       expect(layout()).toHaveAttribute("data-note-width", noteWidth);
       fireEvent.click(screen.getByRole("button", { name: "Source" }));
       await screen.findByRole("textbox");

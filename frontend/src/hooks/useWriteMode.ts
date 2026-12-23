@@ -38,6 +38,11 @@ function swapWarningKey(vaultId: VaultId): string {
  * connection mid-edit) keeps the answer already held rather than tearing an
  * open editor down over a transient fault; a refusal still switches it off.
  */
+/** Said once per Vault that takes no writes; the note's "Read-only" badge
+ * keeps saying it after the notice is closed. */
+export const READ_ONLY_VAULT_MESSAGE =
+  "This Vault is read-only here. You can read and search its notes, but not change them.";
+
 export function useWriteMode(
   vaultId: VaultId | undefined,
   {
@@ -52,6 +57,14 @@ export function useWriteMode(
     swapShown: boolean;
   } | null>(null);
   const dismissedSwaps = useRef(new Set<VaultId>());
+  // A Vault that takes no writes explains itself in its warnings, and every
+  // re-read brought a dismissed explanation back, on each note opened (#844).
+  // Once dismissed it stays away for that Vault until the page is reloaded:
+  // the note's Read-only badge keeps the fact in view. A warning on a Vault
+  // that does take writes ("Unauthenticated writes") is a risk, not a
+  // state, and keeps coming back as before.
+  const dismissedMessages = useRef(new Set<string>());
+  const [answeredFor, setAnsweredFor] = useState<VaultId | undefined>();
   const [writeNotice, setWriteNotice] = useState<string | null>(null);
   const [recheckId, setRecheckId] = useState(0);
   // The Vault the held answer belongs to: a read for a different Vault is a
@@ -77,9 +90,25 @@ export function useWriteMode(
         if (!cancelled) {
           answeredVaultRef.current = vaultId;
           setServerWriteEnabled(Boolean(capabilities.enabled));
-          const messages = Array.isArray(capabilities.warnings)
+          setAnsweredFor(vaultId);
+          // A Vault that takes no writes: the server's sentences for it
+          // ("Vault path is not writable; browser write features are
+          // disabled.", "...do not allow mutation.") name the mechanism, not
+          // what the reader can do. One plain sentence stands in for them
+          // (#844).
+          const served = Array.isArray(capabilities.warnings)
             ? capabilities.warnings
             : [];
+          const messages = (
+            capabilities.enabled || served.length === 0
+              ? served
+              : [READ_ONLY_VAULT_MESSAGE]
+          ).map((message) =>
+            !capabilities.enabled &&
+            dismissedMessages.current.has(`${vaultId}\n${message}`)
+              ? null
+              : message,
+          );
           const swapIndex = capabilities.atomic_swap_warning_index;
           const hasSwapWarning =
             capabilities.atomic_compare_and_swap === false &&
@@ -92,10 +121,10 @@ export function useWriteMode(
             safeGetItem(swapWarningKey(vaultId)) === "1";
           setWarnings({
             vaultId,
-            messages:
-              hasSwapWarning && dismissed
-                ? messages.filter((_, index) => index !== swapIndex)
-                : messages,
+            messages: (hasSwapWarning && dismissed
+              ? messages.filter((_, index) => index !== swapIndex)
+              : messages
+            ).filter((message): message is string => message !== null),
             swapShown: hasSwapWarning && !dismissed,
           });
         }
@@ -104,6 +133,7 @@ export function useWriteMode(
           return;
         }
         answeredVaultRef.current = undefined;
+        setAnsweredFor(undefined);
         setServerWriteEnabled(false);
         setWarnings(null);
       }
@@ -121,11 +151,24 @@ export function useWriteMode(
       dismissedSwaps.current.add(visibleWarnings.vaultId);
       safeSetItem(swapWarningKey(visibleWarnings.vaultId), "1");
     }
+    if (visibleWarnings && !serverWriteEnabled) {
+      for (const message of visibleWarnings.messages) {
+        dismissedMessages.current.add(`${visibleWarnings.vaultId}\n${message}`);
+      }
+    }
     setWarnings(null);
   }
 
   return {
     writeEnabled: serverWriteEnabled && !demoMode,
+    /** The server has answered for this Vault and refused writing: a
+     * standing fact, where `writeEnabled` is also false while the answer is
+     * still on its way. */
+    writeRefused:
+      !demoMode &&
+      vaultId !== undefined &&
+      answeredFor === vaultId &&
+      !serverWriteEnabled,
     writeWarnings: visibleWarnings?.messages ?? [],
     dismissWarnings,
     writeNotice,

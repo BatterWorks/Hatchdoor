@@ -97,6 +97,47 @@ describe("SearchDialog", () => {
     fireEvent.click(getByRole("button", { name: "Keyword" }));
     expect(props.onIncludeContentChange).toHaveBeenCalledWith(true);
   });
+
+  const hit = (slug: string): SearchResult => ({
+    vault_id: "vault-1",
+    chunk_id: slug.length,
+    note_slug: slug,
+    note_title: slug,
+    note_path: `Notes/${slug}`,
+    heading_path: null,
+    content: `plan in ${slug}`,
+    score: 0.9,
+    layer: null,
+    outbound_links: [],
+  });
+
+  it("opens the first result on Enter in the search field (#844)", () => {
+    const { props } = renderDialog({
+      results: [hit("first"), hit("second")],
+    });
+
+    fireEvent.keyDown(screen.getByPlaceholderText("Search notes…"), {
+      key: "Enter",
+    });
+
+    expect(props.onSelect).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: "first" }),
+    );
+  });
+
+  it("does not open a result on Enter while a search is still running", () => {
+    const { props } = renderDialog({
+      loading: true,
+      results: [hit("stale")],
+    });
+
+    fireEvent.keyDown(screen.getByPlaceholderText("Search notes…"), {
+      key: "Enter",
+    });
+
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
 });
 
 function resultFor(
@@ -230,7 +271,9 @@ describe("SearchDialog tells the truth about a partial read (#141)", () => {
     expect(container.querySelector(".state-block.error")).not.toBeNull();
     expect(screen.getByText("Nothing Found")).toBeInTheDocument();
     expect(
-      screen.getByText(`${missing[0]} and ${missing[1]} did not answer.`),
+      screen.getByText(
+        `No note matched in the Vaults that answered. ${missing[0]} and ${missing[1]} did not answer.`,
+      ),
     ).toBeInTheDocument();
   });
 

@@ -1,7 +1,7 @@
 import { Link } from "react-router-dom";
 
 import { SideHead } from "../components/Explorer";
-import { UiButton, VaultPrefix } from "../components/ui";
+import { ShortcutKeys, UiButton, VaultPrefix } from "../components/ui";
 import {
   ALL_SIDEBAR_SECTIONS,
   formatWhen,
@@ -72,8 +72,14 @@ export function HomePage({
   // A count is only stated once every Vault in scope has reported one;
   // "0 notes" over a Vault still indexing would be a claim the shell cannot
   // make (#333).
+  const answering = inScope.filter(
+    (vault) => vault.activation === "active",
+  ).length;
   const summary = [
     `${inScope.length} ${inScope.length === 1 ? "Vault" : "Vaults"}`,
+    // Beside a bar that says "5 of 8 answering", a bare "8 Vaults" read as
+    // if all eight were there (#844).
+    answering < inScope.length ? `${answering} answering` : null,
     counted.length === inScope.length && inScope.length > 0
       ? `${noteTotal} ${noteTotal === 1 ? "note" : "notes"}`
       : null,
@@ -122,7 +128,7 @@ export function HomePage({
           <UiButton className="close-note" onClick={onOpenSearch}>
             Search
             <span className="shortcut-hint" aria-hidden="true">
-              ⌘K
+              <ShortcutKeys keys="K" />
             </span>
           </UiButton>
         </div>
@@ -134,6 +140,7 @@ export function HomePage({
             label="Changed on disk"
             rows={changed}
             vaults={vaults}
+            scope={scope}
             empty="Nothing has changed on disk yet."
           />
         ) : null}
@@ -142,6 +149,7 @@ export function HomePage({
             label="Recently viewed"
             rows={recent}
             vaults={vaults}
+            scope={scope}
             empty="Notes you open show up here. Pick one from the explorer, or search."
           />
         ) : null}
@@ -156,14 +164,18 @@ function HomeList({
   label,
   rows,
   vaults,
+  scope,
   empty,
 }: {
   label: string;
   rows: HomeRow[];
   vaults: VaultSummary[];
+  scope: VaultScope;
   empty: string;
 }) {
-  const showVaultPrefix = vaults.length > 1;
+  // Narrowed to one Vault, every row is from it: the name on each row said
+  // nothing and took the width the title needed, most of it on a phone (#844).
+  const showVaultPrefix = vaults.length > 1 && scope === "all";
   const vaultNameOf = (vaultId: VaultId) =>
     vaults.find((vault) => vault.vault_id === vaultId)?.name ?? vaultId;
   return (
@@ -189,6 +201,13 @@ function HomeList({
           ))}
         </ul>
       )}
+      {/* The head counts the whole list; say so when fewer rows show, or
+          "25" over six rows reads as a fault (#844). */}
+      {rows.length > HOME_ROWS ? (
+        <p className="home-more">
+          The {HOME_ROWS} most recent of {rows.length}.
+        </p>
+      ) : null}
     </section>
   );
 }

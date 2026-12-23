@@ -120,6 +120,16 @@
   font: inherit;
 }
 
+/* A text link in a sentence cannot grow to 44px without opening the lines
+   around it, so on a touch screen its tap area grows instead: the padding
+   takes taps and the negative margin gives the space back (#844). */
+@media (pointer: coarse) {
+  .settings-link {
+    padding: 0.75rem 0.25rem;
+    margin: -0.75rem -0.25rem;
+  }
+}
+
 .settings-notice {
   border: 1px solid var(--rule-strong);
   background: var(--paper-2);
@@ -160,7 +170,9 @@
 
 .settings-index {
   position: sticky;
-  top: 1rem;
+  /* Flush with where the list starts: an offset here moved the whole list
+     down by that much whenever a page was long enough to scroll (#844). */
+  top: 0;
   border-right: 1px solid var(--rule);
   padding-right: 1rem;
 }
@@ -239,6 +251,8 @@
   margin: 0 0 1.3rem;
   font-size: 0.88rem;
   line-height: 1.5;
+  /* The sentence can end in a long path, which ran past a phone's edge. */
+  overflow-wrap: anywhere;
 }
 .settings-vault-detail .settings-sec-actions {
   justify-content: flex-end;
@@ -814,7 +828,10 @@
 
 .settings-plaque-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  /* Both columns may shrink: a long repository address in the second one
+     never wrapped, and on a phone it pushed the whole page 70px wider than
+     the screen (#844). */
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   gap: 1rem;
   align-items: baseline;
   border-bottom: 1px solid var(--rule);
@@ -839,6 +856,8 @@
   margin: 0;
   font-family: var(--font-mono);
   font-size: 0.8rem;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .settings-plaque-why {
@@ -1291,4 +1310,42 @@
     "wdth" 92,
     "wght" 620;
   font-size: 0.95rem;
+}
+
+/* On a touch screen the tapped controls hold the 44px floor the design
+   system sets for mobile, and a field's text is 16px so iOS does not zoom
+   the page when it takes focus (#844). */
+@media (pointer: coarse) {
+  .settings-index-item,
+  .settings-btn,
+  .settings-toggle,
+  .settings-segmented button {
+    min-height: 2.75rem;
+  }
+
+  .settings-input {
+    min-height: 2.75rem;
+    font-size: 1rem;
+  }
+
+  /* Spelled as its own rule is, which sets a shorter row than the server
+     sections' and would otherwise win. */
+  .settings-index .settings-vault-index-item {
+    min-height: 2.75rem;
+    align-items: center;
+  }
+}
+
+/* The opened page is scrolled to on a narrow screen: leave air above its
+   heading, which sat hard against the bar over it (#844). */
+.settings-main {
+  scroll-margin-top: 1rem;
+}
+
+/* "Try again" beside a Vault's condition was 24px tall under a thumb. */
+@media (pointer: coarse) {
+  .settings-mini {
+    min-height: 2.75rem;
+    padding-inline: 0.8rem;
+  }
 }
