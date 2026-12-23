@@ -22,6 +22,24 @@ Narrowing to one Vault while you are reading a note takes you with it: the note 
 
 If the Vault you narrowed to is paused, stops working or is disconnected (from Settings, another tab or an agent), the selector goes back to **All Vaults** by itself and a notice in the bottom corner says why.
 
+## Find your place in the sidebar
+
+The sidebar shows the note you have open. Opening one from search, a link, the home page or anywhere else unfolds its Vault and its folders, and scrolls its row into view. One Vault is unfolded at a time, so the one that was open folds. You can fold the Vault or a folder again while you read; it stays folded until you open another note. With the app narrowed to one Vault, a note from another Vault has no row until you go back to **All Vaults**.
+
+From the keyboard, press `Tab` until you reach the folder tree. It takes you to the open note when its row is showing, otherwise to the row you used last, or to the first one. From there:
+
+| Key | What it does |
+| --- | --- |
+| `↓` / `↑` | Next or previous row |
+| `→` | Opens a closed folder, or steps into an open one |
+| `←` | Closes an open folder, or steps out to the folder around it |
+| `Home` / `End` | First or last row |
+| `Enter` | Opens the note, opens or closes the folder, or downloads the canvas |
+| `Space` | Opens or closes the folder |
+| `Tab` | On a folder, goes to its **+** button for a new note there; otherwise leaves the tree |
+
+Moving around never opens a note: that waits until you press `Enter`.
+
 ## Search
 
 Select **Search** in the top bar, or press `/` anywhere outside a text field.

@@ -680,7 +680,7 @@ a.vault-accordion-head.is-link .side-caret {
   margin: 0;
 }
 
-.folder-item summary {
+.folder-row {
   display: flex;
   align-items: center;
   gap: 0.55rem;
@@ -694,21 +694,14 @@ a.vault-accordion-head.is-link .side-caret {
   cursor: pointer;
   text-decoration: none;
   line-height: 1.35;
-  list-style: none;
   min-height: unset;
   border-radius: 0;
-}
-
-.folder-item summary::-webkit-details-marker {
-  display: none;
-}
-
-.folder-item summary::marker {
-  content: "";
+  /* A second quick click folds the row again; it never selects its name. */
+  user-select: none;
 }
 
 /* Caret triangle */
-.folder-item summary::before {
+.folder-row::before {
   content: "";
   display: block;
   width: 6px;
@@ -719,13 +712,13 @@ a.vault-accordion-head.is-link .side-caret {
   flex: 0 0 auto;
 }
 
-.folder-item details[open] > summary::before {
+.folder-row[aria-expanded="true"]::before {
   transform: rotate(90deg);
   background: var(--hot);
 }
 
 @media (hover: hover) {
-  .folder-item summary:hover {
+  .folder-row:hover {
     color: var(--ink);
     background: var(--paper-2);
   }
@@ -733,7 +726,7 @@ a.vault-accordion-head.is-link .side-caret {
 
 /* The ring every other row shows; a folder row drew the browser's own thin
    outline instead (#844). Inside the row, which the scrolling nav clips. */
-.folder-item summary:focus-visible,
+.folder-row:focus-visible,
 .folder-new-note:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: -2px;
@@ -808,7 +801,7 @@ a.vault-accordion-head.is-link .side-caret {
     margin-bottom: 0;
   }
 
-  .folder-item summary,
+  .folder-row,
   .tree .note-link {
     min-height: 2.75rem;
   }

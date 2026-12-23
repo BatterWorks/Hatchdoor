@@ -4794,7 +4794,11 @@ accordion under `all`: pure derivation for the landing default (the open
 note's own Vault, else the last persisted, else nothing), the unavailable-
 Vault unfold gate, the `LAST_UNFOLDED_VAULT_KEY` persistence pair, and the
 per-Vault namespacing of the shared `expandedFolders` record the accordion's
-folder-open memory needs. `vaultFolderUpdate` lifts a Vault tree's folder
+folder-open memory needs. After landing, `ExplorerPane` unfolds the Vault of
+each note as it opens, once per note, so a Vault folded by hand stays
+folded until another note opens, a visit to Settings, Statistics or the graph
+included (#847); a note of another Vault opened in a
+narrowed scope is unfolded when the scope widens. `vaultFolderUpdate` lifts a Vault tree's folder
 update to that whole record, reading the Vault's slice from the record it is
 applied to rather than from a render's snapshot (#305). Unfolding a Vault never calls `setScope`, same
 invariant as the Scope zone's own narrow-scope call being the only one.
@@ -5166,6 +5170,10 @@ checks.
 - `frontend/src/components/Explorer.tsx`
 - `frontend/src/components/ChangesPanel.tsx`
 - `frontend/src/hooks/useVaultTree.ts`
+- `frontend/src/hooks/useTreeKeys.ts`
+- `frontend/src/hooks/useRevealOpenNote.ts`
+- `frontend/src/hooks/useTreeMemory.ts`
+- `frontend/src/lib/treeRows.ts`
 - `frontend/src/lib/folderPaths.ts`
 - `frontend/src/lib/noteCandidates.ts`
 - `frontend/src/lib/notePath.ts`
@@ -5173,7 +5181,9 @@ checks.
 - `frontend/src/styles/layout-explorer.css`
 
 **Public contract:** `useVaultTree`, explorer tree/list components, derived
-folder paths, and flattened note candidates. Since #192 the tree route sends
+folder paths, flattened note candidates, and the two hooks
+`app/ExplorerPane.tsx` calls for the tree it composes, `useTreeMemory` and
+`useRevealOpenNote` (#847). Since #192 the tree route sends
 notes without a `vault_id` — the tree they hang from carries it — so
 `lib/vaultTrees.ts` stamps each note with its Vault as the response is parsed,
 before `useVaultTree` merges or flattens the trees and the grouping is gone.
@@ -5220,19 +5230,37 @@ answer can never land after the narrowed one that replaced it (#334).
 matching it is not a reload. A read still open is awaited before that
 comparison, because the discovery revision lands while the very first tree
 read is in flight and there would otherwise be nothing to compare against. A
-collapsed folder renders none of its children — the browser hides a closed
-`<details>`' content anyway, so mounting a row per note bought DOM and render
-time and nothing else; the cost is that find-in-page no longer reaches a note
-inside a collapsed folder. A folder's children also mount whenever its own
-`<details>` last reported itself open, so it can never show open and empty
-(#305). `FolderTree`'s and `ExplorerPane`'s `onExpandedFoldersChange` carry an
+collapsed folder renders none of its children, so a whole Vault costs a
+handful of rows rather than one per note; the cost is that find-in-page does
+not reach a note inside a collapsed folder.
+
+`FolderTree` is a `role="tree"` (#847). A folder is a `.folder-row` and a note
+or file a `.note-link`, each a `role="treeitem"` with its `aria-level`, and a
+folder's rows sit in a `role="group"` right after it. `useTreeKeys` works from
+that markup: it moves focus with the arrows, Home and End, toggles a folder
+with Enter or Space, and leaves a note or file to the browser's own link. Every row renders with
+`tabIndex={-1}` and the hook puts the tree's one Tab stop straight on the
+element (and on that folder row's `+` button), so a key press renders nothing; a row's `data-row-key` is how it finds
+the last row used. The Vault heads of the accordion are buttons outside the
+tree. `NoteNode` and `FileNode` are memoised, which is what keeps a folder's
+toggle quick with thousands of rows open.
+
+`lib/treeRows.ts` finds the open note's row (its `aria-current="page"`) and
+scrolls it into view by setting `.explorer-nav`'s own position, never with
+`scrollIntoView`, which would move the page to reach a closed phone drawer.
+`useRevealOpenNote` does that once per opened note, after the sidebar's lists
+have loaded, once more when Recently viewed takes that note in if the reader
+has not scrolled, and each time the drawer opens. A save also hands over a new
+Recently viewed list and must not scroll. It never moves focus. `App.tsx`
+restores the stored scroll position in a layout effect so that this comes
+after it.
+
+`FolderTree`'s and `ExplorerPane`'s `onExpandedFoldersChange` carry an
 `ExpandedFoldersUpdate`, a function of the previous record rather than a whole
 next record, and the accordion applies its per-Vault namespacing inside it
-through `app/vaultAccordion.ts`'s `vaultFolderUpdate`:
-React dispatches `toggle` through every ancestor `<details>`, so several
-folders can write in one batch, and each write has to see the others. A
-`FolderNode` ignores a toggle whose target is not its own element.
-Showing the open note's folders is temporary and never written to the record (#365). A `FolderNode` saves a toggle only when the element disagrees with its own `open` prop, which means the reader clicked it. `FolderTree` remembers the folders the reader closed above the open note for that note alone, so a note's folders close again when the reader moves on and reopen for a later note inside them. The tree read's own `partial` (`treePartial`)
+through `app/vaultAccordion.ts`'s `vaultFolderUpdate`, so writes from several
+folders in one batch each see the others (#305).
+Showing the open note's folders is temporary and never written to the record (#365); only the reader's own toggle is. `useTreeMemory` remembers the folders the reader closed above the open note for that note alone, and they win over the record, so a note's folders close again when the reader moves on and reopen for a later note inside them. `app/ExplorerPane.tsx` holds it, with the last row used in each tree, because `FolderTree` unmounts when its Vault folds or the scope changes (#847). The tree read's own `partial` (`treePartial`)
 and the Vaults it left out (`treeMissingVaults`) reach `app/ExplorerPane.tsx`
 (#334): a trailing `.explorer-tree-partial` warn-ink line under the tree
 names them, an unfolded accordion Vault the read left out says it did not
@@ -5271,9 +5299,10 @@ tree/recent/event endpoints.
 
 **Validation:** folder/note-candidate/state comparison tests and affected App
 navigation tests; `components/Explorer.test.tsx` covers nested folder
-open/close, the active note's ancestors, and the open-but-empty invariant
+open/close and the active note's ancestors
 (#305), plus the note's folders shown without being saved and the reader's close above the open note lasting until the note changes (#365); `app/ExplorerPane.test.tsx` covers the tree and list
 components in composition, including the single-active-highlight invariant and the accordion's namespaced record staying empty for a shown note while a reader's close is saved under the Vault's key (#365).
+`components/Explorer.keyboard.test.tsx` covers the keys, the Tab stop and the tree's roles, `lib/treeRows.test.ts` the scrolling, and `app/ExplorerPane.openNote.test.tsx` the accordion and the scroll following the open note (#847). Layout and the accessibility tree itself need a browser.
 `hooks/useVaultTree.test.ts` covers the `/recent` read's partiality at three
 and eight Vaults, the tree read's partiality, a failed `/recent` read, a
 superseded `all` read answering after the narrowed one (#334), and the 25-row `/recent` read (#341); `app/ExplorerPane.test.tsx` covers the panel's fifteen rows, `and N more` line and head count (#341).

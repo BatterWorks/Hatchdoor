@@ -204,7 +204,7 @@ describe("client audit launch contracts", () => {
       /@media\s*\(hover:\s*hover\)\s*{[^}]*\.note-link:hover/s,
     );
     expect(explorerCss).toMatch(
-      /@media\s*\(hover:\s*hover\)\s*{[^}]*\.folder-item summary:hover/s,
+      /@media\s*\(hover:\s*hover\)\s*{[^}]*\.folder-row:hover/s,
     );
     expect(searchCss).toMatch(
       /@media\s*\(hover:\s*hover\)\s*{[^}]*\.search-result--primary:hover/s,
