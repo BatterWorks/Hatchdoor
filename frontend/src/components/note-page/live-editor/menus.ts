@@ -115,7 +115,7 @@ function wikiSource(
   candidates: () => ExplorerNote[],
   formatNoteLink: (note: ExplorerNote) => string,
 ) {
-  return (context: CompletionContext): CompletionResult | null => {
+  const source = (context: CompletionContext): CompletionResult | null => {
     const match = context.matchBefore(/\[\[([^\]]*)$/);
     if (!match) {
       return null;
@@ -138,22 +138,35 @@ function wikiSource(
           });
         },
       }));
-    return { from: match.from + 2, to: context.pos, options, filter: false };
+    return {
+      from: match.from + 2,
+      to: context.pos,
+      options,
+      filter: false,
+      // Without this the list waits a moment after each key, open but taking
+      // no Enter, and a quick one split the line (#855).
+      update: (_current, _from, _to, next) => source(next),
+    };
   };
+  return source;
 }
 
 export function completionMenus(
   candidates: () => ExplorerNote[],
   formatNoteLink: (note: ExplorerNote) => string,
 ): Extension {
+  const links = wikiSource(candidates, formatNoteLink);
   return [
     autocompletion({
       activateOnTyping: true,
       icons: false,
       // The list-continuation keymap binds Enter ahead of the completion's,
-      // so the completion keys go in at the top instead.
+      // so the completion keys go in at the top instead. The inline preview
+      // binds it there too, so the editor lists these menus before it.
       defaultKeymap: false,
-      override: [slashSource, wikiSource(candidates, formatNoteLink)],
+      // One source for both menus. With two, each key puts the idle one back
+      // to waiting, and an open list takes no Enter while any source waits.
+      override: [(context) => slashSource(context) ?? links(context)],
     }),
     Prec.highest(keymap.of(completionKeymap)),
   ];

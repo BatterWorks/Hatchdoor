@@ -63,6 +63,10 @@ import { copyText } from "./lib/clipboard";
 import { NoteActionsDialog } from "./components/NoteActionsDialog";
 import { WriteNotice } from "./components/WriteNotice";
 import { NotePage } from "./components/NotePage";
+import type {
+  NotePlace,
+  NotePlaceHandle,
+} from "./components/note-page/live-editor/place";
 import { SignInPrompt } from "./components/SignInPrompt";
 import { TokenPrompt } from "./components/TokenPrompt";
 import { GraphPage } from "./components/graph/GraphPage";
@@ -363,39 +367,87 @@ function VaultWorkspace({
   // following a link from deep in a long note and pressing Back landed at
   // the top. Each history entry's position is kept for the session.
   const notePaneRef = useRef<HTMLElement | null>(null);
-  const paneScrollByEntryRef = useRef(new Map<string, number>());
+  // In Editing a pixel is not a place, since the editor estimates the height
+  // of what it has not drawn, so the note page names the place there (#855).
+  const paneScrollByEntryRef = useRef(
+    new Map<string, { top: number; place: NotePlace | null }>(),
+  );
+  const notePlaceRef = useRef<NotePlaceHandle | null>(null);
+  const returningRef = useRef(false);
   const navigationType = useNavigationType();
-  useEffect(() => {
+  // Layout effects, so that an entry is let go of in the commit that leaves it:
+  // a frame later the next note, often shorter, has scrolled the pane, and that
+  // was remembered as this entry's position (#855).
+  useLayoutEffect(() => {
     const pane = notePaneRef.current;
     if (!pane) {
       return;
     }
     const entry = location.key;
+    const positions = paneScrollByEntryRef.current;
+    let frame = 0;
     const remember = () => {
-      paneScrollByEntryRef.current.set(entry, pane.scrollTop);
+      // The page is short while a note loads, which scrolls the pane too.
+      if (returningRef.current) {
+        return;
+      }
+      const position = {
+        top: pane.scrollTop,
+        place: positions.get(entry)?.place ?? null,
+      };
+      positions.set(entry, position);
+      // The editor draws and measures what came into view after this event.
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        position.place = notePlaceRef.current?.read() ?? null;
+      });
     };
     pane.addEventListener("scroll", remember, { passive: true });
-    return () => pane.removeEventListener("scroll", remember);
+    return () => {
+      cancelAnimationFrame(frame);
+      pane.removeEventListener("scroll", remember);
+    };
   }, [location.key]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pane = notePaneRef.current;
-    const target = paneScrollByEntryRef.current.get(location.key);
+    const saved = paneScrollByEntryRef.current.get(location.key);
     // A heading in the address has its own jump, which wins.
-    if (navigationType !== "POP" || !pane || !target || location.hash) {
+    if (navigationType !== "POP" || !pane || !saved?.top || location.hash) {
       return;
     }
+    const { top: target, place } = saved;
     // The note is read after the route changes, so the pane is not yet tall
     // enough to scroll there: wait for it, for two seconds at most, and give
-    // up the moment the reader scrolls or types.
-    const deadline = performance.now() + 2000;
+    // up the moment the reader scrolls, taps or types.
+    let deadline = performance.now() + 2000;
+    let arrived = false;
     let frame = 0;
+    returningRef.current = true;
     const stop = () => {
+      returningRef.current = false;
       cancelAnimationFrame(frame);
       pane.removeEventListener("wheel", stop);
       pane.removeEventListener("touchstart", stop);
-      window.removeEventListener("keydown", stop);
+      window.removeEventListener("pointerdown", stop, true);
+      window.removeEventListener("keydown", stop, true);
     };
     const attempt = () => {
+      const editor = place && notePlaceRef.current?.returnTo(place);
+      // A place is reached in the frame the editor appears in, however long
+      // the note took to load. It is then held for the two seconds in which
+      // pictures and diagrams above it find their height.
+      if (editor === "loading" || (editor === "there" && !arrived)) {
+        arrived = editor === "there";
+        deadline = performance.now() + 2000;
+      }
+      if (editor === "loading" || editor === "there") {
+        if (performance.now() > deadline) {
+          stop();
+          return;
+        }
+        frame = requestAnimationFrame(attempt);
+        return;
+      }
       const reachable = pane.scrollHeight - pane.clientHeight >= target;
       const late = performance.now() > deadline;
       // Home never grows back to a place its list was too long for: a change
@@ -412,7 +464,9 @@ function VaultWorkspace({
     };
     pane.addEventListener("wheel", stop, { passive: true });
     pane.addEventListener("touchstart", stop, { passive: true });
-    window.addEventListener("keydown", stop);
+    // Capture: the editor keeps some of its presses to itself.
+    window.addEventListener("pointerdown", stop, true);
+    window.addEventListener("keydown", stop, true);
     frame = requestAnimationFrame(attempt);
     return stop;
     // Runs once per history entry; `location.hash` belongs to that entry.
@@ -1301,6 +1355,7 @@ function VaultWorkspace({
                     demoMode={demoMode}
                     noteCandidates={noteCandidates}
                     vaults={vaults}
+                    placeRef={notePlaceRef}
                   />
                 )
               }

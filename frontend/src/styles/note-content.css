@@ -1609,6 +1609,9 @@
   background: var(--highlight);
   color: var(--ink);
 }
+.live-editor .search-hit.active-hit {
+  background: var(--highlight-active);
+}
 
 /* The floating toolbar over a selection (desktop only). Ink on paper
    inverted, like the topbar menu, so it reads as a control over the text.

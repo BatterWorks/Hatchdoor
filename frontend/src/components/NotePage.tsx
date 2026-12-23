@@ -2,10 +2,12 @@ import { createPortal } from "react-dom";
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type Ref,
 } from "react";
 
 import ReactMarkdown from "react-markdown";
@@ -80,6 +82,7 @@ import {
   LiveEditor,
   type LiveEditorHandle,
 } from "./note-page/live-editor/LiveEditor";
+import type { NotePlaceHandle } from "./note-page/live-editor/place";
 import {
   createNoteLinkResolver,
   wikilinkLabel,
@@ -254,6 +257,7 @@ export function NotePage({
   noteCandidates = [],
   vaults,
   noteWidth = DEFAULT_NOTE_WIDTH,
+  placeRef,
 }: {
   onActiveNoteChange: (meta: ActiveNoteMeta | null) => void;
   /** The open note's headings as the table of contents lists them (#530),
@@ -292,6 +296,8 @@ export function NotePage({
   /** The Layout setting's cap on the note column (#698), drawn by
    * `note-content.css` from `data-note-width`. */
   noteWidth?: NoteWidth;
+  /** Where the reader is in the live editor, for Back and Forward (#855). */
+  placeRef?: Ref<NotePlaceHandle>;
 }) {
   const params = useParams<{ vaultId: string; slug: string }>();
   const location = useLocation();
@@ -1103,6 +1109,34 @@ export function NotePage({
   useEffect(() => {
     setTailArmed(false);
   }, [note?.slug]);
+
+  useImperativeHandle(
+    placeRef,
+    () => ({
+      read: () => {
+        const place =
+          noteLoadedForRef.current === currentNoteKeyRef.current
+            ? liveEditorRef.current?.place()
+            : null;
+        return place ? { ...place, tail: tailArmed } : null;
+      },
+      returnTo: (place) => {
+        // The page can still hold the note that was left.
+        if (noteLoadedForRef.current !== currentNoteKeyRef.current) {
+          return error ? "no-editor" : "loading";
+        }
+        if (!liveEditorRef.current) {
+          return "no-editor";
+        }
+        if (place.tail) {
+          setTailArmed(true);
+        }
+        liveEditorRef.current.returnTo(place);
+        return "there";
+      },
+    }),
+    [error, tailArmed],
+  );
 
   // The space has to be in the DOM before the scroll, or the jump clamps short.
   // In the editor a heading is a line, not an element, so the editor scrolls.
@@ -2652,6 +2686,7 @@ export function NotePage({
                 ref={liveEditorRef}
                 value={splitBody(note.content).body}
                 searchQuery={searchQuery}
+                currentHit={activeSearchHit}
                 touch={isCoarsePointer()}
                 noteCandidates={vaultNoteCandidates}
                 formatNoteLink={formatNoteLink}

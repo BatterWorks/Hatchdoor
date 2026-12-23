@@ -1,14 +1,30 @@
 // Marks the words of a `?q=` search query inside the editor, the way the
 // rendered page marks them with `mark.search-hit`, so arriving from search
 // lands on the same highlights whichever view the note opens in.
+//
+// The current match is a mark too, never a selection: the inline preview shows
+// the raw Markdown of whatever is selected, so stepping to a match inside a
+// link used to undo the link (#855).
 
-import { Compartment, type Extension } from "@codemirror/state";
 import {
-  Decoration,
-  EditorView,
-  MatchDecorator,
-  ViewPlugin,
-} from "@codemirror/view";
+  Prec,
+  StateEffect,
+  StateField,
+  type EditorState,
+  type Extension,
+} from "@codemirror/state";
+import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
+
+import {
+  caretTouches,
+  focusChanged,
+  focusField,
+  treeGrew,
+  treeSoFar,
+} from "./focusState";
+import { isImageTarget } from "./imageWidgets";
+import { isPdfTarget } from "./renderedBlocks";
 
 export type SearchHit = { from: number; to: number };
 
@@ -36,40 +52,142 @@ export function findSearchHits(doc: string, query: string): SearchHit[] {
   return hits;
 }
 
-const hitMark = Decoration.mark({ class: "search-hit" });
+const WIKILINK = /\[\[([^\]\r\n|]+)(\|[^\]\r\n]+)?\]\]/g;
+const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
 
-function highlightPlugin(query: string): Extension {
-  const regexp = queryRegExp(query);
-  if (!regexp) {
-    return [];
+/**
+ * The link whose drawing leaves `hit` out: a match in the target of a link,
+ * which shows only its text, or anywhere in a `[[Note]]`, which shows the
+ * note's title in place of what is written.
+ */
+function linkHiding(state: EditorState, hit: SearchHit): SearchHit | null {
+  let link: SyntaxNode | null = null;
+  for (
+    let node: SyntaxNode | null = treeSoFar(state).resolveInner(hit.from, 1);
+    node;
+    node = node.parent
+  ) {
+    if (CODE.has(node.name)) {
+      return null;
+    }
+    if (node.name === "Link" && node.getChild("URL")) {
+      link = node;
+    }
   }
-  const decorator = new MatchDecorator({
-    regexp,
-    decoration: () => hitMark,
-  });
-  return ViewPlugin.define(
-    (view) => ({
-      decorations: decorator.createDeco(view),
-      update(update) {
-        this.decorations = decorator.updateDeco(update, this.decorations);
-      },
-    }),
-    { decorations: (plugin) => plugin.decorations },
-  );
+  if (link) {
+    const label = link
+      .getChildren("LinkMark")
+      .find((mark) => state.sliceDoc(mark.from, mark.to) === "]");
+    return label && hit.from >= label.to
+      ? { from: link.from, to: link.to }
+      : null;
+  }
+  const line = state.doc.lineAt(hit.from);
+  for (const match of line.text.matchAll(WIKILINK)) {
+    const from = line.from + match.index;
+    const to = from + match[0].length;
+    if (hit.from >= to || hit.to <= from) {
+      continue;
+    }
+    const [, target, label] = match;
+    // An attachment's embed stays as written.
+    if (isImageTarget(target) || isPdfTarget(target)) {
+      return null;
+    }
+    const labelFrom = from + 2 + target.length + 1;
+    return label && hit.from >= labelFrom ? null : { from, to };
+  }
+  return null;
 }
 
-/** The highlight lives in a compartment so a new query swaps it in place. */
-export function searchHighlight(): {
-  extension: Extension;
-  reconfigure: (view: EditorView, query: string) => void;
-} {
-  const compartment = new Compartment();
+type Search = {
+  query: string;
+  /** Index of the match the reader is on. */
+  current: number;
+  hits: SearchHit[];
+  /** The matches themselves. */
+  words: DecorationSet;
+  /** The links with a match in what they do not show. */
+  links: DecorationSet;
+};
+
+const setSearch = StateEffect.define<{ query: string; current: number }>();
+
+function mark(isCurrent: boolean, wholeLink: boolean) {
+  return Decoration.mark({
+    class: isCurrent ? "search-hit active-hit" : "search-hit",
+    // What the editor draws for a `[[Note]]` sits at the link's end.
+    inclusiveEnd: wholeLink,
+  });
+}
+
+function drawMarks(
+  state: EditorState,
+  hits: SearchHit[],
+  current: number,
+): Pick<Search, "words" | "links"> {
+  const focused = state.field(focusField);
+  const words = hits.map((hit, index) =>
+    mark(index === current, false).range(hit.from, hit.to),
+  );
+  const links = hits.flatMap((hit, index) => {
+    const link = linkHiding(state, hit);
+    return link && !(focused && caretTouches(state, link.from, link.to))
+      ? [mark(index === current, true).range(link.from, link.to)]
+      : [];
+  });
   return {
-    extension: compartment.of([]),
-    reconfigure(view, query) {
-      view.dispatch({
-        effects: compartment.reconfigure(highlightPlugin(query)),
-      });
-    },
+    words: Decoration.set(words, true),
+    links: Decoration.set(links, true),
   };
+}
+
+const searchField = StateField.define<Search>({
+  create: () => ({
+    query: "",
+    current: 0,
+    hits: [],
+    words: Decoration.none,
+    links: Decoration.none,
+  }),
+  update(value, tr) {
+    let { query, current, hits } = value;
+    let redraw = tr.docChanged || tr.selection !== undefined || treeGrew(tr);
+    for (const effect of tr.effects) {
+      if (effect.is(setSearch)) {
+        ({ query, current } = effect.value);
+        redraw = true;
+      } else if (effect.is(focusChanged)) {
+        redraw = true;
+      }
+    }
+    if (!redraw || (query === "" && value.query === "")) {
+      return value;
+    }
+    if (tr.docChanged || query !== value.query) {
+      hits = findSearchHits(tr.state.doc.toString(), query);
+    }
+    return { query, current, hits, ...drawMarks(tr.state, hits, current) };
+  },
+  // Higher precedence draws inside. A match goes inside a link's own mark,
+  // which it would otherwise cut into two links with an arrow each.
+  provide: (field) => [
+    Prec.highest(EditorView.decorations.from(field, (value) => value.words)),
+    Prec.lowest(EditorView.decorations.from(field, (value) => value.links)),
+  ],
+});
+
+export const searchHighlight: Extension = searchField;
+
+/** The matches as marked, in document order. */
+export function searchHits(state: EditorState): SearchHit[] {
+  return state.field(searchField).hits;
+}
+
+export function showSearch(
+  view: EditorView,
+  query: string,
+  current: number,
+): void {
+  view.dispatch({ effects: setSearch.of({ query, current }) });
 }
