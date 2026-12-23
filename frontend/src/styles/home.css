@@ -148,7 +148,8 @@
   white-space: nowrap;
 }
 
-.home-empty {
+.home-empty,
+.home-more {
   margin: var(--space-2) 0 0;
   font-size: 0.88rem;
   color: var(--muted);

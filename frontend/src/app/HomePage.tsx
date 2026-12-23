@@ -195,6 +195,13 @@ function HomeList({
           ))}
         </ul>
       )}
+      {/* The head counts the whole list; say so when fewer rows show, or
+          "25" over six rows reads as a fault (#844). */}
+      {rows.length > HOME_ROWS ? (
+        <p className="home-more">
+          The {HOME_ROWS} most recent of {rows.length}.
+        </p>
+      ) : null}
     </section>
   );
 }
