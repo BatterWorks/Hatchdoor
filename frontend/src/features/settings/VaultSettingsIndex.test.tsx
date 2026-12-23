@@ -1039,14 +1039,15 @@ describe("VaultSettingsDetail — folder Try again (#641)", () => {
     expect(retried).toBe(1);
   });
 
-  it("shows the server's reason when the folder still cannot be read", async () => {
+  it("says in the same words that the folder is still missing (#845)", async () => {
     mockDetail(missingFolderVault(), {
       extraRoutes: {
         [`/api/v1/vaults/${VAULT_ID}/retry POST`]: () =>
           new Response(
             JSON.stringify({
               code: "vault_unavailable",
-              message: "Vault path '/notes' is unavailable: No such file",
+              message:
+                "Vault path '/notes' is unavailable: No such file (os error 2)",
               retryable: true,
             }),
             { status: 503, headers: { "content-type": "application/json" } },
@@ -1063,8 +1064,9 @@ describe("VaultSettingsDetail — folder Try again (#641)", () => {
     await screen.findByRole("heading", { name: "Field notes" });
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Vault path '/notes' is unavailable: No such file",
+      "Hatchdoor can't find this Vault's folder: /notes.",
     );
+    expect(screen.queryByText(/os error/)).not.toBeInTheDocument();
   });
 
   it("offers no Try again on a healthy Local Vault", async () => {

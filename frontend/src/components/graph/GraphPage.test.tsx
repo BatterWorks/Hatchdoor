@@ -136,7 +136,7 @@ describe("GraphPage", () => {
   });
 });
 
-describe("GraphPage — the server away (#845)", () => {
+describe("GraphPage with the server away (#845)", () => {
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     vi.stubGlobal(

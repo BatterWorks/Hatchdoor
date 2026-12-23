@@ -41,7 +41,7 @@ export function HomePage({
   scope,
   noteCounts,
   modifiedNotes,
-  modifiedNotesError = null,
+  modifiedNotesError,
   recentNotes,
   writeEnabled,
   onNewNote,
@@ -54,7 +54,7 @@ export function HomePage({
   modifiedNotes: ModifiedNote[];
   /** The changed-notes read failed, in words to show: an empty list then
    * says nothing about the disk (#845). */
-  modifiedNotesError?: string | null;
+  modifiedNotesError: string | null;
   recentNotes: RecentNote[];
   writeEnabled: boolean;
   onNewNote: () => void;

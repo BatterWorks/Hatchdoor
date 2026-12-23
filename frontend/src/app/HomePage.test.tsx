@@ -34,6 +34,7 @@ function renderHome(overrides: Partial<Parameters<typeof HomePage>[0]> = {}) {
     scope: "all" as const,
     noteCounts: {},
     modifiedNotes: [],
+    modifiedNotesError: null,
     recentNotes: [],
     writeEnabled: true,
     onNewNote: vi.fn(),

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { type Simulation } from "d3-force";
 
-import { ReadFailure, readJson } from "../../api/apiError";
+import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
 import { type VaultSlotState } from "../../app/vaultSlotLogic";
 import { useVaultScope } from "../../hooks/useVaultScope";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
@@ -392,11 +392,7 @@ export function GraphPage() {
         // With no graph on screen it is the page's only answer: it has
         // superseded the first read, whose own failure went unsaid (#845).
         if (isCurrent() && (!background || loadedRevisionRef.current === null))
-          setError(
-            err instanceof ReadFailure
-              ? err
-              : new ReadFailure("Failed to load graph"),
-          );
+          setError(asReadFailure(err, "Failed to load graph"));
       } finally {
         if (isCurrent()) setLoading(false);
       }

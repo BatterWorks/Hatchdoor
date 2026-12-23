@@ -105,6 +105,22 @@ describe("readJson (#845)", () => {
     },
   );
 
+  it("takes a proxy's own JSON for an absent server: it has no code", async () => {
+    answer(JSON.stringify({ message: "no healthy upstream" }), 502);
+    expect(await failureOf(readJson("/api/x", "Failed"))).toMatchObject({
+      message: AWAY,
+      serverAway: true,
+    });
+  });
+
+  it("takes a 200 whose body is not Hatchdoor's for an absent server", async () => {
+    answer("<html>Starting up</html>", 200);
+    expect(await failureOf(readJson("/api/x", "Failed"))).toMatchObject({
+      message: AWAY,
+      serverAway: true,
+    });
+  });
+
   it("does not take Hatchdoor's own 503 for an absent server", async () => {
     answer(
       JSON.stringify({

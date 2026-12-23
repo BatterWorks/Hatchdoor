@@ -417,6 +417,10 @@ describe("NotePage read escalation (#141)", () => {
     ).toBeInTheDocument();
     away = false;
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // Not yet answered is not "gone".
+    expect(
+      screen.queryByText("This note no longer exists."),
+    ).not.toBeInTheDocument();
     expect(await screen.findByText("answered now")).toBeInTheDocument();
   });
 

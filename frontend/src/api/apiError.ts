@@ -8,7 +8,8 @@ export const SERVER_UNREACHABLE = "Could not reach the Hatchdoor server.";
 export const SERVER_AWAY = `${SERVER_UNREACHABLE} It may be restarting. Your notes are untouched.`;
 
 /** What a proxy in front of Hatchdoor answers when Hatchdoor does not. The
- * server sends 503 too, but always with its own structured body. */
+ * server sends 503 too, but always with its own structured body, whose `code`
+ * a proxy's JSON does not carry. */
 const GATEWAY_STATUSES = new Set([502, 503, 504]);
 
 type ErrorBody = { code?: unknown; message?: unknown; retryable?: unknown };
@@ -74,6 +75,11 @@ export class ReadFailure extends Error {
   }
 }
 
+/** What a `catch` around {@link readJson} holds, as a failure to show. */
+export function asReadFailure(error: unknown, fallback: string): ReadFailure {
+  return error instanceof ReadFailure ? error : new ReadFailure(fallback);
+}
+
 /** `note_unreadable` also covers a note that is not a regular file, where the
  * UTF-8 advice would be wrong. Only the message tells the two apart. */
 function wordedMessage(code: string | null, message: string): string {
@@ -84,12 +90,18 @@ function wordedMessage(code: string | null, message: string): string {
 
 async function refusal(res: Response, fallback: string): Promise<ReadFailure> {
   const body = await errorBody(res);
-  if (!body) {
-    return GATEWAY_STATUSES.has(res.status)
-      ? new ReadFailure(SERVER_AWAY, { status: res.status, serverAway: true })
-      : new ReadFailure(`${fallback}: ${res.status}`, { status: res.status });
+  const code = typeof body?.code === "string" ? body.code : null;
+  if (code === null && GATEWAY_STATUSES.has(res.status)) {
+    return new ReadFailure(SERVER_AWAY, {
+      status: res.status,
+      serverAway: true,
+    });
   }
-  const code = typeof body.code === "string" ? body.code : null;
+  if (!body) {
+    return new ReadFailure(`${fallback}: ${res.status}`, {
+      status: res.status,
+    });
+  }
   return new ReadFailure(wordedMessage(code, body.message), {
     code,
     status: res.status,

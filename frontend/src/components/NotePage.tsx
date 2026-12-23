@@ -11,7 +11,7 @@ import {
 import ReactMarkdown from "react-markdown";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { apiFetch } from "../api/api";
-import { ReadFailure, readJson } from "../api/apiError";
+import { asReadFailure, readJson, type ReadFailure } from "../api/apiError";
 import rehypeKatex from "rehype-katex";
 
 import { noteInSyncConflict, readFailureSentence } from "../app/vaultSlotLogic";
@@ -760,11 +760,7 @@ export function NotePage({
         return true;
       } catch (err) {
         if (noteKey !== currentNoteKeyRef.current) return false;
-        setError(
-          err instanceof ReadFailure
-            ? err
-            : new ReadFailure("Unknown note loading error"),
-        );
+        setError(asReadFailure(err, "Unknown note loading error"));
         return false;
       }
     },
@@ -1906,6 +1902,16 @@ export function NotePage({
     setActiveSearchHitClass(searchHitsRef.current, activeSearchHit);
   }, [activeSearchHit]);
 
+  // Under the skeleton: with the failure cleared and nothing read yet, the
+  // page would say that the note no longer exists.
+  const tryAgain = async () => {
+    setLoading(true);
+    await loadNote(true);
+    if (noteKey === currentNoteKeyRef.current) {
+      setLoading(false);
+    }
+  };
+
   if (loading) {
     return <NoteSkeleton />;
   }
@@ -1935,7 +1941,7 @@ export function NotePage({
         {...(error.retryable
           ? {
               actionLabel: "Try again",
-              onAction: () => void loadNote(true),
+              onAction: () => void tryAgain(),
               secondaryActionLabel: "Go to notes",
               onSecondaryAction: () => navigate("/"),
             }

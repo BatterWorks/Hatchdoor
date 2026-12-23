@@ -78,7 +78,12 @@ function activationSentence(vault: VaultSummary): string | undefined {
   }
   // A managed Git Vault's folder is Hatchdoor's own, made by the first clone:
   // its path means nothing to the reader, and its absence means no clone yet.
+  // Unless Git is healthy: then the notes did download, and what is gone is
+  // the Vault's own subfolder of them.
   if (vault.source?.type === "managed_git") {
+    if (vault.git === "ready") {
+      return error.message;
+    }
     return "This Vault's notes haven't been downloaded from Git yet. Check its Git address and sign-in, then press Try again.";
   }
   if (!vault.source) {
@@ -243,7 +248,8 @@ export function deriveVaultSlot(
 }
 
 // The two codes the server sends for a read of a Vault it cannot open: the
-// first from the note routes, the second from the tree, graph and statistics.
+// first from the note routes, the second from the tree, graph, statistics and
+// a retry that found the folder still missing.
 const VAULT_UNAVAILABLE_CODES = new Set([
   "vault_read_unavailable",
   "vault_unavailable",
@@ -256,7 +262,7 @@ const VAULT_UNAVAILABLE_CODES = new Set([
  * its slot.
  */
 export function readFailureSentence(
-  failure: ReadFailure,
+  failure: Pick<ReadFailure, "code" | "message">,
   vault: VaultSummary | undefined,
   demoMode = false,
 ): string {

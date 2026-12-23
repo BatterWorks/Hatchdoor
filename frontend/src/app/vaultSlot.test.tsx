@@ -317,6 +317,22 @@ describe("deriveVaultSlot", () => {
       });
     });
 
+    it("does not say so of a Git Vault that did download", () => {
+      // A pull that removed the Vault's own subfolder leaves Git healthy.
+      const vault = missing({
+        source: {
+          ...gitSource,
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+          vault_subdirectory: "notes",
+        },
+        git: "ready",
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: vault.activation_error?.message,
+      });
+    });
+
     it("keeps the server's message for a path holding a null byte", () => {
       const message = "Vault path '/srv/no\\0tes' contains a null byte";
       const vault = missing({

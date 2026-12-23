@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StatsPage } from "./StatsPage";
 import { VAULT_SCOPE_KEY } from "../app/constants";
+import { refreshVaultCollection } from "../vaults";
 import {
   discoveryResponse,
   EIGHT_VAULTS,
@@ -331,6 +333,81 @@ describe("Statistics while the server or a Vault is away (#845)", () => {
     expect(await screen.findAllByText("41")).toHaveLength(2);
   });
 
+  it("reads a Vault again when its folder comes back, never showing the raw message", async () => {
+    const missing: VaultSummary = {
+      ...unavailableVault("Gone"),
+      source: { type: "local", path: "/srv/notes" },
+      activation_error: {
+        code: "vault_path_unavailable",
+        message: "Vault path '/srv/notes' is unavailable: (os error 2)",
+        retryable: true,
+      },
+    };
+    const back: VaultSummary = {
+      ...SECOND,
+      vault_id: missing.vault_id,
+      name: "Gone",
+    };
+    const vaults = [FIRST, missing];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let gone = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/stats/detail")) {
+          if (!url.includes(missing.vault_id)) {
+            return answered(FIRST.vault_id, 41);
+          }
+          if (!gone) {
+            await gate;
+            return answered(missing.vault_id, 41);
+          }
+          return jsonResponse(
+            {
+              code: "vault_unavailable",
+              message:
+                "Vault is unavailable: Vault path '/srv/notes' is unavailable: (os error 2)",
+              retryable: true,
+            },
+            503,
+          );
+        }
+        if (url.endsWith("/api/v1/vaults")) {
+          return jsonResponse(discoveryResponse(vaults, false));
+        }
+        return jsonResponse({ data: [], partial: false, participants: [] });
+      },
+    );
+    const { container } = renderStats();
+    await screen.findByText(/^Hatchdoor can't find this Vault's folder/);
+
+    const seen: string[] = [];
+    const observer = new MutationObserver(() =>
+      seen.push(container.textContent ?? ""),
+    );
+    observer.observe(container, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+    gone = false;
+    vaults[1] = back;
+    await act(async () => {
+      await refreshVaultCollection();
+    });
+    await act(async () => {
+      release();
+      await gate;
+    });
+
+    expect(await screen.findAllByText("41")).toHaveLength(2);
+    observer.disconnect();
+    expect(seen.join()).not.toMatch(/os error/);
+  });
+
   it("offers no Try again where the server says it cannot help", async () => {
     mockDetails([FIRST, SECOND], (vaultId) =>
       vaultId === SECOND.vault_id
@@ -352,10 +429,14 @@ describe("Statistics while the server or a Vault is away (#845)", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("says so when the Vault list itself could not be read", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValue(
-      new TypeError("Failed to fetch"),
-    );
+  it.each([
+    ["nothing answered", null],
+    ["a proxy answered for the server", 502],
+  ])("says so when the Vault list failed: %s", async (_, status) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (status === null) throw new TypeError("Failed to fetch");
+      return new Response("<html>Bad gateway</html>", { status });
+    });
     renderStats();
 
     expect(await screen.findAllByText(AWAY)).toHaveLength(1);

@@ -140,6 +140,15 @@ export function useVaultTree(scope: VaultScope) {
       if (!isCurrent()) {
         return;
       }
+      // Nothing has loaded for this scope yet, so a tree still held is the
+      // previous scope's: left up, it hid the failure and passed for this
+      // scope's own (#845).
+      if (loadedRevisionRef.current === null) {
+        setTree(null);
+        setVaultTrees([]);
+        setTreePartial(false);
+        setTreeMissingVaults([]);
+      }
       setTreeError(
         err instanceof Error ? err.message : "Unknown tree loading error",
       );

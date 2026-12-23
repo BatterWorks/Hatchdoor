@@ -4757,8 +4757,10 @@ error and keeps its count, so a routine reindex changes nothing on screen
 (#483). A Vault that is not answering says why in the slot's `sentence`: for a
 retryable `vault_path_unavailable` that is this app's wording, one for a folder
 that is missing and one for a managed Git Vault never cloned, and for any other
-activation error the server's message (#845). `readFailureSentence` gives a
-failed read of such a Vault the same sentence, for Statistics and the note page.
+activation error, or a managed Git Vault whose Git is `ready`, the server's
+message (#845). `readFailureSentence` gives a
+failed read of such a Vault the same sentence, for Statistics, the note page and
+a Vault's Try again in Settings.
 `vaultSlotLogic.ts`'s `noteInSyncConflict` is also imported by Note reading's
 `NotePage.tsx` (ADR-30) to tell whether the open note is on its Vault's
 conflict list; this is a deliberate cross-capability import of one pure
@@ -5013,12 +5015,15 @@ and cross-capability TypeScript representations of backend payloads. A feature
 may own its wire types when all consumers go through that feature's public
 entry point, as Search now does.
 
-`apiError.ts`'s `readJson` is how a read that shows its failure is made (#845):
-it returns the parsed body or throws a `ReadFailure` carrying a `message` ready
-to show, the server's `code`, `status` and `retryable` (true when unsaid), and
-`serverAway`. `serverAway` means nothing answered, or a 502, 503 or 504 came
-without Hatchdoor's own error body, which is a proxy speaking for it; the
-message is then `SERVER_AWAY`. The server's `code` and `message` are never
+`apiError.ts`'s `readJson` (#845) returns the parsed body or throws a
+`ReadFailure` carrying a `message` ready to show, the server's `code`, `status`
+and `retryable` (true when unsaid), and `serverAway`. The Vault list, the
+explorer's tree and changed notes, the note page with its links and saved
+queries, the graph, Statistics and Settings read through it; Search still pairs
+`apiFetch` with `readErrorMessage`. `serverAway` means that Hatchdoor did not
+answer: nothing did, a 502, 503 or 504 came without the `code` of Hatchdoor's
+own error body, which is a proxy speaking for it, or a successful answer was
+not JSON. The message is then `SERVER_AWAY`. The server's `code` and `message` are never
 changed for agents: the wording is the web app's. `note_unreadable` covers two
 cases, and only the ending of the server's message tells a note that is not
 valid UTF-8 from one that is not a regular file; `apiError.test.ts` holds
@@ -5186,7 +5191,8 @@ that failed outright is `modifiedNotesError`, which `ChangesPanel` renders as
 a `Could Not Load` error block with Retry rather than as "Nothing has changed
 on disk yet" (#334), and Home shows in place of its own empty sentence. With
 the server away it reads "Could not check for changed notes.", and `treeError`
-says that the server could not be reached (#845). Every tree and recent read carries the current scope's
+says that the server could not be reached. A failed read for a scope that has
+nothing loaded drops the previous scope's tree, so the failure shows (#845). Every tree and recent read carries the current scope's
 `AbortSignal`; a scope change aborts it, and a read answers only while it is
 the newest of its kind for the scope it was started under, so a slow `all`
 answer can never land after the narrowed one that replaced it (#334).
@@ -6365,13 +6371,14 @@ received (#298). It shows a one-line notice when `created_date_status` is
 is not (#300). Reads that failed because the server is away are one block with
 Try again, however many Vaults are in scope, above the Vaults that did answer;
 a Vault's own failure stays in its section, in the words of its condition, with
-Try again unless the server says it cannot help (#845).
+Try again unless the server says it cannot help. A Vault that starts or stops
+answering is read again by itself (#845).
 
 **Consumed dependencies:** shared API/error/types/UI, `app/vaultSlotLogic.ts`'s
 `readFailureSentence`, and router links.
 
 **Coordination paths:** `App.tsx`, `types.ts`, backend stats wire types/handler,
-and responsive CSS.
+`app/vaultSlotLogic.ts`, and responsive CSS.
 
 **Validation:** add focused component coverage for behavioral changes, affected
 route tests, and full frontend checks.
@@ -6619,7 +6626,7 @@ and has diverged from `development`'s own (also incomplete) copy; treated as
 separate, pre-existing design-system documentation debt rather than in scope
 here.
 
-**Consumed dependencies:** authenticated `apiFetch`, the settings HTTP
+**Consumed dependencies:** authenticated `apiFetch` and `readJson`, the settings HTTP
 contract, the folder listing `GET /api/v1/folders` (for `FolderPicker.tsx`,
 #430), (for `UnsavedDrafts.tsx`) `lib/writeDrafts.ts`'s held-draft
 functions, and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
@@ -6642,10 +6649,13 @@ for the folder picker; consumed by this section and by
 `frontend/src/app/vaultSlotLogic.ts`, already listed under Vault chrome's
 own `types.ts` coordination entry).
 
-While `GET /api/settings` has not answered, `SettingsPage` shows one "Settings
-Unavailable" block with Try again and none of what it would derive from the
-missing answer: section counts, the footer sentence, the last agent, and a
-Vault's inherited commit identity, which reads `–` (#845).
+When `GET /api/settings` fails, `SettingsPage` says so once with Try again: in a
+"Settings Unavailable" block on a section's page, and under the index beside a
+Vault's page or the unsaved drafts. It shows none of what it would derive from
+the missing answer: section counts, the footer sentence, the last agent, and a
+Vault's inherited commit identity, which reads `–`. With the server away, a
+Vault list that never loaded leaves the saying to that one sentence, whose Try
+again reads the list too (#845).
 
 The **Agent access (MCP)** section shows the settings response's read-only
 `last_agent` (`LastAgentConnection` in `frontend/src/types.ts`) as "<name>

@@ -12,7 +12,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { LeaveGuard } from "../../app/LeaveGuard";
 
 import { apiFetch } from "../../api/api";
-import { ReadFailure, readJson } from "../../api/apiError";
+import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
 import { StateBlock } from "../../components/ui";
 import {
   CONTEXTUAL_HELP,
@@ -29,6 +29,7 @@ import {
   listHeldDrafts,
   type HeldDraft,
 } from "../../lib/writeDrafts";
+import { refreshVaultCollection } from "../../vaults";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
@@ -376,7 +377,7 @@ export function SettingsPage({
   // Why the settings did not load. While it is set `settings` is empty for
   // want of an answer, so nothing here may count it or read it as "all set in
   // .env" (#845).
-  const [loadFailure, setLoadFailure] = useState<string | null>(null);
+  const [loadFailure, setLoadFailure] = useState<ReadFailure | null>(null);
   const [lastAgent, setLastAgent] = useState<LastAgentConnection | null>(null);
   const [usageReport, setUsageReport] = useState<UsageReportStatus | null>(
     null,
@@ -470,11 +471,7 @@ export function SettingsPage({
     load()
       .then(() => setLoadFailure(null))
       .catch((error: unknown) =>
-        setLoadFailure(
-          error instanceof ReadFailure && error.serverAway
-            ? "These settings could not be loaded because the server can't be reached."
-            : "Settings could not be loaded.",
-        ),
+        setLoadFailure(asReadFailure(error, "Settings could not be loaded.")),
       )
       .finally(() => setLoading(false));
 
@@ -483,6 +480,18 @@ export function SettingsPage({
     // Once, on opening the page; Try again asks again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadFailureSentence = loadFailure?.serverAway
+    ? "These settings could not be loaded because the server can't be reached."
+    : "Settings could not be loaded.";
+
+  // The Vault list beside the settings goes missing with them, and says
+  // nothing of its own while the server is away.
+  const tryAgain = () => {
+    setLoading(true);
+    if (loadFailure?.serverAway) void refreshVaultCollection();
+    void loadPage();
+  };
 
   const section = useMemo(
     () => SECTIONS.find((item) => item.id === active)!,
@@ -891,6 +900,7 @@ export function SettingsPage({
               revealOpenedPage();
             }}
             autoOpenCreation={autoOpenCreation}
+            serverAwaySaid={loadFailure?.serverAway}
           />
           <p className="settings-index-group">This server</p>
           <nav aria-label="Settings sections">
@@ -945,7 +955,22 @@ export function SettingsPage({
             })}
           </nav>
           <div className="settings-index-foot">
-            {loadFailure ? null : editableCount === 0 ? (
+            {loadFailure ? (
+              // A section's page says it in full, where its rows would be. A
+              // Vault's page and the drafts have rows of their own.
+              selectedVaultId || showDrafts ? (
+                <p>
+                  {loadFailureSentence}{" "}
+                  <button
+                    type="button"
+                    className="settings-link"
+                    onClick={tryAgain}
+                  >
+                    Try again
+                  </button>
+                </p>
+              ) : null
+            ) : editableCount === 0 ? (
               <p>
                 Every setting is set in <code>.env</code>. Nothing on this page
                 can be changed from here.
@@ -1061,12 +1086,9 @@ export function SettingsPage({
               <StateBlock
                 tone="error"
                 title="Settings Unavailable"
-                description={loadFailure}
+                description={loadFailureSentence}
                 actionLabel="Try again"
-                onAction={() => {
-                  setLoading(true);
-                  void loadPage();
-                }}
+                onAction={tryAgain}
               />
             ) : null}
             {banner ? (

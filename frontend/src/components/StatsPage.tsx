@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import {
-  ReadFailure,
+  asReadFailure,
+  type ReadFailure,
   readJson,
   SERVER_AWAY,
   SERVER_UNREACHABLE,
@@ -307,10 +308,7 @@ async function loadVaultStats(vault: VaultSummary): Promise<VaultStatsResult> {
     return {
       vault,
       stats: null,
-      failure:
-        err instanceof ReadFailure
-          ? err
-          : new ReadFailure("Failed to load stats for this Vault."),
+      failure: asReadFailure(err, "Failed to load stats for this Vault."),
     };
   }
 }
@@ -352,7 +350,11 @@ export function StatsPage() {
   // Statistics stay grouped per Vault (#62) and `stats/detail` is an exact
   // single-Vault read, so `all` is N reads presented as N sections rather
   // than one merged total that would silently add unlike Vaults together.
-  const targetIds = targets.map((vault) => vault.vault_id).join(",");
+  // A Vault that starts or stops answering is read again too, so a folder put
+  // back shows its numbers without a press of Try again.
+  const targetKey = targets
+    .map((vault) => `${vault.vault_id}:${vault.activation}`)
+    .join(",");
   const [results, setResults] = useState<VaultStatsResult[]>([]);
   const [loading, setLoading] = useState(true);
   // Bumped by Try again, which reads every Vault in scope afresh.
@@ -380,9 +382,9 @@ export function StatsPage() {
     return () => {
       cancelled = true;
     };
-    // `targetIds` stands in for `targets`, which is a fresh array each render.
+    // `targetKey` stands in for `targets`, which is a fresh array each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingVaults, targetIds, attempt]);
+  }, [loadingVaults, targetKey, attempt]);
 
   // A Vault whose history the server was still reading is asked again, alone
   // and in place, until its chart is final or the retries run out (#300). A
@@ -520,10 +522,13 @@ export function StatsPage() {
                 result.failure
                   ? readFailureSentence(
                       result.failure,
-                      // The Vault as it is now, not as it was when asked.
+                      // The Vault as it is now, or as it was when asked if it
+                      // has come back since and is being read again.
                       vaults.find(
-                        (vault) => vault.vault_id === result.vault.vault_id,
-                      ),
+                        (vault) =>
+                          vault.vault_id === result.vault.vault_id &&
+                          vault.activation === "unavailable",
+                      ) ?? result.vault,
                       demoMode,
                     )
                   : "Could not load vault stats."

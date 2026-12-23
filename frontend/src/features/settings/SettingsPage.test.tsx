@@ -20,9 +20,9 @@ import { HelpContext } from "../help/useHelp";
 import { LeaveGuardProvider } from "../../app/LeaveGuard";
 import { SettingsPage } from "./SettingsPage";
 
-function renderSettingsPage() {
+function renderSettingsPage({ path = "/settings" } = {}) {
   return render(
-    <MemoryRouter initialEntries={["/settings"]}>
+    <MemoryRouter initialEntries={[path]}>
       <SettingsPage />
     </MemoryRouter>,
   );
@@ -1137,6 +1137,34 @@ describe("Settings that did not load (#845)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/editable here/)).toBeVisible();
     expect(screen.queryByText(AWAY)).not.toBeInTheDocument();
+  });
+
+  it("says why beside a Vault's own page, and loads on Try again", async () => {
+    let away = true;
+    mockSettingsRead(() => {
+      if (away) throw new TypeError("Failed to fetch");
+      return json({ settings, last_agent: null });
+    });
+    renderSettingsPage({ path: "/settings?vault=some-vault" });
+
+    expect(await screen.findAllByText(AWAY)).toHaveLength(1);
+    away = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/editable here/)).toBeVisible();
+    expect(screen.queryByText(AWAY)).not.toBeInTheDocument();
+  });
+
+  it("says once that the server is away when the Vault list failed too", async () => {
+    mockedApiFetch.mockRejectedValue(new TypeError("Failed to fetch"));
+    renderSettingsPage();
+
+    expect(await screen.findAllByText(AWAY)).toHaveLength(1);
+    expect(
+      screen.queryByText(/Could not reach the Hatchdoor server/),
+    ).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Try again" })).toHaveLength(
+      1,
+    );
   });
 
   it("brings the reason into view on a phone, where the index stacks above it", async () => {
