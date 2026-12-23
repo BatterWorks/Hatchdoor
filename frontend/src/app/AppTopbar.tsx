@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -142,6 +143,16 @@ export function AppTopbar({
   const [tocSheetOpen, setTocSheetOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
+  const themeTriggerRef = useRef<HTMLButtonElement>(null);
+  // On a phone this menu and the note's are sheets over the scope sheet's
+  // backdrop (#856). Each backdrop sits inside its menu's host, so the
+  // pointerdown listeners below do not take it for a tap outside. It closes
+  // the menu on the click: closed on the pointerdown, the backdrop would be
+  // gone before the click, which then landed on the page.
+  const closeThemeMenuToTrigger = useCallback(() => {
+    setThemeMenuOpen(false);
+    themeTriggerRef.current?.focus();
+  }, []);
   useEffect(() => {
     if (!themeMenuOpen) {
       return;
@@ -166,8 +177,7 @@ export function AppTopbar({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setThemeMenuOpen(false);
-        host?.querySelector("button")?.focus();
+        closeThemeMenuToTrigger();
         return;
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
@@ -187,7 +197,7 @@ export function AppTopbar({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [themeMenuOpen]);
+  }, [themeMenuOpen, closeThemeMenuToTrigger]);
   // The "On this page" chip (#530): the phone's heading list, in the meta
   // row where it costs no height of its own. Absent off a note or on a note
   // without headings; the row still renders for it alone at one Vault.
@@ -214,11 +224,11 @@ export function AppTopbar({
   }, [tocSheetOpen]);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
-  // A chosen item closes the menu and hands focus back to its trigger (#648).
-  // The item stays mounted but hidden, so a dialog it opens would otherwise
+  // A chosen item closes the menu and hands focus back to its trigger (#648),
+  // and so does a tap on the phone's backdrop (#856). The item stays mounted but hidden, so a dialog it opens would otherwise
   // remember a control that can no longer take focus, and focus would fall
   // to the page when that dialog closes.
-  const closeActionsMenuFromItem = () => {
+  const closeActionsMenuToTrigger = () => {
     onCloseActionsMenu();
     actionsTriggerRef.current?.focus();
   };
@@ -513,7 +523,15 @@ export function AppTopbar({
             </button>
           ) : null}
           <div className="topbar-menu-host theme-menu-host" ref={themeMenuRef}>
+            {isMobile && themeMenuOpen ? (
+              <div
+                className="scope-sheet-backdrop"
+                onClick={closeThemeMenuToTrigger}
+                aria-hidden="true"
+              />
+            ) : null}
             <button
+              ref={themeTriggerRef}
               type="button"
               className="icon-button"
               onClick={() => setThemeMenuOpen((prev) => !prev)}
@@ -552,6 +570,13 @@ export function AppTopbar({
             </div>
           </div>
           <div className="topbar-menu-host" ref={actionsMenuRef}>
+            {isMobile && actionsMenuOpen ? (
+              <div
+                className="scope-sheet-backdrop"
+                onClick={closeActionsMenuToTrigger}
+                aria-hidden="true"
+              />
+            ) : null}
             <button
               ref={actionsTriggerRef}
               type="button"
@@ -579,7 +604,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onRenameNote();
                   }}
                 >
@@ -591,7 +616,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onMoveNote();
                   }}
                 >
@@ -606,7 +631,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onCopyPageContent();
                   }}
                 >
@@ -618,7 +643,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onDownloadMarkdown();
                   }}
                 >
@@ -630,7 +655,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onCopyNoteLink();
                   }}
                 >
@@ -645,7 +670,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onArchiveNote();
                   }}
                 >
@@ -657,7 +682,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onDeleteNote();
                   }}
                 >

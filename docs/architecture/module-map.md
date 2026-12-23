@@ -4715,7 +4715,10 @@ only: New note and Edit left it for their own buttons, Copy note text and
 Download .md file are the utilities' names, and `Escape` closes it. The theme
 button opens a three-option menu (System, Light, Dark) through `useTheme`'s
 `setTheme`, focusing the current choice and moving with the arrows;
-`cycleTheme` stays for callers without a menu. A chosen theme sets the
+`cycleTheme` stays for callers without a menu. Below 920px both menus are
+sheets over the scope sheet's `.scope-sheet-backdrop`, which closes them on
+the click rather than the pointerdown, so the tap reaches nothing on the page
+(#856). A chosen theme sets the
 browser bar from `--bg` in the computed style, in one `theme-color` tag put
 in front of the build's two; auto removes it (#648). An item of the "…" menu
 hands focus back to the menu's button before it acts, so a dialog it opens

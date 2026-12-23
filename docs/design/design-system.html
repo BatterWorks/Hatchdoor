@@ -2758,7 +2758,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
     <section class="doc-section" id="menu">
       <div class="doc-section-num">§19</div>
       <h2>Popover menu</h2>
-      <p class="blurb">The topbar &ldquo;more&rdquo; button opens this. On desktop it anchors to the trigger. On mobile it becomes a bottom-sheet (CSS variant in implementation). <b>It is about the open note</b> (#530): rename and move, then the copy and download utilities, then Archive and Delete last. New note and Edit left it, since both have buttons of their own on the page, and <code>Escape</code> closes it like any other popover. <b>The theme button opens the same popover shape</b> with three <code>menuitemradio</code> rows, System, Light and Dark, the current one in hot ink; a three-way cycle on one button could not say what the next click would do.</p>
+      <p class="blurb">The topbar &ldquo;more&rdquo; button opens this. On desktop it anchors to the trigger. On mobile it becomes a bottom-sheet (CSS variant in implementation) over the scope sheet&rsquo;s own <span class="key">.scope-sheet-backdrop</span>, so a tap beside it closes it and presses nothing on the page (#856). <b>It is about the open note</b> (#530): rename and move, then the copy and download utilities, then Archive and Delete last. New note and Edit left it, since both have buttons of their own on the page, and <code>Escape</code> closes it like any other popover. <b>The theme button opens the same popover shape</b> with three <code>menuitemradio</code> rows, System, Light and Dark, the current one in hot ink; a three-way cycle on one button could not say what the next click would do.</p>
       <p class="blurb"><b>Rows are borderless.</b> Only the popover carries a border &mdash; a box per row inside a bordered container is the &ldquo;boxes in boxes&rdquo; nesting issue #8 objected to. The border is kept and made transparent rather than removed, so a row does not shift when <code>:active</code> paints it hot. Hover fills with <code>--paper-2</code>. Long menus group with <code>.menu-divider</code> rather than growing into an undifferentiated wall.</p>
       <div class="stage" style="display:flex; justify-content: center; gap: 2rem; flex-wrap: wrap;">
         <div class="menu">
@@ -2778,7 +2778,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           <button class="ui-btn ghost" role="menuitemradio" aria-checked="false">☾ Dark</button>
         </div>
       </div>
-      <div class="tag-row"><span class="key">.menu</span><span class="key">.menu .ui-btn</span><span class="key">.menu-divider</span></div>
+      <div class="tag-row"><span class="key">.menu</span><span class="key">.menu .ui-btn</span><span class="key">.menu-divider</span><span class="key">.scope-sheet-backdrop <i>(below 920px)</i></span></div>
     </section>
 
     <!-- ───────── INLINE EDITING ───────── -->
