@@ -214,13 +214,21 @@ Moving to 0.22 waits for a decision on the older remotes (#865). Until then the
 the libgit2 releases by hand.
 
 **libgit2 1.9.8 (#863).** A security release, published on 2026-12-15. It came
-in through `libgit2-sys` 0.18.9, in the lockfile only. A backend built with 1.9.7
-and one built with 1.9.8 ended clone, commit and push, pull, merge, conflict
-and the refusals above the same way. One outcome changed: 1.9.8 refuses any
-object of 2 GiB or more in a pack, to stop a remote from exhausting memory. A
-remote holding such a file cloned with 1.9.7 and fails with
-`managed_git_remote_unreachable` with 1.9.8. The limit stays at the library's
-default. The troubleshooting guide names it.
+in through `libgit2-sys` 0.18.9, in the lockfile only. In every
+case tried with ordinary files, a backend built with 1.9.7 and one built with
+1.9.8 ended the same way: clone, commit and push, pull, merge, conflict, recovery
+branch, refused push, refused sign-in, missing branch and Local history.
+
+One fix changes what Hatchdoor can sync. To stop a remote from exhausting
+memory, 1.9.8 refuses any object of 2 GiB or more, both in a download and when
+reading it back out of a local pack. With 1.9.7 such a file synced. Left alone,
+1.9.8 made a clone fail as a passing network error and start again every
+minute, and a rename on the remote removed the file from the checkout before
+failing to write it back. Hatchdoor now checks sizes before it writes anything
+and reports `managed_git_file_too_large` (`src/git/mod.rs`,
+`MAX_OBJECT_BYTES`). The library's limit stays at its default. A libgit2 update
+that moves the limit or rewords its errors has to move that constant and
+`object_too_large` with it.
 
 Three more warnings stay. Each says that a package is no longer maintained,
 none names a flaw, and no maintained release exists to move to:

@@ -728,6 +728,8 @@ pub(crate) fn classify_checkout_error(error: ManagedCheckoutError) -> VaultWorkE
         // Only the remote or the Vault's settings can fix it, so retrying on
         // backoff would download the whole repository again each time (#638).
         BranchNotFound => ("managed_git_branch_not_found", false),
+        // The same: only a change to the remote's history lets it through.
+        FileTooLarge => ("managed_git_file_too_large", false),
         ValidationFailed => ("managed_git_validation_failed", false),
         AtomicInstallFailed(_) => ("managed_git_install_failed", false),
         SetAsideFailed(_) => ("managed_git_set_aside_failed", false),
@@ -787,6 +789,13 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
         RecoveryRejected { .. } => ("managed_git_recovery_push_rejected", false, None),
         Authentication => ("managed_git_authentication_failed", false, None),
         Remote => ("managed_git_remote_unreachable", true, None),
+        // The file stays too large on every attempt, and a refused fetch
+        // would download everything ahead of it again each time (#863).
+        FileTooLarge { files } => (
+            "managed_git_file_too_large",
+            false,
+            (!files.is_empty()).then_some(VaultWorkErrorDetail::AffectedPaths(files)),
+        ),
         // Everything else committed and synchronized; these files wait for
         // someone to rename them, which no retry can do (#638).
         UnsupportedFileNames { files } => (
@@ -818,6 +827,7 @@ pub(crate) fn is_remote_only_failure(code: &str) -> bool {
             | "managed_git_remote_unreachable"
             | "managed_git_authentication_failed"
             | "managed_git_branch_not_found"
+            | "managed_git_file_too_large"
             | "managed_git_pull_only_local_commits"
     )
 }
@@ -1994,6 +2004,7 @@ mod tests {
             ManagedCheckoutError::UnsafeRepositoryUrl,
             ManagedCheckoutError::DestinationInvalid,
             ManagedCheckoutError::AuthenticationFailed,
+            ManagedCheckoutError::FileTooLarge,
             ManagedCheckoutError::ValidationFailed,
             ManagedCheckoutError::AtomicInstallFailed("install refused".to_string()),
         ];
@@ -2088,6 +2099,31 @@ mod tests {
                 "{error:?} should carry no structured detail"
             );
         }
+    }
+
+    /// #863: a clone and a sync refused for size read the same, and no commit
+    /// turn can clear either.
+    #[test]
+    fn a_file_over_the_size_limit_has_one_code_and_waits_for_a_human() {
+        let clone = classify_checkout_error(ManagedCheckoutError::FileTooLarge);
+        let fetch = classify_sync_error(ManagedSyncError::FileTooLarge { files: Vec::new() });
+        let named = classify_sync_error(ManagedSyncError::FileTooLarge {
+            files: vec!["video.mp4".to_string()],
+        });
+        for error in [&clone, &fetch, &named] {
+            assert_eq!(error.code(), "managed_git_file_too_large");
+            assert!(!error.retryable());
+            assert!(is_remote_only_failure(error.code()));
+        }
+        assert_eq!(clone.message(), fetch.message());
+        assert_eq!(fetch.detail(), None);
+        assert!(named.message().contains("video.mp4"));
+        assert_eq!(
+            named.detail(),
+            Some(&VaultWorkErrorDetail::AffectedPaths(vec![
+                "video.mp4".to_string()
+            ]))
+        );
     }
 
     /// #323: the two failures this issue added are both non-retryable and

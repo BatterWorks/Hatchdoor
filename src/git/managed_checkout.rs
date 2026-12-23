@@ -84,6 +84,10 @@ pub enum ManagedCheckoutError {
     /// than a transient remote failure, which would download the whole
     /// repository again on every backoff (#638).
     BranchNotFound,
+    /// The remote's history holds a file libgit2 refuses to download for its
+    /// size. Like `BranchNotFound`, it is found partway through a download
+    /// that every retry would repeat (#863).
+    FileTooLarge,
     ValidationFailed,
     /// The checkout could not be moved into, or back out of, the Vault's
     /// `retired-checkouts/` folder (#639). The string says why.
@@ -117,6 +121,9 @@ impl std::fmt::Display for ManagedCheckoutError {
                 "managed checkout could not be set aside: {reason}"
             );
         }
+        if *self == Self::FileTooLarge {
+            return formatter.write_str(&super::file_too_large_message(&[]));
+        }
         let message = match self {
             Self::StateDirectoryUnavailable => "managed checkout state directory is unavailable",
             Self::OwnershipUnavailable => "managed checkout is already owned by another process",
@@ -126,7 +133,7 @@ impl std::fmt::Display for ManagedCheckoutError {
             Self::AuthenticationFailed => "managed checkout authentication failed",
             Self::BranchNotFound => "managed checkout branch was not found on the remote",
             Self::ValidationFailed => "managed checkout validation failed",
-            Self::AtomicInstallFailed(_) | Self::SetAsideFailed(_) => {
+            Self::AtomicInstallFailed(_) | Self::SetAsideFailed(_) | Self::FileTooLarge => {
                 unreachable!("handled above")
             }
         };
@@ -449,8 +456,8 @@ fn clone_repository(
     Ok(())
 }
 
-/// Distinguish a refused sign-in and a missing branch from any other remote
-/// failure, so a caller waits for a configuration change instead of backing
+/// Distinguish a refused sign-in, a missing branch and a file over the size
+/// limit from any other remote failure, so a caller waits for a configuration change instead of backing
 /// off and retrying blindly.
 ///
 /// A clone asked for a branch the remote does not have fails looking up
@@ -463,6 +470,8 @@ fn classify_clone_error(
 ) -> ManagedCheckoutError {
     if super::sign_in_rejected(error, offers) {
         ManagedCheckoutError::AuthenticationFailed
+    } else if super::object_too_large(error) {
+        ManagedCheckoutError::FileTooLarge
     } else if branch_requested
         && error.code() == git2::ErrorCode::NotFound
         && error.class() == git2::ErrorClass::Reference
@@ -1393,6 +1402,56 @@ mod tests {
         let error = acquire_or_reuse(&lease, &request).expect_err("no such branch");
 
         assert_eq!(error, ManagedCheckoutError::BranchNotFound);
+    }
+
+    /// The refusal comes partway through the download, so it must not read as
+    /// a passing network failure that every retry downloads again (#863).
+    #[test]
+    fn a_file_over_the_size_limit_is_reported_as_such_even_in_older_history() {
+        super::super::lower_object_limit();
+        let root = tempdir().expect("temporary state");
+        let remote = remote_with_default_branch(root.path(), "trunk");
+        {
+            let repository = Repository::open_bare(&remote).expect("remote");
+            let first = repository
+                .head()
+                .and_then(|head| head.peel_to_commit())
+                .expect("first commit");
+            let limit = usize::try_from(super::super::MAX_OBJECT_BYTES).expect("limit");
+            let large = repository.blob(&vec![0; limit + 1]).expect("large file");
+            let mut tree = repository.treebuilder(None).expect("tree builder");
+            tree.insert("big.bin", large, 0o100_644).expect("entry");
+            let with_file = repository
+                .find_tree(tree.write().expect("tree"))
+                .expect("tree");
+            let signature = Signature::now("Test", "test@example.test").expect("signature");
+            let commit = |message: &str, tree: &git2::Tree<'_>, parent: &git2::Commit<'_>| {
+                let id = repository
+                    .commit(
+                        Some("HEAD"),
+                        &signature,
+                        &signature,
+                        message,
+                        tree,
+                        &[parent],
+                    )
+                    .expect("commit");
+                repository.find_commit(id).expect("commit")
+            };
+            let added = commit("add", &with_file, &first);
+            commit("remove", &first.tree().expect("first tree"), &added);
+        }
+        let server = super::super::test_http::Server::start(super::super::test_http::git_backend(
+            root.path().to_path_buf(),
+            super::super::test_http::basic("hatchdoor", "fake-token"),
+        ));
+
+        // Over HTTP, because a clone from a folder links the files instead of
+        // downloading them.
+        let error = clone_with_token(&format!("{}/remote.git", server.base), None)
+            .expect_err("a file over the limit");
+
+        assert_eq!(error, ManagedCheckoutError::FileTooLarge);
     }
 
     #[test]

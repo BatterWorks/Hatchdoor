@@ -3509,7 +3509,15 @@ failures. A clone that fetched but found no branch by the
 configured name is `ManagedCheckoutError::BranchNotFound`
 (`managed_git_branch_not_found`, not retryable, and remote-only for
 `is_remote_only_failure`), never a transient remote failure that would
-download the repository again on every backoff (#638). Status paths are read
+download the repository again on every backoff (#638). A file over
+`MAX_OBJECT_BYTES` (`git/mod.rs`, 2 GiB less one byte), which libgit2 refuses
+since 1.9.8, is `ManagedCheckoutError::FileTooLarge` or
+`ManagedSyncError::FileTooLarge`, both `managed_git_file_too_large`, not
+retryable and remote-only (#863). A refused download or merge is recognised by
+the library's exact wording in `object_too_large`; a fast-forward or merge that
+would write such a file is refused by size in `reject_unsafe_checkout` before
+the checkout starts, because libgit2 removes old files first. The files are
+affected paths when known, and absent when a download was refused. Status paths are read
 as bytes (`status_bytes_in_vault`): a changed file inside the Vault whose name
 is not valid UTF-8 is left out of the commit while everything else commits
 and synchronizes, and the turn then reports it, escaped by `escaped_path`, as
