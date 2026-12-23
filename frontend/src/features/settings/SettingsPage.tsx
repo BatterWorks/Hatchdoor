@@ -396,11 +396,15 @@ export function SettingsPage({
     if (!window.matchMedia?.("(max-width: 900px)")?.matches) {
       return;
     }
-    requestAnimationFrame(() => {
+    const reveal = () =>
       indexRef.current?.nextElementSibling?.scrollIntoView?.({
         block: "start",
       });
-    });
+    requestAnimationFrame(reveal);
+    // And once more when the page has its height: a Vault's page arrives
+    // after a read, and the first scroll stopped where the short page ended,
+    // with the heading at the foot of the screen.
+    window.setTimeout(reveal, 350);
   };
 
   const handleDiscardHeldDraft = (id: string) => {

@@ -128,6 +128,21 @@
   background-position: 0 100%;
 }
 
+/* On a touch screen each linked note is a 44px row, and the link's padding
+   takes the tap. The underline is a background, so it is moved back up
+   under the text (#844). */
+@media (pointer: coarse) {
+  .note-links-list li {
+    margin: 0;
+    line-height: 2.75rem;
+  }
+
+  .note-links-list a {
+    padding: 0.8rem 0;
+    background-position: 0 calc(100% - 0.8rem);
+  }
+}
+
 .note-links-list a:hover {
   background-color: var(--hot);
   color: var(--bg);

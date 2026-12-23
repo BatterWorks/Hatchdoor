@@ -443,7 +443,13 @@ export function NoteEditor({
         {unsaved && !saving ? (
           <span className="save-state note-editor-unsaved">Unsaved</span>
         ) : null}
-        <UiButton className="close-note" type="submit" disabled={saving}>
+        {/* Lit once there is something to save, so Save and Cancel no longer
+            look alike at the moment the choice matters (#844). */}
+        <UiButton
+          className={unsaved ? "close-note is-primary" : "close-note"}
+          type="submit"
+          disabled={saving}
+        >
           {saving ? "Saving..." : "Save"}
         </UiButton>
         {canReload && onReload ? (

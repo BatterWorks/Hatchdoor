@@ -309,6 +309,9 @@ export function SearchDialog({
   const vaultName = (vaultId: string) =>
     vaults.find((vault) => vault.vault_id === vaultId)?.name ?? vaultId;
   const resultsListRef = useRef<HTMLUListElement | null>(null);
+  // The kept query is selected once, as the dialog opens; a later return to
+  // the field keeps the caret where it was.
+  const selectedKeptQueryRef = useRef(false);
   const resultsKey = [
     trimmedQuery,
     ...results.map((result) => `${groupKey(result)}:${result.chunk_id}`),
@@ -491,7 +494,12 @@ export function SearchDialog({
           // focus, so typing a new one replaces it. Done here, in the same
           // moment as the focus: selecting a tick later swallowed the first
           // letters of a query typed straight after Ctrl+K (#844).
-          onFocus={(event) => event.currentTarget.select()}
+          onFocus={(event) => {
+            if (!selectedKeptQueryRef.current) {
+              selectedKeptQueryRef.current = true;
+              event.currentTarget.select();
+            }
+          }}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
@@ -535,14 +543,21 @@ export function SearchDialog({
             <button
               type="button"
               aria-pressed={!includeContent}
-              onClick={() => onIncludeContentChange(false)}
+              onClick={() => {
+                onIncludeContentChange(false);
+                // Back to the field: the switch is a detour from typing.
+                inputRef.current?.focus();
+              }}
             >
               Semantic
             </button>
             <button
               type="button"
               aria-pressed={includeContent}
-              onClick={() => onIncludeContentChange(true)}
+              onClick={() => {
+                onIncludeContentChange(true);
+                inputRef.current?.focus();
+              }}
             >
               Keyword
             </button>

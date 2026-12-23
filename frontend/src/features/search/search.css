@@ -447,10 +447,11 @@
 
 /* ── Highlight marks ────────────────────────────────────── */
 
+/* No side padding: a match inside a word pushed the rest of the word away,
+   so "backups" read "backup s" (#844). */
 .search-match {
   background: var(--highlight);
   color: var(--ink);
-  padding: 0 0.1rem;
 }
 
 /* On a touch screen the mode switch holds the 44px floor the design system

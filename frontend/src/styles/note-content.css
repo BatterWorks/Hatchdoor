@@ -1182,8 +1182,11 @@
     min-height: 2.75rem;
   }
 
+  /* The actions come first, so the Properties line sits right above what
+     it opens; it used to open its list from under the view buttons. */
   .note-properties-actions {
     flex: 1 1 100%;
+    order: -1;
   }
 
   .note-properties-actions .note-inline-actions {
@@ -1324,6 +1327,28 @@
 .tag-chip:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: 1px;
+}
+
+/* On a touch screen a chip takes a thumb: taller, and with an unseen margin
+   that brings its tap area to 44px. The list's gap keeps one chip's area
+   off the next (#844). */
+@media (pointer: coarse) {
+  .tag-chip-list {
+    gap: 0.75rem 0.5rem;
+  }
+
+  .tag-chip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-height: 2rem;
+  }
+
+  .tag-chip::after {
+    content: "";
+    position: absolute;
+    inset: -0.375rem 0;
+  }
 }
 
 /* ── Live editor ────────────────────────────────────────────────────────

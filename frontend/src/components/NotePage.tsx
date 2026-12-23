@@ -1306,25 +1306,40 @@ export function NotePage({
   // A note created a moment ago opens with the caret in it. It used to open
   // with nothing focused: typing went nowhere, and an "e" opened Source
   // (#844). Once per note, so coming Back to it later does not grab focus.
-  const createdHere =
-    (location.state as { created?: boolean } | null)?.created === true;
-  const caretPlacedForRef = useRef<string | null>(null);
+  // The marker is remembered here because the hand-off effect above wipes
+  // the history entry's state as soon as the page holds its note.
+  // Named by address, not by `noteKey`: that one counts visits, and wiping
+  // the state is a visit.
+  const createdAddress = `${vaultId}:${slug}`;
+  const createdNoteKeyRef = useRef<string | null>(null);
+  if ((location.state as { created?: boolean } | null)?.created === true) {
+    createdNoteKeyRef.current = createdAddress;
+  }
   const noteLoaded = note !== null;
   useEffect(() => {
     if (
-      !createdHere ||
+      createdNoteKeyRef.current !== createdAddress ||
       !noteLoaded ||
-      !liveEditingEnabled ||
-      caretPlacedForRef.current === noteKey
+      !liveEditingEnabled
     ) {
       return;
     }
-    const id = window.setTimeout(() => {
-      caretPlacedForRef.current = noteKey;
+    // The editor is loaded on demand and settles over a few frames, and a
+    // focus given too early does not hold: ask until the caret is in it, for
+    // two seconds at most, then leave the focus where it is.
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      const held = document.activeElement?.closest(".live-editor") != null;
+      if (held || tries >= 40) {
+        createdNoteKeyRef.current = null;
+        window.clearInterval(id);
+        return;
+      }
       liveEditorRef.current?.focus();
     }, 50);
-    return () => window.clearTimeout(id);
-  }, [createdHere, noteLoaded, liveEditingEnabled, noteKey]);
+    return () => window.clearInterval(id);
+  }, [noteLoaded, liveEditingEnabled, createdAddress]);
 
   // The connection is back: send the edit that could not reach the server.
   // The page used to stay on "Not saving" until the next keystroke (#844). A

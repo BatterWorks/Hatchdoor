@@ -60,6 +60,14 @@
 /* The button that removes something, in the alarm ink Settings already
    gives its own (`.settings-btn-danger`). In the delete dialog it was drawn
    exactly like Cancel beside it (#844). */
+/* The one action a form is waiting for, in the fill `settings-btn-hot` gives
+   a section's Save. */
+.ui-button.is-primary {
+  background: var(--hot);
+  color: var(--bg);
+  border-color: var(--hot);
+}
+
 .ui-button.is-destructive {
   color: var(--err-fg);
   border-color: var(--err-border);

@@ -197,6 +197,21 @@ export function AppTopbar({
       setTocSheetOpen(false);
     }
   }, [showTocChip]);
+  // Escape closes the sheet wherever the focus is. The sheet's own handler
+  // hears the key only once focus is inside it, and opening it leaves the
+  // focus on the chip (#844).
+  useEffect(() => {
+    if (!tocSheetOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setTocSheetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tocSheetOpen]);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
   // A chosen item closes the menu and hands focus back to its trigger (#648).
