@@ -124,7 +124,15 @@ export const markKeymap = Prec.high(
     { key: "Mod-i", run: (view) => wrapSelection(view, "*") },
     { key: "Mod-e", run: (view) => wrapSelection(view, "`") },
     { key: "Mod-Shift-x", run: (view) => wrapSelection(view, "~~") },
-    { key: "Mod-k", run: insertLink },
+    // A link around the selection. With nothing selected the key is left to
+    // the app, where it opens search as the top bar says: it used to do both
+    // at once, writing "[link text](url)" into the note and saving it while
+    // search opened over the top (#844).
+    {
+      key: "Mod-k",
+      run: (view) =>
+        view.state.selection.main.empty ? false : insertLink(view),
+    },
     {
       key: "Tab",
       run: (view) => (inListItem(view) ? indentLines(view, true) : false),

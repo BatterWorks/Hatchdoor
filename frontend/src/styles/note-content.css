@@ -1876,7 +1876,9 @@
   right: 0;
   padding: 0 0.6rem;
   background: var(--paper);
-  box-shadow: -1px 0 0 var(--rule);
+  /* A soft edge the tools pass under, which says there are more of them to
+     the right; a hard line read as the end of the bar. */
+  box-shadow: -0.9rem 0 0.6rem -0.3rem var(--paper);
   /* The look the rule above asks for, which the bar's own button rule
      outranked: Done drew in the tools' ink at the size of their glyphs. */
   color: var(--hot);

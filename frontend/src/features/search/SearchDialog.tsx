@@ -487,6 +487,11 @@ export function SearchDialog({
           className="search-input"
           placeholder="Search notes…"
           autoFocus
+          // A query kept from the last search is selected as the field takes
+          // focus, so typing a new one replaces it. Done here, in the same
+          // moment as the focus: selecting a tick later swallowed the first
+          // letters of a query typed straight after Ctrl+K (#844).
+          onFocus={(event) => event.currentTarget.select()}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {

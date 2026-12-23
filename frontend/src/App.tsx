@@ -704,6 +704,11 @@ function VaultWorkspace({
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        // The editor took the key for a link around the selection: one
+        // press does one thing (#844).
+        if (event.defaultPrevented) {
+          return;
+        }
         event.preventDefault();
         setSearchOpen(true);
         return;

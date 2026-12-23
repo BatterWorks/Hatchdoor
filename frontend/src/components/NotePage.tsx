@@ -1303,6 +1303,29 @@ export function NotePage({
     autosaveStatusRef.current = autosave.status;
   }, [autosave]);
 
+  // A note created a moment ago opens with the caret in it. It used to open
+  // with nothing focused: typing went nowhere, and an "e" opened Source
+  // (#844). Once per note, so coming Back to it later does not grab focus.
+  const createdHere =
+    (location.state as { created?: boolean } | null)?.created === true;
+  const caretPlacedForRef = useRef<string | null>(null);
+  const noteLoaded = note !== null;
+  useEffect(() => {
+    if (
+      !createdHere ||
+      !noteLoaded ||
+      !liveEditingEnabled ||
+      caretPlacedForRef.current === noteKey
+    ) {
+      return;
+    }
+    const id = window.setTimeout(() => {
+      caretPlacedForRef.current = noteKey;
+      liveEditorRef.current?.focus();
+    }, 50);
+    return () => window.clearTimeout(id);
+  }, [createdHere, noteLoaded, liveEditingEnabled, noteKey]);
+
   // The connection is back: send the edit that could not reach the server.
   // The page used to stay on "Not saving" until the next keystroke (#844). A
   // conflict is not retried, since that one waits for the reader's choice.

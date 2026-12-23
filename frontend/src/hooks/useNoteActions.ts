@@ -157,8 +157,11 @@ export function useNoteActions({
         setWriteNotice(describeWriteOutcome(outcome));
         await refreshVault();
         if (outcome.slug) {
+          // `created`: the page puts the caret in the new note, which is
+          // what "Create and open" was pressed for (#844).
           navigate(
             `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
+            { state: { created: true } },
           );
         }
       } catch (error) {

@@ -21,7 +21,7 @@ On a Mac, press `Cmd` wherever this page says `Ctrl`.
 | `Ctrl+B` / `Ctrl+I` | Bold / italic |
 | `Ctrl+E` | Inline code |
 | `Ctrl+Shift+X` | Strikethrough |
-| `Ctrl+K` | A link, with the address selected for typing over |
+| `Ctrl+K` | With text selected, a link around it, with the address selected for typing over. With nothing selected it opens search, as it does everywhere else |
 | `Enter` in a list | Continues the list; `Enter` on an empty item ends it |
 | `Tab` / `Shift+Tab` in a list | Indent / outdent |
 | `Ctrl+F` | Opens the find bar above the note |

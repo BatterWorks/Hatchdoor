@@ -338,6 +338,11 @@ function vaultsInScope(
   return narrowed ? [narrowed] : [];
 }
 
+function localIsoDate(date: Date): string {
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
 export function StatsPage() {
   const [scope] = useVaultScope();
   const {
@@ -476,7 +481,9 @@ export function StatsPage() {
       {/* Header */}
       <div className="stats-page-header">
         <p className="stats-eyebrow">
-          Vault · {new Date().toISOString().slice(0, 10)}
+          {/* The reader's own date: the UTC one read a day behind in the
+              small hours east of Greenwich (#844). */}
+          Vault · {localIsoDate(new Date())}
         </p>
         <h1 className="stats-title">Stats</h1>
       </div>
