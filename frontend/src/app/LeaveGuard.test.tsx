@@ -119,6 +119,24 @@ describe("LeaveGuard (#844)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("does not take Escape for an answer while the save runs", async () => {
+    let finish: ((saved: boolean) => void) | undefined;
+    const router = renderGuarded({
+      when: true,
+      onSave: () => new Promise((resolve) => (finish = resolve)),
+    });
+    fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Saving..." })).toBeDisabled();
+    expect(router.state.location.pathname).toBe("/work");
+
+    finish!(true);
+    expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+  });
+
   it("stays out of the way under a router that cannot hold a navigation", () => {
     render(
       <MemoryRouter>

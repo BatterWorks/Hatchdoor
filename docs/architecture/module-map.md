@@ -4680,7 +4680,11 @@ A page with unsaved work renders `LeaveGuard` (Settings for unsaved settings,
 the note page for unsaved Source text) and gets the "Save and leave / Leave
 without saving / Stay" dialog on any way out, the browser's Back included.
 Under a router without that ability, as in the unit tests, `LeaveGuard` renders
-nothing. `LeaveDialog` is the same question for a page's own way out. `app/demoAnalytics.ts`
+nothing. Its `message` and `onSave` are told where the reader is going, for a
+page that keeps part of its work on some moves. `aside` hides the dialog while
+the page asks its own question about the save, and `saveRunning` lets a move
+wait for a save already under way and go with it (#854). `LeaveDialog` is
+the same question for a page's own way out. `app/demoAnalytics.ts`
 (ADR-55, #823) is the one place the app loads an outside script: `App.tsx`
 calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
 `/api/v1/demo/analytics` once per page load and adds one deferred Umami
@@ -4943,6 +4947,7 @@ the shell.
 `App.changed-notes.test.tsx`, #850, `App.demo-mode.test.tsx`, #152, `App.demo-startup-boundary.test.tsx`,
 #339, and `App.page-title.test.tsx`, #514), `app/pageTitle.test.tsx`,
 `app/AppErrorBoundary.test.tsx`, `app/ExplorerPane.test.tsx`,
+`app/LeaveGuard.test.tsx`,
 `app/AppTopbar.test.tsx`, `app/vaultSlot.test.tsx`, `useVaultScope.test.ts`,
 `App.scope-reconcile.test.tsx` (#335),
 `vaults/vaultCollection.test.ts`, `useTheme.test.tsx`, storage tests, then full
@@ -6530,6 +6535,7 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/SettingsPage.tsx`
 - `frontend/src/features/settings/VaultSettingsIndex.tsx`
 - `frontend/src/features/settings/VaultSettingsIndex.test.tsx`
+- `frontend/src/features/settings/vaultForm.ts`
 - `frontend/src/features/settings/vaultGitBehavior.ts`
 - `frontend/src/features/settings/VaultCreation.tsx`
 - `frontend/src/features/settings/VaultCreation.test.tsx`
@@ -6599,7 +6605,19 @@ the next Save does not conflict with the page's own change (#645). Pause,
 resume and rebuild change the Vault's state only: they keep unsaved field
 edits and each says what it did. The detail is keyed per Vault, and once the
 collection no longer lists the open Vault it shows a disconnected state with
-no Save. Sign-in is one no-sign-in/access-
+no Save. `vaultForm.ts` (#854) holds the page's fields as one `VaultForm` and
+answers whether they differ from the Vault: `hasUnsavedChanges` compares each
+field the way the registry stores it, so its rules follow the `normalize_*`
+functions in `src/vault_registry.rs`. **Save Vault** is enabled only then.
+`followVault` carries the form over to a newer record of the Vault, where an
+edited field stays and every other one follows; a refused edit, a rolled-back
+identity change included, leaves the fields as typed. The fields take no typing
+while a save runs, and a save ends on a fresh collection read. Leaving the page with
+unsaved fields asks through `LeaveGuard`, on a move inside Settings too, and
+the save it offers is the button's own, confirmation included. The router
+holds one guard at a time, so while a Vault's page is open its guard also asks
+for settings left unsaved in the other sections, which `SettingsPage` hands
+down as `otherUnsaved`. Sign-in is one no-sign-in/access-
 token control with no separate Remove; the token field is always empty and
 its state reads `saved`, `none`, or (the instant an identity field changes)
 `will be cleared`. The sync schedule is a 1–1440-minute field (client-side
@@ -6629,7 +6647,7 @@ renders `RecoveryBranchPanel` (ADR-30): the recovery branch name
 calling `POST .../recovery-branch`.
 This page owns all of this wording itself; the server sends only codes
 (matching this page's existing reindex/Git-init confirmation copy).
-`vaultGitBehavior.ts` holds every pure helper above (behaviour derivation,
+`vaultGitBehavior.ts` holds the pure Git helpers above (behaviour derivation,
 identity comparison, failure-code copy, the recovery marker) split out of
 the component file because a file exporting non-component values breaks
 Fast Refresh (`react-refresh/only-export-components`).
@@ -6763,7 +6781,8 @@ here.
 **Consumed dependencies:** authenticated `apiFetch` and `readJson`, the settings HTTP
 contract, the folder listing `GET /api/v1/folders` (for `FolderPicker.tsx`,
 #430), (for `UnsavedDrafts.tsx`) `lib/writeDrafts.ts`'s held-draft
-functions, and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
+functions, `app/LeaveGuard.tsx` (for `SettingsPage.tsx` and
+`VaultSettingsIndex.tsx`), and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
 `vaultConditionHelp` and `gitConsoleHelp` (#423).
 
 **Coordination paths:** `frontend/src/App.tsx` (route; also supplies
@@ -6829,7 +6848,8 @@ document; a held draft is deleted only through an explicit Restore or
 Discard, never aged out.
 
 **Validation:** `SettingsPage.test.tsx`, `VaultSettingsIndex.test.tsx`,
-`VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`, affected shell tests
+`VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`,
+`app/LeaveGuard.test.tsx`, affected shell tests
 (`App.startup-workspace-states.test.tsx` covers the zero-Vault entry point),
 frontend typecheck, then full frontend checks.
 

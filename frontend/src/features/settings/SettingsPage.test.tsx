@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -1104,6 +1105,352 @@ describe("How does this work? links (#423)", () => {
       expect(await screen.findByText("Home")).toBeInTheDocument();
       expect(sent).toHaveLength(0);
     });
+  });
+});
+
+describe("asks before a Vault's page is left with unsaved fields (#854)", () => {
+  const FIELD = "00000000-0000-4000-8000-000000000001";
+  const ARCHIVE = "00000000-0000-4000-8000-000000000002";
+  const FIELD_PAGE = `?vault=${FIELD}`;
+
+  /** The page on the Field notes Vault, its requests answered by `answers`
+   * (keyed "METHOD path-start") and everything else as usual. */
+  async function openVault(
+    answers: Record<string, () => Response | Promise<Response>> = {},
+    onPatch?: (updates: Record<string, string>) => void,
+  ) {
+    mockPage([vault("Field notes"), vault("Archive", false)], onPatch);
+    const usual = mockedApiFetch.getMockImplementation()!;
+    const sent: { call: string; body: Record<string, unknown> | null }[] = [];
+    mockedApiFetch.mockImplementation(async (input, init) => {
+      const call = `${init?.method ?? "GET"} ${String(input)}`;
+      const match = Object.keys(answers).find((key) => call.startsWith(key));
+      if (!match) return usual(input, init);
+      sent.push({
+        call,
+        body: init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : null,
+      });
+      return answers[match]();
+    });
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/settings",
+          element: (
+            <LeaveGuardProvider>
+              <SettingsPage />
+            </LeaveGuardProvider>
+          ),
+        },
+        { path: "/", element: <p>Home</p> },
+      ],
+      { initialEntries: ["/", `/settings${FIELD_PAGE}`], initialIndex: 1 },
+    );
+    render(<RouterProvider router={router} />);
+    await screen.findByLabelText("Vault name");
+    return { router, sent };
+  }
+
+  const rename = (value = "Renamed") =>
+    fireEvent.change(screen.getByLabelText("Vault name"), {
+      target: { value },
+    });
+  const question = () =>
+    screen.findByRole("dialog", { name: "Unsaved changes" });
+  const click = (name: string | RegExp) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+
+  const saved = (changes: Record<string, unknown>, revision = 4) =>
+    json({
+      vault: { ...vault("Field notes"), ...changes },
+      registry_revision: revision,
+      collection_revision: revision,
+    });
+  const refused = () =>
+    new Response(JSON.stringify({ message: "That name is taken." }), {
+      status: 409,
+      headers: { "content-type": "application/json" },
+    });
+
+  type Router = ReturnType<typeof createMemoryRouter>;
+  it.each([
+    ["another page of the app", (router: Router) => router.navigate("/"), "/"],
+    ["the browser's Back", (router: Router) => router.navigate(-1), "/"],
+    ["another section", () => click(/Uploads/), "/settings?page=uploads"],
+    [
+      "another Vault's page",
+      () => click(/^Archive/),
+      `/settings?vault=${ARCHIVE}`,
+    ],
+  ])("on the way to %s, for each answer", async (_name, leave, destination) => {
+    const { router, sent } = await openVault({
+      [`PATCH /api/v1/vaults/${FIELD}`]: () => saved({ name: "Renamed" }),
+    });
+    const at = () =>
+      `${router.state.location.pathname}${router.state.location.search}`;
+
+    // Nothing edited: nothing asked. Then back again.
+    void leave(router);
+    await waitFor(() => expect(at()).toBe(destination));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(() => router.navigate(`/settings${FIELD_PAGE}`));
+    await screen.findByRole("heading", { name: "Field notes" });
+    // `Back` leads home from here only if this entry sits on top of it.
+    await act(() => router.navigate("/"));
+    await act(() => router.navigate(`/settings${FIELD_PAGE}`));
+    await screen.findByLabelText("Vault name");
+
+    rename();
+    void leave(router);
+    expect(await question()).toHaveTextContent(
+      "Your changes to Field notes are not saved yet.",
+    );
+    click("Stay");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(at()).toBe(`/settings${FIELD_PAGE}`);
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Renamed");
+
+    void leave(router);
+    await question();
+    click("Leave without saving");
+    await waitFor(() => expect(at()).toBe(destination));
+    expect(sent).toHaveLength(0);
+
+    await act(() => router.navigate("/"));
+    await act(() => router.navigate(`/settings${FIELD_PAGE}`));
+    expect(await screen.findByLabelText("Vault name")).toHaveValue(
+      "Field notes",
+    );
+    rename();
+    void leave(router);
+    await question();
+    click("Save and leave");
+    await waitFor(() => expect(at()).toBe(destination));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body?.name).toBe("Renamed");
+  });
+
+  it("asks nothing about the same Vault's own row, or after a save", async () => {
+    const { router } = await openVault({
+      [`PATCH /api/v1/vaults/${FIELD}`]: () => saved({ name: "Renamed" }),
+    });
+    rename();
+    click(/^Field notes/);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Renamed");
+
+    click("Save Vault");
+    await screen.findByText("Saved.");
+    void router.navigate("/");
+    expect(await screen.findByText("Home")).toBeInTheDocument();
+  });
+
+  it("stays with the reason and the fields when the save is refused", async () => {
+    const { router } = await openVault({
+      [`PATCH /api/v1/vaults/${FIELD}`]: refused,
+    });
+    rename("Taken");
+    click(/Uploads/);
+    await question();
+    click("Save and leave");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That name is taken.",
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.search).toBe(FIELD_PAGE);
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Taken");
+  });
+
+  it("shows the save's own confirmation first: Cancel stays, Go ahead leaves", async () => {
+    const gitSource = {
+      type: "existing_git",
+      repository_path: "/notes",
+      mode: "local_history",
+      poll_interval_secs: 86_400,
+    };
+    const { router, sent } = await openVault({
+      [`POST /api/v1/vaults/${FIELD}/disable`]: () =>
+        saved({ enabled: false }, 4),
+      [`PATCH /api/v1/vaults/${FIELD}`]: () =>
+        saved({ enabled: false, source: gitSource }, 5),
+      [`POST /api/v1/vaults/${FIELD}/enable`]: () =>
+        saved({ source: gitSource }, 6),
+    });
+    click("Local history");
+    click(/Uploads/);
+    await question();
+    click("Save and leave");
+
+    // One question at a time.
+    await screen.findByRole("dialog", { name: "Before this is saved" });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    click("Cancel");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.search).toBe(FIELD_PAGE);
+    expect(sent).toHaveLength(0);
+    expect(
+      screen.getByRole("button", { name: "Local history" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    click(/Uploads/);
+    await question();
+    click("Save and leave");
+    await screen.findByRole("dialog", { name: "Before this is saved" });
+    click("Go ahead");
+    await waitFor(() =>
+      expect(router.state.location.search).toBe("?page=uploads"),
+    );
+    expect(sent.map((item) => item.call.split(" ")[0])).toEqual([
+      "POST",
+      "PATCH",
+      "POST",
+    ]);
+  });
+
+  it("covers another section's unsaved setting on the way out of Settings only", async () => {
+    const patched: Record<string, string>[] = [];
+    const { router, sent } = await openVault(
+      { [`PATCH /api/v1/vaults/${FIELD}`]: () => saved({ name: "Renamed" }) },
+      (updates) => patched.push(updates),
+    );
+    click(/Uploads/);
+    fireEvent.change(
+      await screen.findByLabelText("Largest file from this app"),
+      { target: { value: "20" } },
+    );
+    click(/^Field notes/);
+    await screen.findByLabelText("Vault name");
+    rename();
+
+    click(/Layout/);
+    expect(await question()).toHaveTextContent(
+      "Your changes to Field notes are not saved yet.",
+    );
+    click("Stay");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    void router.navigate("/");
+    expect(await question()).toHaveTextContent(
+      "Your changes to Field notes and one other setting are not saved yet.",
+    );
+    click("Save and leave");
+    expect(await screen.findByText("Home")).toBeInTheDocument();
+    expect(sent).toHaveLength(1);
+    expect(patched).toHaveLength(1);
+  });
+
+  it("asks for another section's setting from an unedited Vault page", async () => {
+    const { router } = await openVault();
+    click(/Uploads/);
+    fireEvent.change(
+      await screen.findByLabelText("Largest file from this app"),
+      { target: { value: "20" } },
+    );
+    click(/^Field notes/);
+    await screen.findByLabelText("Vault name");
+
+    void router.navigate("/");
+    expect(await question()).toHaveTextContent(
+      "One setting you changed is not saved yet.",
+    );
+  });
+
+  it("stays with the reason when a save already running is refused", async () => {
+    let answer: ((response: Response) => void) | undefined;
+    const { router } = await openVault({
+      [`PATCH /api/v1/vaults/${FIELD}`]: () =>
+        new Promise<Response>((resolve) => (answer = resolve)),
+    });
+    rename("Taken");
+    click("Save Vault");
+    await waitFor(() => expect(answer).toBeDefined());
+    void router.navigate("/");
+    await question();
+    answer!(refused());
+
+    expect(await screen.findByText("That name is taken.")).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.search).toBe(FIELD_PAGE);
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Taken");
+  });
+
+  it("says that another section's setting was not saved", async () => {
+    const { router } = await openVault({
+      [`PATCH /api/v1/vaults/${FIELD}`]: () => saved({ name: "Renamed" }),
+      "PATCH /api/settings": () =>
+        new Response(JSON.stringify({ error: "Nothing was saved." }), {
+          status: 422,
+        }),
+    });
+    click(/Uploads/);
+    fireEvent.change(
+      await screen.findByLabelText("Largest file from this app"),
+      { target: { value: "-5" } },
+    );
+    click(/^Field notes/);
+    await screen.findByLabelText("Vault name");
+    rename();
+    void router.navigate("/");
+    await question();
+    click("Save and leave");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "What you changed in another section is not saved yet.",
+    );
+    expect(router.state.location.search).toBe(FIELD_PAGE);
+  });
+
+  it("asks nothing after a disconnect made on the page", async () => {
+    const { router } = await openVault({
+      [`DELETE /api/v1/vaults/${FIELD}`]: () =>
+        json({ registry_revision: 4, collection_revision: 4 }),
+    });
+    rename();
+    click("Disconnect Vault");
+    await waitFor(() => expect(router.state.location.search).toBe(""));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("goes along with a save already running, without a question", async () => {
+    let answer: ((response: Response) => void) | undefined;
+    const { router, sent } = await openVault({
+      [`PATCH /api/v1/vaults/${FIELD}`]: () =>
+        new Promise<Response>((resolve) => (answer = resolve)),
+    });
+    rename();
+    click("Save Vault");
+    await waitFor(() => expect(answer).toBeDefined());
+    void router.navigate("/");
+    expect(await question()).toHaveTextContent(
+      "Your changes to Field notes are still being saved.",
+    );
+    // Nothing to answer: "Leave without saving" could not take it back.
+    for (const name of ["Saving...", "Leave without saving", "Stay"])
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    answer!(saved({ name: "Renamed" }));
+    expect(await screen.findByText("Home")).toBeInTheDocument();
+    expect(sent).toHaveLength(1);
+  });
+
+  it("keeps the fields when Try again reads the settings anew", async () => {
+    let away = true;
+    mockPage([vault("Field notes")]);
+    const usual = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (input, init) => {
+      if (String(input) === "/api/settings" && away)
+        throw new TypeError("Failed to fetch");
+      return usual(input, init);
+    });
+    renderSettingsPage({ path: `/settings${FIELD_PAGE}` });
+    await screen.findByLabelText("Vault name");
+    rename();
+    away = false;
+    click("Try again");
+    await screen.findByText(/editable here/);
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Renamed");
   });
 });
 
