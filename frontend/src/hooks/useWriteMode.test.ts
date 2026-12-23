@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { useWriteMode } from "./useWriteMode";
+import { READ_ONLY_VAULT_MESSAGE, useWriteMode } from "./useWriteMode";
 
 afterEach(() => {
   cleanup();
@@ -148,10 +148,9 @@ it("keeps a dismissed warning away on a Vault that takes no writes, and says the
       ),
   );
   const { result } = renderHook(() => useWriteMode("vault-a"));
+  // The server's sentence is replaced by a plain one.
   await waitFor(() =>
-    expect(result.current.writeWarnings).toEqual([
-      "Vault path is not writable",
-    ]),
+    expect(result.current.writeWarnings).toEqual([READ_ONLY_VAULT_MESSAGE]),
   );
   expect(result.current.writeRefused).toBe(true);
   const calls = fetchSpy.mock.calls.length;

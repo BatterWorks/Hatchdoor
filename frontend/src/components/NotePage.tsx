@@ -1629,6 +1629,24 @@ export function NotePage({
     setVisit((current) => current + 1);
   };
 
+  // "Create and open" on a note named like the one on screen: the new note
+  // takes this address and the open one moves to another, so the page kept
+  // showing the old note under a notice that the address had changed hands,
+  // and the note just created was never shown (#844). An arrival that says
+  // "created" at the address already open is a fresh visit of that address.
+  const arrivedAtAddressRef = useRef<string | null>(null);
+  const arrivalIsCreation =
+    (location.state as { created?: boolean } | null)?.created === true;
+  useEffect(() => {
+    const sameAddress = arrivedAtAddressRef.current === address;
+    arrivedAtAddressRef.current = address;
+    if (arrivalIsCreation && sameAddress) {
+      openAddressAfresh();
+    }
+    // One run per history entry: the rest is read as it stood on arrival.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key]);
+
   // A refused save stopped autosave. When the page has its note back under
   // this slug, saving carries on from the version read.
   const wasMovedRef = useRef(false);
@@ -1883,6 +1901,18 @@ export function NotePage({
     lastHashJumpRef.current = hashJumpKey;
     jumpToHeadingWithTail(hashTarget);
   });
+
+  // Leaving the entry forgets its jump. The page outlives the visit, so
+  // coming Back to a section's address found its jump already spent and
+  // opened the note at the top (#844).
+  useEffect(() => {
+    const key = hashJumpKey;
+    return () => {
+      if (lastHashJumpRef.current === key) {
+        lastHashJumpRef.current = null;
+      }
+    };
+  }, [hashJumpKey]);
 
   useEffect(() => {
     if (searchHitsRef.current.length === 0) {

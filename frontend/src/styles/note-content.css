@@ -1647,12 +1647,28 @@
   font-family: var(--font-sans);
   font-size: 0.9rem;
 }
-.live-editor .cm-tooltip-autocomplete ul li {
+/* Named through `.cm-editor` as well: the library's own rule for the list
+   and its rows is as specific as a shorter one here and came out on top, so
+   the rows stayed monospace with 1px of padding (#844). */
+.live-editor .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
+  font-family: var(--font-sans);
+  max-height: 16rem;
+}
+.live-editor .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
   padding: 0.35rem 0.7rem;
 }
-.live-editor .cm-tooltip-autocomplete ul li[aria-selected] {
+.live-editor
+  .cm-editor
+  .cm-tooltip.cm-tooltip-autocomplete
+  > ul
+  > li[aria-selected] {
   background: var(--hot-soft);
   color: var(--ink);
+}
+@media (pointer: coarse) {
+  .live-editor .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
+    padding: 0.7rem 0.8rem;
+  }
 }
 .live-editor .cm-completionDetail {
   color: var(--muted);

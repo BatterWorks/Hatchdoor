@@ -38,6 +38,11 @@ function swapWarningKey(vaultId: VaultId): string {
  * connection mid-edit) keeps the answer already held rather than tearing an
  * open editor down over a transient fault; a refusal still switches it off.
  */
+/** Said once per Vault that takes no writes; the note's "Read-only" badge
+ * keeps saying it after the notice is closed. */
+export const READ_ONLY_VAULT_MESSAGE =
+  "This Vault is read-only here. You can read and search its notes, but not change them.";
+
 export function useWriteMode(
   vaultId: VaultId | undefined,
   {
@@ -86,8 +91,18 @@ export function useWriteMode(
           answeredVaultRef.current = vaultId;
           setServerWriteEnabled(Boolean(capabilities.enabled));
           setAnsweredFor(vaultId);
+          // A Vault that takes no writes: the server's sentences for it
+          // ("Vault path is not writable; browser write features are
+          // disabled.", "...do not allow mutation.") name the mechanism, not
+          // what the reader can do. One plain sentence stands in for them
+          // (#844).
+          const served = Array.isArray(capabilities.warnings)
+            ? capabilities.warnings
+            : [];
           const messages = (
-            Array.isArray(capabilities.warnings) ? capabilities.warnings : []
+            capabilities.enabled || served.length === 0
+              ? served
+              : [READ_ONLY_VAULT_MESSAGE]
           ).map((message) =>
             !capabilities.enabled &&
             dismissedMessages.current.has(`${vaultId}\n${message}`)
