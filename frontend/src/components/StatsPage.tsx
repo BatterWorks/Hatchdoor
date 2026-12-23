@@ -192,17 +192,20 @@ function ActivityChart({
 function FolderList({ folders }: { folders: FolderStat[] }) {
   return (
     <div className="stats-folder-list">
-      {folders.map((f) => (
-        <div key={f.folder} className="stats-folder-row">
-          <span className="stats-folder-name">
-            <span className="stats-folder-slash">
-              {f.folder === "(root)" ? "·" : "/"}
-            </span>{" "}
-            {f.folder === "(root)" ? "root" : f.folder}
-          </span>
-          <span className="stats-folder-count">{f.note_count}</span>
-        </div>
-      ))}
+      {folders.map((f) => {
+        // Notes at the top of a Vault come back under "(root)" or under an
+        // empty name; the empty one drew a bare "/" and no name (#844).
+        const atRoot = f.folder === "(root)" || f.folder.trim() === "";
+        return (
+          <div key={f.folder} className="stats-folder-row">
+            <span className="stats-folder-name">
+              <span className="stats-folder-slash">{atRoot ? "·" : "/"}</span>{" "}
+              {atRoot ? "root" : f.folder}
+            </span>
+            <span className="stats-folder-count">{f.note_count}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }

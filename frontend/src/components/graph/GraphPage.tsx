@@ -1572,6 +1572,19 @@ export function GraphPage() {
   // ── tag filter toggle ────────────────────────────────────────────────────────
 
   const [filterOpen, setFilterOpen] = useState(false);
+  // Escape closes the tag filter, as it closes every other panel (#844).
+  useEffect(() => {
+    if (!filterOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setFilterOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [filterOpen]);
 
   const toggleTag = useCallback((tag: string) => {
     setActiveTags((prev) => {
