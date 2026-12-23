@@ -100,6 +100,18 @@
   gap: 0.6rem;
 }
 
+/* On a phone Save stays in view under the text being typed: the row sat
+   below the fold of a long note (#844). */
+@media (max-width: 640px) {
+  .note-editor-toolbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: 0.5rem 0;
+    background: var(--bg);
+  }
+}
+
 /* The Source editor's "Unsaved", at the row's left edge, away from the
    buttons it describes so it never pushes them. */
 .note-editor-unsaved {
@@ -1963,4 +1975,9 @@
 
 .note-property-edit:hover {
   color: var(--hot);
+}
+
+/* The prompt in an empty note, in the muted ink of every other hint. */
+.live-editor .cm-placeholder {
+  color: var(--muted);
 }

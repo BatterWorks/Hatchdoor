@@ -39,6 +39,7 @@ import {
   highlightActiveLine,
   highlightSpecialChars,
   keymap,
+  placeholder,
 } from "@codemirror/view";
 import {
   atomicEditorTheme,
@@ -300,6 +301,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             ),
             propsRef.current.touch ? [] : selectionToolbar,
             highlightRef.current.extension,
+            // An empty note said nothing about being a place to type (#844).
+            placeholder("Start writing…"),
             EditorView.contentAttributes.of({
               "aria-label": "Note body",
               spellcheck: "true",

@@ -483,7 +483,8 @@ export function StatsPage() {
         <p className="stats-eyebrow">
           {/* The reader's own date: the UTC one read a day behind in the
               small hours east of Greenwich (#844). */}
-          Vault · {localIsoDate(new Date())}
+          {targets.length === 1 ? targets[0].name : "All Vaults"} ·{" "}
+          {localIsoDate(new Date())}
         </p>
         <h1 className="stats-title">Stats</h1>
       </div>

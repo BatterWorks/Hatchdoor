@@ -398,8 +398,17 @@
   padding: 1rem;
 }
 
+/* The heading the search dialog and the screen titles use, so every dialog
+   is titled the same way (#844). */
 .modal-panel h2 {
   margin: 0 0 0.5rem;
+  font-family: var(--font-display);
+  font-variation-settings:
+    "wdth" 88,
+    "wght" 700;
+  font-size: 1rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
 }
 
 .modal-panel form {

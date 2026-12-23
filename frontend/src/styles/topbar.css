@@ -46,6 +46,15 @@
   text-decoration: none;
 }
 
+/* A thumb-sized way home on a touch screen: the wordmark alone is 23px
+   tall (#844). */
+@media (pointer: coarse) {
+  .brand-home {
+    align-self: stretch;
+    min-height: 2.75rem;
+  }
+}
+
 .brand-home:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: 4px;

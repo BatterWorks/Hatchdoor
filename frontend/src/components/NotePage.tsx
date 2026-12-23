@@ -155,6 +155,29 @@ function isCoarsePointer(): boolean {
 }
 
 /**
+ * The line of the note body the Source editor's caret is on, or null when it
+ * is near the top, where there is no place to keep. The Source field holds
+ * either the whole file or the body alone (when the frontmatter is shown as
+ * fields above it), and the two are told apart by length.
+ */
+function sourceCaretBodyLine(content: string): number | null {
+  const field = document.querySelector<HTMLTextAreaElement>(
+    ".note-editor-textarea",
+  );
+  if (!field) {
+    return null;
+  }
+  const fieldLine = field.value
+    .slice(0, field.selectionStart)
+    .split("\n").length;
+  const wholeFile = field.value.length >= content.length;
+  const line = wholeFile
+    ? fieldLine - frontmatterLineOffset(content)
+    : fieldLine;
+  return line > 12 ? line - 3 : null;
+}
+
+/**
  * The note split into the lines before the body (the frontmatter block, when
  * there is one) and the body with `\n` endings, which is what the editor
  * holds. `compose` puts an edited body back under the current frontmatter in
@@ -1303,6 +1326,31 @@ export function NotePage({
     autosaveStatusRef.current = autosave.status;
   }, [autosave]);
 
+  // Where the caret was in Source when it was saved, as a line of the note
+  // body. The page came back at the top of the note after every save, however
+  // far down the edit was (#844).
+  const returnToLineRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (isEditing || returnToLineRef.current === null) {
+      return;
+    }
+    const line = returnToLineRef.current;
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      const editor = liveEditorRef.current;
+      if (editor) {
+        returnToLineRef.current = null;
+        editor.scrollToLine(line);
+      }
+      if (editor || tries >= 20) {
+        returnToLineRef.current = null;
+        window.clearInterval(id);
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [isEditing]);
+
   // A note created a moment ago opens with the caret in it. It used to open
   // with nothing focused: typing went nowhere, and an "e" opened Source
   // (#844). Once per note, so coming Back to it later does not grab focus.
@@ -1863,6 +1911,7 @@ export function NotePage({
       setDraftStale(false);
       setDraftNotice(null);
       setRecoveredDraftNotice(null);
+      returnToLineRef.current = sourceCaretBodyLine(draftContent);
       setIsEditing(false);
       setInlineDirty(false);
       onWriteNotice?.(describeWriteOutcome(outcome));

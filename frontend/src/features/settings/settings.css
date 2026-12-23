@@ -170,7 +170,9 @@
 
 .settings-index {
   position: sticky;
-  top: 1rem;
+  /* Flush with where the list starts: an offset here moved the whole list
+     down by that much whenever a page was long enough to scroll (#844). */
+  top: 0;
   border-right: 1px solid var(--rule);
   padding-right: 1rem;
 }
@@ -1325,4 +1327,10 @@
     min-height: 2.75rem;
     align-items: center;
   }
+}
+
+/* The opened page is scrolled to on a narrow screen: leave air above its
+   heading, which sat hard against the bar over it (#844). */
+.settings-main {
+  scroll-margin-top: 1rem;
 }

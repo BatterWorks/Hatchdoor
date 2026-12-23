@@ -725,6 +725,16 @@ button.side-head[data-open="true"] .side-caret {
   margin-left: 0.4rem;
 }
 
+/* On a phone the indent all but stops growing after six folders deep: each
+   further level took another 21px from a 390px screen, until a name had no
+   room left at all (#844). The guide lines still count the levels. */
+@media (max-width: 640px) {
+  .tree .tree .tree .tree .tree .tree .tree {
+    margin-left: 0.1rem;
+    padding-left: 0.2rem;
+  }
+}
+
 .note-item {
   margin: 0;
 }
