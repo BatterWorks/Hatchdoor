@@ -1,4 +1,10 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -28,25 +34,47 @@ function viewed(vaultId: string, n: number): RecentNote[] {
   }));
 }
 
-function renderHome(overrides: Partial<Parameters<typeof HomePage>[0]> = {}) {
-  const props = {
+type HomeProps = Parameters<typeof HomePage>[0];
+
+function growth(shown = 6, asked = shown): HomeProps["changedRows"] {
+  return {
+    shown,
+    asked,
+    showMore: vi.fn(),
+    linkState: { changedRows: 31, era: "now" },
+    linked: false,
+    revealKey: null,
+    visit: "here",
+  };
+}
+
+function renderHome(overrides: Partial<HomeProps> = {}) {
+  const props: HomeProps = {
     vaults: THREE_VAULTS,
     scope: "all" as const,
     noteCounts: {},
     modifiedNotes: [],
+    modifiedNotesTotal: overrides.modifiedNotes?.length ?? 0,
     modifiedNotesError: null,
+    moreModifiedNotesError: null,
+    changedRows: growth(),
+    onRetryMoreModifiedNotes: vi.fn(),
     recentNotes: [],
     writeEnabled: true,
     onNewNote: vi.fn(),
     onOpenSearch: vi.fn(),
     ...overrides,
   };
-  render(
+  const page = (next: Partial<HomeProps>) => (
     <MemoryRouter>
-      <HomePage {...props} />
-    </MemoryRouter>,
+      <HomePage {...props} {...next} />
+    </MemoryRouter>
   );
-  return props;
+  const view = render(page({}));
+  return {
+    ...props,
+    update: (next: Partial<HomeProps>) => view.rerender(page(next)),
+  };
 }
 
 describe("HomePage (#530)", () => {
@@ -100,6 +128,118 @@ describe("HomePage (#530)", () => {
     const recent = screen.getByRole("region", { name: "Recently viewed" });
     expect(within(recent).getAllByRole("link")).toHaveLength(6);
     expect(within(recent).getByText("08")).toBeInTheDocument();
+  });
+
+  it("gives the real total, and no way to more once every note is listed (#850)", () => {
+    const home = renderHome({
+      modifiedNotes: changed(ALPHA.vault_id, 15),
+      modifiedNotesTotal: 40,
+      recentNotes: viewed(ALPHA.vault_id, 8),
+    });
+    const list = screen.getByRole("region", { name: "Changed on disk" });
+    expect(within(list).getByText("40")).toBeInTheDocument();
+    expect(
+      within(list).getByText("The 6 most recent of 40."),
+    ).toBeInTheDocument();
+    // Recently viewed stays as it is.
+    expect(screen.getAllByRole("button", { name: "Show more" })).toHaveLength(
+      1,
+    );
+
+    home.update({
+      modifiedNotes: changed(ALPHA.vault_id, 40),
+      modifiedNotesTotal: 40,
+      changedRows: growth(31, 56),
+    });
+    expect(within(list).getAllByRole("link")).toHaveLength(40);
+    expect(within(list).queryByText(/most recent of/)).not.toBeInTheDocument();
+    expect(within(list).queryByRole("button")).not.toBeInTheDocument();
+
+    cleanup();
+    renderHome({ modifiedNotes: changed(ALPHA.vault_id, 6) });
+    expect(screen.queryByText(/most recent of/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Show more" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("holds its rows until more arrive, then focuses the first new one (#850)", () => {
+    const home = renderHome({
+      modifiedNotes: changed(ALPHA.vault_id, 15),
+      modifiedNotesTotal: 40,
+    });
+    const list = screen.getByRole("region", { name: "Changed on disk" });
+    const button = screen.getByRole("button", { name: "Show more" });
+    button.focus();
+    fireEvent.click(button);
+    expect(home.changedRows.showMore).toHaveBeenCalledTimes(1);
+
+    home.update({ changedRows: growth(6, 31) });
+    expect(within(list).getAllByRole("link")).toHaveLength(6);
+    const waiting = growth(6, 31);
+    home.update({ changedRows: waiting });
+    fireEvent.click(button);
+    expect(waiting.showMore).not.toHaveBeenCalled();
+
+    home.update({
+      modifiedNotes: changed(ALPHA.vault_id, 31),
+      changedRows: growth(6, 31),
+    });
+    const links = within(list).getAllByRole("link");
+    expect(links).toHaveLength(31);
+    expect(links[6]).toHaveFocus();
+  });
+
+  it("focuses the new row when the click focused the section, as in Safari (#850)", () => {
+    const home = renderHome({
+      modifiedNotes: changed(ALPHA.vault_id, 15),
+      modifiedNotesTotal: 40,
+    });
+    const list = screen.getByRole("region", { name: "Changed on disk" });
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    list.focus();
+    home.update({
+      modifiedNotes: changed(ALPHA.vault_id, 31),
+      changedRows: growth(6, 31),
+    });
+    expect(within(list).getAllByRole("link")[6]).toHaveFocus();
+  });
+
+  it("leaves focus alone when the reader moved on before the rows came (#850)", () => {
+    const home = renderHome({
+      modifiedNotes: changed(ALPHA.vault_id, 15),
+      modifiedNotesTotal: 40,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+    screen.getByRole("button", { name: "Search" }).focus();
+    home.update({
+      modifiedNotes: changed(ALPHA.vault_id, 31),
+      changedRows: growth(6, 31),
+    });
+    expect(screen.getByRole("button", { name: "Search" })).toHaveFocus();
+  });
+
+  it("keeps the rows and offers to try again when loading more fails (#850)", () => {
+    const home = renderHome({
+      modifiedNotes: changed(ALPHA.vault_id, 15),
+      modifiedNotesTotal: 40,
+      changedRows: growth(6, 31),
+      moreModifiedNotesError: "Could not load more notes.",
+    });
+    const list = screen.getByRole("region", { name: "Changed on disk" });
+    expect(within(list).getAllByRole("link")).toHaveLength(6);
+    expect(within(list).getByRole("alert")).toHaveTextContent(
+      "Could not load more notes.",
+    );
+    fireEvent.click(within(list).getByRole("button", { name: "Try again" }));
+    expect(home.onRetryMoreModifiedNotes).toHaveBeenCalledTimes(1);
+
+    // A fresh visit asked for nothing, so nothing failed for it.
+    home.update({ changedRows: growth() });
+    expect(within(list).queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      within(list).getByRole("button", { name: "Show more" }),
+    ).toBeInTheDocument();
   });
 
   it("reads Recently viewed through the browsing scope and drops departed Vaults", () => {

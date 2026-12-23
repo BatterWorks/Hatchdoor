@@ -8546,6 +8546,12 @@ mod tests {
             stats_body["data"][0]["note_count"], 1,
             "a demoted Note is not counted on a demo"
         );
+        let recent = get(format!("/api/v1/vaults/{vault_id}/recent")).await;
+        assert_eq!(
+            json_body(recent).await["total"],
+            1,
+            "nor does the recent list's total give it away (#850)"
+        );
     }
 
     #[tokio::test]
@@ -10765,6 +10771,85 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Home grows its list by asking again for a longer one (#850), so a
+    /// longer answer has to open with the shorter one and reach every Note.
+    #[tokio::test]
+    async fn vault_scope_recent_serves_every_note_and_counts_the_vaults_that_answered() {
+        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let mut roots = Vec::new();
+        for (revision, (name, count)) in [("First", 30), ("Second", 10), ("Silent", 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let root = tmp.path().join(name);
+            let names: Vec<String> = (0..count).map(|n| format!("Note {n:02}.md")).collect();
+            let files: Vec<(&str, &str)> = names.iter().map(|file| (file.as_str(), "x")).collect();
+            let id = create_vault_with_files(&app, name, &root, &files, revision as u64).await;
+            // Every Note shares one modification time, so the order rests on
+            // the Vault and the slug alone.
+            for file in &names {
+                std::fs::File::open(root.join(file))
+                    .and_then(|file| {
+                        file.set_modified(
+                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                        )
+                    })
+                    .expect("set modification time");
+            }
+            roots.push((id, root));
+        }
+        // The third Vault is never indexed, so it does not answer.
+        for (id, root) in &roots[..2] {
+            publish_vault_snapshot(&state, id, root);
+        }
+
+        let recent = async |scope: &str, query: &str| {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/vaults/{scope}/recent{query}"))
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK);
+            json_body(response).await
+        };
+        let rows = |body: &serde_json::Value| -> Vec<(String, String)> {
+            body["data"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|note| {
+                    (
+                        note["vault_id"].as_str().expect("vault_id").to_string(),
+                        note["slug"].as_str().expect("slug").to_string(),
+                    )
+                })
+                .collect()
+        };
+
+        let default = recent("all", "").await;
+        assert_eq!(rows(&default).len(), 5);
+        assert_eq!(default["total"], 40);
+        assert_eq!(default["partial"], true);
+        assert_eq!(rows(&recent("all", "?limit=0").await).len(), 1);
+
+        let whole = rows(&recent("all", "?limit=1000").await);
+        let distinct: std::collections::BTreeSet<_> = whole.iter().cloned().collect();
+        assert_eq!((whole.len(), distinct.len()), (40, 40));
+        for limit in [6, 31, 40] {
+            let step = rows(&recent("all", &format!("?limit={limit}")).await);
+            assert_eq!(step, whole[..limit]);
+        }
+
+        let second = recent(&roots[1].0, "?limit=3").await;
+        assert_eq!(rows(&second).len(), 3);
+        assert_eq!(second["total"], 10);
     }
 
     #[tokio::test]

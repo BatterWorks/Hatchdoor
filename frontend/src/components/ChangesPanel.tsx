@@ -1,12 +1,11 @@
-import { NavLink } from "react-router-dom";
+import { Link, NavLink } from "react-router-dom";
 
+import type { HomeLinkState } from "../hooks/useChangedRows";
+import { CHANGED_NOTES_IN_SIDEBAR } from "../hooks/useVaultTree";
 import { describeMissingVaults } from "../lib/vaultParticipants";
 import { SideHead } from "./Explorer";
 import { StateBlock, VaultPrefix } from "./ui";
 import type { ModifiedNote, VaultScope, VaultSummary } from "../types";
-
-/** Matches the cap in the design: newest first, the rest behind a count. */
-const VISIBLE_LIMIT = 15;
 
 /**
  * Notes that changed on disk: a folding section at the top of the explorer's
@@ -27,6 +26,8 @@ const VISIBLE_LIMIT = 15;
  */
 export function ChangesPanel({
   notes,
+  total,
+  moreLinkState,
   onNavigate,
   vaults,
   scope,
@@ -38,6 +39,10 @@ export function ChangesPanel({
   onToggleCollapsed,
 }: {
   notes: ModifiedNote[];
+  /** Every note in the Vaults that answered; `notes` is the first of them. */
+  total: number;
+  /** What the link to the rest hands Home, so its list opens grown. */
+  moreLinkState: HomeLinkState;
   onNavigate: () => void;
   vaults: VaultSummary[];
   scope: VaultScope;
@@ -54,8 +59,9 @@ export function ChangesPanel({
   collapsed: boolean;
   onToggleCollapsed: () => void;
 }) {
-  const visible = notes.slice(0, VISIBLE_LIMIT);
-  const overflow = notes.length - visible.length;
+  // Newest first, the rest behind a link to Home's list, which grows (#850).
+  const visible = notes.slice(0, CHANGED_NOTES_IN_SIDEBAR);
+  const overflow = total - visible.length;
   // Provenance only where the list can actually span Vaults (#140).
   const showVaultPrefix = scope === "all" && vaults.length > 1;
   // Only a Vault that did not answer is worth a sentence. A read whose only
@@ -76,7 +82,7 @@ export function ChangesPanel({
           notes appearing above Recently viewed reads as part of it. */}
       <SideHead
         label="Changed on disk"
-        count={error ? undefined : notes.length}
+        count={error ? undefined : total}
         collapsible
         open={!collapsed}
         controls="explorer-changes-list"
@@ -135,7 +141,15 @@ export function ChangesPanel({
             ))}
           </ul>
           {overflow > 0 ? (
-            <p className="explorer-changes-more">and {overflow} more</p>
+            <Link
+              className="explorer-changes-more"
+              to="/"
+              state={moreLinkState}
+              title="See more of them on Home"
+              onClick={onNavigate}
+            >
+              and {overflow} more
+            </Link>
           ) : null}
           {/* Ranking is unchanged by partiality; this trailing line is the
               only thing that changes (#141). */}

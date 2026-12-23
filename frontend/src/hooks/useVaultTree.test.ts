@@ -419,9 +419,200 @@ describe("useVaultTree — superseded reads never land (#334)", () => {
   });
 });
 
-describe("useVaultTree — Changed on disk row budget (#341)", () => {
-  it("asks /recent for twenty-five notes and keeps every one it gets", async () => {
-    const notes = Array.from({ length: 25 }, (_, index) => ({
+describe("useVaultTree: Changed on disk row budget (#341, #850)", () => {
+  function limits(fetchMock: { mock: { calls: unknown[][] } }): string[] {
+    return fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((url) => url.includes("/recent"))
+      .map((url) => new URL(url, "http://x").searchParams.get("limit")!);
+  }
+
+  /** Serves the first `limit` of `held.count` notes, as the server does, and
+   * refuses while `held.away`. */
+  function mockGrowingFetch(held: { count: number; away: boolean }) {
+    return vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://x");
+        if (!url.pathname.endsWith("/recent")) {
+          return jsonResponse(collectionEnvelope("all", [], []));
+        }
+        if (held.away) throw new TypeError("Failed to fetch");
+        const limit = Number(url.searchParams.get("limit"));
+        return jsonResponse({
+          ...collectionEnvelope(
+            "all",
+            Array.from({ length: Math.min(limit, held.count) }, (_, n) => ({
+              vault_id: THREE_VAULTS[0].vault_id,
+              title: `Note ${n}`,
+              slug: `note-${n}`,
+              relative_path: `note-${n}`,
+              mtime_ns: 1_000 - n,
+            })),
+            [],
+          ),
+          total: held.count,
+        });
+      });
+  }
+
+  it("reads a longer list when Home wants one, and refreshes at that length", async () => {
+    const held = { count: 162, away: false };
+    const fetchMock = mockGrowingFetch(held);
+    const { result, rerender } = renderHook(
+      ({ rows, scope }) => useVaultTree(scope, rows),
+      { initialProps: { rows: 6, scope: "all" as string } },
+    );
+    await waitFor(() => expect(result.current.loadingTree).toBe(false));
+    expect(result.current.modifiedNotes).toHaveLength(15);
+    expect(result.current.modifiedNotesTotal).toBe(162);
+
+    rerender({ rows: 31, scope: "all" });
+    await waitFor(() => expect(result.current.modifiedNotes).toHaveLength(31));
+
+    // On a note page Home wants no rows, and a refresh there must still leave
+    // Back the list it is going to show.
+    rerender({ rows: 6, scope: "all" });
+    held.count = 163;
+    await act(() => result.current.loadModifiedNotes());
+    expect(result.current.modifiedNotes).toHaveLength(31);
+    expect(result.current.modifiedNotesTotal).toBe(163);
+
+    rerender({ rows: 6, scope: THREE_VAULTS[0].vault_id });
+    await waitFor(() => expect(result.current.modifiedNotes).toHaveLength(15));
+    expect(limits(fetchMock)).toEqual(["15", "31", "31", "15"]);
+  });
+
+  it("asks once for the grown length when it is wanted from the start", async () => {
+    const fetchMock = mockGrowingFetch({ count: 162, away: false });
+    const { result } = renderHook(() => useVaultTree("all", 31));
+    await waitFor(() => expect(result.current.modifiedNotes).toHaveLength(31));
+    expect(limits(fetchMock)).toEqual(["31"]);
+  });
+
+  it("keeps the rows when loading more fails, and tries again", async () => {
+    const held = { count: 40, away: false };
+    mockGrowingFetch(held);
+    const { result, rerender } = renderHook(
+      ({ rows }) => useVaultTree("all", rows),
+      { initialProps: { rows: 6 } },
+    );
+    await waitFor(() => expect(result.current.loadingTree).toBe(false));
+
+    held.away = true;
+    rerender({ rows: 31 });
+    await waitFor(() =>
+      expect(result.current.moreModifiedNotesError).toBe(
+        "Could not load more notes.",
+      ),
+    );
+    expect(result.current.modifiedNotes).toHaveLength(15);
+    expect(result.current.modifiedNotesError).toBeNull();
+
+    held.away = false;
+    await act(() => result.current.loadMoreModifiedNotes());
+    expect(result.current.modifiedNotes).toHaveLength(31);
+    expect(result.current.moreModifiedNotesError).toBeNull();
+  });
+
+  it("asks again when a later visit wants the length that failed", async () => {
+    const held = { count: 40, away: false };
+    const fetchMock = mockGrowingFetch(held);
+    const { result, rerender } = renderHook(
+      ({ rows, visit }) => useVaultTree("all", rows, visit),
+      { initialProps: { rows: 6, visit: "a" } },
+    );
+    await waitFor(() => expect(result.current.loadingTree).toBe(false));
+    held.away = true;
+    rerender({ rows: 31, visit: "a" });
+    await waitFor(() =>
+      expect(result.current.moreModifiedNotesError).not.toBeNull(),
+    );
+
+    held.away = false;
+    rerender({ rows: 31, visit: "b" });
+    await waitFor(() => expect(result.current.modifiedNotes).toHaveLength(31));
+    expect(result.current.moreModifiedNotesError).toBeNull();
+
+    // Held now, so moving between visits reads nothing more.
+    rerender({ rows: 6, visit: "c" });
+    rerender({ rows: 31, visit: "d" });
+    expect(limits(fetchMock)).toEqual(["15", "31", "31"]);
+  });
+
+  /** The first read answers; after that each is held until the test settles
+   * it, so that two can overlap. */
+  async function overlapping() {
+    const pending: ((ok: boolean) => void)[] = [];
+    let hold = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(String(input), "http://x");
+      if (!url.pathname.endsWith("/recent")) {
+        return jsonResponse(collectionEnvelope("all", [], []));
+      }
+      const limit = Number(url.searchParams.get("limit"));
+      const ok =
+        !hold || (await new Promise<boolean>((done) => pending.push(done)));
+      if (!ok) throw new TypeError("Failed to fetch");
+      return jsonResponse({
+        ...collectionEnvelope(
+          "all",
+          Array.from({ length: limit }, (_, n) => ({
+            vault_id: THREE_VAULTS[0].vault_id,
+            title: `Note ${n}`,
+            slug: `note-${n}`,
+            relative_path: `note-${n}`,
+            mtime_ns: 1_000 - n,
+          })),
+          [],
+        ),
+        total: 40,
+      });
+    });
+    const hook = renderHook(
+      ({ rows, visit }) => useVaultTree("all", rows, visit),
+      { initialProps: { rows: 6, visit: "home" } },
+    );
+    await waitFor(() => expect(hook.result.current.loadingTree).toBe(false));
+    await waitFor(() =>
+      expect(hook.result.current.modifiedNotes).toHaveLength(15),
+    );
+    hold = true;
+    return { ...hook, pending };
+  }
+
+  it("reads again on the next visit when a failed longer read replaced a refresh", async () => {
+    const { result, rerender, pending } = await overlapping();
+    act(() => void result.current.loadModifiedNotes());
+    rerender({ rows: 31, visit: "home" });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => pending.forEach((settle) => settle(false)));
+    expect(result.current.modifiedNotes).toHaveLength(15);
+    expect(result.current.moreModifiedNotesError).not.toBeNull();
+
+    rerender({ rows: 6, visit: "note" });
+    await waitFor(() => expect(pending).toHaveLength(3));
+    await act(async () => pending[2](true));
+    rerender({ rows: 6, visit: "other note" });
+    expect(pending).toHaveLength(3);
+  });
+
+  it("keeps the rows when a refresh that replaced a longer read fails", async () => {
+    const { result, rerender, pending } = await overlapping();
+    rerender({ rows: 31, visit: "home" });
+    await waitFor(() => expect(pending).toHaveLength(1));
+    act(() => void result.current.loadModifiedNotes());
+    await waitFor(() => expect(pending).toHaveLength(2));
+    await act(async () => pending.forEach((settle) => settle(false)));
+    expect(result.current.modifiedNotes).toHaveLength(15);
+    expect(result.current.modifiedNotesError).toBeNull();
+    expect(result.current.moreModifiedNotesError).toBe(
+      "Could not load more notes.",
+    );
+  });
+
+  it("asks /recent for the sidebar's fifteen notes and keeps every one it gets", async () => {
+    const notes = Array.from({ length: 15 }, (_, index) => ({
       vault_id: THREE_VAULTS[index % 3].vault_id,
       title: `Note ${index}`,
       slug: `note-${index}`,
@@ -438,13 +629,8 @@ describe("useVaultTree — Changed on disk row budget (#341)", () => {
 
     const { result } = renderHook(() => useVaultTree("all"));
 
-    await waitFor(() => expect(result.current.modifiedNotes).toHaveLength(25));
-    const recentUrl = fetchMock.mock.calls
-      .map(([input]) => String(input))
-      .find((url) => url.includes("/recent"));
-    expect(new URL(recentUrl!, "http://x").searchParams.get("limit")).toBe(
-      "25",
-    );
+    await waitFor(() => expect(result.current.modifiedNotes).toHaveLength(15));
+    expect(new Set(limits(fetchMock))).toEqual(new Set(["15"]));
     expect(result.current.modifiedNotes.map((note) => note.slug)).toEqual(
       notes.map((note) => note.slug),
     );

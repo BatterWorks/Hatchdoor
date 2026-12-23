@@ -2208,7 +2208,11 @@ comma-separated layer tokens and clamps a restricted surface's selection to the
 default surface, so the `layers=` query is not an escape hatch; it and
 `VaultScope::parse` are the one implementation both adapters use, together with
 the `clamp_recent_limit`/`clamp_search_limit`/`clamp_search_per_note_cap`
-bounds and the shared `note_not_found` failure (#188). `statistics_detail` (#137) is the exact-read counterpart to the
+bounds and the shared `note_not_found` failure (#188). The one bound that
+differs by adapter is the recent list's: `web_recent_limit` has no maximum,
+because Home grows its list to every Note in scope, while the MCP tool keeps
+`clamp_recent_limit`'s 25. `recent_notes` is `recently_modified` with the
+total beside it, and the MCP result does not carry that total (#850). `statistics_detail` (#137) is the exact-read counterpart to the
 lean collection `statistics` projection: it returns `VaultQualifiedStats`
 directly (never wrapped in `VaultReadProjection`, like `exact_note`), scoped
 to exactly one Vault via `collection`'s `VaultScope::One` gating, computing
@@ -4054,10 +4058,12 @@ name `vault_id` for router-tree consistency with every sibling route in this
 group, parsed by the core's `VaultScope::parse` into either a Vault ID or
 `VaultScope::All`; anything else is the structured `invalid_scope` error
 (`400`). Since #188 that parser, the `layers` grammar, and the limit/per-note
-clamps live in the core so the MCP tools apply exactly the same ones. This file is a thin adapter with no collection-read domain logic of
+clamps live in the core so the MCP tools apply exactly the same ones, the
+recent list's upper bound apart (#850, below). This file is a thin adapter with no collection-read domain logic of
 its own: `tree`/`stats`/`graph` return `vault_read.rs`'s existing
 `VaultReadCore::{trees, statistics, graphs}` projections unchanged (grouped
-per Vault); `recent` returns `recently_modified` (flattened across Vaults);
+per Vault); `recent` returns `recent_notes` (flattened across Vaults, with the `total` it
+was cut from, and `web_recent_limit`'s absence of an upper bound, #850);
 `search` returns `search::vault_scoped::VaultSearchCore::search_judged`'s projection
 (flattened, one global ranking). `search`'s `layers` query parameter is a
 comma-separated token list parsed by `BrowseSurface::layer_selection`
@@ -4658,6 +4664,7 @@ boundaries are currently documentation-enforced.
 - `frontend/src/app/vaultAccordion.ts`
 - `frontend/src/app/constants.ts`
 - `frontend/src/app/demoAnalytics.ts`
+- `frontend/src/hooks/useChangedRows.ts`
 - `frontend/src/hooks/useIsMobile.ts`
 - `frontend/src/hooks/useTheme.ts`
 - `frontend/src/hooks/useVaultScope.ts`
@@ -4681,11 +4688,18 @@ calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
 server writes into the page, because the service worker answers a returning
 visitor with the page it keeps. `app/HomePage.tsx` (#530)
 is the landing route with no note open: two lists built from state the shell
-already holds for the sidebar (Changed on disk, Recently viewed, each capped
+already holds for the sidebar (Changed on disk, Recently viewed, each starting
 at six rows with the shared `VaultPrefix` and Settings' `formatWhen`), the
 scope's name and Vault and note counts (a note count only once every Vault in
 scope has reported one), and New note and Search; it replaced the "Select any
-note" empty state. `App.tsx` reads Settings' `useLayoutSettings` once (#684,
+note" empty state. Changed on disk grows 25 rows at a time (#850):
+`hooks/useChangedRows.ts` holds how far each visit has grown it, per history
+entry, so Back finds the length it left and a fresh visit starts at six, and
+drops it all when the scope changes or the app is loaded again. `App.tsx` hands the length wanted to
+`useVaultTree`, and `HomePage` keeps the rows it shows until that many have
+arrived, then focuses the first new one. The sidebar's "and N more" opens Home
+through router state (`linkState`), which starts that visit grown, brings the
+list into view and wins over the first-run checklist. `App.tsx` reads Settings' `useLayoutSettings` once (#684,
 #698), passes its `sidebarSections` as `sections` to both `HomePage` and
 `ExplorerPane`, which leave out whichever of the two lists the Layout
 settings switch off, in the sidebar, the phone drawer and Home alike, and
@@ -4926,7 +4940,7 @@ surface is a coordination seam, not permission to move feature behavior into
 the shell.
 
 **Validation:** the applicable `App.*.test.tsx` (including
-`App.demo-mode.test.tsx`, #152, `App.demo-startup-boundary.test.tsx`,
+`App.changed-notes.test.tsx`, #850, `App.demo-mode.test.tsx`, #152, `App.demo-startup-boundary.test.tsx`,
 #339, and `App.page-title.test.tsx`, #514), `app/pageTitle.test.tsx`,
 `app/AppErrorBoundary.test.tsx`, `app/ExplorerPane.test.tsx`,
 `app/AppTopbar.test.tsx`, `app/vaultSlot.test.tsx`, `useVaultScope.test.ts`,
@@ -5231,7 +5245,7 @@ of whole-vault destinations beside the create action (#530) — and
 against, not the pane itself. On desktop with more than one enabled Vault,
 the Scope zone (#138, `app/ExplorerPane.tsx`) is pinned above the nav; it shares this
 file's CSS but is not part of this capability's owned React contract.
-`ChangesPanel` is a folding section at the top of the nav, in Recently viewed's shape, taking `collapsed`/`onToggleCollapsed` from the shell (#530; it was a panel a rail toggle opened). It lists notes changed on disk, newest first across every Vault in scope with no per-Vault share (#341). `useVaultTree` asks `/recent` for the API's ceiling of 25 while the panel shows 15, because the server returns no total: the rows past 15 are what make its `and N more` line and its head count true. It deliberately carries no unread
+`ChangesPanel` is a folding section at the top of the nav, in Recently viewed's shape, taking `collapsed`/`onToggleCollapsed` from the shell (#530; it was a panel a rail toggle opened). It lists notes changed on disk, newest first across every Vault in scope with no per-Vault share (#341). `useVaultTree` asks `/recent` for the 15 rows the panel shows, or for as many as Home wants when its second argument, `rowsWanted`, asks for more, and never fewer than the last answer held within a scope, so a refresh keeps the length (#850). Its third, `visit`, makes a later visit to Home ask again for a length that failed. Each read starts from the top, so one answer is one consistent list. `modifiedNotesTotal`, the answer's own `total`, is what the panel's head count and its `and N more` link to Home's list count from. When only the longer read fails, the rows stay and `moreModifiedNotesError` says why; `loadMoreModifiedNotes` tries again. It deliberately carries no unread
 count, because distinguishing external changes from the user's own edits needs
 backend data that does not exist yet. Changed on disk carries the shared
 `VaultPrefix` provenance marker (#140) on each row when scope is `all` and
@@ -5334,7 +5348,7 @@ components in composition, including the single-active-highlight invariant and t
 `components/Explorer.keyboard.test.tsx` covers the keys, the Tab stop and the tree's roles, `lib/treeRows.test.ts` the scrolling, and `app/ExplorerPane.openNote.test.tsx` the accordion and the scroll following the open note (#847). Layout and the accessibility tree itself need a browser.
 `hooks/useVaultTree.test.ts` covers the `/recent` read's partiality at three
 and eight Vaults, the tree read's partiality, a failed `/recent` read, a
-superseded `all` read answering after the narrowed one (#334), and the 25-row `/recent` read (#341); `app/ExplorerPane.test.tsx` covers the panel's fifteen rows, `and N more` line and head count (#341).
+superseded `all` read answering after the narrowed one (#334), and the `/recent` read's length: fifteen rows, grown, kept on refresh, reset by scope, and a failed longer read (#341, #850); `app/ExplorerPane.test.tsx` covers the panel's fifteen rows, `and N more` link and head count (#341, #850).
 
 ### Search dialog
 

@@ -75,6 +75,8 @@ function defaultPaneProps(): Parameters<typeof ExplorerPane>[0] {
     locationPathname: `/v/${VAULT_ID}/n/home`,
     recentNotes: RECENT,
     modifiedNotes: MODIFIED,
+    modifiedNotesTotal: MODIFIED.length,
+    moreModifiedNotesLinkState: { changedRows: 31, era: "now" },
     modifiedNotesPartial: false,
     modifiedNotesMissingVaults: [],
     modifiedNotesError: null,
@@ -107,7 +109,13 @@ function defaultPaneProps(): Parameters<typeof ExplorerPane>[0] {
 function renderPane(
   overrides: Partial<Parameters<typeof ExplorerPane>[0]> = {},
 ) {
-  const props = { ...defaultPaneProps(), ...overrides };
+  const props = {
+    ...defaultPaneProps(),
+    ...(overrides.modifiedNotes
+      ? { modifiedNotesTotal: overrides.modifiedNotes.length }
+      : {}),
+    ...overrides,
+  };
 
   render(
     <MemoryRouter initialEntries={[`/v/${VAULT_ID}/n/home`]}>
@@ -305,7 +313,7 @@ describe("ExplorerPane", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows fifteen changed notes and counts the rest (#341)", () => {
+  it("shows fifteen changed notes and links to the rest (#341, #850)", () => {
     const modifiedNotes: ModifiedNote[] = Array.from(
       { length: 25 },
       (_, index) => ({
@@ -316,18 +324,26 @@ describe("ExplorerPane", () => {
         mtime_ns: 100 - index,
       }),
     );
-    renderPane({ modifiedNotes });
+    // More are loaded than shown, as when Home's list was grown, and the
+    // total counts what neither holds.
+    const { onCloseDrawer } = renderPane({
+      modifiedNotes,
+      modifiedNotesTotal: 162,
+    });
 
     openChanges();
 
     const panel = screen.getByRole("region", {
       name: "Recently changed notes",
     });
-    expect(within(panel).getAllByRole("link")).toHaveLength(15);
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(15);
     expect(within(panel).getByText("Changed 14")).toBeInTheDocument();
     expect(within(panel).queryByText("Changed 15")).not.toBeInTheDocument();
-    expect(within(panel).getByText("and 10 more")).toBeInTheDocument();
-    expect(within(panel).getByText("25")).toBeInTheDocument();
+    expect(within(panel).getByText("162")).toBeInTheDocument();
+    const more = within(panel).getByRole("link", { name: "and 147 more" });
+    expect(more).toHaveAttribute("href", "/");
+    fireEvent.click(more);
+    expect(onCloseDrawer).toHaveBeenCalled();
   });
 });
 

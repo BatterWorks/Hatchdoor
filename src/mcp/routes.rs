@@ -3896,6 +3896,40 @@ mod tests {
         assert!(content["participants"].is_array());
     }
 
+    /// The web's recent list has no upper bound and gives a total (#850). This
+    /// tool's limit and result shape stay as clients read them.
+    #[tokio::test]
+    async fn recently_modified_keeps_its_limit_and_its_result_shape() {
+        let tmp = TempDir::new().expect("temp dir");
+        let vault_root = tmp.path().join("vault");
+        std::fs::create_dir_all(&vault_root).expect("vault dir");
+        for n in 0..30 {
+            std::fs::write(vault_root.join(format!("Note {n}.md")), "x").expect("note");
+        }
+        let state = scoped_test_state(base_state(&tmp), vault_root);
+
+        for (arguments, expected) in [
+            (json!({}), 5),
+            (json!({"limit": 25}), 25),
+            (json!({"limit": 500}), 25),
+        ] {
+            let body = call_tool(&state, "recently_modified", arguments).await;
+            let content = &body["result"]["structuredContent"];
+            assert_eq!(content["data"].as_array().expect("rows").len(), expected);
+            let keys: Vec<_> = content.as_object().expect("object").keys().collect();
+            assert_eq!(
+                keys,
+                [
+                    "collection_revision",
+                    "data",
+                    "partial",
+                    "participants",
+                    "scope"
+                ]
+            );
+        }
+    }
+
     /// `query_notes` came back in #274 with an explicit scope, so the argument
     /// shape the pre-multi-Vault tool accepted stays refused: a client still
     /// sending the old scope-less call gets an argument error, not a silent

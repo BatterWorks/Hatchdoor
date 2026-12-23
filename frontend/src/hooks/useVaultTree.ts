@@ -10,6 +10,7 @@ import { attributeVaultTree } from "../lib/vaultTrees";
 import type {
   ExplorerFolder,
   ModifiedNote,
+  RecentNotesProjection,
   VaultReadProjection,
   VaultId,
   VaultScope,
@@ -17,12 +18,11 @@ import type {
   WireVaultTree,
 } from "../types";
 
-/** How many changed notes the `/recent` read asks for: the API's ceiling,
- * newest first across every Vault in scope with no per-Vault share (#341).
- * Deliberately more than Changed on disk shows, because the server returns no
- * total and the rows past the panel's own limit are what make its
- * "and N more" line and its count true. */
-const CHANGED_NOTES_FETCH_LIMIT = 25;
+/** How many changed notes the first `/recent` read of a scope asks for: the
+ * most the sidebar shows, newest first across every Vault in scope with no
+ * per-Vault share (#341). Home shows fewer until its list is grown, and the
+ * answer carries the total both of them count from (#850). */
+export const CHANGED_NOTES_IN_SIDEBAR = 15;
 
 /** Merges every participating Vault's tree into the one `ExplorerFolder`
  * shape narrowed-scope (and single-Vault-instance) explorer rendering uses,
@@ -67,8 +67,13 @@ function scopeReadSignal(
  * every other surface invalidate on the same event rather than each opening
  * their own. Also derives the folder-path and note-candidate lists the shell
  * and dialogs consume.
+ *
+ * `rowsWanted` is how many changed notes Home wants on screen, on the visit
+ * named by `visit`. Wanting more than the last read held reads the list again
+ * from the top at the new length, so one answer is always one consistent list
+ * (#850).
  */
-export function useVaultTree(scope: VaultScope) {
+export function useVaultTree(scope: VaultScope, rowsWanted = 0, visit = "") {
   const [tree, setTree] = useState<ExplorerFolder | null>(null);
   const [vaultTrees, setVaultTrees] = useState<VaultTree[]>([]);
   const [loadingTree, setLoadingTree] = useState(true);
@@ -76,6 +81,7 @@ export function useVaultTree(scope: VaultScope) {
   const [treePartial, setTreePartial] = useState(false);
   const [treeMissingVaults, setTreeMissingVaults] = useState<string[]>([]);
   const [modifiedNotes, setModifiedNotes] = useState<ModifiedNote[]>([]);
+  const [modifiedNotesTotal, setModifiedNotesTotal] = useState(0);
   const [modifiedNotesPartial, setModifiedNotesPartial] = useState(false);
   const [modifiedNotesMissingVaults, setModifiedNotesMissingVaults] = useState<
     string[]
@@ -83,6 +89,9 @@ export function useVaultTree(scope: VaultScope) {
   const [modifiedNotesError, setModifiedNotesError] = useState<string | null>(
     null,
   );
+  const [moreModifiedNotesError, setMoreModifiedNotesError] = useState<
+    string | null
+  >(null);
   const { revision: vaultRevision } = useVaultCollection();
   // The collection revision the loaded tree reflects, taken from the
   // projection envelope rather than assumed. `loadInFlightRef` holds the load
@@ -105,6 +114,19 @@ export function useVaultTree(scope: VaultScope) {
   // Retry is open). Only the newest one started may write.
   const treeRequestRef = useRef(0);
   const recentRequestRef = useRef(0);
+  // How many changed notes the last answer was asked for, and how many Home
+  // wants now. A read asks for the greater, so within a scope a refresh keeps
+  // the length the reader grew Home's list to (#850).
+  const recentHeldRef = useRef(CHANGED_NOTES_IN_SIDEBAR);
+  const recentWantedRef = useRef(rowsWanted);
+  // Whether this scope's list has been asked for, and whether the rows held
+  // are this scope's.
+  const recentAskedRef = useRef(false);
+  const recentLoadedRef = useRef(false);
+  // Where the newest refresh stands. A read for more rows replaces an open
+  // one; when it then fails, the refresh was "missed", and the next visit to
+  // ask reads again rather than trusting the rows held.
+  const recentRefreshRef = useRef<"read" | "reading" | "missed">("read");
 
   const loadTree = useCallback(async () => {
     const signal = scopeReadSignal(scopeReadRef, scope);
@@ -155,48 +177,84 @@ export function useVaultTree(scope: VaultScope) {
     }
   }, [scope]);
 
-  const loadModifiedNotes = useCallback(async () => {
-    const signal = scopeReadSignal(scopeReadRef, scope);
-    if (signal === null) {
-      return;
-    }
-    const request = ++recentRequestRef.current;
-    const isCurrent = () =>
-      !signal.aborted && request === recentRequestRef.current;
-    try {
-      const params = new URLSearchParams({
-        limit: String(CHANGED_NOTES_FETCH_LIMIT),
-      });
-      const projection = await readJson<VaultReadProjection<ModifiedNote[]>>(
-        `/api/v1/vaults/${encodeURIComponent(scope)}/recent?${params.toString()}`,
-        "Failed loading modified notes",
-        { signal },
-      );
-      if (!isCurrent()) {
+  const readModifiedNotes = useCallback(
+    async (growing: boolean) => {
+      const signal = scopeReadSignal(scopeReadRef, scope);
+      if (signal === null) {
         return;
       }
-      setModifiedNotes(projection.data);
-      setModifiedNotesPartial(projection.partial);
-      setModifiedNotesMissingVaults(missingVaultNames(projection.participants));
-      setModifiedNotesError(null);
-    } catch (err) {
-      if (!isCurrent()) {
-        return;
+      const request = ++recentRequestRef.current;
+      const isCurrent = () =>
+        !signal.aborted && request === recentRequestRef.current;
+      const limit = Math.max(recentHeldRef.current, recentWantedRef.current);
+      recentAskedRef.current = true;
+      if (!growing) {
+        recentRefreshRef.current = "reading";
       }
-      // A read that never happened is not a quiet collection: keep it apart
-      // from the empty answer so the panel can say it failed.
-      setModifiedNotes([]);
-      setModifiedNotesPartial(false);
-      setModifiedNotesMissingVaults([]);
-      // The list sits beside the explorer, which already says the server is
-      // away, so it only says what that means for the list (#845).
-      setModifiedNotesError(
-        err instanceof ReadFailure && !err.serverAway
-          ? err.message
-          : "Could not check for changed notes.",
-      );
-    }
-  }, [scope]);
+      setMoreModifiedNotesError(null);
+      try {
+        const params = new URLSearchParams({
+          limit: String(limit),
+        });
+        const projection = await readJson<RecentNotesProjection>(
+          `/api/v1/vaults/${encodeURIComponent(scope)}/recent?${params.toString()}`,
+          "Failed loading modified notes",
+          { signal },
+        );
+        if (!isCurrent()) {
+          return;
+        }
+        recentHeldRef.current = limit;
+        recentRefreshRef.current = "read";
+        recentLoadedRef.current = true;
+        setModifiedNotes(projection.data);
+        setModifiedNotesTotal(projection.total);
+        setModifiedNotesPartial(projection.partial);
+        setModifiedNotesMissingVaults(
+          missingVaultNames(projection.participants),
+        );
+        setModifiedNotesError(null);
+      } catch (err) {
+        if (!isCurrent()) {
+          return;
+        }
+        // The list sits beside the explorer, which already says the server is
+        // away, so it only says what that means for the list (#845).
+        const said =
+          err instanceof ReadFailure && !err.serverAway ? err.message : null;
+        // Home wants more rows than are held, whichever read was to bring
+        // them. The ones on screen stay, there are only no more of them.
+        if (
+          recentLoadedRef.current &&
+          recentWantedRef.current > recentHeldRef.current
+        ) {
+          if (recentRefreshRef.current === "reading") {
+            recentRefreshRef.current = "missed";
+          }
+          setMoreModifiedNotesError(said ?? "Could not load more notes.");
+          return;
+        }
+        // A read that never happened is not a quiet collection: keep it apart
+        // from the empty answer so the panel can say it failed.
+        recentLoadedRef.current = false;
+        recentRefreshRef.current = "read";
+        setModifiedNotes([]);
+        setModifiedNotesTotal(0);
+        setModifiedNotesPartial(false);
+        setModifiedNotesMissingVaults([]);
+        setModifiedNotesError(said ?? "Could not check for changed notes.");
+      }
+    },
+    [scope],
+  );
+  const loadModifiedNotes = useCallback(
+    () => readModifiedNotes(false),
+    [readModifiedNotes],
+  );
+  const loadMoreModifiedNotes = useCallback(
+    () => readModifiedNotes(true),
+    [readModifiedNotes],
+  );
 
   const loadTreeAndRecent = useCallback(async () => {
     const running = (async () => {
@@ -217,6 +275,9 @@ export function useVaultTree(scope: VaultScope) {
     const controller = new AbortController();
     scopeReadRef.current = { scope, controller };
     loadedRevisionRef.current = null;
+    recentHeldRef.current = CHANGED_NOTES_IN_SIDEBAR;
+    recentAskedRef.current = false;
+    recentLoadedRef.current = false;
     void (async () => {
       setLoadingTree(true);
       await loadTreeAndRecent();
@@ -226,6 +287,22 @@ export function useVaultTree(scope: VaultScope) {
     })();
     return () => controller.abort();
   }, [loadTreeAndRecent, scope]);
+
+  // After the scope effect, which puts the held length back to the first
+  // read's. `visit` is here so that a visit wanting a length that failed on an
+  // earlier one asks for it again.
+  useEffect(() => {
+    recentWantedRef.current = rowsWanted;
+    // Before the scope's first read there is nothing to add to: that read is
+    // still to come, and will ask for this many.
+    if (
+      recentAskedRef.current &&
+      (rowsWanted > recentHeldRef.current ||
+        recentRefreshRef.current === "missed")
+    ) {
+      void loadMoreModifiedNotes();
+    }
+  }, [rowsWanted, visit, loadMoreModifiedNotes]);
 
   useEffect(() => {
     if (vaultRevision === null) {
@@ -263,13 +340,16 @@ export function useVaultTree(scope: VaultScope) {
     treePartial,
     treeMissingVaults,
     modifiedNotes,
+    modifiedNotesTotal,
     modifiedNotesPartial,
     modifiedNotesMissingVaults,
     modifiedNotesError,
+    moreModifiedNotesError,
     vaultRevision,
     folderPathsByVault,
     noteCandidates,
     loadTree,
     loadModifiedNotes,
+    loadMoreModifiedNotes,
   };
 }
