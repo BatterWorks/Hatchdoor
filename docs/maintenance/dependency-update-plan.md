@@ -182,6 +182,50 @@ and `paste` are unmaintained with no fix; KaTeX 0.16's low-severity advisory
 ESLint and Workbox, which pin the affected major versions. All three of the
 last are build and lint time only.
 
+## December 2026 update (#837)
+
+Checked on 2026-12-23 with `cargo audit`, which reported no vulnerability and
+eight warnings.
+
+Four were versions withdrawn from crates.io: `serde`, `serde_core` and
+`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17. They moved to 1.0.230
+and 0.2.19, in the lockfile only.
+
+**Held: git2 0.22.** It fixes RUSTSEC-2026-0706, unsound code in
+`DiffBinaryFile::data()`, which Hatchdoor never calls, so `cargo audit` keeps
+naming `git2` 0.21 without Hatchdoor being exposed. The update also moves the
+vendored libgit2 from 1.9 to 2.0.0, released on 2026-12-19, and that changes
+Git sync. A backend built with each version ran the same script against a
+throwaway HTTPS remote. Clone, commit and push, pull, merge, conflict,
+recovery branch, refused push, refused sign-in, missing branch and Local
+history ended the same. These did not:
+
+- A remote that offers TLS 1.2 with older cipher suites only
+  (`ECDHE-RSA-AES256-SHA384` was tried) syncs with 0.21 and fails with
+  `managed_git_remote_unreachable` with 0.22.
+- Reading a Vault's status rewrites `.git/index`, where 0.21 leaves it alone.
+  `StatusOptions::update_index(false)` turns that off.
+- Repositories in Git's SHA-256 and reftable formats, which 0.21 refuses, open
+  and sync. `shallow_grafts` in `src/git/note_history.rs` would then need to
+  read SHA-256 commit IDs, or a shallow clone dates its notes wrongly.
+
+Moving to 0.22 waits for a decision on the older remotes (#865). Until then the
+1.9 series still gets fixes: libgit2 1.9.8 is a security release that
+`cargo audit` does not report (#863).
+
+Three more warnings stay. Each says that a package is no longer maintained,
+none names a flaw, and no maintained release exists to move to:
+
+| Package | Advisory | Brought in by | What would let it go |
+| --- | --- | --- | --- |
+| chrono 0.4.45 | RUSTSEC-2026-0543 | Hatchdoor itself, `rmcp` and `schemars` | Moving Hatchdoor's dates to `jiff` or `time`, and `rmcp` and `schemars` dropping it too |
+| paste 1.0.15 | RUSTSEC-2024-0436 | `tokenizers` 0.22 and 0.23, `pulp` and `rav1e` under the `image` package FastEmbed uses, and, in the `eval` build only, the `gemm` packages under `candle-core` | All of those replacing it upstream |
+| unsafe-libyaml 0.2.11 | RUSTSEC-2024-0449 | `serde_yaml_ng` 0.10.0, its newest release, which reads and writes note properties | Another YAML package, or a `serde_yaml_ng` release built on a different parser |
+
+Replacing `chrono` or `serde_yaml_ng` is a change of its own: the YAML package
+decides how note properties are read and written. No ignore list hides these
+warnings, so `cargo audit` keeps printing them.
+
 ## Upstream references
 
 - [Vite 8 migration guide](https://vite.dev/guide/migration.html)
@@ -191,3 +235,5 @@ last are build and lint time only.
 - [text-splitter documentation](https://docs.rs/crate/text-splitter/latest)
 - [rusqlite releases](https://github.com/rusqlite/rusqlite/releases)
 - [zip changelog](https://github.com/zip-rs/zip2/blob/main/CHANGELOG.md)
+- [git2 changelog](https://github.com/rust-lang/git2-rs/blob/master/CHANGELOG.md)
+- [libgit2 2.0.0 release](https://github.com/libgit2/libgit2/releases/tag/v2.0.0)
