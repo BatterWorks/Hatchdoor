@@ -656,6 +656,10 @@ fn commit_vault_drift(
         .head()
         .ok()
         .and_then(|head| head.peel_to_commit().ok());
+    // The repository hands out one shared index, so this seeds the index the
+    // rest of the turn sees too. When staged Vault content is preserved below
+    // it stays seeded on purpose: reloading it from disk would bring that
+    // staging back before the turn's merge, which libgit2 then refuses (#864).
     let mut index = repository
         .index()
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -704,16 +708,15 @@ fn commit_vault_drift(
     // precisely the Vault subtree when it had no existing staging. If an
     // operator did stage Vault content (a manual `git add` distinct from
     // HEAD), retain that index exactly: it may intentionally differ from
-    // both the working tree and the just-created commit. Mirrors
-    // `sync.rs`'s `commit_working_tree`, the analogous Local-history/legacy
-    // function this one otherwise duplicates.
+    // both the working tree and the just-created commit. The same contract as
+    // `sync.rs`'s `commit_working_tree`.
     if !preserve_vault_index {
-        let mut worktree_index = repository
-            .index()
+        let parent_tree = parent
+            .as_ref()
+            .map(|parent| parent.tree())
+            .transpose()
             .map_err(|_| ManagedSyncError::Validation)?;
-        stage_vault_drift(repository, &mut worktree_index, vault_relative)?;
-        worktree_index
-            .write()
+        super::sync::refresh_vault_index(repository, &mut index, parent_tree.as_ref(), &tree)
             .map_err(|_| ManagedSyncError::Validation)?;
     }
     Ok(true)
@@ -1541,6 +1544,12 @@ mod tests {
                 author_email: "hatchdoor@example.test".to_string(),
             },
         )
+    }
+
+    fn stage(repository: &Repository, path: &str) {
+        let mut index = repository.index().expect("operator index");
+        index.add_path(Path::new(path)).expect("stage");
+        index.write().expect("write operator staging");
     }
 
     fn git(directory: &Path, arguments: &[&str]) {
@@ -2778,6 +2787,86 @@ mod tests {
             std::fs::read_to_string(config.vault_path.join("Home.md")).expect("inside remains"),
             "inside\n"
         );
+    }
+
+    /// #864: a Two-way turn never commits over staging outside the Vault,
+    /// because it refuses that change before it touches the index.
+    #[test]
+    fn two_way_refuses_a_change_staged_outside_the_vault_and_keeps_it_staged() {
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        std::fs::write(config.repository_path.join("outside.md"), "outside\n")
+            .expect("outside edit");
+        stage(&checkout, "outside.md");
+        std::fs::write(config.vault_path.join("Home.md"), "inside\n").expect("inside edit");
+        let head = checkout.head().expect("head").target();
+
+        for turn in [synchronize_managed_checkout, commit_managed_checkout] {
+            let error = turn(&config, &WriteLedger::new()).expect_err("staged outside work");
+            assert!(matches!(error, ManagedSyncError::DirtyWorkingCopy { .. }));
+
+            let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
+            assert_eq!(checkout.head().expect("head").target(), head);
+            assert!(
+                checkout
+                    .index()
+                    .expect("index on disk")
+                    .get_path(Path::new("outside.md"), 0)
+                    .is_some(),
+                "the change is still staged"
+            );
+        }
+    }
+
+    /// #864: Git's status hides a file marked `skip-worktree`, so the refusal
+    /// above never sees it. The commit must leave its index entry alone, or the
+    /// file turns up as a change outside the Vault and blocks every later turn.
+    #[test]
+    fn two_way_keeps_the_skip_worktree_mark_of_a_file_outside_the_vault() {
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        commit(&checkout, "local.conf", "shared\n", "outside file");
+        git(
+            &config.repository_path,
+            &["update-index", "--skip-worktree", "local.conf"],
+        );
+        std::fs::write(config.repository_path.join("local.conf"), "mine\n").expect("own edit");
+
+        for text in ["one\n", "two\n"] {
+            std::fs::write(config.vault_path.join("Home.md"), text).expect("inside edit");
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+        }
+
+        let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
+        assert_eq!(file_at_head(&checkout, "vault/Home.md"), "two\n");
+        assert_eq!(file_at_head(&checkout, "local.conf"), "shared\n");
+    }
+
+    /// #864: libgit2 refuses a merge that would overwrite staged content, so a
+    /// turn that committed next to staged Vault content must merge on the
+    /// HEAD-seeded index it committed from, not on one reloaded from disk.
+    #[test]
+    fn two_way_still_merges_when_vault_content_is_staged() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        std::fs::write(config.vault_path.join("Home.md"), "staged\n").expect("staged content");
+        stage(&checkout, "vault/Home.md");
+        std::fs::write(config.vault_path.join("Home.md"), "worktree\n").expect("later edit");
+        remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+
+        let outcome =
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+
+        assert_eq!(
+            outcome,
+            ManagedSyncOutcome::TwoWaySynchronized {
+                committed: true,
+                integrated: true,
+            }
+        );
+        let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
+        assert_eq!(file_at_head(&checkout, "vault/Home.md"), "worktree\n");
+        assert_eq!(file_at_head(&checkout, "vault/Other.md"), "remote\n");
     }
 
     #[test]
