@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import {
   escapeMarkdownLabel,
@@ -12,7 +12,9 @@ import {
   decodePercent,
   findMarkdownImages,
   findMarkdownNoteLinks,
+  noteLinkTarget,
 } from "./markdownLinks";
+import { missingNoteHref, type NoteLinkRef } from "./missingLinks";
 import { noteEmbedHref } from "./noteEmbeds";
 
 export type ResolvedWikilink = { slug: string; archived: boolean };
@@ -46,7 +48,8 @@ const noteLinkResolveCache = new Map<string, ResolvedWikilink | null>();
 /**
  * Forget what this Vault's links and embeds resolved to. A delete and its Undo
  * change the answer of every link to that note while the page lives on, so the
- * app calls this after both (#848); each note asks again when it is next drawn.
+ * app calls this after both (#848), and so does a new note (#851). The note on
+ * screen asks again at once, any other when it is next drawn.
  */
 export function forgetResolvedTargets(vaultId: VaultId): void {
   const caches: Map<string, unknown>[] = [
@@ -61,6 +64,18 @@ export function forgetResolvedTargets(vaultId: VaultId): void {
       }
     }
   }
+  timesForgotten += 1;
+  for (const askAgain of forgetListeners) {
+    askAgain();
+  }
+}
+
+let timesForgotten = 0;
+const forgetListeners = new Set<() => void>();
+
+function onForgotten(askAgain: () => void): () => void {
+  forgetListeners.add(askAgain);
+  return () => forgetListeners.delete(askAgain);
 }
 
 // Every target is read from the note it is written in: assets and Markdown
@@ -133,10 +148,6 @@ function serverTargets(
   };
 }
 
-function missingNoteHref(target: string): string {
-  return `/__missing__/${encodeURIComponent(target)}`;
-}
-
 /**
  * Rewrite every wikilink in `markdown` to a markdown link or image, and every
  * Markdown note link to the same in-app route a wikilink gets.
@@ -187,7 +198,7 @@ export function rewriteWikilinks(
           return `[${escapeMarkdownLabel(label)}](${href})`;
         }
         if (noteName && !filePath) {
-          return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref(parsed.target)})`;
+          return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref({ form: "wikilink", target: parsed.target })})`;
         }
       }
       const source = assetHref(
@@ -223,7 +234,7 @@ export function rewriteWikilinks(
           : parsed.label;
       return `[${escapeMarkdownLabel(label)}](${href})`;
     }
-    return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref(parsed.target)})`;
+    return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref({ form: "wikilink", target: parsed.target })})`;
   });
 }
 
@@ -262,12 +273,11 @@ function rewriteMarkdownDestinations(
   for (const link of findMarkdownNoteLinks(markdown)) {
     const hit = resolved.get(link.rawPath) ?? null;
     const href = hit
-      ? noteRouteHref(
-          vaultId,
-          hit,
-          link.anchor ? fragmentAnchor(decodePercent(link.anchor)) : "",
-        )
-      : missingNoteHref(decodePercent(link.rawPath));
+      ? noteRouteHref(vaultId, hit, markdownAnchor(link.anchor))
+      : missingNoteHref({
+          form: "markdown",
+          target: markdown.slice(link.start, link.end),
+        });
     edits.push({ ...link, href });
   }
   for (const image of findMarkdownImages(markdown)) {
@@ -306,17 +316,23 @@ export function useResolvedWikilinks(
   vaultId: VaultId,
   markdown: string,
   noteRelativePath: string,
-): { resolved: string; resolvedFor: string } {
+): { resolved: string; resolvedFor: string; revision: number } {
+  // Forgetting asks again for a note that stays on screen: going Back at once
+  // from a new note never leaves the page that linked to it (#851).
+  const revision = useSyncExternalStore(onForgotten, () => timesForgotten);
   const [state, setState] = useState({
     resolved: markdown,
     resolvedFor: markdown,
+    revision,
   });
 
   useEffect(() => {
     let cancelled = false;
 
     if (!markdown) {
-      queueMicrotask(() => setState({ resolved: "", resolvedFor: "" }));
+      queueMicrotask(() =>
+        setState({ resolved: "", resolvedFor: "", revision }),
+      );
       return;
     }
 
@@ -441,14 +457,14 @@ export function useResolvedWikilinks(
       );
 
       if (!cancelled) {
-        setState({ resolved: rewritten, resolvedFor: markdown });
+        setState({ resolved: rewritten, resolvedFor: markdown, revision });
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [vaultId, markdown, noteRelativePath]);
+  }, [vaultId, markdown, noteRelativePath, revision]);
 
   return state;
 }
@@ -514,6 +530,111 @@ export async function resolveNoteTargets(
 }
 
 /**
+ * The note `link` names from the note at `noteRelativePath`: `null` when the
+ * server says none does, `undefined` when it could not be asked. A link
+ * remembered as missing is asked about again, since its note may have appeared
+ * since. The two empty answers are kept apart because only the first is a
+ * reason to offer a new note (#851).
+ */
+export async function findLinkedNote(
+  vaultId: VaultId,
+  noteRelativePath: string,
+  link: NoteLinkRef,
+): Promise<ResolvedWikilink | null | undefined> {
+  if (link.form === "wikilink") {
+    const key = pathCacheKey(vaultId, noteRelativePath, link.target);
+    if (resolveCache.get(key) === null) {
+      resolveCache.delete(key);
+    }
+    await resolveNoteTargets(vaultId, noteRelativePath, [link.target]);
+    // The cache holds the server's answers only; the map above says `null`
+    // for a failed request too.
+    return resolveCache.get(key);
+  }
+  const rawPath = noteLinkTarget(link.target)?.rawPath;
+  if (rawPath === undefined) {
+    return null;
+  }
+  const key = pathCacheKey(vaultId, noteRelativePath, rawPath);
+  const known = noteLinkResolveCache.get(key);
+  if (known) {
+    return known;
+  }
+  const answer = await askNoteLink(vaultId, noteRelativePath, rawPath);
+  if (answer !== undefined) {
+    noteLinkResolveCache.set(key, answer);
+  }
+  return answer;
+}
+
+/** Whether the server has said that `link` names no note. False for a link it
+ * has not been asked about, such as one still being typed. */
+export function isKnownMissing(
+  vaultId: VaultId,
+  noteRelativePath: string,
+  link: NoteLinkRef,
+): boolean {
+  const cache = link.form === "wikilink" ? resolveCache : noteLinkResolveCache;
+  const target =
+    link.form === "wikilink"
+      ? link.target
+      : noteLinkTarget(link.target)?.rawPath;
+  return (
+    target !== undefined &&
+    cache.get(pathCacheKey(vaultId, noteRelativePath, target)) === null
+  );
+}
+
+/** The anchor `link` lands on, without its `#`; empty for the note itself. */
+export function noteLinkAnchor(link: NoteLinkRef): string {
+  return link.form === "wikilink"
+    ? wikilinkAnchor(link.target)
+    : markdownAnchor(noteLinkTarget(link.target)?.anchor ?? "");
+}
+
+function markdownAnchor(written: string): string {
+  return written ? fragmentAnchor(decodePercent(written)) : "";
+}
+
+/** The server's answer for one Markdown note link, or `undefined` when it
+ * could not be asked. */
+async function askNoteLink(
+  vaultId: VaultId,
+  noteRelativePath: string,
+  target: string,
+): Promise<ResolvedWikilink | null | undefined> {
+  try {
+    const res = await apiFetch(
+      `/api/v1/vaults/${encodeURIComponent(vaultId)}/resolve-batch`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          targets: [],
+          asset_targets: [],
+          note_link_targets: [target],
+          note_path: noteRelativePath,
+        }),
+      },
+    );
+    if (!res.ok) {
+      return undefined;
+    }
+    const json = (await res.json()) as VaultResolveBatchResponse;
+    const hit = json.note_link_results?.find(
+      (result) => result.target === target,
+    );
+    return hit
+      ? hit.slug
+        ? { slug: hit.slug, archived: hit.archived }
+        : null
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * The href for one embed target as the reading view would draw it now
  * (#544): the server's path when `useResolvedWikilinks` has already asked
  * for it from this note, else the note-relative reading. The live editor's
@@ -548,31 +669,8 @@ export async function findNoteAtPath(
   relativePath: string,
 ): Promise<string | null | undefined> {
   const target = `/${relativePath.split("/").map(encodeURIComponent).join("/")}.md`;
-  try {
-    const res = await apiFetch(
-      `/api/v1/vaults/${encodeURIComponent(vaultId)}/resolve-batch`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          targets: [],
-          asset_targets: [],
-          note_link_targets: [target],
-          note_path: relativePath,
-        }),
-      },
-    );
-    if (!res.ok) {
-      return undefined;
-    }
-    const json = (await res.json()) as VaultResolveBatchResponse;
-    const hit = json.note_link_results?.find(
-      (result) => result.target === target,
-    );
-    return hit ? hit.slug : undefined;
-  } catch {
-    return undefined;
-  }
+  const hit = await askNoteLink(vaultId, relativePath, target);
+  return hit ? hit.slug : hit;
 }
 
 /**

@@ -26,6 +26,7 @@ import {
 import { NOTE_SYNTAX_PLUGINS } from "../lib/markdownSyntax";
 import { hideComments } from "../lib/noteComments";
 import { detectLineEnding, frontmatterLineOffset } from "../lib/sourceMap";
+import { LINK_CHECK_FAILED } from "../hooks/useCreateFromLink";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { NoteMovedHere } from "../hooks/useNoteActions";
 import { createNoteSaves, useNoteAutosave } from "../hooks/useNoteAutosave";
@@ -85,6 +86,7 @@ import {
 } from "./note-page/live-editor/noteLinks";
 import { NotePreview } from "./note-page/NotePreview";
 import { NoteEmbedContext } from "./note-page/noteEmbeds";
+import { MissingLinkContext, type NoteLinkRef } from "./note-page/missingLinks";
 import { createNoteMarkdownComponents } from "./note-page/renderers";
 import { SavedQueryProvider } from "./note-page/SavedQueryBlock";
 import {
@@ -100,11 +102,13 @@ import {
 } from "./note-page/sections";
 import {
   cachedAssetHref,
+  findLinkedNote,
   findNoteAtPath,
+  isKnownMissing,
+  noteLinkAnchor,
   resolveAssetTargets,
   resolveNoteTargets,
   useResolvedWikilinks,
-  wikilinkAnchor,
 } from "./note-page/wikilinks";
 
 /** The browser remembers whether notes open rendered or in the editor. */
@@ -242,6 +246,7 @@ export function NotePage({
   vaultRevision,
   writeEnabled,
   readOnlyVault = false,
+  onCreateNoteFromLink,
   editRequestId,
   onWriteNotice,
   onDemoRefusal,
@@ -265,6 +270,13 @@ export function NotePage({
    * note itself, where the view switch would be: the reason used to live
    * only in a notice that came back with every note (#844). */
   readOnlyVault?: boolean;
+  /** A click on a link to a note that does not exist (#851), written in the
+   * note at `notePath`. Asked for only where the Vault can take a note. */
+  onCreateNoteFromLink?: (
+    vaultId: VaultId,
+    link: NoteLinkRef,
+    notePath: string,
+  ) => void;
   editRequestId: number;
   onWriteNotice?: (message: string | null) => void;
   /** A demo_read_only refusal on save takes over entirely (#152): the app's
@@ -356,6 +368,13 @@ export function NotePage({
   // seen yet, which is what the revision guard and the reload hold watch.
   const [editorFocused, setEditorFocused] = useState(false);
   const liveEditorRef = useRef<LiveEditorHandle | null>(null);
+  const onScreenRef = useRef(false);
+  useEffect(() => {
+    onScreenRef.current = true;
+    return () => {
+      onScreenRef.current = false;
+    };
+  }, []);
   // Rendered page instead of the editor, remembered per browser (#541).
   const [readingView, setReadingView] = useState<boolean>(
     () => safeGetItem(READING_VIEW_KEY) === "1",
@@ -1119,11 +1138,11 @@ export function NotePage({
   // every rendered block still maps to its line in the file.
   const visibleBody = useMemo(() => hideComments(parsed.body), [parsed.body]);
   const noteRelativePath = note?.relative_path ?? "";
-  const { resolved: markdown, resolvedFor } = useResolvedWikilinks(
-    vaultId,
-    visibleBody,
-    noteRelativePath,
-  );
+  const {
+    resolved: markdown,
+    resolvedFor,
+    revision: linksRevision,
+  } = useResolvedWikilinks(vaultId, visibleBody, noteRelativePath);
   // The live editor's wikilinks, resolved by the server through the reading
   // view's cache, one request per pass of links coming into view (#544).
   const resolveNoteLink = useMemo(
@@ -2245,19 +2264,37 @@ export function NotePage({
       missing: !hit,
     };
   };
-  // Opens the note at the heading or the block the target names, by the
+  const createFromLink =
+    writeEnabled && activeVault?.capabilities.mutate !== false
+      ? onCreateNoteFromLink
+      : undefined;
+  // Opens the note at the heading or the block the link names, by the
   // anchor the reading view's link carries. The editor has no block to scroll
-  // to, so a block link opened into it lands at the top.
-  const openNoteTarget = async (target: string) => {
-    const hit = await resolveNoteLink(target);
-    if (!hit) {
+  // to, so a block link opened into it lands at the top. A link that names no
+  // note offers to create it, where the Vault can take one (#851).
+  const openLinkedNote = async (link: NoteLinkRef, notePath: string) => {
+    const hit = await findLinkedNote(vaultId, notePath, link);
+    // The person may have gone to another note or left for another page.
+    if (noteKey !== currentNoteKeyRef.current || !onScreenRef.current) {
       return;
     }
-    const anchor = wikilinkAnchor(target);
+    if (hit === undefined) {
+      onWriteNotice?.(LINK_CHECK_FAILED);
+      return;
+    }
+    if (hit === null) {
+      createFromLink?.(vaultId, link, notePath);
+      return;
+    }
+    const anchor = noteLinkAnchor(link);
     navigate(
       `/v/${encodeURIComponent(vaultId)}/n/${hit.slug}${anchor ? `#${anchor}` : ""}`,
     );
   };
+  const openMissingLink = createFromLink
+    ? (link: NoteLinkRef, notePath: string) =>
+        void openLinkedNote(link, notePath)
+    : null;
 
   const formatNoteLink = (candidate: ExplorerNote): string => {
     const target = vaultNoteCandidates.find(
@@ -2619,11 +2656,17 @@ export function NotePage({
                 noteCandidates={vaultNoteCandidates}
                 formatNoteLink={formatNoteLink}
                 resolveNote={resolveNoteTarget}
-                onOpenNote={(target) => void openNoteTarget(target)}
+                onOpenNote={(link) =>
+                  void openLinkedNote(link, note.relative_path)
+                }
+                isMissingNote={(link) =>
+                  isKnownMissing(vaultId, note.relative_path, link)
+                }
                 resolveAssetSrc={(raw) =>
                   cachedAssetHref(vaultId, raw, note.relative_path)
                 }
                 assetsResolvedFor={resolvedFor}
+                linksRevision={linksRevision}
                 onChange={handleEditorChange}
                 onCommit={handleEditorCommit}
                 onFocusChange={handleEditorFocusChange}
@@ -2651,13 +2694,15 @@ export function NotePage({
                 vaultId={vaultId}
                 markdown={renderedMarkdown}
               >
-                <ReactMarkdown
-                  remarkPlugins={NOTE_REMARK_PLUGINS}
-                  rehypePlugins={rehypePlugins}
-                  components={markdownComponents}
-                >
-                  {renderedMarkdown}
-                </ReactMarkdown>
+                <MissingLinkContext.Provider value={openMissingLink}>
+                  <ReactMarkdown
+                    remarkPlugins={NOTE_REMARK_PLUGINS}
+                    rehypePlugins={rehypePlugins}
+                    components={markdownComponents}
+                  >
+                    {renderedMarkdown}
+                  </ReactMarkdown>
+                </MissingLinkContext.Provider>
               </SavedQueryProvider>
             </NoteEmbedContext.Provider>
           </div>

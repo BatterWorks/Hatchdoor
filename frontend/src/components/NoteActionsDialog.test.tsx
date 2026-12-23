@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import {
   cleanup,
   fireEvent,
@@ -175,6 +176,61 @@ describe("NoteActionsDialog create draft persistence", () => {
   });
 });
 
+describe("NoteActionsDialog opened from a missing link (#851)", () => {
+  function openFromLink(onCreate = vi.fn()) {
+    render(
+      <NoteActionsDialog
+        kind="create"
+        error={null}
+        vaults={VAULTS}
+        folderPathsByVault={FOLDERS_BY_VAULT}
+        initialVaultId="work"
+        initialFolder="Not There Yet"
+        initialName="From the link"
+        onClose={() => {}}
+        onCreate={onCreate}
+        onRename={() => {}}
+        onMove={() => {}}
+        onArchive={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    return onCreate;
+  }
+
+  it("does not create the note from the Enter still held on the link", () => {
+    openFromLink();
+    const name = screen.getByLabelText("Note name");
+    expect(fireEvent.keyDown(name, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(name, { key: "Enter" })).toBe(true);
+  });
+
+  it("starts from the link's values and leaves a stored draft alone", () => {
+    const draft = JSON.stringify({
+      vaultId: "personal",
+      folder: "Drafts",
+      name: "Half typed",
+      savedAt: 1,
+    });
+    window.localStorage.setItem(createDraftKey(), draft);
+    const onCreate = openFromLink();
+
+    expect(screen.getByLabelText("Vault")).toHaveValue("work");
+    expect(screen.getByLabelText("New folder name")).toHaveValue(
+      "Not There Yet",
+    );
+    expect(screen.getByLabelText("Note name")).toHaveValue("From the link");
+
+    fireEvent.change(screen.getByLabelText("Note name"), {
+      target: { value: "Changed" },
+    });
+    expect(window.localStorage.getItem(createDraftKey())).toBe(draft);
+
+    fireEvent.click(screen.getByRole("button", { name: "Create and open" }));
+    expect(onCreate).toHaveBeenCalledWith("work", "Not There Yet/Changed");
+  });
+});
+
 describe("NoteActionsDialog focus (#648)", () => {
   /** An opener button and the dialog it opens, as the shell wires them: the
    * dialog mounts on click and unmounts on close. A fresh `onClose` closure
@@ -229,6 +285,41 @@ describe("NoteActionsDialog focus (#648)", () => {
       expect(opener).toHaveFocus();
     },
   );
+
+  it("gives the live editor its caret back, not the start of the note (#851)", () => {
+    const parent = document.body.appendChild(document.createElement("div"));
+    const view = new EditorView({
+      parent,
+      doc: "First line\nSecond line",
+      selection: { anchor: 14 },
+    });
+    view.focus();
+    const { unmount } = render(
+      <NoteActionsDialog
+        kind="create"
+        error={null}
+        vaults={VAULTS}
+        folderPathsByVault={FOLDERS_BY_VAULT}
+        onClose={() => {}}
+        onCreate={() => {}}
+        onRename={() => {}}
+        onMove={() => {}}
+        onArchive={() => {}}
+        onDelete={() => {}}
+      />,
+    );
+    // What a browser does when a field in the dialog takes the caret.
+    document.getSelection()!.removeAllRanges();
+
+    unmount();
+
+    expect(view.contentDOM).toHaveFocus();
+    const caret = document.getSelection()!;
+    expect(caret.focusNode?.textContent).toBe("Second line");
+    expect(caret.focusOffset).toBe(3);
+    view.destroy();
+    parent.remove();
+  });
 
   it("still returns focus to the opener after the parent re-renders", () => {
     render(<Host kind="rename" />);

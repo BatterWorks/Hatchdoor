@@ -9,6 +9,8 @@ import {
   ListItem,
   MermaidDiagram,
 } from "./RendererComponents";
+import { MissingLink } from "./MissingLink";
+import { parseMissingNoteHref } from "./missingLinks";
 import { NoteEmbed } from "./NoteEmbed";
 import { isNoteEmbedElement, parseNoteEmbedHref } from "./noteEmbeds";
 import { markAsParagraph } from "./paragraphs";
@@ -211,12 +213,12 @@ export function createNoteMarkdownComponents(
           </NoteEmbed>
         );
       }
-      if (typeof href === "string" && href.startsWith("/__missing__/")) {
-        const target = decodeURIComponent(href.replace("/__missing__/", ""));
+      const missing = parseMissingNoteHref(href);
+      if (missing) {
         return (
-          <span className="broken-link" title={`Missing: ${target}`}>
+          <MissingLink link={missing} notePath={noteRelativePath}>
             {children}
-          </span>
+          </MissingLink>
         );
       }
       if (typeof href === "string" && href.startsWith("/__archived__/")) {

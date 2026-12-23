@@ -29,7 +29,8 @@ import { treeGrew, treeSoFar } from "./focusState";
 /**
  * The page learnt where more embeds point (#544): the server's answers for
  * the note's attachments landed, so every embed is drawn again through the
- * resolver, which now knows them.
+ * resolver, which now knows them. The answers for its links land with them,
+ * and `missingNoteLinks.ts` looks again on the same effect (#851).
  */
 export const assetsResolved = StateEffect.define<void>();
 

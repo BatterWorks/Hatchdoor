@@ -5790,11 +5790,13 @@ src/App.startup-workspace-states.test.tsx`, then full frontend checks.
 - `frontend/src/components/NotePage.tsx`
 - `frontend/src/components/note-page/NoteEmbed.tsx`
 - `frontend/src/components/note-page/NotePreview.tsx`
+- `frontend/src/components/note-page/MissingLink.tsx`
 - `frontend/src/components/note-page/PdfPreview.tsx`
 - `frontend/src/components/note-page/RendererComponents.tsx`
 - `frontend/src/components/note-page/SavedQueryBlock.tsx`
 - `frontend/src/components/note-page/dom.ts`
 - `frontend/src/components/note-page/markdownLinks.ts`
+- `frontend/src/components/note-page/missingLinks.ts`
 - `frontend/src/components/note-page/noteEmbeds.ts`
 - `frontend/src/components/note-page/paragraphs.ts`
 - `frontend/src/components/note-page/renderers.tsx`
@@ -5823,7 +5825,19 @@ also sends Markdown note links (ADR-28, found by `markdownLinks.ts`, which
 skips code, images and wikilinks and, like the server's `note_link_target`,
 takes a destination ending `.md` in any case, #675) as `note_link_targets` and rewrites each
 destination to the same note route, archived route or `/__missing__/` form a
-wikilink gets, so `renderers.tsx` needs no branch for them. Local Markdown
+wikilink gets, so `renderers.tsx` needs no branch for them. `missingLinks.ts`
+(#851) owns the `/__missing__/` address, which carries the link as written and
+its form, and `newNoteFromLink`, the folder and name of the note a missing
+link asks for, or nothing for a file. `renderers.tsx` draws such an address
+with `MissingLink.tsx`: a button where `NotePage` provides a
+`MissingLinkContext` value (writing on and the Vault writable), marked but
+inert everywhere else, the Source preview included. A link inside an embed is read
+from the embedded note's folder. Opening one asks the
+server again first (`findLinkedNote`), so a note that has appeared since opens
+instead, and a server that cannot answer gets a notice, never a new note. With
+no such note, `NotePage` calls its `onCreateNoteFromLink` prop, which `App.tsx`
+takes from `hooks/useCreateFromLink.ts` (Note editing). `forgetResolvedTargets` also makes `useResolvedWikilinks` ask again
+for the note on screen, through the `revision` it returns. Local Markdown
 images (`findMarkdownImages`) go out as `asset_targets` too, decoded, and a
 resolved one is pointed at the asset route, so a root-anchored or bare-name
 `![](path)`, the forms ADR-33's inserts can write, renders; an unresolved
@@ -6130,6 +6144,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/NoteEditor.tsx`
 - `frontend/src/components/NoteActionsDialog.tsx`
 - `frontend/src/components/WriteNotice.tsx`
+- `frontend/src/hooks/useCreateFromLink.ts`
 - `frontend/src/hooks/useNoteActions.ts`
 - `frontend/src/hooks/useNoteAutosave.ts`
 - `frontend/src/hooks/useWriteMode.ts`
@@ -6147,6 +6162,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/highlightColours.ts`
 - `frontend/src/components/note-page/live-editor/imageWidgets.ts`
 - `frontend/src/components/note-page/live-editor/menus.ts`
+- `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
@@ -6207,6 +6223,13 @@ the resolver when it changes (`imageWidgets.ts`'s `assetsResolved` effect), so
 an embed named from the Vault root resolves as it does in Reading view; the
 wikilink extension skips attachment targets so an embed line is drawn by its
 widget rather than styled as a missing link;
+`onOpenNote` takes a `NoteLinkRef` (#851), the link's form and target, and
+Markdown links to notes go through it too; `missingNoteLinks.ts` marks the
+missing links the wikilink extension leaves alone, aliased wikilinks and
+Markdown ones, through the `isMissingNote` prop, which reads the page's cache;
+`assetsResolved` makes it look again, table cells included; a change of
+`linksRevision` puts a fresh wikilink extension in place, since
+the extension remembers its answers;
 `noteLinks.ts`'s `createNoteLinkResolver` folds the targets the extension
 asks for in one pass into one request, which `NotePage` points at the
 reading view's `resolveNoteTargets`, so a link resolves by title, alias or
@@ -6299,7 +6322,14 @@ that has already activated.
 `NotePage` reads. Its `openCreateDialog` takes an optional second
 `targetVaultId` parameter (#151) so a caller outside the currently open note
 — draft recovery — can pin which Vault a note is created in, overriding
-`resolvePrimaryVaultId`'s inference for that one dialog session.
+`resolvePrimaryVaultId`'s inference for that one dialog session, and an
+optional third `name` (#851), which a missing link fills in: the dialog then
+starts from the link's values and leaves the stored draft alone until the note
+is created, which clears it as every create does. `useCreateFromLink.ts` turns
+a missing link into that call: it reads the link against the Vault's folders
+with `newNoteFromLink`, fetching them when the Vault is outside the sidebar's
+scope, and gives way to a dialog or search opened meanwhile. A create calls `forgetResolvedTargets`, since links to the new note were
+remembered as missing.
 `handleDeleteNote` leaves a notice with an Undo action (#848) that calls
 `writeApi.ts`'s `undoDelete` and opens the restored note; a refused Undo shows
 the server's sentence and keeps the button, except on `undo_unavailable`.
@@ -6409,7 +6439,7 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
 `live-editor/noteLinks`, and
 `properties` tests;
-`useNoteActions.test.tsx` (#152, #848), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
+`useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.
 
 ### Graph

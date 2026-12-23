@@ -15,6 +15,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type RefObject,
 } from "react";
 
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
@@ -27,6 +28,7 @@ import {
 import { indentOnInput } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
 import {
+  Compartment,
   EditorSelection,
   EditorState,
   Prec,
@@ -64,6 +66,9 @@ import { markKeymap } from "./commands";
 import { focusTracking } from "./focusState";
 import { assetsResolved, imageWidgets, isImageTarget } from "./imageWidgets";
 import { KeyboardBar } from "./KeyboardBar";
+import { noteLinkTarget } from "../markdownLinks";
+import type { NoteLinkRef } from "../missingLinks";
+import { linkDestination, missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
 import {
@@ -97,8 +102,8 @@ export type LiveEditorProps = {
   noteCandidates: ExplorerNote[];
   /** The link text `[[` completion writes for a chosen note (ADR-33). */
   formatNoteLink: (note: ExplorerNote) => string;
-  /** A wikilink's target, as written, when it is clicked. */
-  onOpenNote: (target: string) => void;
+  /** A link to a note, when it is clicked. */
+  onOpenNote: (link: NoteLinkRef) => void;
   /**
    * Where a wikilink points, for the resolved/missing styling; null when
    * unknown. Asked once per target as links come into view, so it may go to
@@ -107,14 +112,23 @@ export type LiveEditorProps = {
   resolveNote: (
     target: string,
   ) => Promise<{ label: string; missing: boolean } | null>;
+  /**
+   * Whether the server has said that no note answers to a link (#851). Asked
+   * of the forms the wikilink extension does not resolve, and asked again
+   * with `assetsResolvedFor`.
+   */
+  isMissingNote?: (link: NoteLinkRef) => boolean;
   /** An attachment path as written, turned into something the browser can load. */
   resolveAssetSrc: (raw: string) => string;
   /**
-   * The body the page's asset resolution has settled for. Each change draws
-   * every embed again through `resolveAssetSrc`, which by then knows the
-   * server's answers (#544).
+   * The body the page's link and asset resolution has settled for. Each
+   * change draws every embed again through `resolveAssetSrc`, and every
+   * missing link through `isMissingNote`, which by then know the server's
+   * answers (#544).
    */
   assetsResolvedFor?: string;
+  /** Goes up when the answers `resolveNote` gave may no longer hold (#851). */
+  linksRevision?: number;
   /** Every change, for the idle flush and the draft. */
   onChange: (body: string) => void;
   /** Leaving the editor with changes: the document to save. */
@@ -126,6 +140,27 @@ export type LiveEditorProps = {
   onUploadNotice?: (message: string) => void;
   onUploadError?: (error: unknown) => void;
 };
+
+/** The wikilink extension, asking the page for each link's note. */
+function noteWikilinks(propsRef: RefObject<LiveEditorProps>) {
+  return wikiLinks({
+    onOpen: (target) =>
+      propsRef.current.onOpenNote({ form: "wikilink", target }),
+    // An attachment embed is drawn by its own widget under the line; its
+    // target is a file, not a note to resolve or open.
+    shouldResolve: (target) => !isImageTarget(target) && !isPdfTarget(target),
+    resolve: async (target) => {
+      const resolved = await propsRef.current.resolveNote(target);
+      return resolved
+        ? {
+            target,
+            label: resolved.label,
+            status: resolved.missing ? "missing" : "resolved",
+          }
+        : null;
+    },
+  });
+}
 
 export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
   function LiveEditor(props, ref) {
@@ -141,6 +176,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
     const applyingExternalRef = useRef(false);
     const hitsRef = useRef<SearchHit[]>([]);
     const highlightRef = useRef(searchHighlight());
+    const wikilinksRef = useRef(new Compartment());
     // The rendered blocks draw the reading view's components into their
     // widgets through this registry (#544).
     const portalsRef = useRef(createPortalRegistry());
@@ -199,16 +235,26 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
       if (!host) {
         return;
       }
-      const openNote = (target: string) => propsRef.current.onOpenNote(target);
-      const openExternal = (url: string) => {
+      const openLink = (written: string) => {
+        const url = linkDestination(written);
+        // A bare `www.example.md` or `name@example.md` in the text is an
+        // address, `.md` being a country's ending too, and comes here looking
+        // just like the destination of `[x](name@example.md)`, which is a note.
+        const bareAddress =
+          /^(?:www\.|[^\s/@]+@)/i.test(url) &&
+          !viewRef.current?.state.doc.toString().includes(`](${written}`);
+        if (noteLinkTarget(url) && !bareAddress) {
+          propsRef.current.onOpenNote({ form: "markdown", target: url });
+          return;
+        }
         try {
           const target = new URL(url);
           if (["http:", "https:", "mailto:"].includes(target.protocol)) {
             window.open(url, "_blank", "noopener,noreferrer");
           }
         } catch {
-          // Note content is untrusted. Relative or malformed targets are not
-          // external links; note navigation has its own resolver.
+          // Note content is untrusted: a relative target that names no note,
+          // or a malformed one, opens nothing.
         }
       };
       const view = new EditorView({
@@ -271,25 +317,12 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
                 },
               ]),
             ),
-            tables({ onLinkClick: openExternal }),
-            inlinePreview({ onLinkClick: openExternal }),
-            wikiLinks({
-              onOpen: openNote,
-              // An attachment embed is drawn by its own widget under the
-              // line; its target is a file, not a note to resolve or open.
-              shouldResolve: (target) =>
-                !isImageTarget(target) && !isPdfTarget(target),
-              resolve: async (target) => {
-                const resolved = await propsRef.current.resolveNote(target);
-                return resolved
-                  ? {
-                      target,
-                      label: resolved.label,
-                      status: resolved.missing ? "missing" : "resolved",
-                    }
-                  : null;
-              },
-            }),
+            tables({ onLinkClick: openLink }),
+            inlinePreview({ onLinkClick: openLink }),
+            wikilinksRef.current.of(noteWikilinks(propsRef)),
+            missingNoteLinks(
+              (link) => propsRef.current.isMissingNote?.(link) ?? false,
+            ),
             focusTracking,
             imageWidgets((raw) => propsRef.current.resolveAssetSrc(raw)),
             renderedBlocks({
@@ -415,7 +448,19 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
 
     useEffect(() => {
       viewRef.current?.dispatch({ effects: assetsResolved.of() });
-    }, [props.assetsResolvedFor]);
+    }, [props.assetsResolvedFor, props.linksRevision]);
+
+    const drawnRevisionRef = useRef(props.linksRevision);
+    useEffect(() => {
+      if (drawnRevisionRef.current !== props.linksRevision) {
+        drawnRevisionRef.current = props.linksRevision;
+        viewRef.current?.dispatch({
+          // The extension remembers each answer for as long as it stays
+          // configured, so a new one takes its place.
+          effects: wikilinksRef.current.reconfigure(noteWikilinks(propsRef)),
+        });
+      }
+    }, [props.linksRevision]);
 
     useImperativeHandle(
       ref,

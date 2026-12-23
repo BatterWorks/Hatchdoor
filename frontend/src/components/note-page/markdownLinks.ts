@@ -375,7 +375,7 @@ export function noteLinkTarget(
   if (rawPath.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawPath)) {
     return null;
   }
-  const path = decodePercent(rawPath.replace(/\\([!-/:-@[-`{-~])/g, "$1"));
+  const path = decodeLinkPath(rawPath);
   const fileName = path.split(/[/\\]/).pop() ?? path;
   if (!/.\.md$/i.test(fileName)) {
     return null;
@@ -395,6 +395,11 @@ function unescapedHash(raw: string): number {
     }
   }
   return -1;
+}
+
+/** The path a destination names: backslash escapes dropped, `%XX` decoded. */
+export function decodeLinkPath(rawPath: string): string {
+  return decodePercent(rawPath.replace(/\\([!-/:-@[-`{-~])/g, "$1"));
 }
 
 /**

@@ -108,6 +108,56 @@ describe("useNoteActions — demo_read_only refusal (#152)", () => {
   });
 });
 
+describe("useNoteActions: a note created from a missing link (#851)", () => {
+  it("asks again what the Vault's links resolve to, and forgets the name on close", async () => {
+    const answers = (slug: string | null) =>
+      jsonResponse({
+        vault_id: "vault-1",
+        results: [{ target: "Later", slug, archived: false }],
+        asset_results: [],
+      });
+    const later = async () =>
+      (await resolveNoteTargets("vault-1", "z/Home", ["Later"])).get("Later");
+    mockedApiFetch.mockResolvedValueOnce(answers(null));
+    expect(await later()).toBeNull();
+
+    const { result } = renderHook(
+      () =>
+        useNoteActions({
+          activeNote: null,
+          vaults: [healthyVault("Alpha")],
+          refreshVault: vi.fn().mockResolvedValue(undefined),
+          setWriteNotice: vi.fn(),
+        }),
+      { wrapper },
+    );
+    act(() => result.current.openCreateDialog("z", "vault-1", "Later"));
+    expect(result.current.noteActionInitialName).toBe("Later");
+
+    mockedApiFetch.mockResolvedValueOnce(
+      jsonResponse({
+        vault_id: "vault-1",
+        ok: true,
+        slug: "later",
+        relative_path: "z/Later",
+        content_hash: "h1",
+        quality_warnings: [],
+        rewritten_notes: 0,
+        moved_assets: 0,
+        trashed_path: null,
+        layer: null,
+      }),
+    );
+    await act(() => result.current.handleCreateNote("vault-1", "z/Later"));
+
+    mockedApiFetch.mockResolvedValueOnce(answers("later"));
+    expect((await later())?.slug).toBe("later");
+
+    act(() => result.current.openCreateDialog(""));
+    expect(result.current.noteActionInitialName).toBeUndefined();
+  });
+});
+
 describe("useNoteActions: Move names where it took the note (#627)", () => {
   it("leaves the old and new path in the router state of the note it opens", async () => {
     mockedApiFetch.mockResolvedValueOnce(

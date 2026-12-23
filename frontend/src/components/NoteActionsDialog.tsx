@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { useEffect, useRef, useState } from "react";
 
 import { UiButton } from "./ui";
@@ -32,6 +33,16 @@ const DIALOG_TITLE: Record<NoteActionDialogKind, string> = {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Where the caret is in an editable `element`, or `null` when it is not. */
+function caretIn(element: HTMLElement): Range | null {
+  const selection = document.getSelection();
+  if (!element.isContentEditable || !selection?.rangeCount) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  return element.contains(range.startContainer) ? range.cloneRange() : null;
+}
+
 export function NoteActionsDialog({
   kind,
   error,
@@ -39,6 +50,7 @@ export function NoteActionsDialog({
   folderPathsByVault = {},
   initialVaultId,
   initialFolder = "",
+  initialName,
   noteTitle = "",
   noteFolder = "",
   onClose,
@@ -66,6 +78,9 @@ export function NoteActionsDialog({
    * the only one it can move within. */
   initialVaultId?: VaultId;
   initialFolder?: string;
+  /** Create: the name a missing link asked for (#851). With one, the dialog
+   * starts from the link's values and leaves a stored draft alone. */
+  initialName?: string;
   onClose: () => void;
   onCreate: (vaultId: VaultId, relativePath: string) => void;
   onRename: (newTitle: string) => void;
@@ -85,8 +100,24 @@ export function NoteActionsDialog({
       document.activeElement !== document.body
         ? document.activeElement
         : null;
+    const caret = opener ? caretIn(opener) : null;
     return () => {
-      if (opener?.isConnected) opener.focus();
+      if (!opener?.isConnected) return;
+      // The page behind has not moved, and must not. The live editor is one
+      // tall field: focused as a plain element it scrolls to its top, and the
+      // browser puts the caret there too, so the editor does it itself (#851).
+      const editor = EditorView.findFromDOM(opener);
+      if (editor?.contentDOM === opener) {
+        editor.focus();
+      } else {
+        opener.focus({ preventScroll: true });
+        // A table cell in the editor is a small editable field of its own.
+        if (caret && opener.contains(caret.startContainer)) {
+          const selection = document.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(caret);
+        }
+      }
     };
   }, []);
 
@@ -157,6 +188,7 @@ export function NoteActionsDialog({
             folderPathsByVault={folderPathsByVault}
             initialVaultId={initialVaultId}
             initialFolder={initialFolder}
+            initialName={initialName}
             onClose={onClose}
             onCreate={onCreate}
           />
@@ -274,6 +306,7 @@ function CreateForm({
   folderPathsByVault,
   initialVaultId,
   initialFolder,
+  initialName,
   onClose,
   onCreate,
 }: {
@@ -282,6 +315,7 @@ function CreateForm({
   folderPathsByVault: Record<VaultId, string[]>;
   initialVaultId?: VaultId;
   initialFolder: string;
+  initialName?: string;
   onClose: () => void;
   onCreate: (vaultId: VaultId, relativePath: string) => void;
 }) {
@@ -289,7 +323,11 @@ function CreateForm({
   // name wiped by a service-worker autoUpdate reload). Fall back to props.
   // A drafted Vault that has since been disabled is dropped rather than
   // preselected, since it can no longer be written to.
-  const [draft] = useState(() => loadCreateDraft());
+  // A link's values win over it, and Cancel leaves it as it was for the next
+  // time the dialog opens on its own (#851). Creating the note clears it, as
+  // every create does.
+  const fromLink = initialName !== undefined;
+  const [draft] = useState(() => (fromLink ? null : loadCreateDraft()));
   const canTake = (id: VaultId | undefined) =>
     id !== undefined &&
     vaults.some((vault) => vault.vaultId === id && vault.writable !== false);
@@ -306,7 +344,7 @@ function CreateForm({
   const [folder, setFolder] = useState(
     draft?.folder ?? (canTake(initialVaultId) ? initialFolder : ""),
   );
-  const [name, setName] = useState(draft?.name ?? "");
+  const [name, setName] = useState(draft?.name ?? initialName ?? "");
 
   const vaultName = vaults.find((vault) => vault.vaultId === vaultId)?.name;
   const folderPaths = vaultId ? (folderPathsByVault[vaultId] ?? []) : [];
@@ -316,6 +354,9 @@ function CreateForm({
     folder: string;
     name: string;
   }) => {
+    if (fromLink) {
+      return;
+    }
     if (!next.folder && !next.name) {
       clearCreateDraft();
       return;
@@ -330,6 +371,13 @@ function CreateForm({
 
   return (
     <form
+      onKeyDown={(event) => {
+        // Enter still held from the link that opened this dialog would press
+        // Create in the filled-in form (#851).
+        if (event.key === "Enter" && event.repeat) {
+          event.preventDefault();
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (!vaultId) {

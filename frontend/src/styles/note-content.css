@@ -2108,10 +2108,23 @@
 
 .live-editor .cm-atomic-wiki-link-missing,
 .live-editor .cm-atomic-wiki-link-unresolved,
+.live-editor .live-editor-missing-link .cm-atomic-link,
+.live-editor .live-editor-missing-link .cm-atomic-wiki-link,
 .live-editor .cm-atomic-wiki-link-missing:hover,
 .live-editor .cm-atomic-wiki-link-unresolved:hover {
   color: var(--muted);
   text-decoration-style: dotted;
   text-decoration-color: currentColor;
   text-decoration-thickness: 1px;
+}
+
+/* The highlighter colours a Markdown link's text in a span of its own, inside
+   the link; a missing one takes the muted ink there and on its arrow. */
+.live-editor .live-editor-missing-link .cm-atomic-link * {
+  color: inherit;
+}
+
+.live-editor .live-editor-missing-link .cm-atomic-link::after,
+.live-editor .live-editor-missing-link .cm-atomic-link-icon {
+  background-color: var(--muted);
 }
