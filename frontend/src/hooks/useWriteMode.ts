@@ -52,6 +52,11 @@ export function useWriteMode(
     swapShown: boolean;
   } | null>(null);
   const dismissedSwaps = useRef(new Set<VaultId>());
+  // A warning describes a standing state of its Vault ("not writable"), and
+  // every re-read brought a dismissed one back, on each note opened (#844).
+  // Once dismissed it stays away for that Vault until the page is reloaded.
+  const dismissedMessages = useRef(new Set<string>());
+  const [answeredFor, setAnsweredFor] = useState<VaultId | undefined>();
   const [writeNotice, setWriteNotice] = useState<string | null>(null);
   const [recheckId, setRecheckId] = useState(0);
   // The Vault the held answer belongs to: a read for a different Vault is a
@@ -77,9 +82,14 @@ export function useWriteMode(
         if (!cancelled) {
           answeredVaultRef.current = vaultId;
           setServerWriteEnabled(Boolean(capabilities.enabled));
-          const messages = Array.isArray(capabilities.warnings)
-            ? capabilities.warnings
-            : [];
+          setAnsweredFor(vaultId);
+          const messages = (
+            Array.isArray(capabilities.warnings) ? capabilities.warnings : []
+          ).map((message) =>
+            dismissedMessages.current.has(`${vaultId}\n${message}`)
+              ? null
+              : message,
+          );
           const swapIndex = capabilities.atomic_swap_warning_index;
           const hasSwapWarning =
             capabilities.atomic_compare_and_swap === false &&
@@ -92,10 +102,10 @@ export function useWriteMode(
             safeGetItem(swapWarningKey(vaultId)) === "1";
           setWarnings({
             vaultId,
-            messages:
-              hasSwapWarning && dismissed
-                ? messages.filter((_, index) => index !== swapIndex)
-                : messages,
+            messages: (hasSwapWarning && dismissed
+              ? messages.filter((_, index) => index !== swapIndex)
+              : messages
+            ).filter((message): message is string => message !== null),
             swapShown: hasSwapWarning && !dismissed,
           });
         }
@@ -104,6 +114,7 @@ export function useWriteMode(
           return;
         }
         answeredVaultRef.current = undefined;
+        setAnsweredFor(undefined);
         setServerWriteEnabled(false);
         setWarnings(null);
       }
@@ -121,11 +132,22 @@ export function useWriteMode(
       dismissedSwaps.current.add(visibleWarnings.vaultId);
       safeSetItem(swapWarningKey(visibleWarnings.vaultId), "1");
     }
+    for (const message of visibleWarnings?.messages ?? []) {
+      dismissedMessages.current.add(`${visibleWarnings!.vaultId}\n${message}`);
+    }
     setWarnings(null);
   }
 
   return {
     writeEnabled: serverWriteEnabled && !demoMode,
+    /** The server has answered for this Vault and refused writing: a
+     * standing fact, where `writeEnabled` is also false while the answer is
+     * still on its way. */
+    writeRefused:
+      !demoMode &&
+      vaultId !== undefined &&
+      answeredFor === vaultId &&
+      !serverWriteEnabled,
     writeWarnings: visibleWarnings?.messages ?? [],
     dismissWarnings,
     writeNotice,

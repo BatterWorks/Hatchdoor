@@ -57,6 +57,12 @@
   }
 }
 
+/* "Try again" broke over two lines beside a long message on a phone. */
+.write-notice .ui-button {
+  flex: none;
+  white-space: nowrap;
+}
+
 .write-notice-messages {
   display: grid;
   gap: 0.25rem;

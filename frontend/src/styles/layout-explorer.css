@@ -402,7 +402,8 @@ button.side-head {
   background: var(--bg);
 }
 
-button.side-head:focus-visible {
+button.side-head:focus-visible,
+a.side-head:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: 1px;
 }

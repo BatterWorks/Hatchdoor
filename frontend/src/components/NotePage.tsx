@@ -241,6 +241,7 @@ export function NotePage({
   propertiesCollapsedStorageKey,
   vaultRevision,
   writeEnabled,
+  readOnlyVault = false,
   editRequestId,
   onWriteNotice,
   onDemoRefusal,
@@ -260,6 +261,10 @@ export function NotePage({
   /** `null` until the collection client has discovered anything. */
   vaultRevision: number | null;
   writeEnabled: boolean;
+  /** The server has answered that this Vault takes no writes. Said on the
+   * note itself, where the view switch would be: the reason used to live
+   * only in a notice that came back with every note (#844). */
+  readOnlyVault?: boolean;
   editRequestId: number;
   onWriteNotice?: (message: string | null) => void;
   /** A demo_read_only refusal on save takes over entirely (#152): the app's
@@ -2405,6 +2410,13 @@ export function NotePage({
                     </UiButton>
                   </div>
                 </div>
+              ) : readOnlyVault ? (
+                <span
+                  className="note-inline-actions"
+                  title="This Vault is read-only here: you can read and search its notes, not change them."
+                >
+                  <StatusBadge tone="warn" text="Read-only" />
+                </span>
               ) : null
             }
             properties={parsed.properties}

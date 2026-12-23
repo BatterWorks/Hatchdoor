@@ -198,6 +198,7 @@ function VaultWorkspace({
   }, [loadModifiedNotes, loadTree]);
   const {
     writeEnabled,
+    writeRefused,
     writeWarnings,
     dismissWarnings,
     writeNotice,
@@ -1254,6 +1255,7 @@ function VaultWorkspace({
                     }
                     vaultRevision={vaultRevision}
                     writeEnabled={writeEnabled}
+                    readOnlyVault={writeRefused}
                     editRequestId={editRequestId}
                     onWriteNotice={setWriteNotice}
                     onDemoRefusal={handleDemoRefusal}

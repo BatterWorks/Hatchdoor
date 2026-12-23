@@ -421,6 +421,17 @@ export function SettingsPage({
     window.setTimeout(reveal, 350);
   };
 
+  // A page opened by its address (a link from the sidebar, a reload, Back)
+  // gets the same treatment as one opened by a tap on its row: on a phone
+  // it used to sit below the fold, under the whole index. Plain `/settings`
+  // names no page and stays at the top.
+  const openedByAddress = selectedVaultId ?? pageParam;
+  useEffect(() => {
+    if (openedByAddress && !loading) revealOpenedPage();
+    // `revealOpenedPage` reads refs and the viewport only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openedByAddress, loading]);
+
   const handleDiscardHeldDraft = (id: string) => {
     discardHeldDraft(id);
     const next = listHeldDrafts();

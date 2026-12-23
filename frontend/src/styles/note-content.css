@@ -633,6 +633,18 @@
   color: var(--muted);
 }
 
+/* On a screen with one device pixel to a CSS pixel, a 1px dash on a row that
+   starts between two pixels is spread over both and turns grey, so the
+   dashes of one list came out orange and grey by turns (#844). Two pixels
+   always cover one whole row. Denser screens draw the 1px dash cleanly and
+   keep it. */
+@media (max-resolution: 1.4dppx) {
+  .note-body ul > li::before,
+  .note-body ol ul > li::before {
+    height: 2px;
+  }
+}
+
 /* ul items nested inside an ol must show a bullet, not the ol counter */
 .note-body ol ul > li::before {
   content: "";
