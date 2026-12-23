@@ -178,8 +178,10 @@ const MAX_REPORTED_SYNC_ERROR_PATHS: usize = 50;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VaultRuntimeErrorDetail {
-    /// Affected repository-relative paths for `managed_git_dirty_working_copy`
-    /// or `managed_git_conflict`, capped at
+    /// Affected repository-relative paths for the codes that name files:
+    /// `managed_git_dirty_working_copy`, `managed_git_conflict`,
+    /// `managed_git_operation_in_progress`, `managed_git_file_too_large` and
+    /// the two `unsupported_file_names` ones, capped at
     /// [`MAX_REPORTED_SYNC_ERROR_PATHS`] with `total` carrying the true count.
     AffectedPaths { paths: Vec<String>, total: usize },
     /// The local-commit count behind `managed_git_pull_only_local_commits`.

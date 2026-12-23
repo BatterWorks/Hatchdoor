@@ -123,8 +123,8 @@ impl VaultWorkError {
 /// publishes it externally (over HTTP and MCP).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VaultWorkErrorDetail {
-    /// Affected repository-relative paths, e.g. for
-    /// `managed_git_dirty_working_copy` or `managed_git_conflict`.
+    /// Affected repository-relative paths, for the codes
+    /// `VaultRuntimeErrorDetail::AffectedPaths` lists.
     AffectedPaths(Vec<String>),
     /// The count behind `managed_git_pull_only_local_commits`.
     LocalCommitsAhead(usize),

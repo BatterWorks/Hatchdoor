@@ -76,7 +76,7 @@ On Local history and Two-way, deleting a note commits it as a move into the hidd
 
 These appear when the behaviour you chose talks to a remote, which is **Pull-only** or **Two-way**, for a folder or a managed checkout:
 
-- **Repository URL**: required for Pull-only and Two-way. Local history does not show it, having nothing to fetch or push.
+- **Repository URL**: required for Pull-only and Two-way. Local history does not show it, having nothing to fetch or push. Hatchdoor cannot clone a repository whose history holds a file of 2 GiB or more, even a deleted one (see [[How to troubleshoot common problems#Git sync is failing]]).
 - **Branch** (optional): leave blank to track the remote's default branch. A name Git does not allow, such as `a..b`, is refused when you save, and a branch the remote does not have stops the Vault with **branch not found** instead of retrying.
 - **Folder within the repository** (optional): leave blank to use the repository root as the Vault.
 - **Sign-in**: **No sign-in** for a public repository, or **Access token** for a private one. The token works over HTTPS only, is never shown again once saved, and is stored apart from every other secret Hatchdoor holds. Hatchdoor sends it only to the host and port in the **Repository URL**, so a remote that redirects elsewhere never receives it.
@@ -106,7 +106,7 @@ If the last step, starting the Vault again, fails, the Vault stays paused and hi
 
 ## If a commit or a sync fails
 
-Every Git-backed Vault has a console on its Settings page. On a Vault with a remote it is headed **Sync** and its button reads **Sync now**; on a Local history Vault it is headed **History** and reads **Commit now**, because there is nothing to sync with. Either way it reports what happened in words and not as a code: a rejected sign-in, an unreachable remote, local edits Hatchdoor cannot reconcile, or commits on a Pull-only Vault that it is not allowed to push. Each failure message says what happened, says nothing was lost, names the one thing that clears it, and ends in **Try again**.
+Every Git-backed Vault has a console on its Settings page. On a Vault with a remote it is headed **Sync** and its button reads **Sync now**; on a Local history Vault it is headed **History** and reads **Commit now**, because there is nothing to sync with. Either way it reports what happened in words and not as a code: a rejected sign-in, an unreachable remote, local edits Hatchdoor cannot reconcile, or commits on a Pull-only Vault that it is not allowed to push. Each failure message says what happened, says nothing was lost, names what clears it, and ends in **Try again**.
 
 One failure happens while setting a Vault up: a managed checkout that cloned without error but could not be moved into place. The message gives the underlying error. A common cause is the filesystem, since installing the checkout needs the same single-step file swap a note save needs (see [[Install Hatchdoor with Docker Compose#If your filesystem cannot swap two files in one step]]). If a restart or a dropped connection interrupts a clone, the next attempt removes what it left behind and clones again. You have nothing to clean up. See [[How to troubleshoot common problems]].
 

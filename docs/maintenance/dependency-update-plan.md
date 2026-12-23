@@ -210,8 +210,25 @@ history ended the same. These did not:
   read SHA-256 commit IDs, or a shallow clone dates its notes wrongly.
 
 Moving to 0.22 waits for a decision on the older remotes (#865). Until then the
-1.9 series still gets fixes: libgit2 1.9.8 is a security release that
-`cargo audit` does not report (#863).
+1.9 series still gets fixes, and `cargo audit` does not report them, so check
+the libgit2 releases by hand.
+
+**libgit2 1.9.8 (#863).** A security release, published on 2026-12-15. It came
+in through `libgit2-sys` 0.18.9, in the lockfile only. In every
+case tried with ordinary files, a backend built with 1.9.7 and one built with
+1.9.8 ended the same way: clone, commit and push, pull, merge, conflict, recovery
+branch, refused push, refused sign-in, missing branch and Local history.
+
+One fix changes what Hatchdoor can sync. To stop a remote from exhausting
+memory, 1.9.8 refuses any object of 2 GiB or more, both in a download and when
+reading it back out of a local pack. With 1.9.7 such a file synced. Left alone,
+1.9.8 made a clone fail as a passing network error and start again every
+minute, and a rename on the remote removed the file from the checkout before
+failing to write it back. Hatchdoor now checks sizes before a sync writes to the
+checkout and reports `managed_git_file_too_large` (`src/git/mod.rs`,
+`MAX_OBJECT_BYTES`). The library's limit stays at its default. A libgit2 update
+that moves the limit or rewords its errors has to move that constant and
+`object_too_large` with it.
 
 Three more warnings stay. Each says that a package is no longer maintained,
 none names a flaw, and no maintained release exists to move to:
@@ -236,4 +253,5 @@ warnings, so `cargo audit` keeps printing them.
 - [rusqlite releases](https://github.com/rusqlite/rusqlite/releases)
 - [zip changelog](https://github.com/zip-rs/zip2/blob/main/CHANGELOG.md)
 - [git2 changelog](https://github.com/rust-lang/git2-rs/blob/master/CHANGELOG.md)
+- [libgit2 1.9.8 release](https://github.com/libgit2/libgit2/releases/tag/v1.9.8)
 - [libgit2 2.0.0 release](https://github.com/libgit2/libgit2/releases/tag/v2.0.0)

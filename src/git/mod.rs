@@ -119,6 +119,62 @@ pub(crate) fn sign_in_rejected(error: &git2::Error, offers: Option<&CredentialOf
     error.code() == git2::ErrorCode::Auth || offers.is_some_and(|offers| offers.rejected(error))
 }
 
+/// The largest file the vendored libgit2 downloads or reads back out of a
+/// pack: 2 GiB less one byte, its own default. Since 1.9.8 it refuses
+/// anything larger, so that a remote cannot exhaust memory (#863).
+#[cfg(not(test))]
+pub(crate) const MAX_OBJECT_BYTES: u64 = i32::MAX as u64;
+/// Test builds lower the limit, here and in libgit2 through
+/// [`lower_object_limit`], so a test needs no 2 GiB file.
+#[cfg(test)]
+pub(crate) const MAX_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Whether `error` is libgit2 refusing an object over [`MAX_OBJECT_BYTES`].
+/// It reports that with no code of its own, so the exact wording is matched:
+/// the first while receiving a pack (1.9.8, `indexer.c`), the others while
+/// reading one (`pack.c`, `delta.c`). Tests against the real library pin the
+/// first two (#863).
+pub(crate) fn object_too_large(error: &git2::Error) -> bool {
+    matches!(
+        error.message(),
+        "object too large"
+            | "failed to inflate pack object: overly large object"
+            | "failed to apply delta: overly large object"
+    )
+}
+
+/// The status message for a sync or clone stopped by [`MAX_OBJECT_BYTES`].
+/// `files` is empty when the library refused a download, which names nothing.
+pub(crate) fn file_too_large_message(files: &[String]) -> String {
+    let message = "Hatchdoor cannot sync a file of 2 GiB or more";
+    if files.is_empty() {
+        format!("{message}, and this repository's history holds one")
+    } else {
+        format!("{message}: {}", files.join(", "))
+    }
+}
+
+/// Give libgit2 the test build's [`MAX_OBJECT_BYTES`]. `git2` does not expose
+/// this option, so the C function is declared here.
+#[cfg(test)]
+pub(crate) fn lower_object_limit() {
+    /// `GIT_OPT_SET_PACK_MAX_OBJECT_SIZE` in libgit2 1.9's `common.h`.
+    const SET_PACK_MAX_OBJECT_SIZE: libc::c_int = 47;
+    unsafe extern "C" {
+        fn git_libgit2_opts(option: libc::c_int, ...) -> libc::c_int;
+    }
+    static LOWERED: std::sync::Once = std::sync::Once::new();
+    LOWERED.call_once(|| {
+        let limit = libc::size_t::try_from(MAX_OBJECT_BYTES).expect("limit fits");
+        // SAFETY: the option takes one `size_t` and stores it in a global that
+        // libgit2 only reads. Every test wants the same value.
+        assert_eq!(
+            unsafe { git_libgit2_opts(SET_PACK_MAX_OBJECT_SIZE, limit) },
+            0
+        );
+    });
+}
+
 /// The status message for files a commit left out because their names are
 /// not valid UTF-8, shared by managed sync and Local history (#638).
 pub(crate) fn left_out_message(files: &[String]) -> String {

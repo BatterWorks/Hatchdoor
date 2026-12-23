@@ -116,6 +116,7 @@ const POINTERS: &[(&str, ErrorDocs)] = &[
     ("write_recovery_required", WRITE_FAILING),
     ("managed_git_authentication_failed", GIT_FAILING),
     ("managed_git_branch_not_found", GIT_FAILING),
+    ("managed_git_file_too_large", GIT_FAILING),
     ("managed_git_unsupported_file_names", GIT_FAILING),
     (
         "existing_git_local_history_unsupported_file_names",

@@ -317,6 +317,17 @@ describe("pure helpers", () => {
     expect(missingBranch.label).toBe("branch not found");
     expect(missingBranch.tier).toBe("error");
 
+    const tooLarge = describeGitFailure({
+      code: "managed_git_file_too_large",
+      message: "Hatchdoor cannot sync a file of 2 GiB or more: video.mp4",
+      retryable: false,
+      detail: { kind: "affected_paths", paths: ["video.mp4"], total: 1 },
+    });
+    expect(tooLarge.label).toBe("file too large");
+    expect(tooLarge.tier).toBe("error");
+    expect(tooLarge.files).toEqual(["video.mp4"]);
+    expect(tooLarge.sentence).toContain("Nothing was lost");
+
     const missingRepository = describeGitFailure({
       code: "existing_git_local_history_repository_missing",
       message:
