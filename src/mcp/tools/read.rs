@@ -1543,7 +1543,7 @@ fn get_note_section_tool_schema() -> Value {
 fn find_link_problems_tool_schema() -> Value {
     json!({
         "name": "find_link_problems",
-        "description": collection_description("List one Vault's link findings. kind is broken_links, orphans or dead_ends. No score or repair. Each finding asks for a judgement: isolated notes can be useful and missing targets intentional. An orphan has no resolved links in or out, as in statistics. A note linking out but never linked to appears under neither orphans nor dead ends. Dead ends have no resolved outgoing links. Broken findings group missing or ambiguous wiki targets and missing Markdown note targets as written, with source notes. Code and attachment embeds are ignored. All readable layers participate. total counts findings; pass next_cursor as cursor to page. Works read-only and in batch."),
+        "description": collection_description("List one Vault's link findings. kind is broken_links, orphans or dead_ends. No score or repair. Each finding asks for a judgement: isolated notes can be useful and missing targets intentional. An orphan has no resolved links in or out, as in statistics. A note linking out but never linked to appears under neither orphans nor dead ends. Dead ends have no resolved outgoing links. Broken findings group missing or ambiguous wiki targets and missing Markdown note targets as written, embeds of notes included, with source notes. Code and attachment embeds are ignored. All readable layers participate. total counts findings; pass next_cursor as cursor to page. Works read-only and in batch."),
         "inputSchema": {
             "type": "object",
             "properties": {

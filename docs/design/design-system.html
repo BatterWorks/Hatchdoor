@@ -2856,8 +2856,15 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           <div>This note&rsquo;s source and rendered lines don&rsquo;t line up, so inline editing is off here. Use Edit to open source mode.</div>
         </div>
       </div>
-      <p class="blurb"><b>A report is a corner card, not a strip.</b> A notice that only reports what just happened (&ldquo;Moved to trash&rdquo;, &ldquo;Tidied on save&rdquo;) floats in the bottom right corner over the page, at most 24rem wide, with <code>--rule-strong</code> and <code>--shadow-float</code>, until it is dismissed. As a strip it pushed the page down and let it jump back. A notice that asks for an action stays a strip in the note (#844). The card sits under everything that opens over the page: the drawer, the top bar's menus and sheets, dialogs.</p>
+      <p class="blurb"><b>A report is a corner card, not a strip.</b> A notice that only reports what just happened (&ldquo;Moved to trash&rdquo;, &ldquo;Tidied on save&rdquo;) floats in the bottom right corner over the page, at most 24rem wide, with <code>--rule-strong</code> and <code>--shadow-float</code>, until it is dismissed. As a strip it pushed the page down and let it jump back. A notice that asks for an action stays a strip in the note (#844). A report may offer one way back from what it reports, and then the button sits in the card between the text and the &times;: Undo after a delete (#848). No countdown: it stays until the card is closed or another report replaces it. While it runs, the button is <code>aria-disabled</code> and drawn like a disabled one, so it keeps the keyboard focus. The card sits under everything that opens over the page: the drawer, the top bar's menus and sheets, dialogs.</p>
       <p class="blurb"><b>A standing state gets a badge, not a returning notice.</b> A note in a Vault that takes no writes carries a <code>warn</code> badge, &ldquo;Read-only&rdquo;, in the header's action slot, where the view switch would be. The notice that explains why is shown once per Vault and stays closed after it is dismissed, until the page is reloaded (#844).</p>
+      <div class="stage">
+        <div class="write-notice" style="max-width: 24rem; margin-left: auto; border-color: var(--rule-strong); box-shadow: var(--shadow-float);">
+          <div>Moved to trash: .hatchdoor-trash/Projects/Plan.</div>
+          <button class="ui-btn ghost">Undo</button>
+          <button class="ui-btn ghost" aria-label="Dismiss notice">&times;</button>
+        </div>
+      </div>
       <div class="tag-row"><span class="key">.write-notice</span><span class="key">.write-notice.is-toast</span><span class="key">.note-editor-notice</span></div>
 
       <h3 class="doc-sub">Source-mode tones</h3>

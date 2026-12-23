@@ -4129,6 +4129,10 @@ async fn resuming_during_a_pending_pause_keeps_one_write_lock() {
         "a write after the resume is recorded where the old turn's commit reads"
     );
     assert!(
+        Arc::ptr_eq(&replacement.recent_deletes(), &original.recent_deletes()),
+        "a delete made before the pause can still be undone"
+    );
+    assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(25),
             replacement.acquire_mutation()

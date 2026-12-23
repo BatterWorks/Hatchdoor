@@ -29,10 +29,13 @@ export function describeWriteOutcome(outcome: WriteOutcome): string | null {
     parts.push(`Tidied on save: ${qualityWarnings.join("; ")}.`);
   }
   if (outcome.rewritten_notes > 0) {
+    const plural = outcome.rewritten_notes === 1 ? "" : "s";
+    // A delete leaves links alone (#848): the notes it updates are the ones
+    // that show a file now in the trash.
     parts.push(
-      `Updated ${outcome.rewritten_notes} linking note${
-        outcome.rewritten_notes === 1 ? "" : "s"
-      }.`,
+      outcome.trashed_path
+        ? `Updated ${outcome.rewritten_notes} note${plural} using its files.`
+        : `Updated ${outcome.rewritten_notes} linking note${plural}.`,
     );
   }
   if (outcome.moved_assets > 0) {
@@ -47,6 +50,18 @@ export function describeWriteOutcome(outcome: WriteOutcome): string | null {
   }
 
   return parts.length > 0 ? parts.join(" ") : null;
+}
+
+/** What an Undo put back, and any note the server says it left alone. */
+export function describeUndoneDelete(outcome: WriteOutcome): string {
+  const files =
+    outcome.moved_assets > 0
+      ? ` with ${outcome.moved_assets} file${outcome.moved_assets === 1 ? "" : "s"}`
+      : "";
+  return [
+    `Put back ${outcome.relative_path ?? "the note"}${files}.`,
+    ...(outcome.quality_warnings ?? []),
+  ].join(" ");
 }
 
 async function parseError(
@@ -328,4 +343,30 @@ export function deleteNote(
     method: "DELETE",
     body: JSON.stringify({ expected_content_hash: expectedContentHash }),
   });
+}
+
+/** The code the server sends once it can no longer take a delete back (#848). */
+export const UNDO_UNAVAILABLE_CODE = "undo_unavailable";
+
+/** The server no longer holds what this Undo needs: pressing it again cannot
+ * help (#848). */
+export function isUndoUnavailableError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string }).code === UNDO_UNAVAILABLE_CODE
+  );
+}
+
+/** Take back a delete, named by the `trashed_path` it returned. */
+export function undoDelete(
+  vaultId: VaultId,
+  trashedPath: string,
+): Promise<WriteOutcome> {
+  return requestJson(
+    `/api/v1/vaults/${encodeURIComponent(vaultId)}/undo-delete`,
+    {
+      method: "POST",
+      body: JSON.stringify({ trashed_path: trashedPath }),
+    },
+  );
 }

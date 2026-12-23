@@ -7527,6 +7527,36 @@ mod tests {
         }
     }
 
+    /// ADR-11 as amended in #848: an agent's delete leaves links as written,
+    /// as the web app's does.
+    #[tokio::test]
+    async fn delete_note_leaves_every_link_to_the_note_as_written() {
+        let (state, _tmp) = write_state();
+        let vault_path = registered_vault_path(&state);
+        let linker = "[[Doomed]] [[Doomed|alias]] [text](Doomed.md) ![[Doomed]]\n";
+        std::fs::write(vault_path.join("Doomed.md"), "gone soon\n").expect("note");
+        std::fs::write(vault_path.join("Linker.md"), linker).expect("linker");
+
+        let body = call_tool(
+            &state,
+            "delete_note",
+            json!({
+                "vault_id": vault_id_of(&state), "slug": "doomed",
+                "expected_content_hash": crate::cache::parse::content_hash("gone soon\n"),
+            }),
+        )
+        .await;
+
+        let content = &body["result"]["structuredContent"];
+        assert_eq!(content["ok"], true, "{body:#}");
+        assert_eq!(content["rewritten_notes"], 0);
+        assert_eq!(content["trashed_path"], ".hatchdoor-trash/Doomed");
+        assert_eq!(
+            std::fs::read_to_string(vault_path.join("Linker.md")).expect("linker"),
+            linker
+        );
+    }
+
     #[tokio::test]
     async fn batch_deletes_a_note_and_an_attachment_created_earlier_in_the_same_call() {
         let (state, _tmp) = write_state();

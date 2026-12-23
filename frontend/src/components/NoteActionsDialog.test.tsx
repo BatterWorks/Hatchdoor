@@ -281,6 +281,11 @@ describe("NoteActionsDialog on the open note (#844)", () => {
     renderAction("delete");
 
     expect(screen.getByText(/"Meeting notse"/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Links to it stay in your other notes and show as missing.",
+      ),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 });

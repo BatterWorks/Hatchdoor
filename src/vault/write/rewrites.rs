@@ -82,8 +82,7 @@ pub(super) struct MovedTo<'a> {
 /// A link written without a folder path stays bare and picks up the new title,
 /// whether it named the note by title, by a title whose punctuation drifted
 /// from the filename, or by slug (#256). A path-qualified link gets the new
-/// full path, and `new_target: None` removes the link entirely (delete). The
-/// bare form is only safe while the new title names exactly one note, so a
+/// full path. The bare form is only safe while the new title names exactly one note, so a
 /// title another note already carries falls back to the full path: a link
 /// that resolved before the move must still resolve after it (#235).
 ///
@@ -91,14 +90,11 @@ pub(super) struct MovedTo<'a> {
 /// self-links follow the same rules (#254). Its rewrite is keyed to
 /// [`MovedTo::destination`] rather than the note's own path, because the note
 /// is moved before any rewrite is applied and one aimed at the old path could
-/// not land. `destination: None` is delete: the link is removed from every
-/// other note, and the trashed body's link to itself is left as written
-/// because it is moot there.
+/// not land. A delete never comes here: it leaves links as written (ADR-11).
 ///
 /// Markdown note links (ADR-28) are rewritten in the same pass, so a file
 /// holding both forms gets one rewrite: see [`retarget_markdown_link`] for
-/// how a path keeps its form, and on delete each link is removed with its
-/// text kept.
+/// how a path keeps its form.
 ///
 /// A note that cannot be read is skipped, and a note that is not valid UTF-8
 /// is planned over its lossy text: it is skipped when nothing in it would
@@ -108,41 +104,42 @@ pub(super) struct MovedTo<'a> {
 pub(super) fn backlink_rewrite_plan(
     index: &VaultIndex,
     moved_slug: &str,
-    moved_to: Option<MovedTo<'_>>,
+    moved_to: MovedTo<'_>,
     unrewritable: &mut Vec<UnrewritableNote>,
 ) -> Vec<TextRewrite> {
-    let new_target = moved_to.map(|moved| moved.new_target);
+    let new_target = moved_to.new_target;
     let entries = index.ordered_entries();
-    let bare_new_target =
-        new_target.and_then(|target| unambiguous_bare_title(&entries, moved_slug, target));
+    let bare_new_target = unambiguous_bare_title(&entries, moved_slug, new_target);
     // How every path resolves once the note has moved, which is what a
     // retargeted Markdown link has to resolve under.
     let moved_from = index
         .find_by_slug(moved_slug)
         .map(|entry| entry.relative_path.as_str())
         .unwrap_or_default();
-    let paths_after =
-        new_target.map(|target| index.note_paths.relocated(moved_slug, moved_from, target));
+    let paths_after = index
+        .note_paths
+        .relocated(moved_slug, moved_from, new_target);
     // The same question for wikilinks: which note each one reaches once the
     // note has moved. Nearest-folder ties mean a move can change that for
     // links that never named the moved note (#626).
-    let titles_after = new_target.map(|target| index.relocated(moved_slug, target));
+    let titles_after = index.relocated(moved_slug, new_target);
     let mut rewrites = Vec::new();
     for entry in entries {
-        let rewrite_path = match moved_to {
-            _ if entry.slug != moved_slug => entry.path.clone(),
-            Some(moved) => moved.destination.to_path_buf(),
-            None => continue,
+        let source_moves = entry.slug == moved_slug;
+        let rewrite_path = if source_moves {
+            moved_to.destination.to_path_buf()
+        } else {
+            entry.path.clone()
         };
         let Some(note) = read_note_for_rewrite(&entry.path) else {
             continue;
         };
         let content = note.content;
         let folder_before = note_dir(&entry.relative_path);
-        let source_moves = entry.slug == moved_slug;
-        let folder_after = match new_target {
-            Some(target) if source_moves => note_dir(target),
-            _ => folder_before,
+        let folder_after = if source_moves {
+            note_dir(new_target)
+        } else {
+            folder_before
         };
         let rewritten = transform_wikilinks(&content, |target| {
             // Only a link that resolves, the way the link graph resolves it
@@ -151,12 +148,7 @@ pub(super) fn backlink_rewrite_plan(
             // for whichever note it reaches afterwards (#626).
             let reached = match index.resolve_wikilink_match(target, folder_before) {
                 Some(found) if found.unique => found.entry,
-                _ => return Some(target.to_string()),
-            };
-            let (Some(after), Some(new_target)) = (titles_after.as_ref(), new_target) else {
-                // Delete: a link to the note goes, and nothing else can
-                // change what it reaches.
-                return (reached.slug != moved_slug).then(|| target.to_string());
+                _ => return target.to_string(),
             };
             if reached.slug != moved_slug {
                 // A link to another note stays as written while it still
@@ -167,62 +159,43 @@ pub(super) fn backlink_rewrite_plan(
                     .iter()
                     .any(|c| reached.relative_path.contains(*c))
                 {
-                    return Some(target.to_string());
+                    return target.to_string();
                 }
-                return Some(reaching_form(
-                    after,
+                return reaching_form(
+                    &titles_after,
                     &reached.slug,
                     Some(target),
                     &reached.relative_path,
                     folder_after,
-                ));
+                );
             }
             // The target resolved to the moved note through any lookup pass,
             // title or slug, so its folder path is all that decides its form.
             let bare = bare_new_target
                 .as_deref()
                 .filter(|_| is_bare_target(target));
-            Some(reaching_form(
-                after,
-                moved_slug,
-                bare,
-                new_target,
-                folder_after,
-            ))
+            reaching_form(&titles_after, moved_slug, bare, new_target, folder_after)
         });
         let rewritten = rewrite_note_links(&rewritten, |link| {
             let Some((slug, form)) = index.note_paths.resolve(&link.path, folder_before) else {
                 return NoteLinkEdit::Keep;
             };
             let target_moves = slug == moved_slug;
-            let (Some(moved), Some(paths_after)) = (moved_to, paths_after.as_ref()) else {
-                return if target_moves {
-                    NoteLinkEdit::Unlink
-                } else {
-                    NoteLinkEdit::Keep
-                };
-            };
             if !target_moves && !source_moves {
                 return NoteLinkEdit::Keep;
             }
             // The extension travels as the target's file spells it, so a
             // link to `Deep.MD` keeps naming `Deep.MD` (#740).
-            let new_target = moved.new_target;
             let (target_after, extension) = if target_moves {
-                (new_target, note_extension(moved.destination))
+                (new_target, note_extension(moved_to.destination))
             } else {
                 match index.find_by_slug(slug) {
                     Some(target) => (target.relative_path.as_str(), note_extension(&target.path)),
                     None => return NoteLinkEdit::Keep,
                 }
             };
-            let folder_after = if source_moves {
-                note_dir(new_target)
-            } else {
-                folder_before
-            };
             retarget_markdown_link(
-                paths_after,
+                &paths_after,
                 &link.path,
                 form,
                 folder_after,
@@ -373,7 +346,7 @@ fn is_bare_target(target: &str) -> bool {
 
 pub(super) fn transform_wikilinks<F>(content: &str, transform_target: F) -> String
 where
-    F: Fn(&str) -> Option<String>,
+    F: Fn(&str) -> String,
 {
     let mut out = String::with_capacity(content.len());
     let mut fenced_marker: Option<(u8, usize)> = None;
@@ -408,7 +381,7 @@ where
 
 pub(super) fn transform_wikilinks_in_line<F>(line: &str, transform_target: &F) -> String
 where
-    F: Fn(&str) -> Option<String>,
+    F: Fn(&str) -> String,
 {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
@@ -449,14 +422,12 @@ where
             }
             if end + 1 < chars.len() {
                 let body: String = chars[body_start..end].iter().collect();
-                if let Some(rewritten_body) = transform_wikilink_body(&body, transform_target) {
-                    if is_embed {
-                        out.push('!');
-                    }
-                    out.push_str("[[");
-                    out.push_str(&rewritten_body);
-                    out.push_str("]]");
+                if is_embed {
+                    out.push('!');
                 }
+                out.push_str("[[");
+                out.push_str(&transform_wikilink_body(&body, transform_target));
+                out.push_str("]]");
                 idx = end + 2;
                 continue;
             }
@@ -467,19 +438,19 @@ where
     out
 }
 
-fn transform_wikilink_body<F>(body: &str, transform_target: &F) -> Option<String>
+fn transform_wikilink_body<F>(body: &str, transform_target: &F) -> String
 where
-    F: Fn(&str) -> Option<String>,
+    F: Fn(&str) -> String,
 {
     let (target, _) = split_wikilink_note_body(body);
     if target.is_empty() {
-        return Some(body.to_string());
+        return body.to_string();
     }
-    let new_target = transform_target(target)?;
+    let new_target = transform_target(target);
     if new_target == target {
         // Nothing changes, so nothing is rebuilt: the author's spacing and
         // escapes survive byte for byte (#626).
-        return Some(body.to_string());
+        return body.to_string();
     }
     // The split trims `target`, so it starts at the body's first
     // non-whitespace character. Splicing there swaps the target alone and
@@ -487,7 +458,7 @@ where
     // after it.
     let start = body.len() - body.trim_start().len();
     let end = start + target.len();
-    Some(format!("{}{new_target}{}", &body[..start], &body[end..]))
+    format!("{}{new_target}{}", &body[..start], &body[end..])
 }
 
 /// Fold two plans into one rewrite per path, keeping the later content.

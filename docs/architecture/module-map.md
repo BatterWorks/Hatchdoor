@@ -159,7 +159,9 @@ that production inventory are still checked for stale paths and duplicates.
   (#249). An in-place definition edit rotates the control block, and the
   ledger moves to the replacement alongside `prior_git`: its records describe
   writes already on disk and still uncommitted, so the rotation must not drop
-  them. It also owns the Vault's `git::NoteHistory` (#300), which does not
+  them. The Vault's `vault::RecentDeletes` (#848) moves with it for the same
+  reason: an Undo still on someone's screen must survive a settings edit. It
+  also owns the Vault's `git::NoteHistory` (#300), which does not
   move on rotation: a definition edit may point the Vault at another
   repository, so the replacement starts with an empty history cache.
   It also keeps the Vault's built link graph between links reads (#361),
@@ -346,8 +348,9 @@ that production inventory are still checked for stale paths and duplicates.
   re-enabled after its disable has passed its safe boundary, on such a
   folder. Every block an edit, a disable or a disconnect retires stays in
   `retiring` until that lifecycle's safe boundary, whatever happens to its
-  Vault meanwhile. A Resume arriving before it inherits that block's exclusion
-  and write ledger, so the old Git turn and the writes after the Resume share
+  Vault meanwhile. A Resume arriving before it inherits that block's exclusion,
+  write ledger and undoable deletes (`recent_deletes()`, #848, which an edit of a
+  running Vault carries over too), so the old Git turn and the writes after the Resume share
   one lock and one commit record (#640), and any other Vault activated on that
   block's folder, such as a new Vault added where a paused one was
   disconnected, inherits only its exclusion (#681). Whatever exclusion it
@@ -1787,9 +1790,9 @@ list both read it from there, so neither walks the Vault for canvases.
 `resolve_note_link` answers a Markdown note link (ADR-28) through the same
 path ladder (`resolve_path_ladder` in `paths.rs`, which `resolve_asset` now
 calls too) over `note_paths`, the catalogue's notes keyed by path and by
-filename. `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code and attachment embeds, and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
+filename. `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code, attachment embeds are left out, an embed whose name reads as a note's counts (#848), and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
 `markdown_links.rs` is the one scanner for Markdown links: the link
-graph reads it, and so does the write layer's rename, move and delete
+graph reads it, and so does the write layer's rename and move
 rewriting, through `rewrite_note_links`.
 `link_style.rs` answers a Vault's link style (ADR-33) through
 `vault_link_style`: `.obsidian/app.json` decides when it exists, read and
@@ -1866,9 +1869,11 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
 - `src/vault/write/rewrites.rs`
 - `src/vault/write/tags.rs`
 - `src/vault/write/types.rs`
+- `src/vault/write/undo.rs`
 - `src/vault/write/tests.rs`
 - `src/vault/write/tests/canvas.rs`
 - `src/vault/write/tests/journaled.rs`
+- `src/vault/write/tests/undo.rs`
 
 **Public contract:** write functions and result/error types re-exported from
 `src/vault.rs`, including note CRUD-by-move, section/edit primitives,
@@ -1883,8 +1888,13 @@ attachment extensions, the crate-visible `normalize_note_relative_path` and
 `normalize_attachment_relative_path` shared with the mutation core so exclusion
 checks use the same separators and note extension as writes (#624),
 `WriteOutcome`, `WriteError`, and `UnrewritableNote`,
-which `WriteError::LinkRewriteUnsupported` carries (#360). Since #631 every
+which `WriteError::LinkRewriteUnsupported` carries (#360). `delete_note` returns
+its outcome with a `DeleteUndo`, the opaque record `undo_delete_note` takes the
+delete back from, and `RecentDeletes` holds the last twenty of those for one
+Vault (#848, ADR-11); `WriteError::UndoUnavailable` says a record's files are
+gone from the trash or changed there. Since #631 every
 multi-note write (`move_or_rename_note`, `archive_note`, `delete_note`,
+`undo_delete_note`,
 `move_attachment`, `rename_attachment`, `delete_attachment`, and the applying
 `rename_tag` and `delete_tag`) takes the Vault's `IntentLog` as its last
 argument, `None` only in tests, and the layer exports `IntentLog`,
@@ -1924,7 +1934,7 @@ core's own `write_operation_error` translation. It takes the note's text from
 the read core, which reads it under the read model's size bound (#636). The other is
 `repair_interrupted_writes` (#631, ADR-51), which Vault activation in
 `src/vault_runtime.rs` calls once per Vault per process, before the Vault
-admits a write. It moves and rewrites files outside the mutation core, so
+admits a write; that module also owns each Vault's `RecentDeletes` (#848). It moves and rewrites files outside the mutation core, so
 what it changes reaches Git as an outside edit, without a write record.
 
 **Coordination paths:** `src/vault_mutation.rs`, Git write records, frontend
@@ -2044,7 +2054,22 @@ write API/types, and configuration for archive or upload limits.
   `write-intents/<vault-id>.leftovers/`, since one can hold the only copy of
   an outside edit, and logs each action. A record from a newer schema, or
   one that cannot be read, is logged and left in place.
-- Delete is recoverable trash; archive is move-based (ADR-11).
+- Delete is recoverable trash; archive is move-based (ADR-11). A delete plans
+  no rewrite of a link to the note (#848): only references to an asset that
+  goes to the trash with it change, and only those count in
+  `rewritten_notes`, block the delete when a note is not UTF-8, or are
+  recorded for its undo.
+- An undo is one journaled write (#848). It checks the trashed note's hash,
+  the trashed assets and every old path (the `.md` case twin and a parent
+  that is no longer a folder included) before it creates a folder or records
+  a plan, and overwrites nothing. A note still at the hash the delete wrote
+  gets its exact earlier text; in any other note `asset_reference_rewrite_plan`
+  changes only references to a returning asset, and a note left naming the
+  trashed copy is reported in `quality_warnings` instead of refusing.
+  `RecentDeletes::mark_undone` hands the returned assets to the deletes still
+  remembered, so a note deleted after them comes back with its references right.
+  `DeleteUndo` holds Vault-relative paths taken from the delete itself, so no
+  caller input reaches the filesystem.
 - A rename, move or archive of a note or an attachment repairs the Vault's
   Obsidian canvases, the one non-Markdown file this layer rewrites (#579,
   ADR-53). `canvas_rewrite_plan` in `canvas.rs` reads each `.canvas` file the
@@ -2066,7 +2091,7 @@ write API/types, and configuration for archive or upload limits.
   note and `AttachmentOutcome::cleanup_warning` for an attachment, and in
   the log. A delete of a note or an attachment plans no canvas rewrite.
   `rewritten_notes` never counts a canvas; `affected_paths` names it.
-- A rename, move or delete changes only a wikilink that resolves, from its
+- A rename or move changes only a wikilink that resolves, from its
   own note's folder, uniquely to the moved note; any other link, one that
   ties with a namesake included, is copied through byte for byte, unless the
   move would hand it to a different note: `VaultIndex::relocated` answers
@@ -2095,9 +2120,7 @@ write API/types, and configuration for archive or upload limits.
   note-relative path, then the anchored one, is written. Only the path part
   changes, never the link text, anchor or title; a reference link changes
   through its definition line. The moving note's own Markdown links are
-  repointed from its destination folder. Delete removes each link to the note
-  and keeps its text as plain prose, removing a reference definition's line
-  along with its uses. A written path escapes only whitespace, `%`, `#`,
+  repointed from its destination folder. A written path escapes only whitespace, `%`, `#`,
   brackets and parentheses.
 - The note being renamed or moved is one more note holding links to the target,
   so its own body follows that same rule (#254). Its rewrite is keyed to the
@@ -2111,7 +2134,7 @@ write API/types, and configuration for archive or upload limits.
   example, holds no link the index knows of, as `build_link_graph` skips it
   too. One that is not valid UTF-8 is planned over its lossy text: skipped
   when nothing in it would change, and otherwise the whole rename, move,
-  archive, delete or attachment move is refused before anything is written,
+  archive, delete (for an asset reference) or attachment move is refused before anything is written,
   folders included, naming every such note under `link_rewrite_unsupported`.
   The tag rename and delete skip an unopenable note the same way.
 - An asset travels with its note only from inside the note's own folder (#225);
@@ -2492,15 +2515,19 @@ caller's one-line description of the change into that record, and
 `VaultMutationCore::with_commit_summary` gives one to every target the core
 opens, which the transfer handler uses for an upload link's summary (#598). Since #570 (ADR-49) `VaultMutationCore::new`, `VaultMutationCore::from_state` and `VaultMutation::gated` each take a `git::WriteOrigin`, which every record they make carries; the parameter has no default, so an adapter that does not state where its writes come from does not compile. The web handlers pass `WriteOrigin::web()`, and the MCP tools and the transfer handler pass `WriteOrigin::mcp` with the client's name. The private
 `RecordedWrite` trait is what lets `run_write` build the record once for all
-seventeen primitives instead of at each of them. `NoteWriteOutcome` carries the note's resulting layer,
+eighteen primitives instead of at each of them. `NoteWriteOutcome` carries the note's resulting layer,
 resolved from the `LayerMap` the write's own pre-write index build already
 holds rather than from a post-write rescan (#101). `VaultMutationCore` carries a one-shot form — gate, lock, write — for each of
-the seventeen primitives, which is what a standalone caller wants:
+the eighteen primitives, which is what a standalone caller wants:
 `create_note`, `update_note`, `append_to_note`, `edit_note`,
 `replace_section`, `update_frontmatter`, `rename_note`, `move_note`,
-`move_rename_note`, `archive_note`, `delete_note`, `import_attachment`,
+`move_rename_note`, `archive_note`, `delete_note`, `undo_delete`, `import_attachment`,
 `move_attachment`, `rename_attachment`, `delete_attachment`, `rename_tag`, and
-`delete_tag`. `check_attachment_import` is not a mutation: it answers, without
+`delete_tag`. `undo_delete` (#848) takes the `trashed_path` a delete returned and
+only looks it up in the control block's `RecentDeletes`, answering non-retryable
+`undo_unavailable` when it is not there; `delete_note` remembers a delete there
+only for `WriteOrigin::web()`, so an agent's deletes never push a person's out,
+and no MCP tool reaches it. `check_attachment_import` is not a mutation: it answers, without
 writing, locking, or recording, whether `import_attachment` would refuse a
 target before its bytes arrive (the Vault gate, marker and noise refusals, the
 path and extension checks, and an existing file that may not be replaced), so
@@ -2538,7 +2565,7 @@ a `write_recovery_required` failure are both logged server-side before being
 mapped, so neither reaches only the client's log. `write_operation_error`
 maps `WriteError::HeadingNotFound` onto non-retryable `heading_not_found` (#625), which the HTTP error mapper treats as `404` and MCP preserves in its structured refusal. It also maps a link rewrite the planners refused (#360) onto
 `link_rewrite_unsupported`, not retryable, with every affected note named in
-the message; the HTTP adapter answers it with `409`. A caller whose critical section spans several
+the message; the HTTP adapter answers it with `409`, as it does `undo_unavailable`. A caller whose critical section spans several
 operations on one Vault builds a `VaultMutation` with `VaultMutation::gated`
 and takes the lock itself through its `acquire_mutation`: the MCP `batch` tool
 holds one Vault's lock for a whole call, and `tokio::sync::Mutex` is not
@@ -2568,10 +2595,11 @@ authoritative index and mutation lock, `VaultControlBlock::mark_snapshot_behind_
 `mark_vault_snapshot_behind_write`) and `VaultControlBlock::report_write` (which
 sends the Vault ID on the watcher intent channel so the server requests Commit
 and Index turns) (#324), `VaultControlBlock::intent_log`, which every
-multi-note write receives (#631, ADR-51), `AppState::vault_archive_prefix`,
+multi-note write receives (#631, ADR-51), `VaultControlBlock::recent_deletes`,
+which `delete_note` fills and `undo_delete` reads (#848), `AppState::vault_archive_prefix`,
 and the live settings snapshot.
 
-**Consumers:** `handlers/vault_write.rs` (all eight routes) and
+**Consumers:** `handlers/vault_write.rs` (all nine routes) and
 `mcp/tools/write.rs` (every write tool standalone, and every one except
 `rename_tag` and `delete_tag` inside `batch`).
 Each is a wire-shaping adapter: it parses transport input, calls this core
@@ -4045,7 +4073,8 @@ from *every* usable participant is (`VaultSearchCore::search`'s own
 upload, and write-capabilities discovery, retiring the entire legacy unscoped
 application API in the same change (#101): `POST .../notes`, `PUT
 .../notes/{slug}`, `PATCH .../notes/{slug}/rename|move|move-rename|archive`,
-`DELETE .../notes/{slug}`, `POST .../attachments` (mounted separately from the
+`DELETE .../notes/{slug}`, `POST .../undo-delete` (#848: `{trashed_path}`, the note-write response),
+`POST .../attachments` (mounted separately from the
 rest of this group so it can also accept a live MCP bearer token, mirroring
 the retired `/api/attachment` route), and `GET .../write-capabilities`, whose
 payload is `{vault_id, enabled, atomic_compare_and_swap, atomic_swap_warning_index, warnings}`. The
@@ -4054,7 +4083,7 @@ this Vault's filesystem saves without the atomic swap (ADR-26, #345); that
 sentence is this surface's own wording, like the web-auth warning beside it.
 `atomic_swap_warning_index` identifies that sentence by its zero-based position
 in `warnings`, or is null when absent (#834). Since
-#186 every one of those eight routes has ADR-19's shape: it parses its path
+#186 every one of those routes has ADR-19's shape: it parses its path
 and body, calls `VaultMutationCore` once, and maps the typed outcome or the
 structured `VaultOperationError` onto a status code — including this surface's
 own sanitizing of a `write_failed` message into the generic internal error,
@@ -6086,6 +6115,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/api/writeApi.ts`
 - `frontend/src/components/NoteEditor.tsx`
 - `frontend/src/components/NoteActionsDialog.tsx`
+- `frontend/src/components/WriteNotice.tsx`
 - `frontend/src/hooks/useNoteActions.ts`
 - `frontend/src/hooks/useNoteAutosave.ts`
 - `frontend/src/hooks/useWriteMode.ts`
@@ -6256,6 +6286,16 @@ that has already activated.
 `targetVaultId` parameter (#151) so a caller outside the currently open note
 — draft recovery — can pin which Vault a note is created in, overriding
 `resolvePrimaryVaultId`'s inference for that one dialog session.
+`handleDeleteNote` leaves a notice with an Undo action (#848) that calls
+`writeApi.ts`'s `undoDelete` and opens the restored note; a refused Undo shows
+the server's sentence and keeps the button, except on `undo_unavailable`.
+Both call `forgetResolvedTargets` (`note-page/wikilinks.ts`), since they change
+what every link to the note resolves to, and Undo arrives with `restored`
+router state, which `NotePage` treats as a fresh visit like `created`.
+`useWriteMode`'s `setWriteNotice(message, action?)` keeps a notice that still
+holds an action when a later write has nothing to report (`null`), and
+`dismissWriteNotice` closes any. `components/WriteNotice.tsx` draws the corner
+card inside a status region that stays mounted, so a new notice is announced.
 
 `hooks/useWriteMode.ts` fails closed in demo mode on the server's word
 (#152): `GET .../write-capabilities` carries the same `demo_guard` layer every
@@ -6355,7 +6395,7 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
 `live-editor/noteLinks`, and
 `properties` tests;
-`useNoteActions.test.tsx` (#152), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
+`useNoteActions.test.tsx` (#152, #848), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.
 
 ### Graph

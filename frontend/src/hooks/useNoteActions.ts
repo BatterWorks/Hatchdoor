@@ -1,18 +1,23 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import type { NoteActionDialogKind } from "../components/NoteActionsDialog";
+import { forgetResolvedTargets } from "../components/note-page/wikilinks";
 import type { ActiveNoteMeta, VaultId, VaultSummary } from "../types";
 import { clearCreateDraft } from "../lib/writeDrafts";
 import { validateNotePath } from "../lib/writePaths";
 import { resolvePrimaryVaultId } from "./useVaultScope";
+import type { SetWriteNotice, WriteNoticeAction } from "./useWriteMode";
 import {
   archiveNote,
   createNote,
   deleteNote,
+  describeUndoneDelete,
   describeWriteOutcome,
+  isUndoUnavailableError,
   moveNote,
   renameNote,
+  undoDelete,
 } from "../api/writeApi";
 
 /** What to say when a write failed. A request that never got an answer
@@ -46,7 +51,7 @@ interface UseNoteActionsParams {
   activeNote: ActiveNoteMeta | null;
   vaults: VaultSummary[];
   refreshVault: () => Promise<void>;
-  setWriteNotice: (notice: string | null) => void;
+  setWriteNotice: SetWriteNotice;
   /** A demo_read_only refusal takes over entirely (#152): the dialog closes
    * with no retry and the shell's own sentence lands in the notice strip
    * instead of this dialog's inline error. Returns whether the error was a
@@ -363,13 +368,70 @@ export function useNoteActions({
     setWriteNotice,
   ]);
 
+  // Undo can be pressed long after its delete, in another scope, and must then
+  // reload what is on screen now.
+  const refreshVaultRef = useRef(refreshVault);
+  refreshVaultRef.current = refreshVault;
+  // The Undo last offered or pressed. One still running when another note is
+  // deleted must not take that delete's notice, or the reader, away.
+  const latestUndoRef = useRef<WriteNoticeAction | null>(null);
+
+  // The button on the notice a delete leaves (#848). It names the delete by
+  // Vault and trashed path, so it still works from any other page.
+  const undoAction = useCallback(
+    (vaultId: VaultId, trashedPath: string): WriteNoticeAction => {
+      const action: WriteNoticeAction = {
+        label: "Undo",
+        run: async () => {
+          latestUndoRef.current = action;
+          try {
+            const outcome = await undoDelete(vaultId, trashedPath);
+            forgetResolvedTargets(vaultId);
+            const superseded = latestUndoRef.current !== action;
+            if (!superseded) {
+              setWriteNotice(describeUndoneDelete(outcome));
+            }
+            await refreshVaultRef.current();
+            if (outcome.slug && !superseded) {
+              // `restored`: the address can be the one on screen, held by a
+              // note of the same name since the delete.
+              navigate(
+                `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
+                { state: { restored: true } },
+              );
+            }
+          } catch (error) {
+            if (handleDemoRefusal(error)) {
+              return;
+            }
+            // The button stays for a refusal that can pass, such as another
+            // note at the old path or a server out of reach.
+            setWriteNotice(
+              describeWriteFailure(error, "Undo failed"),
+              isUndoUnavailableError(error) ? undefined : action,
+            );
+          }
+        },
+      };
+      latestUndoRef.current = action;
+      return action;
+    },
+    [handleDemoRefusal, navigate, setWriteNotice],
+  );
+
   const handleDeleteNote = useCallback(async () => {
     setNoteActionError(null);
     try {
       const { vaultId, slug, contentHash } = requireActiveNoteHash();
       const outcome = await deleteNote(vaultId, slug, contentHash);
+      forgetResolvedTargets(vaultId);
       setNoteActionDialog(null);
-      setWriteNotice(describeWriteOutcome(outcome));
+      setWriteNotice(
+        describeWriteOutcome(outcome),
+        outcome.trashed_path
+          ? undoAction(vaultId, outcome.trashed_path)
+          : undefined,
+      );
       // Leave the deleted note's address before anything else: while the
       // collection reloaded, the page it left open re-read a note that was
       // gone and showed "Note not found", and stayed there when the reload
@@ -390,6 +452,7 @@ export function useNoteActions({
     refreshVault,
     requireActiveNoteHash,
     setWriteNotice,
+    undoAction,
   ]);
 
   // Create starts on the Vault the writer clicked in, falling back to the one

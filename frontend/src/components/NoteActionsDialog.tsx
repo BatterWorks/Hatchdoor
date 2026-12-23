@@ -570,9 +570,8 @@ function DeleteForm({
         This moves {noteTitle ? `"${noteTitle}"` : "the note"} to the hidden
         .hatchdoor-trash folder in its Vault.
       </p>
-      {/* The delete also edits other notes, and only the notice afterwards
-          said so (#844). */}
-      <p>Links to it are removed from the notes that have them.</p>
+      {/* What happens elsewhere, said before rather than after (#844). */}
+      <p>Links to it stay in your other notes and show as missing.</p>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
         <UiButton className="is-destructive" onClick={onDelete}>

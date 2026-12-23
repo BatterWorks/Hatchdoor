@@ -9,6 +9,7 @@ use crate::vault::types::{VaultIndex, VaultScanConfig};
 
 mod canvas;
 mod journaled;
+mod undo;
 
 // The multi-note writes take the Vault's intent log as their last argument
 // (#631). These tests exercise what the writes do, not the record, so they
@@ -56,6 +57,7 @@ fn delete_note(
     expected_content_hash: &str,
 ) -> Result<WriteOutcome, WriteError> {
     super::delete_note(vault_root, index, entry, expected_content_hash, None)
+        .map(|(outcome, _undo)| outcome)
 }
 
 fn move_attachment(
@@ -1958,7 +1960,7 @@ fn archive_note_rewrites_a_path_qualified_backlink_to_the_archived_path() {
 }
 
 #[test]
-fn delete_note_moves_note_and_assets_to_trash_and_removes_backlinks() {
+fn delete_note_moves_note_and_assets_to_trash_and_leaves_backlinks() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     fs::write(root.join("Target.md"), "body ![](asset.pdf)").expect("target");
@@ -1978,7 +1980,39 @@ fn delete_note_moves_note_and_assets_to_trash_and_removes_backlinks() {
     assert!(root.join(format!("{trash}.md")).exists());
     assert!(root.join(".hatchdoor-trash/asset.pdf").exists());
     let backlink = fs::read_to_string(root.join("Backlink.md")).expect("backlink");
-    assert_eq!(backlink, "before  after");
+    assert_eq!(backlink, "before [[Target]] after");
+    assert_eq!(outcome.rewritten_notes, 0);
+}
+
+/// ADR-11 as amended in #848: a delete leaves links to the note as written.
+#[test]
+fn delete_leaves_every_kind_of_link_to_the_note_byte_for_byte() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let target = "body ![](image.png)";
+    fs::create_dir_all(root.join("Notes")).expect("notes");
+    fs::write(root.join("Notes/Plan v1.2.md"), target).expect("target");
+    fs::write(root.join("Notes/image.png"), "png").expect("asset");
+    let linker = concat!(
+        "[[Plan v1.2]] and [[ Plan v1.2 |the plan]] and [[Notes/Plan v1.2#Goals]]\r\n",
+        "![[Plan v1.2]] and ![[ Plan v1.2 ]]\n",
+        "[the plan](Notes/Plan%20v1.2.md \"t\") and [again][p]\n",
+        "| [[Plan v1.2\\|cell]] |\n",
+        "[p]: <Notes/Plan v1.2.md>\n",
+    );
+    fs::write(root.join("Linker.md"), linker).expect("linker");
+    let index = build(root);
+    let entry = index.resolve_wikilink("Plan v1.2").expect("target entry");
+
+    let outcome = delete_note(root, &index, entry, &content_hash(target)).expect("delete");
+
+    // The asset that travels makes the planner read every other note.
+    assert_eq!(outcome.moved_assets, 1);
+    assert_eq!(outcome.rewritten_notes, 0);
+    assert_eq!(
+        fs::read_to_string(root.join("Linker.md")).expect("linker"),
+        linker
+    );
 }
 
 #[test]
@@ -3860,24 +3894,6 @@ fn archiving_a_note_rewrites_an_escaped_path_qualified_backlink() {
 }
 
 #[test]
-fn deleting_a_note_removes_an_escaped_backlink_like_any_other() {
-    let tmp = TempDir::new().expect("tempdir");
-    let root = tmp.path();
-    fs::write(root.join("Target.md"), "body").expect("target");
-    fs::write(root.join("Backlink.md"), "| x | [[Target\\|alias]] |").expect("backlink");
-    let index = build(root);
-    let entry = index.find_by_slug("target").expect("target");
-
-    let outcome = delete_note(root, &index, entry, &content_hash("body")).expect("delete");
-
-    assert_eq!(outcome.rewritten_notes, 1);
-    assert_eq!(
-        fs::read_to_string(root.join("Backlink.md")).expect("backlink"),
-        "| x |  |"
-    );
-}
-
-#[test]
 fn a_rename_leaves_an_escaped_link_inside_code_byte_for_byte_unchanged() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
@@ -4160,7 +4176,6 @@ fn a_failed_move_restores_the_self_link_the_rewrite_had_changed() {
 fn delete_leaves_the_trashed_bodys_link_to_itself_as_written() {
     // #254 stops at the Vault's edge: the note is gone, so the link its
     // trashed copy holds to itself has nothing left to point at either way.
-    // Links to it from every other note are still removed.
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     let body = "See [[Target]] and [[Other]].\n";
@@ -4179,10 +4194,10 @@ fn delete_leaves_the_trashed_bodys_link_to_itself_as_written() {
     );
     assert_eq!(
         fs::read_to_string(root.join("Other.md")).expect("other"),
-        "Link \n",
-        "every other note still loses its link to the deleted note"
+        "Link [[Target]]\n",
+        "every other note keeps its link too (ADR-11)"
     );
-    assert_eq!(outcome.rewritten_notes, 1);
+    assert_eq!(outcome.rewritten_notes, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -5206,7 +5221,7 @@ fn a_renamed_or_moved_note_keeps_its_own_modification_time() {
 }
 
 #[test]
-fn moving_archiving_and_deleting_a_note_leave_referrers_modification_times_alone() {
+fn moving_and_archiving_a_note_leave_referrers_modification_times_alone() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     fs::create_dir_all(root.join("Notes")).expect("notes");
@@ -5238,17 +5253,31 @@ fn moving_archiving_and_deleting_a_note_leave_referrers_modification_times_alone
         archive_note(root, &index, entry, "90-archive/", &content_hash("body")).expect("archive");
     assert_eq!(archived.rewritten_notes, 1);
     assert_eq!(modified_time(&backlink), february_first(), "after archive");
+}
 
+/// A delete rewrites a note only for the file that went to the trash (ADR-11).
+#[test]
+fn deleting_a_note_leaves_the_modification_time_of_a_note_showing_its_picture_alone() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = "![](image.png)";
+    fs::create_dir_all(root.join("Notes")).expect("notes");
+    fs::write(root.join("Notes/Target.md"), body).expect("target");
+    fs::write(root.join("Notes/image.png"), "png").expect("asset");
+    let other = root.join("Other.md");
+    fs::write(&other, "[[Target]] ![](Notes/image.png)").expect("other");
+    stamp_modified(&other, february_first());
     let index = build(root);
     let entry = index.find_by_slug("target").expect("target");
-    let deleted = delete_note(root, &index, entry, &content_hash("body")).expect("delete");
-    assert!(deleted.rewritten_notes >= 1);
+
+    let deleted = delete_note(root, &index, entry, &content_hash(body)).expect("delete");
+
+    assert_eq!(deleted.rewritten_notes, 1);
     assert_eq!(
-        fs::read_to_string(&backlink).expect("backlink"),
-        "See  and ",
-        "delete removed both links"
+        fs::read_to_string(&other).expect("other"),
+        "[[Target]] ![](.hatchdoor-trash/image.png)"
     );
-    assert_eq!(modified_time(&backlink), february_first(), "after delete");
+    assert_eq!(modified_time(&other), february_first());
 }
 
 #[test]
@@ -5284,16 +5313,23 @@ fn a_rolled_back_rewrite_restores_the_referrers_modification_time() {
     let index = build(root);
     let entry = index.find_by_slug("target").expect("target");
 
-    super::notes::delete_note_with_failure(root, &index, entry, &content_hash("body"), |phase| {
-        if phase == MutationPhase::Rewrite {
-            Err(WriteError::Io(
-                "injected failure after rewrites".to_string(),
-            ))
-        } else {
-            Ok(())
-        }
-    })
-    .expect_err("the injected failure must abort the delete");
+    super::notes::move_or_rename_note_with_failure(
+        root,
+        &index,
+        entry,
+        "Renamed.md",
+        &content_hash("body"),
+        |phase| {
+            if phase == MutationPhase::Rewrite {
+                Err(WriteError::Io(
+                    "injected failure after rewrites".to_string(),
+                ))
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .expect_err("the injected failure must abort the rename");
 
     assert_eq!(
         fs::read_to_string(root.join("Backlink.md")).expect("restored"),
@@ -5593,22 +5629,20 @@ fn a_bare_markdown_link_stays_bare_only_while_its_name_is_unique() {
 }
 
 #[test]
-fn deleting_a_note_unlinks_markdown_links_and_keeps_their_text() {
-    let tmp = markdown_link_vault(concat!(
+fn deleting_a_note_leaves_markdown_links_as_written() {
+    let body = concat!(
         "see [the plan](../20-projects/Beacon%20Launch.md) today\n",
         "and [again][bl]\n",
         "[bl]: ../20-projects/Beacon%20Launch.md\n",
-    ));
+    );
+    let tmp = markdown_link_vault(body);
     let root = tmp.path();
     let index = build(root);
     let entry = index.find_by_slug("beacon-launch").expect("beacon");
 
     delete_note(root, &index, entry, &content_hash("# Beacon")).expect("delete");
 
-    assert_eq!(
-        read(root, "00-inbox/Home.md"),
-        "see the plan today\nand again\n"
-    );
+    assert_eq!(read(root, "00-inbox/Home.md"), body);
 }
 
 #[test]
@@ -5718,8 +5752,9 @@ struct NoteOperationRun {
 
 /// A Vault holding `Notes/Target.md`, a note that links to it, and `extra`
 /// laid down by the caller, run through each note-moving operation in turn on
-/// a fresh copy. The links are path-qualified, so every operation, a move
-/// that keeps the title included, has to rewrite them.
+/// a fresh copy. The links are path-qualified, so every operation but the
+/// delete, which leaves links as written (ADR-11), has to rewrite them, a
+/// move that keeps the title included.
 fn each_note_operation(extra: impl Fn(&Path)) -> Vec<NoteOperationRun> {
     let operations: [&'static str; 5] = ["rename", "move", "move-rename", "archive", "delete"];
     operations
@@ -5767,10 +5802,11 @@ fn note_operations_skip_a_non_utf8_note_that_does_not_link_to_the_moved_note() {
             LATIN1_NOTE,
             "{operation} must leave the unreadable note's bytes alone"
         );
-        assert_ne!(
-            fs::read_to_string(run.vault.path().join("Linker.md")).expect("linker"),
-            "See [[Notes/Target]]",
-            "{operation} still rewrites the readable backlink"
+        let linker = fs::read_to_string(run.vault.path().join("Linker.md")).expect("linker");
+        assert_eq!(
+            linker == "See [[Notes/Target]]",
+            operation == "delete",
+            "{operation} left the readable backlink as: {linker}"
         );
     }
 }
@@ -5805,6 +5841,16 @@ fn note_operations_refuse_when_a_non_utf8_note_links_to_the_moved_note() {
             .expect("markdown note");
     }) {
         let operation = run.operation;
+        if operation == "delete" {
+            // Nothing about a link has to change, so nothing blocks it.
+            run.result
+                .unwrap_or_else(|error| panic!("delete failed: {error:?}"));
+            assert_eq!(
+                fs::read(run.vault.path().join("Wiki.md")).expect("wikilink note"),
+                b"[[Notes/Target]] caf\xe9"
+            );
+            continue;
+        }
         let error = run.result.expect_err(operation);
         assert_eq!(
             unrewritable_paths(error),
@@ -5979,7 +6025,7 @@ fn delete_leaves_a_link_qualified_for_a_namesake_intact() {
 
     assert_eq!(
         fs::read_to_string(root.join("Linker.md")).expect("linker"),
-        "- [[b/Duplicate Name]]\n- \n"
+        "- [[b/Duplicate Name]]\n- [[a/Duplicate Name]]\n"
     );
 }
 

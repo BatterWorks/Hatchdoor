@@ -649,6 +649,9 @@ struct CarriedOverState {
     /// The retiring block's write ledger, so writes already on disk and still
     /// waiting for a commit keep their summaries across the rotation (#249).
     writes: Option<Arc<crate::git::WriteLedger>>,
+    /// The retiring block's undoable deletes, so editing a Vault's settings
+    /// does not take away an Undo still on someone's screen (#848).
+    deletes: Option<Arc<crate::vault::RecentDeletes>>,
     /// The retiring block's write exclusion, so an edit can never put two
     /// live mutexes on one Vault directory (#321).
     exclusion: Option<VaultWriteExclusion>,
@@ -659,9 +662,9 @@ struct CarriedOverState {
 
 /// What a Vault activated on `vault_path` without a live predecessor inherits
 /// from the retiring blocks on that folder, since an old turn may still hold
-/// their exclusion. The newest block of the same Vault gives its exclusion and
-/// its write ledger (#640); failing that, the newest block of another Vault
-/// gives its exclusion only (#681). Nothing when no retiring block is on or
+/// their exclusion. The newest block of the same Vault gives its exclusion,
+/// its write ledger (#640) and its undoable deletes (#848); failing that, the
+/// newest block of another Vault gives its exclusion only (#681). Nothing when no retiring block is on or
 /// around that folder, which gives the Vault a fresh exclusion.
 ///
 /// Whatever it starts from, the exclusion also waits for every other retiring
@@ -687,15 +690,17 @@ fn carried_over_from_retiring(
     let same_vault = on_folder
         .clone()
         .find(|runtime| runtime.definition().vault_id() == vault_id);
-    let (exclusion, writes) = match (same_vault, on_folder.next()) {
-        (Some(runtime), _) => (runtime.write_exclusion(), Some(runtime.write_ledger())),
-        (None, Some(runtime)) => (runtime.write_exclusion(), None),
-        (None, None) if overlapping.is_empty() => return CarriedOverState::default(),
-        (None, None) => (VaultWriteExclusion::fresh(), None),
+    let writes = same_vault.map(VaultControlBlock::write_ledger);
+    let deletes = same_vault.map(VaultControlBlock::recent_deletes);
+    let exclusion = match same_vault.or_else(|| on_folder.next()) {
+        Some(runtime) => runtime.write_exclusion(),
+        None if overlapping.is_empty() => return CarriedOverState::default(),
+        None => VaultWriteExclusion::fresh(),
     };
     CarriedOverState {
         exclusion: Some(exclusion.also_waiting_for(&overlapping)),
         writes,
+        deletes,
         ..CarriedOverState::default()
     }
 }
@@ -740,6 +745,9 @@ pub struct VaultControlBlock {
     /// Lives here because those two are the only things that touch it and
     /// this is the one per-Vault handle both already hold.
     write_ledger: Arc<crate::git::WriteLedger>,
+    /// The web app's latest deletes in this Vault, for its Undo (#848). In
+    /// memory only: a restart forgets them (ADR-11).
+    recent_deletes: Arc<crate::vault::RecentDeletes>,
     /// When each of this Vault's notes first entered its Git history, walked
     /// once in the background and reused by every stats read until the
     /// branch moves (#300). A fresh block starts empty, which is right: a
@@ -958,6 +966,7 @@ impl VaultControlBlock {
         let CarriedOverState {
             git: prior_git,
             writes: prior_writes,
+            deletes: prior_deletes,
             exclusion: prior_exclusion,
             recovery: prior_recovery,
         } = carried_over;
@@ -1001,6 +1010,7 @@ impl VaultControlBlock {
             watching: watching.cloned(),
             snapshot_cache: snapshot_cache.cloned(),
             write_ledger: prior_writes.unwrap_or_else(|| Arc::new(crate::git::WriteLedger::new())),
+            recent_deletes: prior_deletes.unwrap_or_default(),
             note_history: Arc::new(crate::git::NoteHistory::default()),
             link_graph: Arc::new(Mutex::new(LinkGraphCache::new(
                 watching.map(|watching| watching.changes.subscribe()),
@@ -1093,6 +1103,11 @@ impl VaultControlBlock {
     /// control block there.
     pub fn write_ledger(&self) -> Arc<crate::git::WriteLedger> {
         Arc::clone(&self.write_ledger)
+    }
+
+    /// The deletes the web app can still undo in this Vault.
+    pub(crate) fn recent_deletes(&self) -> Arc<crate::vault::RecentDeletes> {
+        Arc::clone(&self.recent_deletes)
     }
 
     /// This Vault's cached Git history walk, for dating its notes.
@@ -1745,7 +1760,7 @@ impl VaultControlBlock {
 
 #[derive(Clone)]
 enum VaultCollectionEntry {
-    Active(VaultControlBlock),
+    Active(Box<VaultControlBlock>),
     Disabled(Box<CollectionVaultSnapshot>),
 }
 
@@ -2028,7 +2043,7 @@ impl VaultCollectionRuntime {
                     if Arc::ptr_eq(&previous_runtime.snapshot, &next_runtime.snapshot)
             );
             if !retained {
-                state.retiring.push(previous_runtime.clone());
+                state.retiring.push(previous_runtime.as_ref().clone());
             }
         }
 
@@ -2148,6 +2163,7 @@ impl VaultCollectionRuntime {
                                     )),
                                     recovery: prior_snapshot.recovery_branch.clone(),
                                     writes: Some(runtime.write_ledger()),
+                                    deletes: Some(runtime.recent_deletes()),
                                     exclusion: Some(runtime.write_exclusion()),
                                 }
                             }
@@ -2157,7 +2173,7 @@ impl VaultCollectionRuntime {
                         };
                         #[cfg(test)]
                         observe_activation();
-                        VaultCollectionEntry::Active(VaultControlBlock::activate(
+                        VaultCollectionEntry::Active(Box::new(VaultControlBlock::activate(
                             definition,
                             vault_path,
                             registry.path().parent().unwrap_or_else(|| Path::new(".")),
@@ -2165,7 +2181,7 @@ impl VaultCollectionRuntime {
                             self.snapshot_cache.as_ref(),
                             revision_publisher.clone(),
                             carried_over,
-                        ))
+                        )))
                     }
                 }
             };
@@ -2620,7 +2636,7 @@ impl VaultCollectionRuntime {
             .vaults
             .values()
             .filter_map(|entry| match entry {
-                VaultCollectionEntry::Active(runtime) => Some(runtime.clone()),
+                VaultCollectionEntry::Active(runtime) => Some(runtime.as_ref().clone()),
                 VaultCollectionEntry::Disabled(_) => None,
             })
             .collect::<Vec<_>>();
@@ -2640,7 +2656,7 @@ impl VaultCollectionRuntime {
             .read()
             .expect("Vault collection runtime poisoned");
         match state.vaults.get(&vault_id) {
-            Some(VaultCollectionEntry::Active(runtime)) => Some(runtime.clone()),
+            Some(VaultCollectionEntry::Active(runtime)) => Some(runtime.as_ref().clone()),
             Some(VaultCollectionEntry::Disabled(_)) | None => None,
         }
     }
@@ -2687,7 +2703,9 @@ impl VaultCollectionRuntime {
             .vaults
             .iter()
             .filter_map(|(vault_id, entry)| match entry {
-                VaultCollectionEntry::Active(runtime) => Some((*vault_id, runtime.clone())),
+                VaultCollectionEntry::Active(runtime) => {
+                    Some((*vault_id, runtime.as_ref().clone()))
+                }
                 VaultCollectionEntry::Disabled(_) => None,
             })
             .collect()

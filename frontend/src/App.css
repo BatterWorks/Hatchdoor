@@ -60,6 +60,12 @@
   }
 }
 
+/* A notice's own action, such as Undo after a delete (#848): beside a message
+   of several lines it lines up with the × rather than with the text. */
+.write-notice.is-toast .ui-button {
+  margin: -0.2rem 0;
+}
+
 /* "Try again" broke over two lines beside a long message on a phone. */
 .write-notice .ui-button {
   flex: none;

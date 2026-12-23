@@ -43,6 +43,26 @@ const assetResolveCache = new Map<string, string | null>();
 // folder, so like assets they are keyed by the note's path as well.
 const noteLinkResolveCache = new Map<string, ResolvedWikilink | null>();
 
+/**
+ * Forget what this Vault's links and embeds resolved to. A delete and its Undo
+ * change the answer of every link to that note while the page lives on, so the
+ * app calls this after both (#848); each note asks again when it is next drawn.
+ */
+export function forgetResolvedTargets(vaultId: VaultId): void {
+  const caches: Map<string, unknown>[] = [
+    resolveCache,
+    assetResolveCache,
+    noteLinkResolveCache,
+  ];
+  for (const cache of caches) {
+    for (const key of [...cache.keys()]) {
+      if (key.startsWith(`${vaultId}:`)) {
+        cache.delete(key);
+      }
+    }
+  }
+}
+
 // Every target is read from the note it is written in: assets and Markdown
 // note links by path, wikilinks to break a tie between namesakes.
 function pathCacheKey(

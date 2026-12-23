@@ -27,26 +27,16 @@ pub(crate) struct LinkDestination {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum MarkdownLink {
     /// `[text](destination "title")`.
-    Inline {
-        whole: Range<usize>,
-        text: Range<usize>,
-        destination: LinkDestination,
-    },
-    /// `[label]: destination "title"` on a line of its own. `line` runs to the
-    /// end of the line ending, so removing it removes the line.
+    Inline { destination: LinkDestination },
+    /// `[label]: destination "title"` on a line of its own.
     Definition {
-        line: Range<usize>,
         label: String,
         destination: LinkDestination,
     },
     /// `[text][label]`, `[label][]` or `[label]`, which take their destination
     /// from the definition of the same label. `label` is normalised the way
     /// definitions are, so the two compare equal.
-    Reference {
-        whole: Range<usize>,
-        text: Range<usize>,
-        label: String,
-    },
+    Reference { label: String },
     /// `![alt](destination)`. Never a note link (ADR-28); recorded only so
     /// the link style vote (ADR-33) can count Markdown embeds.
     Image { destination: LinkDestination },
@@ -82,7 +72,6 @@ pub(crate) fn scan_markdown_links(content: &str) -> Vec<MarkdownLink> {
         }
         if let Some((label, destination)) = parse_definition(line.as_bytes()) {
             links.push(MarkdownLink::Definition {
-                line: offset..offset + raw.len(),
                 label,
                 destination: LinkDestination {
                     span: destination.span.start + offset..destination.span.end + offset,
@@ -131,11 +120,7 @@ fn scan_inline(line: &str, offset: usize, links: &mut Vec<MarkdownLink>) {
                     links.push(if is_image {
                         MarkdownLink::Image { destination }
                     } else {
-                        MarkdownLink::Inline {
-                            whole: shift(idx..end),
-                            text: shift(text),
-                            destination,
-                        }
+                        MarkdownLink::Inline { destination }
                     });
                     idx = end;
                     continue;
@@ -150,8 +135,6 @@ fn scan_inline(line: &str, offset: usize, links: &mut Vec<MarkdownLink>) {
                     };
                     if !is_image {
                         links.push(MarkdownLink::Reference {
-                            whole: shift(idx..label_close + 1),
-                            text: shift(text),
                             label: normalize_label(label),
                         });
                     }
@@ -163,8 +146,6 @@ fn scan_inline(line: &str, offset: usize, links: &mut Vec<MarkdownLink>) {
                 // scan carries on from just past the opening bracket.
                 if !is_image {
                     links.push(MarkdownLink::Reference {
-                        whole: shift(idx..close + 1),
-                        text: shift(text.clone()),
                         label: normalize_label(&line[text]),
                     });
                 }
@@ -662,37 +643,23 @@ pub(crate) enum NoteLinkEdit {
     /// Point the link at this path (decoded, `.md` included). The anchor, the
     /// title and the link text stay as written.
     Retarget(String),
-    /// Remove the link and keep its text, because a Markdown link's text is
-    /// the author's prose rather than the target's name.
-    Unlink,
 }
 
 /// Apply `decide` to every Markdown note link in `content`, leaving every
 /// byte it does not name as it was.
 ///
 /// A reference-style link is rewritten through its definition line, so every
-/// use follows. Unlinking a definition removes the line and turns each use of
-/// its label into plain text.
+/// use follows.
 pub(crate) fn rewrite_note_links(
     content: &str,
     mut decide: impl FnMut(&NoteLinkTarget) -> NoteLinkEdit,
 ) -> String {
     let links = scan_markdown_links(content);
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
-    let mut unlinked_labels = std::collections::HashSet::new();
-    let mut decided_labels = std::collections::HashSet::new();
     for link in &links {
-        let (destination, whole, text, label) = match link {
-            MarkdownLink::Inline {
-                whole,
-                text,
-                destination,
-            } => (destination, whole, Some(text), None),
-            MarkdownLink::Definition {
-                line,
-                label,
-                destination,
-            } => (destination, line, None, Some(label)),
+        let destination = match link {
+            MarkdownLink::Inline { destination, .. }
+            | MarkdownLink::Definition { destination, .. } => destination,
             MarkdownLink::Reference { .. } | MarkdownLink::Image { .. } => continue,
         };
         let raw = &content[destination.span.clone()];
@@ -708,27 +675,6 @@ pub(crate) fn rewrite_note_links(
                     encode_link_path(&path, destination.angle),
                 ));
             }
-            NoteLinkEdit::Unlink => {
-                let replacement =
-                    text.map_or(String::new(), |text| content[text.clone()].to_string());
-                edits.push((whole.clone(), replacement));
-                // Only the definition that applies takes its uses with it.
-                if let Some(label) = label
-                    && decided_labels.insert(label.as_str())
-                {
-                    unlinked_labels.insert(label.as_str());
-                }
-            }
-        }
-        if let Some(label) = label {
-            decided_labels.insert(label.as_str());
-        }
-    }
-    for link in &links {
-        if let MarkdownLink::Reference { whole, text, label } = link
-            && unlinked_labels.contains(label.as_str())
-        {
-            edits.push((whole.clone(), content[text.clone()].to_string()));
         }
     }
     if edits.is_empty() {
@@ -747,6 +693,20 @@ pub(crate) fn rewrite_note_links(
     }
     out.push_str(&content[cursor..]);
     out
+}
+
+/// Every destination a Markdown link, link definition or image in `content`
+/// names, as written, whatever it points at.
+pub(crate) fn markdown_destinations(content: &str) -> Vec<&str> {
+    scan_markdown_links(content)
+        .into_iter()
+        .filter_map(|link| match link {
+            MarkdownLink::Inline { destination, .. }
+            | MarkdownLink::Definition { destination, .. }
+            | MarkdownLink::Image { destination } => Some(&content[destination.span]),
+            MarkdownLink::Reference { .. } => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -837,27 +797,6 @@ mod tests {
         let content = "x [see the plan](Old%20Name.md#Top \"t\") y\n";
         let out = rewrite_note_links(content, |_| NoteLinkEdit::Retarget("New Name.md".into()));
         assert_eq!(out, "x [see the plan](New%20Name.md#Top \"t\") y\n");
-    }
-
-    #[test]
-    fn unlink_keeps_the_text_and_drops_reference_definitions() {
-        let content = concat!(
-            "see [the plan](../p/Plan.md) today\n",
-            "and [again][p] or [p]\n",
-            "[p]: ../p/Plan.md\n",
-            "[keep](Other.md)\n",
-        );
-        let out = rewrite_note_links(content, |target| {
-            if target.path.ends_with("Plan.md") {
-                NoteLinkEdit::Unlink
-            } else {
-                NoteLinkEdit::Keep
-            }
-        });
-        assert_eq!(
-            out,
-            "see the plan today\nand again or p\n[keep](Other.md)\n"
-        );
     }
 
     #[test]

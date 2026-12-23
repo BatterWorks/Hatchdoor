@@ -3233,6 +3233,37 @@ mod tests {
     }
 
     #[test]
+    fn link_findings_name_an_embed_of_a_missing_note_and_no_attachment() {
+        let workspace = workspace(&[(
+            "Notes",
+            &[
+                (
+                    "Home.md",
+                    "![[Deleted#Part|200]] ![[Old/Gone.md]] ![[There]] ![[#Here]]\n\
+                     ![[missing.png]] ![[missing.pdf#page=2]] `![[Inline]]`",
+                ),
+                ("There.md", "# There"),
+            ],
+        )]);
+        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let result = reads
+            .find_link_problems(
+                workspace.vault_ids[0],
+                super::LinkFindingKind::BrokenLinks,
+                None,
+                None,
+            )
+            .expect("findings");
+        assert_eq!(
+            serde_json::to_value(&result.data.findings).unwrap(),
+            serde_json::json!([
+                {"target": "Deleted", "notes": [{"title": "Home", "slug": "home"}]},
+                {"target": "Old/Gone.md", "notes": [{"title": "Home", "slug": "home"}]}
+            ])
+        );
+    }
+
+    #[test]
     fn link_findings_orphans_agree_with_stats_and_dead_ends_are_paged() {
         use super::LinkFindingKind::{DeadEnds, Orphans};
         let workspace = workspace(&[(

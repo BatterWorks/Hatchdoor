@@ -109,6 +109,13 @@ pub struct VaultDeleteNoteRequest {
     pub expected_content_hash: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultUndoDeleteRequest {
+    /// The `trashed_path` the delete returned, as it returned it.
+    pub trashed_path: String,
+}
+
 #[derive(Debug, Serialize)]
 pub struct VaultWriteCapabilitiesResponse {
     pub vault_id: VaultId,
@@ -179,9 +186,13 @@ pub(crate) fn mutation_error_response(error: VaultOperationError) -> Response {
         // the caller has to change before retrying, like a write conflict.
         // A slug that now names another note (#627) is the same kind of
         // state mismatch: the caller has to reopen the note, not resend.
-        "write_conflict" | "capability_unavailable" | "link_rewrite_unsupported" | "note_moved" => {
-            StatusCode::CONFLICT
-        }
+        // A delete this server can no longer undo (#848) is a mismatch too:
+        // what the caller saw on screen is not what the server holds.
+        "write_conflict"
+        | "capability_unavailable"
+        | "link_rewrite_unsupported"
+        | "note_moved"
+        | "undo_unavailable" => StatusCode::CONFLICT,
         "invalid_write_input" | "noise_excluded_write" | "layer_marker_write" => {
             StatusCode::BAD_REQUEST
         }
@@ -489,6 +500,34 @@ pub async fn vault_scoped_delete_note_handler(
     }
 }
 
+/// `POST /api/v1/vaults/{vault_id}/undo-delete`
+///
+/// Takes back a delete made through this API since the server started
+/// (ADR-11, #848). Not under `/notes/{slug}`: the note has no slug while it
+/// is in the trash.
+pub async fn vault_scoped_undo_delete_handler(
+    State(state): State<AppState>,
+    Path(raw_vault_id): Path<String>,
+    payload: Result<Json<VaultUndoDeleteRequest>, JsonRejection>,
+) -> Response {
+    let vault_id = match parse_vault_id(&raw_vault_id) {
+        Ok(vault_id) => vault_id,
+        Err(error) => return respond(bad_request_error(error)),
+    };
+    let payload = match write_payload(payload) {
+        Ok(payload) => payload,
+        Err(error) => return respond(error),
+    };
+
+    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+        .undo_delete(vault_id, &payload.trashed_path)
+        .await
+    {
+        Ok(outcome) => note_write_response(vault_id, outcome),
+        Err(error) => mutation_error_response(error),
+    }
+}
+
 /// `POST /api/v1/vaults/{vault_id}/attachments`
 ///
 /// The only route here that reads its body itself. Multipart fields arrive as
@@ -756,6 +795,7 @@ mod tests {
         assert_eq!(map("write_conflict").status(), StatusCode::CONFLICT);
         assert_eq!(map("capability_unavailable").status(), StatusCode::CONFLICT);
         assert_eq!(map("note_moved").status(), StatusCode::CONFLICT);
+        assert_eq!(map("undo_unavailable").status(), StatusCode::CONFLICT);
         assert_eq!(map("invalid_write_input").status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             map("noise_excluded_write").status(),

@@ -70,7 +70,7 @@ Choosing Local history for a folder that is not a Git repository yet creates the
 
 ### Deleting a note keeps it in Git
 
-On Local history and Two-way, deleting a note commits it as a move into the hidden `.hatchdoor-trash` folder, so the note stays in the repository. On Two-way it also reaches the remote at the next push and every clone of it, which is what lets you get it back from another device. The note was in the history from its first commit anyway. Nothing in Hatchdoor removes a note from the remote or from its Git history: to remove it for good, rewrite the repository's history yourself, outside Hatchdoor. If your own `.gitignore` lists `.hatchdoor-trash`, the commit records a plain deletion instead, and the note survives only in the history.
+On Local history and Two-way, deleting a note commits it as a move into the hidden `.hatchdoor-trash` folder, so the note stays in the repository. On Two-way it also reaches the remote at the next push and every clone of it, which is what lets you get it back from another device. **Undo** in the browser is recorded like any other change and moves the note back, so the history shows the delete and then the undo. The note was in the history from its first commit anyway. Nothing in Hatchdoor removes a note from the remote or from its Git history: to remove it for good, rewrite the repository's history yourself, outside Hatchdoor. If your own `.gitignore` lists `.hatchdoor-trash`, the commit records a plain deletion instead, and the note survives only in the history.
 
 ## The shared remote fields
 
