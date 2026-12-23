@@ -210,8 +210,17 @@ history ended the same. These did not:
   read SHA-256 commit IDs, or a shallow clone dates its notes wrongly.
 
 Moving to 0.22 waits for a decision on the older remotes (#865). Until then the
-1.9 series still gets fixes: libgit2 1.9.8 is a security release that
-`cargo audit` does not report (#863).
+1.9 series still gets fixes, and `cargo audit` does not report them, so check
+the libgit2 releases by hand.
+
+**libgit2 1.9.8 (#863).** A security release, published on 2026-12-15. It came
+in through `libgit2-sys` 0.18.9, in the lockfile only. A backend built with 1.9.7
+and one built with 1.9.8 ended clone, commit and push, pull, merge, conflict
+and the refusals above the same way. One outcome changed: 1.9.8 refuses any
+object of 2 GiB or more in a pack, to stop a remote from exhausting memory. A
+remote holding such a file cloned with 1.9.7 and fails with
+`managed_git_remote_unreachable` with 1.9.8. The limit stays at the library's
+default. The troubleshooting guide names it.
 
 Three more warnings stay. Each says that a package is no longer maintained,
 none names a flaw, and no maintained release exists to move to:
@@ -236,4 +245,5 @@ warnings, so `cargo audit` keeps printing them.
 - [rusqlite releases](https://github.com/rusqlite/rusqlite/releases)
 - [zip changelog](https://github.com/zip-rs/zip2/blob/main/CHANGELOG.md)
 - [git2 changelog](https://github.com/rust-lang/git2-rs/blob/master/CHANGELOG.md)
+- [libgit2 1.9.8 release](https://github.com/libgit2/libgit2/releases/tag/v1.9.8)
 - [libgit2 2.0.0 release](https://github.com/libgit2/libgit2/releases/tag/v2.0.0)
