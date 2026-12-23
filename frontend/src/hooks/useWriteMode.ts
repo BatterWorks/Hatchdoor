@@ -52,9 +52,12 @@ export function useWriteMode(
     swapShown: boolean;
   } | null>(null);
   const dismissedSwaps = useRef(new Set<VaultId>());
-  // A warning describes a standing state of its Vault ("not writable"), and
-  // every re-read brought a dismissed one back, on each note opened (#844).
-  // Once dismissed it stays away for that Vault until the page is reloaded.
+  // A Vault that takes no writes explains itself in its warnings, and every
+  // re-read brought a dismissed explanation back, on each note opened (#844).
+  // Once dismissed it stays away for that Vault until the page is reloaded:
+  // the note's Read-only badge keeps the fact in view. A warning on a Vault
+  // that does take writes ("Unauthenticated writes") is a risk, not a
+  // state, and keeps coming back as before.
   const dismissedMessages = useRef(new Set<string>());
   const [answeredFor, setAnsweredFor] = useState<VaultId | undefined>();
   const [writeNotice, setWriteNotice] = useState<string | null>(null);
@@ -86,6 +89,7 @@ export function useWriteMode(
           const messages = (
             Array.isArray(capabilities.warnings) ? capabilities.warnings : []
           ).map((message) =>
+            !capabilities.enabled &&
             dismissedMessages.current.has(`${vaultId}\n${message}`)
               ? null
               : message,
@@ -132,8 +136,10 @@ export function useWriteMode(
       dismissedSwaps.current.add(visibleWarnings.vaultId);
       safeSetItem(swapWarningKey(visibleWarnings.vaultId), "1");
     }
-    for (const message of visibleWarnings?.messages ?? []) {
-      dismissedMessages.current.add(`${visibleWarnings!.vaultId}\n${message}`);
+    if (visibleWarnings && !serverWriteEnabled) {
+      for (const message of visibleWarnings.messages) {
+        dismissedMessages.current.add(`${visibleWarnings.vaultId}\n${message}`);
+      }
     }
     setWarnings(null);
   }

@@ -271,7 +271,9 @@ describe("SearchDialog tells the truth about a partial read (#141)", () => {
     expect(container.querySelector(".state-block.error")).not.toBeNull();
     expect(screen.getByText("Nothing Found")).toBeInTheDocument();
     expect(
-      screen.getByText(`${missing[0]} and ${missing[1]} did not answer.`),
+      screen.getByText(
+        `No note matched in the Vaults that answered. ${missing[0]} and ${missing[1]} did not answer.`,
+      ),
     ).toBeInTheDocument();
   });
 

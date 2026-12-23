@@ -72,8 +72,14 @@ export function HomePage({
   // A count is only stated once every Vault in scope has reported one;
   // "0 notes" over a Vault still indexing would be a claim the shell cannot
   // make (#333).
+  const answering = inScope.filter(
+    (vault) => vault.activation === "active",
+  ).length;
   const summary = [
     `${inScope.length} ${inScope.length === 1 ? "Vault" : "Vaults"}`,
+    // Beside a bar that says "5 of 8 answering", a bare "8 Vaults" read as
+    // if all eight were there (#844).
+    answering < inScope.length ? `${answering} answering` : null,
     counted.length === inScope.length && inScope.length > 0
       ? `${noteTotal} ${noteTotal === 1 ? "note" : "notes"}`
       : null,

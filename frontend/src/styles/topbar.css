@@ -464,7 +464,9 @@
    only if one gives way: the chip keeps its icon and count and drops its
    words, so the scope's name stays whole. */
 .topbar-meta-row:has(.topbar-save-slot:not(:empty)) .topbar-toc-label,
-.topbar-meta-row:has(.topbar-meta-offline) .topbar-toc-label {
+.topbar-meta-row:has(.topbar-meta-offline) .topbar-toc-label,
+.topbar-meta-row:has(.vault-slot-shortfall) .topbar-toc-label,
+.topbar-meta-row:has(.vault-slot-condition) .topbar-toc-label {
   display: none;
 }
 

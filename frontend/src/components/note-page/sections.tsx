@@ -253,10 +253,14 @@ export function SearchHitNavigator({
   totalHits,
   activeHit,
   onSelect,
+  onClose,
 }: {
   totalHits: number;
   activeHit: number;
   onSelect: (index: number) => void;
+  /** Stops marking the matches. The bar and its marks used to stay for as
+   * long as the note was open (#844). */
+  onClose?: () => void;
 }) {
   if (totalHits <= 0) {
     return null;
@@ -292,6 +296,15 @@ export function SearchHitNavigator({
         <UiButton className="close-note" onClick={next} disabled={!canNavigate}>
           Next
         </UiButton>
+        {onClose ? (
+          <UiButton
+            className="close-note"
+            onClick={onClose}
+            aria-label="Stop showing the search matches"
+          >
+            Done
+          </UiButton>
+        ) : null}
       </div>
     </div>
   );

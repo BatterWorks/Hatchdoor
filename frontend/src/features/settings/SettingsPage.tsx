@@ -429,7 +429,6 @@ export function SettingsPage({
   useEffect(() => {
     if (openedByAddress && !loading) revealOpenedPage();
     // `revealOpenedPage` reads refs and the viewport only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openedByAddress, loading]);
 
   const handleDiscardHeldDraft = (id: string) => {

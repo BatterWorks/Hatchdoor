@@ -363,10 +363,71 @@ export function NotePage({
   const [readingView, setReadingView] = useState<boolean>(
     () => safeGetItem(READING_VIEW_KEY) === "1",
   );
+  // Each listed heading's line in the note body, for the jumps below.
+  const headingLinesRef = useRef(new Map<string, number>());
+  // Where the reader was when the view changed, as a line of the note body.
+  // Editing and Reading are two renderings of different heights, and the
+  // switch used to land at the top of the note from anywhere in it (#844).
+  const viewSwitchLineRef = useRef<number | null>(null);
   const chooseReadingView = useCallback((reading: boolean) => {
+    const pane = document.querySelector(".note-pane");
+    const paneTop = pane?.getBoundingClientRect().top ?? 0;
+    let line: number | null = null;
+    if ((pane?.scrollTop ?? 0) > 40) {
+      if (reading) {
+        line = liveEditorRef.current?.topLine() ?? null;
+      } else {
+        // The Reading view carries no line numbers: the last heading at or
+        // above the top of the pane stands for the place.
+        for (const [id, headingLine] of headingLinesRef.current) {
+          const top = document.getElementById(id)?.getBoundingClientRect().top;
+          if (top !== undefined && top <= paneTop + 120) {
+            line = Math.max(line ?? 0, headingLine);
+          }
+        }
+      }
+    }
+    viewSwitchLineRef.current = line;
     safeSetItem(READING_VIEW_KEY, reading ? "1" : "0");
     setReadingView(reading);
   }, []);
+  useEffect(() => {
+    const line = viewSwitchLineRef.current;
+    if (line === null) {
+      return;
+    }
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      let done = false;
+      if (readingView) {
+        // The nearest heading at or above the line, once Reading has drawn it.
+        let target: string | null = null;
+        let targetLine = 0;
+        for (const [headingId, headingLine] of headingLinesRef.current) {
+          if (headingLine <= line && headingLine >= targetLine) {
+            target = headingId;
+            targetLine = headingLine;
+          }
+        }
+        const heading = target ? document.getElementById(target) : null;
+        if (heading?.closest(".note-body")) {
+          heading.scrollIntoView({ block: "start" });
+          done = true;
+        } else if (!target) {
+          done = true;
+        }
+      } else if (liveEditorRef.current) {
+        liveEditorRef.current.scrollToLine(line);
+        done = true;
+      }
+      if (done || tries >= 20) {
+        viewSwitchLineRef.current = null;
+        window.clearInterval(id);
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [readingView]);
   const [askLeaveSource, setAskLeaveSource] = useState(false);
   // The row with the save state and the view switch, watched so the top bar
   // can take over the save state once the row has scrolled out of view.
@@ -1045,7 +1106,6 @@ export function NotePage({
 
   // The space has to be in the DOM before the scroll, or the jump clamps short.
   // In the editor a heading is a line, not an element, so the editor scrolls.
-  const headingLinesRef = useRef(new Map<string, number>());
   const jumpToHeadingWithTail = useCallback((id: string) => {
     setTailArmed(true);
     window.requestAnimationFrame(() => {
@@ -2341,6 +2401,12 @@ export function NotePage({
           <SearchHitNavigator
             totalHits={liveEditingEnabled ? editorSearchHits : searchHitCount}
             activeHit={activeSearchHit}
+            onClose={() =>
+              navigate(
+                { pathname: location.pathname, hash: location.hash },
+                { replace: true },
+              )
+            }
             onSelect={(nextIndex) => {
               setActiveSearchHit(nextIndex);
               if (liveEditingEnabled) {

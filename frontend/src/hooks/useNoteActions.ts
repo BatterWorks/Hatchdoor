@@ -26,6 +26,11 @@ export function describeWriteFailure(error: unknown, fallback: string): string {
   ) {
     return "Could not reach the Hatchdoor server. Nothing was changed: try again when the connection is back.";
   }
+  // The server's own sentence for this one names two content hashes, which
+  // tell the person nothing (#844).
+  if (error instanceof Error && error.name === "ConflictError") {
+    return "This note changed after it was opened, so nothing was done. Close this, look at the note as it is now, then try again.";
+  }
   return error instanceof Error ? error.message : fallback;
 }
 

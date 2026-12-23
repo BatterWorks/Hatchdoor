@@ -1999,6 +1999,18 @@ describe("NotePage reading chrome (#530)", () => {
     );
   });
 
+  it("says Read-only where the view switch would be, on a Vault that takes no writes (#844)", async () => {
+    const vaultId = "vault-1";
+    mockNote(vaultId, async () =>
+      jsonResponse({ vault_id: vaultId, results: [] }),
+    );
+
+    renderNote(vaultId, { writeEnabled: false, readOnlyVault: true });
+
+    expect(await screen.findByText("Read-only")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+  });
+
   it("names all three views in one switch and presses the one showing (#844)", async () => {
     const vaultId = "vault-1";
     mockNote(vaultId, async () =>

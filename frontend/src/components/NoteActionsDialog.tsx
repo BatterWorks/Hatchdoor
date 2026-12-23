@@ -424,7 +424,9 @@ function CreateForm({
       </p>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton type="submit">Create and open</UiButton>
+        <UiButton type="submit" className="is-primary">
+          Create and open
+        </UiButton>
         <UiButton type="button" className="close-note" onClick={onClose}>
           Cancel
         </UiButton>
@@ -470,7 +472,9 @@ function RenameForm({
       </div>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton type="submit">Rename</UiButton>
+        <UiButton type="submit" className="is-primary">
+          Rename
+        </UiButton>
         <UiButton type="button" className="close-note" onClick={onClose}>
           Cancel
         </UiButton>
@@ -513,7 +517,9 @@ function MoveForm({
       />
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton type="submit">Move</UiButton>
+        <UiButton type="submit" className="is-primary">
+          Move
+        </UiButton>
         <UiButton type="button" className="close-note" onClick={onClose}>
           Cancel
         </UiButton>
@@ -564,6 +570,9 @@ function DeleteForm({
         This moves {noteTitle ? `"${noteTitle}"` : "the note"} to the hidden
         .hatchdoor-trash folder in its Vault.
       </p>
+      {/* The delete also edits other notes, and only the notice afterwards
+          said so (#844). */}
+      <p>Links to it are removed from the notes that have them.</p>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
         <UiButton className="is-destructive" onClick={onDelete}>

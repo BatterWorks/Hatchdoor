@@ -1630,6 +1630,14 @@
   background: var(--ink-soft);
 }
 
+/* A touch screen wider than a phone: the Properties line was 13px tall on a
+   tablet, since its thumb size was given to phone widths only (#844). */
+@media (pointer: coarse) {
+  .note-properties-toggle {
+    min-height: 2.75rem;
+  }
+}
+
 /* The `/` menu and `[[` completion, in the search dialog's idiom. */
 .live-editor .cm-tooltip.cm-tooltip-autocomplete {
   border: 1px solid var(--rule-strong);

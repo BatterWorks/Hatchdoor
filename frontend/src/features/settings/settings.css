@@ -826,7 +826,10 @@
 
 .settings-plaque-row {
   display: grid;
-  grid-template-columns: 1fr auto;
+  /* Both columns may shrink: a long repository address in the second one
+     never wrapped, and on a phone it pushed the whole page 70px wider than
+     the screen (#844). */
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
   gap: 1rem;
   align-items: baseline;
   border-bottom: 1px solid var(--rule);
@@ -851,6 +854,8 @@
   margin: 0;
   font-family: var(--font-mono);
   font-size: 0.8rem;
+  overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .settings-plaque-why {

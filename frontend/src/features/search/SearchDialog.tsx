@@ -699,7 +699,9 @@ export function SearchDialog({
                 <StateBlock
                   tone="error"
                   title="Nothing Found"
-                  description={partialSentence}
+                  // Both halves: that nothing matched, which the line used
+                  // to leave out, and that some Vaults were not asked.
+                  description={`No note matched in the Vaults that answered. ${partialSentence}`}
                 />
               ) : (
                 <p>No matching notes.</p>
