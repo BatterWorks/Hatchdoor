@@ -317,8 +317,8 @@ The runtime image is **distroless and rootless**. It is built on
 runs as an unprivileged `nonroot` user. Hatchdoor also runs unchanged under
 Podman (rootless included), from the same image and tags; swap `docker` /
 `docker compose` for `podman` / `podman compose`. The old `podman-latest` and
-`podman-<version>` tags stopped at 2.11.0 and get no new versions: change an
-`image:` line that names one to `battermanz/hatchdoor:latest`.
+`podman-<version>` tags stopped at 2.11.0 and get no new versions: drop the
+`podman-` prefix from an `image:` line that still has it.
 
 Docker Compose mounts:
 

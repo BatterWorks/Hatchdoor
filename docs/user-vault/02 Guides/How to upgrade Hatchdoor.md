@@ -19,7 +19,7 @@ docker compose up -d
 
 The first command downloads the newest image for the tag your `compose.yaml` names. The second restarts Hatchdoor on it. Give it a minute: it waits for any Git sync in progress to finish before it stops, then starts again and checks your Vaults. Open the web address you normally use and carry on.
 
-If your `compose.yaml` names a fixed version, such as `battermanz/hatchdoor:2.7.0`, change that line to the new version first. The `latest` tag always means the newest release. Podman users run the same two commands with `podman compose`. Docker and Podman use the same image and tags. If your `image:` line still names a `podman-` tag, such as `podman-latest`, change it to `battermanz/hatchdoor:latest`: the `podman-` tags stopped at 2.11.0 and get no new versions.
+If your `compose.yaml` names a fixed version, such as `battermanz/hatchdoor:2.7.0`, change that line to the new version first. The `latest` tag always means the newest release. Podman users run the same two commands with `podman compose`. Docker and Podman use the same image and tags. If your `image:` line still names a `podman-` tag, drop that prefix, so `podman-latest` becomes `battermanz/hatchdoor:latest`: the `podman-` tags stopped at 2.11.0 and get no new versions.
 
 Want to go back? Put the previous version in the `image:` line and run the same two commands. Your notes are plain Markdown files, so no version can lock you out of them. Leaving a nightly build may also need the backup you made before switching to it: see [[Install Hatchdoor with Docker Compose#Go back from a nightly]].
 

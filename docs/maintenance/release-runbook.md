@@ -201,7 +201,7 @@ The build machines, the internal registry and the servers that run releases are 
 `images` must:
 
 - Build the image once, with Docker BuildKit, for amd64 and arm64, and push it under two tags with the same digest: `<version>` and `latest`. Docker and Podman both run it (#705). The image carries no `HEALTHCHECK`: the health check is the Compose file's, which both engines apply.
-- Never move or delete any other tag. Releases up to v2.11.0 also carried a second pair of tags for Podman users (#707), and those stay on Docker Hub as they are.
+- Never move or delete any other tag. Releases up to v2.11.0 also carried a second pair of tags with Podman in their names (#707), and those stay on Docker Hub as they are.
 - Fetch every base image the Dockerfile names from its registry on each build, never reusing a copy the build machine already holds, so a moving tag such as `node:26-slim` gives its newest image.
 - Pass every build `--build-arg VERSION=<version>` and `--build-arg GIT_SHA=<the tagged commit>`. The Dockerfile writes them to the `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels, which are empty without them. `VERSION` is also what makes the build a release: without it the published image reports `channel: dev` in the opt-in usage report.
 - Pass the build `--build-arg HATCHDOOR_IMAGE=published`. It marks the published image, which the opt-in usage report then sends as `image: docker` or `image: podman`, told apart at run time by the file Podman creates in every container. Without it a published image reports `source`. The older values `docker` and `podman` still count as `published`.
