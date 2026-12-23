@@ -364,6 +364,35 @@
   color: var(--muted);
 }
 
+/* The way to the rest of them, on Home (#850). */
+a.explorer-changes-more {
+  display: inline-block;
+  text-decoration: underline;
+  text-decoration-color: var(--ink-soft);
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  a.explorer-changes-more:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hot);
+  }
+}
+
+a.explorer-changes-more:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  a.explorer-changes-more {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    margin-top: 0;
+  }
+}
+
 /* Tells the truth about a partial read (#141): never a banner, just this
    trailing line below the last row, in warn ink. */
 .explorer-changes-partial,

@@ -71,6 +71,7 @@ import { useLayoutSettings } from "./features/settings";
 import { StatsPage } from "./components/StatsPage";
 import { StateBlock } from "./components/ui";
 import { useNoteActions } from "./hooks/useNoteActions";
+import { useChangedRows } from "./hooks/useChangedRows";
 import { useVaultTree } from "./hooks/useVaultTree";
 import { resolvePrimaryVaultId, useVaultScope } from "./hooks/useVaultScope";
 import { useVaultCollection, useVaultProjection } from "./vaults";
@@ -165,6 +166,7 @@ function VaultWorkspace({
   const hasRegistryRecovery = Boolean(registryRecovery);
   const primaryVaultId = resolvePrimaryVaultId(activeNote?.vaultId, vaults);
 
+  const changedRows = useChangedRows(scope);
   const {
     tree,
     vaultTrees,
@@ -173,15 +175,18 @@ function VaultWorkspace({
     treePartial,
     treeMissingVaults,
     modifiedNotes,
+    modifiedNotesTotal,
     modifiedNotesPartial,
     modifiedNotesMissingVaults,
     modifiedNotesError,
+    moreModifiedNotesError,
     vaultRevision,
     folderPathsByVault,
     noteCandidates,
     loadTree,
     loadModifiedNotes,
-  } = useVaultTree(scope);
+    loadMoreModifiedNotes,
+  } = useVaultTree(scope, changedRows.asked, changedRows.visit);
   // Every enabled Vault, whatever the browsing scope: a note can be created in
   // a Vault that is not currently being browsed, and the picker says so.
   const dialogVaults = useMemo(
@@ -383,8 +388,14 @@ function VaultWorkspace({
     };
     const attempt = () => {
       const reachable = pane.scrollHeight - pane.clientHeight >= target;
-      if (reachable || performance.now() > deadline) {
+      const late = performance.now() > deadline;
+      // Home never grows back to a place its list was too long for: a change
+      // of scope has cut the list to six since, and going to the bottom of
+      // that is a jump to nowhere (#850).
+      if (reachable || (late && location.pathname !== "/")) {
         pane.scrollTop = target;
+      }
+      if (reachable || late) {
         stop();
         return;
       }
@@ -1050,6 +1061,8 @@ function VaultWorkspace({
           locationPathname={location.pathname}
           recentNotes={recentNotes}
           modifiedNotes={modifiedNotes}
+          modifiedNotesTotal={modifiedNotesTotal}
+          moreModifiedNotesLinkState={changedRows.linkState}
           modifiedNotesPartial={modifiedNotesPartial}
           modifiedNotesMissingVaults={modifiedNotesMissingVaults}
           modifiedNotesError={modifiedNotesError}
@@ -1153,7 +1166,9 @@ function VaultWorkspace({
                     message={registryRecovery.message}
                     onTryAgain={() => void loadVaults()}
                   />
-                ) : showFirstRun ? (
+                ) : // The sidebar's link asked for the list, which the
+                // checklist has no room for (#850).
+                showFirstRun && !changedRows.linked ? (
                   <FirstRunChecklist
                     vaults={vaults}
                     onVaultCreated={() => void loadVaults()}
@@ -1179,7 +1194,13 @@ function VaultWorkspace({
                     scope={scope}
                     noteCounts={vaultNoteCounts}
                     modifiedNotes={modifiedNotes}
+                    modifiedNotesTotal={modifiedNotesTotal}
                     modifiedNotesError={modifiedNotesError}
+                    moreModifiedNotesError={moreModifiedNotesError}
+                    changedRows={changedRows}
+                    onRetryMoreModifiedNotes={() => {
+                      void loadMoreModifiedNotes();
+                    }}
                     recentNotes={recentNotes}
                     writeEnabled={writeEnabled}
                     onNewNote={() => openCreateDialog("")}

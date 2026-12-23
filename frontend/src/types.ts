@@ -385,6 +385,12 @@ export type ModifiedNote = {
   mtime_ns: number;
 };
 
+/** The `/recent` answer: its rows, and `total`, how many notes the Vaults that
+ * answered hold. The rows are the first `limit` of those. */
+export type RecentNotesProjection = VaultReadProjection<ModifiedNote[]> & {
+  total: number;
+};
+
 export type ReadPrefs = {
   fontSize: number;
   lineHeight: number;

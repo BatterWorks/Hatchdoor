@@ -75,12 +75,23 @@ impl VaultScope {
     }
 }
 
+const DEFAULT_RECENT_LIMIT: usize = 5;
+
 /// The default and bounds every collection read applies to `limit`, shared so
-/// the two adapters cannot clamp differently. They mirror the legacy
-/// `/api/recently-modified` and `/api/search` behaviour the Vault-scoped routes
-/// replaced, and match the bounds the MCP tool schemas advertise.
+/// the two adapters cannot clamp differently, the web's recent list apart
+/// ([`web_recent_limit`]). They mirror the legacy `/api/recently-modified` and
+/// `/api/search` behaviour the Vault-scoped routes replaced, and match the
+/// bounds the MCP tool schemas advertise.
 pub(crate) fn clamp_recent_limit(limit: Option<usize>) -> usize {
-    limit.unwrap_or(5).clamp(1, 25)
+    limit.unwrap_or(DEFAULT_RECENT_LIMIT).clamp(1, 25)
+}
+
+/// The web's own bounds for the recent list (#850): the same default, and no
+/// upper bound, because Home grows its list until every Note in scope is on
+/// it. The tree read already answers with every Note in scope, so this gives a
+/// caller nothing more to ask for. The MCP tool keeps its limit of 25.
+pub(crate) fn web_recent_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(DEFAULT_RECENT_LIMIT).max(1)
 }
 
 pub(crate) fn clamp_search_limit(limit: Option<usize>) -> usize {
@@ -519,6 +530,16 @@ pub struct VaultRecentNote {
     pub slug: String,
     pub relative_path: String,
     pub mtime_ns: i64,
+}
+
+/// The most recently modified Notes in scope, and how many there are to list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RecentNotes {
+    #[serde(flatten)]
+    pub projection: VaultReadProjection<Vec<VaultRecentNote>>,
+    /// The Notes in the Vaults that answered, whatever the limit: a Vault that
+    /// did not answer adds nothing, as it adds no rows.
+    pub total: usize,
 }
 
 /// Which layer surface a [`VaultReadCore`] is allowed to see.
@@ -1060,6 +1081,17 @@ impl<'a> VaultReadCore<'a> {
         scope: VaultScope,
         limit: usize,
     ) -> Result<VaultReadProjection<Vec<VaultRecentNote>>, VaultReadError> {
+        Ok(self.recent_notes(scope, limit)?.projection)
+    }
+
+    /// [`Self::recently_modified`] with the total it was cut from (#850). The
+    /// order is modification time, then Vault, then slug, so a longer list
+    /// always opens with the shorter one.
+    pub fn recent_notes(
+        &self,
+        scope: VaultScope,
+        limit: usize,
+    ) -> Result<RecentNotes, VaultReadError> {
         let projection = self.collection(scope, |vault_id, _vault_name, snapshot| {
             snapshot
                 .notes
@@ -1081,13 +1113,17 @@ impl<'a> VaultReadCore<'a> {
                 .then_with(|| left.vault_id.cmp(&right.vault_id))
                 .then_with(|| left.slug.cmp(&right.slug))
         });
+        let total = notes.len();
         notes.truncate(limit);
-        Ok(VaultReadProjection {
-            scope: projection.scope,
-            collection_revision: projection.collection_revision,
-            partial: projection.partial,
-            participants: projection.participants,
-            data: notes,
+        Ok(RecentNotes {
+            projection: VaultReadProjection {
+                scope: projection.scope,
+                collection_revision: projection.collection_revision,
+                partial: projection.partial,
+                participants: projection.participants,
+                data: notes,
+            },
+            total,
         })
     }
 

@@ -74,6 +74,8 @@ function renderPane(initial: Partial<State> = {}, vaults = THREE_VAULTS) {
         locationPathname={props.path}
         recentNotes={props.recentNotes}
         modifiedNotes={[]}
+        modifiedNotesTotal={0}
+        moreModifiedNotesLinkState={{ changedRows: 31, era: "now" }}
         modifiedNotesPartial={false}
         modifiedNotesMissingVaults={[]}
         modifiedNotesError={null}

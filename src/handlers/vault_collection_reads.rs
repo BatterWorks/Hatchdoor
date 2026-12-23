@@ -5,7 +5,7 @@
 //!
 //! This is an HTTP adapter over already-implemented, already-unit-tested
 //! shared-core methods — [`crate::vault_read::VaultReadCore::{trees,
-//! statistics, graphs, recently_modified}`] and
+//! statistics, graphs, recent_notes}`] and
 //! [`crate::search::vault_scoped::VaultSearchCore::search`] — which already
 //! implement every one-or-all/partial/zero-Vault/grouped-vs-flattened
 //! behavior issue #62 and the wire-contract spec require. This file owns
@@ -36,8 +36,8 @@ use crate::handlers::vaults::query_rejection_response;
 use crate::search::SearchMode;
 use crate::search::vault_scoped::{VaultSearchCore, VaultSearchRequest};
 use crate::vault_read::{
-    BrowseSurface, OffloadedReadError, TreeScope, VaultReads, VaultScope, clamp_recent_limit,
-    clamp_search_limit, clamp_search_per_note_cap,
+    BrowseSurface, OffloadedReadError, TreeScope, VaultReads, VaultScope, clamp_search_limit,
+    clamp_search_per_note_cap, web_recent_limit,
 };
 
 // ---------------------------------------------------------------------------
@@ -149,7 +149,8 @@ pub async fn vault_scope_graph_handler(
 }
 
 /// `GET /api/v1/vaults/{scope}/recent?limit=..` — flattened across Vaults.
-/// Mirrors the legacy `/api/recently-modified` default/clamp (5, 1..25).
+/// `limit` defaults to 5 and has no upper bound, and `total` counts the Notes
+/// the rows were cut from, so Home can grow its list to all of them (#850).
 pub async fn vault_scope_recent_handler(
     State(state): State<AppState>,
     Path(raw_scope): Path<String>,
@@ -163,9 +164,9 @@ pub async fn vault_scope_recent_handler(
         Ok(query) => query,
         Err(error) => return query_rejection_response(error),
     };
-    let limit = clamp_recent_limit(query.limit);
+    let limit = web_recent_limit(query.limit);
     match VaultReads::new(&state)
-        .read(move |core| core.recently_modified(scope, limit))
+        .read(move |core| core.recent_notes(scope, limit))
         .await
     {
         Ok(projection) => (StatusCode::OK, Json(projection)).into_response(),

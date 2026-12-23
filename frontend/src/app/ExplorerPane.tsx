@@ -22,6 +22,7 @@ import {
   SettingsIcon,
 } from "../components/icons";
 import { ExplorerSkeleton, StateBlock, UiButton } from "../components/ui";
+import type { HomeLinkState } from "../hooks/useChangedRows";
 import { useRevealOpenNote } from "../hooks/useRevealOpenNote";
 import { useTreeMemory, type TreeMemory } from "../hooks/useTreeMemory";
 import { pathToNoteIdentity } from "../lib/notePath";
@@ -534,6 +535,9 @@ type ExplorerPaneProps = {
   locationPathname: string;
   recentNotes: RecentNote[];
   modifiedNotes: ModifiedNote[];
+  modifiedNotesTotal: number;
+  /** Router state for the link from Changed on disk to Home's list (#850). */
+  moreModifiedNotesLinkState: HomeLinkState;
   modifiedNotesPartial: boolean;
   modifiedNotesMissingVaults: string[];
   modifiedNotesError: string | null;
@@ -584,6 +588,8 @@ export function ExplorerPane({
   locationPathname,
   recentNotes,
   modifiedNotes,
+  modifiedNotesTotal,
+  moreModifiedNotesLinkState,
   modifiedNotesPartial,
   modifiedNotesMissingVaults,
   modifiedNotesError,
@@ -830,6 +836,8 @@ export function ExplorerPane({
         {sections.changedOnDisk ? (
           <ChangesPanel
             notes={modifiedNotes}
+            total={modifiedNotesTotal}
+            moreLinkState={moreModifiedNotesLinkState}
             onNavigate={onCloseDrawer}
             vaults={vaults}
             scope={scope}
