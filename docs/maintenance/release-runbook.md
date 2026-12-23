@@ -183,16 +183,11 @@ Every release adds a section to the manual's What's new page, `docs/user-vault/W
 
 `release-prepare` drafts the section from the changelog's Unreleased entries, one line per entry, with entries under a breaking-changes heading first as action needed. A section already on the page for the version is kept as written. Which lines a release shows is a judgment the maintainer approves, so the command never picks them. Most releases have more than six entries, so the first run usually refuses with `highlights` before `just check-full`, saying how many lines to cut. Cut and rewrite the section on the bump branch, commit, and run again: that run goes on to `just check-full` once. `cargo test whats_new`, which `just check-full` runs, checks the format the binary reads.
 
-### For 2.8.0
+### For the first release after 2.11.0
 
-The 2.8.0 section must include these four lines:
+The section must include this line, because that release is the first without the `podman-` tags (#707):
 
-- **Action needed:** an install on 2.4.x or earlier must upgrade to a 2.5.0 to 2.7.x release before 2.8.0.
-- **Action needed:** after upgrading, start a new session in every agent that was connected to Hatchdoor, or reconnect it, because until then its searches fail with "Structured content does not match the tool's output schema". [[MCP tools reference#Compact and full search hits]]
-- The setup checklist, which Help can reopen.
-- The opt-in daily check for a newer release.
-
-The second line comes from #542. Keep enough of the quoted error for someone to recognise it.
+- **Action needed:** the `podman-` image tags have stopped, so a Podman install still on `podman-latest` must change its `image:` line to `battermanz/hatchdoor:latest` to keep getting updates. [[How to upgrade Hatchdoor]]
 
 ## The release hook
 
@@ -205,8 +200,8 @@ The build machines, the internal registry and the servers that run releases are 
 
 `images` must:
 
-- Build the image once, with Docker BuildKit, for amd64 and arm64, and push it under four tags: `<version>`, `latest`, `podman-<version>` and `podman-latest`. All four carry the same digest: the `podman-` tags are a second name for the same image, not a separate build, because Docker and Podman both run it (#705). The image carries no `HEALTHCHECK`: the health check is the Compose file's, which both engines apply.
-- Keep the `podman-` tags moving up to and including the third release after the one that first ships the single build, then stop publishing them.
+- Build the image once, with Docker BuildKit, for amd64 and arm64, and push it under two tags with the same digest: `<version>` and `latest`. Docker and Podman both run it (#705). The image carries no `HEALTHCHECK`: the health check is the Compose file's, which both engines apply.
+- Never move or delete any other tag. Releases up to v2.11.0 also carried a second pair of tags with Podman in their names (#707), and those stay on Docker Hub as they are.
 - Fetch every base image the Dockerfile names from its registry on each build, never reusing a copy the build machine already holds, so a moving tag such as `node:26-slim` gives its newest image.
 - Pass every build `--build-arg VERSION=<version>` and `--build-arg GIT_SHA=<the tagged commit>`. The Dockerfile writes them to the `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels, which are empty without them. `VERSION` is also what makes the build a release: without it the published image reports `channel: dev` in the opt-in usage report.
 - Pass the build `--build-arg HATCHDOOR_IMAGE=published`. It marks the published image, which the opt-in usage report then sends as `image: docker` or `image: podman`, told apart at run time by the file Podman creates in every container. Without it a published image reports `source`. The older values `docker` and `podman` still count as `published`.
