@@ -23,6 +23,7 @@ function renderDialog(
     loading: false,
     error: null,
     results: [],
+    closeMatch: {},
     partial: false,
     missingVaultNames: [],
     participants: [],
@@ -697,6 +698,73 @@ describe("SearchDialog's mobile field strip (#144)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Keyword" }));
 
     expect(props.onIncludeContentChange).toHaveBeenCalledExactlyOnceWith(true);
+  });
+});
+
+describe("SearchDialog says when nothing is close (#846)", () => {
+  afterEach(cleanup);
+
+  const LINE = "No close match. These are the nearest notes.";
+  const [first, second, third] = THREE_VAULTS.map((vault) => vault.vault_id);
+  const answer = {
+    results: FACET_RESULTS,
+    participants: THREE_VAULTS.map((vault) => participantFor(vault, "fresh")),
+    vaults: THREE_VAULTS,
+  };
+  const nowhere = { [first]: false, [second]: false, [third]: false };
+
+  it("shows the line above every result, in a region screen readers watch", () => {
+    const { container } = renderDialog({ ...answer, closeMatch: nowhere });
+
+    const line = screen.getByText(LINE);
+    expect(line.closest('[aria-live="polite"]')).not.toBeNull();
+    const list = container.querySelector(".search-results")!;
+    expect(
+      line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByText("One")).toBeVisible();
+  });
+
+  it("keeps the watched region on screen before there is a line to say", () => {
+    const { container } = renderDialog(answer);
+    expect(
+      container.querySelector('[aria-live="polite"]'),
+    ).toBeEmptyDOMElement();
+  });
+
+  it("stays quiet when any Vault in view has a close match", () => {
+    renderDialog({ ...answer, closeMatch: { ...nowhere, [second]: true } });
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+  });
+
+  it("stays quiet when a Vault was not compared, and when none was", () => {
+    const { rerender, props } = renderDialog({
+      ...answer,
+      closeMatch: { [first]: false, [second]: false },
+    });
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+
+    rerender(<SearchDialog {...props} closeMatch={{}} />);
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+  });
+
+  it("follows the dialog's own Vault filter", () => {
+    const withResults = FACET_RESULTS[0].vault_id;
+    renderDialog({
+      ...answer,
+      scope: withResults,
+      closeMatch: { ...nowhere, [third]: true, [withResults]: false },
+    });
+    expect(screen.getByText(LINE)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^All results/ }));
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+  });
+
+  it("says nothing over an empty list", () => {
+    renderDialog({ ...answer, results: [], closeMatch: nowhere });
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+    expect(screen.getByText("No matching notes.")).toBeInTheDocument();
   });
 });
 

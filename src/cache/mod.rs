@@ -62,6 +62,10 @@ pub struct SqliteCache {
     /// source remains untouched.
     #[allow(dead_code)]
     vault_snapshot_attempts: Mutex<BTreeMap<VaultId, u64>>,
+    /// How near meaningless text gets to each Vault (#846). Describes the
+    /// published generations, is worked out by search, and lives here because
+    /// every search already shares this cache.
+    pub(crate) close_match: crate::search::close_match::CloseMatchMemory,
     /// Serializes model identity reset, candidate construction, and shared
     /// snapshot publication so two Vault rebuilds cannot interleave models.
     pub(crate) snapshot_model_epoch: Mutex<()>,
@@ -341,6 +345,7 @@ impl SqliteCache {
             .conn
             .into_inner()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.close_match.forget_vaults();
         self.corruption_reported.store(false, Ordering::Release);
         self.recovering.store(false, Ordering::Release);
         drop(leases);
@@ -398,6 +403,7 @@ impl SqliteCache {
             recovering: AtomicBool::new(false),
             read_pool: Mutex::new(Vec::new()),
             vault_snapshot_attempts: Mutex::new(BTreeMap::new()),
+            close_match: Default::default(),
             snapshot_model_epoch: Mutex::new(()),
             read_leases: Mutex::new(0),
             read_lease_available: Condvar::new(),
@@ -419,6 +425,7 @@ impl SqliteCache {
             recovering: AtomicBool::new(false),
             read_pool: Mutex::new(Vec::new()),
             vault_snapshot_attempts: Mutex::new(BTreeMap::new()),
+            close_match: Default::default(),
             snapshot_model_epoch: Mutex::new(()),
             read_leases: Mutex::new(0),
             read_lease_available: Condvar::new(),
@@ -974,7 +981,12 @@ mod metadata_tests {
                 Some(rusqlite::ErrorCode::DatabaseCorrupt)
             );
         }
+        // Passage ids start over in the new file, so a search baseline from the
+        // old one could look current.
+        let vault_id = VaultId::generate().expect("id");
+        cache.close_match.keep_for_test(vault_id);
         assert!(cache.recover_corruption(384).expect("runtime recovery"));
+        assert!(cache.close_match.kept_baseline(vault_id).is_none());
         cache
             .set_metadata("after_runtime_recovery", "works")
             .unwrap();

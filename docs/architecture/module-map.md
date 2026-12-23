@@ -98,7 +98,9 @@ that production inventory are still checked for stale paths and duplicates.
   <models dir>`, `model_setup::run_fetch_child`) is the child process model
   setup starts and watches; it is never started by hand.
 - `server.rs` is the HTTP composition root: it validates startup posture,
-  constructs `AppState`, builds routes, and starts background work. It starts
+  constructs `AppState`, builds routes, and starts background work. Once a
+  built-in model has loaded, `learn_close_match` has it embed Search's
+  meaningless strings in the background (#846). It starts
   and joins Vault work execution's signal-driven cache-recovery waiter (#633). Unsafe
   public startup without web authentication remains a refusal. Its recovery
   token never reaches the log (#629): `check_web_auth_posture` saves it as one
@@ -2796,7 +2798,9 @@ backend checks.
 - `src/cache/vault_snapshots.rs`
 
 **Public contract:** `SqliteCache`, `ReadConn`, `BuildOptions`, `SemanticHit`,
-and the methods implemented on `SqliteCache`. The read queries are the
+and the methods implemented on `SqliteCache`. It also holds Search's
+`CloseMatchMemory` and gives it `vault_passage_stamp` and
+`for_each_default_vector` (#846). The read queries are the
 Vault-qualified snapshot lookups, the evaluation binaries' `semantic_search`
 and `fts_search_notes`, `read_note_by_slug`, and the link and backlink queries;
 the scope-less stats, explorer-tree, recently-modified, read-by-path,
@@ -2888,7 +2892,7 @@ finds only text whose pairs happen to be separate tokens.
 
 **Consumed dependencies:** Vault IDs and index/types, the Vault read model's bounded
 `read_note_text` for every note an Index turn reads (#670), chunking, embeddings, SQLite,
-FTS5, and sqlite-vec. Its tests capture log lines with runtime composition's
+FTS5, and sqlite-vec, and Search's `CloseMatchMemory` and `PassageStamp`, held for it (#846). Its tests capture log lines with runtime composition's
 test-only `config::log_capture` (#535).
 
 **Consumers:** application state/reindexing, runtime composition's per-Vault
@@ -2918,6 +2922,13 @@ and embedder identity/dimensions.
   totals count it, matching `find_text`'s lossy read; only a note that cannot
   be read at all is skipped for the turn (#637).
 - SQLite is rebuildable and never authoritative (ADR-01).
+- Publication never rewrites a stored vector: a changed note's chunk rows are
+  deleted and inserted under new, rising ids. Search's kept baselines rely on
+  it, and on every wipe or recovery of the tables, which starts the ids over,
+  calling `CloseMatchMemory::forget_vaults` (#846).
+- `for_each_default_vector` reads the block tables sqlite-vec keeps behind
+  `vault_chunk_vectors`, because a row-by-row read costs about 0.4 ms a vector.
+  A test holds it to the public table, so check it on a sqlite-vec upgrade.
 - Keep embedded SQLite, FTS5, sqlite-vec, WAL, one writer, and pooled
   query-only reads (ADR-06).
 - The reader pool is a ceiling on live SQLite handles, not a load-shedding
@@ -3060,6 +3071,7 @@ commands when retrieval behavior may change.
 **Owned paths:**
 
 - `src/search/mod.rs`
+- `src/search/close_match.rs`
 - `src/search/compact.rs`
 - `src/search/layer_selection.rs`
 - `src/search/vault_scoped.rs`
@@ -3081,15 +3093,18 @@ core without owning any HTTP, MCP, or frontend adapter. `VaultSearchCore` is
 the only search entry point: the scope-less single-Vault `run`, its retrieve
 and assemble helpers, and its request/result/response types are retired.
 `compact.rs` (#501) adds `CompactSearchResponse` and `CompactSearchResult`, the locating-sized projection of a finished response: the identifying fields, `score`, `layer` and a `snippet` of at most 200 characters in place of `content`, `outbound_links`, `metadata` and `chunk_id`. `CompactSearchResponse::from_full(response, query)` builds it after the core has ranked and capped, so it is not on the retrieval path and cannot change which hits come back, their scores or their order. `VaultSearchRequest` carries no detail level: the core always answers in full and the caller chooses whether to project.
+`VaultSearchCore::search_judged` (#846) returns `JudgedSearchResponse`: exactly the answer `search` gives, plus `close_match`, one boolean per Vault compared. A Vault with no result in the answer is compared, at the cost of a lookup, only when no Vault in the answer has a close match. `close_match.rs` works it out: `CloseMatchMemory`, held by `SqliteCache`, keeps the vectors of sixteen meaningless strings per model and one baseline per Vault. The rule and its two numbers were measured on #846 with exactly those strings.
 
 **Consumed dependencies:** `SqliteCache`, its published Vault snapshot/cache
 query seam, `Embedder`, the Vault collection runtime, the explicit Vault-read
 scope/envelope, vault metadata/types, `cache::parse::fts_query_terms` (the keyword path's own query words, read by `compact.rs` to place a snippet), `cache::keyword::{is_bigram_char, run_units}` (how the index splits CJK, kana, Hangul and Thai runs, read by `compact.rs` for the same purpose), and `chunk::{fence_marker, closes_fence}` (read by `compact.rs` to leave fenced blocks out of one).
 
-**Consumers:** `handlers/vault_collection_reads.rs` (the HTTP consumer of
-`VaultSearchCore::search`, full hits only), MCP search tools (which also consume `compact::CompactSearchResponse`), offline evaluation runners,
+**Consumers:** `handlers/vault_collection_reads.rs` (the HTTP consumer, through
+`VaultSearchCore::search_judged`, full hits only), MCP search tools (which also consume `compact::CompactSearchResponse`), offline evaluation runners,
 `vault_read/query.rs` and the Vault-wide tag rename in `vault/write/tags.rs`
 (`tag_matches` only; neither reaches the retrieval path),
+`src/server.rs` (`CloseMatchMemory::learn` after a built-in model loads), the
+cache (which holds `CloseMatchMemory`),
 and future Vault-scoped MCP adapters.
 
 **Coordination paths:** `src/handlers/vault_collection_reads.rs`,
@@ -3104,6 +3119,8 @@ and future Vault-scoped MCP adapters.
   Interrupts return `search_unavailable` with a time-limit message. No expired
   handler reaches the next request, and Semantic search has no new deadline.
 - Layer selection must never widen the eligible result set.
+- Judging a search describes a finished answer and never filters, reorders or rescores it (ADR-05, ADR-15). Only a semantic search over the default surface, with a model whose `Embedder::close_match_measured` is true, is judged; anything else, and any failure in the comparison, leaves the Vault without an entry and the search as it is. The strings are embedded by `CloseMatchMemory::learn`, which `src/server.rs` runs in the background once a built-in model has loaded; a search never embeds them and is not judged before they are there. A baseline is reused until the Vault's passage count or highest passage id changes, which holds because publication never rewrites a vector in place.
+- Changing a string, a number or the set of models judged needs the measurement on #846 again, with queries the rule was not chosen on.
 - There is one retrieval path per mode. #210 removed the unreachable note
   metadata filters, the property projection, and the second semantic path they
   selected; a search result's metadata still serializes its `properties` as an
@@ -3165,6 +3182,8 @@ and evaluation-only checks when retrieval semantics change.
 
 **Public contract:** `Embedder`, `RuntimeEmbedder`, concrete embedders,
 `MatryoshkaEmbedder`, `StubEmbedder`, and contextual-document formatting.
+`Embedder::close_match_measured` defaults to false and is true for the built-in
+Gemma alone (#846); `MatryoshkaEmbedder` leaves it false.
 `Embedder`'s prefixes are owned `String`s, because an external search model's
 are the operator's text; `preferred_batch_size` (1 for the built-in models, so
 their calls are unchanged), `waits_for_server` and
@@ -4011,7 +4030,7 @@ clamps live in the core so the MCP tools apply exactly the same ones. This file 
 its own: `tree`/`stats`/`graph` return `vault_read.rs`'s existing
 `VaultReadCore::{trees, statistics, graphs}` projections unchanged (grouped
 per Vault); `recent` returns `recently_modified` (flattened across Vaults);
-`search` returns `search::vault_scoped::VaultSearchCore::search`'s projection
+`search` returns `search::vault_scoped::VaultSearchCore::search_judged`'s projection
 (flattened, one global ranking). `search`'s `layers` query parameter is a
 comma-separated token list parsed by `BrowseSurface::layer_selection`
 into a `LayerSelection` applied identically to every participant — unlike
@@ -5303,7 +5322,9 @@ component structurally cannot violate (it has no `onScopeChange` prop at
 all). `useSearch` exposes the raw `searchParticipants` (feeding per-Vault
 facet counts) and `searchInitialVaultFilter` (pre-fills the filter from a
 tag tap via `openSearchForTag(tag, vaultId)`, cleared the moment the dialog
-closes). The filter itself is local `useState` inside `SearchDialog`, not
+closes). It exposes the answer's `close_match` as `searchCloseMatch`, and the
+dialog says "No close match. These are the nearest notes." above the results
+only when every Vault its filter shows has an entry and all are `false` (#846). The filter itself is local `useState` inside `SearchDialog`, not
 lifted to `useSearch` — it dies for free because `App.tsx` only mounts
 `<SearchDialog>` while `searchOpen` is true, so the component remounts
 fresh on every open. It opens on `scope` and a tag tap overrides that, so

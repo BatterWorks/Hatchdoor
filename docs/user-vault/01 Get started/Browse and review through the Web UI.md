@@ -26,7 +26,7 @@ If the Vault you narrowed to is paused, stops working or is disconnected (from S
 
 Select **Search** in the top bar, or press `/` anywhere outside a text field.
 
-- Normal search finds notes by meaning, so "trip to Japan" can find a note titled "Tokyo itinerary" that never says "trip".
+- Normal search finds notes by meaning, so "trip to Japan" can find a note titled "Tokyo itinerary" that never says "trip". If the list opens with "No close match. These are the nearest notes.", nothing in your notes comes near what you typed; see [[How indexing and search work]].
 - Switch **Mode** to **Keyword** when the exact words matter, such as a hostname, tag, filename, command or ID.
 
 Search always looks in every Vault that is turned on, whichever one the selector is narrowed to. The list down the left of the search panel says how many matching notes each Vault holds, and starts on the Vault you were browsing. Select another Vault to read its matches, or **All results** to see them together. On a phone the same choice is the **Scope** field under the search box.

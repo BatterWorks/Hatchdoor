@@ -33,7 +33,15 @@ export type SearchSelection = {
   matchKind: string;
 };
 
+/** Per Vault, whether it holds a close match: `false` when nothing in it is
+ * nearer than meaningless text gets. A Vault the server did not compare has no
+ * entry (#846). */
+export type CloseMatch = Record<VaultId, boolean>;
+
 export interface SearchResponse {
   mode: SearchResponseMode;
   results: SearchResult[];
+  /** Absent when nothing was compared: a Keyword or tag answer, a search model
+   * other than the built-in Gemma, or one that has only just loaded. */
+  close_match?: CloseMatch;
 }

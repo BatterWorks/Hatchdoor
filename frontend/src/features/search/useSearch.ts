@@ -8,7 +8,7 @@ import type {
   VaultParticipant,
   VaultReadProjection,
 } from "../../types";
-import type { SearchResponse, SearchResult } from "./types";
+import type { CloseMatch, SearchResponse, SearchResult } from "./types";
 
 /**
  * Command-palette search state: open/query/mode plus the debounced fetch and
@@ -29,6 +29,7 @@ export function useSearch() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIncludeContent, setSearchIncludeContent] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [searchCloseMatch, setSearchCloseMatch] = useState<CloseMatch>({});
   const [searchPartial, setSearchPartial] = useState(false);
   const [searchMissingVaultNames, setSearchMissingVaultNames] = useState<
     string[]
@@ -57,6 +58,10 @@ export function useSearch() {
   useEffect(() => {
     if (!searchOpen) {
       setSearchInitialVaultFilter(undefined);
+      // The results stay for a reopening, but the line over them waits for
+      // the fresh answer: a screen reader announces only what appears in a
+      // region it already knows, not what the dialog opens with (#846).
+      setSearchCloseMatch({});
     }
   }, [searchOpen]);
 
@@ -83,6 +88,7 @@ export function useSearch() {
     const query = searchQuery.trim();
     if (query.length < 2) {
       setSearchResults([]);
+      setSearchCloseMatch({});
       setSearchPartial(false);
       setSearchMissingVaultNames([]);
       setSearchParticipants([]);
@@ -127,6 +133,7 @@ export function useSearch() {
             (await res.json()) as VaultReadProjection<SearchResponse>;
           if (!cancelled) {
             setSearchResults(projection.data.results);
+            setSearchCloseMatch(projection.data.close_match ?? {});
             setSearchPartial(projection.partial);
             setSearchMissingVaultNames(
               missingVaultNames(projection.participants),
@@ -136,6 +143,7 @@ export function useSearch() {
         } catch (error) {
           if (!cancelled) {
             setSearchResults([]);
+            setSearchCloseMatch({});
             setSearchPartial(false);
             setSearchMissingVaultNames([]);
             setSearchParticipants([]);
@@ -165,6 +173,7 @@ export function useSearch() {
     searchIncludeContent,
     setSearchIncludeContent,
     searchResults,
+    searchCloseMatch,
     searchPartial,
     searchMissingVaultNames,
     searchParticipants,

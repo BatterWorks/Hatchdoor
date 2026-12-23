@@ -1523,6 +1523,7 @@
   .search-field-strip { display: flex; gap: 0.6rem; margin: 0.7rem 0 0.55rem; }
   .search-field-strip .field { flex: 1 1 0; margin-bottom: 0; }
 
+  .search-no-close-match { margin: 0.5rem 0 0; font-family: var(--font-sans); font-size: 0.82rem; color: var(--muted); }
   .search-results {
     list-style: none;
     margin: 0.5rem 0 0;
@@ -2596,7 +2597,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
     <section class="doc-section" id="search">
       <div class="doc-section-num">§17</div>
       <h2>Search dialog</h2>
-      <p class="blurb">Full-screen overlay with dim backdrop. Panel fixed at top center on desktop, full-screen on mobile. Input is large. Under it, one <b>Mode</b> control at every width (#530): a two-way <code>.search-mode</code> segmented Semantic / Keyword switch, the same grammar as Settings&rsquo; Git behaviour (§32), in place of a checkbox on desktop and a select on the phone. Result rows show title, provenance and path, an optional heading line (omitted when it only repeats the title), and a snippet with wikilink brackets and fenced code stripped. <b>Work in flight is progress, not failure:</b> while the index is still building, a <code>.search-progress</code> line in the warn tier sits under the controls with the percentage and which mode already answers, and Keyword results render beneath it. It is never a block above results; <em>Could not load</em> is kept for a model that is missing or failed, and even that shrinks to the same line once Keyword results are on screen. The path reads left to right and elides at its tail: the head-first <code>direction: rtl</code> form let the bidi algorithm move a numbered folder&rsquo;s digits to the other end.</p>
+      <p class="blurb">Full-screen overlay with dim backdrop. Panel fixed at top center on desktop, full-screen on mobile. Input is large. Under it, one <b>Mode</b> control at every width (#530): a two-way <code>.search-mode</code> segmented Semantic / Keyword switch, the same grammar as Settings&rsquo; Git behaviour (§32), in place of a checkbox on desktop and a select on the phone. Result rows show title, provenance and path, an optional heading line (omitted when it only repeats the title), and a snippet with wikilink brackets and fenced code stripped. <b>Work in flight is progress, not failure:</b> while the index is still building, a <code>.search-progress</code> line in the warn tier sits under the controls with the percentage and which mode already answers, and Keyword results render beneath it. It is never a block above results; <em>Could not load</em> is kept for a model that is missing or failed, and even that shrinks to the same line once Keyword results are on screen. <b>Nothing close is said, not hidden</b> (#846): when a semantic search has no close match, a <code>.search-no-close-match</code> line in muted ink opens the results, &ldquo;No close match. These are the nearest notes.&rdquo;, inside an <code>aria-live</code> region that is there as long as the dialog is. It is information, never the warn tier, and the results under it look as they always do. The path reads left to right and elides at its tail: the head-first <code>direction: rtl</code> form let the bidi algorithm move a numbered folder&rsquo;s digits to the other end.</p>
       <div class="stage" style="padding:0; overflow: hidden;">
         <div class="search-overlay">
           <div class="search-panel">
@@ -2644,7 +2645,19 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           </div>
         </div>
       </div>
-      <div class="tag-row"><span class="key">.search-overlay</span><span class="key">.search-panel</span><span class="key">.search-panel-head</span><span class="key">.search-input</span><span class="key">.search-mode</span><span class="key">.search-progress</span><span class="key">.search-results</span><span class="key">.search-result</span><span class="key">.search-main + .crumb</span><span class="key">.search-kind</span><span class="key">.search-snippet</span><span class="key">.search-hit</span></div>
+      <div class="stage">
+        <div aria-live="polite"><p class="search-no-close-match">No close match. These are the nearest notes.</p></div>
+        <ul class="search-results">
+          <li><button class="search-result">
+            <div class="search-main">
+              <span>The grafting calendar</span>
+              <span class="crumb">Journal / 2026 / May</span>
+            </div>
+            <span class="search-kind">note</span>
+          </button></li>
+        </ul>
+      </div>
+      <div class="tag-row"><span class="key">.search-overlay</span><span class="key">.search-panel</span><span class="key">.search-panel-head</span><span class="key">.search-input</span><span class="key">.search-mode</span><span class="key">.search-progress</span><span class="key">.search-no-close-match</span><span class="key">.search-results</span><span class="key">.search-result</span><span class="key">.search-main + .crumb</span><span class="key">.search-kind</span><span class="key">.search-snippet</span><span class="key">.search-hit</span></div>
 
       <h3 class="doc-sub">The dialog&rsquo;s own filter &mdash; never the browsing scope</h3>
       <p class="blurb">The sidebar decides what you are browsing; the dialog decides what you are looking at right now. Selecting a facet (or the phone&rsquo;s <code>Scope</code> field) narrows only the results in view, changes no ranking, and dies the moment the dialog closes. No future surface may adopt either as a scope control (#119).</p>

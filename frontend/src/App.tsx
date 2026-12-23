@@ -285,6 +285,7 @@ function VaultWorkspace({
     searchIncludeContent,
     setSearchIncludeContent,
     searchResults,
+    searchCloseMatch,
     searchPartial,
     searchMissingVaultNames,
     searchParticipants,
@@ -1305,6 +1306,7 @@ function VaultWorkspace({
           loading={searchLoading}
           error={searchError}
           results={searchResults}
+          closeMatch={searchCloseMatch}
           partial={searchPartial}
           missingVaultNames={searchMissingVaultNames}
           participants={searchParticipants}

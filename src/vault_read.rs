@@ -296,7 +296,7 @@ pub struct VaultReadProjection<T> {
 impl<T> VaultReadProjection<T> {
     /// The same envelope around `f(data)`, so a projection's freshness
     /// travels with whatever its data becomes.
-    fn map<U>(self, f: impl FnOnce(T) -> U) -> VaultReadProjection<U> {
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> VaultReadProjection<U> {
         VaultReadProjection {
             scope: self.scope,
             collection_revision: self.collection_revision,
