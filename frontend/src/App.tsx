@@ -62,11 +62,11 @@ import { isAppReloadHeld } from "./lib/reloadGuard";
 import { copyText } from "./lib/clipboard";
 import { NoteActionsDialog } from "./components/NoteActionsDialog";
 import { WriteNotice } from "./components/WriteNotice";
-import { NotePage } from "./components/NotePage";
-import type {
-  NotePlace,
-  NotePlaceHandle,
-} from "./components/note-page/live-editor/place";
+import {
+  NotePage,
+  type NotePlace,
+  type NotePlaceHandle,
+} from "./components/NotePage";
 import { SignInPrompt } from "./components/SignInPrompt";
 import { TokenPrompt } from "./components/TokenPrompt";
 import { GraphPage } from "./components/graph/GraphPage";
@@ -417,9 +417,13 @@ function VaultWorkspace({
     }
     const { top: target, place } = saved;
     // The note is read after the route changes, so the pane is not yet tall
-    // enough to scroll there: wait for it, for two seconds at most, and give
-    // up the moment the reader scrolls, taps or types.
-    let deadline = performance.now() + 2000;
+    // enough to scroll there: wait for it, and give up the moment the reader
+    // scrolls, taps or types. By the pixel that wait is two seconds at most.
+    // By place it lasts as long as the note takes to load: the frame the
+    // editor appears in is the frame the place is back, and the two seconds
+    // after it are for pictures and diagrams above to find their height.
+    const patience = () => performance.now() + 2000;
+    let deadline = patience();
     let arrived = false;
     let frame = 0;
     returningRef.current = true;
@@ -432,15 +436,12 @@ function VaultWorkspace({
       window.removeEventListener("keydown", stop, true);
     };
     const attempt = () => {
-      const editor = place && notePlaceRef.current?.returnTo(place);
-      // A place is reached in the frame the editor appears in, however long
-      // the note took to load. It is then held for the two seconds in which
-      // pictures and diagrams above it find their height.
-      if (editor === "loading" || (editor === "there" && !arrived)) {
-        arrived = editor === "there";
-        deadline = performance.now() + 2000;
-      }
+      const editor = place ? notePlaceRef.current?.returnTo(place) : undefined;
       if (editor === "loading" || editor === "there") {
+        if (!arrived) {
+          deadline = patience();
+        }
+        arrived = editor === "there";
         if (performance.now() > deadline) {
           stop();
           return;

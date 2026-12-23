@@ -160,6 +160,9 @@ export function completionMenus(
     autocompletion({
       activateOnTyping: true,
       icons: false,
+      // By default the open list lets keys through for its first 75 ms, and an
+      // Enter in that time split the link it was completing (#855).
+      interactionDelay: 0,
       // The list-continuation keymap binds Enter ahead of the completion's,
       // so the completion keys go in at the top instead. The inline preview
       // binds it there too, so the editor lists these menus before it.

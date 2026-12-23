@@ -24,6 +24,7 @@ import {
   treeSoFar,
 } from "./focusState";
 import { isImageTarget } from "./imageWidgets";
+import { inCode, labelEnd } from "./missingNoteLinks";
 import { isPdfTarget } from "./renderedBlocks";
 
 export type SearchHit = { from: number; to: number };
@@ -52,35 +53,37 @@ export function findSearchHits(doc: string, query: string): SearchHit[] {
   return hits;
 }
 
-const WIKILINK = /\[\[([^\]\r\n|]+)(\|[^\]\r\n]+)?\]\]/g;
-const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
+type HiddenIn = {
+  from: number;
+  to: number;
+  /** The caret is in the link, which shows as written. */
+  raw: boolean;
+};
+
+const WIKILINK = /\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]*))?\]\]/g;
 
 /**
  * The link whose drawing leaves `hit` out: a match in the target of a link,
  * which shows only its text, or anywhere in a `[[Note]]`, which shows the
  * note's title in place of what is written.
  */
-function linkHiding(state: EditorState, hit: SearchHit): SearchHit | null {
-  let link: SyntaxNode | null = null;
-  for (
-    let node: SyntaxNode | null = treeSoFar(state).resolveInner(hit.from, 1);
-    node;
-    node = node.parent
-  ) {
-    if (CODE.has(node.name)) {
-      return null;
-    }
-    if (node.name === "Link" && node.getChild("URL")) {
-      link = node;
-    }
+function linkHiding(state: EditorState, hit: SearchHit): HiddenIn | null {
+  const at = treeSoFar(state).resolveInner(hit.from, 1);
+  if (inCode(at)) {
+    return null;
   }
-  if (link) {
-    const label = link
-      .getChildren("LinkMark")
-      .find((mark) => state.sliceDoc(mark.from, mark.to) === "]");
-    return label && hit.from >= label.to
-      ? { from: link.from, to: link.to }
-      : null;
+  for (let node: SyntaxNode | null = at; node; node = node.parent) {
+    if (node.name === "Link" && node.getChild("URL")) {
+      const { from, to } = node;
+      const label = labelEnd(state, node);
+      return label !== null && hit.from >= label
+        ? {
+            from,
+            to,
+            raw: state.field(focusField) && caretTouches(state, from, to),
+          }
+        : null;
+    }
   }
   const line = state.doc.lineAt(hit.from);
   for (const match of line.text.matchAll(WIKILINK)) {
@@ -90,12 +93,14 @@ function linkHiding(state: EditorState, hit: SearchHit): SearchHit | null {
       continue;
     }
     const [, target, label] = match;
-    // An attachment's embed stays as written.
-    if (isImageTarget(target) || isPdfTarget(target)) {
-      return null;
-    }
-    const labelFrom = from + 2 + target.length + 1;
-    return label && hit.from >= labelFrom ? null : { from, to };
+    // With no text of its own, a link to a file stays as written.
+    const shown = label
+      ? hit.from >= from + 2 + target.length + 1
+      : isImageTarget(target) || isPdfTarget(target);
+    // The wikilink extension asks for a caret inside, focused or not.
+    return shown
+      ? null
+      : { from, to, raw: caretTouches(state, from + 1, to - 1) };
   }
   return null;
 }
@@ -126,19 +131,28 @@ function drawMarks(
   hits: SearchHit[],
   current: number,
 ): Pick<Search, "words" | "links"> {
-  const focused = state.field(focusField);
   const words = hits.map((hit, index) =>
     mark(index === current, false).range(hit.from, hit.to),
   );
-  const links = hits.flatMap((hit, index) => {
+  // One mark per link, however many matches it hides: of two on the same
+  // text, only the inner one shows.
+  const links = new Map<number, { to: number; isCurrent: boolean }>();
+  hits.forEach((hit, index) => {
     const link = linkHiding(state, hit);
-    return link && !(focused && caretTouches(state, link.from, link.to))
-      ? [mark(index === current, true).range(link.from, link.to)]
-      : [];
+    if (link && !link.raw) {
+      const isCurrent =
+        index === current || links.get(link.from)?.isCurrent === true;
+      links.set(link.from, { to: link.to, isCurrent });
+    }
   });
   return {
     words: Decoration.set(words, true),
-    links: Decoration.set(links, true),
+    links: Decoration.set(
+      Array.from(links, ([from, { to, isCurrent }]) =>
+        mark(isCurrent, true).range(from, to),
+      ),
+      true,
+    ),
   };
 }
 

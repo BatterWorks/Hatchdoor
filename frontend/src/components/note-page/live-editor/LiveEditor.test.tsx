@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 
 import { fetchAttachmentMaxBytes } from "../../../api/writeApi";
+import { focusField } from "./focusState";
 import { LiveEditor, type LiveEditorHandle } from "./LiveEditor";
 
 vi.mock("../../../api/writeApi", async (importOriginal) => ({
@@ -214,6 +215,60 @@ describe("LiveEditor", () => {
       expect(current()[0]).toContain("page");
     });
 
+    it.each([
+      ["a two-word search for a title", "[[Backup Runbook]]", "backup runbook"],
+      ["two matches in a hidden target", "[[a/quokka/quokka|x]]", "quokka"],
+      ["two matches in an address", "[x](quokka/quokka.md)", "quokka"],
+    ])(
+      "shows the current colour on both steps of %s",
+      async (_name, link, query) => {
+        const text = `A ${link} here.`;
+        const { container, rerender, props } = mount({
+          value: text,
+          searchQuery: query,
+        });
+        await act(async () => {});
+        for (const index of [0, 1]) {
+          rerender(<LiveEditor {...props} currentHit={index} />);
+          const drawn = container.querySelector(
+            "[data-wiki-link-target], .cm-atomic-link",
+          );
+          // The nearest mark around what is drawn is the one that shows.
+          expect(drawn?.closest(".search-hit")).toHaveClass("active-hit");
+        }
+      },
+    );
+
+    it.each([
+      ["a file with its own text", "[[quokka.pdf|Q3 report]]"],
+      ["a note with an empty text", "[[Quokka|]]"],
+    ])("marks the link to %s", async (_name, link) => {
+      const { container } = mount({
+        value: `A ${link} here.`,
+        searchQuery: "quokka",
+      });
+      await act(async () => {});
+      expect(
+        container.querySelector(".active-hit [data-wiki-link-target]"),
+      ).not.toBeNull();
+    });
+
+    it("keeps the mark while the caret is beside a link that stays drawn", async () => {
+      const { container, view, content } = mount({
+        value: "[[Quokka Target]] first.",
+        searchQuery: "quokka",
+      });
+      await act(async () => {});
+      act(() => view.focus());
+      fireEvent.focus(content);
+      // The library tells its extensions of a focus a moment later.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+      expect(view.state.field(focusField)).toBe(true);
+      expect(
+        container.querySelector(".active-hit [data-wiki-link-target]"),
+      ).not.toBeNull();
+    });
+
     it("draws a link again that the caret was left in", async () => {
       const { container, view, step } = mountSearch();
       await act(async () => {});
@@ -255,10 +310,6 @@ describe("LiveEditor", () => {
           document.querySelector(".cm-tooltip-autocomplete li"),
         ).not.toBeNull();
       });
-    // The library ignores a key pressed as the list appears.
-    const settle = () =>
-      act(() => new Promise<void>((resolve) => setTimeout(resolve, 90)));
-
     it.each([
       ["a paragraph", "word "],
       ["a bullet", "- item "],
@@ -269,7 +320,6 @@ describe("LiveEditor", () => {
       const { view, content } = mountAtEnd(before);
       type(view, "[[Hom");
       await listOpen();
-      await settle();
       // One more letter with no pause before Enter.
       type(view, "e");
       press(content);
@@ -280,7 +330,6 @@ describe("LiveEditor", () => {
       const { view, content } = mountAtEnd("- item\n");
       type(view, "/quo");
       await listOpen();
-      await settle();
       press(content);
       expect(view.state.doc.toString()).toBe("- item\n> ");
     });

@@ -8,10 +8,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { VaultApp as App } from "./App";
-import type {
-  NotePlace,
-  NotePlaceHandle,
-} from "./components/note-page/live-editor/place";
+import type { NotePlace, NotePlaceHandle } from "./components/NotePage";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
 import { resetVaultCollection } from "./vaults/vaultCollectionStore";
 

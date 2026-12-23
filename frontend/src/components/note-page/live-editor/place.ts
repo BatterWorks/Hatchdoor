@@ -16,22 +16,6 @@ export type EditorPlace = {
   offset: number;
 };
 
-/** A place with what the page around the editor adds to it. */
-export type NotePlace = EditorPlace & {
-  /** The space under the note that a heading jump adds was there. */
-  tail: boolean;
-};
-
-/** How the shell, which remembers a position per history entry, asks the
- * note page for one and gives it back. */
-export type NotePlaceHandle = {
-  /** Null when no editor shows the note. */
-  read: () => NotePlace | null;
-  /** `loading` while the note is still being read, `no-editor` once it is
-   * shown another way. */
-  returnTo: (place: NotePlace) => "there" | "loading" | "no-editor";
-};
-
 export function paneOf(view: EditorView): Element | null {
   return view.dom.closest(".note-pane");
 }

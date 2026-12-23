@@ -82,7 +82,7 @@ import {
   LiveEditor,
   type LiveEditorHandle,
 } from "./note-page/live-editor/LiveEditor";
-import type { NotePlaceHandle } from "./note-page/live-editor/place";
+import type { EditorPlace } from "./note-page/live-editor/place";
 import {
   createNoteLinkResolver,
   wikilinkLabel,
@@ -240,6 +240,21 @@ const noteSaves = createNoteSaves();
 // a fresh mount must not take over a save of the file the address named
 // before "Open what is here now".
 const freshOpensByAddress = new Map<string, number>();
+
+export type NotePlace = EditorPlace & {
+  /** The space under the note that a heading jump adds was there. */
+  tail: boolean;
+};
+
+/** How the shell, which remembers a position per history entry, asks for the
+ * reader's place in the live editor and gives it back (#855). */
+export type NotePlaceHandle = {
+  /** Null when no editor shows the note. */
+  read: () => NotePlace | null;
+  /** `loading` while the note is being read; `no-editor` when it is shown
+   * another way, or could not be read. */
+  returnTo: (place: NotePlace) => "there" | "loading" | "no-editor";
+};
 
 export function NotePage({
   onActiveNoteChange,
@@ -1860,7 +1875,6 @@ export function NotePage({
     if (!root) {
       searchHitsRef.current = [];
       setSearchHitCount(0);
-      setActiveSearchHit(0);
       return;
     }
 
@@ -1877,6 +1891,15 @@ export function NotePage({
       searchHitsRef.current = [];
     };
   }, [markdown, note?.slug, searchQuery, matchHeading]);
+
+  // The editor's marks follow the text, so there the reader stays on their
+  // match while an edit is saved, and starts over only on arrival (#855).
+  useLayoutEffect(() => {
+    setActiveSearchHit(0);
+  }, [noteKey, searchQuery]);
+  const currentHit = liveEditingEnabled
+    ? Math.max(0, Math.min(activeSearchHit, editorSearchHits - 1))
+    : activeSearchHit;
 
   // Jumping to the first hit is a landing gesture: it runs once per arrival,
   // never again on a later recount, which would throw the reader back to the
@@ -2505,7 +2528,7 @@ export function NotePage({
         {(liveEditingEnabled ? editorSearchHits : searchHitCount) > 0 ? (
           <SearchHitNavigator
             totalHits={liveEditingEnabled ? editorSearchHits : searchHitCount}
-            activeHit={activeSearchHit}
+            activeHit={currentHit}
             onClose={() =>
               navigate(
                 { pathname: location.pathname, hash: location.hash },
@@ -2686,7 +2709,7 @@ export function NotePage({
                 ref={liveEditorRef}
                 value={splitBody(note.content).body}
                 searchQuery={searchQuery}
-                currentHit={activeSearchHit}
+                currentHit={currentHit}
                 touch={isCoarsePointer()}
                 noteCandidates={vaultNoteCandidates}
                 formatNoteLink={formatNoteLink}

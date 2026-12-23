@@ -6005,7 +6005,15 @@ A TOC click, mobile heading jump, or search deep link arms `NotePage`'s
 reads it to add trailing scroll space only for that jump, so a heading near the
 end of a note can reach the top of the pane. It resets when the note changes
 and otherwise stays armed for the rest of the visit, since removing the space
-would clamp `scrollTop` and pull the heading back down.
+would clamp `scrollTop` and pull the heading back down. A return by Back or
+Forward to a place that was read with the space arms it again (#855).
+
+`NotePage` exports `NotePlace` and `NotePlaceHandle` (#855): through its
+`placeRef` prop the shell reads the reader's place in the live editor and gives
+it back, and is told `loading` while the note is being read and `no-editor` in
+Reading, in Source or after a failed read. It also owns which match of a search
+the reader is on, handed to the live editor as `currentHit`: in Editing that
+stays while an edit is saved and starts over on arrival at a note.
 
 `NotePage` takes the Layout setting's `noteWidth` (#698) from the shell and
 renders it as `data-note-width` on `.note-page-layout`; `styles/note-content.css`
@@ -6139,7 +6147,7 @@ lands, and fills the links panel when its read settles, so a failed links read
 hides only the panel.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.body-links.test.tsx` (in-body link routing and the
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
 `noteComments.test.ts` (comment hiding and note embeds, #573),
@@ -6205,8 +6213,8 @@ for the idle flush and the draft and the document through `onCommit` on blur
 or Escape, exposes `scrollToLine`/`scrollToHit`/`focus`/`blur` through its
 handle (`scrollToHit` moves the caret to the match's line and selects nothing;
 the `currentHit` prop marks the current match with `.active-hit`, and
-`searchHighlight.ts` marks a whole link when the match is in a part of it that
-is not drawn, #855), gives its place as a line, its text and its distance from
+`searchHighlight.ts` marks a whole link, once, when a match is in a part of it
+that is not drawn, #855), gives its place as a line, its text and its distance from
 the pane's top (`place`, `returnTo`, in `place.ts`, #855), which `NotePage`
 hands the shell through `placeRef`, and owns the `[[` completion in the Vault's link style, the `/` menu,
 both from one completion source listed ahead of the inline preview, so that
