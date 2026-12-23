@@ -1106,3 +1106,116 @@ describe("How does this work? links (#423)", () => {
     });
   });
 });
+
+describe("Settings that did not load (#845)", () => {
+  const AWAY =
+    "These settings could not be loaded because the server can't be reached.";
+
+  /** The page over `readSettings`, everything else answering as usual. */
+  function mockSettingsRead(readSettings: () => Response) {
+    mockPage();
+    const usual = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (input, init) =>
+      String(input) === "/api/settings" ? readSettings() : usual(input, init),
+    );
+  }
+
+  it("says why, with no counts and no .env sentence, and loads on Try again", async () => {
+    let away = true;
+    mockSettingsRead(() => {
+      if (away) throw new TypeError("Failed to fetch");
+      return json({ settings, last_agent: null });
+    });
+    const { container } = renderSettingsPage();
+
+    expect(await screen.findAllByText(AWAY)).toHaveLength(1);
+    expect(container.textContent).not.toMatch(/\d+\/\d+/);
+    expect(container.textContent).not.toContain(".env");
+    expect(container.textContent).not.toContain("editable here");
+
+    away = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/editable here/)).toBeVisible();
+    expect(screen.queryByText(AWAY)).not.toBeInTheDocument();
+  });
+
+  it("brings the reason into view on a phone, where the index stacks above it", async () => {
+    const scrollIntoView = vi.fn();
+    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => {
+      run();
+      return 0;
+    });
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      mockSettingsRead(() => {
+        throw new TypeError("Failed to fetch");
+      });
+      renderSettingsPage();
+      await screen.findByText(AWAY);
+      expect(scrollIntoView).toHaveBeenCalled();
+      expect(scrollIntoView.mock.contexts[0]).toContainElement(
+        screen.getByText(AWAY),
+      );
+    } finally {
+      Element.prototype.scrollIntoView = original;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("does not say that no agent has connected when it could not ask", async () => {
+    mockSettingsRead(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    renderSettingsPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Agent access/ }),
+    );
+
+    expect(screen.getByText(AWAY)).toBeVisible();
+    expect(
+      screen.queryByText("No agent has connected yet"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not call a Vault's commit identity unset when it could not ask", async () => {
+    mockSettingsRead(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    renderSettingsPage();
+    fireEvent.click(await screen.findByRole("button", { name: /Field notes/ }));
+
+    const label = await screen.findByText("Commit identity");
+    expect(label.nextElementSibling).toHaveTextContent(/^–$/);
+  });
+
+  it("does not blame the connection for a refusal", async () => {
+    mockSettingsRead(() => new Response("nope", { status: 500 }));
+    renderSettingsPage();
+
+    expect(
+      await screen.findByText("Settings could not be loaded."),
+    ).toBeVisible();
+    expect(screen.queryByText(AWAY)).not.toBeInTheDocument();
+  });
+
+  it("still says so when every setting really is set in .env", async () => {
+    mockSettingsRead(() =>
+      json({
+        settings: settings.map((item) => ({
+          ...item,
+          source: "environment",
+          locked: "environment",
+        })),
+        last_agent: null,
+      }),
+    );
+    const { container } = renderSettingsPage();
+
+    await screen.findByText(/Nothing on this page can be changed from here/);
+    expect(container.querySelector(".settings-index-foot")).toHaveTextContent(
+      "Every setting is set in .env. Nothing on this page can be changed from here.",
+    );
+  });
+});

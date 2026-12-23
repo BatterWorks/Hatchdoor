@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { apiFetch } from "../api/api";
 import { useVaultCollection } from "../vaults";
-import { readErrorMessage } from "../api/apiError";
+import { ReadFailure, readJson } from "../api/apiError";
 import { collectFolderPaths } from "../lib/folderPaths";
 import { flattenNoteCandidates } from "../lib/noteCandidates";
 import { isExplorerTreeEqual } from "../lib/stateCompare";
@@ -117,16 +116,11 @@ export function useVaultTree(scope: VaultScope) {
       !signal.aborted && request === treeRequestRef.current;
     setTreeError(null);
     try {
-      const res = await apiFetch(
+      const projection = await readJson<VaultReadProjection<WireVaultTree[]>>(
         `/api/v1/vaults/${encodeURIComponent(scope)}/tree`,
+        "Failed loading tree",
         { signal },
       );
-      if (!res.ok) {
-        throw new Error(await readErrorMessage(res, "Failed loading tree"));
-      }
-      const projection = (await res.json()) as VaultReadProjection<
-        WireVaultTree[]
-      >;
       if (!isCurrent()) {
         return;
       }
@@ -164,18 +158,11 @@ export function useVaultTree(scope: VaultScope) {
       const params = new URLSearchParams({
         limit: String(CHANGED_NOTES_FETCH_LIMIT),
       });
-      const res = await apiFetch(
+      const projection = await readJson<VaultReadProjection<ModifiedNote[]>>(
         `/api/v1/vaults/${encodeURIComponent(scope)}/recent?${params.toString()}`,
+        "Failed loading modified notes",
         { signal },
       );
-      if (!res.ok) {
-        throw new Error(
-          await readErrorMessage(res, "Failed loading modified notes"),
-        );
-      }
-      const projection = (await res.json()) as VaultReadProjection<
-        ModifiedNote[]
-      >;
       if (!isCurrent()) {
         return;
       }
@@ -192,8 +179,12 @@ export function useVaultTree(scope: VaultScope) {
       setModifiedNotes([]);
       setModifiedNotesPartial(false);
       setModifiedNotesMissingVaults([]);
+      // The list sits beside the explorer, which already says the server is
+      // away, so it only says what that means for the list (#845).
       setModifiedNotesError(
-        err instanceof Error ? err.message : "Failed loading modified notes",
+        err instanceof ReadFailure && !err.serverAway
+          ? err.message
+          : "Could not check for changed notes.",
       );
     }
   }, [scope]);

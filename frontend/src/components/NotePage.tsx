@@ -11,10 +11,10 @@ import {
 import ReactMarkdown from "react-markdown";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { apiFetch } from "../api/api";
-import { readErrorMessage } from "../api/apiError";
+import { ReadFailure, readJson } from "../api/apiError";
 import rehypeKatex from "rehype-katex";
 
-import { noteInSyncConflict } from "../app/vaultSlotLogic";
+import { noteInSyncConflict, readFailureSentence } from "../app/vaultSlotLogic";
 import { DEFAULT_NOTE_WIDTH, type NoteWidth } from "../features/settings";
 import { parseFrontmatter, stripVaultNoteLinks } from "../lib/markdown";
 import {
@@ -300,10 +300,7 @@ export function NotePage({
   const [note, setNote] = useState<Note | null>(null);
   const [noteLinks, setNoteLinks] = useState<NoteLinks | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  // The read was refused because no note has this address, which trying
-  // again cannot change.
-  const [noteMissing, setNoteMissing] = useState(false);
+  const [error, setError] = useState<ReadFailure | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   // An upload reads the Vault's link style after re-reading the Vault list,
   // so it needs the Vault as it stands then, not as this render saw it.
@@ -733,21 +730,10 @@ export function NotePage({
       }
 
       try {
-        let res: Response;
-        try {
-          res = await apiFetch(notePath);
-        } catch {
-          // Offline or a server mid-restart: the browser's own wording
-          // ("Failed to fetch", "Load failed") names neither (#844).
-          throw new Error("Could not reach the Hatchdoor server.");
-        }
-        if (noteKey === currentNoteKeyRef.current) {
-          setNoteMissing(res.status === 404);
-        }
-        if (!res.ok) {
-          throw new Error(await readErrorMessage(res, "Failed loading note"));
-        }
-        const json = (await res.json()) as VaultQualifiedNote;
+        const json = await readJson<VaultQualifiedNote>(
+          notePath,
+          "Failed loading note",
+        );
         if (noteKey !== currentNoteKeyRef.current) return false;
         // A reload never trades the open note for another one (#627). Only
         // the first read under a key decides which note that is.
@@ -775,7 +761,9 @@ export function NotePage({
       } catch (err) {
         if (noteKey !== currentNoteKeyRef.current) return false;
         setError(
-          err instanceof Error ? err.message : "Unknown note loading error",
+          err instanceof ReadFailure
+            ? err
+            : new ReadFailure("Unknown note loading error"),
         );
         return false;
       }
@@ -844,13 +832,10 @@ export function NotePage({
 
   const loadNoteLinks = useCallback(async () => {
     try {
-      const res = await apiFetch(`${notePath}/links`);
-      if (!res.ok) {
-        throw new Error(
-          await readErrorMessage(res, "Failed loading note links"),
-        );
-      }
-      const json = (await res.json()) as VaultQualifiedLinks;
+      const json = await readJson<VaultQualifiedLinks>(
+        `${notePath}/links`,
+        "Failed loading note links",
+      );
       const links = unwrapLinks(json);
       if (noteKey !== currentNoteKeyRef.current) return;
       setNoteLinks((prev) => (isNoteLinksEqual(prev, links) ? prev : links));
@@ -1926,12 +1911,13 @@ export function NotePage({
   }
   if (error && !note) {
     // A note that is gone gets the way out, not a Retry that cannot bring it
-    // back (#844). Any other failure may pass, so it keeps Retry beside it.
-    return noteMissing ? (
+    // back (#844). A failure the server calls final gets the way out too, and
+    // any other may pass, so it keeps Try again beside it (#845).
+    return error.status === 404 ? (
       <StateBlock
         tone="error"
         title="Note Unavailable"
-        description={error}
+        description={error.message}
         details={
           <p>
             It may have been renamed, moved or deleted. Search finds it under
@@ -1945,11 +1931,18 @@ export function NotePage({
       <StateBlock
         tone="error"
         title="Note Unavailable"
-        description={error}
-        actionLabel="Retry"
-        onAction={() => void loadNote(true)}
-        secondaryActionLabel="Go to notes"
-        onSecondaryAction={() => navigate("/")}
+        description={readFailureSentence(error, activeVault, demoMode)}
+        {...(error.retryable
+          ? {
+              actionLabel: "Try again",
+              onAction: () => void loadNote(true),
+              secondaryActionLabel: "Go to notes",
+              onSecondaryAction: () => navigate("/"),
+            }
+          : {
+              actionLabel: "Go to notes",
+              onAction: () => navigate("/"),
+            })}
       />
     );
   }
@@ -2018,11 +2011,10 @@ export function NotePage({
     setEditorError(null);
     const reloadKey = noteKey;
     try {
-      const res = await apiFetch(notePath);
-      if (!res.ok) {
-        throw new Error(await readErrorMessage(res, "Failed loading note"));
-      }
-      const json = (await res.json()) as VaultQualifiedNote;
+      const json = await readJson<VaultQualifiedNote>(
+        notePath,
+        "Failed loading note",
+      );
       // Left for another note mid-read: this version, and the draft rebased
       // onto it, belong to a note that is no longer open (#331).
       if (reloadKey !== currentNoteKeyRef.current) {

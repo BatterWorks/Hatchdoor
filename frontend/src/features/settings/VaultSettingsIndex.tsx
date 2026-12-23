@@ -372,7 +372,8 @@ export function VaultSettingsDetail({
   onDisconnect,
 }: {
   vaultId: VaultId;
-  serverIdentity: { name: string; email: string };
+  /** `null` when the server's settings did not load, so nobody knows it. */
+  serverIdentity: { name: string; email: string } | null;
   onDisconnect: () => void;
 }) {
   const {
@@ -1130,7 +1131,7 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Recorded as (name)"
-            placeholder={serverIdentity.name || "server value"}
+            placeholder={serverIdentity?.name || "server value"}
             value={identityName}
             onChange={(event) => setIdentityName(event.target.value)}
           />
@@ -1145,7 +1146,7 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Recorded as (email)"
-            placeholder={serverIdentity.email || "server value"}
+            placeholder={serverIdentity?.email || "server value"}
             value={identityEmail}
             onChange={(event) => setIdentityEmail(event.target.value)}
           />
@@ -1175,7 +1176,9 @@ export function VaultSettingsDetail({
               <dd>
                 {vault.commit_identity
                   ? `${vault.commit_identity.name} <${vault.commit_identity.email}>`
-                  : `${serverIdentity.name || "not set"} <${serverIdentity.email || "not set"}>`}
+                  : serverIdentity
+                    ? `${serverIdentity.name || "not set"} <${serverIdentity.email || "not set"}>`
+                    : "–"}
               </dd>
             </div>
             {showPlaqueFields ? (

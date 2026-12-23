@@ -336,8 +336,24 @@ describe("useVaultTree — superseded reads never land (#334)", () => {
     const { result } = renderHook(() => useVaultTree("all"));
 
     await waitFor(() => expect(result.current.loadingTree).toBe(false));
-    expect(result.current.modifiedNotesError).not.toBeNull();
+    expect(result.current.modifiedNotesError).toBe("boom");
     expect(result.current.modifiedNotes).toEqual([]);
+  });
+
+  it("says the server could not be reached, never the browser's own words (#845)", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    );
+
+    const { result } = renderHook(() => useVaultTree("all"));
+
+    await waitFor(() => expect(result.current.loadingTree).toBe(false));
+    expect(result.current.treeError).toBe(
+      "Could not reach the Hatchdoor server. It may be restarting. Your notes are untouched.",
+    );
+    expect(result.current.modifiedNotesError).toBe(
+      "Could not check for changed notes.",
+    );
   });
 
   it("names the Vaults a partial tree read left out", async () => {

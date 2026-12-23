@@ -1,5 +1,5 @@
 import { apiFetch, withAccessToken } from "../api/api";
-import { readErrorMessage } from "../api/apiError";
+import { readErrorMessage, SERVER_UNREACHABLE } from "../api/apiError";
 import type {
   VaultDiscoveryResponse,
   VaultId,
@@ -205,7 +205,7 @@ async function readDiscovery(): Promise<VaultDiscoveryResponse> {
   } catch {
     // Offline, a server mid-restart, or a timed-out request: the browser's
     // own wording ("Failed to fetch", "Load failed") names none of them.
-    throw new Error("Could not reach the Hatchdoor server.");
+    throw new Error(SERVER_UNREACHABLE);
   }
   if (!res.ok) {
     throw new Error(await readErrorMessage(res, "Failed loading Vaults"));

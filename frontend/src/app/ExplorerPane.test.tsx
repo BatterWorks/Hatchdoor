@@ -1591,6 +1591,21 @@ describe("Changed on disk tells a failed read apart from a quiet one (#334)", ()
 describe("Explorer tree tells the truth about a partial read (#334)", () => {
   afterEach(cleanup);
 
+  it("offers Try again under a tree that could not be read (#845)", () => {
+    const props = renderPane({
+      vaults: THREE_VAULTS,
+      scope: THREE_VAULTS[0].vault_id,
+      tree: null,
+      treeError: "Could not reach the Hatchdoor server.",
+    });
+
+    expect(
+      screen.getByText("Could not reach the Hatchdoor server."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(props.onRefreshTree).toHaveBeenCalledTimes(1);
+  });
+
   it("names the Vaults the tree read left out in a trailing line under a narrowed tree", () => {
     renderPane({
       vaults: THREE_VAULTS,

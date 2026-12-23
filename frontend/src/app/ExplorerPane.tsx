@@ -800,9 +800,10 @@ export function ExplorerPane({
         {showTreeSkeleton ? <ExplorerSkeleton /> : null}
         {!showTreeSkeleton && !loadingTree && treeError && !tree ? (
           <StateBlock
+            tone="error"
             title="Explorer Unavailable"
             description={treeError}
-            actionLabel="Retry"
+            actionLabel="Try again"
             onAction={onRefreshTree}
           />
         ) : null}

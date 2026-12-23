@@ -2,8 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { type Simulation } from "d3-force";
 
-import { apiFetch } from "../../api/api";
-import { readErrorMessage } from "../../api/apiError";
+import { ReadFailure, readJson } from "../../api/apiError";
 import { type VaultSlotState } from "../../app/vaultSlotLogic";
 import { useVaultScope } from "../../hooks/useVaultScope";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
@@ -262,7 +261,7 @@ export function GraphPage() {
   const [vaultGraphs, setVaultGraphs] = useState<VaultGraph[] | null>(null);
   const [participants, setParticipants] = useState<VaultParticipant[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReadFailure | null>(null);
   const [allTags, setAllTags] = useState<string[]>([]);
   const [activeTags, setActiveTags] = useState<Set<string>>(new Set());
   const [nodeCount, setNodeCount] = useState(0);
@@ -360,15 +359,11 @@ export function GraphPage() {
         setError(null);
       }
       try {
-        const res = await apiFetch(
+        const projection = await readJson<VaultReadProjection<VaultGraph[]>>(
           `/api/v1/vaults/${encodeURIComponent(scope)}/graph`,
+          "Graph fetch failed",
           { signal },
         );
-        if (!res.ok)
-          throw new Error(await readErrorMessage(res, "Graph fetch failed"));
-        const projection = (await res.json()) as VaultReadProjection<
-          VaultGraph[]
-        >;
         if (!isCurrent()) return;
 
         loadedRevisionRef.current = projection.collection_revision;
@@ -394,8 +389,14 @@ export function GraphPage() {
         // A background refresh that fails keeps the graph already on screen:
         // the next revision retries, and replacing a working picture with an
         // error block for a transient miss is worse than a moment's lag.
-        if (isCurrent() && !background)
-          setError(err instanceof Error ? err.message : "Failed to load graph");
+        // With no graph on screen it is the page's only answer: it has
+        // superseded the first read, whose own failure went unsaid (#845).
+        if (isCurrent() && (!background || loadedRevisionRef.current === null))
+          setError(
+            err instanceof ReadFailure
+              ? err
+              : new ReadFailure("Failed to load graph"),
+          );
       } finally {
         if (isCurrent()) setLoading(false);
       }
@@ -414,6 +415,12 @@ export function GraphPage() {
     loadInFlightRef.current = running;
     return () => controller.abort();
   }, [loadGraph]);
+
+  const tryAgain = () => {
+    const controller = scopeControllerRef.current;
+    if (!controller || controller.signal.aborted) return;
+    loadInFlightRef.current = loadGraph(controller.signal, false);
+  };
 
   useEffect(() => {
     if (collectionRevision === null) return;
@@ -1650,17 +1657,20 @@ export function GraphPage() {
 
         <div className="graph-header-row">
           <h1 className="graph-title">Graph</h1>
-          <div className="graph-meta-strip">
-            <span className="graph-meta-item">
-              <span className="graph-meta-num">{nodeCount}</span>
-              <span className="graph-meta-lbl">nodes</span>
-            </span>
-            <span className="graph-meta-sep" />
-            <span className="graph-meta-item">
-              <span className="graph-meta-num">{edgeCount}</span>
-              <span className="graph-meta-lbl">edges</span>
-            </span>
-          </div>
+          {/* A graph that could not be read has no counts, not zero (#845). */}
+          {error && !vaultGraphs ? null : (
+            <div className="graph-meta-strip">
+              <span className="graph-meta-item">
+                <span className="graph-meta-num">{nodeCount}</span>
+                <span className="graph-meta-lbl">nodes</span>
+              </span>
+              <span className="graph-meta-sep" />
+              <span className="graph-meta-item">
+                <span className="graph-meta-num">{edgeCount}</span>
+                <span className="graph-meta-lbl">edges</span>
+              </span>
+            </div>
+          )}
 
           {allTags.length > 0 && (
             <button
@@ -1753,8 +1763,11 @@ export function GraphPage() {
         {!effectiveLoading && (error || !vaultGraphs) && (
           <div className="graph-overlay">
             <StateBlock
+              tone="error"
               title="Graph Unavailable"
-              description={error ?? "Could not load graph data."}
+              description={error?.message ?? "Could not load graph data."}
+              actionLabel={error?.retryable === false ? undefined : "Try again"}
+              onAction={tryAgain}
             />
           </div>
         )}

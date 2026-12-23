@@ -254,6 +254,107 @@ describe("deriveVaultSlot", () => {
     });
   });
 
+  describe("a Vault whose folder is not there (#845)", () => {
+    const missing = (overrides: Partial<VaultSummary>): VaultSummary => ({
+      ...unavailableVault("Alpha"),
+      activation_error: {
+        code: "vault_path_unavailable",
+        message:
+          "Vault path '/srv/notes' is unavailable: No such file or directory (os error 2)",
+        retryable: true,
+      },
+      ...overrides,
+    });
+    const gitSource = {
+      branch: "main",
+      mode: "two_way" as const,
+      poll_interval_secs: 300,
+    };
+
+    it("names the folder and what to check", () => {
+      const vault = missing({ source: { type: "local", path: "/srv/notes" } });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        word: "unavailable",
+        sentence:
+          "Hatchdoor can't find this Vault's folder: /srv/notes. Check that it still exists and that the server can reach it, then press Try again.",
+      });
+    });
+
+    it("names the subfolder an existing Git checkout keeps its notes in", () => {
+      const vault = missing({
+        source: {
+          ...gitSource,
+          type: "existing_git",
+          repository_path: "/srv/repo/",
+          vault_subdirectory: "notes",
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: expect.stringContaining(
+          "can't find this Vault's folder: /srv/repo/notes. Check",
+        ),
+      });
+    });
+
+    it("says a Git Vault that was never cloned is not downloaded yet", () => {
+      const vault = missing({
+        source: {
+          ...gitSource,
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+        },
+        git: "unavailable",
+        git_error: {
+          code: "managed_git_remote_unreachable",
+          message: "remote unreachable",
+          retryable: true,
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        word: "unavailable",
+        sentence:
+          "This Vault's notes haven't been downloaded from Git yet. Check its Git address and sign-in, then press Try again.",
+      });
+    });
+
+    it("keeps the server's message for a path holding a null byte", () => {
+      const message = "Vault path '/srv/no\\0tes' contains a null byte";
+      const vault = missing({
+        source: { type: "local", path: "/srv/notes" },
+        activation_error: {
+          code: "vault_path_unavailable",
+          message,
+          retryable: false,
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: message,
+      });
+    });
+
+    it("keeps the server's message for a code with no wording here", () => {
+      const message = "Vault path '/srv/notes' is not a directory";
+      const vault = missing({
+        source: { type: "local", path: "/srv/notes" },
+        activation_error: {
+          code: "vault_path_not_directory",
+          message,
+          retryable: false,
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: message,
+      });
+    });
+
+    it("names no folder to a demo's reader", () => {
+      const vault = missing({ source: { type: "local", path: "/srv/notes" } });
+      expect(deriveVaultSlot(vault, undefined, true)).toMatchObject({
+        sentence: "This Vault should be answering and is not.",
+      });
+    });
+  });
+
   it("ranks unavailable above every other condition", () => {
     const vault: VaultSummary = {
       ...conflictVault("Alpha"),

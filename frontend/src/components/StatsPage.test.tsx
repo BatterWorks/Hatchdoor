@@ -1,10 +1,21 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StatsPage } from "./StatsPage";
 import { VAULT_SCOPE_KEY } from "../app/constants";
-import { discoveryResponse, healthyVault } from "../test/fixtures/vaults";
+import {
+  discoveryResponse,
+  EIGHT_VAULTS,
+  healthyVault,
+  unavailableVault,
+} from "../test/fixtures/vaults";
 import type {
   CreatedDateStatus,
   MonthActivity,
@@ -218,6 +229,139 @@ describe("StatsPage honours Vault scope (#102)", () => {
     await waitFor(() => expect(screen.getByText("11")).toBeTruthy());
     expect(screen.getByText(/This Vault is not available\./)).toBeTruthy();
     expect(screen.queryByText("22")).toBeNull();
+  });
+});
+
+describe("Statistics while the server or a Vault is away (#845)", () => {
+  const AWAY =
+    "Could not reach the Hatchdoor server. It may be restarting. Your notes are untouched.";
+
+  /** Discovery answers; each `stats/detail` read asks `detail` what to do. */
+  function mockDetails(
+    vaults: VaultSummary[],
+    detail: (vaultId: string) => Response,
+  ) {
+    return vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const read = /\/vaults\/([^/]+)\/stats\/detail/.exec(url);
+        if (read) return detail(decodeURIComponent(read[1]));
+        if (url.endsWith("/api/v1/vaults")) {
+          return jsonResponse(discoveryResponse(vaults, false));
+        }
+        return jsonResponse({ data: [], partial: false, participants: [] });
+      });
+  }
+
+  const answered = (vaultId: string, notes: number) =>
+    jsonResponse({
+      vault_id: vaultId,
+      vault_name: "",
+      stats: statsWithNoteCount(notes),
+    });
+
+  it("says so once for eight Vaults, and loads them on Try again", async () => {
+    let away = true;
+    mockDetails(EIGHT_VAULTS, (vaultId) => {
+      if (away) throw new TypeError("Failed to fetch");
+      return answered(vaultId, 7);
+    });
+    renderStats();
+
+    expect(await screen.findAllByText(AWAY)).toHaveLength(1);
+    expect(screen.queryByText(/Failed to fetch/)).not.toBeInTheDocument();
+    expect(screen.queryByText("Vault One")).not.toBeInTheDocument();
+
+    away = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findAllByText("7")).toHaveLength(8);
+    expect(screen.queryByText(AWAY)).not.toBeInTheDocument();
+  });
+
+  it("keeps the Vaults that answered before the server went away", async () => {
+    mockDetails([FIRST, SECOND], (vaultId) => {
+      if (vaultId === SECOND.vault_id) throw new TypeError("Failed to fetch");
+      return answered(vaultId, 41);
+    });
+    renderStats();
+
+    expect(await screen.findByText("41")).toBeInTheDocument();
+    expect(screen.getAllByText(AWAY)).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Try again" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says a missing folder in the words of the Vault's own condition", async () => {
+    const missing: VaultSummary = {
+      ...unavailableVault("Gone"),
+      source: { type: "local", path: "/srv/notes" },
+      activation_error: {
+        code: "vault_path_unavailable",
+        message: "Vault path '/srv/notes' is unavailable: (os error 2)",
+        retryable: true,
+      },
+    };
+    let gone = true;
+    mockDetails([FIRST, missing], (vaultId) =>
+      gone && vaultId === missing.vault_id
+        ? jsonResponse(
+            {
+              code: "vault_unavailable",
+              message:
+                "Vault is unavailable: Vault path '/srv/notes' is unavailable: (os error 2)",
+              retryable: true,
+            },
+            503,
+          )
+        : answered(vaultId, 41),
+    );
+    renderStats();
+
+    expect(
+      await screen.findByText(
+        "Hatchdoor can't find this Vault's folder: /srv/notes. Check that it still exists and that the server can reach it, then press Try again.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/os error/)).not.toBeInTheDocument();
+
+    gone = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findAllByText("41")).toHaveLength(2);
+  });
+
+  it("offers no Try again where the server says it cannot help", async () => {
+    mockDetails([FIRST, SECOND], (vaultId) =>
+      vaultId === SECOND.vault_id
+        ? jsonResponse(
+            {
+              code: "vault_scan_config_invalid",
+              message: "Bad pattern.",
+              retryable: false,
+            },
+            500,
+          )
+        : answered(vaultId, 41),
+    );
+    renderStats();
+
+    expect(await screen.findByText("Bad pattern.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Try again" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("says so when the Vault list itself could not be read", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    );
+    renderStats();
+
+    expect(await screen.findAllByText(AWAY)).toHaveLength(1);
+    expect(
+      screen.getByRole("button", { name: "Try again" }),
+    ).toBeInTheDocument();
   });
 });
 

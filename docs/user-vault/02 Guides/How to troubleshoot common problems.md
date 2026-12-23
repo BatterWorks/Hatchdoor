@@ -46,6 +46,8 @@ The browser could not get the list of Vaults from the server: it is offline, the
 
 Fix: check that Hatchdoor is running (`docker compose ps`) and reachable from this device, then press **Try again**. The app also recovers by itself when its live connection to the server comes back.
 
+When the server goes away while the app is open, the page you are on says **Could not reach the Hatchdoor server** and offers **Try again**. Settings then shows no counts, because it could not ask, and **Changed on disk** says it could not check. Nothing is lost: press **Try again** once the server is back.
+
 ## The browser asks for a token you don't have
 
 The browser asks for the web token, the password that protects Hatchdoor in the browser. You did not choose it: Hatchdoor made it on the first start, and you pasted it into `.env`. It is the value after `HATCHDOOR_WEB_BEARER_TOKEN=` in the `.env` file next to your `compose.yaml`. [[Install Hatchdoor with Docker Compose#Where do I find my token?]] has the details, including how to set a new one if it is lost.
@@ -158,7 +160,9 @@ Hatchdoor runs as its own restricted user, number `65532`, not as you. Your note
 
 In detail: `local_content` reports `unavailable` with an error code of `vault_path_unreadable` or `vault_path_unavailable`, and the message includes the system's own error, such as `Permission denied (os error 13)`. Give user `65532` access to the folder, for example with `chown` or `chmod` on Linux, as in step 3 of [[Install Hatchdoor with Docker Compose]], then press **Try again** on the Vault's page. If you don't, Hatchdoor looks at the folder again by itself within a minute.
 
-If the message says `No such file or directory (os error 2)` instead, the folder is not there at all, as seen from inside the container: it was moved or renamed, or the mount in `compose.yaml` no longer points at it. If the folder was moved, put it back and press **Try again**, or wait a minute for Hatchdoor to find it. If the mount is wrong, fix it in `compose.yaml` and run `docker compose up -d`, because a running container cannot see a new mount. While the folder is missing, the Vault shows nothing, not even notes Hatchdoor read before it went away.
+If the Vault's page says **Hatchdoor can't find this Vault's folder** and names the folder, it is not there at all, as seen from inside the container. An agent reads the same problem as `No such file or directory (os error 2)`. Either the folder was moved or renamed, or the mount in `compose.yaml` no longer points at it. If the folder was moved, put it back and press **Try again**, or wait a minute for Hatchdoor to find it. If the mount is wrong, fix it in `compose.yaml` and run `docker compose up -d`, because a running container cannot see a new mount. While the folder is missing, the Vault shows nothing, not even notes Hatchdoor read before it went away.
+
+If the page says **This Vault's notes haven't been downloaded from Git yet**, there is no folder to fix: Hatchdoor makes that folder itself with the first download. See [[#Git sync is failing]] for what stops it.
 
 If you can read and search notes but the edit controls are missing, `local_content` reports `read_only`: user `65532` can read the folder but not write to it. That is a read-only Vault and not an error. Give that user write access the same way if you want to edit. The edit controls come back within a minute, and a folder made read-only while Hatchdoor runs turns read-only on screen just as quickly.
 

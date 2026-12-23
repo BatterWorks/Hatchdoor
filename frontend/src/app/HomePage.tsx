@@ -41,6 +41,7 @@ export function HomePage({
   scope,
   noteCounts,
   modifiedNotes,
+  modifiedNotesError = null,
   recentNotes,
   writeEnabled,
   onNewNote,
@@ -51,6 +52,9 @@ export function HomePage({
   scope: VaultScope;
   noteCounts: Record<VaultId, number | undefined>;
   modifiedNotes: ModifiedNote[];
+  /** The changed-notes read failed, in words to show: an empty list then
+   * says nothing about the disk (#845). */
+  modifiedNotesError?: string | null;
   recentNotes: RecentNote[];
   writeEnabled: boolean;
   onNewNote: () => void;
@@ -142,6 +146,7 @@ export function HomePage({
             vaults={vaults}
             scope={scope}
             empty="Nothing has changed on disk yet."
+            error={modifiedNotesError}
           />
         ) : null}
         {sections.recentlyViewed ? (
@@ -166,12 +171,15 @@ function HomeList({
   vaults,
   scope,
   empty,
+  error = null,
 }: {
   label: string;
   rows: HomeRow[];
   vaults: VaultSummary[];
   scope: VaultScope;
   empty: string;
+  /** Why the rows could not be read, shown in place of both. */
+  error?: string | null;
 }) {
   // Narrowed to one Vault, every row is from it: the name on each row said
   // nothing and took the width the title needed, most of it on a phone (#844).
@@ -180,9 +188,9 @@ function HomeList({
     vaults.find((vault) => vault.vault_id === vaultId)?.name ?? vaultId;
   return (
     <section className="home-list" aria-label={label}>
-      <SideHead label={label} count={rows.length} />
-      {rows.length === 0 ? (
-        <p className="home-empty">{empty}</p>
+      <SideHead label={label} count={error ? undefined : rows.length} />
+      {error || rows.length === 0 ? (
+        <p className="home-empty">{error ?? empty}</p>
       ) : (
         <ul>
           {rows.slice(0, HOME_ROWS).map((row, index) => (
@@ -203,7 +211,7 @@ function HomeList({
       )}
       {/* The head counts the whole list; say so when fewer rows show, or
           "25" over six rows reads as a fault (#844). */}
-      {rows.length > HOME_ROWS ? (
+      {!error && rows.length > HOME_ROWS ? (
         <p className="home-more">
           The {HOME_ROWS} most recent of {rows.length}.
         </p>

@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { Simulation } from "d3-force";
+import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -133,6 +134,74 @@ describe("GraphPage", () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
+});
+
+describe("GraphPage — the server away (#845)", () => {
+  beforeEach(() => {
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn(() => 1),
+    );
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  // Under StrictMode the re-read for the collection's revision supersedes the
+  // first read, whose failure is then nobody's: the page used to be left with
+  // "Could not load graph data." and no reason.
+  it.each([false, true])(
+    "says so, and draws the graph on Try again (StrictMode: %s)",
+    async (strict) => {
+      let away = true;
+      vi.spyOn(globalThis, "fetch").mockImplementation(
+        async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes("/graph")) {
+            if (away) throw new TypeError("Failed to fetch");
+            return jsonResponse(
+              collectionEnvelope(
+                "all",
+                [graphFor(ONE_VAULT[0], 4)],
+                [participantFor(ONE_VAULT[0], "fresh")],
+              ),
+            );
+          }
+          if (url.endsWith("/api/v1/vaults")) {
+            return jsonResponse(discoveryResponse([...ONE_VAULT]));
+          }
+          return jsonResponse({ data: [] });
+        },
+      );
+      const page = (
+        <MemoryRouter>
+          <GraphPage />
+        </MemoryRouter>
+      );
+      render(strict ? <StrictMode>{page}</StrictMode> : page);
+
+      expect(
+        await screen.findByText(
+          "Could not reach the Hatchdoor server. It may be restarting. Your notes are untouched.",
+        ),
+      ).toBeVisible();
+      // "0 nodes" would claim an empty Vault nobody has counted.
+      expect(screen.queryByText("nodes")).not.toBeInTheDocument();
+
+      away = false;
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+      await waitFor(() =>
+        expect(screen.queryByText("Graph Unavailable")).not.toBeInTheDocument(),
+      );
+      expect(await screen.findByText("Vault · Knowledge Graph")).toBeVisible();
+    },
+  );
 });
 
 describe("GraphPage — all-Vault islands (#143)", () => {
