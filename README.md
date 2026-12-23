@@ -316,9 +316,9 @@ The runtime image is **distroless and rootless**. It is built on
 `gcr.io/distroless/cc-debian13:nonroot`, ships no shell or package manager, and
 runs as an unprivileged `nonroot` user. Hatchdoor also runs unchanged under
 Podman (rootless included), from the same image and tags; swap `docker` /
-`docker compose` for `podman` / `podman compose`. The older `podman-latest` and
-`podman-<version>` tags name the same image and will soon stop receiving new
-versions.
+`docker compose` for `podman` / `podman compose`. The old `podman-latest` and
+`podman-<version>` tags stopped at 2.11.0 and get no new versions: change an
+`image:` line that names one to `battermanz/hatchdoor:latest`.
 
 Docker Compose mounts:
 
