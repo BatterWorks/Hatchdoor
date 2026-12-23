@@ -243,17 +243,7 @@ function NoteWordList({
 
 function PillList({ vaultId, notes }: { vaultId: VaultId; notes: NoteRef[] }) {
   if (notes.length === 0) {
-    return (
-      <p
-        style={{
-          fontFamily: "var(--font-mono)",
-          fontSize: "0.72rem",
-          color: "var(--muted)",
-        }}
-      >
-        None found.
-      </p>
-    );
+    return <p className="stats-none">None found.</p>;
   }
   return (
     <div className="stats-pill-list">
@@ -646,32 +636,12 @@ function VaultStatsReport({
       <div className="stats-two-col">
         <div className="stats-section">
           <SectionHead num="09" title="Orphan Notes" />
-          <p
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: "0.66rem",
-              color: "var(--muted)",
-              marginBottom: "0.65rem",
-              lineHeight: "1.5",
-            }}
-          >
-            No incoming or outgoing links.
-          </p>
+          <p className="stats-section-note">No incoming or outgoing links.</p>
           <PillList vaultId={vaultId} notes={stats.orphan_notes} />
         </div>
         <div className="stats-section">
           <SectionHead num="10" title="Notes with No Tags" />
-          <p
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: "0.66rem",
-              color: "var(--muted)",
-              marginBottom: "0.65rem",
-              lineHeight: "1.5",
-            }}
-          >
-            Missing all tags.
-          </p>
+          <p className="stats-section-note">Missing all tags.</p>
           <PillList vaultId={vaultId} notes={stats.no_tag_notes} />
         </div>
       </div>

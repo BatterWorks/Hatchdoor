@@ -442,6 +442,32 @@
   flex: 1 1 auto;
 }
 
+/* Where the note page puts its save state once the note's own has scrolled
+   away. Empty, it takes no room. */
+.topbar-save-slot {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.topbar-crumb .topbar-save-slot:not(:empty) {
+  margin-left: 1rem;
+}
+
+.topbar-meta-row .topbar-save-slot:not(:empty),
+.topbar-meta-offline {
+  align-self: center;
+  padding-left: 0.6rem;
+}
+
+/* The strip holds the scope, the save state and the contents chip on 390px
+   only if one gives way: the chip keeps its icon and count and drops its
+   words, so the scope's name stays whole. */
+.topbar-meta-row:has(.topbar-save-slot:not(:empty)) .topbar-toc-label,
+.topbar-meta-row:has(.topbar-meta-offline) .topbar-toc-label {
+  display: none;
+}
+
 /* The chip: a glyph and the heading count, set off from the scope control by
    a hairline. Opens the heading sheet below. */
 .topbar-toc-chip {

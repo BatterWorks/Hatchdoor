@@ -464,6 +464,10 @@ export function AppTopbar({
             </>
           ) : null}
           <span className="topbar-crumb-here">{crumbText}</span>
+          {/* Filled by the note page once its own save state has scrolled
+              out of view, so "Saved" or "Not saving" stays on screen deep in
+              a long note (#844, chosen 2026-12-23). */}
+          <span className="topbar-save-slot" id="topbar-save-slot" />
           {!isOnline && (
             <span style={{ marginLeft: "0.5rem" }}>
               <StatusBadge tone="error" text="Offline" />
@@ -707,6 +711,13 @@ export function AppTopbar({
             ) : (
               <span className="topbar-meta-spacer" aria-hidden="true" />
             )}
+            {/* A phone has no breadcrumb to say it in (#844). */}
+            {!isOnline ? (
+              <span className="topbar-meta-offline">
+                <StatusBadge tone="error" text="Offline" />
+              </span>
+            ) : null}
+            <span className="topbar-save-slot" id="topbar-save-slot-phone" />
             {showTocChip ? (
               <button
                 type="button"

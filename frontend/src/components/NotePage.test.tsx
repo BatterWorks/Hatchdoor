@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { act } from "react";
 import { EditorView } from "@codemirror/view";
@@ -163,6 +164,38 @@ describe("NotePage saves through every Vault condition (#372)", () => {
     expect(screen.queryByText("Not saving")).not.toBeInTheDocument();
     expect(screen.queryByText(/Edits aren.t saving/)).not.toBeInTheDocument();
     await saveFromSourceMode(saved);
+  });
+
+  it("asks in its own dialog when Source is cancelled with unsaved text (#844)", async () => {
+    const vault = syncStoppedVault("Beta");
+    const saved = serveWritable(vault.vault_id);
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    renderNote(vault.vault_id, { vaults: [vault] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByRole("textbox"), {
+      target: { value: "Body, edited." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Unsaved changes",
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    // Stay keeps Source open with the text in it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
+    expect(screen.getByRole("textbox")).toHaveValue("Body, edited.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".note-editor-textarea")).toBeNull(),
+    );
+    expect(saved).toHaveLength(0);
+    confirmSpy.mockRestore();
   });
 
   it("saves a note in a Vault whose sync stopped on files changed by hand, with no notice", async () => {
@@ -1966,7 +1999,7 @@ describe("NotePage reading chrome (#530)", () => {
     );
   });
 
-  it("keeps one label on the view toggle and presses it in the Reading view (#844)", async () => {
+  it("names all three views in one switch and presses the one showing (#844)", async () => {
     const vaultId = "vault-1";
     mockNote(vaultId, async () =>
       jsonResponse({ vault_id: vaultId, results: [] }),
@@ -1974,16 +2007,31 @@ describe("NotePage reading chrome (#530)", () => {
 
     renderNote(vaultId);
 
-    const toggle = await screen.findByRole("button", { name: "Reading" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
-    fireEvent.click(toggle);
+    const group = await screen.findByRole("group", { name: "View" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Editing", "Reading", "Source"]);
+    const editing = within(group).getByRole("button", { name: "Editing" });
+    const reading = within(group).getByRole("button", { name: "Reading" });
+    expect(editing).toHaveAttribute("aria-pressed", "true");
+    expect(reading).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(reading);
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Reading" })).toHaveAttribute(
-        "aria-pressed",
-        "true",
-      ),
+      expect(reading).toHaveAttribute("aria-pressed", "true"),
     );
-    expect(screen.queryByRole("button", { name: "Editing" })).toBeNull();
+    expect(editing).toHaveAttribute("aria-pressed", "false");
+
+    // Pressing the view that is showing keeps it: it used to flip back.
+    fireEvent.click(reading);
+    expect(reading).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(editing);
+    await waitFor(() =>
+      expect(editing).toHaveAttribute("aria-pressed", "true"),
+    );
   });
 
   it("leaves the shortcut hint off the Source button on a phone", async () => {

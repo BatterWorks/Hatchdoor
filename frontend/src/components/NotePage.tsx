@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import {
   useCallback,
   useEffect,
@@ -65,6 +66,7 @@ import { NoteEditor, type UploadedAttachment } from "./NoteEditor";
 import type { NoteCandidate } from "../lib/noteCandidates";
 import { refreshVaultCollection } from "../vaults";
 import { linkStyleOf, noteLinkText } from "./note-page/linkStyle";
+import { LeaveDialog, LeaveGuard } from "../app/LeaveGuard";
 import { NoteSkeleton, StateBlock, StatusBadge, UiButton } from "./ui";
 import { SaveState } from "./note-page/SaveState";
 import {
@@ -152,6 +154,17 @@ type DraftTarget = {
  */
 function isCoarsePointer(): boolean {
   return window.matchMedia?.("(pointer: coarse)").matches ?? false;
+}
+
+const SOURCE_UNSAVED_MESSAGE =
+  "This note has text in Source that is not saved yet.";
+
+/** The folder a note sits in, with " / " between its parts; empty at a
+ * Vault's top. */
+function noteFolderOf(relativePath: string): string {
+  const parts = relativePath.split("/");
+  parts.pop();
+  return parts.join(" / ");
 }
 
 /** How long after each failed save the page sends the edit again by itself. */
@@ -345,12 +358,28 @@ export function NotePage({
   const [readingView, setReadingView] = useState<boolean>(
     () => safeGetItem(READING_VIEW_KEY) === "1",
   );
-  const toggleReadingView = useCallback(() => {
-    setReadingView((prev) => {
-      safeSetItem(READING_VIEW_KEY, prev ? "0" : "1");
-      return !prev;
-    });
+  const chooseReadingView = useCallback((reading: boolean) => {
+    safeSetItem(READING_VIEW_KEY, reading ? "1" : "0");
+    setReadingView(reading);
   }, []);
+  const [askLeaveSource, setAskLeaveSource] = useState(false);
+  // The row with the save state and the view switch, watched so the top bar
+  // can take over the save state once the row has scrolled out of view.
+  const [inlineActionsEl, setInlineActionsEl] = useState<HTMLElement | null>(
+    null,
+  );
+  const [saveStateAway, setSaveStateAway] = useState(false);
+  useEffect(() => {
+    if (!inlineActionsEl || typeof IntersectionObserver === "undefined") {
+      setSaveStateAway(false);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) =>
+      setSaveStateAway(!entry.isIntersecting),
+    );
+    observer.observe(inlineActionsEl);
+    return () => observer.disconnect();
+  }, [inlineActionsEl]);
   const [editorSearchHits, setEditorSearchHits] = useState(0);
   const [saving, setSaving] = useState(false);
   // The phone remembers its own answer (#530): a grid opened once on a wide
@@ -1835,15 +1864,34 @@ export function NotePage({
     );
   }
 
+  const sourceDirty = isEditing && draftContent !== note.content;
+  // The top bar's place for the save state: beside the note's name on a wide
+  // screen, in the strip under the bar on a phone.
+  const saveStateSlot =
+    saveStateAway && writeEnabled && !isEditing
+      ? document.getElementById(
+          isMobile ? "topbar-save-slot-phone" : "topbar-save-slot",
+        )
+      : null;
+
   const handleCancelEditing = () => {
-    const isDirty = draftContent !== note.content;
-    if (
-      isDirty &&
-      !window.confirm("Discard your unsaved draft for this note?")
-    ) {
+    // The app's own question, with a way to save: the browser's box could
+    // only discard or stay (#844).
+    if (draftContent !== note.content) {
+      setAskLeaveSource(true);
       return;
     }
+    discardEditing();
+  };
 
+  /** Drops what Source holds for this note, so it cannot come back later as
+   * a restored draft and be saved on its own. */
+  const dropSourceDraft = () => {
+    cancelDraftWrite();
+    clearNoteDraft(vaultId, note.relative_path);
+  };
+
+  const discardEditing = () => {
     cancelDraftWrite();
     clearNoteDraft(vaultId, note.relative_path);
     setDraftContent(note.content);
@@ -1913,7 +1961,7 @@ export function NotePage({
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
     setSaving(true);
     setEditorError(null);
     // Everything after the round trip describes this note. If the user has
@@ -1930,7 +1978,7 @@ export function NotePage({
       );
       clearNoteDraft(vaultId, note.relative_path, draftContent);
       if (savedKey !== currentNoteKeyRef.current) {
-        return;
+        return true;
       }
       cancelDraftWrite();
       autosave.discard();
@@ -1958,16 +2006,17 @@ export function NotePage({
       );
       await loadNote(false);
       await loadNoteLinks();
+      return true;
     } catch (saveError) {
       if (onDemoRefusal?.(saveError)) {
         if (savedKey !== currentNoteKeyRef.current) {
-          return;
+          return false;
         }
         setIsEditing(false);
         setInlineDirty(false);
       } else if (savedKey !== currentNoteKeyRef.current) {
         // The draft for the note that failed is still in its store.
-        return;
+        return false;
       } else if (isNoteMovedError(saveError)) {
         // Nothing was written. The draft stays filed under this note's path
         // and comes back when the note is opened at its new address (#627).
@@ -2010,6 +2059,7 @@ export function NotePage({
       } else {
         setEditorError("Failed saving note.");
       }
+      return false;
     } finally {
       setSaving(false);
       setLoading(false);
@@ -2128,7 +2178,58 @@ export function NotePage({
 
   return (
     <div className="note-page-layout" data-note-width={noteWidth}>
+      <LeaveGuard
+        when={sourceDirty}
+        message={SOURCE_UNSAVED_MESSAGE}
+        onSave={handleSave}
+        onDiscard={dropSourceDraft}
+      />
+      {askLeaveSource ? (
+        <LeaveDialog
+          message={SOURCE_UNSAVED_MESSAGE}
+          saving={saving}
+          onStay={() => setAskLeaveSource(false)}
+          onLeave={() => {
+            setAskLeaveSource(false);
+            discardEditing();
+          }}
+          onSave={() => {
+            // Closed first: a save that fails says why in the editor, and
+            // the question would cover it.
+            setAskLeaveSource(false);
+            void handleSave();
+          }}
+        />
+      ) : null}
+      {saveStateSlot
+        ? createPortal(
+            <SaveState
+              status={autosave.status}
+              savedAt={autosave.savedAt}
+              unsaved={inlineDirty}
+            />,
+            saveStateSlot,
+          )
+        : null}
       <article className="note-content" data-tail={tailArmed}>
+        {/* On a phone the top bar's breadcrumb is hidden, and nothing else
+            said which Vault and folder the note is in (#844, chosen
+            2026-12-23). */}
+        {isMobile ? (
+          <p className="note-page-place">
+            {vaultName ? <span>{vaultName}</span> : null}
+            {vaultName && noteFolderOf(note.relative_path) ? (
+              <span className="note-page-place-sep" aria-hidden="true">
+                /
+              </span>
+            ) : null}
+            {noteFolderOf(note.relative_path) ? (
+              <span className="note-page-place-here">
+                {noteFolderOf(note.relative_path)}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
         <div className="note-page-heading">
           <h2 className="note-page-title">{note.title}</h2>
         </div>
@@ -2257,37 +2358,52 @@ export function NotePage({
             // wrapped around them.
             actions={
               writeEnabled ? (
-                <div className="note-inline-actions">
+                <div className="note-inline-actions" ref={setInlineActionsEl}>
                   <SaveState
                     status={autosave.status}
                     savedAt={autosave.savedAt}
                     unsaved={inlineDirty}
                   />
-                  {/* One label, pressed while it is on. It used to name the
-                      view a press would lead to, so in the Reading view it
-                      read "Editing" and looked pressed, and neither state
-                      said which view was showing (#844). */}
-                  <UiButton
-                    className="close-note note-view-toggle"
-                    aria-pressed={readingView}
-                    onClick={toggleReadingView}
+                  {/* The three views as one joined switch, the one showing
+                      filled. The view a note opens in had no name: there
+                      were two buttons for three states, and neither was lit
+                      while you could type (#844, chosen 2026-12-23). Source
+                      is never the lit one here, since it replaces this row
+                      with its own. */}
+                  <div
+                    className="note-view-switch"
+                    role="group"
+                    aria-label="View"
                   >
-                    Reading
-                  </UiButton>
-                  <UiButton
-                    className="close-note note-edit-button"
-                    onClick={startEditing}
-                  >
-                    Source
-                    {/* Shown only where the key works. With the note
-                        editable in place a click puts the caret in it, and
-                        E then types an "e" into the note (#844). */}
-                    {isMobile || liveEditingEnabled ? null : (
-                      <span className="shortcut-hint" aria-hidden="true">
-                        E
-                      </span>
-                    )}
-                  </UiButton>
+                    <UiButton
+                      className="close-note note-view-toggle"
+                      aria-pressed={!readingView}
+                      onClick={() => chooseReadingView(false)}
+                    >
+                      Editing
+                    </UiButton>
+                    <UiButton
+                      className="close-note note-view-toggle"
+                      aria-pressed={readingView}
+                      onClick={() => chooseReadingView(true)}
+                    >
+                      Reading
+                    </UiButton>
+                    <UiButton
+                      className="close-note note-edit-button"
+                      onClick={startEditing}
+                    >
+                      Source
+                      {/* Shown only where the key works. With the note
+                          editable in place a click puts the caret in it, and
+                          E then types an "e" into the note (#844). */}
+                      {isMobile || liveEditingEnabled ? null : (
+                        <span className="shortcut-hint" aria-hidden="true">
+                          E
+                        </span>
+                      )}
+                    </UiButton>
+                  </div>
                 </div>
               ) : null
             }
@@ -2355,7 +2471,9 @@ export function NotePage({
                 : null
             }
             onChange={setDraftContent}
-            onSave={handleSave}
+            onSave={async () => {
+              await handleSave();
+            }}
             onReload={handleReloadLatest}
             onCancel={handleCancelEditing}
             onUploadAttachment={handleUploadAttachment}

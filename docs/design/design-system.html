@@ -2805,8 +2805,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb">A quote opening with <code>[!kind]</code> takes §13&rsquo;s accent on every line: the same <span class="key">.callout-&lt;kind&gt;</span> rule sets <span class="key">--callout-accent</span>, and the editor draws the 3px spine and the 12% oklab tint from it, line by line. The first line is the title in §13&rsquo;s display face, the kind&rsquo;s name in place of the marker or the text after it, and the marker shows again under the caret. The body lines are the quote&rsquo;s italic serif. Folds are not drawn and a <code>[!quote]</code> keeps this treatment rather than the pullquote, since the lines stay editable prose.</p>
       <div class="tag-row"><span class="key">.live-editor-callout</span><span class="key">.live-editor-callout-title</span><span class="key">.live-editor-callout-body</span><span class="key">.live-editor-callout-last</span><span class="key">.live-editor-callout-kind</span></div>
 
-      <h3 class="doc-sub">The view toggle</h3>
-      <p class="blurb">Above the note, beside the save badge: <b>Reading</b> switches to the rendered page and reads <b>Editing</b> there, a <code>.close-note</code> button like <b>Source</b> next to it, with <code>aria-pressed</code> carrying the state.</p>
+      <h3 class="doc-sub">The view switch</h3>
+      <p class="blurb">Above the note, beside the save badge: <b>Editing</b>, <b>Reading</b> and <b>Source</b> as one joined row of <code>.close-note</code> buttons that share their borders, the same device as the segmented choice in Settings. The view on screen is filled with the accent and carries <code>aria-pressed="true"</code>. Source is never the filled one here, because it replaces this row with its own. Two buttons for three views left the view a note opens in without a name (#844).</p>
+      <div class="tag-row"><span class="key">.note-view-switch</span><span class="key">.note-view-toggle[aria-pressed]</span></div>
     </section>
 
     <section class="doc-section" id="save-state">
@@ -2820,7 +2821,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         <span class="save-state">Saved 14:32</span>
         <span class="save-state is-error">Not saving</span>
       </div>
-      <div class="tag-row"><span class="key">.save-state</span><span class="key">.save-state.is-error</span></div>
+      <p class="blurb"><b>It stays in view.</b> Once the slot has scrolled out of sight the same badge appears in the top bar, beside the note&rsquo;s name, and on a phone in the strip under the bar, where the contents chip drops its words to make room. It leaves again when the slot is back on screen, so the state is never shown twice (#844).</p>
+      <div class="tag-row"><span class="key">.save-state</span><span class="key">.save-state.is-error</span><span class="key">.topbar-save-slot</span></div>
     </section>
 
     <!-- ───────── NOTICES ───────── -->
@@ -2838,7 +2840,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           <div>This note&rsquo;s source and rendered lines don&rsquo;t line up, so inline editing is off here. Use Edit to open source mode.</div>
         </div>
       </div>
-      <div class="tag-row"><span class="key">.write-notice</span><span class="key">.note-editor-notice</span></div>
+      <p class="blurb"><b>A report is a corner card, not a strip.</b> A notice that only reports what just happened (&ldquo;Moved to trash&rdquo;, &ldquo;Tidied on save&rdquo;) floats in the bottom right corner over the page, at most 24rem wide, with <code>--rule-strong</code> and <code>--shadow-float</code>, until it is dismissed. As a strip it pushed the page down and let it jump back. A notice that asks for an action stays a strip in the note (#844).</p>
+      <div class="tag-row"><span class="key">.write-notice</span><span class="key">.write-notice.is-toast</span><span class="key">.note-editor-notice</span></div>
 
       <h3 class="doc-sub">Source-mode tones</h3>
       <p class="blurb">The source editor borrows surfaces that already mean something, and adds no colour of its own (#547). A failed attachment notice takes <span class="key">--err-bg</span> and <span class="key">--err-border</span>. In the conflict view, a line from the version on disk sits on <span class="key">--err-bg</span>, because that version is the one in the way, and a line from the draft sits on the info callout&rsquo;s tint, 12% of <span class="key">--co-info</span> mixed into <span class="key">--paper</span> exactly as &sect;13 mixes a callout. The properties panel, the conflict panel and a hovered autocomplete row fill with <span class="key">--paper-2</span>, the same raised fill a menu row gets. A drop target and a drag-active field are outlined in <span class="key">--hot</span>, like a focused field. The autocomplete list floats on <span class="key">--shadow-float</span>.</p>

@@ -1007,8 +1007,12 @@ function VaultWorkspace({
           the settings response, which demo mode does not serve. */}
       {settingsEnabled ? <UpdateBanner /> : null}
 
+      {/* A report of what just happened ("Moved to trash", "Tidied on
+          save"), so it floats in the bottom corner: as a strip above the
+          page it pushed everything down, and back up when dismissed (#844,
+          chosen 2026-12-23). Warnings that need an action stay in the note. */}
       {visibleWriteWarnings.length > 0 || writeNotice ? (
-        <div className="write-notice" role="status">
+        <div className="write-notice is-toast" role="status">
           <div className="write-notice-messages">
             {visibleWriteWarnings.map((warning) => (
               <span key={warning}>{warning}</span>

@@ -320,6 +320,22 @@
   padding-top: 0.3rem;
 }
 
+/* One line under a section's heading that says what its list holds. It was
+   an inline style, which no phone rule could reach (#844). */
+.stats-section-note {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  color: var(--muted);
+  margin-bottom: 0.65rem;
+  line-height: 1.5;
+}
+
+.stats-none {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
 .stats-activity-meta span {
   font-family: var(--font-mono);
   font-size: 0.66rem;

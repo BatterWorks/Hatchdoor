@@ -440,9 +440,6 @@ export function NoteEditor({
         </div>
       )}
       <div className="note-editor-toolbar">
-        {unsaved && !saving ? (
-          <span className="save-state note-editor-unsaved">Unsaved</span>
-        ) : null}
         {/* Lit once there is something to save, so Save and Cancel no longer
             look alike at the moment the choice matters (#844). */}
         <UiButton
@@ -470,6 +467,10 @@ export function NoteEditor({
         >
           Cancel
         </UiButton>
+        {/* After the buttons, so they do not move when it appears (#844). */}
+        {unsaved && !saving ? (
+          <span className="save-state note-editor-unsaved">Unsaved</span>
+        ) : null}
         <span className="note-editor-hint" aria-hidden="true">
           <ShortcutKeys keys="S" /> to save · [[ to link
         </span>

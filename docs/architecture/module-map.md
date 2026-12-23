@@ -4603,6 +4603,7 @@ boundaries are currently documentation-enforced.
 - `frontend/src/app/AppTopbar.tsx`
 - `frontend/src/app/ExplorerPane.tsx`
 - `frontend/src/app/HomePage.tsx`
+- `frontend/src/app/LeaveGuard.tsx`
 - `frontend/src/app/pageTitle.ts`
 - `frontend/src/app/vaultSlot.tsx`
 - `frontend/src/app/vaultSlotLogic.ts`
@@ -4617,7 +4618,14 @@ boundaries are currently documentation-enforced.
 
 **Contract and responsibility:** bootstraps React/router/PWA, composes feature
 hooks and routes, owns responsive shell state, navigation, persistent shell
-preferences, topbar actions, and explorer placement. `app/demoAnalytics.ts`
+preferences, topbar actions, and explorer placement. `main.tsx` mounts the app
+under a data router with one catch-all route, because only that kind can hold
+a navigation back; `app/LeaveGuard.tsx` (#844) is the one place that does it.
+A page with unsaved work renders `LeaveGuard` (Settings for unsaved settings,
+the note page for unsaved Source text) and gets the "Save and leave / Leave
+without saving / Stay" dialog on any way out, the browser's Back included.
+Under a router without that ability, as in the unit tests, `LeaveGuard` renders
+nothing. `LeaveDialog` is the same question for a page's own way out. `app/demoAnalytics.ts`
 (ADR-55, #823) is the one place the app loads an outside script: `App.tsx`
 calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
 `/api/v1/demo/analytics` once per page load and adds one deferred Umami

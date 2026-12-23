@@ -23,9 +23,11 @@
   margin: 0 auto;
 }
 
-/* Source and the conflict review are Markdown in a monospace face, and the
-   review sets two versions side by side: they keep the wide column. */
-.note-page-layout:has(.note-editor) {
+/* The conflict review sets two versions side by side and keeps the wide
+   column. Source alone used to take it too, and the title and the contents
+   list jumped 100px apart every time Source opened (#844, chosen
+   2026-12-23): it now stays on the reading column. */
+.note-page-layout:has(.note-editor-conflict) {
   --note-measure: 1120px;
 }
 
@@ -115,7 +117,16 @@
 /* The Source editor's "Unsaved", at the row's left edge, away from the
    buttons it describes so it never pushes them. */
 .note-editor-unsaved {
-  margin-right: auto;
+  align-self: center;
+}
+
+/* Where the buttons sit at the row's right edge (no hint beside them), it
+   takes the left edge instead, so it still never pushes them. */
+@media (pointer: coarse) {
+  .note-editor-unsaved {
+    order: -1;
+    margin-right: auto;
+  }
 }
 
 .note-editor-error {
@@ -1924,7 +1935,50 @@
 
 .note-inline-actions {
   display: inline-flex;
-  gap: 0.4rem;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* Editing, Reading and Source as one joined control: borders shared, the
+   view that is showing filled (the fill is in ui-common.css). */
+.note-view-switch {
+  display: inline-flex;
+}
+
+.note-view-switch .close-note + .close-note {
+  margin-left: -1px;
+}
+
+.note-view-switch .close-note:focus-visible,
+.note-view-switch .close-note[aria-pressed="true"] {
+  position: relative;
+  z-index: 1;
+}
+
+/* A phone's stand-in for the top bar's breadcrumb, in the same type. */
+.note-page-place {
+  margin: 0 0 0.45rem;
+  font-family: var(--font-display);
+  font-variation-settings:
+    "wdth" 96,
+    "wght" 400;
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-page-place-sep {
+  color: var(--tertiary);
+  margin: 0 0.35rem;
+}
+
+.note-page-place-here {
+  color: var(--ink);
+  font-variation-settings:
+    "wdth" 96,
+    "wght" 500;
 }
 
 .note-inline-actions .close-note {
@@ -1980,4 +2034,28 @@
 /* The prompt in an empty note, in the muted ink of every other hint. */
 .live-editor .cm-placeholder {
   color: var(--muted);
+}
+
+/* Links as the Reading view draws them: the note's ink over an accent
+   underline. As accent-coloured text they measured 2.94:1 on the light page,
+   and the same note showed its links two ways (#844, chosen 2026-12-23). */
+.live-editor .cm-atomic-link,
+.live-editor .cm-atomic-wiki-link,
+.live-editor .cm-atomic-link:hover,
+.live-editor .cm-atomic-wiki-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--hot);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
+.live-editor .cm-atomic-wiki-link-missing,
+.live-editor .cm-atomic-wiki-link-unresolved,
+.live-editor .cm-atomic-wiki-link-missing:hover,
+.live-editor .cm-atomic-wiki-link-unresolved:hover {
+  color: var(--muted);
+  text-decoration-style: dotted;
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 1px;
 }

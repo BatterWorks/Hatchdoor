@@ -526,7 +526,33 @@ button.side-head[data-open="true"] .side-caret {
   opacity: 0.5;
 }
 
+/* An unavailable Vault's head, as a link to its Settings page: still muted,
+   since it has no notes to show, but it answers the pointer. */
+a.vault-accordion-head.is-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.vault-accordion-head.is-link .side-label {
+  color: var(--muted);
+}
+
+a.vault-accordion-head.is-link .side-caret {
+  visibility: hidden;
+}
+
+/* A Vault's head answers the pointer as its folders and notes do: it was the
+   one row in the tree that did not (#844). */
 @media (hover: hover) {
+  .vault-accordion-head:hover {
+    background: var(--paper-2);
+  }
+
+  .vault-accordion-head[data-open="true"]:hover {
+    background: var(--hot-soft);
+  }
+
   .vault-accordion-head[aria-disabled="true"]:hover {
     background: transparent;
   }

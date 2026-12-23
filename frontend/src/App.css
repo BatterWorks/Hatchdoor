@@ -37,6 +37,26 @@
   margin-right: 0;
 }
 
+.write-notice.is-toast {
+  position: fixed;
+  z-index: 50;
+  right: 1rem;
+  bottom: calc(1rem + env(safe-area-inset-bottom));
+  max-width: min(24rem, calc(100vw - 2rem));
+  margin: 0;
+  border-color: var(--rule-strong);
+  box-shadow: var(--shadow-float);
+}
+
+/* The × alone was a 22 by 20px target under a thumb. */
+@media (pointer: coarse) {
+  .write-notice-dismiss {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    margin: -0.6rem -0.85rem -0.6rem 0;
+  }
+}
+
 .write-notice-messages {
   display: grid;
   gap: 0.25rem;
@@ -482,6 +502,25 @@ textarea.field-input {
   gap: 0.5rem;
 }
 
+/* The unsaved-changes question sits over a Settings dialog too. */
+.modal-backdrop.leave-dialog {
+  z-index: 1000;
+}
+
+.leave-dialog-message {
+  margin: 0 0 0.9rem;
+  font-size: 0.9rem;
+}
+
+/* Three long labels do not share a 390px row: stacked, each is a full-width
+   target, with the way that changes nothing last. */
+@media (max-width: 640px) {
+  .leave-dialog .modal-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 /* The access token prompt is the dialog and field above, plus two things of
    its own (#547). It sits over everything the app can draw except Help, which
    it links to and which opens above it. */
@@ -500,4 +539,83 @@ textarea.field-input {
   gap: var(--space-3);
   margin: 0;
   font-size: 0.85rem;
+}
+
+/* No text under 12px on a phone (#844, chosen 2026-12-23). The mono labels,
+   counts, badges and button labels were set between 8 and 11.8px, which a
+   390px screen held at arm's length does not carry. One list, so the floor
+   is in one place; desktop keeps every size it had. The `body` in front
+   outranks each label's own rule without `!important`. */
+@media (max-width: 640px) {
+  body .graph-meta-lbl,
+  body .stats-act-month,
+  body .stats-big-count-lbl,
+  body .stats-twin-lbl,
+  body .stats-section-num,
+  body .graph-filter-toggle-label,
+  body .settings-plaque-head,
+  body .stats-metric-label,
+  body .stats-single-lbl,
+  body .stats-sublabel,
+  body .vault-slot-shortfall,
+  body .vault-slot-condition,
+  body .idx,
+  body .theme-menu-hint,
+  body .topbar-toc-label,
+  body .topbar-toc-count,
+  body .settings-index-count,
+  body .settings-index-num,
+  body .settings-vault-paused,
+  body .stats-act-count,
+  body .stats-ranked-rank,
+  body .side-count,
+  body .note-properties-toggle,
+  body .toc-sheet-title,
+  body .note-links-count,
+  body .code-lang,
+  body .search-mode-label,
+  body .home-note-meta,
+  body .settings-index-group,
+  body .settings-sec-num,
+  body .stats-eyebrow,
+  body .stats-note-meta,
+  body .stats-ranked-meta,
+  body .graph-tag-chip,
+  body .callout-title,
+  body .stats-bar-count,
+  body .stats-folder-count,
+  body .home-eyebrow,
+  body .path-sep,
+  body .path-vault,
+  body .pdf-preview-page-count,
+  body .pdf-preview-title,
+  body .field-label,
+  body .result-path-text,
+  body .settings-btn,
+  body .pdf-link-badge,
+  body .ui-button,
+  body .close-note,
+  body .search-group-toggle,
+  body .result-breadcrumb,
+  body .settings-link,
+  body .settings-row-class,
+  body .save-state,
+  body .note-editor-label,
+  body .note-links-list h4,
+  body .note-properties-grid dt,
+  body .note-body th,
+  body .note-body h6,
+  body .note-body figcaption,
+  body .search-mode button,
+  body .stats-page p,
+  body .settings-page code,
+  body .stats-section-note,
+  body .stats-none,
+  body .settings-toggle,
+  body .stats-activity-meta span,
+  body .code-block-head .close-note,
+  body .note-body .pullquote figcaption,
+  body .settings-index-foot .settings-link {
+    font-size: 0.75rem;
+  }
 }

@@ -27,6 +27,8 @@ export function SideHead({
   controls,
   onToggle,
   disabled,
+  linkTo,
+  linkTitle,
   className,
 }: {
   label: string;
@@ -37,6 +39,11 @@ export function SideHead({
   controls?: string;
   onToggle?: () => void;
   disabled?: boolean;
+  /** Where the head leads when it has nothing to unfold. An unavailable
+   * Vault's head was greyed and dead, with the reason and Try again only on
+   * its Settings page (#844, chosen 2026-12-23). */
+  linkTo?: string;
+  linkTitle?: string;
   className?: string;
 }) {
   const inner = (
@@ -56,6 +63,14 @@ export function SideHead({
 
   if (!collapsible) {
     return <div className={classes}>{inner}</div>;
+  }
+
+  if (linkTo) {
+    return (
+      <NavLink className={`${classes} is-link`} to={linkTo} title={linkTitle}>
+        {inner}
+      </NavLink>
+    );
   }
 
   return (
