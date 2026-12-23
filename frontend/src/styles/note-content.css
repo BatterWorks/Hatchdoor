@@ -1416,6 +1416,27 @@
   --atomic-editor-search-bg: var(--highlight);
   --atomic-editor-search-bg-active: var(--highlight-active);
   --atomic-editor-radius: var(--radius-none);
+  /* Outside a code block these colour ordinary text: the library marks
+     `:word:` and the middle of `10:30:45` as a "character", and the code
+     inks are made for the dark code surface, so in the light theme that
+     text was drawn in the paper's own colour and vanished (#844). The code
+     inks come back inside a fenced block, below. */
+  --atomic-editor-hl-keyword: var(--ink);
+  --atomic-editor-hl-string: var(--ink);
+  --atomic-editor-hl-number: var(--ink);
+  --atomic-editor-hl-comment: var(--muted);
+  --atomic-editor-hl-type: var(--ink);
+  --atomic-editor-hl-function: var(--ink);
+  --atomic-editor-hl-property: var(--ink);
+  --atomic-editor-hl-regexp: var(--ink);
+  --atomic-editor-hl-escape: var(--ink);
+  --atomic-editor-hl-tag: var(--ink);
+  --atomic-editor-hl-variable: var(--ink);
+  --atomic-editor-hl-operator: var(--muted);
+  --atomic-editor-hl-invalid: var(--err-fg);
+}
+
+.live-editor .atomic-cm-editor .cm-atomic-fenced-code {
   --atomic-editor-hl-keyword: var(--code-ink);
   --atomic-editor-hl-string: var(--code-ink-soft);
   --atomic-editor-hl-number: var(--code-ink);
@@ -1428,7 +1449,6 @@
   --atomic-editor-hl-tag: var(--code-ink);
   --atomic-editor-hl-variable: var(--code-ink);
   --atomic-editor-hl-operator: var(--code-ink-soft);
-  --atomic-editor-hl-invalid: var(--err-fg);
 }
 
 /* The note pane scrolls, not the editor, so the editor grows with its text. */

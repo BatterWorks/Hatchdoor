@@ -28,7 +28,15 @@ export function describeWriteFailure(error: unknown, fallback: string): string {
   }
   // The server's own sentence for this one names two content hashes, which
   // tell the person nothing (#844).
-  if (error instanceof Error && error.name === "ConflictError") {
+  // Only that one: a name already taken is refused under the same code, and
+  // its sentence ("'x.md' already exists") says what to change. Told apart
+  // by how the server's sentence starts, since it sends one code for both;
+  // anything else is passed on as the server wrote it.
+  if (
+    error instanceof Error &&
+    error.name === "ConflictError" &&
+    error.message.startsWith("note changed since it was read")
+  ) {
     return "This note changed after it was opened, so nothing was done. Close this, look at the note as it is now, then try again.";
   }
   return error instanceof Error ? error.message : fallback;
