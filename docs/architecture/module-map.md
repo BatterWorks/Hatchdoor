@@ -4843,12 +4843,17 @@ error and keeps its count, so a routine reindex changes nothing on screen
 retryable `vault_path_unavailable` that is this app's wording, one for a folder
 that is missing, one for a managed Git Vault never cloned, one while its first clone
 runs (`git: "pending"`) and one for a managed Git Vault kept in a subfolder its
-repository does not have (#867), and for any other activation error the
-server's message (#845). `readFailureSentence` gives a
+repository does not have (#867). Any other activation error, and a managed Git
+Vault kept in no subfolder whose Git is `ready`, gets the server's message
+(#845). `readFailureSentence` gives a
 failed read of such a Vault the same sentence, for Statistics, the note page and
-a Vault's Try again in Settings. `failedOnMissingVault` tells such a failed read
-apart, and `folderMayHaveGone` one that may be a folder the server has not yet
-noticed is gone (#867).
+a Vault's Try again in Settings. It also gives the subfolder sentence to a note
+whose Vault is still listed `active` when Git refused the checkout and the whole
+folder could not be read: a sync reports that on `git` alone, so the slot says
+`sync failed` there. `failedOnMissingFolder` tells both apart from other
+failures, `folderMayHaveGone` finds one that may be a folder the server has not
+yet noticed is gone, and `vaultBehindFailure` picks the Vault record that
+explains a failed read (#867).
 `vaultSlotLogic.ts`'s `noteInSyncConflict` is also imported by Note reading's
 `NotePage.tsx` (ADR-30) to tell whether the open note is on its Vault's
 conflict list; this is a deliberate cross-capability import of one pure
@@ -5095,7 +5100,7 @@ the client and then owned locally.
 
 **Validation:** `vaults/vaultCollection.test.ts`, then the consumer suites
 (`App.*.test.tsx`, `components/graph/GraphPage.test.tsx`,
-`components/StatsPage.test.tsx`,
+`components/StatsPage.test.tsx`, `components/NotePage.test.tsx`,
 `features/settings/VaultSettingsIndex.test.tsx`), then full frontend checks.
 
 ### Frontend API, authentication, and shared wire contracts
@@ -6156,7 +6161,7 @@ generic `onWriteNotice` fallback.
 libraries, shared types/UI, note editing (including its held-draft recovery
 model, #151), and `app/vaultSlotLogic.ts`'s `noteInSyncConflict` (Application
 shell and navigation, ADR-30), `readFailureSentence` (#845),
-`failedOnMissingVault` and `folderMayHaveGone`, and the Vault collection
+`failedOnMissingFolder`, `folderMayHaveGone` and `vaultBehindFailure`, and the Vault collection
 client's `recheckVault` (#867). Undo is the live editor's own (CodeMirror
 history), so the page keeps no document history and no undo listener.
 
@@ -6566,11 +6571,11 @@ Try again, however many Vaults are in scope, above the Vaults that did answer;
 a Vault's own failure stays in its section, in the words of its condition, with
 Try again unless the server says it cannot help, which has the server look at
 that Vault's missing folder before reading again (#867). A Vault that starts or stops
-answering is read again by itself (#845).
+answering, or publishes its first index (#867), is read again by itself (#845).
 
 **Consumed dependencies:** shared API/error/types/UI, `app/vaultSlotLogic.ts`'s
-`readFailureSentence` and `failedOnMissingVault`, `vaults/`'s `recheckVault`,
-and router links.
+`readFailureSentence`, `failedOnMissingFolder` and `vaultBehindFailure`,
+`vaults/`'s `recheckVault`, and router links.
 
 **Coordination paths:** `App.tsx`, `types.ts`, backend stats wire types/handler,
 `app/vaultSlotLogic.ts`, and responsive CSS.

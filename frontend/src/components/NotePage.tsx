@@ -17,10 +17,11 @@ import { asReadFailure, readJson, type ReadFailure } from "../api/apiError";
 import rehypeKatex from "rehype-katex";
 
 import {
-  failedOnMissingVault,
+  failedOnMissingFolder,
   folderMayHaveGone,
   noteInSyncConflict,
   readFailureSentence,
+  vaultBehindFailure,
 } from "../app/vaultSlotLogic";
 import { DEFAULT_NOTE_WIDTH, type NoteWidth } from "../features/settings";
 import { parseFrontmatter, stripVaultNoteLinks } from "../lib/markdown";
@@ -338,10 +339,15 @@ export function NotePage({
   const [note, setNote] = useState<Note | null>(null);
   const [noteLinks, setNoteLinks] = useState<NoteLinks | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<ReadFailure | null>(null);
-  // The Vault as it was when that read failed, and the note whose Vault's
-  // folder the server has been asked to look at since.
-  const [failedVault, setFailedVault] = useState<VaultSummary | undefined>();
+  // The last read's failure, with the note it was of and that note's Vault as
+  // it was then.
+  const [failure, setFailure] = useState<{
+    error: ReadFailure;
+    noteKey: string;
+    vault: VaultSummary | undefined;
+  } | null>(null);
+  const error = failure?.error ?? null;
+  // The note whose Vault's folder the server has been asked to look at.
   const [folderCheckedFor, setFolderCheckedFor] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   // An upload reads the Vault's link style after re-reading the Vault list,
@@ -772,7 +778,7 @@ export function NotePage({
       // Otherwise the failure stays up until this read answers: cleared with
       // no note to show, the page would say the note no longer exists.
       if (hardReload) {
-        setError(null);
+        setFailure(null);
       }
       // Taken before the skeleton clears `note`: reopening the same note after
       // the source editor closes is still a reload of this note (#627).
@@ -788,7 +794,7 @@ export function NotePage({
           "Failed loading note",
         );
         if (noteKey !== currentNoteKeyRef.current) return false;
-        setError(null);
+        setFailure(null);
         // A reload never trades the open note for another one (#627). Only
         // the first read under a key decides which note that is.
         if (!ownNoteOrMoved(json.note, openPath)) {
@@ -814,8 +820,11 @@ export function NotePage({
         return true;
       } catch (err) {
         if (noteKey !== currentNoteKeyRef.current) return false;
-        setFailedVault(latestVaultRef.current);
-        setError(asReadFailure(err, "Unknown note loading error"));
+        setFailure({
+          error: asReadFailure(err, "Unknown note loading error"),
+          noteKey,
+          vault: latestVaultRef.current,
+        });
         return false;
       }
     },
@@ -1999,30 +2008,28 @@ export function NotePage({
     setActiveSearchHitClass(searchHitsRef.current, activeSearchHit);
   }, [activeSearchHit]);
 
-  // The Vault as it is now, or as it was when the read failed if it has come
-  // back since and the note is being read again.
-  const vaultBehindFailure =
-    activeVault?.activation === "unavailable"
-      ? activeVault
-      : (failedVault ?? activeVault);
+  const failedVault = vaultBehindFailure(activeVault, failure?.vault);
 
   // A folder that vanished within the last minute is one the server still
   // lists as there, so its refusal is only the system's own error. The server
   // is asked to look, once for each note opened or tried again, and the page
-  // waits under the skeleton for the answer (#867).
+  // waits under the skeleton for the answer (#867). Only for this note's own
+  // failure: on the first render of the next note, the last one's still stands.
   const folderInDoubt =
     !loading &&
-    error !== null &&
+    failure?.noteKey === noteKey &&
     !note &&
     !demoMode &&
     folderCheckedFor !== noteKey &&
-    folderMayHaveGone(error, vaultBehindFailure);
+    folderMayHaveGone(failure.error, failedVault);
   useEffect(() => {
     const vault = latestVaultRef.current;
     if (!folderInDoubt || !vault) {
       return;
     }
-    void recheckVault(vault).then(() => setFolderCheckedFor(noteKey));
+    void recheckVault(vault).then(() => {
+      if (noteKey === currentNoteKeyRef.current) setFolderCheckedFor(noteKey);
+    });
   }, [folderInDoubt, noteKey]);
 
   // Under the skeleton: with the failure cleared and nothing read yet, the
@@ -2032,12 +2039,8 @@ export function NotePage({
   const tryAgain = async () => {
     setLoading(true);
     setFolderCheckedFor(null);
-    if (
-      error &&
-      vaultBehindFailure &&
-      failedOnMissingVault(error, vaultBehindFailure)
-    ) {
-      await recheckVault(vaultBehindFailure);
+    if (error && failedOnMissingFolder(error, failedVault)) {
+      await recheckVault(failedVault);
       if (noteKey !== currentNoteKeyRef.current) return;
     }
     await loadNote(true);
@@ -2071,7 +2074,7 @@ export function NotePage({
       <StateBlock
         tone="error"
         title="Note Unavailable"
-        description={readFailureSentence(error, vaultBehindFailure, demoMode)}
+        description={readFailureSentence(error, failedVault, demoMode)}
         {...(error.retryable
           ? {
               actionLabel: "Try again",

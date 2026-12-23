@@ -33,7 +33,7 @@ import {
   unavailableVault,
 } from "../test/fixtures/vaults";
 import type { VaultSummary } from "../types";
-import { refreshVaultCollection, useVaultCollection } from "../vaults";
+import { useVaultCollection } from "../vaults";
 import { NotePage } from "./NotePage";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -462,7 +462,8 @@ describe("NotePage read escalation (#141)", () => {
 });
 
 describe("NotePage and a folder the server has to look at again (#867)", () => {
-  const RAW = "failed to read note 'home': No such file (os error 2)";
+  const RAW =
+    "Could not read Vault 1 from '/srv/notes': No such file (os error 2)";
   const SENTENCE = /^Hatchdoor can't find this Vault's folder: \/srv\/notes\./;
   const active = healthyVault("Gone", {
     source: { type: "local", path: "/srv/notes" },
@@ -505,17 +506,18 @@ describe("NotePage and a folder the server has to look at again (#867)", () => {
     );
   }
 
-  /** `folder` is what is on disk; the server reports it as it was when it
-   * last looked, which is `noticed`. */
+  /** `present` is what is on disk; the server lists what it saw when it last
+   * looked, which is `noticed`. Asked to look, it updates that, unless it
+   * `finds` the folder readable while the note still is not. */
   function mockServer({
     present,
     noticed = present,
-    vanishes = true,
+    finds = false,
     demoMode = false,
   }: {
     present: boolean;
     noticed?: boolean;
-    vanishes?: boolean;
+    finds?: boolean;
     demoMode?: boolean;
   }) {
     const server = { present, noticed, posts: [] as string[] };
@@ -527,7 +529,7 @@ describe("NotePage and a folder the server has to look at again (#867)", () => {
             return jsonResponse({ vault_id: active.vault_id, results: [] });
           }
           server.posts.push(url);
-          if (vanishes) server.noticed = server.present;
+          server.noticed = finds || server.present;
           return jsonResponse({}, server.noticed ? 202 : 409);
         }
         if (url.endsWith("/api/v1/vaults")) {
@@ -595,17 +597,105 @@ describe("NotePage and a folder the server has to look at again (#867)", () => {
     const server = mockServer({
       present: false,
       noticed: true,
-      vanishes: false,
+      finds: true,
     });
     renderPage();
 
     expect(await screen.findByText(RAW)).toBeInTheDocument();
-    // Looked at once: its answer moves the revision, which reads the note
-    // again, and that must not ask once more.
+    // Looked at once: the look moves the revision, which reads the note
+    // again, and that read must not ask once more.
+    const reads = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => String(url).endsWith("/notes/home"))
+        .length;
+    const before = reads();
     await act(async () => {
-      await refreshVaultCollection();
+      for (const source of window.__hatchdoorEventSources) {
+        source.emit(
+          "vault-collection-revision",
+          JSON.stringify({ collection_revision: 99 }),
+        );
+      }
     });
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
     expect(server.posts).toHaveLength(1);
+  });
+
+  it("asks nothing of the next note's Vault over the last note's failure", async () => {
+    const other = healthyVault("Other", {
+      source: {
+        type: "managed_git",
+        repository_url: "https://git.example/other.git",
+        mode: "two_way",
+        poll_interval_secs: 300,
+      },
+    });
+    const posts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") posts.push(String(input));
+        return jsonResponse(
+          { code: "vault_read_unavailable", message: RAW, retryable: true },
+          503,
+        );
+      },
+    );
+    render(
+      <MemoryRouter initialEntries={[`/v/${active.vault_id}/n/home`]}>
+        <Link to={`/v/${other.vault_id}/n/home`}>next</Link>
+        <Routes>
+          <Route
+            path="/v/:vaultId/n/:slug"
+            element={
+              <NotePage
+                onActiveNoteChange={vi.fn()}
+                onTagSelect={vi.fn()}
+                propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+                vaultRevision={null}
+                writeEnabled={true}
+                editRequestId={0}
+                vaults={[active, other]}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    expect(posts).toHaveLength(1);
+
+    fireEvent.click(screen.getByText("next"));
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    expect(posts.filter((url) => url.includes(other.vault_id))).toEqual([]);
+  });
+
+  it("does not blame the subfolder for one note that cannot be read", async () => {
+    const message = "failed to read note 'home': Permission denied";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse(
+        { code: "vault_read_unavailable", message, retryable: true },
+        503,
+      ),
+    );
+    const refused = healthyVault("Refused", {
+      source: {
+        type: "managed_git",
+        repository_url: "https://git.example/notes.git",
+        vault_subdirectory: "notes",
+        mode: "pull_only",
+        poll_interval_secs: 300,
+      },
+      git: "unavailable",
+      git_error: {
+        code: "managed_git_validation_failed",
+        message: "managed checkout validation failed",
+        retryable: false,
+      },
+    });
+    renderNote(refused.vault_id, { vaults: [refused] });
+    expect(await screen.findByText(message)).toBeInTheDocument();
   });
 
   it("says a sync found the subfolder gone, and asks for another on Try again", async () => {

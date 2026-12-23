@@ -9,8 +9,9 @@ import {
   SERVER_UNREACHABLE,
 } from "../api/apiError";
 import {
-  failedOnMissingVault,
+  failedOnMissingFolder,
   readFailureSentence,
+  vaultBehindFailure,
 } from "../app/vaultSlotLogic";
 import { useVaultScope } from "../hooks/useVaultScope";
 import { recheckVault, useVaultCollection } from "../vaults";
@@ -354,9 +355,14 @@ export function StatsPage() {
   // single-Vault read, so `all` is N reads presented as N sections rather
   // than one merged total that would silently add unlike Vaults together.
   // A Vault that starts or stops answering is read again too, so a folder put
-  // back shows its numbers without a press of Try again.
+  // back shows its numbers without a press of Try again. So is one that has
+  // just published its first index: until then it has no numbers to give.
   const targetKey = targets
-    .map((vault) => `${vault.vault_id}:${vault.activation}`)
+    .map((vault) => {
+      const indexed =
+        vault.search !== "unavailable" && vault.search !== "indexing";
+      return `${vault.vault_id}:${vault.activation}:${indexed}`;
+    })
     .join(",");
   const [results, setResults] = useState<VaultStatsResult[]>([]);
   const [loading, setLoading] = useState(true);
@@ -469,26 +475,24 @@ export function StatsPage() {
     );
   }
 
-  // The Vault as it is now, or as it was when asked if it has come back since
-  // and is being read again.
   const vaultBehind = (result: VaultStatsResult) =>
-    vaults.find(
-      (vault) =>
-        vault.vault_id === result.vault.vault_id &&
-        vault.activation === "unavailable",
-    ) ?? result.vault;
-  // The server looks at the pressed section's missing folder first: it would
-  // otherwise answer from its last look, up to a minute ago (#867). Only that
+    vaultBehindFailure(
+      vaults.find((vault) => vault.vault_id === result.vault.vault_id),
+      result.vault,
+    );
+  const readAgain = () => setAttempt((count) => count + 1);
+  // The server looks at this section's missing folder first: it would
+  // otherwise answer from its last look, up to a minute ago (#867). Only this
   // one, because for a Vault downloaded from Git looking means a sync.
-  const tryAgain = async (pressed?: VaultStatsResult) => {
-    const vault = pressed && vaultBehind(pressed);
-    if (pressed?.failure && failedOnMissingVault(pressed.failure, vault)) {
+  const tryAgain = async (result: VaultStatsResult) => {
+    const vault = vaultBehind(result);
+    if (result.failure && failedOnMissingFolder(result.failure, vault)) {
       setRechecking(true);
-      await recheckVault(vault ?? pressed.vault);
+      await recheckVault(vault);
       setLoading(true);
       setRechecking(false);
     }
-    setAttempt((count) => count + 1);
+    readAgain();
   };
   // The server being away is one fact, not one per Vault: said once, over
   // whatever answered before it went (#845).
@@ -500,7 +504,7 @@ export function StatsPage() {
         title="Stats Unavailable"
         description={SERVER_AWAY}
         actionLabel="Try again"
-        onAction={() => void tryAgain()}
+        onAction={readAgain}
       />
     ) : null;
   if (serverAway && answered.length === 0) {

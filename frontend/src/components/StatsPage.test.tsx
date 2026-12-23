@@ -429,6 +429,44 @@ describe("Statistics while the server or a Vault is away (#845)", () => {
     );
   });
 
+  it("reads a Vault again once its first index is published (#867)", async () => {
+    // A folder missing since the Vault was added, put back: the Vault answers
+    // at once, and has numbers only when it has been indexed.
+    let vault = healthyVault("Fresh", { search: "indexing" });
+    const { vault_id } = vault;
+    let indexed = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/stats/detail")) {
+          return indexed
+            ? answered(vault_id, 41)
+            : jsonResponse(
+                {
+                  code: "vault_unavailable",
+                  message: "No snapshot.",
+                  retryable: true,
+                },
+                503,
+              );
+        }
+        if (url.endsWith("/api/v1/vaults")) {
+          return jsonResponse(discoveryResponse([vault], false));
+        }
+        return jsonResponse({ data: [], partial: false, participants: [] });
+      },
+    );
+    renderStats();
+    expect(await screen.findByText("No snapshot.")).toBeInTheDocument();
+
+    indexed = true;
+    vault = { ...vault, search: "browsable" };
+    await act(async () => {
+      await refreshVaultCollection();
+    });
+    expect(await screen.findByText("41")).toBeInTheDocument();
+  });
+
   it("asks about the pressed section's Vault alone (#867)", async () => {
     const [one, two] = ["One", "Two"].map((name): VaultSummary => ({
       ...unavailableVault(name),
