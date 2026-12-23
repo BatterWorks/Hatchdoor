@@ -386,7 +386,7 @@ const GIT_FAILURE_COPY: Record<
     tier: "error",
     files: true,
     sentence: () =>
-      "This sync met a file of 2 GiB or more, which Hatchdoor cannot sync. It changed nothing on disk. If the checkout already holds the file, pull and push there with Git itself. If only the remote holds it, take it out of the repository's history. Then press Try again.",
+      "This sync met a file of 2 GiB or more, which Hatchdoor cannot sync. Nothing was lost. If the checkout already holds the file, pull and push there with Git itself. If only the remote holds it, take it out of the repository's history. Then press Try again.",
   },
   managed_git_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
   existing_git_local_history_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
@@ -480,6 +480,8 @@ const RECOVERY_FAILURE_COPY: Record<
     "The remote rejected this Vault's sign-in, so nothing was published. Check the token under Sign-in.",
   managed_git_remote_unreachable: () =>
     "Hatchdoor could not reach the remote, so nothing was published. Try again in a moment.",
+  managed_git_file_too_large: () =>
+    "The branch would carry a file of 2 GiB or more, which Hatchdoor cannot read, so nothing was published. Push it from the checkout with Git itself.",
   capability_unavailable: () =>
     "This Vault's sync was no longer stopped on a conflict, so there was nothing to publish.",
 };

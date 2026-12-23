@@ -3514,13 +3514,12 @@ download the repository again on every backoff (#638). A file over
 since 1.9.8, is `ManagedCheckoutError::FileTooLarge` or
 `ManagedSyncError::FileTooLarge`, both `managed_git_file_too_large`, not
 retryable and remote-only (#863). A refused download or merge is recognised by
-the library's exact wording in `object_too_large`. The rest is refused by size
-before the checkout starts: a fast-forward or merge that would write such a
-file (`reject_unsafe_checkout`), because libgit2 removes old files first, and a
-merge whose push would have to read one (`large_files_to_push`). A conflicting
-merge with such a file among its changes is reported as an ordinary conflict
-without being written out, because undoing it could need the file. An object
-stored loose is never over the limit (`is_out_of_reach`). The files are
+the library's exact wording in `object_too_large`, and so is a refused push,
+whose commits stay local. A fast-forward or merge that would write such a file
+is refused by size in `reject_unsafe_checkout` before the checkout starts,
+because libgit2 removes old files first. A conflicting merge with such a file
+among its changes is reported as an ordinary conflict without being written
+out, because undoing it could need the file. The files are
 affected paths when known, and absent when a download was refused. Status paths are read
 as bytes (`status_bytes_in_vault`): a changed file inside the Vault whose name
 is not valid UTF-8 is left out of the commit while everything else commits
@@ -6675,10 +6674,10 @@ turn, so a Vault commits shortly after the writing stops. A live Git console
 sentence names a remote at all, comes from the Vault's `capabilities.sync`
 flag rather than from its Git mode string. That flag is definition-derived,
 so a failing Vault keeps its own label (#267). It
-renders one of nine failure sentences off `git_error.code` (plus an
-unrecognised-code fallback) — the two carrying an affected-file list
-(`managed_git_dirty_working_copy`, `managed_git_conflict`) render it from
-`git_error.detail`'s `affected_paths` data, not from the message string.
+renders a failure sentence off `git_error.code` (`GIT_FAILURE_COPY`, plus an
+unrecognised-code fallback). The entries marked `files` list the affected
+files from `git_error.detail`'s `affected_paths` data, not from the message
+string.
 While the Vault's `capabilities.publish_recovery` is true, the console also
 renders `RecoveryBranchPanel` (ADR-30): the recovery branch name
 (`recoveryBranchName`) with a copy control, a host link for an HTTPS remote
