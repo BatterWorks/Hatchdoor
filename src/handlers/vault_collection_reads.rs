@@ -176,7 +176,8 @@ pub async fn vault_scope_recent_handler(
 /// `GET /api/v1/vaults/{scope}/search?q=..&mode=..&limit=..&per_note_cap=..&layers=..`
 /// — one global ranking across every usable participant, flattened across
 /// Vaults. Mirrors the legacy `/api/search` defaults/clamps (limit 10 max
-/// 50; per_note_cap 2, 1..10).
+/// 50; per_note_cap 2, 1..10). A judged semantic answer also carries
+/// `close_match`, which Vaults hold a close match (#846); MCP's does not.
 pub async fn vault_scope_search_handler(
     State(state): State<AppState>,
     Path(raw_scope): Path<String>,
@@ -206,7 +207,7 @@ pub async fn vault_scope_search_handler(
     // runtime, mirroring the legacy `search_handler`.
     let result = run_blocking(move || {
         let core = VaultSearchCore::new(&cache, &vaults, embedder.as_ref()).on_surface(surface);
-        Ok(core.search(request))
+        Ok(core.search_judged(request))
     })
     .await;
     match result {

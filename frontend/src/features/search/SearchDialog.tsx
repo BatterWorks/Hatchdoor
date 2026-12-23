@@ -26,7 +26,7 @@ import type {
   VaultScope,
   VaultSummary,
 } from "../../types";
-import type { SearchResult, SearchSelection } from "./types";
+import type { CloseMatch, SearchResult, SearchSelection } from "./types";
 
 type NoteGroup = {
   vault_id: string;
@@ -243,6 +243,7 @@ export function SearchDialog({
   loading,
   error,
   results,
+  closeMatch,
   partial,
   missingVaultNames,
   participants,
@@ -264,6 +265,8 @@ export function SearchDialog({
   loading: boolean;
   error: string | null;
   results: SearchResult[];
+  /** Which Vaults hold a close match for this answer (#846). */
+  closeMatch: CloseMatch;
   /** Whether at least one Vault this search asked did not answer fresh
    * (#141). Never a banner, never a change to ranking. */
   partial: boolean;
@@ -439,6 +442,18 @@ export function SearchDialog({
     vaultFilter === "all"
       ? groups
       : groups.filter((group) => group.vault_id === vaultFilter);
+  // Nothing in view is really near what was asked (#846): a semantic search
+  // returns its nearest notes however far they are, and a full list reads as
+  // "found". Said only when every Vault in view was compared and none has a
+  // close match, so a Vault that did not answer keeps the line away.
+  const vaultsInView =
+    vaultFilter === "all"
+      ? participants.map((participant) => participant.vault_id)
+      : [vaultFilter];
+  const noCloseMatch =
+    visibleGroups.length > 0 &&
+    vaultsInView.length > 0 &&
+    vaultsInView.every((vaultId) => closeMatch[vaultId] === false);
   const filteredRow =
     vaultFilter === "all"
       ? null
@@ -780,6 +795,16 @@ export function SearchDialog({
           ) : null}
 
           <div className="search-main">
+            {/* The region is there as long as the dialog is, and only its
+                content comes and goes: a screen reader announces a change
+                inside a region it already knows. */}
+            <div aria-live="polite">
+              {noCloseMatch ? (
+                <p className="search-no-close-match">
+                  No close match. These are the nearest notes.
+                </p>
+              ) : null}
+            </div>
             <ul
               ref={resultsListRef}
               className="search-results"

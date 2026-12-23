@@ -193,3 +193,79 @@ describe("useSearch — partiality (#141)", () => {
     expect(result.current.searchMissingVaultNames).toEqual([]);
   });
 });
+
+describe("useSearch: whether anything is a close match (#846)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("follows each answer, and is empty for one that was not compared", async () => {
+    const vaultId = THREE_VAULTS[0].vault_id;
+    const answer = (data: object) =>
+      new Response(
+        JSON.stringify({
+          scope: "all",
+          collection_revision: 1,
+          partial: false,
+          participants: [participantFor(THREE_VAULTS[0], "fresh")],
+          data: { results: [], ...data },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        answer({ mode: "semantic", close_match: { [vaultId]: false } }),
+      )
+      .mockResolvedValueOnce(answer({ mode: "keyword" }));
+    const { result } = renderHook(() => useSearch());
+
+    act(() => {
+      result.current.setSearchQuery("zxqv blorptang");
+      result.current.setSearchOpen(true);
+    });
+    await waitFor(() =>
+      expect(result.current.searchCloseMatch).toEqual({ [vaultId]: false }),
+    );
+
+    act(() => result.current.setSearchIncludeContent(true));
+    await waitFor(() => expect(result.current.searchCloseMatch).toEqual({}));
+  });
+
+  it("forgets it on closing, so a reopened dialog can announce it again", async () => {
+    const vaultId = THREE_VAULTS[0].vault_id;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            scope: "all",
+            collection_revision: 1,
+            partial: false,
+            participants: [participantFor(THREE_VAULTS[0], "fresh")],
+            data: {
+              mode: "semantic",
+              results: [],
+              close_match: { [vaultId]: false },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      ),
+    );
+    const { result } = renderHook(() => useSearch());
+    act(() => {
+      result.current.setSearchQuery("zxqv blorptang");
+      result.current.setSearchOpen(true);
+    });
+    await waitFor(() =>
+      expect(result.current.searchCloseMatch).toEqual({ [vaultId]: false }),
+    );
+
+    act(() => result.current.setSearchOpen(false));
+    act(() => result.current.setSearchOpen(true));
+    expect(result.current.searchCloseMatch).toEqual({});
+    await waitFor(() =>
+      expect(result.current.searchCloseMatch).toEqual({ [vaultId]: false }),
+    );
+  });
+});

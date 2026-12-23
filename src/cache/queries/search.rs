@@ -1,11 +1,14 @@
 //! Full-text (FTS5) and vector search queries over the cache.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, params};
 
 use crate::cache::SqliteCache;
 use crate::cache::parse::build_fts_query;
 use crate::embed::Embedder;
 use crate::search::LayerSelection;
+use crate::search::close_match::PassageStamp;
 use crate::vault_registry::VaultId;
 
 /// The Vault-qualified default-surface KNN query. Built here rather than
@@ -176,6 +179,92 @@ impl SqliteCache {
         Ok(hits)
     }
 
+    /// What tells one state of a Vault's published passages from another.
+    /// Answered from the `(vault_id, note_slug)` index alone.
+    pub(crate) fn vault_passage_stamp(
+        &self,
+        conn: &Connection,
+        vault_id: VaultId,
+    ) -> Result<PassageStamp, String> {
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM vault_chunks WHERE vault_id = ?1",
+            params![vault_id.to_string()],
+            |row| {
+                Ok(PassageStamp {
+                    passages: row.get(0)?,
+                    newest: row.get(1)?,
+                })
+            },
+        )
+        .map_err(|error| format!("read Vault passage stamp: {error}"))
+    }
+
+    /// Visit every vector of one Vault's default surface, in no set order.
+    ///
+    /// Read from the tables sqlite-vec keeps its vectors in, a block of about
+    /// a thousand at a time. `SELECT embedding` opens the block anew for each
+    /// row, about 0.4 ms a vector: 8 seconds for 20,000 passages, against
+    /// 50 ms this way (#846).
+    pub(crate) fn for_each_default_vector(
+        &self,
+        conn: &Connection,
+        vault_id: VaultId,
+        mut visit: impl FnMut(&[f32]),
+    ) -> Result<(), String> {
+        let failed = |error: rusqlite::Error| format!("read Vault vectors: {error}");
+        let chunk_ids = conn
+            .prepare("SELECT id FROM vault_chunks WHERE vault_id = ?1")
+            .and_then(|mut statement| {
+                statement
+                    .query_map(params![vault_id.to_string()], |row| row.get(0))?
+                    .collect::<rusqlite::Result<HashSet<i64>>>()
+            })
+            .map_err(failed)?;
+        if chunk_ids.is_empty() {
+            return Ok(());
+        }
+        let mut statement = conn
+            .prepare(
+                "SELECT block.rowids, stored.vectors \
+                 FROM vault_chunk_vectors_chunks AS block \
+                 JOIN vault_chunk_vectors_vector_chunks00 AS stored \
+                   ON stored.rowid = block.chunk_id",
+            )
+            .map_err(failed)?;
+        let mut blocks = statement.query([]).map_err(failed)?;
+        let mut vector: Vec<f32> = Vec::new();
+        while let Some(block) = blocks.next().map_err(failed)? {
+            let blob = |column: usize| {
+                block
+                    .get_ref(column)
+                    .and_then(|value| Ok(value.as_blob()?))
+                    .map_err(failed)
+            };
+            let (ids, vectors) = (blob(0)?, blob(1)?);
+            let ids = ids.as_chunks::<8>().0;
+            if ids.is_empty() || vectors.len() % ids.len() != 0 {
+                return Err("read Vault vectors: a stored block has an unknown shape".into());
+            }
+            let vector_bytes = vectors.len() / ids.len();
+            for (slot, id) in ids.iter().enumerate() {
+                // A freed slot holds no id, or one no passage has any more.
+                if !chunk_ids.contains(&i64::from_ne_bytes(*id)) {
+                    continue;
+                }
+                vector.clear();
+                vector.extend(
+                    vectors[slot * vector_bytes..][..vector_bytes]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|bytes| f32::from_ne_bytes(*bytes)),
+                );
+                visit(&vector);
+            }
+        }
+        Ok(())
+    }
+
     /// Globally rank keyword hits across the given already-participating Vault
     /// snapshots. The caller owns snapshot status; this method keeps the FTS
     /// BM25 window global rather than merging per-Vault result windows.
@@ -336,6 +425,7 @@ mod semantic_search_tests {
     use crate::cache::SqliteCache;
     use crate::embed::{Embedder, StubEmbedder};
     use crate::vault::VaultIndex;
+    use crate::vault_registry::VaultId;
 
     fn vault_with(files: &[(&str, &str)]) -> TempDir {
         let dir = TempDir::new().expect("tempdir");
@@ -343,6 +433,66 @@ mod semantic_search_tests {
             std::fs::write(dir.path().join(name), body).expect("write");
         }
         dir
+    }
+
+    /// `for_each_default_vector` reads sqlite-vec's own tables. Held here to
+    /// what the public table says, over more than one block, with a second Vault
+    /// and a freed slot in the way, so a sqlite-vec release that lays them out differently fails.
+    #[test]
+    fn a_vaults_vectors_read_in_blocks_are_the_ones_the_table_gives() {
+        let embedder = StubEmbedder::new(384);
+        let cache = SqliteCache::in_memory(384).expect("cache");
+        // A block holds 1,024 vectors.
+        let first = vault_with(&[("a.md", "# A\n\nalpha")]);
+        for n in 0..1100 {
+            std::fs::write(
+                first.path().join(format!("n{n}.md")),
+                format!("# {n}\n\nnote"),
+            )
+            .expect("write");
+        }
+        let second = vault_with(&[("c.md", "# C\n\ngamma")]);
+        let (first_id, second_id) = (
+            VaultId::generate().expect("id"),
+            VaultId::generate().expect("id"),
+        );
+        let publish = |id, dir: &TempDir| {
+            cache
+                .replace_vault_snapshot(
+                    id,
+                    &VaultIndex::build(dir.path()).expect("index"),
+                    &embedder,
+                )
+                .expect("publish");
+        };
+        publish(first_id, &first);
+        publish(second_id, &second);
+        std::fs::remove_file(first.path().join("a.md")).expect("remove");
+        publish(first_id, &first);
+
+        let conn = cache.connection().expect("connection");
+        for (vault_id, passages) in [(first_id, 1100), (second_id, 1)] {
+            let mut blocks: Vec<Vec<u8>> = Vec::new();
+            cache
+                .for_each_default_vector(&conn, vault_id, |vector| {
+                    blocks.push(vector.iter().flat_map(|v| v.to_ne_bytes()).collect());
+                })
+                .expect("blocks");
+            let mut rows: Vec<Vec<u8>> = conn
+                .prepare(
+                    "SELECT v.embedding FROM vault_chunk_vectors AS v \
+                     JOIN vault_chunks AS c ON c.id = v.chunk_id WHERE c.vault_id = ?1",
+                )
+                .expect("prepare")
+                .query_map([vault_id.to_string()], |row| row.get(0))
+                .expect("query")
+                .collect::<Result<_, _>>()
+                .expect("rows");
+            assert_eq!(rows.len(), passages);
+            blocks.sort();
+            rows.sort();
+            assert_eq!(blocks, rows);
+        }
     }
 
     #[test]

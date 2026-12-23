@@ -1072,7 +1072,10 @@ fn spawn_claimed_model_startup(state: AppState, selected: SelectedModel) {
         .await;
 
         match load_result {
-            Ok(Ok(())) => finish_model_setup(&state),
+            Ok(Ok(())) => {
+                finish_model_setup(&state);
+                learn_close_match(&state);
+            }
             Ok(Err(failure)) => {
                 record_model_setup_failure(&state, &failure);
                 error!(model = model_name, "Model download/load failed: {failure}");
@@ -1082,6 +1085,19 @@ fn spawn_claimed_model_startup(state: AppState, selected: SelectedModel) {
                 tracker.set_model_setup_failed();
                 error!(model = model_name, "Model setup task failed: {error}");
             }
+        }
+    });
+}
+
+/// Let the freshly loaded model learn what meaningless text looks like to it,
+/// so search can say when nothing is a close match (#846). In the background:
+/// it takes a second or more, and search answers without it meanwhile.
+fn learn_close_match(state: &AppState) {
+    let cache = state.startup_sqlite.clone();
+    let embedder = state.embedder.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = cache.close_match.learn(embedder.as_ref()) {
+            warn!("Search cannot say when nothing is a close match until a restart: {error}");
         }
     });
 }
