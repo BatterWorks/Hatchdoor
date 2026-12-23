@@ -259,11 +259,14 @@
 }
 
 /* ── ACTIVITY CHART ─────────────────────────────────────────── */
+/* The box grows with its tallest bar and the count on top of it. At a fixed
+   88px it was shorter than the two together, and the count ran into the
+   heading (#856). */
 .stats-activity {
   display: flex;
   align-items: flex-end;
   gap: 0.5rem;
-  height: 88px;
+  min-height: 88px;
   padding-bottom: 1.5rem;
   position: relative;
   margin-bottom: 0.5rem;

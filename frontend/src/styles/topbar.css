@@ -613,6 +613,22 @@
   z-index: 60;
 }
 
+/* The theme menu and the note menu are sheets over this backdrop too (#856).
+   Theirs sits inside the top bar, whose own layer (40) is under the editor's
+   floating parts: the keyboard bar (55), the find bar (300) and the selection
+   toolbar (500), the last two set by CodeMirror. A tap on one of those went
+   through, so the bar rises over them while a menu is open, and stays under
+   the token prompt (1000). */
+.app-topbar:has(.scope-sheet-backdrop) {
+  z-index: 600;
+}
+
+/* A swipe on it moves nothing: without a list under the finger, the browser
+   would take a downward one for pull-to-refresh. */
+.topbar-menu-host .scope-sheet-backdrop {
+  touch-action: pinch-zoom;
+}
+
 .scope-sheet {
   position: fixed;
   left: 0;
