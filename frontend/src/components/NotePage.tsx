@@ -154,6 +154,9 @@ function isCoarsePointer(): boolean {
   return window.matchMedia?.("(pointer: coarse)").matches ?? false;
 }
 
+/** How long after each failed save the page sends the edit again by itself. */
+const AUTOSAVE_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 60_000];
+
 /**
  * The line of the note body the Source editor's caret is on, or null when it
  * is near the top, where there is no place to keep. The Source field holds
@@ -1394,14 +1397,41 @@ export function NotePage({
   // conflict is not retried, since that one waits for the reader's choice.
   const autosaveCanRetry =
     autosave.status === "error" && !autosaveDemoRefusal && !isEditing;
+  //
+  // It is also sent again a few times by the clock, further apart each time:
+  // a server that restarted never makes the browser say "online", and the
+  // page sat on "Not saving" for good. Five tries, about three minutes, then
+  // the notice's Try again is the way; a save the server refuses every time
+  // should not fill its log all day. The count starts over once a save lands.
+  const autosaveRetriesRef = useRef(0);
+  useEffect(() => {
+    if (autosave.status === "saved") {
+      autosaveRetriesRef.current = 0;
+    }
+  }, [autosave.status]);
+  const retryAutosave = useCallback(() => {
+    autosaveRef.current?.retry(latestContentRef.current);
+  }, []);
   useEffect(() => {
     if (!autosaveCanRetry) {
       return;
     }
-    const onOnline = () => autosaveRef.current?.retry(latestContentRef.current);
-    window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
-  }, [autosaveCanRetry]);
+    window.addEventListener("online", retryAutosave);
+    const delay = AUTOSAVE_RETRY_DELAYS_MS[autosaveRetriesRef.current];
+    const id =
+      delay === undefined
+        ? null
+        : window.setTimeout(() => {
+            autosaveRetriesRef.current += 1;
+            retryAutosave();
+          }, delay);
+    return () => {
+      window.removeEventListener("online", retryAutosave);
+      if (id !== null) {
+        window.clearTimeout(id);
+      }
+    };
+  }, [autosaveCanRetry, retryAutosave]);
 
   // The slug names another file, but that alone does not say whose move it
   // was (#627), so the server is asked who is at the opened path now.
@@ -2151,8 +2181,16 @@ export function NotePage({
             <div className="write-notice-messages">
               {autosave.status === "conflict"
                 ? "Edits aren't saving. This note changed somewhere else."
-                : "Edits aren't saving. Hatchdoor could not reach the vault."}
+                : "Edits aren't saving. Hatchdoor could not reach the vault. Your text is kept in this browser."}
             </div>
+            {/* A save that simply failed is sent again; Review, the way into
+                the comparison, was the only button, and it opened a conflict
+                screen for a dropped connection (#844). */}
+            {autosave.status === "error" ? (
+              <UiButton className="close-note" onClick={retryAutosave}>
+                Try again
+              </UiButton>
+            ) : null}
             <UiButton className="close-note" onClick={reviewConflict}>
               Review
             </UiButton>

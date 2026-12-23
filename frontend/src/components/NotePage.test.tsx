@@ -675,6 +675,24 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     ).toBeInTheDocument();
   });
 
+  it("sends a failed inline edit again from Try again (#844)", async () => {
+    mockVault("Body\n", "hash", "vault-1", { refuseWrites: true });
+    renderNote("vault-1", { vaults: [] });
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Kept edit\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await screen.findByText(/Your text is kept in this browser/);
+    vi.restoreAllMocks();
+    const sent = mockVault("Body\n");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Hatchdoor could not reach the vault/),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
   it("stops warning about a refused inline edit after a successful Source save", async () => {
     mockVault("Body\n", "hash", "vault-1", { refuseWrites: true });
     renderNote("vault-1", { vaults: [] });
