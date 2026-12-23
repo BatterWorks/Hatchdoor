@@ -525,7 +525,7 @@ pub fn commit_local(
     commit_working_tree(&repo, config, message)
 }
 
-/// Stage all Vault-subtree drift from a fresh in-memory index seeded at HEAD
+/// Stage all Vault-subtree drift from an in-memory index seeded at HEAD
 /// and commit if it differs. Afterwards, refresh only that subtree in the
 /// on-disk index so it agrees with the new HEAD; an operator's staging outside
 /// the Vault stays untouched and is never swept into Local history.
@@ -548,8 +548,15 @@ fn commit_working_tree(
     let tree_oid = index.write_tree_to(repo)?;
     let tree = repo.find_tree(tree_oid)?;
 
+    let parent_tree = head_commit
+        .as_ref()
+        .map(|parent| parent.tree())
+        .transpose()?;
     if let Some(parent) = head_commit {
-        if parent.tree()?.id() == tree_oid {
+        if parent_tree
+            .as_ref()
+            .is_some_and(|tree| tree.id() == tree_oid)
+        {
             // nothing staged differs from HEAD
             return Ok(CommitOutcome {
                 committed: false,
@@ -574,9 +581,7 @@ fn commit_working_tree(
     // stage Vault content, retain that index exactly: it may intentionally
     // differ from both the working tree and the just-created commit.
     if !preserve_vault_index {
-        let mut worktree_index = repo.index()?;
-        stage_vault_drift(repo, &mut worktree_index, &vault_relative)?;
-        worktree_index.write()?;
+        refresh_vault_index(repo, &mut index, parent_tree.as_ref(), &tree)?;
     }
     Ok(CommitOutcome {
         committed: true,
@@ -584,9 +589,43 @@ fn commit_working_tree(
     })
 }
 
+/// Bring the index on disk up to the commit just built in `index`, touching
+/// only the paths that differ between its parent and it.
+///
+/// A repository hands out one shared index, so the HEAD-seeded one a commit
+/// was built in is not the operator's: writing it back would drop whatever
+/// they staged outside the Vault. This keeps the committed entries, reloads
+/// the file, and puts only those entries into it (#864). It never reads the
+/// working tree again, so a note that changed or went since the commit shows
+/// as an ordinary unstaged change. The paths come from the two trees, which
+/// name them as the index does even when the Vault folder is a submodule and
+/// so a single entry itself.
+pub(super) fn refresh_vault_index(
+    repo: &Repository,
+    index: &mut git2::Index,
+    parent: Option<&git2::Tree<'_>>,
+    committed: &git2::Tree<'_>,
+) -> Result<(), git2::Error> {
+    let diff = repo.diff_tree_to_tree(parent, Some(committed), None)?;
+    let entries = diff
+        .deltas()
+        .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
+        .flatten()
+        .map(|path| (path.to_path_buf(), index.get_path(path, 0)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    index.read(true)?;
+    for (path, entry) in entries {
+        match entry {
+            Some(entry) => index.add(&entry)?,
+            None => index.remove_path(&path)?,
+        }
+    }
+    index.write()
+}
+
 /// Refuse to commit a checkout that is part-way through a merge, rebase,
 /// cherry-pick or revert, or whose index holds conflict entries (#323).
-/// `commit_working_tree` seeds a fresh index from HEAD, which silently drops
+/// `commit_working_tree` seeds its index from HEAD, which silently drops
 /// conflict entries, and would then stage every in-Vault file still carrying
 /// conflict markers as an ordinary single-parent commit. Hatchdoor cannot
 /// tell an operator's hand resolution from an abandoned one, so it leaves the
@@ -944,6 +983,9 @@ mod tests {
             "pathspec syntax in a Vault name must not stage a sibling"
         );
         assert!(tree.get_path(Path::new("outside.md")).is_err());
+        // A handle keeps its own copy of the index, so only a fresh one reads
+        // what the turn left on disk (#864).
+        let repo = Repository::open(root.path()).expect("reopen repository");
         assert!(
             repo.index()
                 .expect("operator index after the turn")
@@ -967,6 +1009,151 @@ mod tests {
             root.path().join("outside.md").exists(),
             "manual outside work remains"
         );
+    }
+
+    /// #864: the index file keeps every entry outside the Vault, a partial
+    /// `git add -p` and a staged removal included, while the Vault's own
+    /// entries follow the commit.
+    #[test]
+    fn local_history_keeps_what_is_staged_outside_the_vault() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        let write = |path: &str, text: &str| {
+            fs::write(root.path().join(path), text).expect("write file");
+        };
+        fs::create_dir(root.path().join("notes")).expect("notes directory");
+        write("partial.md", "committed");
+        write("removed.md", "committed");
+        write("notes/edited.md", "committed");
+        write("notes/deleted.md", "committed");
+        commit_all(&repo, "initial commit");
+
+        write("partial.md", "staged");
+        let mut operator_index = repo.index().expect("operator index");
+        operator_index
+            .add_path(Path::new("partial.md"))
+            .expect("stage an edit");
+        operator_index
+            .remove_path(Path::new("removed.md"))
+            .expect("stage a removal");
+        operator_index.write().expect("write operator staging");
+        write("partial.md", "staged and then edited");
+
+        write("notes/edited.md", "edited");
+        write("notes/new.md", "new");
+        fs::remove_file(root.path().join("notes/deleted.md")).expect("delete note");
+        let mut config = base_config(&root.path().join("notes"));
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+
+        // The second turn finds nothing to commit and must not touch it either.
+        for committed in [true, false] {
+            let outcome = commit_local(&config, &[], |_| "local Vault history".to_string())
+                .expect("commit subtree");
+            assert_eq!(outcome.committed, committed);
+
+            let repo = Repository::open(root.path()).expect("reopen repository");
+            let head = repo.head().expect("head").peel_to_tree().expect("tree");
+            let index = repo.index().expect("index on disk");
+            let staged = index
+                .get_path(Path::new("partial.md"), 0)
+                .expect("partially staged file");
+            assert_eq!(
+                repo.find_blob(staged.id).expect("staged blob").content(),
+                b"staged"
+            );
+            let mut differing = repo
+                .diff_tree_to_index(Some(&head), Some(&index), None)
+                .expect("diff of HEAD to the index")
+                .deltas()
+                .map(|delta| {
+                    let path = delta.old_file().path().expect("path").to_path_buf();
+                    (path, delta.status())
+                })
+                .collect::<Vec<_>>();
+            differing.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                differing,
+                vec![
+                    (PathBuf::from("partial.md"), git2::Delta::Modified),
+                    (PathBuf::from("removed.md"), git2::Delta::Deleted),
+                ],
+                "only the operator's staging differs from the new HEAD"
+            );
+        }
+    }
+
+    /// #864: Local history holds no write lock, so a note can change or go
+    /// between the commit and the index refresh. The index then holds what was
+    /// committed, and the turn does not fail over the missing file.
+    #[test]
+    fn a_note_changed_while_its_commit_lands_is_not_left_staged() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes).expect("notes directory");
+        fs::write(notes.join("edited.md"), "first").expect("edited note");
+        fs::write(notes.join("deleted.md"), "first").expect("deleted note");
+        let mut config = base_config(&notes);
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+
+        // The message is asked for once the commit's tree is built.
+        commit_local(&config, &[], |_| {
+            fs::write(notes.join("edited.md"), "second").expect("racing edit");
+            fs::remove_file(notes.join("deleted.md")).expect("racing delete");
+            "local Vault history".to_string()
+        })
+        .expect("commit subtree");
+
+        let repo = Repository::open(repo.path()).expect("reopen repository");
+        let head = repo.head().expect("head").peel_to_tree().expect("tree");
+        assert_eq!(head.len(), 1);
+        let diff = repo
+            .diff_tree_to_index(Some(&head), None, None)
+            .expect("diff of HEAD to the index");
+        assert_eq!(diff.deltas().len(), 0, "nothing is left staged");
+        let waiting = repo.statuses(None).expect("statuses");
+        assert_eq!(waiting.len(), 2, "both changes wait for the next turn");
+    }
+
+    /// #864: a Vault folder that is a submodule is one index entry, which must
+    /// follow the commit as a note's does.
+    #[test]
+    fn a_vault_folder_that_is_a_submodule_is_not_left_staged() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        let notes = root.path().join("notes");
+        let nested = Repository::init(&notes).expect("init nested repository");
+        fs::write(notes.join("a.md"), "first").expect("note");
+        commit_all(&nested, "first");
+        let mut config = base_config(&notes);
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+        let mut index = repo.index().expect("index");
+        index.add_path(Path::new("notes")).expect("add submodule");
+        index.write().expect("write index");
+        let tree = index.write_tree().expect("write tree");
+        let tree = repo.find_tree(tree).expect("tree");
+        let author = signature(&config).expect("signature");
+        repo.commit(Some("HEAD"), &author, &author, "initial", &tree, &[])
+            .expect("initial commit");
+        fs::write(notes.join("a.md"), "second").expect("edit");
+        commit_all(&nested, "second");
+
+        commit_local(&config, &[], |_| "local Vault history".to_string()).expect("commit subtree");
+
+        let repo = Repository::open(root.path()).expect("reopen repository");
+        let head = repo.head().expect("head").peel_to_tree().expect("tree");
+        let entry = head.get_path(Path::new("notes")).expect("submodule entry");
+        assert_eq!(
+            Some(entry.id()),
+            nested.head().expect("nested head").target()
+        );
+        let diff = repo
+            .diff_tree_to_index(Some(&head), None, None)
+            .expect("diff of HEAD to the index");
+        assert_eq!(diff.deltas().len(), 0, "nothing is left staged");
     }
 
     #[test]
@@ -1010,6 +1197,7 @@ mod tests {
             .peel_to_blob()
             .expect("note blob");
         assert_eq!(committed.content(), b"working tree content");
+        let repo = Repository::open(root.path()).expect("reopen repository");
         let staged = repo
             .index()
             .expect("operator index after the turn")

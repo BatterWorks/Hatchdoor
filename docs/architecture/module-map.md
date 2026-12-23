@@ -3816,7 +3816,12 @@ fetch/push), a deliberate trade favoring a small, low-risk diff over matching
 that finer discipline. `commit_vault_drift` preserves an
 operator's already-staged Vault-subtree index content across a Two-way
 commit rather than overwriting it with working-tree drift (issue #96's
-reopening defect 3), mirroring `sync.rs`'s `commit_working_tree`.
+reopening defect 3), mirroring `sync.rs`'s `commit_working_tree`; a turn that
+also integrates remote changes still loses that staging to the merge. Both
+write only the committed Vault paths into the index on disk, through
+`refresh_vault_index`, and leave every entry outside the Vault as it was
+(#864). A Two-way turn refuses a change `git status` shows outside the Vault,
+staged ones included, before it commits.
 
 **Validation:** `cargo test git`, `cargo test managed_checkout`, and affected
 adapter/server tests. Managed graph changes additionally run `cargo test
