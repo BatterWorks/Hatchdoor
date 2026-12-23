@@ -332,7 +332,7 @@
   justify-content: center;
 }
 
-.folder-item summary:hover .folder-new-note,
+.folder-row:hover .folder-new-note,
 .folder-new-note:focus-visible {
   opacity: 0.8;
 }

@@ -128,7 +128,7 @@ body.resizing {
     max-width: 100%;
   }
 
-  .folder-item summary,
+  .folder-row,
   .note-link {
     min-height: 38px;
     padding: 0.15rem 0.32rem;

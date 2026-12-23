@@ -1,5 +1,5 @@
-import { NavLink } from "react-router-dom";
-import { useMemo, useState, type ReactNode } from "react";
+import { Link, NavLink } from "react-router-dom";
+import { memo, useMemo, type ReactNode } from "react";
 
 import type {
   ExplorerFolder,
@@ -9,6 +9,8 @@ import type {
   VaultSummary,
 } from "../types";
 import { withAccessToken } from "../api/api";
+import { useTreeKeys } from "../hooks/useTreeKeys";
+import type { TreeMemory } from "../hooks/useTreeMemory";
 import { AddIcon, CanvasIcon } from "./icons";
 import { UiPanel, VaultPrefix } from "./ui";
 import { pathToNoteIdentity, type NoteIdentity } from "../lib/notePath";
@@ -174,243 +176,202 @@ export type ExpandedFoldersUpdate = (
   previous: Record<string, boolean>,
 ) => Record<string, boolean>;
 
-const NO_FOLDERS: ReadonlySet<string> = new Set();
-
-type ClosedByReader = { currentPath: string; paths: ReadonlySet<string> };
-
-/** The folders the reader closed while `currentPath` was the open note. A
- * record kept for another note no longer counts. */
-function closedFor(
-  closed: ClosedByReader,
-  currentPath: string,
-): ReadonlySet<string> {
-  return closed.currentPath === currentPath ? closed.paths : NO_FOLDERS;
-}
-
+/** The sidebar's folder tree. For the keyboard and a screen reader it is a
+ * tree (#847): `useTreeKeys` moves between its rows and keeps one of them the
+ * Tab stop, and it reads the rows from the markup below, so the roles here are
+ * what the keys work from as well as what is announced. */
 export function FolderTree({
   root,
+  label,
   currentPath,
   expandedFolders,
   onExpandedFoldersChange,
+  memory,
   writeEnabled,
   onCreateNoteInFolder,
 }: {
   root: ExplorerFolder;
+  /** What a screen reader calls the tree: the head it sits under. */
+  label: string;
   currentPath: string;
   expandedFolders: Record<string, boolean>;
   onExpandedFoldersChange: (update: ExpandedFoldersUpdate) => void;
+  memory: TreeMemory;
   writeEnabled: boolean;
   onCreateNoteInFolder: (folderPath: string) => void;
 }) {
-  // Keyed on the pathname, not on the parsed identity: `pathToNoteIdentity`
-  // returns a fresh object every call, so a dependency on it changed on every
-  // render and this walked the whole tree each time instead of never.
-  const activePathFolders = useMemo(
-    () => collectAncestorFolderPaths(root, pathToNoteIdentity(currentPath)),
-    [currentPath, root],
+  const { closedByReader, setClosedByReader, lastRowsRef } = memory;
+  const treeKeys = useTreeKeys(label, lastRowsRef);
+  // Keyed on the pathname: `pathToNoteIdentity` returns a fresh object every
+  // call, so depending on that would walk the whole tree on every render.
+  const openNote = useMemo(
+    () => pathToNoteIdentity(currentPath),
+    [currentPath],
   );
-  // Folders above the open note that the reader closed while it was open.
-  // Showing a note's folders is temporary and never saved (#365), so this
-  // lives here rather than in the record, and belongs to one open note: when
-  // the note changes it is empty again, and a folder holding the new note
-  // opens to show it.
-  const [closedByReader, setClosedByReader] = useState<ClosedByReader>(() => ({
-    currentPath,
-    paths: NO_FOLDERS,
-  }));
-  // Forget them as soon as the note changes, not merely while it differs:
-  // returning to a note later is opening it again, and must show its folders.
-  if (closedByReader.currentPath !== currentPath) {
-    setClosedByReader({ currentPath, paths: NO_FOLDERS });
-  }
-  const closedForThisNote = closedFor(closedByReader, currentPath);
-  const foldersShownForNote = useMemo(
-    () =>
-      new Set(
-        [...activePathFolders].filter((path) => !closedForThisNote.has(path)),
-      ),
-    [activePathFolders, closedForThisNote],
+  const activePathFolders = useMemo(
+    () => collectAncestorFolderPaths(root, openNote),
+    [openNote, root],
   );
 
-  const onToggleFolder = (path: string, open: boolean) => {
-    setClosedByReader((previous) => {
-      const paths = new Set(closedFor(previous, currentPath));
-      if (open) {
-        paths.delete(path);
-      } else if (activePathFolders.has(path)) {
-        paths.add(path);
-      }
-      return { currentPath, paths };
-    });
+  // Above the open note the record has no say: it is kept apart for each
+  // scope, and another scope's would open a folder the reader just closed.
+  const isFolderOpen = (path: string) =>
+    activePathFolders.has(path)
+      ? !closedByReader.has(path)
+      : expandedFolders[path] === true;
+
+  const onToggleFolder = (path: string) => {
+    const open = !isFolderOpen(path);
+    // Showing a note's folders is temporary and never saved (#365), so a
+    // close above the open note is remembered apart from the record. Only a
+    // folder above that note: another Vault's folder may share its path.
+    if (activePathFolders.has(path)) {
+      setClosedByReader(path, !open);
+    }
     onExpandedFoldersChange((previous) => ({ ...previous, [path]: open }));
   };
 
   return (
-    <ul className="tree root-tree">
-      {root.folders.map((folder) => (
-        <FolderNode
-          key={`folder-${folder.name}`}
-          folder={folder}
-          currentPath={currentPath}
-          folderPath={folder.name}
-          expandedFolders={expandedFolders}
-          foldersShownForNote={foldersShownForNote}
-          writeEnabled={writeEnabled}
-          onCreateNoteInFolder={onCreateNoteInFolder}
-          onToggleFolder={onToggleFolder}
-        />
-      ))}
-      {root.notes.map((note, index) => (
-        <NoteNode
-          key={note.slug}
-          note={note}
-          currentPath={currentPath}
-          index={index}
-        />
-      ))}
-      {root.files?.map((file) => (
-        <FileNode
-          key={`file-${file.vault_id}-${file.relative_path}`}
-          file={file}
-        />
-      ))}
+    <ul className="tree root-tree" role="tree" aria-label={label} {...treeKeys}>
+      <FolderContents
+        folder={root}
+        folderPath=""
+        level={1}
+        openNote={openNote}
+        isFolderOpen={isFolderOpen}
+        writeEnabled={writeEnabled}
+        onCreateNoteInFolder={onCreateNoteInFolder}
+        onToggleFolder={onToggleFolder}
+      />
     </ul>
   );
 }
 
-function FolderNode({
-  folder,
-  currentPath,
-  folderPath,
-  expandedFolders,
-  foldersShownForNote,
-  writeEnabled,
-  onCreateNoteInFolder,
-  onToggleFolder,
-}: {
+type FolderRowsProps = {
   folder: ExplorerFolder;
-  currentPath: string;
   folderPath: string;
-  expandedFolders: Record<string, boolean>;
-  foldersShownForNote: ReadonlySet<string>;
+  /** Depth in the tree, counted from 1 as `aria-level` does. */
+  level: number;
+  openNote: NoteIdentity | null;
+  isFolderOpen: (path: string) => boolean;
   writeEnabled: boolean;
   onCreateNoteInFolder: (folderPath: string) => void;
-  onToggleFolder: (path: string, open: boolean) => void;
-}) {
-  const shouldOpen =
-    foldersShownForNote.has(folderPath) || expandedFolders[folderPath] === true;
-  // What the element itself last reported. The browser opens a <details>
-  // before any state hears about it, so the children follow this as well as
-  // `shouldOpen`: a folder the reader sees open always has its contents
-  // mounted, even if the record never caught up (#305).
-  const [elementOpen, setElementOpen] = useState(shouldOpen);
-  const showChildren = shouldOpen || elementOpen;
+  onToggleFolder: (path: string) => void;
+};
+
+/** A folder's rows in their one order: folders, notes, then files. */
+function FolderContents({ folder, folderPath, ...shared }: FolderRowsProps) {
+  return (
+    <>
+      {folder.folders.map((child) => (
+        <FolderNode
+          key={`folder-${child.name}`}
+          {...shared}
+          folder={child}
+          folderPath={folderPath ? `${folderPath}/${child.name}` : child.name}
+        />
+      ))}
+      {folder.notes.map((note, index) => (
+        <NoteNode
+          key={note.slug}
+          note={note}
+          index={index}
+          level={shared.level}
+          isOpenNote={isNote(note, shared.openNote)}
+        />
+      ))}
+      {folder.files?.map((file) => (
+        <FileNode
+          key={`file-${file.vault_id}-${file.relative_path}`}
+          file={file}
+          level={shared.level}
+        />
+      ))}
+    </>
+  );
+}
+
+function FolderNode(props: FolderRowsProps) {
+  const {
+    folder,
+    folderPath,
+    level,
+    isFolderOpen,
+    writeEnabled,
+    onCreateNoteInFolder,
+    onToggleFolder,
+  } = props;
+  const open = isFolderOpen(folderPath);
 
   return (
-    <li className="folder-item">
-      <details
-        open={shouldOpen}
-        onToggle={(event) => {
-          // React dispatches `toggle` through every ancestor with an
-          // `onToggle`, so an enclosing folder sees its descendants' toggles
-          // too. Only this folder's own element speaks for this folder.
-          if (event.target !== event.currentTarget) {
-            return;
-          }
-          const open = event.currentTarget.open;
-          setElementOpen(open);
-          // The browser fires `toggle` when `open` changes for any reason,
-          // and does not say why. When the element now matches what this
-          // render asked for, React set it: the folder mounted open, or the
-          // open note moved. Only the reader's own toggle disagrees with the
-          // prop, and only that is saved (#365).
-          if (open === shouldOpen) {
-            return;
-          }
-          onToggleFolder(folderPath, open);
-        }}
+    <li className="folder-item" role="none">
+      {/* Not a <details>: its summary has a role of its own, which cannot
+          also say the row's level in the tree. */}
+      <div
+        className="folder-row"
+        role="treeitem"
+        aria-level={level}
+        aria-expanded={open}
+        aria-label={folder.name}
+        tabIndex={-1}
+        data-row-key={`folder:${folderPath}`}
+        title={folderPath}
+        onClick={() => onToggleFolder(folderPath)}
       >
-        <summary title={folderPath}>
-          <span className="folder-label">{folder.name}</span>
-          {writeEnabled ? (
-            <button
-              type="button"
-              className="folder-new-note"
-              aria-label={`New note in ${folderPath}`}
-              title={`New note in ${folderPath}`}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                onCreateNoteInFolder(folderPath);
-              }}
-            >
-              <AddIcon />
-            </button>
-          ) : null}
-        </summary>
-        {/* A closed folder renders nothing inside it. The browser hides a
-            collapsed <details>' content either way, so mounting it bought
-            nothing but DOM — on a whole Vault that is the difference between
-            a handful of rows and one per note. The cost is that find-in-page
-            no longer reaches a note in a collapsed folder on the browsers
-            that looked inside one; the in-app search does. */}
-        <ul className="tree">
-          {showChildren ? (
-            <>
-              {folder.folders.map((child) => (
-                <FolderNode
-                  key={`${folder.name}-${child.name}`}
-                  folder={child}
-                  currentPath={currentPath}
-                  folderPath={`${folderPath}/${child.name}`}
-                  expandedFolders={expandedFolders}
-                  foldersShownForNote={foldersShownForNote}
-                  writeEnabled={writeEnabled}
-                  onCreateNoteInFolder={onCreateNoteInFolder}
-                  onToggleFolder={onToggleFolder}
-                />
-              ))}
-              {folder.notes.map((note, index) => (
-                <NoteNode
-                  key={note.slug}
-                  note={note}
-                  currentPath={currentPath}
-                  index={index}
-                />
-              ))}
-              {folder.files?.map((file) => (
-                <FileNode
-                  key={`file-${file.vault_id}-${file.relative_path}`}
-                  file={file}
-                />
-              ))}
-            </>
-          ) : null}
+        <span className="folder-label">{folder.name}</span>
+        {writeEnabled ? (
+          <button
+            type="button"
+            className="folder-new-note"
+            tabIndex={-1}
+            aria-label={`New note in ${folderPath}`}
+            title={`New note in ${folderPath}`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onCreateNoteInFolder(folderPath);
+            }}
+          >
+            <AddIcon />
+          </button>
+        ) : null}
+      </div>
+      {/* A closed folder renders nothing inside it: on a whole Vault that is
+          the difference between a handful of rows and one per note. The cost
+          is that find-in-page does not reach a note in a closed folder; the
+          in-app search does. */}
+      {open ? (
+        <ul className="tree" role="group">
+          <FolderContents {...props} level={level + 1} />
         </ul>
-      </details>
+      ) : null}
     </li>
   );
 }
 
-function NoteNode({
+/** Memoised, as `FileNode` is: a toggled folder renders the whole tree again,
+ * and with a few thousand rows open the links are what takes the time (#847). */
+const NoteNode = memo(function NoteNode({
   note,
-  currentPath,
   index,
+  level,
+  isOpenNote,
 }: {
   note: ExplorerNote;
-  currentPath: string;
   index: number;
+  level: number;
+  isOpenNote: boolean;
 }) {
+  const to = `/v/${encodeURIComponent(note.vault_id)}/n/${note.slug}`;
   return (
-    <li className="note-item">
-      <NavLink
-        className={
-          currentPath ===
-          `/v/${encodeURIComponent(note.vault_id)}/n/${note.slug}`
-            ? "note-link active-note"
-            : "note-link"
-        }
-        to={`/v/${encodeURIComponent(note.vault_id)}/n/${note.slug}`}
+    <li className="note-item" role="none">
+      <Link
+        className={isOpenNote ? "note-link active-note" : "note-link"}
+        role="treeitem"
+        aria-level={level}
+        aria-current={isOpenNote ? "page" : undefined}
+        tabIndex={-1}
+        data-row-key={`note:${to}`}
+        to={to}
         title={`${note.title}.md`}
       >
         {/* §05: folders carry the caret, notes carry a mono index. This is what
@@ -419,21 +380,31 @@ function NoteNode({
           {String(index + 1).padStart(3, "0")}
         </span>
         <span className="note-label">{note.title}</span>
-      </NavLink>
+      </Link>
     </li>
   );
-}
+});
 
 /**
  * A canvas, listed after its folder's notes. Hatchdoor does not draw one, so
  * the row is a download and not a place to go (ADR-53): a plain link the
  * browser saves, never a route.
  */
-function FileNode({ file }: { file: ExplorerFile }) {
+const FileNode = memo(function FileNode({
+  file,
+  level,
+}: {
+  file: ExplorerFile;
+  level: number;
+}) {
   return (
-    <li className="note-item">
+    <li className="note-item" role="none">
       <a
         className="note-link file-link"
+        role="treeitem"
+        aria-level={level}
+        tabIndex={-1}
+        data-row-key={`file:${file.vault_id}/${file.relative_path}`}
         href={withAccessToken(
           `/api/v1/vaults/${encodeURIComponent(file.vault_id)}/assets/${file.relative_path
             .split("/")
@@ -451,6 +422,10 @@ function FileNode({ file }: { file: ExplorerFile }) {
       </a>
     </li>
   );
+});
+
+function isNote(note: ExplorerNote, identity: NoteIdentity | null): boolean {
+  return note.slug === identity?.slug && note.vault_id === identity.vaultId;
 }
 
 function collectAncestorFolderPaths(
@@ -463,12 +438,7 @@ function collectAncestorFolderPaths(
   }
 
   const visit = (folder: ExplorerFolder, folderPath: string): boolean => {
-    if (
-      folder.notes.some(
-        (note) =>
-          note.slug === current.slug && note.vault_id === current.vaultId,
-      )
-    ) {
+    if (folder.notes.some((note) => isNote(note, current))) {
       paths.add(folderPath);
       return true;
     }

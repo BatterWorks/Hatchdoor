@@ -274,7 +274,7 @@ describe("ExplorerPane", () => {
       "active-note",
     );
 
-    const links = screen.getAllByRole("link", { name: "Home" });
+    const links = screen.getAllByRole("treeitem", { name: "Home" });
     const active = links.filter((link) =>
       link.className.includes("active-note"),
     );
@@ -1187,42 +1187,29 @@ describe("ExplorerPane accordion (#142)", () => {
       locationPathname: `/v/${THREE_VAULTS[0].vault_id}/n/x`,
     });
 
-    // Alpha starts unfolded; open its "Journal" folder. jsdom does not
-    // implement <details>'s native click-to-toggle activation behavior, so
-    // the toggle is driven directly, same as a real browser's own toggle
-    // would reach FolderNode's onToggle handler.
-    const openJournal = () => {
-      const details = screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details") as HTMLDetailsElement;
-      details.open = true;
-      fireEvent(details, new Event("toggle"));
-    };
-    openJournal();
-    expect(
-      screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details"),
-    ).toHaveAttribute("open");
+    // Alpha starts unfolded; open its "Journal" folder.
+    fireEvent.click(screen.getByTitle("Journal"));
+    expect(screen.getByTitle("Journal")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
 
     // Switch to Gamma, whose own "Journal" starts closed (not shared).
     fireEvent.click(accordionHeads()[2]);
-    expect(
-      screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details"),
-    ).not.toHaveAttribute("open");
+    expect(screen.getByTitle("Journal")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
 
     // Back to Alpha: its folder is still open.
     fireEvent.click(accordionHeads()[0]);
-    expect(
-      screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details"),
-    ).toHaveAttribute("open");
+    expect(screen.getByTitle("Journal")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 
-  it("opens nested folders three deep inside an unfolded Vault and keeps them open across unfolding another Vault (#305)", async () => {
+  it("opens nested folders three deep inside an unfolded Vault and keeps them open across unfolding another Vault (#305)", () => {
     const vaultTrees = THREE_VAULTS.map((vault) => {
       const entry = vaultTreeFor(vault);
       entry.tree.folders[0].folders = [
@@ -1259,27 +1246,20 @@ describe("ExplorerPane accordion (#142)", () => {
       locationPathname: `/v/${THREE_VAULTS[0].vault_id}/n/x`,
     });
 
-    // Alpha starts unfolded. Folders open the way a click opens them: the
-    // element changes, and the browser (jsdom too) queues the `toggle` event
-    // React hands to FolderNode.
-    const openFolder = async (path: string) => {
-      const details = screen.getByTitle(path).closest("details");
-      if (!details) throw new Error(`No folder ${path}`);
-      details.open = true;
-      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    };
-    await openFolder("Journal");
-    await openFolder("Journal/Hosts");
-    await openFolder("Journal/Hosts/Rack");
+    // Alpha starts unfolded.
+    fireEvent.click(screen.getByTitle("Journal"));
+    fireEvent.click(screen.getByTitle("Journal/Hosts"));
+    fireEvent.click(screen.getByTitle("Journal/Hosts/Rack"));
     expect(screen.getByText("Alpha host")).toBeInTheDocument();
     expect(screen.getByText("Alpha rack")).toBeInTheDocument();
 
     fireEvent.click(headFor("Gamma"));
     fireEvent.click(headFor("Alpha"));
 
-    expect(
-      screen.getByTitle("Journal/Hosts").closest("details"),
-    ).toHaveAttribute("open");
+    expect(screen.getByTitle("Journal/Hosts")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     expect(screen.getByText("Alpha rack")).toBeInTheDocument();
   });
 
@@ -1327,26 +1307,22 @@ describe("ExplorerPane accordion (#142)", () => {
     );
     const settle = () =>
       act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    const details = (path: string) =>
-      screen.getByTitle(path).closest("details") as HTMLDetailsElement;
+    const isOpen = (path: string) =>
+      screen.getByTitle(path).getAttribute("aria-expanded") === "true";
 
     const { rerender } = render(at(`${alpha.vault_id}-host`));
-    // A browser fires `toggle` for each <details> that mounts open.
-    for (const element of document.querySelectorAll("details")) {
-      if (element.open) element.dispatchEvent(new Event("toggle"));
-    }
     await settle();
 
-    expect(details("Journal").open).toBe(true);
-    expect(details("Journal/Hosts").open).toBe(true);
+    expect(isOpen("Journal")).toBe(true);
+    expect(isOpen("Journal/Hosts")).toBe(true);
     expect(record).toEqual({});
 
-    details("Journal/Hosts").open = false;
+    fireEvent.click(screen.getByTitle("Journal/Hosts"));
     await settle();
     rerender(at(`${alpha.vault_id}-host`));
     await settle();
 
-    expect(details("Journal/Hosts").open).toBe(false);
+    expect(isOpen("Journal/Hosts")).toBe(false);
     expect(record).toEqual({
       [`${alpha.vault_id}\u0001Journal/Hosts`]: false,
     });
@@ -1354,8 +1330,8 @@ describe("ExplorerPane accordion (#142)", () => {
     rerender(at(`${alpha.vault_id}-entry`));
     await settle();
 
-    expect(details("Journal").open).toBe(true);
-    expect(details("Journal/Hosts").open).toBe(false);
+    expect(isOpen("Journal")).toBe(true);
+    expect(isOpen("Journal/Hosts")).toBe(false);
     expect(record).toEqual({
       [`${alpha.vault_id}\u0001Journal/Hosts`]: false,
     });
@@ -1553,14 +1529,16 @@ describe("ExplorerPane folder subtrees", () => {
 
     expect(screen.getByText("10-topics")).toBeInTheDocument();
     expect(
-      screen.queryByRole("link", { name: "Finance" }),
+      screen.queryByRole("treeitem", { name: "Finance" }),
     ).not.toBeInTheDocument();
   });
 
   it("renders the notes of the folder holding the active note", () => {
     renderAt("finance");
 
-    expect(screen.getByRole("link", { name: "Finance" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("treeitem", { name: "Finance" }),
+    ).toBeInTheDocument();
   });
 });
 

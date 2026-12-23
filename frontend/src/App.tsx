@@ -871,7 +871,10 @@ function VaultWorkspace({
     };
   }, []);
 
-  useEffect(() => {
+  // Before the passive effects: the explorer scrolls to the open note in one of
+  // those, and that has to be the last word over the position kept from last
+  // time (#847).
+  useLayoutEffect(() => {
     if (restoredExplorerScrollRef.current || !tree) {
       return;
     }

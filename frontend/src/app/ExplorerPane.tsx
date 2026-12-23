@@ -22,6 +22,9 @@ import {
   SettingsIcon,
 } from "../components/icons";
 import { ExplorerSkeleton, StateBlock, UiButton } from "../components/ui";
+import { useRevealOpenNote } from "../hooks/useRevealOpenNote";
+import { useTreeMemory, type TreeMemory } from "../hooks/useTreeMemory";
+import { pathToNoteIdentity } from "../lib/notePath";
 import { CHANGES_COLLAPSED_KEY } from "./constants";
 import { safeGetItem, safeSetItem } from "../lib/storage";
 import { describeMissingVaults } from "../lib/vaultParticipants";
@@ -357,6 +360,7 @@ function VaultAccordion({
   currentPath,
   expandedFolders,
   onExpandedFoldersChange,
+  treeMemory,
   writeEnabled,
   onCreateNoteInFolder,
   treeAnswered,
@@ -371,6 +375,7 @@ function VaultAccordion({
   currentPath: string;
   expandedFolders: Record<string, boolean>;
   onExpandedFoldersChange: (update: ExpandedFoldersUpdate) => void;
+  treeMemory: TreeMemory;
   writeEnabled: boolean;
   onCreateNoteInFolder: (folderPath: string, vaultId: VaultId) => void;
   /** Whether a tree read has answered for this scope. Before it has, a
@@ -418,7 +423,9 @@ function VaultAccordion({
             {isOpen && vaultTree ? (
               <FolderTree
                 root={vaultTree}
+                label={vault.name}
                 currentPath={currentPath}
+                memory={treeMemory}
                 expandedFolders={expandedFoldersForVault(
                   expandedFolders,
                   vault.vault_id,
@@ -628,34 +635,74 @@ export function ExplorerPane({
   // default (note's own Vault, else the last persisted, else nothing) is
   // resolved once, off the URL and storage directly rather than `viewingVaultId`
   // (which depends on the open note's own content fetch and would race
-  // App.tsx's last-note redirect).
+  // App.tsx's last-note redirect). After that it follows the open note, once
+  // per note (#847), so a Vault the reader folds or swaps by hand stays that
+  // way until another note opens.
   const [unfoldedVaultId, setUnfoldedVaultId] = useState<VaultId | undefined>(
     undefined,
   );
   const initializedUnfoldRef = useRef(false);
+  // The note being read, which outlives a visit to Settings, Statistics or the
+  // graph: coming back from there is not opening another note. Home is
+  // leaving the note, so picking it again there opens it.
+  const [notePath, setNotePath] = useState<string | null>(null);
+  const nextNotePath = pathToNoteIdentity(locationPathname)
+    ? locationPathname
+    : locationPathname === "/"
+      ? null
+      : notePath;
+  if (nextNotePath !== notePath) {
+    setNotePath(nextNotePath);
+  }
+  const noteVaultId = notePath
+    ? pathToNoteIdentity(notePath)?.vaultId
+    : undefined;
+  const followedNoteRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (scope !== "all") {
       initializedUnfoldRef.current = true;
       setUnfoldedVaultId(scope);
       setStoredUnfoldedVault(scope);
+      // A note of another Vault has no row in this scope. Leaving it
+      // unfollowed is what shows it once the scope widens.
+      if (noteVaultId === undefined || noteVaultId === scope) {
+        followedNoteRef.current = notePath;
+      }
       return;
     }
-    if (initializedUnfoldRef.current || vaults.length === 0) {
+    if (vaults.length === 0) {
       return;
     }
-    initializedUnfoldRef.current = true;
-    const landingVaultId = resolveLandingVaultId(locationPathname);
-    const initial = resolveInitialUnfoldedVault(
-      landingVaultId,
-      getStoredUnfoldedVault(),
-      vaults,
-    );
-    setUnfoldedVaultId(initial);
-    if (initial) {
-      setStoredUnfoldedVault(initial);
+    const unfold = (vaultId: VaultId | undefined) => {
+      if (vaultId) {
+        setUnfoldedVaultId(vaultId);
+        setStoredUnfoldedVault(vaultId);
+      }
+    };
+    if (!initializedUnfoldRef.current) {
+      initializedUnfoldRef.current = true;
+      followedNoteRef.current = notePath;
+      unfold(
+        resolveInitialUnfoldedVault(
+          resolveLandingVaultId(locationPathname),
+          getStoredUnfoldedVault(),
+          vaults,
+        ),
+      );
+      return;
     }
-  }, [scope, vaults, locationPathname]);
+    if (followedNoteRef.current === notePath) {
+      return;
+    }
+    followedNoteRef.current = notePath;
+    const noteVault = vaults.find((vault) => vault.vault_id === noteVaultId);
+    if (noteVault && isVaultUnfoldable(noteVault)) {
+      unfold(noteVault.vault_id);
+    }
+  }, [scope, vaults, locationPathname, notePath, noteVaultId]);
+
+  const treeMemory = useTreeMemory(notePath);
 
   const handleUnfoldVault = (vaultId: VaultId) => {
     // Clicking the unfolded Vault folds it, leaving nothing unfolded — the
@@ -717,6 +764,14 @@ export function ExplorerPane({
     setCommittedScope(scope);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tree, vaultTrees]);
+
+  useRevealOpenNote({
+    scrollRef: explorerScrollRef,
+    currentPath: locationPathname,
+    treeSettled: committedScope === scope && !loadingTree && !showTreeSkeleton,
+    recentNotes,
+    drawerOpen,
+  });
 
   const showAccordion = committedScope === "all" && vaults.length > 1;
   const narrowedVault =
@@ -817,6 +872,7 @@ export function ExplorerPane({
             currentPath={locationPathname}
             expandedFolders={expandedFolders}
             onExpandedFoldersChange={onExpandedFoldersChange}
+            treeMemory={treeMemory}
             writeEnabled={writeEnabled}
             onCreateNoteInFolder={onCreateNoteInFolder}
             treeAnswered={treeAnswered}
@@ -857,7 +913,9 @@ export function ExplorerPane({
             {tree ? (
               <FolderTree
                 root={tree}
+                label="Notes"
                 currentPath={locationPathname}
+                memory={treeMemory}
                 expandedFolders={expandedFolders}
                 onExpandedFoldersChange={onExpandedFoldersChange}
                 writeEnabled={writeEnabled}

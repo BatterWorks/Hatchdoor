@@ -2089,6 +2089,8 @@
 
       <p class="blurb"><b>A file that is not a note carries a glyph where a note carries its index.</b> An Obsidian canvas is listed after its folder&rsquo;s notes as <span class="key">.file-link</span>: the same row, with the Sharp <i>dashboard</i> symbol in <span class="key">.file-glyph</span>, centred in the index&rsquo;s own column so note and file labels share one left edge. The label keeps the extension, because the extension is what says the row is not a note. The row downloads the file and opens nothing, so it never takes the active state.</p>
 
+      <p class="blurb"><b>The folder tree is one Tab stop, and the arrows move inside it</b> (#847). A folder row&rsquo;s <code>+</code> is the one other stop, only while its row is the one in use. A folder, a note and a file are all rows of one <code>role="tree"</code>: focus is the row&rsquo;s own 2px hot outline, set inside it because the scrolling nav clips anything outside. Focus and the active state are two different marks and often sit on two different rows, since moving opens nothing. A Vault&rsquo;s head (<a href="#vault-accordion">§29</a>) stays a button of its own, outside the tree.</p>
+
       <p class="blurb"><b>The index is centred optically, not geometrically.</b> It is always lining digits &mdash; ascent only, no descender &mdash; while the title beside it hangs about two pixels below their shared baseline. <span class="key">align-items: center</span> lines the two <i>boxes</i> up exactly and still leaves the digits reading high by half that descender, so <span class="key">.idx</span> takes a <span class="key">translateY(0.1em)</span> correction, in em so it survives a resize. The residual is content-dependent &mdash; a title full of descenders sits lower than an all-caps one &mdash; so the target is the face&rsquo;s typical profile, never any single string&rsquo;s ink.</p>
 
       <p class="blurb"><b>Depth is carried by weight and by the caret, not by size.</b> The whole tree sits at one reading size: <span class="key">0.9rem</span> for a Vault head, for the folders and notes beneath it, and for <span class="key">RECENTLY VIEWED</span>&rsquo;s rows above it. None of this is chrome &mdash; it is all the operator&rsquo;s own text, and setting the head above the rest made it shout. What separates a head from its contents is <span class="key">wght 700</span> and, when it is open, the hot rail; folders and notes separate from each other the same way, <span class="key">wght 500</span> with a caret against <span class="key">wght 400</span> with the mono index. Buying a size step here would cost legibility to say something weight already says. Carets shrink the same way: <span class="key">6&times;10</span> at a Vault head, <span class="key">6&times;6</span> at a folder. A child marker larger than its parent&rsquo;s reads as the child outranking it, which is what an <span class="key">8&times;8</span> folder caret under a <span class="key">5&times;8</span> head was doing.</p>
@@ -3328,6 +3330,13 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       the accordion are visibly the same list twice, doing two different jobs &mdash; one changes what
       you are browsing, the other opens a Vault's files without leaving <span class="key">all</span>.</p>
 
+      <p class="blurb"><b>The accordion follows the open note</b> (#847). Opening a note by any route
+      unfolds its Vault, which folds the other, and scrolls its row into view, to the middle and only
+      when it was out of view. The scroll is checked once more when Recently viewed takes the note in,
+      and each time the phone&rsquo;s drawer opens. A Vault or a folder folded by hand while the note is
+      open stays folded until another note opens, through a visit to Settings, Stats or the graph too.
+      Focus never moves.</p>
+
       <p class="blurb"><b>Defaults and memory.</b> Landing with a note open unfolds the Vault holding
       that note. Landing with none unfolds the last one, persisted per browser. Neither, and nothing
       is unfolded &mdash; a plain list of Vault names is the honest picture of an instance with no
@@ -3345,7 +3354,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       single-Vault instance, which never sees the accordion at all &mdash; is byte-identical to a
       single-Vault Hatchdoor. Widening restores the accordion with the Vault just left unfolded: the
       narrowed scope and the accordion's own memory are the same value, so leaving a Vault and
-      returning to <span class="key">all</span> reopens exactly where you were.</p>
+      returning to <span class="key">all</span> reopens exactly where you were. The exception is a
+      note of another Vault opened while narrowed, which had no row to show: widening unfolds that
+      note's Vault instead.</p>
 
       <div class="tag-row">
         <span class="key">app/vaultAccordion.ts</span><span class="key">app/ExplorerPane.tsx</span><span class="key">lib/notePath.ts</span>
