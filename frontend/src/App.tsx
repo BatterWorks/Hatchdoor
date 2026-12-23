@@ -61,6 +61,7 @@ import { signInAlreadyTried, startProxySignIn } from "./api/proxySignIn";
 import { isAppReloadHeld } from "./lib/reloadGuard";
 import { copyText } from "./lib/clipboard";
 import { NoteActionsDialog } from "./components/NoteActionsDialog";
+import { WriteNotice } from "./components/WriteNotice";
 import { NotePage } from "./components/NotePage";
 import { SignInPrompt } from "./components/SignInPrompt";
 import { TokenPrompt } from "./components/TokenPrompt";
@@ -203,6 +204,7 @@ function VaultWorkspace({
     dismissWarnings,
     writeNotice,
     setWriteNotice,
+    dismissWriteNotice,
     recheck: recheckWriteMode,
   } = useWriteMode(primaryVaultId, {
     demoMode,
@@ -1028,27 +1030,14 @@ function VaultWorkspace({
           save"), so it floats in the bottom corner: as a strip above the
           page it pushed everything down, and back up when dismissed (#844,
           chosen 2026-12-23). Warnings that need an action stay in the note. */}
-      {visibleWriteWarnings.length > 0 || writeNotice ? (
-        <div className="write-notice is-toast" role="status">
-          <div className="write-notice-messages">
-            {visibleWriteWarnings.map((warning) => (
-              <span key={warning}>{warning}</span>
-            ))}
-            {writeNotice ? <span>{writeNotice}</span> : null}
-          </div>
-          <button
-            type="button"
-            className="write-notice-dismiss"
-            aria-label="Dismiss notice"
-            onClick={() => {
-              setWriteNotice(null);
-              if (visibleWriteWarnings.length > 0) dismissWarnings();
-            }}
-          >
-            ×
-          </button>
-        </div>
-      ) : null}
+      <WriteNotice
+        warnings={visibleWriteWarnings}
+        notice={writeNotice}
+        onDismiss={() => {
+          dismissWriteNotice();
+          if (visibleWriteWarnings.length > 0) dismissWarnings();
+        }}
+      />
 
       <div className="app-layout">
         <ExplorerPane

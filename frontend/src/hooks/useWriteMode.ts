@@ -43,6 +43,18 @@ function swapWarningKey(vaultId: VaultId): string {
 export const READ_ONLY_VAULT_MESSAGE =
   "This Vault is read-only here. You can read and search its notes, but not change them.";
 
+/** One thing the reader can do about a notice, on a button inside it. */
+export type WriteNoticeAction = { label: string; run: () => Promise<void> };
+
+export type WriteNoticeState = { message: string; action?: WriteNoticeAction };
+
+/** Show a notice. `null` is a write with nothing to report: it clears an
+ * older report, and leaves a notice that still offers an action (#848). */
+export type SetWriteNotice = (
+  message: string | null,
+  action?: WriteNoticeAction,
+) => void;
+
 export function useWriteMode(
   vaultId: VaultId | undefined,
   {
@@ -65,13 +77,22 @@ export function useWriteMode(
   // state, and keeps coming back as before.
   const dismissedMessages = useRef(new Set<string>());
   const [answeredFor, setAnsweredFor] = useState<VaultId | undefined>();
-  const [writeNotice, setWriteNotice] = useState<string | null>(null);
+  const [writeNotice, setNotice] = useState<WriteNoticeState | null>(null);
   const [recheckId, setRecheckId] = useState(0);
   // The Vault the held answer belongs to: a read for a different Vault is a
   // first read and fails closed, a read for the same one is a re-read.
   const answeredVaultRef = useRef<VaultId | undefined>(undefined);
 
   const recheck = useCallback(() => setRecheckId((id) => id + 1), []);
+  const setWriteNotice = useCallback<SetWriteNotice>((message, action) => {
+    setNotice((current) => {
+      if (message !== null) {
+        return { message, action };
+      }
+      return current?.action ? current : null;
+    });
+  }, []);
+  const dismissWriteNotice = useCallback(() => setNotice(null), []);
 
   useEffect(() => {
     if (!vaultId || demoMode) {
@@ -173,6 +194,7 @@ export function useWriteMode(
     dismissWarnings,
     writeNotice,
     setWriteNotice,
+    dismissWriteNotice,
     recheck,
   };
 }

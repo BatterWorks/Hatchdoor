@@ -167,6 +167,21 @@ function mockReadAndWriteApi(swapWarning = false) {
           });
         }
 
+        if (url.endsWith("/undo-delete") && method === "POST") {
+          return jsonResponse({
+            vault_id: VAULT_ID,
+            ok: true,
+            slug: "home",
+            relative_path: "Home",
+            content_hash: "hash-1",
+            quality_warnings: [],
+            rewritten_notes: 0,
+            moved_assets: 0,
+            trashed_path: null,
+            layer: null,
+          });
+        }
+
         if (url.includes("/notes/home") && method === "GET") {
           return jsonResponse({
             vault_id: VAULT_ID,
@@ -482,6 +497,38 @@ describe("App write mode", () => {
         }),
       );
     });
+  });
+
+  it("deletes a note and brings it back with Undo from the notice (#848)", async () => {
+    mockReadAndWriteApi();
+    render(
+      <MemoryRouter initialEntries={[`/v/${VAULT_ID}/n/home`]}>
+        <App startupStatus={{ state: "ready" }} onRetryModelSetup={() => {}} />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("heading", { level: 2, name: "Home" });
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Delete note" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    const undo = await screen.findByRole("button", { name: "Undo" });
+    expect(screen.getByText(/Moved to trash/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("textbox", { name: "Note body" }),
+      ).not.toBeInTheDocument(),
+    );
+    fireEvent.click(undo);
+
+    expect(await screen.findByText("Put back Home.")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Undo" }),
+    ).not.toBeInTheDocument();
+    expect(
+      await screen.findByRole("textbox", { name: "Note body" }),
+    ).toBeInTheDocument();
   });
 
   it("saves against the hash captured at edit start, ignoring disk changes mid-edit", async () => {

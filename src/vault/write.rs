@@ -9,6 +9,7 @@ mod paths;
 mod rewrites;
 mod tags;
 mod types;
+mod undo;
 
 #[cfg(test)]
 mod tests;
@@ -31,3 +32,4 @@ pub use tags::{
     UnsupportedTagNote, delete_tag, rename_tag,
 };
 pub use types::{AttachmentInfo, AttachmentOutcome, UnrewritableNote, WriteError, WriteOutcome};
+pub use undo::{DeleteUndo, RecentDeletes, undo_delete_note};

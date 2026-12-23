@@ -91,6 +91,7 @@
 }
 
 .ui-button:disabled,
+.ui-button[aria-disabled="true"],
 .close-note:disabled {
   opacity: 0.4;
   cursor: not-allowed;

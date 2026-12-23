@@ -390,7 +390,7 @@ pub(super) fn asset_reference_rewrite_plan(
     rewrites
 }
 
-fn transform_asset_references<F>(content: &str, transform_target: F) -> String
+pub(super) fn transform_asset_references<F>(content: &str, transform_target: F) -> String
 where
     F: Fn(&Path) -> String,
 {
@@ -560,7 +560,13 @@ where
     let Some(asset) = asset_path_from_target(target) else {
         return body.to_string();
     };
-    format!("{}{suffix}", transform_target(&asset))
+    let new_target = transform_target(&asset);
+    if new_target == target {
+        // Nothing changes, so the author's spacing around it survives, as in
+        // a note link (#626): `[[ Plan v1.2 ]]` looks like a file from here.
+        return body.to_string();
+    }
+    format!("{new_target}{suffix}")
 }
 
 fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {

@@ -19,6 +19,7 @@ use super::paths::{
 };
 use super::rewrites::{MovedTo, backlink_rewrite_plan, merge_rewrites, refuse_unrewritable};
 use super::types::{AssetMove, MutationPhase, TextRewrite, WriteError, WriteOutcome};
+use super::undo::{DeleteUndo, trashed_note_path};
 use crate::cache::parse::frontmatter_span;
 
 /// Where `replace_section` places the supplied content relative to the matched section.
@@ -230,7 +231,7 @@ fn slug_priority(catalog: &VaultIndex, relative_path: &str, path: &Path) -> (boo
 /// recomputing a rename/move's slug would collide with the note's own
 /// still-present entry in `by_slug` whenever the new title slugifies back to
 /// the same value (e.g. renaming "Home" to "home").
-fn slug_for_relative_path(
+pub(super) fn slug_for_relative_path(
     catalog: &VaultIndex,
     relative_path: &str,
     path: &Path,
@@ -702,10 +703,10 @@ fn move_or_rename_note_with_hook(
     let backlink_rewrites = backlink_rewrite_plan(
         index,
         &entry.slug,
-        Some(MovedTo {
+        MovedTo {
             new_target: &target_without_ext,
             destination: target_path.as_path(),
-        }),
+        },
         &mut unrewritable,
     );
     let (asset_moves, asset_rewrites) = asset_move_plan(
@@ -726,7 +727,8 @@ fn move_or_rename_note_with_hook(
         vault_root,
         intent_log,
         "move note",
-        entry,
+        &entry.path,
+        &entry.relative_path,
         &target_path,
         expected_content_hash,
         &asset_moves,
@@ -817,13 +819,16 @@ pub fn archive_note(
     )
 }
 
+/// Move a note and the assets that travel with it to the trash, leaving links
+/// to it as written (ADR-11). The second value is what
+/// [`undo_delete_note`](super::undo_delete_note) needs to take it back.
 pub fn delete_note(
     vault_root: &Path,
     index: &VaultIndex,
     entry: &NoteEntry,
     expected_content_hash: &str,
     intent_log: Option<&IntentLog>,
-) -> Result<WriteOutcome, WriteError> {
+) -> Result<(WriteOutcome, DeleteUndo), WriteError> {
     delete_note_with_hook(
         vault_root,
         index,
@@ -841,54 +846,54 @@ fn delete_note_with_hook(
     expected_content_hash: &str,
     intent_log: Option<&IntentLog>,
     mut after_phase: impl FnMut(MutationPhase) -> Result<(), WriteError>,
-) -> Result<WriteOutcome, WriteError> {
+) -> Result<(WriteOutcome, DeleteUndo), WriteError> {
     ensure_content_hash(entry, expected_content_hash)?;
     let trash_relative = unique_trash_relative_path(vault_root, &entry.relative_path)?;
-    let trash_path = vault_root.join(format!("{trash_relative}.md"));
+    let trash_path = trashed_note_path(vault_root, &trash_relative);
 
-    // No destination: the link is removed from every other note, and the
-    // trashed body's link to itself is left as written, since the note is gone
-    // from the Vault and the link is moot in the trash (#254).
+    // Links to the note stay as written, its own included, so the delete can
+    // be undone and a person sees what now points nowhere (ADR-11, #848).
     let mut unrewritable = Vec::new();
-    let backlink_rewrites = backlink_rewrite_plan(index, &entry.slug, None, &mut unrewritable);
     let (asset_moves, asset_rewrites) = asset_move_plan(
         vault_root,
         index,
         entry,
         &trash_path,
         true,
-        &backlink_rewrites,
+        &[],
         &mut unrewritable,
     )?;
     refuse_unrewritable(unrewritable)?;
+    let rewrites = merge_rewrites(Vec::new(), asset_rewrites);
+    let undo = DeleteUndo::before_delete(
+        vault_root,
+        entry,
+        expected_content_hash,
+        &trash_relative,
+        &asset_moves,
+        &rewrites,
+    )?;
     create_destination_dirs(vault_root, &trash_path, "trash", &asset_moves)?;
     let mutation = execute_note_mutation(
         vault_root,
         intent_log,
         "delete note",
-        entry,
+        &entry.path,
+        &entry.relative_path,
         &trash_path,
         expected_content_hash,
         &asset_moves,
-        merge_rewrites(backlink_rewrites, asset_rewrites),
+        rewrites,
         // A delete leaves every canvas as written: its cards show as
         // missing, as they do after a delete in Obsidian (ADR-53).
         CanvasRepair::Leave,
         &mut after_phase,
     )?;
     let moved_assets = asset_moves.len();
-    let rewritten = mutation.rewritten;
-    let rewritten_notes = rewritten.len();
+    let (rewritten_notes, affected_paths) =
+        touched_paths(mutation.rewritten, &entry.path, &trash_path, &asset_moves);
 
-    let mut affected_paths = rewritten;
-    affected_paths.push(entry.path.clone());
-    affected_paths.push(trash_path.clone());
-    for asset in &asset_moves {
-        affected_paths.push(asset.source.clone());
-        affected_paths.push(asset.destination.clone());
-    }
-
-    Ok(WriteOutcome {
+    let outcome = WriteOutcome {
         slug: Some(entry.slug.clone()),
         relative_path: Some(entry.relative_path.clone()),
         content_hash: None,
@@ -897,12 +902,34 @@ fn delete_note_with_hook(
         moved_assets,
         trashed_path: Some(trash_relative),
         affected_paths,
-    })
+    };
+    Ok((outcome, undo))
+}
+
+/// How many other notes a delete or its undo rewrote, and every path it
+/// touched. As on a move (#254), the moved note's own rewrite is not another
+/// note, and its path is already named as the operation's subject.
+pub(super) fn touched_paths(
+    rewritten: Vec<std::path::PathBuf>,
+    source_path: &Path,
+    target_path: &Path,
+    asset_moves: &[AssetMove],
+) -> (usize, Vec<std::path::PathBuf>) {
+    let mut paths = rewritten;
+    paths.retain(|path| path != target_path);
+    let rewritten_notes = paths.len();
+    paths.push(source_path.to_path_buf());
+    paths.push(target_path.to_path_buf());
+    for asset in asset_moves {
+        paths.push(asset.source.clone());
+        paths.push(asset.destination.clone());
+    }
+    (rewritten_notes, paths)
 }
 
 /// Create the folders a planned note mutation lands in, once nothing refused
 /// it: the note's own, under `note_label`, and each travelling asset's.
-fn create_destination_dirs(
+pub(super) fn create_destination_dirs(
     vault_root: &Path,
     note_path: &Path,
     note_label: &str,
@@ -915,17 +942,17 @@ fn create_destination_dirs(
     Ok(())
 }
 
-struct CompletedNoteMutation {
+pub(super) struct CompletedNoteMutation {
     /// Every path a rewrite landed on, notes first and then canvases.
-    rewritten: Vec<std::path::PathBuf>,
-    moved_content: String,
+    pub(super) rewritten: Vec<std::path::PathBuf>,
+    pub(super) moved_content: String,
     /// One sentence per canvas that may name a moved file and was skipped.
     canvas_warnings: Vec<String>,
 }
 
 /// What a note mutation does about the Vault's canvases (ADR-53).
 #[derive(Clone, Copy)]
-enum CanvasRepair<'a> {
+pub(super) enum CanvasRepair<'a> {
     /// Point every canvas card that names a moved file at its new path,
     /// reading the canvases this index catalogued.
     Retarget(&'a VaultIndex),
@@ -933,12 +960,15 @@ enum CanvasRepair<'a> {
     Leave,
 }
 
+/// Move the note at `source_path`, called `label` in a refusal, to
+/// `target_path` with everything the plan carries, as one journaled write.
 #[allow(clippy::too_many_arguments)]
-fn execute_note_mutation(
+pub(super) fn execute_note_mutation(
     vault_root: &Path,
     intent_log: Option<&IntentLog>,
     operation: &str,
-    entry: &NoteEntry,
+    source_path: &Path,
+    label: &str,
     target_path: &Path,
     expected_content_hash: &str,
     asset_moves: &[AssetMove],
@@ -947,7 +977,7 @@ fn execute_note_mutation(
     after_phase: &mut impl FnMut(MutationPhase) -> Result<(), WriteError>,
 ) -> Result<CompletedNoteMutation, WriteError> {
     let mut journal = MutationJournal::new(vault_root, intent_log);
-    let moves = std::iter::once((entry.path.as_path(), target_path))
+    let moves = std::iter::once((source_path, target_path))
         .chain(
             asset_moves
                 .iter()
@@ -966,7 +996,7 @@ fn execute_note_mutation(
         return Err(journal.rollback(error));
     }
 
-    if let Err(error) = journal.move_note(&entry.path, target_path, expected_content_hash) {
+    if let Err(error) = journal.move_note(source_path, target_path, expected_content_hash) {
         return Err(journal.rollback(error));
     }
     if let Err(error) = after_phase(MutationPhase::Note) {
@@ -998,7 +1028,7 @@ fn execute_note_mutation(
     // Bounded and refused like the pre-edit check that let the move start:
     // a note that grew past the bound or stopped being a file since is
     // `invalid_write_input`, and the move is undone (#672).
-    let moved_content = match read_existing_note(target_path, &entry.relative_path) {
+    let moved_content = match read_existing_note(target_path, label) {
         Ok(content) => content,
         Err(error) => return Err(journal.rollback(error)),
     };
@@ -1047,4 +1077,5 @@ pub(super) fn delete_note_with_failure(
         None,
         after_phase,
     )
+    .map(|(outcome, _undo)| outcome)
 }

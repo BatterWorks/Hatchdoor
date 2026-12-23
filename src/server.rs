@@ -47,9 +47,9 @@ use crate::handlers::{
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
     vault_scoped_resolve_batch_handler, vault_scoped_resolve_handler,
-    vault_scoped_stats_detail_handler, vault_scoped_update_note_handler,
-    vault_scoped_upload_attachment_handler, vault_scoped_write_capabilities_handler,
-    whats_new_handler,
+    vault_scoped_stats_detail_handler, vault_scoped_undo_delete_handler,
+    vault_scoped_update_note_handler, vault_scoped_upload_attachment_handler,
+    vault_scoped_write_capabilities_handler, whats_new_handler,
 };
 use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
@@ -445,6 +445,10 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
                         .delete(vault_scoped_delete_note_handler)
                         .layer(demo_guard.clone()),
                 ),
+            )
+            .route(
+                "/api/v1/vaults/{vault_id}/undo-delete",
+                post(vault_scoped_undo_delete_handler).layer(demo_guard.clone()),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/rename",
@@ -7762,6 +7766,91 @@ mod tests {
         assert_eq!(delete.status(), StatusCode::OK);
     }
 
+    fn undo_delete_request(vault_id: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .uri(format!("/api/v1/vaults/{vault_id}/undo-delete"))
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn vault_scoped_undo_delete_restores_a_deleted_note_and_says_when_it_cannot() {
+        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let vault_path = tmp.path().join("undo");
+        let vault_id = create_vault_with_files(
+            &app,
+            "Undo",
+            &vault_path,
+            &[("Notes/Plan.md", "# Plan\n"), ("Home.md", "[[Plan]]\n")],
+            0,
+        )
+        .await;
+        let delete = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/vaults/{vault_id}/notes/plan"))
+                    .method("DELETE")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "expected_content_hash": crate::cache::parse::content_hash("# Plan\n"),
+                        })
+                        .to_string(),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(delete.status(), StatusCode::OK);
+        let deleted = json_body(delete).await;
+        assert_eq!(deleted["rewritten_notes"], 0);
+        assert_eq!(deleted["trashed_path"], ".hatchdoor-trash/Notes/Plan");
+        let trashed = serde_json::json!({"trashed_path": deleted["trashed_path"]});
+
+        let undo = app
+            .clone()
+            .oneshot(undo_delete_request(&vault_id, trashed.clone()))
+            .await
+            .expect("response");
+        assert_eq!(undo.status(), StatusCode::OK);
+        let undone = json_body(undo).await;
+        assert_eq!(undone["ok"], true);
+        assert_eq!(undone["slug"], "plan");
+        assert_eq!(undone["relative_path"], "Notes/Plan");
+        assert_eq!(undone["trashed_path"], serde_json::Value::Null);
+        assert_eq!(
+            std::fs::read_to_string(vault_path.join("Notes/Plan.md")).expect("restored"),
+            "# Plan\n"
+        );
+
+        let again = app
+            .clone()
+            .oneshot(undo_delete_request(&vault_id, trashed))
+            .await
+            .expect("response");
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        let refused = json_body(again).await;
+        assert_eq!(refused["code"], "undo_unavailable");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("'.hatchdoor-trash/Notes/Plan.md'")),
+            "{refused}"
+        );
+
+        let misspelt = app
+            .oneshot(undo_delete_request(
+                &vault_id,
+                serde_json::json!({"path": "Notes/Plan"}),
+            ))
+            .await
+            .expect("response");
+        assert_eq!(misspelt.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
     // -----------------------------------------------------------------
     // Legacy unscoped application API: every route is retired in #101 with
     // no compatibility shim (issue #62). `refresh`/`diagnostics` are retired
@@ -8897,6 +8986,16 @@ mod tests {
             let body = json_body(response).await;
             assert_eq!(body["code"], "demo_read_only", "token={token:?}");
         }
+        let undo = app
+            .clone()
+            .oneshot(undo_delete_request(
+                &vault_id.to_string(),
+                serde_json::json!({"trashed_path": ".hatchdoor-trash/Home"}),
+            ))
+            .await
+            .expect("response");
+        assert_eq!(undo.status(), StatusCode::FORBIDDEN);
+        assert_eq!(json_body(undo).await["code"], "demo_read_only");
 
         // The Vault-control collection mutation (unrelated to any one Vault)
         // must refuse the same way.

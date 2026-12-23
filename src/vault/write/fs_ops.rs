@@ -402,9 +402,9 @@ fn annotate_rollback_succeeded(error: WriteError) -> WriteError {
         WriteError::InvalidInput(message) => WriteError::InvalidInput(annotate(message)),
         WriteError::Io(message) => WriteError::Io(annotate(message)),
         // Raised while planning, before anything exists to roll back.
-        refused @ (WriteError::LinkRewriteUnsupported(_) | WriteError::HeadingNotFound(_)) => {
-            refused
-        }
+        refused @ (WriteError::LinkRewriteUnsupported(_)
+        | WriteError::HeadingNotFound(_)
+        | WriteError::UndoUnavailable(_)) => refused,
     }
 }
 

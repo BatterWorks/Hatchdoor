@@ -36,8 +36,8 @@ pub struct AttachmentOutcome {
     pub affected_paths: Vec<std::path::PathBuf>,
 }
 
-/// A note that links to what an operation is moving, renaming or deleting,
-/// but whose link cannot be rewritten in place, and why.
+/// A note that links to a note or file an operation is moving or renaming, or
+/// to an attachment on its way to the trash, but whose link cannot be rewritten in place, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnrewritableNote {
     pub relative_path: String,
@@ -51,10 +51,13 @@ pub enum WriteError {
     /// No body heading matches the requested section. Nothing was written.
     HeadingNotFound(String),
     Io(String),
-    /// Every note, in path order, whose link to the subject of a move, rename
-    /// or delete would have to change but cannot be rewritten. Nothing was
-    /// written (#360).
+    /// Every note, in path order, whose link to a note or file that moves, an
+    /// attachment going to the trash included, would have to change but cannot
+    /// be rewritten. Nothing was written (#360).
     LinkRewriteUnsupported(Vec<UnrewritableNote>),
+    /// A delete can no longer be undone: what it put in the trash is gone or
+    /// changed. Nothing was written, and trying again cannot help (#848).
+    UndoUnavailable(String),
 }
 
 impl WriteError {

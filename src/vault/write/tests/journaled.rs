@@ -81,7 +81,10 @@ fn workspace(setup: &dyn Fn(&Path)) -> Workspace {
 /// as its next activation would, and require the result to be the Vault as
 /// it was (stopped before any step landed) or as an uninterrupted run leaves
 /// it (stopped after one did).
-fn interrupted_at_every_step(setup: &dyn Fn(&Path), operation: &dyn Fn(&Path, &IntentLog)) {
+pub(super) fn interrupted_at_every_step(
+    setup: &dyn Fn(&Path),
+    operation: &dyn Fn(&Path, &IntentLog),
+) {
     let untouched = {
         let workspace = workspace(setup);
         tree(&workspace.vault)
@@ -170,6 +173,24 @@ fn hub_with_backlinks(root: &Path) {
     }
 }
 
+pub(super) const TRIP: &str = "# Trip\n![](photo.png)\n![](../Cover.png)\n";
+
+/// A note with a picture of its own that three other notes also show, and one
+/// that stays where it is, so a delete moves two files and rewrites four.
+pub(super) fn trip_with_a_shared_picture(root: &Path) {
+    fs::create_dir_all(root.join("Trips")).expect("folder");
+    fs::write(root.join("Trips/Trip.md"), TRIP).expect("trip");
+    fs::write(root.join("Trips/photo.png"), b"\x89PNG not text").expect("photo");
+    fs::write(root.join("Cover.png"), b"\x89PNG cover").expect("cover");
+    for number in 0..3 {
+        fs::write(
+            root.join(format!("n{number}.md")),
+            format!("# Note {number}\n[[Trip]] ![[Trips/photo.png]]\n"),
+        )
+        .expect("note");
+    }
+}
+
 #[test]
 fn a_rename_stopped_at_any_step_is_finished_by_the_repair() {
     interrupted_at_every_step(&hub_with_backlinks, &|vault, intent_log| {
@@ -220,17 +241,11 @@ fn a_rename_stopped_at_any_step_finishes_its_canvas_rewrite() {
 
 #[test]
 fn a_delete_stopped_at_any_step_is_finished_by_the_repair() {
-    interrupted_at_every_step(&hub_with_backlinks, &|vault, intent_log| {
+    interrupted_at_every_step(&trip_with_a_shared_picture, &|vault, intent_log| {
         let index = build(vault);
-        let hub = index.find_by_slug("hub").expect("hub");
-        super::super::delete_note(
-            vault,
-            &index,
-            hub,
-            &content_hash("# Hub\n"),
-            Some(intent_log),
-        )
-        .expect("delete");
+        let trip = index.find_by_slug("trip").expect("trip");
+        super::super::delete_note(vault, &index, trip, &content_hash(TRIP), Some(intent_log))
+            .expect("delete");
     });
 }
 

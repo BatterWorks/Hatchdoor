@@ -1614,14 +1614,20 @@ export function NotePage({
   // takes this address and the open one moves to another, so the page kept
   // showing the old note under a notice that the address had changed hands,
   // and the note just created was never shown (#844). An arrival that says
-  // "created" at the address already open is a fresh visit of that address.
+  // "created" at the address already open is a fresh visit of that address,
+  // and so is one that says "restored": Undo gives a deleted note its address
+  // back from a namesake that took it (#848).
   const arrivedAtAddressRef = useRef<string | null>(null);
-  const arrivalIsCreation =
-    (location.state as { created?: boolean } | null)?.created === true;
+  const arrival = location.state as {
+    created?: boolean;
+    restored?: boolean;
+  } | null;
+  const arrivalIsFresh =
+    arrival?.created === true || arrival?.restored === true;
   useEffect(() => {
     const sameAddress = arrivedAtAddressRef.current === address;
     arrivedAtAddressRef.current = address;
-    if (arrivalIsCreation && sameAddress) {
+    if (arrivalIsFresh && sameAddress) {
       openAddressAfresh();
     }
     // One run per history entry: the rest is read as it stood on arrival.
