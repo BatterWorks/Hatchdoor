@@ -1,10 +1,17 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { createRef } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EditorView } from "@codemirror/view";
 
 import { fetchAttachmentMaxBytes } from "../../../api/writeApi";
+import { focusField } from "./focusState";
 import { LiveEditor, type LiveEditorHandle } from "./LiveEditor";
 
 vi.mock("../../../api/writeApi", async (importOriginal) => ({
@@ -118,13 +125,226 @@ describe("LiveEditor", () => {
     });
     expect(onSearchHits).toHaveBeenLastCalledWith(2);
     act(() => ref.current?.scrollToHit(1));
-    expect(
-      view.state.sliceDoc(
-        view.state.selection.main.from,
-        view.state.selection.main.to,
-      ),
-    ).toBe("alpha");
+    // The caret comes along, but nothing is selected (#855).
+    expect(view.state.selection.main.empty).toBe(true);
     expect(view.state.selection.main.from).toBe("alpha beta\n".length);
+  });
+
+  describe("stepping through the matches of a search (#855)", () => {
+    const value = [
+      "Intro.",
+      "",
+      "A [[Backup Runbook|quokka words]] link.",
+      "",
+      "A [[Quokka Target]] link.",
+      "",
+      "A [quokka page](Home.md) link.",
+      "",
+      "A [page](quokka.md) link.",
+      "",
+      "Some **bold quokka** text.",
+      "",
+    ].join("\n");
+
+    /** Steps to a match the way the page does: marks it, then goes there. */
+    function mountSearch() {
+      const mounted = mount({ value, searchQuery: "quokka" });
+      const step = (index: number) => {
+        mounted.rerender(
+          <LiveEditor
+            ref={mounted.ref}
+            {...mounted.props}
+            currentHit={index}
+          />,
+        );
+        act(() => mounted.ref.current?.scrollToHit(index));
+      };
+      const current = () =>
+        Array.from(
+          mounted.container.querySelectorAll(".search-hit.active-hit"),
+          (hit) => hit.textContent,
+        );
+      return { ...mounted, step, current };
+    }
+
+    it("keeps every link drawn as a link and tells the current match apart", async () => {
+      const { container, step, current, onChange, onCommit } = mountSearch();
+      await act(async () => {});
+      expect(current()).toEqual(["quokka"]);
+
+      for (const index of [0, 1, 2, 3, 4]) {
+        step(index);
+        expect(
+          container.querySelector(".cm-atomic-wiki-link-active"),
+        ).toBeNull();
+        expect(current().length).toBeGreaterThan(0);
+        expect(
+          container.querySelectorAll(".search-hit").length,
+        ).toBeGreaterThan(current().length);
+      }
+      expect(onChange).not.toHaveBeenCalled();
+      expect(onCommit).not.toHaveBeenCalled();
+    });
+
+    it("does not cut a link in two at the match", async () => {
+      const { container } = mountSearch();
+      await act(async () => {});
+      const aliased = container.querySelectorAll(
+        '[data-wiki-link-target="Backup Runbook"]',
+      );
+      expect(Array.from(aliased, (link) => link.textContent)).toEqual([
+        "quokka words",
+      ]);
+      const markdown = Array.from(
+        container.querySelectorAll(".cm-atomic-link"),
+        (link) => link.textContent,
+      ).filter((text) => /page/.test(text ?? ""));
+      expect(markdown).toEqual(["quokka page", "page"]);
+    });
+
+    it("marks the whole link when the match is in a part it does not show", async () => {
+      const { container, step, current } = mountSearch();
+      await act(async () => {});
+      step(1);
+      // The drawn title is inside the mark, not beside it.
+      expect(
+        container.querySelector(".active-hit [data-wiki-link-target]")
+          ?.textContent,
+      ).toContain("Home");
+      step(3);
+      expect(current()[0]).toContain("page");
+    });
+
+    it.each([
+      ["a two-word search for a title", "[[Backup Runbook]]", "backup runbook"],
+      ["two matches in a hidden target", "[[a/quokka/quokka|x]]", "quokka"],
+      ["two matches in an address", "[x](quokka/quokka.md)", "quokka"],
+    ])(
+      "shows the current colour on both steps of %s",
+      async (_name, link, query) => {
+        const text = `A ${link} here.`;
+        const { container, rerender, props } = mount({
+          value: text,
+          searchQuery: query,
+        });
+        await act(async () => {});
+        for (const index of [0, 1]) {
+          rerender(<LiveEditor {...props} currentHit={index} />);
+          const drawn = container.querySelector(
+            "[data-wiki-link-target], .cm-atomic-link",
+          );
+          // The nearest mark around what is drawn is the one that shows.
+          expect(drawn?.closest(".search-hit")).toHaveClass("active-hit");
+        }
+      },
+    );
+
+    it.each([
+      ["a file with its own text", "[[quokka.pdf|Q3 report]]"],
+      ["a note with an empty text", "[[Quokka|]]"],
+    ])("marks the link to %s", async (_name, link) => {
+      const { container } = mount({
+        value: `A ${link} here.`,
+        searchQuery: "quokka",
+      });
+      await act(async () => {});
+      expect(
+        container.querySelector(".active-hit [data-wiki-link-target]"),
+      ).not.toBeNull();
+    });
+
+    it("keeps the mark while the caret is beside a link that stays drawn", async () => {
+      const { container, view, content } = mount({
+        value: "[[Quokka Target]] first.",
+        searchQuery: "quokka",
+      });
+      await act(async () => {});
+      act(() => view.focus());
+      fireEvent.focus(content);
+      // The library tells its extensions of a focus a moment later.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 30)));
+      expect(view.state.field(focusField)).toBe(true);
+      expect(
+        container.querySelector(".active-hit [data-wiki-link-target]"),
+      ).not.toBeNull();
+    });
+
+    it("draws a link again that the caret was left in", async () => {
+      const { container, view, step } = mountSearch();
+      await act(async () => {});
+      act(() =>
+        view.dispatch({ selection: { anchor: value.indexOf("words") } }),
+      );
+      expect(
+        container.querySelector(".cm-atomic-wiki-link-active"),
+      ).not.toBeNull();
+      step(4);
+      expect(container.querySelector(".cm-atomic-wiki-link-active")).toBeNull();
+    });
+  });
+
+  describe("Enter and the list of suggestions (#855)", () => {
+    const press = (content: HTMLElement) =>
+      act(() => {
+        fireEvent.keyDown(content, { key: "Enter", keyCode: 13 });
+      });
+    const type = (view: EditorView, text: string) =>
+      act(() => {
+        const at = view.state.selection.main.head;
+        view.dispatch({
+          changes: { from: at, insert: text },
+          selection: { anchor: at + text.length },
+          userEvent: "input.type",
+        });
+      });
+    function mountAtEnd(value: string) {
+      const mounted = mount({ value });
+      act(() => {
+        mounted.view.dispatch({ selection: { anchor: value.length } });
+      });
+      return mounted;
+    }
+    const listOpen = () =>
+      waitFor(async () => {
+        expect(
+          document.querySelector(".cm-tooltip-autocomplete li"),
+        ).not.toBeNull();
+      });
+    it.each([
+      ["a paragraph", "word "],
+      ["a bullet", "- item "],
+      ["a numbered item", "1. item "],
+      ["a task", "- [ ] item "],
+      ["a quote", "> item "],
+    ])("takes the suggestion in %s", async (_name, before) => {
+      const { view, content } = mountAtEnd(before);
+      type(view, "[[Hom");
+      await listOpen();
+      // One more letter with no pause before Enter.
+      type(view, "e");
+      press(content);
+      expect(view.state.doc.toString()).toBe(`${before}[[Home]]`);
+    });
+
+    it("takes a command of the slash menu", async () => {
+      const { view, content } = mountAtEnd("- item\n");
+      type(view, "/quo");
+      await listOpen();
+      press(content);
+      expect(view.state.doc.toString()).toBe("- item\n> ");
+    });
+
+    it.each([
+      ["leaves a paragraph", "word", "word\n"],
+      ["continues a bullet", "- item", "- item\n- "],
+      ["continues a numbered list", "1. item", "1. item\n2. "],
+      ["continues a task list", "- [ ] item", "- [ ] item\n- [ ] "],
+      ["ends a list on an empty bullet", "- item\n- ", "- item\n"],
+    ])("%s with no list of suggestions open", (_name, before, after) => {
+      const { view, content } = mountAtEnd(before);
+      press(content);
+      expect(view.state.doc.toString()).toBe(after);
+    });
   });
 
   it("raises the floating toolbar over a one-line selection on desktop", () => {

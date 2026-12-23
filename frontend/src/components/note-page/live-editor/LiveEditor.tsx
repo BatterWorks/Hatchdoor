@@ -71,11 +71,8 @@ import type { NoteLinkRef } from "../missingLinks";
 import { linkDestination, missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
-import {
-  findSearchHits,
-  searchHighlight,
-  type SearchHit,
-} from "./searchHighlight";
+import { paneOf, readPlace, returnToPlace, type EditorPlace } from "./place";
+import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
 import { WidgetPortals } from "./WidgetPortals";
 import { createPortalRegistry } from "./widgetPortals";
 
@@ -88,8 +85,13 @@ export type LiveEditorHandle = {
   /** The 1-based body line at the top of the pane, or null before the
    * editor exists. */
   topLine: () => number | null;
-  /** Select and centre the n-th search hit. */
+  /** Centre the n-th search hit. `currentHit` is what marks it. */
   scrollToHit: (index: number) => void;
+  /** Where the reader is, by the note's text (#855). */
+  place: () => EditorPlace | null;
+  /** Back to a place. Cheap when already there, so it can be asked again
+   * while pictures and diagrams settle. */
+  returnTo: (place: EditorPlace) => void;
 };
 
 export type LiveEditorProps = {
@@ -97,6 +99,8 @@ export type LiveEditorProps = {
   value: string;
   /** The `?q=` query to mark; empty for none. */
   searchQuery: string;
+  /** Which match the reader is on, counted from 0. */
+  currentHit?: number;
   /** Coarse pointer: keyboard bar instead of the floating toolbar. */
   touch: boolean;
   noteCandidates: ExplorerNote[];
@@ -174,17 +178,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
     propsRef.current = props;
     const committedRef = useRef(props.value);
     const applyingExternalRef = useRef(false);
-    const hitsRef = useRef<SearchHit[]>([]);
-    const highlightRef = useRef(searchHighlight());
     const wikilinksRef = useRef(new Compartment());
     // The rendered blocks draw the reading view's components into their
     // widgets through this registry (#544).
     const portalsRef = useRef(createPortalRegistry());
+    const currentHit = props.currentHit ?? 0;
 
-    const reportHits = useCallback((doc: string, query: string) => {
-      const hits = findSearchHits(doc, query);
-      hitsRef.current = hits;
-      propsRef.current.onSearchHits?.(hits.length);
+    const reportHits = useCallback((state: EditorState) => {
+      propsRef.current.onSearchHits?.(searchHits(state).length);
     }, []);
 
     const insertAtCaret = useCallback(
@@ -317,6 +318,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
                 },
               ]),
             ),
+            // Ahead of the inline preview, whose own Enter continues a list at
+            // the same precedence: the first one listed is asked first, and
+            // the suggestions pass on Enter while they are closed (#855).
+            completionMenus(
+              () => propsRef.current.noteCandidates,
+              (note) => propsRef.current.formatNoteLink(note),
+            ),
             tables({ onLinkClick: openLink }),
             inlinePreview({ onLinkClick: openLink }),
             wikilinksRef.current.of(noteWikilinks(propsRef)),
@@ -331,12 +339,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             }),
             callouts,
             highlightColours,
-            completionMenus(
-              () => propsRef.current.noteCandidates,
-              (note) => propsRef.current.formatNoteLink(note),
-            ),
             propsRef.current.touch ? [] : selectionToolbar,
-            highlightRef.current.extension,
+            searchHighlight,
             // An empty note said nothing about being a place to type (#844).
             placeholder("Start writing…"),
             EditorView.contentAttributes.of({
@@ -347,9 +351,8 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               if (!update.docChanged || applyingExternalRef.current) {
                 return;
               }
-              const doc = update.state.doc.toString();
-              propsRef.current.onChange(doc);
-              reportHits(doc, propsRef.current.searchQuery);
+              propsRef.current.onChange(update.state.doc.toString());
+              reportHits(update.state);
             }),
             EditorView.domEventHandlers({
               focus: () => {
@@ -394,8 +397,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
         }),
       });
       viewRef.current = view;
-      highlightRef.current.reconfigure(view, propsRef.current.searchQuery);
-      reportHits(propsRef.current.value, propsRef.current.searchQuery);
       return () => {
         view.destroy();
         viewRef.current = null;
@@ -434,17 +435,17 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
         applyingExternalRef.current = false;
       }
       committedRef.current = props.value;
-      reportHits(props.value, props.searchQuery);
-    }, [props.value, props.searchQuery, reportHits]);
+      reportHits(view.state);
+    }, [props.value, reportHits]);
 
     useEffect(() => {
       const view = viewRef.current;
       if (!view) {
         return;
       }
-      highlightRef.current.reconfigure(view, props.searchQuery);
-      reportHits(view.state.doc.toString(), props.searchQuery);
-    }, [props.searchQuery, reportHits]);
+      showSearch(view, props.searchQuery, currentHit);
+      reportHits(view.state);
+    }, [props.searchQuery, currentHit, reportHits]);
 
     useEffect(() => {
       viewRef.current?.dispatch({ effects: assetsResolved.of() });
@@ -486,8 +487,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
           if (!view) {
             return null;
           }
-          const paneTop =
-            view.dom.closest(".note-pane")?.getBoundingClientRect().top ?? 0;
+          const paneTop = paneOf(view)?.getBoundingClientRect().top ?? 0;
           // Measured a little below the edge: `scrollToLine` leaves a 24px
           // margin above its line, so a point nearer the edge named the
           // line before it and each round trip between the views crept
@@ -497,14 +497,23 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
         },
         scrollToHit: (index) => {
           const view = viewRef.current;
-          const hit = hitsRef.current[index];
-          if (!view || !hit) {
+          const hit = view && searchHits(view.state)[index];
+          if (!hit) {
             return;
           }
+          // Stepping is reading. The caret comes along, to the start of the
+          // line, because a link it was left in stays raw.
+          view.contentDOM.blur();
           view.dispatch({
-            selection: EditorSelection.range(hit.from, hit.to),
+            selection: { anchor: view.state.doc.lineAt(hit.from).from },
             effects: EditorView.scrollIntoView(hit.from, { y: "center" }),
           });
+        },
+        place: () => viewRef.current && readPlace(viewRef.current),
+        returnTo: (place) => {
+          if (viewRef.current) {
+            returnToPlace(viewRef.current, place);
+          }
         },
       }),
       [],

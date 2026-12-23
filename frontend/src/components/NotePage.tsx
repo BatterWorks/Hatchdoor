@@ -2,10 +2,12 @@ import { createPortal } from "react-dom";
 import {
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type Ref,
 } from "react";
 
 import ReactMarkdown from "react-markdown";
@@ -80,6 +82,7 @@ import {
   LiveEditor,
   type LiveEditorHandle,
 } from "./note-page/live-editor/LiveEditor";
+import type { EditorPlace } from "./note-page/live-editor/place";
 import {
   createNoteLinkResolver,
   wikilinkLabel,
@@ -238,6 +241,21 @@ const noteSaves = createNoteSaves();
 // before "Open what is here now".
 const freshOpensByAddress = new Map<string, number>();
 
+export type NotePlace = EditorPlace & {
+  /** The space under the note that a heading jump adds was there. */
+  tail: boolean;
+};
+
+/** How the shell, which remembers a position per history entry, asks for the
+ * reader's place in the live editor and gives it back (#855). */
+export type NotePlaceHandle = {
+  /** Null when no editor shows the note. */
+  read: () => NotePlace | null;
+  /** `loading` while the note is being read; `no-editor` when it is shown
+   * another way, or could not be read. */
+  returnTo: (place: NotePlace) => "there" | "loading" | "no-editor";
+};
+
 export function NotePage({
   onActiveNoteChange,
   onHeadingsChange,
@@ -254,6 +272,7 @@ export function NotePage({
   noteCandidates = [],
   vaults,
   noteWidth = DEFAULT_NOTE_WIDTH,
+  placeRef,
 }: {
   onActiveNoteChange: (meta: ActiveNoteMeta | null) => void;
   /** The open note's headings as the table of contents lists them (#530),
@@ -292,6 +311,8 @@ export function NotePage({
   /** The Layout setting's cap on the note column (#698), drawn by
    * `note-content.css` from `data-note-width`. */
   noteWidth?: NoteWidth;
+  /** Where the reader is in the live editor, for Back and Forward (#855). */
+  placeRef?: Ref<NotePlaceHandle>;
 }) {
   const params = useParams<{ vaultId: string; slug: string }>();
   const location = useLocation();
@@ -1104,6 +1125,34 @@ export function NotePage({
     setTailArmed(false);
   }, [note?.slug]);
 
+  useImperativeHandle(
+    placeRef,
+    () => ({
+      read: () => {
+        const place =
+          noteLoadedForRef.current === currentNoteKeyRef.current
+            ? liveEditorRef.current?.place()
+            : null;
+        return place ? { ...place, tail: tailArmed } : null;
+      },
+      returnTo: (place) => {
+        // The page can still hold the note that was left.
+        if (noteLoadedForRef.current !== currentNoteKeyRef.current) {
+          return error ? "no-editor" : "loading";
+        }
+        if (!liveEditorRef.current) {
+          return "no-editor";
+        }
+        if (place.tail) {
+          setTailArmed(true);
+        }
+        liveEditorRef.current.returnTo(place);
+        return "there";
+      },
+    }),
+    [error, tailArmed],
+  );
+
   // The space has to be in the DOM before the scroll, or the jump clamps short.
   // In the editor a heading is a line, not an element, so the editor scrolls.
   const jumpToHeadingWithTail = useCallback((id: string) => {
@@ -1826,7 +1875,6 @@ export function NotePage({
     if (!root) {
       searchHitsRef.current = [];
       setSearchHitCount(0);
-      setActiveSearchHit(0);
       return;
     }
 
@@ -1843,6 +1891,15 @@ export function NotePage({
       searchHitsRef.current = [];
     };
   }, [markdown, note?.slug, searchQuery, matchHeading]);
+
+  // The editor's marks follow the text, so there the reader stays on their
+  // match while an edit is saved, and starts over only on arrival (#855).
+  useLayoutEffect(() => {
+    setActiveSearchHit(0);
+  }, [noteKey, searchQuery]);
+  const currentHit = liveEditingEnabled
+    ? Math.max(0, Math.min(activeSearchHit, editorSearchHits - 1))
+    : activeSearchHit;
 
   // Jumping to the first hit is a landing gesture: it runs once per arrival,
   // never again on a later recount, which would throw the reader back to the
@@ -2471,7 +2528,7 @@ export function NotePage({
         {(liveEditingEnabled ? editorSearchHits : searchHitCount) > 0 ? (
           <SearchHitNavigator
             totalHits={liveEditingEnabled ? editorSearchHits : searchHitCount}
-            activeHit={activeSearchHit}
+            activeHit={currentHit}
             onClose={() =>
               navigate(
                 { pathname: location.pathname, hash: location.hash },
@@ -2652,6 +2709,7 @@ export function NotePage({
                 ref={liveEditorRef}
                 value={splitBody(note.content).body}
                 searchQuery={searchQuery}
+                currentHit={currentHit}
                 touch={isCoarsePointer()}
                 noteCandidates={vaultNoteCandidates}
                 formatNoteLink={formatNoteLink}

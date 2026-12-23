@@ -35,6 +35,15 @@ export function linkDestination(written: string): string {
   return /^<(.*)>$/.exec(written)?.[1] ?? written;
 }
 
+/** Where a Markdown link's label ends. What follows is its destination, and a
+ * label can hold an address of its own. */
+export function labelEnd(state: EditorState, link: SyntaxNode): number | null {
+  const bracket = link
+    .getChildren("LinkMark")
+    .find((mark) => state.sliceDoc(mark.from, mark.to) === "]");
+  return bracket?.to ?? null;
+}
+
 function missingLinksIn(
   state: EditorState,
   isMissing: (link: NoteLinkRef) => boolean,
@@ -46,14 +55,10 @@ function missingLinksIn(
       if (node.name !== "Link") {
         return;
       }
-      // The destination follows the label's `]`; a label can hold an address
-      // of its own.
-      const label = node.node
-        .getChildren("LinkMark")
-        .find((mark) => state.sliceDoc(mark.from, mark.to) === "]");
+      const label = labelEnd(state, node.node);
       const url = node.node
         .getChildren("URL")
-        .find((child) => label !== undefined && child.from >= label.to);
+        .find((child) => label !== null && child.from >= label);
       if (!url) {
         return;
       }
@@ -77,7 +82,7 @@ function missingLinksIn(
   return found;
 }
 
-function inCode(at: SyntaxNode): boolean {
+export function inCode(at: SyntaxNode): boolean {
   for (let node: SyntaxNode | null = at; node; node = node.parent) {
     if (CODE.has(node.name)) {
       return true;

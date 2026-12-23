@@ -4938,13 +4938,22 @@ note is on the Vault's current `managed_git_conflict` file list, restoring the
 `.md` extension and the Vault's repository subfolder that note reads drop;
 `NotePage.tsx`'s `SyncConflictNotice` renders a non-blocking notice from it.
 
+`App.tsx` keeps the note pane's position per history entry (#844), as a pixel
+and, when the live editor shows the note, as the place `NotePage`'s `placeRef`
+reads (#855). On Back and Forward it gives the place back in the frame the
+editor appears in and holds it for two seconds while pictures above it load;
+without an editor it goes by the pixel. A scroll, tap or key of the reader's
+ends it, an address with a heading never starts it, and nothing is remembered
+while it runs. An entry stops listening in the commit that leaves it, since the
+next note's height scrolls the pane.
+
 **Coordination rule:** feature work may touch `App.tsx` only when the work
 packet names the route, callback, shortcut, or state integration. A large prop
 surface is a coordination seam, not permission to move feature behavior into
 the shell.
 
 **Validation:** the applicable `App.*.test.tsx` (including
-`App.changed-notes.test.tsx`, #850, `App.demo-mode.test.tsx`, #152, `App.demo-startup-boundary.test.tsx`,
+`App.changed-notes.test.tsx`, #850, `App.return-to-place.test.tsx`, #855, `App.demo-mode.test.tsx`, #152, `App.demo-startup-boundary.test.tsx`,
 #339, and `App.page-title.test.tsx`, #514), `app/pageTitle.test.tsx`,
 `app/AppErrorBoundary.test.tsx`, `app/ExplorerPane.test.tsx`,
 `app/LeaveGuard.test.tsx`,
@@ -5996,7 +6005,15 @@ A TOC click, mobile heading jump, or search deep link arms `NotePage`'s
 reads it to add trailing scroll space only for that jump, so a heading near the
 end of a note can reach the top of the pane. It resets when the note changes
 and otherwise stays armed for the rest of the visit, since removing the space
-would clamp `scrollTop` and pull the heading back down.
+would clamp `scrollTop` and pull the heading back down. A return by Back or
+Forward to a place that was read with the space arms it again (#855).
+
+`NotePage` exports `NotePlace` and `NotePlaceHandle` (#855): through its
+`placeRef` prop the shell reads the reader's place in the live editor and gives
+it back, and is told `loading` while the note is being read and `no-editor` in
+Reading, in Source or after a failed read. It also owns which match of a search
+the reader is on, handed to the live editor as `currentHit`: in Editing that
+stays while an edit is saved and starts over on arrival at a note.
 
 `NotePage` takes the Layout setting's `noteWidth` (#698) from the shell and
 renders it as `data-note-width` on `.note-page-layout`; `styles/note-content.css`
@@ -6130,7 +6147,7 @@ lands, and fills the links panel when its read settles, so a failed links read
 hides only the panel.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.body-links.test.tsx` (in-body link routing and the
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
 `noteComments.test.ts` (comment hiding and note embeds, #573),
@@ -6169,6 +6186,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/menus.ts`
 - `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
+- `frontend/src/components/note-page/live-editor/place.ts`
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
 - `frontend/src/components/note-page/live-editor/widgetPortals.ts`
@@ -6193,7 +6211,14 @@ wikilink extensions; `LiveEditor` is uncontrolled and reconciles `value` only
 when it differs from its document, reports every change through `onChange`
 for the idle flush and the draft and the document through `onCommit` on blur
 or Escape, exposes `scrollToLine`/`scrollToHit`/`focus`/`blur` through its
-handle, and owns the `[[` completion in the Vault's link style, the `/` menu,
+handle (`scrollToHit` moves the caret to the match's line and selects nothing;
+the `currentHit` prop marks the current match with `.active-hit`, and
+`searchHighlight.ts` marks a whole link, once, when a match is in a part of it
+that is not drawn, #855), gives its place as a line, its text and its distance from
+the pane's top (`place`, `returnTo`, in `place.ts`, #855), which `NotePage`
+hands the shell through `placeRef`, and owns the `[[` completion in the Vault's link style, the `/` menu,
+both from one completion source listed ahead of the inline preview, so that
+Enter reaches an open list first (#855),
 the desktop-only selection toolbar (marks, then heading, bullet and to-do for
 the line; held down while the find bar is open), the touch keyboard bar,
 CodeMirror's find and replace bar on `Ctrl+F` with Hatchdoor's wording set
@@ -6442,7 +6467,7 @@ frontmatter, conflict, and autocomplete tests; `sourceMap`,
 `live-editor/commands`, `live-editor/renderedBlocks` (#544: each block kind
 and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
-`live-editor/noteLinks`, and
+`live-editor/noteLinks`, `live-editor/place` (#855), and
 `properties` tests;
 `useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.
