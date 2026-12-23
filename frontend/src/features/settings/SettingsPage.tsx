@@ -488,7 +488,9 @@ export function SettingsPage({
   // The Vault list beside the settings goes missing with them, and says
   // nothing of its own while the server is away.
   const tryAgain = () => {
-    setLoading(true);
+    // The loading screen replaces the whole page, a Vault's fields with it, so
+    // an open Vault stays on screen while the settings are read (#854).
+    if (!selectedVaultId) setLoading(true);
     if (loadFailure?.serverAway) void refreshVaultCollection();
     void loadPage();
   };
@@ -878,19 +880,24 @@ export function SettingsPage({
     );
   }
 
+  const unsavedMessage =
+    unsavedRows.length === 1
+      ? "One setting you changed is not saved yet."
+      : `${unsavedRows.length} settings you changed are not saved yet.`;
+
   return (
     <div className="settings-page">
-      <LeaveGuard
-        when={unsavedRows.length > 0}
-        message={
-          unsavedRows.length === 1
-            ? "One setting you changed is not saved yet."
-            : `${unsavedRows.length} settings you changed are not saved yet.`
-        }
-        // Another page of Settings keeps the changes: they wait there.
-        keepsWork={(next, current) => next.pathname === current.pathname}
-        onSave={saveEverything}
-      />
+      {/* The router holds one guard at a time, so an open Vault's page has it
+          and asks about these too (#854). */}
+      {selectedVaultId ? null : (
+        <LeaveGuard
+          when={unsavedRows.length > 0}
+          message={unsavedMessage}
+          // Another page of Settings keeps the changes: they wait there.
+          keepsWork={(next, current) => next.pathname === current.pathname}
+          onSave={saveEverything}
+        />
+      )}
       <div className="settings-layout">
         <aside className="settings-index" ref={indexRef}>
           <VaultSettingsIndex
@@ -1015,6 +1022,11 @@ export function SettingsPage({
                       )?.value ?? "",
                   }
             }
+            otherUnsaved={{
+              count: unsavedRows.length,
+              message: unsavedMessage,
+              save: saveEverything,
+            }}
             onDisconnect={() => setSearchParams({}, { replace: true })}
           />
         ) : showDrafts ? (

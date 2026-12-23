@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { useBlocker, type Location } from "react-router-dom";
+import { useBlocker, useLocation, type Location } from "react-router-dom";
 
 import { UiButton } from "../components/ui";
 
@@ -27,13 +27,20 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
 type LeaveGuardProps = {
   /** Whether there is unsaved work to ask about. */
   when: boolean;
-  /** What is unsaved, as the dialog's one sentence. */
-  message: string;
+  /** What is unsaved, as the dialog's one sentence. A page that keeps part of
+   * its work on some moves words it by where the reader is going. */
+  message: string | ((next: Location, current: Location) => string);
   /** A move that keeps the unsaved work, such as another section of the same
    * page, goes through without a question. */
   keepsWork?: (next: Location, current: Location) => boolean;
+  /** The page is asking its own question about this save. The dialog steps
+   * aside for it, and the move stays held until `onSave` answers (#854). */
+  aside?: boolean;
+  /** A save the page started itself is still running. There is nothing to ask
+   * then: the move waits for that save and goes with it (#854). */
+  saveRunning?: boolean;
   /** Saves, and answers whether the save went through. */
-  onSave: () => Promise<boolean>;
+  onSave: (next: Location, current: Location) => Promise<boolean>;
   /** Drops the unsaved work before the page is left. */
   onDiscard?: () => void;
 };
@@ -54,35 +61,55 @@ function HoldingLeaveGuard({
   when,
   message,
   keepsWork,
+  aside = false,
+  saveRunning = false,
   onSave,
   onDiscard,
 }: LeaveGuardProps) {
+  const current = useLocation();
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
       when && !(keepsWork?.(nextLocation, currentLocation) ?? false),
   );
   const [saving, setSaving] = useState(false);
+  const answering = useRef(false);
 
-  if (blocker.state !== "blocked") return null;
+  const leaveOnceSaved = async () => {
+    if (blocker.state !== "blocked" || answering.current) return;
+    answering.current = true;
+    try {
+      // A save that did not go through keeps the page, where its own message
+      // says why.
+      if (await onSave(blocker.location, current)) blocker.proceed();
+      else blocker.reset();
+    } finally {
+      answering.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (saveRunning) void leaveOnceSaved();
+  });
+
+  if (blocker.state !== "blocked" || aside) return null;
+  const next = blocker.location;
+  const waiting = saving || saveRunning;
   return (
     <LeaveDialog
-      message={message}
-      saving={saving}
-      onStay={() => blocker.reset()}
+      message={typeof message === "string" ? message : message(next, current)}
+      saving={waiting}
+      onStay={() => {
+        // Escape reaches this while Stay is disabled: the save decides then,
+        // and the router refuses a second answer for the same move.
+        if (!waiting) blocker.reset();
+      }}
       onLeave={() => {
         onDiscard?.();
         blocker.proceed();
       }}
       onSave={() => {
         setSaving(true);
-        void onSave()
-          .then((saved) => {
-            // A save that did not go through keeps the page, where its own
-            // message says why.
-            if (saved) blocker.proceed();
-            else blocker.reset();
-          })
-          .finally(() => setSaving(false));
+        void leaveOnceSaved().finally(() => setSaving(false));
       }}
     />
   );

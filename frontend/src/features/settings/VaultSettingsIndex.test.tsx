@@ -621,6 +621,11 @@ describe("VaultSettingsDetail — the Git behaviour control", () => {
 
     await screen.findByText(/nothing changed/i);
     expect(isRecoveryPending(VAULT_ID)).toBe(false);
+    // What was refused is still there to be put right (#854).
+    expect(
+      screen.getByRole("button", { name: "Local history" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Save Vault" })).toBeEnabled();
   });
 
   it("also reports nothing changed, with the server's own reason, when the pause step itself fails", async () => {
@@ -958,6 +963,9 @@ describe("VaultSettingsDetail — sign-in", () => {
     );
 
     await screen.findByRole("heading", { name: "Field notes" });
+    fireEvent.change(screen.getByLabelText("Vault name"), {
+      target: { value: "Typed" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save Vault" }));
 
     await screen.findByText("Saved.");
@@ -2069,10 +2077,9 @@ describe("VaultSettingsDetail — a registry that moved elsewhere (#338)", () =>
     fireEvent.click(screen.getByRole("button", { name: "Local history" }));
     fireEvent.click(screen.getByRole("button", { name: "Save Vault" }));
     fireEvent.click(await screen.findByRole("button", { name: "Go ahead" }));
-    await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: "Save Vault" })).toBeEnabled(),
-    );
     await screen.findByText(/saved|nothing changed/i);
+    // A refused change stays in the fields (#854); take it back by hand.
+    fireEvent.click(screen.getByRole("button", { name: "No Git" }));
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Renamed after" },
     });
@@ -2182,6 +2189,9 @@ describe("VaultSettingsDetail: a Vault disconnected elsewhere (#645)", () => {
     await screen.findByRole("heading", { name: "Field notes" });
 
     disconnectElsewhere(state);
+    fireEvent.change(screen.getByLabelText("Vault name"), {
+      target: { value: "Typed" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save Vault" }));
 
     expect(
@@ -2624,5 +2634,387 @@ describe("How does this work? links (#423)", () => {
     await screen.findByText("Vault Registry Unavailable");
     clickLinkIn(document.body, CONTEXTUAL_HELP.registryRecovery);
     expectOpened(CONTEXTUAL_HELP.registryRecovery);
+  });
+});
+
+describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
+  const LOCAL = { type: "local", path: "/notes" };
+  const REMOTE = {
+    type: "existing_git",
+    repository_path: "/notes",
+    repository_url: "https://example.test/notes.git",
+    branch: "main",
+    vault_subdirectory: "vault",
+    mode: "two_way",
+    poll_interval_secs: 3600,
+  };
+  const DEFINED = {
+    exclude_patterns: ["drafts/", "*.tmp"],
+    archive_folder: "Archive/",
+    commit_identity: { name: "Ada", email: "ada@example.test" },
+  };
+
+  const saveButton = () => screen.getByRole("button", { name: "Save Vault" });
+
+  async function open(vault: unknown) {
+    mockDetail(vault);
+    await show();
+  }
+
+  async function show() {
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+    await screen.findByLabelText("Vault name");
+  }
+
+  function type(label: string, value: string) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+
+  it.each([
+    ["a local Vault", LOCAL, {}],
+    ["a read-only Vault", LOCAL, { local_content: "read_only" }],
+    ["a paused Vault", LOCAL, { enabled: false, activation: "disabled" }],
+    [
+      "an unavailable Vault",
+      LOCAL,
+      { activation: "unavailable", local_content: "unavailable" },
+    ],
+    ["a Git Vault with a sign-in", REMOTE, { credential_configured: true }],
+    [
+      // The API allows an interval the page's own field does not.
+      "a Vault checked once a week",
+      { ...REMOTE, poll_interval_secs: 604_800 },
+      {},
+    ],
+    [
+      // Left over from a remote behaviour, through the API.
+      "a Local history Vault that still holds a sign-in",
+      { ...REMOTE, mode: "local_history" },
+      { credential_configured: true },
+    ],
+  ])("is dark on opening %s", async (_name, source, overrides) => {
+    await open(baseVault(source, { ...DEFINED, ...overrides }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it.each([
+    ["Vault name", "Field notes", "Renamed", "  Field notes "],
+    [
+      "Ignore these files and folders",
+      "drafts/, *.tmp",
+      "drafts/",
+      "drafts/,*.tmp , ",
+    ],
+    ["Archive folder", "Archive/", "Old", " /Archive"],
+    ["Recorded as (name)", "Ada", "Grace", "Ada "],
+    ["Recorded as (email)", "ada@example.test", "", " ada@example.test"],
+    [
+      "Repository URL",
+      "https://example.test/notes.git",
+      "https://example.test/other.git",
+      "https://example.test/notes.git ",
+    ],
+    ["Branch", "main", "dev", " main"],
+    ["Folder within the repository", "vault", "", "vault/"],
+    ["Sync schedule in minutes", "60", "30", "060"],
+  ])(
+    "lights up for a changed %s, and goes dark when it is put back",
+    async (label, saved, changed, sameOnceSaved) => {
+      await open(baseVault(REMOTE, DEFINED));
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(screen.getByLabelText(label)).toHaveDisplayValue(saved);
+
+      type(label, changed);
+      expect(saveButton()).toBeEnabled();
+      type(label, saved);
+      expect(saveButton()).toBeDisabled();
+      type(label, sameOnceSaved);
+      expect(saveButton()).toBeDisabled();
+      // Nor does the page announce a pause for a folder saved as it was.
+      expect(screen.queryByText(/round trip/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("follows the Git behaviour there and back", async () => {
+    await open(baseVault(REMOTE));
+    fireEvent.click(screen.getByRole("button", { name: "Pull-only" }));
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "No Git" }));
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Two-way" }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it.each(["Archive folder", "Recorded as (name)"])(
+    "counts a blank typed into an empty %s, which the server refuses",
+    async (label) => {
+      await open(baseVault(LOCAL));
+      type(label, " ");
+      expect(saveButton()).toBeEnabled();
+    },
+  );
+
+  it("confirms against the revision a Pause still running left behind", async () => {
+    const vault = baseVault(LOCAL);
+    const disabled: string[] = [];
+    let paused: ((response: Response) => void) | undefined;
+    mockDetail(vault);
+    const usual = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (!url.includes("/disable")) {
+        if (url.includes("/enable"))
+          return json({ vault, registry_revision: 9, collection_revision: 9 });
+        return usual(input, init);
+      }
+      disabled.push(url);
+      if (disabled.length === 1)
+        return new Promise<Response>((resolve) => (paused = resolve));
+      return json({ registry_revision: 8, collection_revision: 8 });
+    });
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Pause Vault" }));
+    await vi.waitFor(() => expect(paused).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+    fireEvent.click(saveButton());
+    await screen.findByRole("button", { name: "Go ahead" });
+    paused!(
+      json({
+        vault: { ...vault, enabled: false },
+        registry_revision: 7,
+        collection_revision: 7,
+      }),
+    );
+    await screen.findByText("This Vault is paused.");
+    fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+    await vi.waitFor(() => expect(disabled).toHaveLength(2));
+    expect(disabled[1]).toContain("expected_registry_revision=7");
+  });
+
+  it("counts a typed token and a sign-in taken away", async () => {
+    await open(baseVault(REMOTE, { credential_configured: true }));
+    type("Repository access token", "secret");
+    expect(saveButton()).toBeEnabled();
+    type("Repository access token", "");
+    expect(saveButton()).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "No sign-in" }));
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Access token" }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("does not count an access token chosen but not typed, which saves nothing", async () => {
+    await open(baseVault(REMOTE));
+    fireEvent.click(screen.getByRole("button", { name: "Access token" }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("lights up when a weekly check is set to the page's longest", async () => {
+    await open(baseVault({ ...REMOTE, poll_interval_secs: 604_800 }));
+    type("Sync schedule in minutes", "1440");
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it("goes dark after a save, and takes no typing while it runs", async () => {
+    const vault = baseVault(LOCAL);
+    let answer: ((response: Response) => void) | undefined;
+    mockDetail(vault, {
+      extraRoutes: {
+        [`/api/v1/vaults/${VAULT_ID} PATCH`]: () =>
+          new Promise<Response>((resolve) => (answer = resolve)),
+      },
+    });
+    await show();
+    type("Vault name", " Renamed ");
+    fireEvent.click(saveButton());
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    expect(saveButton()).toBeDisabled();
+    for (const label of ["Vault name", "Archive folder"])
+      expect(screen.getByLabelText(label).closest("[inert]")).not.toBeNull();
+    answer!(
+      json({
+        vault: { ...vault, name: "Renamed" },
+        registry_revision: 4,
+        collection_revision: 4,
+      }),
+    );
+
+    await screen.findByText("Saved.");
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Renamed");
+    expect(saveButton()).toBeDisabled();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[inert]")).toBeNull(),
+    );
+  });
+
+  it("keeps the fields when the server refuses the save", async () => {
+    mockDetail(baseVault(LOCAL), {
+      extraRoutes: {
+        [`/api/v1/vaults/${VAULT_ID} PATCH`]: () =>
+          new Response(JSON.stringify({ message: "That name is taken." }), {
+            status: 409,
+          }),
+      },
+    });
+    await show();
+    type("Vault name", "Taken");
+    fireEvent.click(saveButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That name is taken.",
+    );
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Taken");
+    expect(saveButton()).toBeEnabled();
+  });
+
+  describe("when the Vault changes elsewhere", () => {
+    let current: Record<string, unknown>;
+
+    async function openShared(vault: Record<string, unknown>) {
+      current = vault;
+      mockDetail(vault, {
+        extraRoutes: {
+          "/api/v1/vaults/all/stats": () => json({ data: [] }),
+        },
+      });
+      const usual = mockedApiFetch.getMockImplementation()!;
+      mockedApiFetch.mockImplementation(async (input, init) =>
+        String(input) === "/api/v1/vaults"
+          ? json({
+              registry_revision: 3,
+              collection_revision: 3,
+              vaults: [current],
+              demo_mode: false,
+            })
+          : usual(input, init),
+      );
+      await show();
+    }
+
+    let revision = 20;
+    function changeElsewhere(changes: Record<string, unknown>) {
+      current = { ...current, ...changes };
+      revision += 1;
+      for (const source of window.__hatchdoorEventSources) {
+        source.emit(
+          "vault-collection-revision",
+          JSON.stringify({ collection_revision: revision }),
+        );
+      }
+    }
+
+    it("shows the new values and stays dark with nothing edited", async () => {
+      await openShared(baseVault(REMOTE));
+      changeElsewhere({
+        name: "Renamed elsewhere",
+        source: { ...REMOTE, branch: "dev", mode: "pull_only" },
+        credential_configured: true,
+      });
+
+      await screen.findByRole("heading", { name: "Renamed elsewhere" });
+      expect(screen.getByLabelText("Vault name")).toHaveValue(
+        "Renamed elsewhere",
+      );
+      expect(saveButton()).toBeDisabled();
+      expect(screen.queryByText(/round trip/)).not.toBeInTheDocument();
+    });
+
+    it("keeps the edited field, and only that one", async () => {
+      await openShared(baseVault(LOCAL));
+      type("Archive folder", "Old");
+      changeElsewhere({ name: "Renamed elsewhere", archive_folder: "New/" });
+
+      await screen.findByRole("heading", { name: "Renamed elsewhere" });
+      expect(screen.getByLabelText("Archive folder")).toHaveValue("Old");
+      expect(screen.getByLabelText("Vault name")).toHaveValue(
+        "Renamed elsewhere",
+      );
+      // Unedited means equal to what the server holds now.
+      type("Archive folder", "New");
+      expect(saveButton()).toBeDisabled();
+    });
+
+    it("keeps a typed token when the saved one is removed", async () => {
+      await openShared(baseVault(REMOTE, { credential_configured: true }));
+      type("Repository access token", "secret");
+      changeElsewhere({ name: "Moved on", credential_configured: false });
+
+      await screen.findByRole("heading", { name: "Moved on" });
+      expect(screen.getByLabelText("Repository access token")).toHaveValue(
+        "secret",
+      );
+      expect(saveButton()).toBeEnabled();
+    });
+
+    it("stays dark when a chosen but empty token meets a Vault that lost its remote", async () => {
+      await openShared(baseVault(REMOTE));
+      fireEvent.click(screen.getByRole("button", { name: "Access token" }));
+      changeElsewhere({ name: "Moved on", source: LOCAL });
+
+      await screen.findByRole("heading", { name: "Moved on" });
+      expect(saveButton()).toBeDisabled();
+      expect(screen.getByRole("button", { name: "No Git" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    it("ends a save on what the server holds, not on a read sent before it", async () => {
+      await openShared(baseVault(LOCAL));
+      let answer: ((response: Response) => void) | undefined;
+      const usual = mockedApiFetch.getMockImplementation()!;
+      mockedApiFetch.mockImplementation(async (input, init) =>
+        init?.method === "PATCH"
+          ? new Promise<Response>((resolve) => (answer = resolve))
+          : usual(input, init),
+      );
+      type("Vault name", "Renamed");
+      fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      // Another field's record, read before the save landed.
+      const reads = () =>
+        mockedApiFetch.mock.calls.filter(
+          ([input]) => String(input) === "/api/v1/vaults",
+        ).length;
+      const before = reads();
+      changeElsewhere({ search: "indexing" });
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+      current = { ...current, name: "Renamed" };
+      const names: string[] = [];
+      const field = screen.getByLabelText<HTMLInputElement>("Vault name");
+      const watch = window.setInterval(() => names.push(field.value), 1);
+      answer!(
+        json({
+          vault: current,
+          registry_revision: 4,
+          collection_revision: 4,
+        }),
+      );
+      await screen.findByText("Saved.");
+      await vi.waitFor(() =>
+        expect(document.querySelector("[inert]")).toBeNull(),
+      );
+      window.clearInterval(watch);
+      expect(field).toHaveValue("Renamed");
+      expect(names).not.toContain("Field notes");
+      expect(saveButton()).toBeDisabled();
+    });
+
+    it("keeps an edited schedule when the Vault loses its remote", async () => {
+      await openShared(baseVault(REMOTE));
+      type("Sync schedule in minutes", "30");
+      changeElsewhere({ name: "Moved on", source: LOCAL });
+
+      await screen.findByRole("heading", { name: "Moved on" });
+      expect(screen.getByLabelText("Sync schedule in minutes")).toHaveValue(30);
+      expect(saveButton()).toBeEnabled();
+    });
   });
 });

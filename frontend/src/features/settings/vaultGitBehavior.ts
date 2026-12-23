@@ -161,9 +161,22 @@ export function withIdentityFields(
   };
 }
 
+/** A folder within the repository the way the registry stores it
+ * (`normalize_relative_subdirectory`): no doubled or trailing slash. A path it
+ * refuses, one that starts with `/` or `./`, is left alone for it to refuse. */
+export function normalizeSubdirectory(raw: string): string {
+  const path = raw.trim();
+  if (/^\.?(\/|$)/.test(path)) return path;
+  return path
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
+    .join("/");
+}
+
 /** The fields `src/vault_registry.rs`'s `same_source_identity` compares —
- * everything but `mode` and `poll_interval_secs`. Two sources with the same
- * identity never need the Vault paused or a confirmation to move between. */
+ * everything but `mode` and `poll_interval_secs`, with the folder as it is
+ * stored. Two sources with the same identity never need the Vault paused or a
+ * confirmation to move between. */
 function sourceIdentity(source: VaultSource): readonly unknown[] {
   if (source.type === "local") return ["local", source.path];
   if (source.type === "existing_git")
@@ -172,13 +185,13 @@ function sourceIdentity(source: VaultSource): readonly unknown[] {
       source.repository_path,
       source.repository_url ?? null,
       source.branch ?? null,
-      source.vault_subdirectory ?? null,
+      normalizeSubdirectory(source.vault_subdirectory ?? "") || null,
     ];
   return [
     "managed_git",
     source.repository_url,
     source.branch ?? null,
-    source.vault_subdirectory ?? null,
+    normalizeSubdirectory(source.vault_subdirectory ?? "") || null,
   ];
 }
 
