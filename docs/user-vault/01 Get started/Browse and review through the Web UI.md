@@ -20,7 +20,7 @@ Once you have more than one Vault, the **Scope** section at the top of the sideb
 
 Narrowing to one Vault while you are reading a note takes you with it: the note you last had open in that Vault comes back, the same way reopening Hatchdoor returns you to the note you left. Pick a Vault you have not read anything in yet and you land on the home page instead, with that Vault's notes in the sidebar. Choosing **All Vaults**, or switching while you are in Settings, Stats or the graph, leaves the page you are on alone.
 
-If the Vault you narrowed to is paused, stops working or is disconnected (from Settings, another tab or an agent), the selector goes back to **All Vaults** by itself and a notice at the top says why.
+If the Vault you narrowed to is paused, stops working or is disconnected (from Settings, another tab or an agent), the selector goes back to **All Vaults** by itself and a notice in the bottom corner says why.
 
 ## Search
 
@@ -36,7 +36,7 @@ Search always looks in every Vault that is turned on, whichever one the selector
 
 ## Edit notes
 
-On a Vault Hatchdoor can write to, you can edit notes in the browser. **New note**, at the bottom of the sidebar, creates a note. The note opens in a live editor: click anywhere in the body and type, with Markdown syntax showing only on the line you are on. **Reading** above the note shows the rendered page instead, and **Source** (or `E`) opens the whole note as Markdown with a Save button; [[How to edit notes with the live editor]] covers it in full. The **…** menu in the top bar holds the other things you can do with the open note: rename, move, copy its text or its link, download it, archive or delete it.
+On a Vault Hatchdoor can write to, you can edit notes in the browser. **New note**, at the bottom of the sidebar, creates a note. The note opens in a live editor: click anywhere in the body and type, with Markdown syntax showing only on the line you are on. The switch above the note names the three views and fills in the one on screen: **Editing** is the live editor, **Reading** shows the rendered page instead, and **Source** (or `E`) opens the whole note as Markdown with a Save button; [[How to edit notes with the live editor]] covers it in full. The **…** menu in the top bar holds the other things you can do with the open note: rename, move, copy its text or its link, download it, archive or delete it.
 
 If those controls are missing, the Vault is read-only or the instance is a public demo. If they carry a warning that the Vault's filesystem cannot swap two files in one step, editing still works. [[Install Hatchdoor with Docker Compose#If your filesystem cannot swap two files in one step]] explains what that costs. Closing the warning hides it for that Vault in that browser.
 
