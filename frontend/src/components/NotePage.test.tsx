@@ -28,6 +28,7 @@ import {
   conflictVault,
   staleVault,
   syncStoppedVault,
+  unavailableVault,
 } from "../test/fixtures/vaults";
 import { NotePage } from "./NotePage";
 
@@ -373,6 +374,86 @@ describe("NotePage read escalation (#141)", () => {
       expect(screen.getByText("Note Unavailable")).toBeInTheDocument();
     });
     expect(container.querySelector(".state-block.error")).not.toBeNull();
+  });
+
+  it("offers no retry for a note that is not valid UTF-8 (#845)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse(
+        {
+          code: "note_unreadable",
+          message: "note 'home' is not valid UTF-8",
+          retryable: false,
+        },
+        503,
+      ),
+    );
+
+    renderNote("vault-1");
+
+    expect(
+      await screen.findByText(
+        "Hatchdoor can't read this file as text. Open it in another program and save it as UTF-8.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /retry|try again/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Go to notes" }),
+    ).toBeInTheDocument();
+  });
+
+  it("asks again on Try again once the server is back (#845)", async () => {
+    let away = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (away) throw new TypeError("Failed to fetch");
+      return jsonResponse({ code: "x", message: "answered now" }, 503);
+    });
+
+    renderNote("vault-1");
+
+    expect(
+      await screen.findByText(/^Could not reach the Hatchdoor server\./),
+    ).toBeInTheDocument();
+    away = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // Not yet answered is not "gone".
+    expect(
+      screen.queryByText("This note no longer exists."),
+    ).not.toBeInTheDocument();
+    expect(await screen.findByText("answered now")).toBeInTheDocument();
+  });
+
+  it("says a missing folder in the words of the Vault's own condition (#845)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse(
+        {
+          code: "vault_read_unavailable",
+          message:
+            "Vault is unavailable: Vault path '/srv/notes' is unavailable: (os error 2)",
+          retryable: true,
+        },
+        503,
+      ),
+    );
+    const missing = {
+      ...unavailableVault("Gone"),
+      source: { type: "local" as const, path: "/srv/notes" },
+      activation_error: {
+        code: "vault_path_unavailable",
+        message: "Vault path '/srv/notes' is unavailable: (os error 2)",
+        retryable: true,
+      },
+    };
+
+    renderNote(missing.vault_id, { vaults: [missing] });
+
+    expect(
+      await screen.findByText(
+        /^Hatchdoor can't find this Vault's folder: \/srv\/notes\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/os error/)).not.toBeInTheDocument();
   });
 });
 

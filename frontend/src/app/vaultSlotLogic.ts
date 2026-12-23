@@ -1,3 +1,4 @@
+import type { ReadFailure } from "../api/apiError";
 import type { VaultId, VaultScope, VaultSummary } from "../types";
 
 /** `count` is `null` when the note count is not known: the stats read has not
@@ -59,6 +60,45 @@ function slotTier(demoMode: boolean, tier: "warn" | "error"): "warn" | "error" {
   return demoMode ? "warn" : tier;
 }
 
+/** A Git checkout's Vault folder: the repository, or the folder in it the
+ * Vault is kept in. */
+function joinedPath(repository: string, subdirectory?: string): string {
+  const inside = subdirectory?.replace(/^\/+|\/+$/g, "");
+  return inside ? `${repository.replace(/\/+$/, "")}/${inside}` : repository;
+}
+
+/** Why a Vault is not answering, in words that say what to do (#845), or the
+ * server's own message where there are none for its code. The server sends
+ * `vault_path_unavailable` as not retryable for one case only, a path holding
+ * a null byte, which neither sentence describes. */
+function activationSentence(vault: VaultSummary): string | undefined {
+  const error = vault.activation_error;
+  if (error?.code !== "vault_path_unavailable" || !error.retryable) {
+    return error?.message;
+  }
+  // A managed Git Vault's folder is Hatchdoor's own, made by the first clone:
+  // its path means nothing to the reader, and its absence means no clone yet.
+  // Unless Git is healthy: then the notes did download, and what is gone is
+  // the Vault's own subfolder of them.
+  if (vault.source?.type === "managed_git") {
+    if (vault.git === "ready") {
+      return error.message;
+    }
+    return "This Vault's notes haven't been downloaded from Git yet. Check its Git address and sign-in, then press Try again.";
+  }
+  if (!vault.source) {
+    return error.message;
+  }
+  const folder =
+    vault.source.type === "local"
+      ? vault.source.path
+      : joinedPath(
+          vault.source.repository_path,
+          vault.source.vault_subdirectory,
+        );
+  return `Hatchdoor can't find this Vault's folder: ${folder}. Check that it still exists and that the server can reach it, then press Try again.`;
+}
+
 // The Git status codes the server sends for a sync halted on a merge conflict
 // (ADR-30) and for one halted on files changed by hand where the sync cannot
 // reconcile them (`src/git/managed_task.rs`).
@@ -100,7 +140,7 @@ export function deriveVaultSlot(
       tier: slotTier(demoMode, "error"),
       sentence: slotSentence(
         demoMode,
-        vault.activation_error?.message,
+        activationSentence(vault),
         "This Vault should be answering and is not.",
       ),
     };
@@ -205,6 +245,35 @@ export function deriveVaultSlot(
     return { kind: "indexing" };
   }
   return { kind: "count", count: noteCount ?? null };
+}
+
+// The two codes the server sends for a read of a Vault it cannot open: the
+// first from the note routes, the second from the tree, graph, statistics and
+// a retry that found the folder still missing.
+const VAULT_UNAVAILABLE_CODES = new Set([
+  "vault_read_unavailable",
+  "vault_unavailable",
+]);
+
+/**
+ * What a read of one Vault that failed says (#845). The server answers a read
+ * of a Vault it cannot open by quoting the activation error inside a sentence
+ * of its own, so the Vault's condition says it instead, in the same words as
+ * its slot.
+ */
+export function readFailureSentence(
+  failure: Pick<ReadFailure, "code" | "message">,
+  vault: VaultSummary | undefined,
+  demoMode = false,
+): string {
+  if (
+    !VAULT_UNAVAILABLE_CODES.has(failure.code ?? "") ||
+    vault?.activation !== "unavailable"
+  ) {
+    return failure.message;
+  }
+  const slot = deriveVaultSlot(vault, undefined, demoMode);
+  return slot.kind === "condition" ? slot.sentence : failure.message;
 }
 
 function waitingSentence(vault: VaultSummary): string {

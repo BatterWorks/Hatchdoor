@@ -316,6 +316,39 @@ describe("useVaultTree — superseded reads never land (#334)", () => {
     expect(signals[0].aborted).toBe(true);
   });
 
+  it("drops the previous scope's tree when the new scope's read fails (#845)", async () => {
+    const [first, second] = THREE_VAULTS;
+    let away = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL) => {
+        if (away) throw new TypeError("Failed to fetch");
+        return String(input).includes("/tree")
+          ? jsonResponse(
+              collectionEnvelope(first.vault_id, [treeFor(first)], []),
+            )
+          : jsonResponse(collectionEnvelope(first.vault_id, [], []));
+      },
+    );
+    const { result, rerender } = renderHook(
+      ({ scope }) => useVaultTree(scope),
+      { initialProps: { scope: first.vault_id } },
+    );
+    await waitFor(() => expect(result.current.loadingTree).toBe(false));
+
+    // The same scope read again keeps what it has: it is still that scope's.
+    away = true;
+    await act(() => result.current.loadTree());
+    expect(result.current.treeError).not.toBeNull();
+    expect(result.current.vaultTrees).toHaveLength(1);
+
+    rerender({ scope: second.vault_id });
+    await waitFor(() => expect(result.current.tree).toBeNull());
+    expect(result.current.vaultTrees).toEqual([]);
+    expect(result.current.treeError).toMatch(
+      /^Could not reach the Hatchdoor server\./,
+    );
+  });
+
   it("records a failed recent read as an error, apart from an empty answer", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async (input: RequestInfo | URL) => {
@@ -324,7 +357,7 @@ describe("useVaultTree — superseded reads never land (#334)", () => {
           return jsonResponse(collectionEnvelope("all", [], []));
         }
         if (url.includes("/recent")) {
-          return new Response(JSON.stringify({ message: "boom" }), {
+          return new Response(JSON.stringify({ code: "x", message: "boom" }), {
             status: 503,
             headers: { "content-type": "application/json" },
           });
@@ -336,8 +369,24 @@ describe("useVaultTree — superseded reads never land (#334)", () => {
     const { result } = renderHook(() => useVaultTree("all"));
 
     await waitFor(() => expect(result.current.loadingTree).toBe(false));
-    expect(result.current.modifiedNotesError).not.toBeNull();
+    expect(result.current.modifiedNotesError).toBe("boom");
     expect(result.current.modifiedNotes).toEqual([]);
+  });
+
+  it("says the server could not be reached, never the browser's own words (#845)", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(
+      new TypeError("Failed to fetch"),
+    );
+
+    const { result } = renderHook(() => useVaultTree("all"));
+
+    await waitFor(() => expect(result.current.loadingTree).toBe(false));
+    expect(result.current.treeError).toBe(
+      "Could not reach the Hatchdoor server. It may be restarting. Your notes are untouched.",
+    );
+    expect(result.current.modifiedNotesError).toBe(
+      "Could not check for changed notes.",
+    );
   });
 
   it("names the Vaults a partial tree read left out", async () => {

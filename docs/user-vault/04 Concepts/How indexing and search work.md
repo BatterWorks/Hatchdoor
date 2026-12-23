@@ -22,7 +22,7 @@ Odd files cost only themselves:
 
 - A folder Hatchdoor may not open, such as a `lost+found` owned by another user, is skipped and logged. The rest of the Vault still reads, writes and indexes. Only a Vault folder that cannot be opened at all takes the Vault offline. Any other read error, such as a network share failing for a moment, still fails that indexing pass, which is retried, so notes do not drop out of search while the share recovers.
 - A file or folder whose name is not valid UTF-8 has no name Hatchdoor can address, so it is left out and logged. The write tools refuse such names too.
-- A note whose bytes are not valid UTF-8, such as a Latin-1 export from an older tool, stays listed in the tree, search, the graph and the statistics. Search and `find_text` read it with the bad bytes replaced. Opening it, reading its frontmatter, outline or sections, or downloading it is refused with `note_unreadable`, which retrying does not change, and editing it with `invalid_write_input`. Re-save it as UTF-8 to read or edit it.
+- A note whose bytes are not valid UTF-8, such as a Latin-1 export from an older tool, stays listed in the tree, search, the graph and the statistics. Search and `find_text` read it with the bad bytes replaced. Opening it, reading its frontmatter, outline or sections, or downloading it is refused with `note_unreadable`, which retrying does not change, and editing it with `invalid_write_input`. In the browser the note's page says that Hatchdoor can't read the file as text. Re-save it as UTF-8 to read or edit it.
 
 ## What happens when a note changes
 

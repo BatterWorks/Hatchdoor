@@ -1186,6 +1186,7 @@ function VaultWorkspace({
                     scope={scope}
                     noteCounts={vaultNoteCounts}
                     modifiedNotes={modifiedNotes}
+                    modifiedNotesError={modifiedNotesError}
                     recentNotes={recentNotes}
                     writeEnabled={writeEnabled}
                     onNewNote={() => openCreateDialog("")}

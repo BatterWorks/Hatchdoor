@@ -1,8 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { apiFetch } from "../api/api";
-import { readErrorMessage } from "../api/apiError";
+import {
+  asReadFailure,
+  type ReadFailure,
+  readJson,
+  SERVER_AWAY,
+  SERVER_UNREACHABLE,
+} from "../api/apiError";
+import { readFailureSentence } from "../app/vaultSlotLogic";
 import { useVaultScope } from "../hooks/useVaultScope";
 import { useVaultCollection } from "../vaults";
 
@@ -287,28 +293,22 @@ function RecentList({
 interface VaultStatsResult {
   vault: VaultSummary;
   stats: VaultStats | null;
-  error: string | null;
+  failure: ReadFailure | null;
 }
 
 /** One Vault's `stats/detail` read, with a failure kept as that Vault's answer. */
 async function loadVaultStats(vault: VaultSummary): Promise<VaultStatsResult> {
   try {
-    const res = await apiFetch(
+    const projection = await readJson<VaultQualifiedStats>(
       `/api/v1/vaults/${encodeURIComponent(vault.vault_id)}/stats/detail`,
+      "Stats failed",
     );
-    if (!res.ok) {
-      throw new Error(await readErrorMessage(res, "Stats failed"));
-    }
-    const projection = (await res.json()) as VaultQualifiedStats;
-    return { vault, stats: projection.stats, error: null };
+    return { vault, stats: projection.stats, failure: null };
   } catch (err) {
     return {
       vault,
       stats: null,
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to load stats for this Vault.",
+      failure: asReadFailure(err, "Failed to load stats for this Vault."),
     };
   }
 }
@@ -340,6 +340,7 @@ export function StatsPage() {
   const [scope] = useVaultScope();
   const {
     vaults,
+    demoMode,
     loading: loadingVaults,
     readState,
     error: discoveryError,
@@ -349,10 +350,15 @@ export function StatsPage() {
   // Statistics stay grouped per Vault (#62) and `stats/detail` is an exact
   // single-Vault read, so `all` is N reads presented as N sections rather
   // than one merged total that would silently add unlike Vaults together.
-  const targetIds = targets.map((vault) => vault.vault_id).join(",");
+  // A Vault that starts or stops answering is read again too, so a folder put
+  // back shows its numbers without a press of Try again.
+  const targetKey = targets
+    .map((vault) => `${vault.vault_id}:${vault.activation}`)
+    .join(",");
   const [results, setResults] = useState<VaultStatsResult[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Bumped by Try again, which reads every Vault in scope afresh.
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     if (loadingVaults) {
@@ -360,7 +366,6 @@ export function StatsPage() {
     }
     if (targets.length === 0) {
       setResults([]);
-      setError(null);
       setLoading(false);
       return;
     }
@@ -368,23 +373,18 @@ export function StatsPage() {
     let cancelled = false;
     void (async () => {
       setLoading(true);
-      setError(null);
-      try {
-        const loaded = await Promise.all(targets.map(loadVaultStats));
-        if (!cancelled) setResults(loaded);
-      } catch (err) {
-        if (!cancelled)
-          setError(err instanceof Error ? err.message : "Failed to load stats");
-      } finally {
-        if (!cancelled) setLoading(false);
+      const loaded = await Promise.all(targets.map(loadVaultStats));
+      if (!cancelled) {
+        setResults(loaded);
+        setLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-    // `targetIds` stands in for `targets`, which is a fresh array each render.
+    // `targetKey` stands in for `targets`, which is a fresh array each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingVaults, targetIds]);
+  }, [loadingVaults, targetKey, attempt]);
 
   // A Vault whose history the server was still reading is asked again, alone
   // and in place, until its chart is final or the retries run out (#300). A
@@ -441,7 +441,11 @@ export function StatsPage() {
       <StateBlock
         tone="error"
         title="Stats Unavailable"
-        description={discoveryError ?? "Could not load your Vaults."}
+        description={
+          discoveryError === SERVER_UNREACHABLE
+            ? SERVER_AWAY
+            : (discoveryError ?? "Could not load your Vaults.")
+        }
         actionLabel="Try again"
         onAction={() => void reloadVaults()}
       />
@@ -461,8 +465,22 @@ export function StatsPage() {
     );
   }
 
-  if (error) {
-    return <StateBlock title="Stats Unavailable" description={error} />;
+  const tryAgain = () => setAttempt((count) => count + 1);
+  // The server being away is one fact, not one per Vault: said once, over
+  // whatever answered before it went (#845).
+  const answered = results.filter((result) => !result.failure?.serverAway);
+  const serverAway =
+    answered.length < results.length ? (
+      <StateBlock
+        tone="error"
+        title="Stats Unavailable"
+        description={SERVER_AWAY}
+        actionLabel="Try again"
+        onAction={tryAgain}
+      />
+    ) : null;
+  if (serverAway && answered.length === 0) {
+    return serverAway;
   }
 
   // A single-Vault answer keeps the page it has always had; only a scope that
@@ -482,7 +500,8 @@ export function StatsPage() {
         <h1 className="stats-title">Stats</h1>
       </div>
 
-      {results.map((result) => (
+      {serverAway}
+      {answered.map((result) => (
         <section
           key={result.vault.vault_id}
           className={grouped ? "stats-vault-section" : undefined}
@@ -497,8 +516,27 @@ export function StatsPage() {
             />
           ) : (
             <StateBlock
+              tone="error"
               title="Stats Unavailable"
-              description={result.error ?? "Could not load vault stats."}
+              description={
+                result.failure
+                  ? readFailureSentence(
+                      result.failure,
+                      // The Vault as it is now, or as it was when asked if it
+                      // has come back since and is being read again.
+                      vaults.find(
+                        (vault) =>
+                          vault.vault_id === result.vault.vault_id &&
+                          vault.activation === "unavailable",
+                      ) ?? result.vault,
+                      demoMode,
+                    )
+                  : "Could not load vault stats."
+              }
+              actionLabel={
+                result.failure?.retryable === false ? undefined : "Try again"
+              }
+              onAction={tryAgain}
             />
           )}
         </section>

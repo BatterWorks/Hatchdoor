@@ -2,7 +2,10 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import { apiFetch } from "../../api/api";
 import { UnknownCount, VaultSlot } from "../../app/vaultSlot";
-import type { VaultSlotState } from "../../app/vaultSlotLogic";
+import {
+  readFailureSentence,
+  type VaultSlotState,
+} from "../../app/vaultSlotLogic";
 import { StateBlock } from "../../components/ui";
 import {
   CONTEXTUAL_HELP,
@@ -78,6 +81,7 @@ export function VaultSettingsIndex({
   selectedVaultId,
   onSelectVault,
   autoOpenCreation,
+  serverAwaySaid = false,
 }: {
   selectedVaultId: VaultId | null;
   onSelectVault: (vaultId: VaultId) => void;
@@ -86,6 +90,9 @@ export function VaultSettingsIndex({
    * `Add a Vault` button lands here rather than rendering its own copy of
    * the flow. */
   autoOpenCreation?: boolean;
+  /** The page already says that the server is away, with a Try again that
+   * reads this list too, so a list that never loaded adds nothing (#845). */
+  serverAwaySaid?: boolean;
 }) {
   const [recovering, setRecovering] = useState<Record<VaultId, boolean>>({});
   // Why the last Try again on a row failed, in the server's words: the
@@ -148,6 +155,9 @@ export function VaultSettingsIndex({
   // A failed discovery knows nothing about the registry: an empty group with
   // its Add a Vault action would read as "you have no Vaults" (#333).
   if (readState === "error") {
+    if (serverAwaySaid) {
+      return null;
+    }
     return (
       <section className="settings-vault-index" aria-label="Vaults">
         <p className="settings-index-group">Vaults</p>
@@ -372,7 +382,8 @@ export function VaultSettingsDetail({
   onDisconnect,
 }: {
   vaultId: VaultId;
-  serverIdentity: { name: string; email: string };
+  /** `null` when the server's settings did not load, so nobody knows it. */
+  serverIdentity: { name: string; email: string } | null;
   onDisconnect: () => void;
 }) {
   const {
@@ -905,7 +916,18 @@ export function VaultSettingsDetail({
     );
     if (ok) setMessage("Hatchdoor checked this Vault's folder again.");
     else
-      setFailure(failureText(payload, "Could not check this Vault's folder."));
+      setFailure(
+        readFailureSentence(
+          {
+            code: typeof payload.code === "string" ? payload.code : null,
+            message: failureText(
+              payload,
+              "Could not check this Vault's folder.",
+            ),
+          },
+          vault,
+        ),
+      );
     await refreshCollection();
     setSyncing(false);
   };
@@ -1130,7 +1152,7 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Recorded as (name)"
-            placeholder={serverIdentity.name || "server value"}
+            placeholder={serverIdentity?.name || "server value"}
             value={identityName}
             onChange={(event) => setIdentityName(event.target.value)}
           />
@@ -1145,7 +1167,7 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Recorded as (email)"
-            placeholder={serverIdentity.email || "server value"}
+            placeholder={serverIdentity?.email || "server value"}
             value={identityEmail}
             onChange={(event) => setIdentityEmail(event.target.value)}
           />
@@ -1175,7 +1197,9 @@ export function VaultSettingsDetail({
               <dd>
                 {vault.commit_identity
                   ? `${vault.commit_identity.name} <${vault.commit_identity.email}>`
-                  : `${serverIdentity.name || "not set"} <${serverIdentity.email || "not set"}>`}
+                  : serverIdentity
+                    ? `${serverIdentity.name || "not set"} <${serverIdentity.email || "not set"}>`
+                    : "–"}
               </dd>
             </div>
             {showPlaqueFields ? (

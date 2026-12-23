@@ -34,6 +34,7 @@ function renderHome(overrides: Partial<Parameters<typeof HomePage>[0]> = {}) {
     scope: "all" as const,
     noteCounts: {},
     modifiedNotes: [],
+    modifiedNotesError: null,
     recentNotes: [],
     writeEnabled: true,
     onNewNote: vi.fn(),
@@ -154,6 +155,19 @@ describe("HomePage (#530)", () => {
       screen.getByText("Nothing has changed on disk yet."),
     ).toBeInTheDocument();
     expect(screen.getByText(/Notes you open show up here/)).toBeInTheDocument();
+  });
+
+  it("does not say nothing has changed when it could not ask (#845)", () => {
+    renderHome({ modifiedNotesError: "Could not check for changed notes." });
+    const list = screen.getByRole("region", { name: "Changed on disk" });
+    expect(
+      within(list).getByText("Could not check for changed notes."),
+    ).toBeInTheDocument();
+    expect(
+      within(list).queryByText("Nothing has changed on disk yet."),
+    ).not.toBeInTheDocument();
+    // A count of 0 would be the same false claim in the head.
+    expect(within(list).queryByText("0")).not.toBeInTheDocument();
   });
 
   it("leaves out a list the sidebar switches off (#684)", () => {

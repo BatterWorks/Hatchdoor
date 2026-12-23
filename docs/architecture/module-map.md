@@ -4754,7 +4754,13 @@ from `VaultSummary`'s status fields alone — no new endpoint. A Vault whose
 would otherwise show indexing, unless it is ready or carries a search error.
 A searchable Vault whose own Index turn is `running` reports `stale` with no
 error and keeps its count, so a routine reindex changes nothing on screen
-(#483).
+(#483). A Vault that is not answering says why in the slot's `sentence`: for a
+retryable `vault_path_unavailable` that is this app's wording, one for a folder
+that is missing and one for a managed Git Vault never cloned, and for any other
+activation error, or a managed Git Vault whose Git is `ready`, the server's
+message (#845). `readFailureSentence` gives a
+failed read of such a Vault the same sentence, for Statistics, the note page and
+a Vault's Try again in Settings.
 `vaultSlotLogic.ts`'s `noteInSyncConflict` is also imported by Note reading's
 `NotePage.tsx` (ADR-30) to tell whether the open note is on its Vault's
 conflict list; this is a deliberate cross-capability import of one pure
@@ -5009,6 +5015,20 @@ and cross-capability TypeScript representations of backend payloads. A feature
 may own its wire types when all consumers go through that feature's public
 entry point, as Search now does.
 
+`apiError.ts`'s `readJson` (#845) returns the parsed body or throws a
+`ReadFailure` carrying a `message` ready to show, the server's `code`, `status`
+and `retryable` (true when unsaid), and `serverAway`. The Vault list, the
+explorer's tree and changed notes, the note page with its links and saved
+queries, the graph, Statistics and Settings read through it; Search still pairs
+`apiFetch` with `readErrorMessage`. `serverAway` means that Hatchdoor did not
+answer: nothing did, a 502, 503 or 504 came without the `code` of Hatchdoor's
+own error body, which is a proxy speaking for it, or a successful answer was
+not JSON. The message is then `SERVER_AWAY`. The server's `code` and `message` are never
+changed for agents: the wording is the web app's. `note_unreadable` covers two
+cases, and only the ending of the server's message tells a note that is not
+valid UTF-8 from one that is not a regular file; `apiError.test.ts` holds
+`src/vault_read.rs` to both sentences.
+
 `apiFetch` does not follow redirects, since Hatchdoor's API sends none, and
 tells the unauthorized handler who refused a request (`AuthRefusal`): a `401`
 marked `X-Hatchdoor-Auth: required` is `"hatchdoor"`; an unmarked `401` or an
@@ -5169,7 +5189,10 @@ non-fresh Vaults are `stale` names none, so it renders as a complete one
 (#585). A `/recent` read
 that failed outright is `modifiedNotesError`, which `ChangesPanel` renders as
 a `Could Not Load` error block with Retry rather than as "Nothing has changed
-on disk yet" (#334). Every tree and recent read carries the current scope's
+on disk yet" (#334), and Home shows in place of its own empty sentence. With
+the server away it reads "Could not check for changed notes.", and `treeError`
+says that the server could not be reached. A failed read for a scope that has
+nothing loaded drops the previous scope's tree, so the failure shows (#845). Every tree and recent read carries the current scope's
 `AbortSignal`; a scope change aborts it, and a read answers only while it is
 the newest of its kind for the scope it was started under, so a slow `all`
 answer can never land after the narrowed one that replaced it (#334).
@@ -5889,7 +5912,9 @@ about its own Vault — including when the note carries no frontmatter at all,
 which is the one case the grid renders with zero real properties. A note that
 fails to load renders `StateBlock tone="error"` (#141) — the documented red
 heading, not the plain empty shell "Note Unavailable" used to share with
-"Not Found". No Vault condition blocks a save before it is attempted (#372,
+"Not Found". It offers Try again only when the failed read is retryable; a
+missing note and a failure the server calls final offer the way out alone
+(#845). No Vault condition blocks a save before it is attempted (#372,
 which removed #141's slot-driven write block): `SaveState` and the
 `.write-notice` strip show `Not saving` only for a save the server actually
 refused, from autosave's own status. `NotePage`'s `onTagSelect` prop is
@@ -5974,7 +5999,7 @@ generic `onWriteNotice` fallback.
 **Consumed dependencies:** API/auth helpers, router state, Markdown/rendering
 libraries, shared types/UI, note editing (including its held-draft recovery
 model, #151), and `app/vaultSlotLogic.ts`'s `noteInSyncConflict` (Application
-shell and navigation, ADR-30). Undo is the live editor's own (CodeMirror
+shell and navigation, ADR-30) and `readFailureSentence` (#845). Undo is the live editor's own (CodeMirror
 history), so the page keeps no document history and no undo listener.
 
 **Coordination paths:** `App.tsx`, `types.ts`, `app/vaultSlotLogic.ts`,
@@ -6314,7 +6339,9 @@ per-Vault condition, reused via `deriveVaultSlot(vault, count, demoMode)` for
 each island's caption so a demo instance's islands clamp to the amber tier
 the same as every other Vault chrome, #152), the collection client's
 revision (the graph re-reads on every move and folds the answer into the live
-simulation without resetting the view, #336), and `describeVaultsNotDrawn` /
+simulation without resetting the view, #336; a re-read that fails with no graph
+on screen shows its failure with Try again, and the header then shows no counts,
+#845), and `describeVaultsNotDrawn` /
 `joinWithAnd` from `lib/vaultParticipants.ts` (the graph's own "still being
 indexed" empty-field sentence stays in `GraphPage.tsx`).
 
@@ -6341,12 +6368,17 @@ unscoped `/api/stats` this section previously cited was retired in #101). The
 supplied and averages over the six-month window rather than over the entries
 received (#298). It shows a one-line notice when `created_date_status` is
 `estimated` or `reading`, and asks again for a Vault still `reading` until it
-is not (#300).
+is not (#300). Reads that failed because the server is away are one block with
+Try again, however many Vaults are in scope, above the Vaults that did answer;
+a Vault's own failure stays in its section, in the words of its condition, with
+Try again unless the server says it cannot help. A Vault that starts or stops
+answering is read again by itself (#845).
 
-**Consumed dependencies:** shared API/error/types/UI and router links.
+**Consumed dependencies:** shared API/error/types/UI, `app/vaultSlotLogic.ts`'s
+`readFailureSentence`, and router links.
 
 **Coordination paths:** `App.tsx`, `types.ts`, backend stats wire types/handler,
-and responsive CSS.
+`app/vaultSlotLogic.ts`, and responsive CSS.
 
 **Validation:** add focused component coverage for behavioral changes, affected
 route tests, and full frontend checks.
@@ -6594,7 +6626,7 @@ and has diverged from `development`'s own (also incomplete) copy; treated as
 separate, pre-existing design-system documentation debt rather than in scope
 here.
 
-**Consumed dependencies:** authenticated `apiFetch`, the settings HTTP
+**Consumed dependencies:** authenticated `apiFetch` and `readJson`, the settings HTTP
 contract, the folder listing `GET /api/v1/folders` (for `FolderPicker.tsx`,
 #430), (for `UnsavedDrafts.tsx`) `lib/writeDrafts.ts`'s held-draft
 functions, and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
@@ -6616,6 +6648,14 @@ same-named types, `VaultSummary`'s `source` field, now typed rather than
 for the folder picker; consumed by this section and by
 `frontend/src/app/vaultSlotLogic.ts`, already listed under Vault chrome's
 own `types.ts` coordination entry).
+
+When `GET /api/settings` fails, `SettingsPage` says so once with Try again: in a
+"Settings Unavailable" block on a section's page, and under the index beside a
+Vault's page or the unsaved drafts. It shows none of what it would derive from
+the missing answer: section counts, the footer sentence, the last agent, and a
+Vault's inherited commit identity, which reads `–`. With the server away, a
+Vault list that never loaded leaves the saying to that one sentence, whose Try
+again reads the list too (#845).
 
 The **Agent access (MCP)** section shows the settings response's read-only
 `last_agent` (`LastAgentConnection` in `frontend/src/types.ts`) as "<name>

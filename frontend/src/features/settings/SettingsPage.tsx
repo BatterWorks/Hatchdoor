@@ -12,6 +12,8 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { LeaveGuard } from "../../app/LeaveGuard";
 
 import { apiFetch } from "../../api/api";
+import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
+import { StateBlock } from "../../components/ui";
 import {
   CONTEXTUAL_HELP,
   ContextualHelpLink,
@@ -27,6 +29,7 @@ import {
   listHeldDrafts,
   type HeldDraft,
 } from "../../lib/writeDrafts";
+import { refreshVaultCollection } from "../../vaults";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
@@ -371,6 +374,10 @@ export function SettingsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [settings, setSettings] = useState<Setting[]>([]);
+  // Why the settings did not load. While it is set `settings` is empty for
+  // want of an answer, so nothing here may count it or read it as "all set in
+  // .env" (#845).
+  const [loadFailure, setLoadFailure] = useState<ReadFailure | null>(null);
   const [lastAgent, setLastAgent] = useState<LastAgentConnection | null>(null);
   const [usageReport, setUsageReport] = useState<UsageReportStatus | null>(
     null,
@@ -424,12 +431,13 @@ export function SettingsPage({
   // A page opened by its address (a link from the sidebar, a reload, Back)
   // gets the same treatment as one opened by a tap on its row: on a phone
   // it used to sit below the fold, under the whole index. Plain `/settings`
-  // names no page and stays at the top.
+  // names no page and stays at the top, unless the settings did not load: the
+  // reason stands where the page would (#845).
   const openedByAddress = selectedVaultId ?? pageParam;
   useEffect(() => {
-    if (openedByAddress && !loading) revealOpenedPage();
+    if ((openedByAddress || loadFailure) && !loading) revealOpenedPage();
     // `revealOpenedPage` reads refs and the viewport only.
-  }, [openedByAddress, loading]);
+  }, [openedByAddress, loadFailure, loading]);
 
   const handleDiscardHeldDraft = (id: string) => {
     discardHeldDraft(id);
@@ -443,14 +451,12 @@ export function SettingsPage({
   };
 
   const load = async () => {
-    const response = await apiFetch("/api/settings");
-    if (!response.ok) throw new Error("Settings could not be loaded.");
-    const payload = (await response.json()) as {
+    const payload = await readJson<{
       settings: Setting[];
       last_agent?: LastAgentConnection | null;
       usage_report?: UsageReportStatus;
       external_search_model?: ExternalSearchModel;
-    };
+    }>("/api/settings", "Settings could not be loaded");
     setSettings(payload.settings);
     setLastAgent(payload.last_agent ?? null);
     setExternalSearchModel(payload.external_search_model ?? null);
@@ -461,17 +467,31 @@ export function SettingsPage({
     setReplacing({});
   };
 
-  useEffect(() => {
-    void load()
+  const loadPage = () =>
+    load()
+      .then(() => setLoadFailure(null))
       .catch((error: unknown) =>
-        setBanner(
-          error instanceof Error
-            ? error.message
-            : "Settings could not be loaded.",
-        ),
+        setLoadFailure(asReadFailure(error, "Settings could not be loaded.")),
       )
       .finally(() => setLoading(false));
+
+  useEffect(() => {
+    void loadPage();
+    // Once, on opening the page; Try again asks again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadFailureSentence = loadFailure?.serverAway
+    ? "These settings could not be loaded because the server can't be reached."
+    : "Settings could not be loaded.";
+
+  // The Vault list beside the settings goes missing with them, and says
+  // nothing of its own while the server is away.
+  const tryAgain = () => {
+    setLoading(true);
+    if (loadFailure?.serverAway) void refreshVaultCollection();
+    void loadPage();
+  };
 
   const section = useMemo(
     () => SECTIONS.find((item) => item.id === active)!,
@@ -880,6 +900,7 @@ export function SettingsPage({
               revealOpenedPage();
             }}
             autoOpenCreation={autoOpenCreation}
+            serverAwaySaid={loadFailure?.serverAway}
           />
           <p className="settings-index-group">This server</p>
           <nav aria-label="Settings sections">
@@ -924,15 +945,32 @@ export function SettingsPage({
                   {dirty ? (
                     <span className="settings-dirty" aria-label="unsaved" />
                   ) : null}
-                  <span className="settings-index-count">
-                    {rows.filter((row) => !row.locked).length}/{rows.length}
-                  </span>
+                  {loadFailure ? null : (
+                    <span className="settings-index-count">
+                      {rows.filter((row) => !row.locked).length}/{rows.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
           <div className="settings-index-foot">
-            {editableCount === 0 ? (
+            {loadFailure ? (
+              // A section's page says it in full, where its rows would be. A
+              // Vault's page and the drafts have rows of their own.
+              selectedVaultId || showDrafts ? (
+                <p>
+                  {loadFailureSentence}{" "}
+                  <button
+                    type="button"
+                    className="settings-link"
+                    onClick={tryAgain}
+                  >
+                    Try again
+                  </button>
+                </p>
+              ) : null
+            ) : editableCount === 0 ? (
               <p>
                 Every setting is set in <code>.env</code>. Nothing on this page
                 can be changed from here.
@@ -963,16 +1001,20 @@ export function SettingsPage({
             // Vault's page carries over to the next (#645).
             key={selectedVaultId}
             vaultId={selectedVaultId}
-            serverIdentity={{
-              name:
-                settings.find(
-                  (item) => item.key === "HATCHDOOR_GIT_AUTHOR_NAME",
-                )?.value ?? "",
-              email:
-                settings.find(
-                  (item) => item.key === "HATCHDOOR_GIT_AUTHOR_EMAIL",
-                )?.value ?? "",
-            }}
+            serverIdentity={
+              loadFailure
+                ? null
+                : {
+                    name:
+                      settings.find(
+                        (item) => item.key === "HATCHDOOR_GIT_AUTHOR_NAME",
+                      )?.value ?? "",
+                    email:
+                      settings.find(
+                        (item) => item.key === "HATCHDOOR_GIT_AUTHOR_EMAIL",
+                      )?.value ?? "",
+                  }
+            }
             onDisconnect={() => setSearchParams({}, { replace: true })}
           />
         ) : showDrafts ? (
@@ -993,7 +1035,7 @@ export function SettingsPage({
                 <p className="settings-sec-blurb">
                   {section.blurb} <ContextualHelpLink to={section.manual} />
                 </p>
-                {active === "agents" ? (
+                {active === "agents" && !loadFailure ? (
                   <p className="settings-sec-blurb" data-testid="last-agent">
                     {lastAgent
                       ? `${lastAgent.name} connected ${
@@ -1040,6 +1082,15 @@ export function SettingsPage({
               )}
             </div>
 
+            {loadFailure ? (
+              <StateBlock
+                tone="error"
+                title="Settings Unavailable"
+                description={loadFailureSentence}
+                actionLabel="Try again"
+                onAction={tryAgain}
+              />
+            ) : null}
             {banner ? (
               <div className="settings-notice settings-notice-err" role="alert">
                 {banner}
