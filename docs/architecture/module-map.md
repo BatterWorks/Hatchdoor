@@ -3514,9 +3514,13 @@ download the repository again on every backoff (#638). A file over
 since 1.9.8, is `ManagedCheckoutError::FileTooLarge` or
 `ManagedSyncError::FileTooLarge`, both `managed_git_file_too_large`, not
 retryable and remote-only (#863). A refused download or merge is recognised by
-the library's exact wording in `object_too_large`; a fast-forward or merge that
-would write such a file is refused by size in `reject_unsafe_checkout` before
-the checkout starts, because libgit2 removes old files first. The files are
+the library's exact wording in `object_too_large`. The rest is refused by size
+before the checkout starts: a fast-forward or merge that would write such a
+file (`reject_unsafe_checkout`), because libgit2 removes old files first, and a
+merge whose push would have to read one (`large_files_to_push`). A conflicting
+merge with such a file among its changes is reported as an ordinary conflict
+without being written out, because undoing it could need the file. An object
+stored loose is never over the limit (`is_out_of_reach`). The files are
 affected paths when known, and absent when a download was refused. Status paths are read
 as bytes (`status_bytes_in_vault`): a changed file inside the Vault whose name
 is not valid UTF-8 is left out of the commit while everything else commits

@@ -104,8 +104,9 @@ pub enum ManagedSyncError {
     Remote,
     /// The turn met a file over [`super::MAX_OBJECT_BYTES`], which libgit2
     /// refuses to download or to read back out of a pack. Raised before the
-    /// working tree is touched. `files` is empty when a fetch was refused,
-    /// because the library does not say which file it was (#863).
+    /// working tree is touched: `merge_remote` also refuses a merge whose
+    /// push would have to read one. `files` is empty when a fetch was
+    /// refused, because the library does not say which file it was (#863).
     FileTooLarge {
         files: Vec<String>,
     },
@@ -831,10 +832,11 @@ struct BranchRelation {
     remote_oid: git2::Oid,
 }
 
-fn graph(
+/// The configured branch's local head and the remote's as last fetched.
+fn graph_tips(
     repository: &Repository,
     config: &ManagedSyncConfig,
-) -> Result<BranchRelation, ManagedSyncError> {
+) -> Result<(git2::Oid, git2::Oid), ManagedSyncError> {
     let remote_name = managed_remote_name(repository, config)?;
     let local = repository
         .refname_to_id(&format!("refs/heads/{}", config.branch))
@@ -842,6 +844,14 @@ fn graph(
     let remote = repository
         .refname_to_id(&format!("refs/remotes/{remote_name}/{}", config.branch))
         .map_err(|_| ManagedSyncError::Remote)?;
+    Ok((local, remote))
+}
+
+fn graph(
+    repository: &Repository,
+    config: &ManagedSyncConfig,
+) -> Result<BranchRelation, ManagedSyncError> {
+    let (local, remote) = graph_tips(repository, config)?;
     let (ahead, behind) = repository
         .graph_ahead_behind(local, remote)
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -893,6 +903,7 @@ fn merge_remote(
     let local_oid = repository
         .refname_to_id(&format!("refs/heads/{}", config.branch))
         .map_err(|_| ManagedSyncError::Validation)?;
+    reject_too_large(large_files_to_push(repository, local_oid, remote_oid)?)?;
     reject_unsafe_checkout(
         repository,
         &merge_result_tree(repository, local_oid, remote_oid)?,
@@ -972,9 +983,10 @@ fn head_tree(repository: &Repository) -> Result<git2::Tree<'_>, ManagedSyncError
 /// either way.
 ///
 /// Pairing renames and merging one file's two versions read whole files, so a
-/// file over the size limit can stop the merge here, or would stop the
-/// conflict from being written out later. Both are reported as
-/// [`ManagedSyncError::FileTooLarge`] while nothing has been touched (#863).
+/// file over the size limit can stop the merge here, reported as
+/// [`ManagedSyncError::FileTooLarge`]. When a merge that will conflict has
+/// such a file among its changes, the conflict is returned from here instead:
+/// writing the merge out and undoing it could need the file (#863).
 fn merge_result_tree(
     repository: &Repository,
     local_oid: git2::Oid,
@@ -998,17 +1010,11 @@ fn merge_result_tree(
             }
         })?;
     if merged.has_conflicts() {
-        let large = merged
-            .conflicts()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .flat_map(|conflict| [conflict.our, conflict.their])
-            .flatten()
-            .filter(|entry| is_too_large(repository, entry.id))
-            .map(|entry| String::from_utf8_lossy(&entry.path).into_owned())
-            .collect::<BTreeSet<_>>();
-        reject_too_large(large)?;
+        if !large_files_changed_since_the_split(repository, &local, &remote).is_empty() {
+            return Err(ManagedSyncError::Conflict {
+                files: conflict_paths(&mut merged),
+            });
+        }
         return remote.tree().map_err(|_| ManagedSyncError::Validation);
     }
     merged
@@ -1017,13 +1023,72 @@ fn merge_result_tree(
         .map_err(|_| ManagedSyncError::Validation)
 }
 
-/// Whether `oid` is a file over [`super::MAX_OBJECT_BYTES`]. Reads the size
-/// alone, which libgit2 gives for a file of any size.
-fn is_too_large(repository: &Repository, oid: git2::Oid) -> bool {
-    repository
+/// Whether `oid` is a file libgit2 refuses to read: over
+/// [`super::MAX_OBJECT_BYTES`] and not stored loose, since the limit covers
+/// packs alone. Reads the size only, which libgit2 gives whatever it is.
+fn is_out_of_reach(repository: &Repository, oid: git2::Oid) -> bool {
+    let too_large = repository
         .odb()
         .and_then(|odb| odb.read_header(oid))
-        .is_ok_and(|(size, _)| size as u64 > super::MAX_OBJECT_BYTES)
+        .is_ok_and(|(size, _)| size as u64 > super::MAX_OBJECT_BYTES);
+    let name = oid.to_string();
+    too_large
+        && !repository
+            .commondir()
+            .join("objects")
+            .join(&name[..2])
+            .join(&name[2..])
+            .exists()
+}
+
+/// The files out of reach that pushing `local` would have to read. A push
+/// sends whatever its commits hold and the remote's tip does not, so a file
+/// the remote has just removed is sent again with every local commit made
+/// before that (#863).
+fn large_files_to_push(
+    repository: &Repository,
+    local: git2::Oid,
+    remote: git2::Oid,
+) -> Result<BTreeSet<String>, ManagedSyncError> {
+    let find = || -> Result<BTreeSet<String>, git2::Error> {
+        let remote_tree = repository.find_commit(remote)?.tree()?;
+        let mut unpushed = repository.revwalk()?;
+        unpushed.push(local)?;
+        unpushed.hide(remote)?;
+        let mut files = BTreeSet::new();
+        for commit in unpushed {
+            let tree = repository.find_commit(commit?)?.tree()?;
+            let diff = repository.diff_tree_to_tree(Some(&remote_tree), Some(&tree), None)?;
+            for file in diff.deltas().map(|delta| delta.new_file()) {
+                if is_out_of_reach(repository, file.id())
+                    && !tree_holds(&remote_tree, file.id())?
+                    && let Some(path) = file.path()
+                {
+                    files.insert(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        Ok(files)
+    };
+    find().map_err(|_| ManagedSyncError::Validation)
+}
+
+/// Whether `tree` holds `oid` under any name.
+fn tree_holds(tree: &git2::Tree<'_>, oid: git2::Oid) -> Result<bool, git2::Error> {
+    let mut found = false;
+    let walked = tree.walk(git2::TreeWalkMode::PreOrder, |_, entry| {
+        found |= entry.id() == oid;
+        if found {
+            git2::TreeWalkResult::Abort
+        } else {
+            git2::TreeWalkResult::Ok
+        }
+    });
+    if found {
+        Ok(true)
+    } else {
+        walked.map(|()| false)
+    }
 }
 
 fn reject_too_large(files: BTreeSet<String>) -> Result<(), ManagedSyncError> {
@@ -1036,10 +1101,9 @@ fn reject_too_large(files: BTreeSet<String>) -> Result<(), ManagedSyncError> {
     }
 }
 
-/// The files over the size limit that either side added, changed or removed
-/// since the two histories split: what a refused merge can have tried to
-/// read. Best effort, because it only names files for a failure already
-/// certain.
+/// The files out of reach that either side added, changed or removed
+/// since the two histories split: every one a merge of the two, or undoing
+/// it, could have to read.
 fn large_files_changed_since_the_split(
     repository: &Repository,
     local: &git2::Commit<'_>,
@@ -1060,7 +1124,7 @@ fn large_files_changed_since_the_split(
         };
         for delta in diff.deltas() {
             for file in [delta.old_file(), delta.new_file()] {
-                if is_too_large(repository, file.id())
+                if is_out_of_reach(repository, file.id())
                     && let Some(path) = file.path()
                 {
                     files.insert(path.to_string_lossy().into_owned());
@@ -1087,7 +1151,7 @@ fn reject_unsafe_checkout(
         diff.deltas()
             .filter(|delta| delta.status() != git2::Delta::Deleted)
             .map(|delta| delta.new_file())
-            .filter(|file| is_too_large(repository, file.id()))
+            .filter(|file| is_out_of_reach(repository, file.id()))
             .filter_map(|file| Some(file.path()?.to_string_lossy().into_owned()))
             .collect(),
     )?;
@@ -1367,9 +1431,18 @@ fn push_refspec(
     drop(options);
     pushed.map_err(|error| {
         if error.code() == git2::ErrorCode::NotFastForward {
-            ManagedSyncError::PushRace
-        } else {
-            classify_remote_error(&error, offers.as_ref())
+            return ManagedSyncError::PushRace;
+        }
+        match classify_remote_error(&error, offers.as_ref()) {
+            // Unlike a refused download, the file is here and has a name.
+            ManagedSyncError::FileTooLarge { .. } => ManagedSyncError::FileTooLarge {
+                files: graph_tips(repository, config)
+                    .and_then(|(local, remote)| large_files_to_push(repository, local, remote))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect(),
+            },
+            other => other,
         }
     })?;
     match rejection.into_inner() {
@@ -1590,15 +1663,36 @@ mod tests {
         put(remote, index, "vault/moved.bin", &large_file());
     }
 
+    fn remove_the_large_file(_: &Repository, index: &mut git2::Index) {
+        index
+            .remove_path(Path::new("vault/big.bin"))
+            .expect("remove");
+    }
+
     fn assert_too_large(config: &ManagedSyncConfig, expected: &[&str]) {
-        let error = synchronize_managed_checkout(config, &WriteLedger::new())
-            .expect_err("a file over the limit");
-        assert_eq!(
-            error,
-            ManagedSyncError::FileTooLarge {
-                files: expected.iter().map(|&path| path.to_owned()).collect()
-            }
+        assert_stopped_untouched(
+            config,
+            &ManagedSyncError::FileTooLarge {
+                files: expected.iter().map(|&path| path.to_owned()).collect(),
+            },
         );
+    }
+
+    fn assert_conflict_untouched(config: &ManagedSyncConfig, expected: &[&str]) {
+        assert_stopped_untouched(
+            config,
+            &ManagedSyncError::Conflict {
+                files: expected.iter().map(|&path| path.to_owned()).collect(),
+            },
+        );
+    }
+
+    /// The turn fails as `expected`, with no merge left open and every file
+    /// on disk still what the local commit says.
+    fn assert_stopped_untouched(config: &ManagedSyncConfig, expected: &ManagedSyncError) {
+        let error = synchronize_managed_checkout(config, &WriteLedger::new())
+            .expect_err("the turn must stop");
+        assert_eq!(&error, expected);
         let checkout = Repository::open(&config.repository_path).expect("checkout");
         assert_eq!(checkout.state(), git2::RepositoryState::Clean);
         assert_eq!(changed_paths(&checkout), Ok(Vec::new()));
@@ -1674,19 +1768,91 @@ mod tests {
         assert!(config.vault_path.join("Local.md").exists());
     }
 
+    /// Undoing the conflict would have to write the removed file back.
     #[test]
-    fn a_conflict_over_a_large_file_is_refused_before_anything_is_written() {
+    fn a_note_conflict_beside_a_removed_large_file_leaves_the_file_on_disk() {
         let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
-        remote_tree_commit(root.path(), "remote deletes it", |_, index| {
-            index
-                .remove_path(Path::new("vault/big.bin"))
-                .expect("remove");
+        remote_tree_commit(root.path(), "remove and edit", |remote, index| {
+            remove_the_large_file(remote, index);
+            put(remote, index, "vault/Home.md", b"remote\n");
         });
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("local edit");
+
+        assert_too_large(&config, &["vault/big.bin"]);
+
+        assert!(config.vault_path.join("big.bin").exists());
+    }
+
+    #[test]
+    fn a_note_conflict_beside_a_renamed_large_file_is_still_a_conflict() {
+        let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
+        remote_tree_commit(root.path(), "rename and edit", |remote, index| {
+            rename_the_large_file(remote, index);
+            put(remote, index, "vault/Home.md", b"remote\n");
+        });
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("local edit");
+
+        assert_conflict_untouched(&config, &["vault/Home.md"]);
+
+        assert!(config.vault_path.join("big.bin").exists());
+    }
+
+    #[test]
+    fn a_note_conflict_beside_a_locally_deleted_large_file_is_still_a_conflict() {
+        let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
+        remote_tree_commit(root.path(), "edit", |remote, index| {
+            put(remote, index, "vault/Home.md", b"remote\n");
+        });
+        std::fs::remove_file(config.vault_path.join("big.bin")).expect("delete locally");
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("local edit");
+
+        assert_conflict_untouched(&config, &["vault/Home.md"]);
+    }
+
+    /// The merge itself would succeed, and every push after it would fail:
+    /// the local commit still holds the file the remote no longer has. Git
+    /// itself has no limit, so a pull and a push with it are the way out.
+    #[test]
+    fn a_removal_that_would_strand_unpushed_commits_is_refused_until_git_syncs_it() {
+        let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
+        remote_tree_commit(root.path(), "remove", remove_the_large_file);
+        std::fs::write(config.vault_path.join("Local.md"), "# Local\n").expect("local note");
+
+        assert_too_large(&config, &["vault/big.bin"]);
+        assert!(config.vault_path.join("big.bin").exists());
+
+        let checkout = &config.repository_path;
+        git(checkout, &["config", "user.name", "Operator"]);
+        git(checkout, &["config", "user.email", "operator@example.test"]);
+        git(checkout, &["pull", "-q", "--no-rebase", "--no-edit"]);
+        git(checkout, &["push", "-q"]);
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("back in sync");
+        let remote = Repository::open_bare(root.path().join("remote.git")).expect("remote");
+        assert_eq!(file_at_head(&remote, "vault/Local.md"), "# Local\n");
+    }
+
+    #[test]
+    fn a_push_that_has_to_read_a_packed_large_file_names_it() {
+        super::super::lower_object_limit();
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        std::fs::write(config.vault_path.join("big.bin"), large_file()).expect("local file");
+        commit_managed_checkout(&config, &WriteLedger::new()).expect("commit");
+        git(&config.repository_path, &["repack", "-adq"]);
+
+        assert_too_large(&config, &["vault/big.bin"]);
+    }
+
+    /// The local version is stored loose, where the limit does not apply, so
+    /// this is the ordinary conflict it always was.
+    #[test]
+    fn a_conflict_over_a_large_file_itself_keeps_the_local_version() {
+        let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
+        remote_tree_commit(root.path(), "remote deletes it", remove_the_large_file);
         let mut changed = large_file();
         changed.push(1);
         std::fs::write(config.vault_path.join("big.bin"), &changed).expect("local edit");
 
-        assert_too_large(&config, &["vault/big.bin"]);
+        assert_conflict_untouched(&config, &["vault/big.bin"]);
 
         assert_eq!(
             std::fs::read(config.vault_path.join("big.bin")).expect("kept"),
@@ -1695,7 +1861,7 @@ mod tests {
     }
 
     /// A checkout holding a large file keeps syncing while nothing has to
-    /// read it, and the remote removing the file is how a Vault gets out.
+    /// read it, its removal by the remote included.
     #[test]
     fn a_large_file_no_sync_touches_blocks_nothing_and_its_removal_syncs() {
         let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::PullOnly);
@@ -1705,11 +1871,7 @@ mod tests {
         synchronize_managed_checkout(&config, &WriteLedger::new()).expect("an ordinary pull");
         assert!(config.vault_path.join("Small.md").exists());
 
-        remote_tree_commit(root.path(), "remove", |_, index| {
-            index
-                .remove_path(Path::new("vault/big.bin"))
-                .expect("remove");
-        });
+        remote_tree_commit(root.path(), "remove", remove_the_large_file);
         synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the removal");
         assert!(!config.vault_path.join("big.bin").exists());
     }

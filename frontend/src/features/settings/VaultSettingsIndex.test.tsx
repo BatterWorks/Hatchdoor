@@ -326,16 +326,7 @@ describe("pure helpers", () => {
     expect(tooLarge.label).toBe("file too large");
     expect(tooLarge.tier).toBe("error");
     expect(tooLarge.files).toEqual(["video.mp4"]);
-    expect(tooLarge.sentence).toContain("with Git itself in the checkout");
-
-    // A refused download names no file, and Git in the checkout cannot help.
-    const refusedDownload = describeGitFailure({
-      code: "managed_git_file_too_large",
-      message: "Hatchdoor cannot sync a file of 2 GiB or more",
-      retryable: false,
-    });
-    expect(refusedDownload.files).toBeUndefined();
-    expect(refusedDownload.sentence).toContain("repository's history");
+    expect(tooLarge.sentence).toContain("changed nothing on disk");
 
     const missingRepository = describeGitFailure({
       code: "existing_git_local_history_repository_missing",

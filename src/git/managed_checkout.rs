@@ -811,7 +811,8 @@ fn is_safe_managed_repository_url(url: &str) -> bool {
     // Local remotes are test fixtures only. Production configuration reaches
     // this boundary through the same strict registry validator.
     #[cfg(test)]
-    return url.starts_with('/') && is_credential_free_remote_url(url);
+    return (url.starts_with('/') || url.starts_with("file:///"))
+        && is_credential_free_remote_url(url);
     #[cfg(not(test))]
     false
 }
@@ -1441,13 +1442,46 @@ mod tests {
             let added = commit("add", &with_file, &first);
             commit("remove", &first.tree().expect("first tree"), &added);
         }
+        // As a URL, because a clone from a plain path links the files instead
+        // of downloading them.
+        let vault_id = VaultId::generate().expect("Vault ID");
+        let state_directory = root.path().join("state");
+        fs::create_dir(&state_directory).expect("state directory");
+        let mut request = request(state_directory.clone(), vault_id, &remote);
+        request.repository_url = format!("file://{}", remote.display());
+        let lease =
+            ManagedCheckoutLease::acquire(state_directory.clone(), vault_id).expect("lease");
+
+        let error = acquire_or_reuse(&lease, &request).expect_err("a file over the limit");
+
+        assert_eq!(error, ManagedCheckoutError::FileTooLarge);
+        let vault_directory = state_directory.join("vaults").join(vault_id.to_string());
+        assert!(!vault_directory.join("repository").exists());
+    }
+
+    /// The same refusal has to survive the HTTPS transport's own errors.
+    #[test]
+    fn a_file_over_the_size_limit_is_reported_as_such_over_http() {
+        super::super::lower_object_limit();
+        let root = tempdir().expect("temporary remote");
+        let remote = remote_with_default_branch(root.path(), "trunk");
+        {
+            let repository = Repository::open_bare(&remote).expect("remote");
+            let limit = usize::try_from(super::super::MAX_OBJECT_BYTES).expect("limit");
+            let large = repository.blob(&vec![0; limit + 1]).expect("large file");
+            repository
+                .tag_lightweight(
+                    "large",
+                    &repository.find_object(large, None).expect("file"),
+                    false,
+                )
+                .expect("tag");
+        }
         let server = super::super::test_http::Server::start(super::super::test_http::git_backend(
             root.path().to_path_buf(),
             super::super::test_http::basic("hatchdoor", "fake-token"),
         ));
 
-        // Over HTTP, because a clone from a folder links the files instead of
-        // downloading them.
         let error = clone_with_token(&format!("{}/remote.git", server.base), None)
             .expect_err("a file over the limit");
 
