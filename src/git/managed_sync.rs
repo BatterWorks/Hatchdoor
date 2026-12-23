@@ -1046,10 +1046,12 @@ fn large_new_files(repository: &Repository, diff: &git2::Diff<'_>) -> BTreeSet<S
         .collect()
 }
 
-/// The too-large files in the unpushed commits, to name what stopped a push.
-/// The remote may hold one of them under a name this does not know, so it
-/// explains a refusal and never predicts one.
-fn large_files_in_unpushed_commits(
+/// The too-large files in the unpushed commits, to name what stopped a push,
+/// or all those the branch holds when none of them is new: a remote that
+/// moved since the last fetch can be sent the whole branch. The remote may
+/// hold a file under a name this does not know, so it explains a refusal and
+/// never predicts one.
+fn large_files_a_push_can_need(
     repository: &Repository,
     config: &ManagedSyncConfig,
 ) -> Result<BTreeSet<String>, ManagedSyncError> {
@@ -1064,6 +1066,11 @@ fn large_files_in_unpushed_commits(
             let tree = repository.find_commit(commit?)?.tree()?;
             let diff = repository.diff_tree_to_tree(Some(&remote_tree), Some(&tree), None)?;
             files.extend(large_new_files(repository, &diff));
+        }
+        if files.is_empty() {
+            let tree = repository.find_commit(local)?.tree()?;
+            let diff = repository.diff_tree_to_tree(None, Some(&tree), None)?;
+            files = large_new_files(repository, &diff);
         }
         Ok(files)
     };
@@ -1398,7 +1405,7 @@ fn push_refspec(
         match classify_remote_error(&error, offers.as_ref()) {
             // Unlike a refused download, the file is here and has a name.
             ManagedSyncError::FileTooLarge { .. } => ManagedSyncError::FileTooLarge {
-                files: large_files_in_unpushed_commits(repository, config)
+                files: large_files_a_push_can_need(repository, config)
                     .unwrap_or_default()
                     .into_iter()
                     .collect(),
@@ -1791,17 +1798,38 @@ mod tests {
     }
 
     #[test]
-    fn a_push_that_has_to_read_a_packed_large_file_names_it() {
+    fn a_push_refused_over_a_new_large_file_names_it() {
         super::super::lower_object_limit();
         let (_root, config) = fixture(ManagedSyncMode::TwoWay);
         std::fs::write(config.vault_path.join("big.bin"), large_file()).expect("local file");
-        commit_managed_checkout(&config, &WriteLedger::new()).expect("commit");
-        git(&config.repository_path, &["repack", "-adq"]);
 
         assert_too_large(&config, &["vault/big.bin"]);
     }
 
-    /// An ordinary conflict, reported without writing either version out.
+    #[test]
+    fn a_recovery_publish_refused_over_an_untouched_large_file_names_it() {
+        let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
+        remote_tree_commit(root.path(), "edit", |remote, index| {
+            put(remote, index, "vault/Home.md", b"remote\n");
+        });
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("local edit");
+        assert_conflict_untouched(&config, &["vault/Home.md"]);
+        remote_tree_commit(root.path(), "moves on", |remote, index| {
+            put(remote, index, "vault/Later.md", b"later\n");
+        });
+
+        let error = publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
+            .expect_err("the whole branch would be sent");
+
+        assert_eq!(
+            error,
+            ManagedSyncError::FileTooLarge {
+                files: vec!["vault/big.bin".to_owned()]
+            }
+        );
+    }
+
+    /// Both versions sit in a pack, so neither could be written back out.
     #[test]
     fn a_conflict_over_a_large_file_itself_keeps_the_local_version() {
         let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
@@ -1809,6 +1837,8 @@ mod tests {
         let mut changed = large_file();
         changed.push(1);
         std::fs::write(config.vault_path.join("big.bin"), &changed).expect("local edit");
+        commit_managed_checkout(&config, &WriteLedger::new()).expect("commit");
+        git(&config.repository_path, &["repack", "-adq"]);
 
         assert_conflict_untouched(&config, &["vault/big.bin"]);
 
