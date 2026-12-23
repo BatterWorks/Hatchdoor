@@ -219,6 +219,22 @@
   cursor: not-allowed;
 }
 
+/* One that a click turns into a note (#851). Hover inverts as a link's does,
+   in the broken link's own colour. */
+.broken-link.can-create {
+  cursor: pointer;
+}
+
+.broken-link.can-create:hover {
+  color: var(--paper);
+  background: var(--err-fg);
+}
+
+.broken-link.can-create:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 2px;
+}
+
 /* Drawer backdrop */
 .drawer-backdrop {
   position: fixed;

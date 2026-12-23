@@ -1,0 +1,164 @@
+// Marks the links to notes that do not exist which the wikilink extension
+// leaves alone (#851). It asks about `[[Note]]` itself, but draws every
+// `[[Note|alias]]` as if its note were there, and Markdown links are the
+// inline preview's, which knows nothing of notes. The mark goes around what
+// those two draw, and the stylesheet gives it the look of a missing
+// `[[Note]]`.
+//
+// Table cells are drawn by the package's table widget, outside the document's
+// decorations, so a second pass marks their Markdown links in the DOM, as
+// `highlightColours.ts` does for highlights. That widget draws a wikilink as
+// plain text.
+
+import { Prec, type EditorState, type Extension } from "@codemirror/state";
+import {
+  Decoration,
+  ViewPlugin,
+  type EditorView,
+  type ViewUpdate,
+} from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
+
+import { parseWikilinkTarget } from "../../../lib/markdown";
+import { noteLinkTarget } from "../markdownLinks";
+import { isFileTarget, type NoteLinkRef } from "../missingLinks";
+import { caretAwareField, treeSoFar } from "./focusState";
+import { assetsResolved } from "./imageWidgets";
+
+type FoundLink = { from: number; to: number };
+
+const ALIASED_WIKILINK = /\[\[([^\]\r\n|]+\|[^\]\r\n]+)\]\]/g;
+const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
+
+/** A Markdown link's destination without the `<` and `>` around it. */
+export function linkDestination(written: string): string {
+  return /^<(.*)>$/.exec(written)?.[1] ?? written;
+}
+
+function missingLinksIn(
+  state: EditorState,
+  isMissing: (link: NoteLinkRef) => boolean,
+): FoundLink[] {
+  const found: FoundLink[] = [];
+  const tree = treeSoFar(state);
+  tree.iterate({
+    enter: (node) => {
+      if (node.name !== "Link") {
+        return;
+      }
+      // The destination follows the label's `]`; a label can hold an address
+      // of its own.
+      const label = node.node
+        .getChildren("LinkMark")
+        .find((mark) => state.sliceDoc(mark.from, mark.to) === "]");
+      const url = node.node
+        .getChildren("URL")
+        .find((child) => label !== undefined && child.from >= label.to);
+      if (!url) {
+        return;
+      }
+      const target = linkDestination(state.sliceDoc(url.from, url.to));
+      if (noteLinkTarget(target) && isMissing({ form: "markdown", target })) {
+        found.push({ from: node.from, to: node.to });
+      }
+    },
+  });
+  for (const match of state.doc.toString().matchAll(ALIASED_WIKILINK)) {
+    const { target } = parseWikilinkTarget(match[1]);
+    const from = match.index;
+    if (
+      !isFileTarget(target) &&
+      isMissing({ form: "wikilink", target }) &&
+      !inCode(tree.resolveInner(from, 1))
+    ) {
+      found.push({ from, to: from + match[0].length });
+    }
+  }
+  return found;
+}
+
+function inCode(at: SyntaxNode): boolean {
+  for (let node: SyntaxNode | null = at; node; node = node.parent) {
+    if (CODE.has(node.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const MISSING_CLASS = "live-editor-missing-link";
+const MISSING = Decoration.mark({ class: MISSING_CLASS });
+
+function markTableCells(
+  root: ParentNode,
+  isMissing: (link: NoteLinkRef) => boolean,
+): void {
+  for (const link of root.querySelectorAll<HTMLElement>(
+    ".cm-atomic-table-cell-source .cm-atomic-link-wrap",
+  )) {
+    const target = linkDestination(link.dataset.url ?? "");
+    link.classList.toggle(
+      MISSING_CLASS,
+      noteLinkTarget(target) !== null &&
+        isMissing({ form: "markdown", target }),
+    );
+  }
+}
+
+function tableCellLinks(isMissing: (link: NoteLinkRef) => boolean): Extension {
+  return ViewPlugin.fromClass(
+    class {
+      observer: MutationObserver;
+      view: EditorView;
+
+      constructor(view: EditorView) {
+        this.view = view;
+        // The widget redraws a cell on each keystroke, outside the editor's
+        // own updates, so the DOM is what says when.
+        this.observer = new MutationObserver(this.mark);
+        this.observer.observe(view.contentDOM, {
+          childList: true,
+          subtree: true,
+        });
+        this.mark();
+      }
+
+      mark = () => markTableCells(this.view.contentDOM, isMissing);
+
+      update(update: ViewUpdate) {
+        if (
+          update.transactions.some((tr) =>
+            tr.effects.some((effect) => effect.is(assetsResolved)),
+          )
+        ) {
+          this.mark();
+        }
+      }
+
+      destroy() {
+        this.observer.disconnect();
+      }
+    },
+  );
+}
+
+export function missingNoteLinks(
+  isMissing: (link: NoteLinkRef) => boolean,
+): Extension {
+  return [
+    // Lower precedence draws outside, around the link's own mark.
+    Prec.lowest(
+      caretAwareField<FoundLink[]>({
+        find: (state) => missingLinksIn(state, isMissing),
+        decorate: (_state, found) =>
+          Decoration.set(
+            found.map(({ from, to }) => MISSING.range(from, to)),
+            true,
+          ),
+        refindOn: assetsResolved,
+        refindOnParse: true,
+      }),
+    ),
+    tableCellLinks(isMissing),
+  ];
+}

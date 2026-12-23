@@ -70,6 +70,7 @@ import { SettingsPage } from "./features/settings/SettingsPage";
 import { useLayoutSettings } from "./features/settings";
 import { StatsPage } from "./components/StatsPage";
 import { StateBlock } from "./components/ui";
+import { useCreateFromLink } from "./hooks/useCreateFromLink";
 import { useNoteActions } from "./hooks/useNoteActions";
 import { useChangedRows } from "./hooks/useChangedRows";
 import { useVaultTree } from "./hooks/useVaultTree";
@@ -325,6 +326,7 @@ function VaultWorkspace({
     noteActionDialog,
     noteActionError,
     noteActionInitialFolder,
+    noteActionInitialName,
     noteActionInitialVaultId,
     openCreateDialog,
     openActionDialog,
@@ -342,6 +344,13 @@ function VaultWorkspace({
     setWriteNotice,
     onDemoRefusal: handleDemoRefusal,
     onNoteDeleted: forgetDeletedNote,
+  });
+
+  const { createNoteFromLink, foldersByVault } = useCreateFromLink({
+    folderPathsByVault,
+    dialogOpen: noteActionDialog !== null || searchOpen,
+    openCreateDialog,
+    setWriteNotice,
   });
 
   const resizingRef = useRef<{ startX: number; startWidth: number } | null>(
@@ -1283,6 +1292,9 @@ function VaultWorkspace({
                     vaultRevision={vaultRevision}
                     writeEnabled={writeEnabled}
                     readOnlyVault={writeRefused}
+                    onCreateNoteFromLink={(...asked) =>
+                      void createNoteFromLink(...asked)
+                    }
                     editRequestId={editRequestId}
                     onWriteNotice={setWriteNotice}
                     onDemoRefusal={handleDemoRefusal}
@@ -1359,9 +1371,14 @@ function VaultWorkspace({
           kind={noteActionDialog}
           error={noteActionError}
           vaults={dialogVaults}
-          folderPathsByVault={folderPathsByVault}
+          folderPathsByVault={
+            noteActionInitialName === undefined
+              ? folderPathsByVault
+              : foldersByVault
+          }
           initialVaultId={noteActionInitialVaultId}
           initialFolder={noteActionInitialFolder}
+          initialName={noteActionInitialName}
           // The file's name, which is what a rename changes; a note's
           // displayed title can come from its first heading instead.
           noteTitle={

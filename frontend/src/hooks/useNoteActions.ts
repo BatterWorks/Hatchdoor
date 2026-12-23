@@ -100,6 +100,10 @@ export function useNoteActions({
     useState<NoteActionDialogKind | null>(null);
   const [noteActionError, setNoteActionError] = useState<string | null>(null);
   const [noteActionInitialFolder, setNoteActionInitialFolder] = useState("");
+  // Set only by a missing link (#851), whose name the dialog starts from.
+  const [noteActionInitialName, setNoteActionInitialName] = useState<
+    string | undefined
+  >(undefined);
   // Set only when a caller (draft recovery, #151) needs the note created in a
   // specific Vault rather than whichever one `resolvePrimaryVaultId` would
   // otherwise infer from the currently open note.
@@ -107,9 +111,10 @@ export function useNoteActions({
     useState<VaultId | null>(null);
 
   const openCreateDialog = useCallback(
-    (folder: string, targetVaultId?: VaultId) => {
+    (folder: string, targetVaultId?: VaultId, name?: string) => {
       setNoteActionError(null);
       setNoteActionInitialFolder(folder);
+      setNoteActionInitialName(name);
       setCreateTargetVaultId(targetVaultId ?? null);
       setNoteActionDialog("create");
     },
@@ -125,6 +130,7 @@ export function useNoteActions({
     setNoteActionDialog(null);
     setNoteActionError(null);
     setNoteActionInitialFolder("");
+    setNoteActionInitialName(undefined);
     setCreateTargetVaultId(null);
   }, []);
 
@@ -171,6 +177,8 @@ export function useNoteActions({
         // nothing for the dialog to collect first.
         const outcome = await createNote(targetVaultId, relativePath, "");
         clearCreateDraft();
+        // Links to it were remembered as missing (#851).
+        forgetResolvedTargets(targetVaultId);
         setNoteActionDialog(null);
         setWriteNotice(describeWriteOutcome(outcome));
         await refreshVault();
@@ -211,6 +219,7 @@ export function useNoteActions({
       }
       try {
         const outcome = await createNote(targetVaultId, relativePath, content);
+        forgetResolvedTargets(targetVaultId);
         setWriteNotice(describeWriteOutcome(outcome));
         await refreshVault();
         if (outcome.slug) {
@@ -468,6 +477,7 @@ export function useNoteActions({
     noteActionDialog,
     noteActionError,
     noteActionInitialFolder,
+    noteActionInitialName,
     noteActionInitialVaultId,
     openCreateDialog,
     openActionDialog,

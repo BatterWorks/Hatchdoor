@@ -35,9 +35,11 @@ The find bar has a field for what to find, with **Next**, **Previous** and **Sel
 
 Type `/` at the start of a line for a menu of what a line can be: a heading, a bulleted or numbered list, a to-do, a quote, a callout, a code block, a divider or a table, or plain text again. Keep typing to narrow it, and `Enter` picks.
 
-Type `[[` and part of a note's title to link to it. Pick one with the arrow keys and `Enter`, and Hatchdoor writes the link in the Vault's link style: `[[Note Title]]` in a wikilink Vault, `[Note Title](path/to/Note%20Title.md)` in a Markdown-link Vault. Only notes in the same Vault are offered. A wikilink in the editor is looked up the way the Reading view looks it up, by title, alias or path, so it reads as resolved or missing the same in both, and clicking it opens that note, at the heading when the link names one. [[Supported Markdown reference#Which link style Hatchdoor writes]] explains how the style is worked out.
+Type `[[` and part of a note's title to link to it. Pick one with the arrow keys and `Enter`, and Hatchdoor writes the link in the Vault's link style: `[[Note Title]]` in a wikilink Vault, `[Note Title](path/to/Note%20Title.md)` in a Markdown-link Vault. Only notes in the same Vault are offered. A wikilink in the editor is looked up the way the Reading view looks it up, by title, alias or path, so it reads as resolved or missing the same in both, and clicking it opens that note, at the heading when the link names one. A Markdown link to a note opens from the arrow at its end, since a click on its text puts the caret there. [[Supported Markdown reference#Which link style Hatchdoor writes]] explains how the style is worked out.
 
-The link icon beside an external link opens web addresses (`http` or `https`) and email addresses (`mailto`) only. Other address types do nothing.
+A link to a note that does not exist yet is grey with a dotted underline. Open it the same way and the **New note** dialog comes up with the name and folder filled in from the link. **Create and open** makes the note and opens it; **Cancel** leaves your caret and your place where they were. In the Reading view, click the link, or move to it with `Tab` and press `Enter`.
+
+The arrow at the end of any other link opens web addresses (`http` or `https`) and email addresses (`mailto`) only. Other address types do nothing.
 
 Paste or drop an image or another attachment into the editor and Hatchdoor uploads it and writes the embed on a line of its own, beside your caret or where you dropped it. Images show under the line that embeds them. [[How to import and work with attachments]] covers where files land.
 

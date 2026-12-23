@@ -159,7 +159,7 @@ The manual carries no PDFs either. In a Vault, an ordinary Markdown link to a lo
 - Aliased wikilink: [[Connect your agent|set up your agent]]
 - Heading wikilink: [[Connect your agent#Configure your MCP client]]
 
-A wikilink to a note that does not exist, such as `[[Missing Demo Note]]`, still renders in a Vault, as a link with nowhere to go yet. The manual only links to pages that exist, so it is shown here as code.
+A wikilink to a note that does not exist, such as `[[Missing Demo Note]]`, still renders in a Vault, as a missing link that offers to create the note when you click it. The manual only links to pages that exist, so it is shown here as code.
 
 ## Horizontal rule
 

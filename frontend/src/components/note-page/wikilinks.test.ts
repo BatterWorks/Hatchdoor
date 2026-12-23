@@ -407,7 +407,7 @@ describe("rewriteWikilinks with Markdown note links (ADR-28)", () => {
 
   it("sends an unresolved target to the missing-link form and an archived one to the archive", () => {
     expect(rewrite("[x](Nope.md) [y](Old.md)")).toBe(
-      "[x](/__missing__/Nope.md) [y](/__archived__/old)",
+      "[x](/__missing__/Nope.md?markdown) [y](/__archived__/old)",
     );
   });
 
