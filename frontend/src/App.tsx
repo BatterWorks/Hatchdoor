@@ -907,14 +907,26 @@ function VaultWorkspace({
     // for its match navigator, which a link handed to someone else should
     // not replay (#530). The router's own path, so it holds under a memory
     // router too.
-    await copyText(`${window.location.origin}${location.pathname}`);
-  }, [activeNote, location.pathname]);
+    // Said out loud: the menu closed and nothing showed whether the copy
+    // had happened (#844).
+    const copied = await copyText(
+      `${window.location.origin}${location.pathname}`,
+    );
+    setWriteNotice(
+      copied
+        ? "Copied the link to this note."
+        : "Could not copy the link. Copy it from the address bar instead.",
+    );
+  }, [activeNote, location.pathname, setWriteNotice]);
   const copyPageContent = useCallback(async () => {
     if (!activeNote) {
       return;
     }
-    await copyText(activeNote.exportContent ?? "");
-  }, [activeNote]);
+    const copied = await copyText(activeNote.exportContent ?? "");
+    setWriteNotice(
+      copied ? "Copied the note's text." : "Could not copy the note's text.",
+    );
+  }, [activeNote, setWriteNotice]);
   const downloadMarkdown = useCallback(() => {
     if (!activeNote) {
       return;

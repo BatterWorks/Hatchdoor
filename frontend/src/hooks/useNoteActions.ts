@@ -235,8 +235,17 @@ export function useNoteActions({
         if (outcome.slug) {
           navigate(
             `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
-            { state: noteMovedHere(relativePath, outcome.relative_path) },
+            {
+              // The old address names nothing now: it leaves the history,
+              // where Back used to find "Note not found", and the list of
+              // recently viewed notes (#844).
+              replace: true,
+              state: noteMovedHere(relativePath, outcome.relative_path),
+            },
           );
+          if (outcome.slug !== slug) {
+            onNoteDeleted?.(vaultId, slug);
+          }
         }
       } catch (error) {
         if (handleDemoRefusal(error)) {
@@ -248,6 +257,7 @@ export function useNoteActions({
     [
       handleDemoRefusal,
       navigate,
+      onNoteDeleted,
       refreshVault,
       requireActiveNoteHash,
       setWriteNotice,
@@ -280,8 +290,17 @@ export function useNoteActions({
         if (outcome.slug) {
           navigate(
             `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
-            { state: noteMovedHere(relativePath, outcome.relative_path) },
+            {
+              // The old address names nothing now: it leaves the history,
+              // where Back used to find "Note not found", and the list of
+              // recently viewed notes (#844).
+              replace: true,
+              state: noteMovedHere(relativePath, outcome.relative_path),
+            },
           );
+          if (outcome.slug !== slug) {
+            onNoteDeleted?.(vaultId, slug);
+          }
         }
       } catch (error) {
         if (handleDemoRefusal(error)) {
@@ -293,6 +312,7 @@ export function useNoteActions({
     [
       handleDemoRefusal,
       navigate,
+      onNoteDeleted,
       refreshVault,
       requireActiveNoteHash,
       setWriteNotice,
@@ -311,8 +331,14 @@ export function useNoteActions({
       if (outcome.slug) {
         navigate(
           `/v/${encodeURIComponent(outcome.vault_id)}/n/${encodeURIComponent(outcome.slug)}`,
-          { state: noteMovedHere(relativePath, outcome.relative_path) },
+          {
+            replace: true,
+            state: noteMovedHere(relativePath, outcome.relative_path),
+          },
         );
+        if (outcome.slug !== slug) {
+          onNoteDeleted?.(vaultId, slug);
+        }
       }
     } catch (error) {
       if (handleDemoRefusal(error)) {
@@ -323,6 +349,7 @@ export function useNoteActions({
   }, [
     handleDemoRefusal,
     navigate,
+    onNoteDeleted,
     refreshVault,
     requireActiveNoteHash,
     setWriteNotice,

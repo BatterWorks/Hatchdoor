@@ -1,4 +1,10 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import {
   StateBlock,
@@ -291,6 +297,25 @@ export function SearchDialog({
   onIncludeContentChange: (value: boolean) => void;
   onSelect: (selection: SearchSelection) => void;
 }) {
+  // Closing without choosing a result gives the focus back to where it was:
+  // the Search button, or the note being written. It used to land on the
+  // page, so the next key went nowhere (#844). Choosing a result changes the
+  // address, and then the page it opens decides.
+  // Read on the first render: by the time an effect runs, the search field
+  // has taken the focus for itself.
+  const [opener] = useState(() => document.activeElement);
+  useEffect(() => {
+    const openedAt = window.location.href;
+    return () => {
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        window.location.href === openedAt
+      ) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [opener]);
   const trimmedQuery = query.trim();
   const startupWorkInFlight =
     startupStatus?.state === "scanning" || startupStatus?.state === "indexing";

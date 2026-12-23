@@ -443,7 +443,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
           }
           const paneTop =
             view.dom.closest(".note-pane")?.getBoundingClientRect().top ?? 0;
-          const block = view.lineBlockAtHeight(paneTop - view.documentTop + 8);
+          // Measured a little below the edge: `scrollToLine` leaves a 24px
+          // margin above its line, so a point nearer the edge named the
+          // line before it and each round trip between the views crept
+          // one heading up.
+          const block = view.lineBlockAtHeight(paneTop - view.documentTop + 48);
           return view.state.doc.lineAt(block.from).number;
         },
         scrollToHit: (index) => {

@@ -727,7 +727,7 @@ Body`,
     expect(mermaidInitialize).toHaveBeenCalledWith({
       startOnLoad: false,
       securityLevel: "strict",
-      theme: "default",
+      theme: "neutral",
       fontFamily: "Inter Tight, system-ui, sans-serif",
       themeVariables: {
         fontFamily: "Inter Tight, system-ui, sans-serif",

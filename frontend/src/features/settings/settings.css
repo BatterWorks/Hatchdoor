@@ -251,6 +251,8 @@
   margin: 0 0 1.3rem;
   font-size: 0.88rem;
   line-height: 1.5;
+  /* The sentence can end in a long path, which ran past a phone's edge. */
+  overflow-wrap: anywhere;
 }
 .settings-vault-detail .settings-sec-actions {
   justify-content: flex-end;
@@ -1338,4 +1340,12 @@
    heading, which sat hard against the bar over it (#844). */
 .settings-main {
   scroll-margin-top: 1rem;
+}
+
+/* "Try again" beside a Vault's condition was 24px tall under a thumb. */
+@media (pointer: coarse) {
+  .settings-mini {
+    min-height: 2.75rem;
+    padding-inline: 0.8rem;
+  }
 }
