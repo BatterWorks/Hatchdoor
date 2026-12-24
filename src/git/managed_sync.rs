@@ -365,12 +365,16 @@ where
         let relation = graph(repository, config)?;
 
         if relation.behind > 0 {
-            let too_large = &prepared.left_out.too_large;
-            reject_too_large_files_in_the_way(repository, config, too_large, relation.remote_oid)?;
+            reject_too_large_files_in_the_way(
+                repository,
+                config,
+                &prepared.left_out.too_large,
+                relation.remote_oid,
+            )?;
             if relation.ahead == 0 {
                 fast_forward(repository, config, relation.remote_oid)?;
             } else {
-                merge_remote(repository, config, relation.remote_oid, too_large)?;
+                merge_remote(repository, config, relation.remote_oid)?;
             }
             open_validated_repository(config)?;
             integrated = true;
@@ -617,44 +621,83 @@ fn too_large_on_disk(workdir: &Path, path: &Path) -> Option<u64> {
         .filter(|size| *size > super::MAX_OBJECT_BYTES)
 }
 
-/// Read the repository's status without libgit2 hashing a file over the size
-/// limit. It hashes a changed file whose index entry records no size, as one
-/// committed empty does, and for a file of 4 GiB or more it gets the length
-/// wrong and fails the whole read. Any other recorded size makes it report
-/// the file as changed unread, so such an entry holds one for the read (#890).
+/// Read the repository's status, settling here whether these files changed:
+///
+/// - A file of 4 GiB or more. An index keeps only the low 32 bits of a size, so
+///   libgit2 gives such a file's length wrong when it hashes one, and then
+///   fails the whole read.
+/// - A file over the size limit whose entry records no size, as after a change
+///   made in the same moment as an index write. libgit2 would read all of it,
+///   every time, only to find it changed.
+///
+/// Each such entry is lent values that answer the question, in the shared index
+/// in memory only, for the length of the read (#890).
 fn read_statuses<'repo>(
     repository: &'repo Repository,
     options: Option<&mut git2::StatusOptions>,
 ) -> Result<git2::Statuses<'repo>, git2::Error> {
+    /// `GIT_INDEX_ENTRY_VALID`: take the entry as unchanged.
+    const ASSUME_UNCHANGED: u16 = 0x8000;
     let mut index = repository.index()?;
-    let unsized_large = repository
-        .workdir()
-        .map(|workdir| {
-            index
-                .iter()
-                .filter(|entry| entry.file_size == 0)
-                .filter_map(|entry| {
-                    let size = too_large_on_disk(workdir, path_from_bytes(&entry.path))?;
-                    Some((entry, size))
-                })
-                .collect::<Vec<_>>()
+    // The status read would reload an index another process rewrote, and drop
+    // what is lent below.
+    index.read(false)?;
+    let workdir = repository.workdir();
+    let large = index
+        .iter()
+        .filter_map(|entry| {
+            let file = workdir?.join(path_from_bytes(&entry.path));
+            let metadata = std::fs::symlink_metadata(&file).ok()?;
+            let settled_here = metadata.len() > u64::from(u32::MAX)
+                || (entry.file_size == 0 && metadata.len() > super::MAX_OBJECT_BYTES);
+            (metadata.is_file() && settled_here).then_some((entry, file, metadata))
         })
-        .unwrap_or_default();
-    for (entry, size) in &unsized_large {
-        // An index keeps the low 32 bits of a size. This must differ from
-        // them, or the entry would pass for unchanged and be hashed too.
-        let low_bits = (size & u64::from(u32::MAX)) as u32;
-        index.add(&git2::IndexEntry {
-            file_size: low_bits.wrapping_add(1).max(1),
-            path: entry.path.clone(),
-            ..*entry
-        })?;
+        .collect::<Vec<_>>();
+    for (entry, file, metadata) in &large {
+        let mut lent = copy_of(entry);
+        if holds_entry_content(repository, entry, file, metadata) {
+            lent.flags |= ASSUME_UNCHANGED;
+        } else {
+            // Any size but the file's own, or none, reads as changed.
+            lent.file_size = (metadata.len() as u32).wrapping_add(1).max(1);
+        }
+        index.add(&lent)?;
     }
     let statuses = repository.statuses(options);
-    for (entry, _) in &unsized_large {
+    for (entry, ..) in &large {
         index.add(entry)?;
     }
     statuses
+}
+
+fn copy_of(entry: &git2::IndexEntry) -> git2::IndexEntry {
+    git2::IndexEntry {
+        path: entry.path.clone(),
+        ..*entry
+    }
+}
+
+/// Whether the file on disk still holds what `entry` records. It is read only
+/// when its size is right and the entry's size, time or inode is not.
+fn holds_entry_content(
+    repository: &Repository,
+    entry: &git2::IndexEntry,
+    file: &Path,
+    metadata: &std::fs::Metadata,
+) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let same_size = repository
+        .odb()
+        .and_then(|odb| odb.read_header(entry.id))
+        .is_ok_and(|(size, _)| size as u64 == metadata.len());
+    // The index keeps the low 32 bits of these too.
+    let same_file = entry.file_size == metadata.len() as u32
+        && entry.ino == metadata.ino() as u32
+        && entry.mtime.seconds() == metadata.mtime() as i32
+        && entry.mtime.nanoseconds() == metadata.mtime_nsec() as u32;
+    same_size
+        && (same_file
+            || git2::Oid::hash_file(git2::ObjectType::Blob, file).is_ok_and(|oid| oid == entry.id))
 }
 
 fn path_from_bytes(path: &[u8]) -> &Path {
@@ -1014,21 +1057,17 @@ fn fast_forward(
         .map_err(|_| ManagedSyncError::Validation)
 }
 
-/// `too_large` is what this turn's commit left out for its size.
 fn merge_remote(
     repository: &Repository,
     config: &ManagedSyncConfig,
     remote_oid: git2::Oid,
-    too_large: &[Vec<u8>],
 ) -> Result<(), ManagedSyncError> {
     let remote_name = managed_remote_name(repository, config)?;
     let local_oid = repository
         .refname_to_id(&format!("refs/heads/{}", config.branch))
         .map_err(|_| ManagedSyncError::Validation)?;
-    reject_unsafe_checkout(
-        repository,
-        &merge_result_tree(repository, local_oid, remote_oid)?,
-    )?;
+    let result = merge_result_tree(repository, local_oid, remote_oid)?;
+    reject_unsafe_checkout(repository, &result)?;
     let remote = repository
         .find_annotated_commit(remote_oid)
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -1039,17 +1078,9 @@ fn merge_remote(
             Some(&mut options),
             Some(&mut safe_checkout_keeping_ignored()),
         )
-        .map_err(|error| {
-            // The merge would write over a file that is not committed. It
-            // follows renames, so a remote edit can reach a left-out file
-            // under a name `reject_too_large_files_in_the_way` cannot match.
-            if error.code() == git2::ErrorCode::Conflict && !too_large.is_empty() {
-                ManagedSyncError::FileTooLarge {
-                    files: escaped_paths(too_large),
-                }
-            } else {
-                ManagedSyncError::Validation
-            }
+        .map_err(|error| match error.code() {
+            git2::ErrorCode::Conflict => uncommitted_files_in_the_way(repository, &result),
+            _ => ManagedSyncError::Validation,
         })?;
     let mut index = repository
         .index()
@@ -1089,6 +1120,45 @@ fn merge_remote(
     repository
         .checkout_head(Some(&mut safe_checkout_keeping_ignored()))
         .map_err(|_| dirty_worktree_error(&changed_paths(repository).unwrap_or_default()))
+}
+
+/// Why libgit2 refused to write `target` over uncommitted files. The usual one
+/// is a left-out file that the merge reached by following a rename, which
+/// [`reject_too_large_files_in_the_way`] cannot see (#890).
+fn uncommitted_files_in_the_way(
+    repository: &Repository,
+    target: &git2::Tree<'_>,
+) -> ManagedSyncError {
+    let find = || -> Option<Vec<Vec<u8>>> {
+        let head = head_tree(repository).ok()?;
+        let diff = repository
+            .diff_tree_to_tree(Some(&head), Some(target), None)
+            .ok()?;
+        let mut files = changed_paths(repository).ok()?;
+        files.retain(|file| {
+            let file = path_from_bytes(file);
+            diff.deltas()
+                .any(|delta| delta.new_file().path() == Some(file))
+        });
+        Some(files)
+    };
+    let files = find().unwrap_or_default();
+    let too_large = files
+        .iter()
+        .filter(|file| {
+            repository
+                .workdir()
+                .is_some_and(|workdir| too_large_on_disk(workdir, path_from_bytes(file)).is_some())
+        })
+        .map(|file| super::escaped_path(file))
+        .collect::<Vec<_>>();
+    if !too_large.is_empty() {
+        ManagedSyncError::FileTooLarge { files: too_large }
+    } else if !files.is_empty() {
+        dirty_worktree_error(&files)
+    } else {
+        ManagedSyncError::Validation
+    }
 }
 
 /// A safe checkout that also treats an ignored file in its way as a conflict.
@@ -2099,8 +2169,13 @@ mod tests {
         assert!(!is_at_head(&remote, "vault/clip.bin"));
     }
 
-    /// libgit2 hashes a file whose index entry records no size, and gets the
-    /// length of one of 4 GiB or more wrong.
+    /// A sparse file whose length libgit2 gets wrong when it hashes one.
+    fn write_huge_file(path: &Path) {
+        std::fs::File::create(path)
+            .and_then(|file| file.set_len(4 * 1024 * 1024 * 1024 + 1))
+            .expect("sparse file");
+    }
+
     #[test]
     fn a_file_committed_empty_that_grows_past_four_gibibytes_is_left_out_like_any_other() {
         super::super::lower_object_limit();
@@ -2108,11 +2183,7 @@ mod tests {
         let clip = config.vault_path.join("clip.bin");
         std::fs::write(&clip, "").expect("empty file");
         synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync it empty");
-        std::fs::File::options()
-            .write(true)
-            .open(&clip)
-            .and_then(|file| file.set_len(5 * 1024 * 1024 * 1024 + 1))
-            .expect("grow it, sparse");
+        write_huge_file(&clip);
         std::fs::write(config.vault_path.join("Note.md"), "note\n").expect("note");
 
         assert_eq!(
@@ -2123,16 +2194,110 @@ mod tests {
         let remote = remote_repository(&root);
         assert_eq!(file_at_head(&remote, "vault/Note.md"), "note\n");
         assert_eq!(file_at_head(&remote, "vault/clip.bin"), "");
-        std::fs::write(&clip, "").expect("empty again");
-        assert_eq!(
-            synchronize_managed_checkout(&config, &WriteLedger::new()),
-            Ok(ManagedSyncOutcome::UpToDate)
-        );
-        let checkout = Repository::open(&config.repository_path).expect("checkout");
-        assert_eq!(changed_paths(&checkout), Ok(Vec::new()));
     }
 
-    /// Left out, the rename would be pushed as a deletion.
+    /// Reading 2 GiB or more at every sync takes from seconds to minutes. The
+    /// file cannot be opened here, so a status that tries to read it fails.
+    #[test]
+    fn a_large_file_whose_entry_records_no_size_is_settled_unread() {
+        use std::os::unix::fs::PermissionsExt;
+        super::super::lower_object_limit();
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        let note = Path::new("vault/Home.md");
+        let mut index = checkout.index().expect("index");
+        let mut entry = index.get_path(note, 0).expect("entry");
+        entry.file_size = 0;
+        index.add(&entry).expect("add");
+        let file = config.vault_path.join("Home.md");
+        std::fs::File::create(&file)
+            .and_then(|file| file.set_len(super::super::MAX_OBJECT_BYTES + 1))
+            .expect("grow it");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o200)).expect("chmod");
+
+        let statuses = read_statuses(&checkout, None).expect("status");
+
+        assert!(statuses.iter().any(|entry| entry.status().is_wt_modified()));
+    }
+
+    /// A loose object of which only the header is there: a status read asks for
+    /// no more, and storing 4 GiB would take a test minutes.
+    fn blob_header(repository: &Repository, size: u64) -> git2::Oid {
+        let content = format!("blob {size}\0");
+        let mut sums = (1_u32, 0_u32);
+        for byte in content.bytes() {
+            sums.0 = (sums.0 + u32::from(byte)) % 65_521;
+            sums.1 = (sums.1 + sums.0) % 65_521;
+        }
+        // One stored block in a zlib stream.
+        let length = u16::try_from(content.len()).expect("short");
+        let mut object = vec![0x78, 0x01, 0x01];
+        object.extend(length.to_le_bytes());
+        object.extend((!length).to_le_bytes());
+        object.extend(content.bytes());
+        object.extend((sums.1 << 16 | sums.0).to_be_bytes());
+        let name = "ab".repeat(20);
+        let folder = repository.path().join("objects/ab");
+        std::fs::create_dir_all(&folder).expect("object folder");
+        std::fs::write(folder.join(&name[2..]), object).expect("loose object");
+        git2::Oid::from_str(&name).expect("object name")
+    }
+
+    /// The low 32 bits of this size are 0, as for a file committed empty.
+    #[test]
+    fn an_untouched_file_of_four_gibibytes_never_reads_as_changed() {
+        use std::os::unix::fs::MetadataExt;
+        let (_root, config) = fixture(ManagedSyncMode::PullOnly);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        let huge = config.vault_path.join("huge.bin");
+        std::fs::File::create(&huge)
+            .and_then(|file| {
+                file.set_len(1 << 32)?;
+                // Older than the index, so its time alone settles it.
+                file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+            })
+            .expect("sparse file");
+        let metadata = std::fs::symlink_metadata(&huge).expect("metadata");
+        let mut index = checkout.index().expect("index");
+        let note = index
+            .get_path(Path::new("vault/Home.md"), 0)
+            .expect("entry");
+        let entry = git2::IndexEntry {
+            id: blob_header(&checkout, metadata.len()),
+            path: b"vault/huge.bin".to_vec(),
+            file_size: 0,
+            ino: metadata.ino() as u32,
+            mtime: git2::IndexTime::new(metadata.mtime() as i32, metadata.mtime_nsec() as u32),
+            ctime: git2::IndexTime::new(metadata.ctime() as i32, metadata.ctime_nsec() as u32),
+            ..note
+        };
+        index.add(&entry).expect("add");
+
+        let modified = || {
+            let count = read_statuses(&checkout, None)
+                .expect("status")
+                .iter()
+                .filter(|entry| entry.status().is_wt_modified())
+                .count();
+            let kept = checkout
+                .index()
+                .expect("index")
+                .get_path(Path::new("vault/huge.bin"), 0)
+                .expect("entry");
+            // The flags hold the length of the name, and nothing lent.
+            assert_eq!((kept.flags, kept.file_size), (14, 0));
+            count
+        };
+
+        assert_eq!(modified(), 0);
+        std::fs::File::options()
+            .write(true)
+            .open(&huge)
+            .and_then(|file| file.set_len((1 << 32) + 1))
+            .expect("grow it");
+        assert_eq!(modified(), 1);
+    }
+
     #[test]
     fn renaming_a_large_file_the_repository_already_holds_is_committed() {
         let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
@@ -3754,7 +3919,7 @@ mod tests {
         .expect("external edit");
 
         let error =
-            merge_remote(&checkout, &config, relation.remote_oid, &[]).expect_err("merge conflict");
+            merge_remote(&checkout, &config, relation.remote_oid).expect_err("merge conflict");
 
         assert!(matches!(error, ManagedSyncError::Conflict { .. }));
         let checkout = Repository::open(&config.repository_path).expect("checkout");

@@ -591,6 +591,8 @@ together would let a due sync swallow a pending commit or the reverse.
 `VaultWorkKind::Recovery` (ADR-30) is its own kind for the same reason: an
 operator's request to publish a conflicted Vault's recovery branch must
 neither swallow nor be swallowed by a sync due at the same moment.
+`VaultWorkError::after_completing_the_rest` marks a failure that did all its
+work except for the files it names; `completed_the_rest` reads the mark (#890).
 A stopped worker returns `None` rather than waiting for discarded work.
 `VaultWorkCoordinator::request_if_idle` is `request` for an automatic,
 unattended producer: it admits a turn only when that kind is neither active
@@ -3581,7 +3583,9 @@ committed, since leaving it out would push a deletion. A remote change at the
 path of a left-out file stops the turn before anything is written
 (`reject_too_large_files_in_the_way`), and `abort_merge` leaves the merge open
 rather than hard-reset over a tracked one. Every status read goes through
-`read_statuses`, because libgit2 fails on hashing a file of 4 GiB or more.
+`read_statuses`, which settles whether a file of 4 GiB or more changed, because
+libgit2 fails the whole read when it hashes one, and whether an over-limit file
+changed whose index entry records no size, which libgit2 would read in full.
 `managed_git_file_too_large` is remote-only except for a left-out file, which
 the executor tells by its message (`is_left_out_too_large_message`), so that
 report clears at the next sync or commit turn that finds no such file. Both left-out errors are
