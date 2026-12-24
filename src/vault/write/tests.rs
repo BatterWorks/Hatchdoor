@@ -3340,10 +3340,48 @@ fn a_note_showing_one_file_under_three_spellings_moves_archives_and_deletes() {
     }
 }
 
-/// Every spelling Hatchdoor shows a file by follows it: from the note's folder
-/// or from the Vault root, percent-encoded or not.
+/// A link the first move wrote encoded is read back by the next one, for a file
+/// that stays and for one that travels.
 #[test]
-fn every_spelling_of_a_travelling_file_follows_it() {
+fn a_link_written_encoded_is_still_followed_on_the_next_move() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = "![](../shared[1]/50%.png) ![](my%20pic.png)\n";
+    for folder in ["shared[1]", "folder"] {
+        fs::create_dir_all(root.join(folder)).expect("folder");
+    }
+    fs::write(root.join("shared[1]/50%.png"), "stays").expect("shared asset");
+    fs::write(root.join("folder/my pic.png"), "travels").expect("own asset");
+    fs::write(root.join("folder/Note.md"), body).expect("note");
+
+    for (target, expected) in [
+        (
+            "a/b/Note.md",
+            "![](../../shared%5B1%5D/50%25.png) ![](my%20pic.png)\n",
+        ),
+        (
+            "c/Note.md",
+            "![](../shared%5B1%5D/50%25.png) ![](my%20pic.png)\n",
+        ),
+    ] {
+        let index = build(root);
+        let entry = index.find_by_slug("note").expect("note");
+        let hash = content_hash(&fs::read_to_string(&entry.path).expect("read note"));
+        move_or_rename_note(root, &index, entry, target, &hash).expect("move");
+
+        let moved = root.join(target);
+        assert_eq!(fs::read_to_string(&moved).expect("moved note"), expected);
+        assert_eq!(
+            fs::read(moved.with_file_name("my pic.png")).expect("own asset beside it"),
+            b"travels"
+        );
+    }
+}
+
+/// A file one reference takes along is followed by the note's others, from the
+/// note's folder or from the Vault root, percent-encoded or not.
+#[test]
+fn a_travelling_file_is_followed_by_note_and_vault_paths_encoded_or_not() {
     let vault = || {
         let tmp = TempDir::new().expect("tempdir");
         let folder = tmp.path().join("folder");
@@ -3446,7 +3484,7 @@ fn a_refused_move_archive_or_delete_names_no_folder_of_the_server() {
         let Err(WriteError::Io(message)) = refusal else {
             panic!("expected an I/O failure, got {refusal:?}");
         };
-        assert!(message.contains("'folder/Taken.md'"), "{message}");
+        assert!(message.contains("'folder/Taken'"), "{message}");
         assert!(!message.contains(&server_folder), "{message}");
     }
 }

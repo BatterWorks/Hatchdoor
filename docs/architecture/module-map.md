@@ -2149,14 +2149,16 @@ write API/types, and configuration for archive or upload limits.
   a number added when that name is taken there. The moving note's own reference
   to a travelling asset, from its folder or from the Vault root, is rewritten
   only when it no longer reaches it as written (#873).
-- Every asset rewrite reads a Markdown destination as written and then
-  percent-decoded, and writes a new one encoded, since a plain space or
-  parenthesis would end the link (#873).
+- The asset planner, the attachment list and every asset rewrite read a
+  Markdown destination as written and then percent-decoded, and a rewrite
+  writes a new one encoded, since a plain space or parenthesis would end the
+  link (#873). The two sides change together: a link written in a form the
+  planner does not read is lost on the note's next move.
 - A refused rename, move, archive or delete names paths inside the Vault.
   `without_vault_folder` takes the Vault's own folder out of the quoted paths
-  the move and write primitives report, in the journal's `rollback` and on the
-  hash check a note's move and delete make before it, so a primitive quotes
-  every path it names (#873).
+  the move and write primitives report, in the journal's `rollback`, so a
+  primitive quotes every path it names; the hash check before it names the
+  note (#873).
 - Paths remain within the canonical vault root.
 - The upload allowlist is ingest policy only. `import_attachment` and the HTTP
   upload route apply it; `move_attachment`, `rename_attachment` and

@@ -395,10 +395,8 @@ fn bounded_write_name(path: &Path) -> String {
 /// `error` with every quoted path under `vault_root` named from inside the
 /// Vault. The move and write primitives are handed whole paths and quote them
 /// in what they report, and an MCP client reads that word for word, so the
-/// folder the server keeps the Vault in is taken out here (#873). A journal's
-/// `rollback` does it for every step, and a note's move and delete for the
-/// check they make before they have a journal.
-pub(super) fn without_vault_folder(vault_root: &Path, error: WriteError) -> WriteError {
+/// folder the server keeps the Vault in is taken out here (#873).
+fn without_vault_folder(vault_root: &Path, error: WriteError) -> WriteError {
     // Joining nothing ends the path in exactly one `/`.
     let quoted_folder = format!("'{}", vault_root.join("").display());
     let strip = |message: String| message.replace(&quoted_folder, "'");
@@ -439,7 +437,12 @@ fn ensure_path_content_hash(path: &Path, label: &str, expected: &str) -> Result<
             "expected_content_hash cannot be empty".to_string(),
         ));
     }
-    ensure_safe_destination(path)?;
+    ensure_safe_destination(path).map_err(|error| match error {
+        // This one names the whole path, for the log of a plain write, and a
+        // client knows the note by `label` (#873).
+        WriteError::Io(message) => WriteError::Io(message.replace(&*path.to_string_lossy(), label)),
+        other => other,
+    })?;
     let actual = content_hash(&read_existing_note(path, label)?);
     if actual != expected {
         return Err(WriteError::Conflict(format!(

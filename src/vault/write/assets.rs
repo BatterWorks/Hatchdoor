@@ -261,23 +261,25 @@ fn travelling_reference(
     relative_link_target(vault_root, destination_note, destination_asset)
 }
 
+/// The file every Markdown link or embed and every wikilink in a note's prose
+/// names. A Markdown destination is read as written and then percent-decoded,
+/// as [`transform_asset_references`] reads it: that is how it writes one, so a
+/// link it wrote must still be seen here on the note's next move.
 pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {
     let mut assets = Vec::new();
-    for_each_reference_target(content, |target| {
-        if let Some(asset) = asset_path_from_target(target) {
-            assets.push(asset);
-        }
+    for_non_code_line(content, |line| {
+        visit_markdown_targets(line, &mut |target| {
+            assets.extend(asset_path_from_target(target));
+            let decoded = percent_decode(target);
+            if decoded != target {
+                assets.extend(asset_path_from_target(&decoded));
+            }
+        });
+        visit_wiki_targets(line, &mut |target| {
+            assets.extend(asset_path_from_target(target));
+        });
     });
     assets
-}
-
-/// Every Markdown link or embed target and every wikilink target in a note's
-/// prose, as written, `|` suffixes stripped.
-fn for_each_reference_target(content: &str, mut visit: impl FnMut(&str)) {
-    for_non_code_line(content, |line| {
-        visit_markdown_targets(line, &mut visit);
-        visit_wiki_targets(line, &mut visit);
-    });
 }
 
 /// The files the Vault's other notes reference, for deciding which of a root
