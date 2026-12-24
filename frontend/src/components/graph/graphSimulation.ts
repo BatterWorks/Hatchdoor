@@ -244,13 +244,17 @@ const ISLAND_CAPTION_HEADROOM = 46;
  * its neighbours and small ones are not padded out to match it; the grid
  * itself never reorders. The whole grid is centred on the origin, and
  * `GraphPage` fits the view to it once the layout settles.
+ *
+ * The grid is about as many columns as rows unless `columns` says otherwise,
+ * as it does on a narrow screen (`narrowIslandColumns`, #853).
  */
 export function computeIslandCenters(
   nodeCounts: number[],
+  columns?: number,
 ): { cx: number; cy: number }[] {
   const n = nodeCounts.length;
   if (n === 0) return [];
-  const cols = Math.ceil(Math.sqrt(n));
+  const cols = columns ?? Math.ceil(Math.sqrt(n));
   const rows = Math.ceil(n / cols);
 
   // Each column is as wide as its widest island and each row as tall as its
@@ -337,15 +341,23 @@ export function buildIslandGraphs(
   vaultGraphs: VaultGraph[],
   {
     random = Math.random,
+    columns,
+    carryNodes = false,
     previous,
   }: {
     random?: () => number;
+    /** As `computeIslandCenters`'s. */
+    columns?: number;
+    /** Whether a live node goes along when its island's center moves, rather
+     * than being pulled there by the forces, which stop short of it (#853). */
+    carryNodes?: boolean;
     /** As `buildSimulationGraph`'s: live nodes to reuse on a refresh (#336). */
     previous?: ReadonlyMap<string, SimNode>;
   } = {},
 ): { islands: GraphIsland[]; nodes: SimNode[]; links: SimLink[] } {
   const centers = computeIslandCenters(
     vaultGraphs.map((vaultGraph) => vaultGraph.nodes.length),
+    columns,
   );
   const islands: GraphIsland[] = vaultGraphs.map((vaultGraph, i) => {
     const spread = Math.max(120, 40 * Math.sqrt(vaultGraph.nodes.length || 1));
@@ -355,6 +367,14 @@ export function buildIslandGraphs(
       { spread, random, origin: { x: cx, y: cy }, previous },
     );
     for (const node of nodes) {
+      if (
+        carryNodes &&
+        node.islandCx !== undefined &&
+        node.islandCy !== undefined
+      ) {
+        node.x += cx - node.islandCx;
+        node.y += cy - node.islandCy;
+      }
       node.islandCx = cx;
       node.islandCy = cy;
     }
@@ -373,6 +393,33 @@ export function buildIslandGraphs(
     nodes: islands.flatMap((island) => island.nodes),
     links: islands.flatMap((island) => island.links),
   };
+}
+
+/**
+ * Lay a live island field out again in `columns` columns (#853): every island
+ * goes to its new center and takes its nodes along, so the clusters keep the
+ * shape they settled in. The simulation reads the centers when its forces are
+ * initialised, so the caller re-initialises it (`replaceSimulationGraph`).
+ */
+export function moveIslands(
+  islands: GraphIsland[],
+  columns: number | undefined,
+): void {
+  const centers = computeIslandCenters(
+    islands.map((island) => island.nodeCount),
+    columns,
+  );
+  islands.forEach((island, i) => {
+    const { cx, cy } = centers[i];
+    for (const node of island.nodes) {
+      node.x += cx - island.cx;
+      node.y += cy - island.cy;
+      node.islandCx = cx;
+      node.islandCy = cy;
+    }
+    island.cx = cx;
+    island.cy = cy;
+  });
 }
 
 /** Same forces as `createGraphSimulation`, except each node is pulled toward
@@ -587,7 +634,8 @@ interface Box {
   y: number;
   w: number;
   h: number;
-  owner: SimNode;
+  /** The node a circle or label belongs to; null for a Vault name. */
+  owner: SimNode | null;
 }
 
 /** Screen-space occupancy grid: a box is filed under every cell it covers, so
@@ -649,6 +697,15 @@ export interface LabelLayoutInput {
    * caches it; measuring text is the expensive part of a frame. */
   measure: (text: string) => number;
   budget?: number;
+  /** Set on a narrow screen (#853): a label is then drawn only where its spot
+   * is clear, hubs included. `width` and `height` are the canvas it must stay
+   * inside and `avoid` the Vault names it must not cover, in screen pixels.
+   * The `forced` ones are still always drawn. */
+  clearSpotsOnly?: {
+    width: number;
+    height: number;
+    avoid: { x: number; y: number; width: number; height: number }[];
+  };
 }
 
 /**
@@ -656,7 +713,8 @@ export interface LabelLayoutInput {
  * selected first, then hubs and nodes drawn large enough at this zoom, by
  * backlink count, at most `budget` of them. Each tries below, above, right,
  * then left of its node and takes the first spot clear of every node circle and
- * every label already placed.
+ * every label already placed. A hub with no clear spot is labelled below itself
+ * all the same, except where `clearSpotsOnly` is set.
  */
 export function layoutLabels({
   nodes,
@@ -665,6 +723,7 @@ export function layoutLabels({
   hubMinBacklinks,
   measure,
   budget = LABEL_BUDGET,
+  clearSpotsOnly,
 }: LabelLayoutInput): LabelPlacement[] {
   const { x, y, k } = transform;
   const grid = new OccupancyGrid();
@@ -677,6 +736,9 @@ export function layoutLabels({
       h: r * 2,
       owner: n,
     });
+  }
+  for (const box of clearSpotsOnly?.avoid ?? []) {
+    grid.add({ x: box.x, y: box.y, w: box.width, h: box.height, owner: null });
   }
 
   // Zoom-adaptive pre-filter: only hubs when zoomed out, more as zoom grows.
@@ -707,9 +769,34 @@ export function layoutLabels({
       { x: sx - r - LABEL_GAP - width, y: sy - height / 2 },
     ];
     const guaranteed =
-      forcedSet.has(node) || node.backlink_count >= hubMinBacklinks;
+      forcedSet.has(node) ||
+      (!clearSpotsOnly && node.backlink_count >= hubMinBacklinks);
     let chosen = guaranteed ? spots[0] : null;
+    if (
+      chosen &&
+      clearSpotsOnly &&
+      sx >= 0 &&
+      sx <= clearSpotsOnly.width &&
+      sy >= 0 &&
+      sy <= clearSpotsOnly.height
+    ) {
+      // The note is in view, so its label is put where it can be read: above
+      // the note when below is past the bottom edge, and slid in at the sides.
+      const { y: spotY } =
+        spots[0].y + height <= clearSpotsOnly.height ? spots[0] : spots[1];
+      chosen = {
+        x: Math.max(0, Math.min(chosen.x, clearSpotsOnly.width - width)),
+        y: spotY,
+      };
+    }
     for (const spot of spots) {
+      const inside =
+        !clearSpotsOnly ||
+        (spot.x >= 0 &&
+          spot.y >= 0 &&
+          spot.x + width <= clearSpotsOnly.width &&
+          spot.y + height <= clearSpotsOnly.height);
+      if (!inside) continue;
       if (!grid.collides({ ...spot, w: width, h: height, owner: node })) {
         chosen = spot;
         break;
@@ -732,7 +819,8 @@ export function layoutLabels({
 }
 
 /** Backlink count of the 90th-percentile node: every node at or above it is
- * a hub and is always offered a label. */
+ * a hub, always offered a label where there is room and, on a wide screen, where
+ * there is not. */
 export function hubThreshold(nodes: SimNode[]): number {
   const counts = nodes.map((n) => n.backlink_count).sort((a, b) => a - b);
   return counts[Math.floor(counts.length * 0.9)] ?? 0;
@@ -851,6 +939,151 @@ export function fitIslandField(
   return {
     x: width / 2 - ((bounds.minX + bounds.maxX) / 2) * k,
     y: height / 2 - ((bounds.minY - captionWorld + bounds.maxY) / 2) * k,
+    k,
+  };
+}
+
+// ── the first view on a narrow screen (#853) ────────────────────────────────
+
+/** Air kept between the field and the edge of a narrow screen. */
+const NARROW_FIT_PAD = 16;
+/** Air kept between the names of two Vaults side by side. */
+const NARROW_CAPTION_GAP = 8;
+
+/** What the narrow fit reads of an island. */
+export interface NarrowFieldIsland {
+  cx: number;
+  cy: number;
+  /** Enclosure radius, world units. */
+  radius: number;
+  /** Width of its caption in screen pixels at zoom `k`. */
+  captionWidth: (k: number) => number;
+}
+
+/** Edges of a field in screen pixels at zoom `k`, before any panning. A caption
+ * counts for at most `room` pixels: one wider than the screen fits at no zoom,
+ * and must not send the whole field to the zoom floor. */
+function narrowFieldEdges(
+  islands: NarrowFieldIsland[],
+  k: number,
+  room: number,
+) {
+  const captionHeight = islandCaptionMetrics(k).height;
+  const edges = {
+    minX: Infinity,
+    minY: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+  };
+  for (const { cx, cy, radius, captionWidth } of islands) {
+    const half = Math.max(radius * k, Math.min(captionWidth(k), room) / 2);
+    edges.minX = Math.min(edges.minX, cx * k - half);
+    edges.maxX = Math.max(edges.maxX, cx * k + half);
+    edges.minY = Math.min(edges.minY, (cy - radius) * k - captionHeight);
+    edges.maxY = Math.max(edges.maxY, (cy + radius) * k);
+  }
+  return edges;
+}
+
+/**
+ * The first view of an island field on a narrow screen: as close as shows the
+ * whole field, names included, never past the zoom limits `fitIslandField`
+ * keeps. A field too tall for the floor starts at its top row, and the reader
+ * pans down. Names keep a legible size however far out the view is, so a small
+ * Vault's name is wider than its cluster and counts towards the width.
+ */
+export function fitNarrowIslandField(
+  islands: NarrowFieldIsland[],
+  width: number,
+  height: number,
+): Transform {
+  const roomX = width - NARROW_FIT_PAD * 2;
+  const roomY = height - NARROW_FIT_PAD * 2;
+  const fits = (k: number) => {
+    const { minX, minY, maxX, maxY } = narrowFieldEdges(islands, k, roomX);
+    return maxX - minX <= roomX && maxY - minY <= roomY;
+  };
+  // Caption sizes change with the zoom, in steps, so the zoom is searched for
+  // rather than solved: 20 halvings settle it far below a pixel.
+  let k = ISLAND_FIT_MAX_SCALE;
+  if (!fits(k)) {
+    let low = ISLAND_FIT_MIN_SCALE;
+    for (let i = 0; i < 20; i++) {
+      const middle = (low + k) / 2;
+      if (fits(middle)) low = middle;
+      else k = middle;
+    }
+    k = low;
+  }
+  const { minX, minY, maxX, maxY } = narrowFieldEdges(islands, k, roomX);
+  return {
+    x: width / 2 - (minX + maxX) / 2,
+    y:
+      maxY - minY <= roomY
+        ? height / 2 - (minY + maxY) / 2
+        : NARROW_FIT_PAD - minY,
+    k,
+  };
+}
+
+/**
+ * How many columns a narrow, upright screen lays the Vaults out in (#853): two,
+ * or one when two would not fit across it. Two do not fit when their clusters
+ * are wider than the screen even at the zoom floor, or when the names of two
+ * Vaults in a row would run into each other. Judged from the note counts and
+ * the names alone, so the same Vaults always get the same layout.
+ */
+export function narrowIslandColumns(
+  vaults: {
+    nodeCount: number;
+    captionWidth: NarrowFieldIsland["captionWidth"];
+  }[],
+  width: number,
+  height: number,
+): 1 | 2 {
+  if (vaults.length < 2) return 1;
+  const centers = computeIslandCenters(
+    vaults.map((vault) => vault.nodeCount),
+    2,
+  );
+  const islands = vaults.map((vault, i) => ({
+    ...centers[i],
+    radius: islandRadiusEstimate(vault.nodeCount),
+    captionWidth: vault.captionWidth,
+  }));
+  const { k } = fitNarrowIslandField(islands, width, height);
+  const room = width - NARROW_FIT_PAD * 2;
+  const { minX, maxX } = narrowFieldEdges(islands, k, room);
+  if (maxX - minX > room) return 1;
+  for (let i = 0; i + 1 < islands.length; i += 2) {
+    const [left, right] = [islands[i], islands[i + 1]];
+    const names = (left.captionWidth(k) + right.captionWidth(k)) / 2;
+    if ((right.cx - left.cx) * k < names + NARROW_CAPTION_GAP) return 1;
+  }
+  return 2;
+}
+
+/** The first view of one Vault on a narrow screen (#853): its whole graph
+ * (`bounds`, world units) in the middle of the canvas, within the zoom limits
+ * of the all-Vault field. */
+export function fitNarrowGraph(
+  bounds: WorldRect,
+  width: number,
+  height: number,
+): Transform {
+  const spanX = Math.max(1, bounds.maxX - bounds.minX);
+  const spanY = Math.max(1, bounds.maxY - bounds.minY);
+  const k = Math.max(
+    ISLAND_FIT_MIN_SCALE,
+    Math.min(
+      ISLAND_FIT_MAX_SCALE,
+      (width - NARROW_FIT_PAD * 2) / spanX,
+      (height - NARROW_FIT_PAD * 2) / spanY,
+    ),
+  );
+  return {
+    x: width / 2 - ((bounds.minX + bounds.maxX) / 2) * k,
+    y: height / 2 - ((bounds.minY + bounds.maxY) / 2) * k,
     k,
   };
 }

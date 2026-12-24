@@ -27,12 +27,17 @@ import {
   createGraphSimulation,
   createIslandSimulation,
   fitIslandField,
+  fitNarrowGraph,
+  fitNarrowIslandField,
   hitTest as hitTestNodes,
   hubThreshold,
   islandCaptionMetrics,
   islandCountLine,
+  ISLAND_FIT_MAX_SCALE,
   LABEL_FONT_PX,
   layoutLabels,
+  moveIslands,
+  narrowIslandColumns,
   nodeKey,
   nodeRadius,
   nodeScreenRadius,
@@ -46,6 +51,8 @@ import {
   type HitTarget,
   type SimLink,
   type SimNode,
+  type Transform,
+  type WorldRect,
 } from "./graphSimulation";
 
 /** Read fresh each time a simulation is (re)created rather than cached —
@@ -54,6 +61,20 @@ function prefersReducedMotion(): boolean {
   return (
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false
   );
+}
+
+/** Whether the app is in its phone layout (the 920px of `useIsMobile` in
+ * `App.tsx`), where the graph frames itself to the screen (#853). Read fresh
+ * rather than through the hook: a rotation resizes the canvas before React has
+ * rendered the hook's new answer. */
+function isNarrowScreen(): boolean {
+  return window.matchMedia?.("(max-width: 920px)").matches ?? false;
+}
+
+/** The view a graph lands in when it is not fitted: world origin at the centre
+ * of the canvas, at the landing zoom. */
+function landingView(width: number, height: number): Transform {
+  return { x: width / 2, y: height / 2, k: ISLAND_FIT_MAX_SCALE };
 }
 
 /** Settles a freshly created simulation synchronously under reduced motion
@@ -202,12 +223,34 @@ function islandEnclosureRadius(island: GraphIsland): number {
   return maxDist + ISLAND_ENCLOSURE_MARGIN;
 }
 
+/** The world rectangle around every node's circle. */
+function nodeBounds(nodes: SimNode[]): WorldRect {
+  const bounds = {
+    minX: Infinity,
+    minY: Infinity,
+    maxX: -Infinity,
+    maxY: -Infinity,
+  };
+  for (const node of nodes) {
+    const r = nodeRadius(node.backlink_count);
+    bounds.minX = Math.min(bounds.minX, node.x - r);
+    bounds.minY = Math.min(bounds.minY, node.y - r);
+    bounds.maxX = Math.max(bounds.maxX, node.x + r);
+    bounds.maxY = Math.max(bounds.maxY, node.y + r);
+  }
+  return bounds;
+}
+
 /** Screen pixels drawn past each canvas edge, so a node or edge sliding in
  * from off screen does not pop into view. */
 const VIEW_MARGIN_PX = 24;
 const LABEL_FONT = `500 ${LABEL_FONT_PX}px "Inter Tight", system-ui, sans-serif`;
-/** Measured label widths kept before the cache starts over. */
-const LABEL_WIDTH_CACHE_LIMIT = 5000;
+const captionNameFont = (px: number) =>
+  `700 ${px}px "Bricolage Grotesque", system-ui, sans-serif`;
+const captionCountFont = (px: number) =>
+  `500 ${px}px "JetBrains Mono", "SF Mono", Menlo, monospace`;
+/** Measured text widths kept before the cache starts over. */
+const TEXT_WIDTH_CACHE_LIMIT = 5000;
 /** How to open a note from its graph node. */
 function notePath(node: SimNode): string {
   return `/v/${encodeURIComponent(node.vault_id)}/n/${node.slug}`;
@@ -277,16 +320,20 @@ export function GraphPage() {
   const simLinksRef = useRef<SimLink[]>([]);
   const islandsRef = useRef<RenderIsland[]>([]);
   const transformRef = useRef({ x: 0, y: 0, k: 1 });
-  // Island mode only: fit the whole field once the layout settles. Centring
+  // Island mode, and one Vault on a narrow screen (#853): fit the whole field
+  // once the layout settles. Centring
   // world (0,0) at a fixed zoom framed a single component fine, but a grid of
   // islands is as wide as the grid, so the landing view cropped the field and
   // "zoom out to see the rest" became a thing you had to guess at. Cleared the
-  // moment the reader touches the view — a fit that fights a deliberate pan is
-  // worse than no fit at all.
+  // moment the reader takes the view, since a fit that fights a deliberate pan
+  // is worse than no fit at all.
   const pendingFitRef = useRef(false);
   const viewInitialisedRef = useRef(false);
+  // Columns the live island field is laid out in: undefined for the square
+  // grid of a wide screen, a number on a narrow, upright one (#853).
+  const columnsRef = useRef<number | undefined>(undefined);
   // Whether the reader has panned, zoomed, or dragged since the current layout
-  // was built. A resize re-fits an island field only while this is false.
+  // was built. A resize re-fits the view only while this is false.
   const viewTouchedRef = useRef(false);
   // The canvas's last CSS size, so a resize can keep the world point at the
   // centre of the view where it is instead of pinning the old pixel offset.
@@ -307,8 +354,8 @@ export function GraphPage() {
     nodes: null,
     min: 0,
   });
-  // Label widths by text, at `LABEL_FONT` (#337).
-  const labelWidthsRef = useRef(new Map<string, number>());
+  // Text widths by font and text (#337).
+  const textWidthsRef = useRef(new Map<string, number>());
   const themeColorsRef = useRef<ThemeColors | null>(null);
   if (themeColorsRef.current === null)
     themeColorsRef.current = readThemeColors();
@@ -454,6 +501,51 @@ export function GraphPage() {
     selectedRef.current = node;
     setSelectedNote(node ? { node, title: node.title } : null);
   }, []);
+
+  // ── text measuring ──────────────────────────────────────────────────────────
+
+  const measureText = useCallback((font: string, text: string): number => {
+    const widths = textWidthsRef.current;
+    const key = `${font}\n${text}`;
+    let width = widths.get(key);
+    if (width === undefined) {
+      const ctx = canvasRef.current?.getContext("2d");
+      if (!ctx) return 0;
+      if (widths.size > TEXT_WIDTH_CACHE_LIMIT) widths.clear();
+      const previousFont = ctx.font;
+      ctx.font = font;
+      width = ctx.measureText(text).width;
+      ctx.font = previousFont;
+      widths.set(key, width);
+    }
+    return width;
+  }, []);
+
+  /** Width of an island's caption at zoom `k`. Measured at the two ends of the
+   * caption's size range and scaled from the wider, so the zoom of every frame
+   * does not add its own measurements. */
+  const captionWidth = useCallback(
+    (name: string, countText: string, k: number): number => {
+      const { nameSize, countSize } = islandCaptionMetrics(k);
+      const small = islandCaptionMetrics(0);
+      const large = islandCaptionMetrics(1);
+      const perPx = (font: (px: number) => string, text: string, at: number) =>
+        measureText(font(at), text) / at;
+      return Math.max(
+        nameSize *
+          Math.max(
+            perPx(captionNameFont, name, small.nameSize),
+            perPx(captionNameFont, name, large.nameSize),
+          ),
+        countSize *
+          Math.max(
+            perPx(captionCountFont, countText, small.countSize),
+            perPx(captionCountFont, countText, large.countSize),
+          ),
+      );
+    },
+    [measureText],
+  );
 
   // ── canvas rendering ────────────────────────────────────────────────────────
 
@@ -695,24 +787,44 @@ export function GraphPage() {
     if (hovered) forced.push(hovered);
     if (selected && selected !== hovered) forced.push(selected);
 
+    // Where each caption goes: drawn after the labels, but on a narrow screen
+    // the labels keep off them (#853).
+    const caption = islandCaptionMetrics(k);
+    const captions = islands.map((island) => {
+      const countY =
+        (island.cy - (islandRadii.get(island.vaultId) ?? 0)) * k +
+        y -
+        caption.gap;
+      return {
+        island,
+        line: islandCountLine(island.slot, island.nodeCount),
+        sx: island.cx * k + x,
+        countY,
+        nameY: countY - caption.lineHeight,
+      };
+    });
+    const narrow = isNarrowScreen();
+
     ctx.font = LABEL_FONT;
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
-    const widths = labelWidthsRef.current;
     const placements = layoutLabels({
       nodes: onScreen,
       forced,
       transform: transformRef.current,
       hubMinBacklinks: hubCache.min,
-      measure: (text) => {
-        let width = widths.get(text);
-        if (width === undefined) {
-          if (widths.size > LABEL_WIDTH_CACHE_LIMIT) widths.clear();
-          width = ctx.measureText(text).width;
-          widths.set(text, width);
-        }
-        return width;
-      },
+      measure: (text) => measureText(LABEL_FONT, text),
+      ...(narrow && {
+        clearSpotsOnly: {
+          width: W,
+          height: H,
+          avoid: captions.map(({ island, line, sx, countY, nameY }) => {
+            const width = captionWidth(island.vaultName, line.text, k);
+            const top = nameY - caption.nameSize;
+            return { x: sx - width / 2, y: top, width, height: countY - top };
+          }),
+        },
+      }),
     });
     ctx.lineWidth = 1;
     for (const label of placements) {
@@ -735,18 +847,13 @@ export function GraphPage() {
     // Drawn in screen space (#337) at `islandCaptionMetrics(k)`, which keeps
     // them legible however far the field is zoomed out.
     if (islands.length > 0) {
-      const caption = islandCaptionMetrics(k);
       ctx.textAlign = "center";
       ctx.textBaseline = "alphabetic";
-      for (const island of islands) {
-        const radius = islandRadii.get(island.vaultId) ?? 0;
-        const sx = island.cx * k + x;
-        const countY = (island.cy - radius) * k + y - caption.gap;
-        const nameY = countY - caption.lineHeight;
+      for (const { island, line, sx, countY, nameY } of captions) {
         if (countY < 0 || nameY - caption.nameSize > H || sx < -W || sx > W * 2)
           continue;
 
-        ctx.font = `700 ${caption.nameSize}px "Bricolage Grotesque", system-ui, sans-serif`;
+        ctx.font = captionNameFont(caption.nameSize);
         ctx.fillStyle = inkColor;
         ctx.fillText(island.vaultName, sx, nameY);
 
@@ -755,8 +862,7 @@ export function GraphPage() {
         // unlike the sidebar slot this vocabulary came from, where the row it
         // sits on supplies that. A condition word, or `indexing` for a Vault
         // whose index is still building, replaces it outright (#337).
-        const line = islandCountLine(island.slot, island.nodeCount);
-        ctx.font = `500 ${caption.countSize}px "JetBrains Mono", "SF Mono", Menlo, monospace`;
+        ctx.font = captionCountFont(caption.countSize);
         ctx.fillStyle =
           line.tone === "error"
             ? theme.err
@@ -768,7 +874,7 @@ export function GraphPage() {
     }
 
     ctx.restore();
-  }, []);
+  }, [captionWidth, measureText]);
 
   // ── animation loop ───────────────────────────────────────────────────────────
 
@@ -782,14 +888,46 @@ export function GraphPage() {
    * viewport edge is exactly as unreadable as a missing island. Runs off live
    * node positions, so it can only be called once the layout has settled —
    * the enclosure radius does not exist until then.
+   *
+   * On a narrow screen one Vault's graph is framed whole too (#853); on a wide
+   * one it keeps the landing view.
    */
-  const fitIslandsToView = useCallback(() => {
+  const frameView = useCallback(() => {
     const islands = islandsRef.current;
     const canvas = canvasRef.current;
-    if (islands.length === 0 || !canvas) return;
+    if (!canvas) return;
     const W = canvas.clientWidth;
     const H = canvas.clientHeight;
     if (W === 0 || H === 0) return;
+    // The canvas-resize effect is declared after the simulation effect, so its
+    // first pass would otherwise re-centre at a fixed zoom and undo this fit.
+    viewInitialisedRef.current = true;
+
+    const narrow = isNarrowScreen();
+    if (islands.length === 0) {
+      const nodes = simNodesRef.current;
+      transformRef.current =
+        narrow && nodes.length > 0
+          ? fitNarrowGraph(nodeBounds(nodes), W, H)
+          : landingView(W, H);
+      return;
+    }
+    if (narrow) {
+      transformRef.current = fitNarrowIslandField(
+        islands.map((island) => {
+          const { text } = islandCountLine(island.slot, island.nodeCount);
+          return {
+            cx: island.cx,
+            cy: island.cy,
+            radius: islandEnclosureRadius(island),
+            captionWidth: (k) => captionWidth(island.vaultName, text, k),
+          };
+        }),
+        W,
+        H,
+      );
+      return;
+    }
 
     let minX = Infinity;
     let minY = Infinity;
@@ -805,10 +943,7 @@ export function GraphPage() {
     if (!Number.isFinite(minX) || !Number.isFinite(minY)) return;
 
     transformRef.current = fitIslandField({ minX, minY, maxX, maxY }, W, H);
-    // The canvas-resize effect is declared after the simulation effect, so its
-    // first pass would otherwise re-centre at a fixed zoom and undo this fit.
-    viewInitialisedRef.current = true;
-  }, []);
+  }, [captionWidth]);
 
   const requestRender = useCallback(() => {
     if (runningRef.current) return;
@@ -823,17 +958,17 @@ export function GraphPage() {
       // reads as the page glitching. Islands start grid-placed, so each re-fit
       // is a small correction and the whole field stays on screen throughout.
       // Stops the moment the layout settles or the reader takes the view.
-      if (pendingFitRef.current) {
-        fitIslandsToView();
-        if (!simActive) pendingFitRef.current = false;
-        render();
-      }
-      const busy =
-        simActive ||
-        zoomAnimRef.current !== null ||
+      // A finger or button held down pauses it: the view must not move under it.
+      const held =
         dragRef.current !== null ||
         panRef.current !== null ||
         pinchRef.current !== null;
+      if (pendingFitRef.current && !held) {
+        frameView();
+        if (!simActive) pendingFitRef.current = false;
+        render();
+      }
+      const busy = simActive || zoomAnimRef.current !== null || held;
       if (busy) {
         rafRef.current = requestAnimationFrame(tick);
       } else {
@@ -841,7 +976,50 @@ export function GraphPage() {
       }
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [render, fitIslandsToView]);
+  }, [render, frameView]);
+
+  /** Columns for an island field on the canvas as it is now (#853). */
+  const columnsFor = useCallback(
+    (
+      vaults: { vaultName: string; nodeCount: number }[],
+    ): number | undefined => {
+      const W = canvasRef.current?.clientWidth ?? 0;
+      const H = canvasRef.current?.clientHeight ?? 0;
+      if (!isNarrowScreen() || W === 0 || W >= H) return undefined;
+      return narrowIslandColumns(
+        vaults.map(({ vaultName, nodeCount }) => {
+          const { text } = islandCountLine(
+            { kind: "count", count: nodeCount },
+            nodeCount,
+          );
+          return {
+            nodeCount,
+            captionWidth: (k) => captionWidth(vaultName, text, k),
+          };
+        }),
+        W,
+        H,
+      );
+    },
+    [captionWidth],
+  );
+
+  /** Lay out and frame the graph for the canvas as it is now, unless the
+   * reader has moved or zoomed the view themselves. */
+  const reframe = useCallback(() => {
+    if (viewTouchedRef.current) return;
+    pendingFitRef.current = true;
+    const sim = simRef.current;
+    const islands = islandsRef.current;
+    if (!sim || islands.length === 0) return;
+    const columns = columnsFor(islands);
+    if (columns === columnsRef.current) return;
+    columnsRef.current = columns;
+    moveIslands(islands, columns);
+    replaceSimulationGraph(sim, simNodesRef.current, simLinksRef.current);
+    if (prefersReducedMotion()) settleSimulationSync(sim);
+    else sim.restart();
+  }, [columnsFor]);
 
   // ── simulation setup ─────────────────────────────────────────────────────────
 
@@ -893,7 +1071,22 @@ export function GraphPage() {
     let nodes: SimNode[];
     let links: SimLink[];
     if (islandModeWanted) {
-      ({ islands, nodes, links } = buildIslandGraphs(ordered, { previous }));
+      // A view the reader has moved keeps its columns (#853).
+      const viewKept = refresh && viewTouchedRef.current;
+      const columns = viewKept
+        ? columnsRef.current
+        : columnsFor(
+            ordered.map((vaultGraph) => ({
+              vaultName: vaultGraph.vault_name,
+              nodeCount: vaultGraph.nodes.length,
+            })),
+          );
+      columnsRef.current = columns;
+      ({ islands, nodes, links } = buildIslandGraphs(ordered, {
+        columns,
+        carryNodes: isNarrowScreen() && !viewKept,
+        previous,
+      }));
     } else {
       ({ nodes, links } = buildSimulationGraph(mergeVaultGraphs(ordered), {
         previous,
@@ -929,6 +1122,10 @@ export function GraphPage() {
       replaceSimulationGraph(liveSim, nodes, links);
       if (prefersReducedMotion()) settleSimulationSync(liveSim);
       else liveSim.restart();
+      // On a narrow screen a field that grew is framed again, or a Vault that
+      // answers late would land off the screen's edge (#853).
+      if (isNarrowScreen() && !viewTouchedRef.current)
+        pendingFitRef.current = true;
       requestRender();
       return;
     }
@@ -938,7 +1135,7 @@ export function GraphPage() {
     const canvas = canvasRef.current;
     const W = canvas?.clientWidth ?? 800;
     const H = canvas?.clientHeight ?? 600;
-    transformRef.current = { x: W / 2, y: H / 2, k: 0.9 };
+    transformRef.current = landingView(W, H);
     viewTouchedRef.current = false;
 
     liveSim?.stop();
@@ -946,12 +1143,12 @@ export function GraphPage() {
       ? createIslandSimulation(nodes, links)
       : createGraphSimulation(nodes, links);
     simRef.current = activateSimulation(sim);
-    pendingFitRef.current = islandModeWanted;
+    pendingFitRef.current = islandModeWanted || isNarrowScreen();
     // Reduced motion settles synchronously, so the layout is already final and
     // there is no later frame to fit on — frame it now and paint once.
-    if (islandModeWanted && sim.alpha() <= sim.alphaMin()) {
+    if (pendingFitRef.current && sim.alpha() <= sim.alphaMin()) {
       pendingFitRef.current = false;
-      fitIslandsToView();
+      frameView();
     }
     requestRender();
   }, [
@@ -961,7 +1158,8 @@ export function GraphPage() {
     islandModeWanted,
     vaultOrderKey,
     requestRender,
-    fitIslandsToView,
+    frameView,
+    columnsFor,
     select,
   ]);
 
@@ -1044,11 +1242,7 @@ export function GraphPage() {
       // discarding both the island fit and any view the reader had set.
       if (!viewInitialisedRef.current) {
         viewInitialisedRef.current = true;
-        transformRef.current = {
-          x: rect.width / 2,
-          y: rect.height / 2,
-          k: 0.9,
-        };
+        transformRef.current = landingView(rect.width, rect.height);
       } else if (
         previousSize &&
         (previousSize.w !== rect.width || previousSize.h !== rect.height)
@@ -1063,10 +1257,10 @@ export function GraphPage() {
           y: transformRef.current.y + (rect.height - previousSize.h) / 2,
         };
         zoomAnimRef.current = null;
-        // An island field the reader has not framed themselves is re-fitted
-        // to the new aspect ratio rather than left cropped.
-        if (islandsRef.current.length > 0 && !viewTouchedRef.current)
-          pendingFitRef.current = true;
+        // A graph the reader has not framed themselves is re-fitted to the
+        // new shape rather than left cropped, and on a narrow screen laid out
+        // for it again (#853).
+        reframe();
       }
       requestRender();
     };
@@ -1097,7 +1291,7 @@ export function GraphPage() {
       ro.disconnect();
       dprQuery?.removeEventListener("change", onDprChange);
     };
-  }, [requestRender]);
+  }, [requestRender, reframe]);
 
   // ── start render loop ────────────────────────────────────────────────────────
 
@@ -1129,19 +1323,20 @@ export function GraphPage() {
     };
   }, [requestRender]);
 
-  // Label widths measured before the web fonts arrived are the fallback
-  // face's; measure again once they have (#337).
+  // Text widths measured before the web fonts arrived are the fallback face's;
+  // measure again once they have (#337), and frame a narrow screen by them.
   useEffect(() => {
     let live = true;
     void document.fonts?.ready.then(() => {
       if (!live) return;
-      labelWidthsRef.current.clear();
+      textWidthsRef.current.clear();
+      if (isNarrowScreen()) reframe();
       requestRender();
     });
     return () => {
       live = false;
     };
-  }, [requestRender]);
+  }, [requestRender, reframe]);
 
   // Redraw when the tag filter changes (state only touches refs otherwise).
   useEffect(() => {
@@ -1182,6 +1377,22 @@ export function GraphPage() {
       viewTouchedRef.current = true;
     };
 
+    // A press takes the view at once on a wide screen. On a narrow one only a
+    // press that moves does, past the slop each pointer's own click or tap test
+    // allows: a tap neither pans nor zooms (#853).
+    const pressView = () => {
+      if (!isNarrowScreen()) takeView();
+    };
+    const CLICK_SLOP_PX = 4;
+    const TAP_SLOP_PX = 8;
+    const leftSlop = (
+      from: { startX: number; startY: number },
+      at: { cx: number; cy: number },
+      slopPx: number,
+    ) =>
+      Math.abs(at.cx - from.startX) > slopPx ||
+      Math.abs(at.cy - from.startY) > slopPx;
+
     // window-level move handler used during drag/pan so events keep firing
     // even when the cursor leaves the canvas element.
     const onWindowMouseMove = (e: MouseEvent) => {
@@ -1194,6 +1405,8 @@ export function GraphPage() {
         return;
       }
       const { cx, cy } = getPos(e);
+      const from = panRef.current ?? dragRef.current;
+      if (from && leftSlop(from, { cx, cy }, CLICK_SLOP_PX)) takeView();
 
       if (panRef.current) {
         const dx = cx - panRef.current.startX;
@@ -1229,7 +1442,7 @@ export function GraphPage() {
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      takeView();
+      pressView();
       if (e.button !== 0) return;
       const { cx, cy } = getPos(e);
       const hit = hitTest(cx, cy);
@@ -1333,11 +1546,12 @@ export function GraphPage() {
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      takeView();
+      pressView();
       e.preventDefault();
       requestRender();
 
       if (e.touches.length === 2) {
+        takeView();
         // Begin pinch — end any ongoing pan/drag, releasing a held node.
         releaseDrag();
         zoomAnimRef.current = null;
@@ -1394,6 +1608,8 @@ export function GraphPage() {
 
       if (e.touches.length === 1) {
         const { cx, cy } = getTouchPos(e.touches[0]);
+        const from = panRef.current ?? dragRef.current;
+        if (from && leftSlop(from, { cx, cy }, TAP_SLOP_PX)) takeView();
 
         if (panRef.current) {
           transformRef.current.x =
@@ -1440,9 +1656,7 @@ export function GraphPage() {
       const { cx, cy } = getTouchPos(last);
 
       if (dragRef.current) {
-        const moved =
-          Math.abs(cx - dragRef.current.startX) > 8 ||
-          Math.abs(cy - dragRef.current.startY) > 8;
+        const moved = leftSlop(dragRef.current, { cx, cy }, TAP_SLOP_PX);
 
         // A tap selects a note and a tap on the selected note opens it, with
         // no time window (#337): a double-tap had to land twice on a ~5px
@@ -1458,9 +1672,7 @@ export function GraphPage() {
 
         releaseDrag();
       } else if (panRef.current) {
-        const moved =
-          Math.abs(cx - panRef.current.startX) > 8 ||
-          Math.abs(cy - panRef.current.startY) > 8;
+        const moved = leftSlop(panRef.current, { cx, cy }, TAP_SLOP_PX);
         if (!moved) {
           select(null);
           lastClickKeyRef.current = null;
