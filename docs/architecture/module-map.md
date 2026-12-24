@@ -6600,12 +6600,19 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 island layout primitives `computeIslandCenters`, `buildIslandGraphs`, and
 `createIslandSimulation` — #143; the screen-space hit test, wheel-delta
 normaliser, viewport cull, budgeted label placement, island caption sizing
-and count line, and island-field fit — #337), and the
+and count line, and island-field fit — #337; the narrow-screen column choice,
+fits and island move `narrowIslandColumns`, `fitNarrowIslandField`,
+`fitNarrowGraph` and `moveIslands`, #853), and the
 `/api/v1/vaults/{scope}/graph` payload. Under `all` with more than one participating Vault, every Vault's
 component is laid out on its own and placed as a labelled, dash-enclosed
 island on one shared canvas (one zoom, one pan); at zero or one participating
 component — including a single-enabled-Vault instance under `all` — the page
 is byte-identical to the narrowed single-Vault graph (#118's resolution).
+At the app's 920px phone breakpoint the page frames itself to the screen
+(#853): upright, at most two columns of Vaults, a first view as wide as the
+screen that starts at the top row when the field is too tall, labels only in
+clear spots, and one Vault fitted whole; it lays out again on a resize until
+the reader pans, zooms or drags. Above 920px none of this applies.
 The canvas is named "Note graph" and takes focus; the arrow keys, Home and
 End step the selection through the notes in title order, bringing an
 off-screen note to the centre, Enter opens it and Escape clears it, with the

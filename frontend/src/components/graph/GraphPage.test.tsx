@@ -1089,3 +1089,254 @@ describe("GraphPage — reaching notes from the keyboard (#648)", () => {
     expect(screen.getByRole("status")).toHaveTextContent("");
   });
 });
+
+describe("GraphPage: the first view on a narrow screen (#853)", () => {
+  let screenSize: { w: number; h: number };
+  let narrow: boolean;
+  let resizeCallbacks: (() => void)[];
+  let frames: FrameRequestCallback[];
+  // What the last frame drew: the view it drew under, and its texts with their
+  // horizontal extent at the stubbed 6px a character.
+  let view: { x: number; y: number; k: number };
+  let texts: { text: string; left: number; right: number; y: number }[];
+
+  beforeEach(() => {
+    screenSize = { w: 390, h: 640 };
+    narrow = true;
+    resizeCallbacks = [];
+    frames = [];
+    view = { x: 0, y: 0, k: 1 };
+    texts = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resizeCallbacks.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+      frames.push(callback),
+    );
+    vi.stubGlobal("cancelAnimationFrame", () => {
+      frames = [];
+    });
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches:
+        query === "(prefers-reduced-motion: reduce)" ||
+        (narrow && query === "(max-width: 920px)"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }));
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(
+      () => screenSize.w,
+    );
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(
+      () => screenSize.h,
+    );
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, screenSize.w, screenSize.h),
+    );
+    const context = {
+      measureText: (text: string) => ({ width: text.length * 6 }),
+      translate: (x: number, y: number) => {
+        view = { ...view, x, y };
+        texts = [];
+      },
+      scale: (k: number) => {
+        view = { ...view, k };
+      },
+      fillText: (text: string, x: number, y: number) => {
+        const half = text.length * 3;
+        texts.push({ text, left: x - half, right: x + half, y });
+      },
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+      new Proxy(context, {
+        get: (target, key) =>
+          key in target ? target[key as keyof typeof target] : () => {},
+        set: () => true,
+      }) as unknown as CanvasRenderingContext2D,
+    );
+    vi.mocked(graphSimulation.createGraphSimulation).mockClear();
+    vi.mocked(graphSimulation.createIslandSimulation).mockClear();
+  });
+
+  afterEach(() => {
+    for (const sim of builtSimulations()) sim.stop();
+    cleanup();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    window.localStorage.clear();
+  });
+
+  // A finger held down keeps the page asking for frames, so a few are enough.
+  function drawFrames() {
+    act(() => {
+      for (let i = 0; i < 5 && frames.length > 0; i++) frames.shift()?.(0);
+    });
+  }
+
+  async function renderVaults(vaults: VaultSummary[], notes: number) {
+    const collection = mockLiveCollection({
+      vaults,
+      graphs: vaults.map((vault) => graphFor(vault, notes)),
+    });
+    render(
+      <MemoryRouter>
+        <GraphPage />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(builtSimulations()).toHaveLength(1));
+    drawFrames();
+    return { ...collection, sim: builtSimulations()[0] };
+  }
+
+  const columns = (sim: Sim) =>
+    new Set(sim.nodes().map((node) => node.islandCx)).size;
+
+  function resizeTo(w: number, h: number, isNarrow = narrow) {
+    screenSize = { w, h };
+    narrow = isNarrow;
+    act(() => resizeCallbacks.forEach((callback) => callback()));
+    drawFrames();
+  }
+
+  function touch(type: string, x: number, y: number) {
+    const point = [{ clientX: x, clientY: y }];
+    act(() => {
+      canvas().dispatchEvent(
+        touchEvent(type, type === "touchend" ? [] : point, point),
+      );
+    });
+    drawFrames();
+  }
+
+  it("lays eight Vaults out in two columns with every name inside the screen", async () => {
+    const { sim } = await renderVaults(EIGHT_VAULTS, 5);
+
+    expect(columns(sim)).toBe(2);
+    for (const vault of EIGHT_VAULTS) {
+      const name = texts.find(({ text }) => text === vault.name);
+      expect(name?.left).toBeGreaterThanOrEqual(0);
+      expect(name?.right).toBeLessThanOrEqual(390);
+    }
+  });
+
+  it("starts a field too tall for the screen at its first Vault", async () => {
+    await renderVaults(EIGHT_VAULTS, 60);
+
+    expect(view.k).toBeCloseTo(graphSimulation.ISLAND_FIT_MIN_SCALE);
+    const first = texts.find(({ text }) => text === EIGHT_VAULTS[0].name);
+    expect(first?.y).toBeGreaterThan(0);
+    expect(first?.y).toBeLessThan(60);
+  });
+
+  it("keeps the square grid on a wide screen, and on a phone on its side", async () => {
+    narrow = false;
+    const { sim } = await renderVaults(EIGHT_VAULTS, 5);
+    expect(columns(sim)).toBe(3);
+
+    resizeTo(800, 300, true);
+    expect(columns(sim)).toBe(3);
+  });
+
+  it("opens one Vault with every note on screen, where a wide screen keeps its landing zoom", async () => {
+    const { sim } = await renderVaults(ONE_VAULT, 50);
+    for (const node of sim.nodes()) {
+      expect(node.x * view.k + view.x).toBeGreaterThan(0);
+      expect(node.x * view.k + view.x).toBeLessThan(390);
+      expect(node.y * view.k + view.y).toBeGreaterThan(0);
+      expect(node.y * view.k + view.y).toBeLessThan(640);
+    }
+
+    resizeTo(1200, 700, false);
+    expect(view).toEqual({ x: 600, y: 350, k: 0.9 });
+  });
+
+  it("lays the field out again when the phone is turned, also after a tap", async () => {
+    const { sim } = await renderVaults(EIGHT_VAULTS, 5);
+    touch("touchstart", 1, 1);
+    touch("touchend", 1, 1);
+
+    resizeTo(800, 300);
+    expect(columns(sim)).toBe(3);
+
+    resizeTo(390, 640);
+    expect(columns(sim)).toBe(2);
+  });
+
+  it("leaves the layout alone when the phone is turned after a pan, a note write included", async () => {
+    const { sim, live } = await renderVaults(EIGHT_VAULTS, 5);
+    touch("touchstart", 1, 1);
+    touch("touchmove", 40, 60);
+    touch("touchend", 40, 60);
+    const zoom = view.k;
+
+    resizeTo(800, 300);
+    expect(columns(sim)).toBe(2);
+    expect(view.k).toBe(zoom);
+
+    live.graphs = EIGHT_VAULTS.map((vault) => graphFor(vault, 6));
+    act(() => emitRevision(99));
+    await waitFor(() => expect(sim.nodes()).toHaveLength(48));
+    drawFrames();
+    expect(columns(sim)).toBe(2);
+    expect(view.k).toBe(zoom);
+  });
+
+  it("counts a click in a narrow window as a tap, and a drag as a pan", async () => {
+    const { sim } = await renderVaults(EIGHT_VAULTS, 5);
+    fireEvent.mouseDown(canvas(), { clientX: 1, clientY: 1, button: 0 });
+    fireEvent.mouseUp(window, { clientX: 1, clientY: 1 });
+    resizeTo(800, 300);
+    expect(columns(sim)).toBe(3);
+
+    fireEvent.mouseDown(canvas(), { clientX: 1, clientY: 1, button: 0 });
+    fireEvent.mouseMove(window, { clientX: 30, clientY: 1, buttons: 1 });
+    fireEvent.mouseUp(window, { clientX: 30, clientY: 1 });
+    resizeTo(390, 640);
+    expect(columns(sim)).toBe(3);
+  });
+
+  it("does not move the view under a finger that is still down", async () => {
+    await renderVaults(EIGHT_VAULTS, 5);
+    touch("touchstart", 1, 1);
+    const held = view.k;
+    resizeTo(390, 400);
+    expect(view.k).toBe(held);
+    touch("touchend", 1, 1);
+    expect(view.k).toBeLessThan(held);
+  });
+
+  it("leaves the view to a tap on a wide screen, as before", async () => {
+    narrow = false;
+    screenSize = { w: 1200, h: 800 };
+    await renderVaults(EIGHT_VAULTS, 5);
+    touch("touchstart", 1, 1);
+    touch("touchend", 1, 1);
+    const zoom = view.k;
+    resizeTo(1000, 500);
+    expect(view.k).toBe(zoom);
+  });
+
+  it("keeps every cluster on its center when a Vault answers late", async () => {
+    const { sim, live } = await renderVaults(EIGHT_VAULTS, 5);
+    live.graphs = EIGHT_VAULTS.map((vault, i) =>
+      graphFor(vault, i === 7 ? 90 : 5),
+    );
+    act(() => emitRevision(99));
+    await waitFor(() => expect(sim.nodes()).toHaveLength(125));
+    drawFrames();
+    for (const vault of EIGHT_VAULTS.slice(0, 7)) {
+      const nodes = sim.nodes().filter((n) => n.vault_id === vault.vault_id);
+      const meanY = nodes.reduce((sum, n) => sum + n.y, 0) / nodes.length;
+      expect(Math.abs(meanY - (nodes[0].islandCy ?? NaN))).toBeLessThan(15);
+    }
+  });
+});

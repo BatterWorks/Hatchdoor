@@ -3240,10 +3240,22 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       frame while the layout settles rather than once at the end: <code>alphaDecay(0.02)</code> leaves
       the simulation warm for about six seconds, and a view that jumps that long after you arrive reads
       as the page glitching. It stops the moment the layout cools <i>or</i> the reader pans, zooms or
-      touches the canvas &mdash; an auto-fit that fights a deliberate pan is worse than none. Zoom is
+      touches the canvas (on a narrow screen a tap or click only pauses it, #853) &mdash; an auto-fit that fights a deliberate pan is worse than none. Zoom is
       capped at the single-graph landing scale, so a lone small Vault never arrives magnified, and
       floored at 0.2: below that a phone framed a field of dots, so past it the reader pans instead
       (#337). A node is never drawn with a radius under 2px, for the same reason.</p>
+
+      <p class="blurb"><b>On a narrow screen the field follows the screen</b> (#853). Narrow is the 920px
+      at which the app takes its phone layout. Held upright, the Vaults stand in two columns, in the same
+      order, or in one when two would be wider than the screen at the 0.2 floor or their names would run
+      into each other. The first view fits the names as well as the enclosures, since a small Vault's name
+      is wider than its cluster. A field too tall for the floor starts at its top row, so the reader pans
+      down and never sideways. A note's label is drawn only where it is clear of nodes, other labels, Vault
+      names and the screen's edge; the hovered and the selected note keep theirs always. One Vault opens
+      fitted to its whole graph, within the same zoom limits. Turning the phone lays the field out again
+      until the reader pans, zooms or drags; a tap or a click does not count. A Vault too large for the screen
+      even at the floor, some hundreds of notes, still runs past both sides. A wide screen keeps its square grid, its
+      hub labels and its landing zoom.</p>
 
       <div class="stage island-demo">
         <div class="island-demo-item">
