@@ -1108,6 +1108,251 @@ describe("How does this work? links (#423)", () => {
   });
 });
 
+describe("a refused Save and leave shows why (#881)", () => {
+  const FIELD = "00000000-0000-4000-8000-000000000001";
+  const ADDRESS_WRONG = "Enter a full address starting with https://.";
+  const HIGHLIGHTED = "Nothing was saved. Check the highlighted settings.";
+  const refusal =
+    (fields: { key: string | null; message: string }[], error = HIGHLIGHTED) =>
+    () =>
+      new Response(JSON.stringify({ error, fields }), { status: 422 });
+  const refusedAddress = refusal([
+    { key: "HATCHDOOR_PUBLIC_URL", message: ADDRESS_WRONG },
+  ]);
+
+  /** The page, a save of the settings answered by `answer`. */
+  async function open(
+    page: string,
+    answer: () => Response | Promise<Response>,
+  ) {
+    mockPage();
+    const usual = mockedApiFetch.getMockImplementation()!;
+    const sent: Record<string, string>[] = [];
+    mockedApiFetch.mockImplementation(async (input, init) => {
+      if (init?.method !== "PATCH") return usual(input, init);
+      if (String(input) !== "/api/settings")
+        return json({
+          vault: { ...vault("Field notes"), name: "Renamed" },
+          registry_revision: 4,
+          collection_revision: 4,
+        });
+      sent.push(
+        (JSON.parse(String(init.body)) as { updates: Record<string, string> })
+          .updates,
+      );
+      return answer();
+    });
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/settings",
+          element: (
+            <LeaveGuardProvider>
+              <SettingsPage />
+            </LeaveGuardProvider>
+          ),
+        },
+        { path: "/", element: <p>Home</p> },
+      ],
+      { initialEntries: [`/settings${page}`] },
+    );
+    render(<RouterProvider router={router} />);
+    await screen.findByText(/editable here/);
+    return { router, sent };
+  }
+
+  const click = (name: string | RegExp) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  const type = async (label: string, value: string) =>
+    fireEvent.change(await screen.findByLabelText(label), {
+      target: { value },
+    });
+  type Router = ReturnType<typeof createMemoryRouter>;
+  const saveAndLeave = async (router: Router) => {
+    void router.navigate("/");
+    await screen.findByRole("dialog", { name: "Unsaved changes" });
+    click("Save and leave");
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Unsaved changes" }),
+      ).toBeNull(),
+    );
+  };
+  const at = (router: Router) =>
+    `${router.state.location.pathname}${router.state.location.search}`;
+
+  it("opens the first section with a refused setting", async () => {
+    const { router } = await open(
+      "?page=agents",
+      refusal([
+        { key: "HATCHDOOR_MAX_ATTACHMENT_BYTES", message: "Too large." },
+        { key: "HATCHDOOR_PUBLIC_URL", message: ADDRESS_WRONG },
+      ]),
+    );
+    await type("Public address", "not an address");
+    click(/Uploads/);
+    await type("Largest file from this app", "9000");
+    click(/Layout/);
+    await saveAndLeave(router);
+
+    const reason = await screen.findByText(ADDRESS_WRONG);
+    expect(reason.closest(".settings-row")).toHaveClass("has-error");
+    expect(screen.getByRole("alert")).toHaveTextContent(HIGHLIGHTED);
+    expect(at(router)).toBe("/settings?page=agents");
+    expect(screen.getByLabelText("Public address")).toHaveValue(
+      "not an address",
+    );
+  });
+
+  it("keeps a section that has a refused setting itself", async () => {
+    const { router } = await open(
+      "?page=agents",
+      refusal([
+        { key: "HATCHDOOR_PUBLIC_URL", message: ADDRESS_WRONG },
+        { key: "HATCHDOOR_MAX_ATTACHMENT_BYTES", message: "Too large." },
+      ]),
+    );
+    await type("Public address", "not an address");
+    click(/Uploads/);
+    await type("Largest file from this app", "9000");
+    await saveAndLeave(router);
+
+    expect(await screen.findByText("Too large.")).toBeVisible();
+    expect(at(router)).toBe("/settings?page=uploads");
+  });
+
+  it("shows a refusal that names no setting on the section it is on", async () => {
+    const { router } = await open(
+      "?page=agents",
+      refusal([{ key: null, message: "Set a password first." }]),
+    );
+    click("Let assistants connect (MCP)");
+    click(/Layout/);
+    await saveAndLeave(router);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Set a password first.",
+    );
+    expect(at(router)).toBe("/settings?page=layout");
+  });
+
+  it.each([
+    ["names a setting", refusedAddress, ADDRESS_WRONG],
+    [
+      "names no setting",
+      refusal([{ key: null, message: "Set a password first." }]),
+      "Set a password first.",
+    ],
+  ])(
+    "leaves a Vault's unedited page for the section when the refusal %s",
+    async (_name, answer, reason) => {
+      const { router } = await open("?page=agents", answer);
+      await type("Public address", "not an address");
+      click(/^Field notes/);
+      await screen.findByLabelText("Vault name");
+      await saveAndLeave(router);
+
+      expect(await screen.findByText(reason)).toBeVisible();
+      expect(at(router)).toBe("/settings?page=agents");
+    },
+  );
+
+  it("stays on a Vault's page that had unsaved fields of its own", async () => {
+    const { router } = await open("?page=agents", refusedAddress);
+    await type("Public address", "not an address");
+    click(/^Field notes/);
+    await type("Vault name", "Renamed");
+    await saveAndLeave(router);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "What you changed in another section is not saved yet.",
+    );
+    expect(at(router)).toBe(`/settings?vault=${FIELD}`);
+  });
+
+  it.each([
+    ["is refused", refusedAddress],
+    ["goes through", () => json({ settings })],
+  ])(
+    "leaves a reader alone who went Back before the save %s",
+    async (_name, reply) => {
+      let answer: ((response: Response) => void) | undefined;
+      const { router } = await open(
+        "?page=agents",
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      await type("Public address", "not an address");
+      click(/^Field notes/);
+      await screen.findByLabelText("Vault name");
+      click(/Layout/);
+      void router.navigate("/");
+      await screen.findByRole("dialog", { name: "Unsaved changes" });
+      click("Save and leave");
+      await waitFor(() => expect(answer).toBeDefined());
+      // Answered in the same breath, before the page has drawn the move.
+      await act(async () => {
+        void router.navigate(-1);
+        answer!(reply());
+      });
+      await screen.findByLabelText("Vault name");
+
+      // Time for a move that should not come.
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(at(router)).toBe(`/settings?vault=${FIELD}`);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  describe("after the page's own confirmation", () => {
+    const openConfirmed = async (
+      answer: () => Response | Promise<Response>,
+    ) => {
+      const page = await open("?page=agents", answer);
+      await type("Public address", "not an address");
+      click(/Notes handling/);
+      click("Meaning search in demoted layers");
+      click(/Layout/);
+      const row = screen.getByRole("button", { name: /Layout/ });
+      row.focus();
+      await saveAndLeave(page.router);
+      await screen.findByRole("dialog", { name: "Before this is saved" });
+      return { ...page, row };
+    };
+
+    it("opens the section once Go ahead is refused", async () => {
+      const { router, sent } = await openConfirmed(refusedAddress);
+      expect(at(router)).toBe("/settings?page=layout");
+      click("Go ahead");
+
+      expect(await screen.findByText(ADDRESS_WRONG)).toBeVisible();
+      expect(at(router)).toBe("/settings?page=agents");
+      expect(sent).toHaveLength(1);
+    });
+
+    it("gives the focus back on Cancel", async () => {
+      const { row } = await openConfirmed(refusedAddress);
+      click("Cancel");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(row).toHaveFocus();
+    });
+
+    it("does not pull back a reader who has gone elsewhere", async () => {
+      let answer: ((response: Response) => void) | undefined;
+      const { router } = await openConfirmed(
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      click("Go ahead");
+      await waitFor(() => expect(answer).toBeDefined());
+      click(/Updates/);
+      await waitFor(() => expect(at(router)).toBe("/settings?page=updates"));
+      answer!(refusedAddress());
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(HIGHLIGHTED);
+      expect(at(router)).toBe("/settings?page=updates");
+    });
+  });
+});
+
 describe("asks before a Vault's page is left with unsaved fields (#854)", () => {
   const FIELD = "00000000-0000-4000-8000-000000000001";
   const ARCHIVE = "00000000-0000-4000-8000-000000000002";

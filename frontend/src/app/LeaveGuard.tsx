@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -24,6 +25,11 @@ export function LeaveGuardProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Whether the save went through. One that did not may answer with what the page
+ * does about it, such as showing why. That runs once the question is closed, so
+ * it may navigate or ask something of its own (#881). */
+export type LeaveSaveAnswer = boolean | (() => void);
+
 type LeaveGuardProps = {
   /** Whether there is unsaved work to ask about. */
   when: boolean;
@@ -39,11 +45,22 @@ type LeaveGuardProps = {
   /** A save the page started itself is still running. There is nothing to ask
    * then: the move waits for that save and goes with it (#854). */
   saveRunning?: boolean;
-  /** Saves, and answers whether the save went through. */
-  onSave: (next: Location, current: Location) => Promise<boolean>;
+  onSave: (next: Location, current: Location) => Promise<LeaveSaveAnswer>;
   /** Drops the unsaved work before the page is left. */
   onDiscard?: () => void;
 };
+
+/** Puts the focus back where it was before a question, if that is still on the
+ * page. Something else may have taken it meanwhile, such as the page's own
+ * confirmation, and keeps it (#881). */
+function giveFocusBack(before: Element | null, panel?: HTMLElement) {
+  const active = document.activeElement;
+  const taken =
+    active !== null && active !== document.body && !panel?.contains(active);
+  if (!taken && before instanceof HTMLElement && before.isConnected) {
+    before.focus({ preventScroll: true });
+  }
+}
 
 /**
  * Asks before the page is left with unsaved work: a link, the logo, the
@@ -67,21 +84,56 @@ function HoldingLeaveGuard({
   onDiscard,
 }: LeaveGuardProps) {
   const current = useLocation();
-  const blocker = useBlocker(
-    ({ currentLocation, nextLocation }) =>
-      when && !(keepsWork?.(nextLocation, currentLocation) ?? false),
-  );
+  // Whether the last move is held, and what the page does once the question
+  // about it is closed. The router asks about every move the moment it is made,
+  // before the page draws it, so an answer that comes in between finds the
+  // truth here and not in the state.
+  const heldRef = useRef(false);
+  const onceClosed = useRef<(() => void) | null>(null);
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
+    heldRef.current =
+      when && !(keepsWork?.(nextLocation, currentLocation) ?? false);
+    onceClosed.current = null;
+    return heldRef.current;
+  });
   const [saving, setSaving] = useState(false);
   const answering = useRef(false);
+  const held = blocker.state === "blocked";
+
+  // The dialog gives the focus back by itself, but not while the page's own
+  // confirmation has it aside and a save keeps the fields from taking it. Read
+  // in a layout effect, before the dialog's own effect moves the focus.
+  const focusBefore = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    if (held) focusBefore.current = document.activeElement;
+  }, [held]);
+  useEffect(() => {
+    if (!held) return;
+    return () => {
+      heldRef.current = false;
+      giveFocusBack(focusBefore.current);
+      const next = onceClosed.current;
+      onceClosed.current = null;
+      next?.();
+    };
+  }, [held]);
 
   const leaveOnceSaved = async () => {
     if (blocker.state !== "blocked" || answering.current) return;
     answering.current = true;
     try {
+      const answer = await onSave(blocker.location, current);
+      // A move inside the page meanwhile, such as the browser's Back, has let
+      // this one go already.
+      if (!heldRef.current) return;
+      if (answer === true) {
+        blocker.proceed();
+        return;
+      }
       // A save that did not go through keeps the page, where its own message
       // says why.
-      if (await onSave(blocker.location, current)) blocker.proceed();
-      else blocker.reset();
+      if (answer !== false) onceClosed.current = answer;
+      blocker.reset();
     } finally {
       answering.current = false;
     }
@@ -98,11 +150,7 @@ function HoldingLeaveGuard({
     <LeaveDialog
       message={typeof message === "string" ? message : message(next, current)}
       saving={waiting}
-      onStay={() => {
-        // Escape reaches this while Stay is disabled: the save decides then,
-        // and the router refuses a second answer for the same move.
-        if (!waiting) blocker.reset();
-      }}
+      onStay={() => blocker.reset()}
       onLeave={() => {
         onDiscard?.();
         blocker.proceed();
@@ -133,12 +181,15 @@ export function LeaveDialog({
   const panelRef = useRef<HTMLElement>(null);
   const onStayRef = useRef(onStay);
   useEffect(() => {
-    onStayRef.current = onStay;
+    // Stay is disabled while the save runs: the save decides then, and Escape
+    // must not answer in its place.
+    onStayRef.current = saving ? () => {} : onStay;
   });
 
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
+    const focusBefore = document.activeElement;
     const buttons = () =>
       Array.from(panel.querySelectorAll<HTMLElement>("button:not([disabled])"));
     panel.querySelector<HTMLElement>("[data-initial-focus]")?.focus();
@@ -152,7 +203,12 @@ export function LeaveDialog({
       }
       if (event.key !== "Tab") return;
       const items = buttons();
-      if (items.length === 0) return;
+      if (items.length === 0) {
+        // Every button waits for the save, and the page behind is no place
+        // for the focus to go.
+        event.preventDefault();
+        return;
+      }
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement;
@@ -168,7 +224,10 @@ export function LeaveDialog({
       }
     };
     document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      giveFocusBack(focusBefore, panel);
+    };
   }, []);
 
   return createPortal(

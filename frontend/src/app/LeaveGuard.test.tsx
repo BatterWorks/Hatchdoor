@@ -13,11 +13,15 @@ import {
   RouterProvider,
 } from "react-router-dom";
 
-import { LeaveGuard, LeaveGuardProvider } from "./LeaveGuard";
+import {
+  LeaveGuard,
+  LeaveGuardProvider,
+  type LeaveSaveAnswer,
+} from "./LeaveGuard";
 
 function renderGuarded(props: {
   when: boolean;
-  onSave?: () => Promise<boolean>;
+  onSave?: () => Promise<LeaveSaveAnswer>;
   onDiscard?: () => void;
   keepsWork?: boolean;
 }) {
@@ -109,6 +113,51 @@ describe("LeaveGuard (#844)", () => {
 
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(router.state.location.pathname).toBe("/work");
+  });
+
+  it.each([
+    [
+      "Stay",
+      () => fireEvent.click(screen.getByRole("button", { name: "Stay" })),
+    ],
+    ["Escape", () => fireEvent.keyDown(document, { key: "Escape" })],
+    [
+      "a save that did not go through",
+      () =>
+        fireEvent.click(screen.getByRole("button", { name: "Save and leave" })),
+    ],
+  ])("gives the focus back after %s (#881)", async (_name, stay) => {
+    renderGuarded({ when: true, onSave: async () => false });
+    const link = screen.getByRole("link", { name: "Away" });
+    link.focus();
+    fireEvent.click(link);
+    await screen.findByRole("dialog");
+    expect(link).not.toHaveFocus();
+
+    stay();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(link).toHaveFocus();
+  });
+
+  it("lets the page act on a refused save once the question is closed (#881)", async () => {
+    const act = vi.fn(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      void router.navigate("/work?page=two");
+    });
+    // The page's own move keeps the work, so it is not held in its turn.
+    const router = renderGuarded({
+      when: true,
+      keepsWork: true,
+      onSave: async () => act,
+    });
+    fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
+
+    await waitFor(() => expect(router.state.location.search).toBe("?page=two"));
+    expect(act).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("does not ask for a move that keeps the work", async () => {
