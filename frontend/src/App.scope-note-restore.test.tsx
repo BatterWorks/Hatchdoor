@@ -1,17 +1,20 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import type { ReactNode } from "react";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { VaultApp as App } from "./App";
 import {
   LAST_NOTE_BY_VAULT_KEY,
   LAST_NOTE_KEY,
+  RECENT_NOTES_KEY,
   SCOPE_ZONE_COLLAPSED_KEY,
 } from "./app/constants";
 import { discoveryResponse, THREE_VAULTS } from "./test/fixtures/vaults";
@@ -38,7 +41,10 @@ function collectionEnvelope(data: unknown): Response {
 
 /** One note per Vault, named after it: `alpha-home` in Alpha, `beta-home` in
  * Beta, nothing at all in Gamma. */
-function mockThreeVaultFetch() {
+function mockThreeVaultFetch(
+  /** Awaited before a note's read answers. */
+  beforeNote?: () => Promise<void> | undefined,
+) {
   vi.spyOn(globalThis, "fetch").mockImplementation(
     async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -70,6 +76,7 @@ function mockThreeVaultFetch() {
       const note = /\/vaults\/([^/]+)\/notes\/([^/?]+)/.exec(url);
       if (note) {
         const [, vaultId, slug] = note;
+        await beforeNote?.();
         const title = slug === "alpha-home" ? "Alpha Home" : "Beta Home";
         return jsonResponse({
           vault_id: vaultId,
@@ -89,9 +96,10 @@ function mockThreeVaultFetch() {
   );
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, besideApp?: ReactNode) {
   return render(
     <MemoryRouter initialEntries={[path]}>
+      {besideApp}
       <App startupStatus={{ state: "ready" }} onRetryModelSetup={() => {}} />
     </MemoryRouter>,
   );
@@ -213,5 +221,94 @@ describe("switching the browsing scope restores that Vault's own note", () => {
         JSON.parse(window.localStorage.getItem(LAST_NOTE_BY_VAULT_KEY) ?? "{}"),
       ).toEqual({ [ALPHA.vault_id]: "alpha-home" }),
     );
+  });
+});
+
+describe("a note is recorded only with the Vault it was read from (#871)", () => {
+  const ALPHA_HOME = { vaultId: ALPHA.vault_id, slug: "alpha-home" };
+  const BETA_HOME = { vaultId: BETA.vault_id, slug: "beta-home" };
+
+  function stored(key: string) {
+    return JSON.parse(window.localStorage.getItem(key) ?? "null");
+  }
+
+  function recentlyViewed() {
+    return (stored(RECENT_NOTES_KEY) as (typeof ALPHA_HOME)[]).map(
+      ({ vaultId, slug }) => ({ vaultId, slug }),
+    );
+  }
+
+  /** Alpha's note open, and every later note read held until released. */
+  async function openAlphaThenHoldReads() {
+    let holding = false;
+    let release = () => {};
+    mockThreeVaultFetch(() =>
+      holding
+        ? new Promise<void>((resolve) => {
+            release = resolve;
+          })
+        : undefined,
+    );
+    let navigate: ReturnType<typeof useNavigate> = () => {};
+    function Navigator() {
+      navigate = useNavigate();
+      return null;
+    }
+    renderAt(`/v/${ALPHA.vault_id}/n/alpha-home`, <Navigator />);
+    await screen.findByRole("heading", { level: 2, name: "Alpha Home" });
+    await waitFor(() => expect(recentlyViewed()).toEqual([ALPHA_HOME]));
+    holding = true;
+    return {
+      openBeta: () =>
+        act(async () => navigate(`/v/${BETA.vault_id}/n/beta-home`)),
+      goBack: () => act(async () => navigate(-1)),
+      release: () => act(async () => release()),
+    };
+  }
+
+  it("records nothing for the new Vault while its note is still loading", async () => {
+    const { openBeta, release } = await openAlphaThenHoldReads();
+
+    await openBeta();
+
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "Alpha Home" }),
+    ).not.toBeInTheDocument();
+    expect(recentlyViewed()).toEqual([ALPHA_HOME]);
+    expect(stored(LAST_NOTE_KEY)).toEqual(ALPHA_HOME);
+    expect(stored(LAST_NOTE_BY_VAULT_KEY)).toEqual({
+      [ALPHA.vault_id]: "alpha-home",
+    });
+
+    await release();
+
+    await screen.findByRole("heading", { level: 2, name: "Beta Home" });
+    expect(recentlyViewed()).toEqual([BETA_HOME, ALPHA_HOME]);
+    expect(stored(LAST_NOTE_KEY)).toEqual(BETA_HOME);
+    expect(stored(LAST_NOTE_BY_VAULT_KEY)).toEqual({
+      [ALPHA.vault_id]: "alpha-home",
+      [BETA.vault_id]: "beta-home",
+    });
+  });
+
+  it("records only the two notes opened after going Back", async () => {
+    const { openBeta, goBack, release } = await openAlphaThenHoldReads();
+    await openBeta();
+    await release();
+    await screen.findByRole("heading", { level: 2, name: "Beta Home" });
+
+    await goBack();
+
+    expect(recentlyViewed()).toEqual([BETA_HOME, ALPHA_HOME]);
+    expect(stored(LAST_NOTE_KEY)).toEqual(BETA_HOME);
+
+    await release();
+
+    await screen.findByRole("heading", { level: 2, name: "Alpha Home" });
+    expect(recentlyViewed()).toEqual([ALPHA_HOME, BETA_HOME]);
+    expect(stored(LAST_NOTE_BY_VAULT_KEY)).toEqual({
+      [ALPHA.vault_id]: "alpha-home",
+      [BETA.vault_id]: "beta-home",
+    });
   });
 });

@@ -1191,8 +1191,10 @@ export function NotePage({
     });
   }, []);
 
+  // `note` can still be the one read for the address just left, which would
+  // go out under this address's Vault (#871).
   useEffect(() => {
-    if (!note) {
+    if (!note || noteLoadedForRef.current !== noteKey) {
       onActiveNoteChange(null);
       return;
     }
@@ -1205,7 +1207,7 @@ export function NotePage({
       exportContent: stripVaultNoteLinks(parsed.body),
       contentHash: note.content_hash,
     });
-  }, [note, onActiveNoteChange, parsed.body, vaultId]);
+  }, [note, noteKey, onActiveNoteChange, parsed.body, vaultId]);
 
   // What a reader sees of the body: comments hidden (#573), lines kept, so
   // every rendered block still maps to its line in the file.

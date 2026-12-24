@@ -6180,8 +6180,15 @@ page fetches the note and its links at once, drops the skeleton when the note
 lands, and fills the links panel when its read settles, so a failed links read
 hides only the panel.
 
+`onActiveNoteChange` reports a note only under the address it was read for, and
+`null` once the page has rendered a new address and until its note is read, so
+the Vault and the note in one `ActiveNoteMeta` always come from the same read
+(#871). `App.tsx` files that report in Recently viewed and as the last note
+opened, overall and per Vault.
+
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.place.test.tsx` (#855), `NotePage.body-links.test.tsx` (in-body link routing and the
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855), `App.scope-note-restore.test.tsx` (the open
+note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
 `noteComments.test.ts` (comment hiding and note embeds, #573),
