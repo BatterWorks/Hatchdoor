@@ -1713,7 +1713,10 @@ fn finish_commit_turn(
     let standing_remote_failure = control_block
         .snapshot()
         .git_error
-        .filter(|error| crate::git::managed_task::is_remote_only_failure(&error.code));
+        .filter(|error| crate::git::managed_task::is_remote_only_failure(&error.code))
+        // A file left out shares its code with one that stopped a sync, but a
+        // commit turn finds out by itself whether it is still there (#890).
+        .filter(|error| !crate::git::is_left_out_too_large_message(&error.message));
     match &result {
         Ok(outcome) => {
             info!(%vault_id, ?outcome, "Vault Git commit turn completed");
@@ -1734,15 +1737,8 @@ fn finish_commit_turn(
             // Everything but the files it names was committed, so this too
             // says nothing about the remote, and must not hide a conflict or
             // the recovery branch offered for it. The next sync that goes
-            // through reports the files. A standing error with the same code
-            // that names files is an earlier report like this one, and is
-            // brought up to date; one that names none is a refused download
-            // (#890).
-            if error.completed_the_rest()
-                && standing_remote_failure.is_some_and(|standing| {
-                    standing.code != error.code() || standing.detail.is_none()
-                })
-            {
+            // through reports the files (#890).
+            if error.completed_the_rest() && standing_remote_failure.is_some() {
                 return result.map(|_| ());
             }
             let _ = control_block.set_git_status(

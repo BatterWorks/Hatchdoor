@@ -854,8 +854,8 @@ whichever lane the turn ran in.
   a commit clears everything, erased a conflict within one save of it
   appearing. A commit turn that only left files out
   (`VaultWorkError::completed_the_rest`) committed the rest, so its report
-  does not replace a standing remote-only failure either, except an earlier
-  report like it. A sync turn that only left files out clears the recovery
+  does not replace a standing remote-only failure either, and a file left out
+  for its size is not one itself. A sync turn that only left files out clears the recovery
   branch report as a successful one does (#890).
 - `dispatch_recovery_turn` executes a `VaultWorkKind::Recovery` turn
   (ADR-30): it re-checks the Vault's `publish_recovery` capability (a sync may
@@ -3582,8 +3582,9 @@ path of a left-out file stops the turn before anything is written
 (`reject_too_large_files_in_the_way`), and `abort_merge` leaves the merge open
 rather than hard-reset over a tracked one. Every status read goes through
 `read_statuses`, because libgit2 fails on hashing a file of 4 GiB or more.
-Because `managed_git_file_too_large` is remote-only, a left-out file's report
-clears at the next sync, not at the next commit turn. Both left-out errors are
+`managed_git_file_too_large` is remote-only except for a left-out file, which
+the executor tells by its message (`is_left_out_too_large_message`), so that
+report clears at the next sync or commit turn that finds no such file. Both left-out errors are
 marked `VaultWorkError::after_completing_the_rest`, which the Vault work
 executor reads. The files are
 affected paths when known, and absent when a download was refused. Status paths are read

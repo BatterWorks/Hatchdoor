@@ -1660,42 +1660,49 @@ fn a_successful_commit_turn_clears_a_failure_a_commit_could_have_caused() {
 /// hides a standing conflict, which would withdraw the recovery branch, nor
 /// goes unreported when nothing else stands.
 #[test]
-fn a_left_out_file_never_hides_a_standing_conflict() {
+fn a_left_out_file_never_hides_a_standing_failure_of_the_remote() {
     let directory = tempdir().expect("temporary state directory");
     let (_collection, _registry, control_block, vault_id) =
         managed_git_control_block(directory.path());
     let cooldown = crate::git::CommitCooldown::new();
-    let commit_turn_leaving_out = |code: &str, file: &str| {
-        let detail = crate::vault_work::VaultWorkErrorDetail::AffectedPaths(vec![file.into()]);
-        let _ = finish_commit_turn(
-            &control_block,
-            &cooldown,
-            vault_id,
-            Err(VaultWorkError::new(code, file, false)
-                .with_detail(detail)
-                .after_completing_the_rest()),
-        );
-        control_block.snapshot().git_error.expect("a Git error")
+    let commit_turn = |result| {
+        let _ = finish_commit_turn(&control_block, &cooldown, vault_id, result);
+        control_block.snapshot().git_error
     };
+    let too_large = |file: &str| {
+        VaultWorkError::new(
+            "managed_git_file_too_large",
+            crate::git::left_out_too_large_message(&[file.to_string()]),
+            false,
+        )
+        .after_completing_the_rest()
+    };
+    let unreadable = VaultWorkError::new("managed_git_unsupported_file_names", "odd", false)
+        .after_completing_the_rest();
 
-    let first = commit_turn_leaving_out("managed_git_file_too_large", "a.bin");
-    assert_eq!(first.code, "managed_git_file_too_large");
-    let renewed = commit_turn_leaving_out("managed_git_file_too_large", "b.bin");
-    assert_eq!(renewed.message, "b.bin", "the list is kept current");
+    for error in [too_large("a.bin"), too_large("b.bin"), unreadable.clone()] {
+        let published = commit_turn(Err(error.clone())).expect("a Git error");
+        assert_eq!(published.message, error.message(), "kept current");
+    }
+    let _ = commit_turn(Err(too_large("a.bin")));
+    let cleared = commit_turn(Ok(crate::git::ManagedGitOutcome::UpToDate));
+    assert_eq!(cleared, None, "a commit turn that left nothing out");
 
-    for standing in ["managed_git_conflict", "managed_git_file_too_large"] {
+    // The second is a sync that stopped, on a file in its way or in a download.
+    for code in ["managed_git_conflict", "managed_git_file_too_large"] {
         let standing = VaultRuntimeError {
-            code: standing.to_string(),
+            code: code.to_string(),
             message: "a failure of the remote".to_string(),
             retryable: false,
             detail: None,
         };
         let _ = control_block.set_git_status(VaultGitStatus::Unavailable, Some(standing.clone()));
-        for code in [
-            "managed_git_file_too_large",
-            "managed_git_unsupported_file_names",
+        for result in [
+            Err(too_large("a.bin")),
+            Err(unreadable.clone()),
+            Ok(crate::git::ManagedGitOutcome::Synchronized),
         ] {
-            assert_eq!(commit_turn_leaving_out(code, "a.bin"), standing, "{code}");
+            assert_eq!(commit_turn(result), Some(standing.clone()), "{code}");
         }
     }
 }

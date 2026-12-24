@@ -154,13 +154,20 @@ pub(crate) fn file_too_large_message(files: &[String]) -> String {
     }
 }
 
+const LEFT_OUT_TOO_LARGE: &str =
+    "these files were left out because Hatchdoor cannot sync a file of 2 GiB or more";
+
 /// The status message for files a commit left out because they are over
 /// [`MAX_OBJECT_BYTES`] (#890).
 pub(crate) fn left_out_too_large_message(files: &[String]) -> String {
-    format!(
-        "these files were left out because Hatchdoor cannot sync a file of 2 GiB or more: {}",
-        files.join(", ")
-    )
+    format!("{LEFT_OUT_TOO_LARGE}: {}", files.join(", "))
+}
+
+/// Whether a published status message is [`left_out_too_large_message`]. The
+/// code alone is shared with a file that stopped a sync, and the message is
+/// what a Vault's status keeps, across a restart too.
+pub(crate) fn is_left_out_too_large_message(message: &str) -> bool {
+    message.starts_with(LEFT_OUT_TOO_LARGE)
 }
 
 /// Give libgit2 the test build's [`MAX_OBJECT_BYTES`]. `git2` does not expose

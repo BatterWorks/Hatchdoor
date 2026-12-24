@@ -828,9 +828,9 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
 /// published across commit turns so it stays visible until a sync resolves
 /// it (#323). Every code here is produced only by [`classify_sync_error`] or
 /// [`classify_checkout_error`] for a remote operation, never by a commit turn,
-/// with one exception: a commit turn also reports `managed_git_file_too_large`
-/// for a file it left out. A published status does not say which it was, so
-/// that one waits for a sync too (#890).
+/// with one exception: any turn reports `managed_git_file_too_large` for a
+/// file it left out, which is no failure of the remote. The executor tells
+/// that one by its message (#890).
 pub(crate) fn is_remote_only_failure(code: &str) -> bool {
     matches!(
         code,
