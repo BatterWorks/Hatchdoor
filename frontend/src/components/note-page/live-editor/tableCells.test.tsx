@@ -1,0 +1,328 @@
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import { undo } from "@codemirror/commands";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+
+import { EditorView } from "@codemirror/view";
+
+import { LiveEditor } from "./LiveEditor";
+import { lineWithCell, typedInto } from "./tableCells";
+
+describe("a table line with one cell changed (#852)", () => {
+  it.each([
+    ["keeps the padding", "| one  |   10 |", 0, "one x", "| one x  |   10 |"],
+    ["keeps the other cells", "| a | b\\*c |", 0, "x", "| x | b\\*c |"],
+    ["needs no outer pipes", "a | b", 1, "c", "a | c"],
+    ["fills an empty cell", "| a |    |", 1, "b", "| a | b |"],
+    ["fills a cell its row does not have", "| a |", 2, "c", "| a | | c |"],
+    ["empties a cell", "| a | b |", 1, "", "| a |  |"],
+    ["opens a row whose first cell empties", "a | b", 0, "", "|  | b |"],
+    ["closes a row whose last cell empties", "| a | b", 1, "", "| a | |"],
+    ["keeps a row that would start a quote", "a | b", 0, ">5", "| >5 | b |"],
+    ["keeps a row that would start a list", "a | b |", 0, "- x", "| - x | b |"],
+    ["keeps the only cell of a row", "a", 0, "", "| |"],
+    ["parts a last backslash from the pipe", "|a|b|", 0, "C:\\", "| C:\\ |b|"],
+    ["closes a row ending in a pipe", "a | b", 1, "b\\|", "a | b\\| |"],
+  ])("%s", (_name, line, column, text, expected) => {
+    expect(lineWithCell(line, 0, column, text)).toBe(expected);
+  });
+
+  it("leaves a quote's mark alone", () => {
+    expect(lineWithCell("> | a | b |", 2, 2, "c")).toBe("> | a | c |");
+    expect(lineWithCell("> | a | b |", 2, 0, "x")).toBeNull();
+    expect(lineWithCell("> 1 | b", 2, 0, "> 12")).toBe("> 12 | b");
+  });
+});
+
+describe("what typing makes of a cell's source (#852)", () => {
+  it.each([
+    ["keeps an escape", "a\\*b", "a*b", "a*b!", "a\\*b!"],
+    ["escapes a typed pipe", "a", "a", "a|c", "a\\|c"],
+    [
+      "keeps the pipe of an alias",
+      "[[A\\|b]]",
+      "[[A|b]]",
+      "[[A|bc]]",
+      "[[A\\|bc]]",
+    ],
+    ["takes an escaped pipe as typed", "a\\", "a\\", "a\\|", "a\\|"],
+    [
+      "escapes a pipe after an escaped backslash",
+      "a",
+      "a",
+      "a\\\\|b",
+      "a\\\\\\|b",
+    ],
+    [
+      "keeps a backslash before a pipe",
+      "a\\\\\\|b",
+      "a\\|b",
+      "a\\|bx",
+      "a\\\\\\|bx",
+    ],
+    [
+      "keeps the pipe of an address",
+      "[a](b\\|c)",
+      "[a](b\\|c)",
+      "x[a](b\\|c)",
+      "x[a](b\\|c)",
+    ],
+    [
+      "keeps what it cannot place",
+      "_a\\_b_",
+      "_a\\_b_",
+      "x_a\\_b_",
+      "x_a\\_b_",
+    ],
+  ])("%s", (_name, source, before, after, expected) => {
+    expect(typedInto(source, before, after)).toBe(expected);
+  });
+});
+
+const TABLE = [
+  "Before.",
+  "",
+  "| Name | Amount |  Note  |",
+  "|:-----|-------:|:------:|",
+  "| one  |   10   | a\\*b   |",
+  "| two  |   20   |        |",
+  "",
+  "After.",
+  "",
+].join("\n");
+
+async function mount(value: string) {
+  render(
+    <MemoryRouter>
+      <LiveEditor
+        value={value}
+        searchQuery=""
+        touch={false}
+        noteCandidates={[]}
+        formatNoteLink={(note) => `[[${note.title}]]`}
+        onOpenNote={vi.fn()}
+        resolveNote={async () => null}
+        resolveAssetSrc={(raw) => `/assets/${raw}`}
+        onChange={vi.fn()}
+        onCommit={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+  await act(async () => {});
+  const content = screen.getByRole("textbox", { name: "Note body" });
+  const view = EditorView.findFromDOM(content as HTMLElement)!;
+  const cell = (index: number) => {
+    const source = content.querySelectorAll<HTMLElement>(
+      ".cm-atomic-table-cell-source",
+    )[index];
+    // jsdom gives focus to an editable element only with a tab index.
+    source.tabIndex = 0;
+    return source;
+  };
+  return { view, cell, text: () => view.state.doc.toString() };
+}
+
+function caretIn(cell: HTMLElement): number {
+  const { focusNode, focusOffset } = window.getSelection()!;
+  const range = document.createRange();
+  range.selectNodeContents(cell);
+  range.setEnd(focusNode!, focusOffset);
+  return range.toString().length;
+}
+
+/** Leave `text` in a cell, as a key pressed in it does. */
+async function type(cell: HTMLElement, text: string) {
+  await act(async () => {
+    cell.focus();
+    cell.textContent = text;
+    fireEvent.input(cell);
+  });
+}
+
+describe("typing in a table (#852)", () => {
+  it("writes the cell and leaves the rest of the table as it was", async () => {
+    const { cell, text } = await mount(TABLE);
+    await type(cell(3), "once");
+    expect(text()).toBe(TABLE.replace("| one ", "| once "));
+  });
+
+  it("keeps a space typed between two words", async () => {
+    const { cell, text } = await mount(TABLE);
+    await type(cell(3), "one ");
+    expect(cell(3).textContent).toBe("one ");
+    expect(text()).toBe(TABLE);
+    await type(cell(3), "one m");
+    expect(text()).toBe(TABLE.replace("| one  ", "| one m  "));
+  });
+
+  it("writes a word composed after a space", async () => {
+    const { cell, text } = await mount(TABLE);
+    await act(async () => {
+      cell(3).focus();
+      fireEvent.compositionStart(cell(3));
+      cell(3).textContent = "one 日本";
+      fireEvent.input(cell(3), { isComposing: true });
+    });
+    expect(text()).toBe(TABLE);
+    await act(async () => {
+      fireEvent.compositionEnd(cell(3));
+    });
+    expect(text()).toBe(TABLE.replace("| one  ", "| one 日本  "));
+  });
+
+  it("shows an undo, and does not put the undone text back", async () => {
+    const { view, cell, text } = await mount(TABLE);
+    await type(cell(3), "once");
+    await act(async () => {
+      undo(view);
+    });
+    expect(cell(3).textContent).toBe("one");
+    await type(cell(4), "11");
+    expect(text()).toBe(TABLE.replace(" 10 ", " 11 "));
+  });
+
+  it("shows a change made elsewhere, and keeps it", async () => {
+    const { view, cell, text } = await mount(TABLE);
+    await act(async () => {
+      const from = TABLE.indexOf("one");
+      view.dispatch({ changes: { from, to: from + 3, insert: "uno" } });
+    });
+    expect(cell(3).textContent).toBe("uno");
+    await type(cell(4), "11");
+    expect(text()).toBe(TABLE.replace("one", "uno").replace(" 10 ", " 11 "));
+  });
+
+  it("writes in a table inside a quote", async () => {
+    const quoted = "> | a | b |\n> | - | - |\n> | c | d |\n";
+    const { cell, text } = await mount(quoted);
+    // The widget counts the quote's mark as a first cell.
+    expect(cell(5).textContent).toBe("d");
+    await type(cell(5), "de");
+    expect(text()).toBe(quoted.replace("| d |", "| de |"));
+    await type(cell(3), "x");
+    expect(text()).toBe(quoted.replace("| d |", "| de |"));
+    expect(cell(3).textContent).toBe(">");
+  });
+
+  it("adds a row on Enter in the last cell, and nothing else", async () => {
+    const { cell, text } = await mount(TABLE);
+    await type(cell(5), "a*b!");
+    await act(async () => {
+      cell(8).focus();
+      fireEvent.keyDown(cell(8), { key: "Enter" });
+    });
+    const last = "| two  |   20   |        |";
+    expect(text()).toBe(
+      TABLE.replace("a\\*b", "a\\*b!").replace(last, `${last}\n|  |  |  |`),
+    );
+  });
+
+  it.each([
+    ["C:\\\\_tmp", "C:\\\\_tmpxyz"],
+    ["2 \\* 3 \\* 4", "2 \\* 3 \\* 4xyz"],
+    ["`\\\\.`", "`\\\\.`xyz"],
+    ["a\\\\\\|b", "a\\\\\\|bxyz"],
+  ])("keeps the backslashes of %s key after key", async (source, expected) => {
+    const { cell, text } = await mount(`| a |\n| - |\n| ${source} |\n`);
+    for (const key of ["x", "y", "z"]) {
+      await type(cell(1), cell(1).textContent + key);
+    }
+    expect(text()).toBe(`| a |\n| - |\n| ${expected} |\n`);
+    expect(cell(1).querySelector(".cm-atomic-em")).toBeNull();
+  });
+
+  it("keeps the caret at the very start of a table without pipes", async () => {
+    const { cell, text } = await mount("a | b\n--- | ---\nc | d\n");
+    const first = cell(0);
+    await act(async () => {
+      first.focus();
+      first.textContent = "xa";
+      window.getSelection()!.collapse(first.firstChild, 1);
+      fireEvent.input(first);
+    });
+    expect(text()).toBe("xa | b\n--- | ---\nc | d\n");
+    expect(document.activeElement).toBe(first);
+    expect(caretIn(first)).toBe(1);
+  });
+
+  it("writes what is pasted into a word in bold", async () => {
+    const { cell, text } = await mount("| a |\n| - |\n| **bold** |\n");
+    const word = cell(1).querySelector(".cm-atomic-strong")!;
+    await act(async () => {
+      cell(1).focus();
+      window.getSelection()!.collapse(word.firstChild, 2);
+      fireEvent.paste(word, { clipboardData: { getData: () => "p|q\nr" } });
+    });
+    expect(text()).toBe("| a |\n| - |\n| **bop\\|q rld** |\n");
+    const caret = window.getSelection()!;
+    expect(caret.focusNode!.textContent!.slice(caret.focusOffset)).toBe("ld");
+  });
+
+  it("does not write a composed word over a row that moved", async () => {
+    const { view, cell, text } = await mount(TABLE);
+    const moved = TABLE.replace("| one ", "| zero").replace("| two ", "| one ");
+    await act(async () => {
+      cell(3).focus();
+      fireEvent.compositionStart(cell(3));
+      cell(3).textContent = "one日本";
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: moved },
+      });
+    });
+    await act(async () => {
+      fireEvent.compositionEnd(cell(3));
+    });
+    expect(text()).toBe(moved);
+    expect(cell(3).textContent).toBe("zero");
+  });
+
+  it("writes on after a composition whose cell went away", async () => {
+    const { view, cell, text } = await mount(TABLE);
+    await act(async () => {
+      cell(3).focus();
+      fireEvent.compositionStart(cell(3));
+      const at = TABLE.indexOf("\n\nAfter");
+      view.dispatch({ changes: { from: at, insert: "\n| new | 1 | x |" } });
+    });
+    await type(cell(4), "11");
+    expect(text()).toContain("|   11   |");
+  });
+
+  it("writes text dropped on a cell that never had the caret", async () => {
+    const { cell, text } = await mount(TABLE);
+    await act(async () => {
+      cell(5).textContent = "a*b dropped";
+      fireEvent.input(cell(5));
+    });
+    expect(text()).toBe(TABLE.replace("a\\*b ", "a\\*b dropped "));
+  });
+
+  it("leaves the caret at the end when the note shortens the cell", async () => {
+    const { view, cell } = await mount(TABLE);
+    await act(async () => {
+      cell(3).focus();
+      window.getSelection()!.collapse(cell(3).firstChild, 3);
+      const from = TABLE.indexOf("one");
+      view.dispatch({ changes: { from, to: from + 3, insert: "1a" } });
+    });
+    expect(cell(3).textContent).toBe("1a");
+    expect(caretIn(cell(3))).toBe(2);
+  });
+
+  it("changes nothing when a cell is entered and left", async () => {
+    const { cell, text } = await mount(TABLE);
+    for (const index of [3, 5, 8]) {
+      await act(async () => cell(index).focus());
+      await act(async () => cell(index).blur());
+    }
+    expect(text()).toBe(TABLE);
+  });
+
+  it("aligns the columns as they are written", async () => {
+    const { cell } = await mount(TABLE);
+    const aligned = [3, 4, 5].map(
+      (index) => cell(index).parentElement!.style.textAlign,
+    );
+    expect(aligned).toEqual(["", "right", "center"]);
+  });
+});

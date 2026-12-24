@@ -1,0 +1,31 @@
+// `[[Note]]` and `[[Note|text]]` as a syntax of their own (#852).
+//
+// To Markdown, the inside of `[[Note|text]]` is a link in single brackets, so
+// the inline preview drew it as a web link: accent-coloured text and the
+// "external link" icon over what the wikilink extension draws. Read here
+// first, it is a wikilink and nothing else, which leaves the drawing to that
+// extension. `![[file]]` opens with `!` and never comes here.
+
+import type { MarkdownConfig } from "@lezer/markdown";
+
+const BRACKET = "[".charCodeAt(0);
+const WIKILINK = /^\[\[[^\]\r\n]+\]\]/;
+
+export const wikilinkSyntax: MarkdownConfig = {
+  defineNodes: ["Wikilink"],
+  parseInline: [
+    {
+      name: "Wikilink",
+      before: "Link",
+      parse(cx, next, pos) {
+        if (next !== BRACKET || cx.char(pos + 1) !== BRACKET) {
+          return -1;
+        }
+        const match = WIKILINK.exec(cx.slice(pos, cx.end));
+        return match
+          ? cx.addElement(cx.elt("Wikilink", pos, pos + match[0].length))
+          : -1;
+      },
+    },
+  ],
+};

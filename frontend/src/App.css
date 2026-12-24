@@ -620,6 +620,7 @@ textarea.field-input {
   body .note-properties-grid dt,
   body .note-body th,
   body .note-body h6,
+  body .live-editor .cm-line.cm-atomic-h6,
   body .note-body figcaption,
   body .search-mode button,
   body .stats-page p,

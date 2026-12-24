@@ -519,6 +519,12 @@
   --li-inset: 1.4rem;
 }
 
+/* The task box, 1.05em, and the 0.31em beside it, at the note's text size.
+   The editor's `readingLook.ts` counts with the same number. */
+.note-body {
+  --task-inset: calc(1.36 * 1.18rem);
+}
+
 /* D25a: a wrapped list item is addressed one source line at a time, so each
    line is its own element. They are lines of one item, not separate blocks, so
    consecutive lines sit on their own baselines with no gap. The last line keeps
@@ -561,24 +567,86 @@
   background: var(--tertiary);
 }
 
-/* Task list items — suppress dash bullet, show checkbox instead */
+/* Task list items: the box stands where the dash would, with the text of a
+   wrapped item beside it and not under it. */
 .note-body ul > li.task-list-item {
-  padding-left: 0;
-  list-style: none;
+  --li-inset: var(--task-inset);
 }
 
 .note-body ul > li.task-list-item::before {
   display: none;
 }
 
-.note-body ul > li.task-list-item input[type="checkbox"] {
-  margin-right: 0.45rem;
-  accent-color: var(--hot);
-  width: 0.9em;
-  height: 0.9em;
-  vertical-align: middle;
-  position: relative;
-  top: -0.08em;
+/* One box for both views (#852, the maintainer's choice of 2026-12-23: the
+   editor's). In Reading it only shows the state, so it is not a control and
+   keeps the page's cursor. The tick is --paper on --hot, the one pair of
+   tokens that clears 3:1 in both themes. */
+.note-body li.task-list-item input[type="checkbox"],
+.live-editor .cm-atomic-task-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-content: center;
+  /* Every length below follows the note's text size, as the editor's do. */
+  font-size: 1.18rem;
+  width: 1.05em;
+  height: 1.05em;
+  margin: 0.14em 0.31em 0 0;
+  vertical-align: top;
+  text-indent: 0;
+  transform: none;
+  border: 1.5px solid var(--muted);
+  border-radius: 0.22em;
+  background: transparent;
+}
+
+.note-body li.task-list-item input[type="checkbox"]::after,
+.live-editor .cm-atomic-task-checkbox::after {
+  content: "";
+  width: 0.26em;
+  height: 0.5em;
+  border: solid var(--paper);
+  border-width: 0 0.12em 0.12em 0;
+  transform: rotate(45deg) translate(-0.03em, -0.04em);
+  opacity: 0;
+}
+
+.note-body li.task-list-item input[type="checkbox"]:checked,
+.live-editor .cm-atomic-task-checkbox:checked {
+  border-color: var(--hot);
+  background: var(--hot);
+}
+
+.note-body li.task-list-item input[type="checkbox"]:checked::after,
+.live-editor .cm-atomic-task-checkbox:checked::after {
+  opacity: 1;
+}
+
+/* Floated, so that the space Markdown leaves after the box takes no room. */
+.note-body li.task-list-item input[type="checkbox"] {
+  float: left;
+}
+
+.note-body ul > li.task-list-item > input[type="checkbox"],
+.note-body ul > li.task-list-item > p > input[type="checkbox"],
+.note-body ul > li.task-list-item > .task-done > input[type="checkbox"] {
+  margin-left: calc(-1 * var(--task-inset));
+}
+
+/* A line of the note's own text is taller than a list's. */
+.note-body li.task-list-item > p > input[type="checkbox"],
+.live-editor .live-editor-item-loose .cm-atomic-task-checkbox {
+  margin-top: 0.28em;
+}
+
+/* A done task's own words, and not those of the items under it. */
+.note-body .task-done,
+.note-body li.task-list-item > p:has(> input:checked),
+.live-editor .cm-line.live-editor-task-done {
+  color: var(--ink);
+  text-decoration: line-through;
+  text-decoration-color: var(--muted);
 }
 
 .note-body ol {
@@ -1495,25 +1563,281 @@
   color: var(--ink);
 }
 
-/* Headings in the note's own faces, as the reading view draws them. */
+/* ── The editor draws the note as the reading view does (#852) ──
+   Type, colours and markers are here and repeat the `.note-body` rules above.
+   Spacing and indents depend on what stands next to what, so `readingLook.ts`
+   works them out, from the same margins, and sets them on each line. */
+
+/* The reading view breaks its lines where they are full. */
+.live-editor .live-editor-host .cm-content {
+  text-wrap: wrap;
+}
+
+/* The empty line between two blocks, as tall as the margin Reading has there.
+   Its caret keeps the text's height. */
+.live-editor .cm-line.live-editor-gap {
+  height: var(--gap);
+  line-height: var(--gap);
+}
+
+/* Headings in the note's own faces. The line that holds the caret shows its
+   letters as typed, so the typist sees the string being written. */
+.live-editor .cm-line:is(.cm-atomic-h1, .cm-atomic-h2, .cm-atomic-h3),
+.live-editor .cm-line:is(.cm-atomic-h4, .cm-atomic-h5, .cm-atomic-h6) {
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 1.45;
+}
 .live-editor .cm-line.cm-atomic-h1 {
   font-family: var(--font-display);
   font-variation-settings:
     "wdth" 88,
     "wght" 700;
+  font-size: 1.7rem;
+  text-transform: uppercase;
   letter-spacing: -0.012em;
 }
 .live-editor .cm-line.cm-atomic-h2 {
   font-family: var(--font-serif);
   font-style: italic;
   font-weight: 500;
+  font-size: 1.45rem;
+  line-height: 1.18;
+  letter-spacing: -0.012em;
 }
-.live-editor .cm-line.cm-atomic-h3,
-.live-editor .cm-line.cm-atomic-h4 {
+.live-editor .cm-line.cm-atomic-h3 {
   font-family: var(--font-display);
   font-variation-settings:
     "wdth" 92,
     "wght" 600;
+  font-weight: 700;
+  font-size: 0.95rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.live-editor .cm-line.cm-atomic-h4 {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1.08rem;
+  letter-spacing: -0.01em;
+}
+.live-editor .cm-line.cm-atomic-h5 {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+.live-editor .cm-line.cm-atomic-h6 {
+  font-family: var(--font-display);
+  font-variation-settings:
+    "wdth" 96,
+    "wght" 500;
+  font-weight: 700;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  color: var(--tertiary);
+}
+.live-editor .cm-focused .cm-line.cm-activeLine {
+  text-transform: none;
+}
+/* CodeMirror stands an empty image, as tall as the text, beside what it hides.
+   From the top of the letters down it reaches under a heading's short line and
+   makes it taller. */
+.live-editor
+  .cm-line:is(.cm-atomic-h1, .cm-atomic-h2, .cm-atomic-h3)
+  .cm-widgetBuffer,
+.live-editor
+  .cm-line:is(.cm-atomic-h4, .cm-atomic-h5, .cm-atomic-h6)
+  .cm-widgetBuffer {
+  vertical-align: middle;
+}
+/* The library's highlighter makes every heading bold on a span of its own. */
+.live-editor
+  .cm-line:is(.cm-atomic-h1, .cm-atomic-h2, .cm-atomic-h3)
+  span:not(.cm-atomic-strong),
+.live-editor
+  .cm-line:is(.cm-atomic-h4, .cm-atomic-h5, .cm-atomic-h6)
+  span:not(.cm-atomic-strong) {
+  font-weight: inherit;
+}
+.live-editor .cm-atomic-strike,
+.live-editor .cm-atomic-strike * {
+  color: inherit;
+}
+.live-editor .cm-atomic-strong {
+  font-weight: 600;
+}
+.live-editor .cm-atomic-strong * {
+  font-weight: inherit;
+}
+
+/* A list item's lines, and any other line inside a list or a quote. The
+   library indents list lines inline, hence the `!important`. */
+.live-editor .cm-line.live-editor-inset {
+  padding-left: var(--inset) !important;
+  text-indent: 0 !important;
+}
+.live-editor .cm-line.live-editor-marked {
+  text-indent: calc(-1 * var(--marker)) !important;
+}
+.live-editor .cm-line.live-editor-item {
+  font-family: var(--font-sans);
+  font-size: 1.02rem;
+  line-height: 1.55;
+}
+
+/* The marker fills the room its item leaves for it. */
+.live-editor .cm-line.live-editor-marked .cm-atomic-list-marker {
+  text-indent: 0;
+}
+.live-editor .live-editor-marked .cm-atomic-bullet {
+  position: relative;
+  width: var(--marker);
+  margin: 0;
+  vertical-align: top;
+  font-family: var(--font-sans);
+  font-size: 1.02rem;
+  line-height: 1.55;
+  color: transparent;
+}
+.live-editor .live-editor-marked .cm-atomic-bullet::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.72em;
+  width: 0.7rem;
+  height: 1px;
+  background: var(--hot);
+}
+.live-editor .live-editor-dash-short .cm-atomic-bullet::before {
+  width: 0.42rem;
+  background: var(--muted);
+}
+/* Two pixels on a screen with one device pixel to a CSS pixel, for the reason
+   given at the reading view's own rule. */
+@media (max-resolution: 1.4dppx) {
+  .live-editor .live-editor-marked .cm-atomic-bullet::before {
+    height: 2px;
+  }
+}
+.live-editor .live-editor-dot .cm-atomic-bullet::before {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  top: 0.6em;
+  background: var(--tertiary);
+}
+
+.live-editor
+  .live-editor-marked:is(.live-editor-numbered, .live-editor-roman)
+  .cm-atomic-list-marker:not(.cm-atomic-task-checkbox) {
+  display: inline-flex;
+  justify-content: flex-end;
+  width: calc(var(--marker) - 0.5rem);
+  margin: 0 0.5rem 0 0;
+  vertical-align: top;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: calc(1.02rem * 1.55);
+  color: var(--hot);
+}
+.live-editor .live-editor-marked.live-editor-roman .cm-atomic-list-marker {
+  color: var(--muted);
+}
+.live-editor .cm-line.live-editor-marked .cm-atomic-list-marker * {
+  color: inherit;
+}
+/* A number that Reading draws otherwise than it is written, such as the `a.`
+   of a nested list. The caret's line shows what is written. */
+.live-editor .live-editor-number .cm-atomic-list-marker::before {
+  content: var(--number);
+}
+.live-editor .live-editor-number .cm-atomic-list-marker > * {
+  display: none;
+}
+.live-editor
+  .cm-focused
+  .cm-activeLine
+  .live-editor-number
+  .cm-atomic-list-marker::before {
+  content: none;
+}
+.live-editor
+  .cm-focused
+  .cm-activeLine
+  .live-editor-number
+  .cm-atomic-list-marker
+  > * {
+  display: inline;
+}
+
+/* A quote. Its bars come from `readingLook.ts`, one for each quote the line
+   stands in. The highlighter gives quoted text the library's muted colour. */
+.live-editor .cm-line.live-editor-quote {
+  --atomic-editor-fg-muted: var(--ink);
+  border-left: 0;
+  font-style: italic;
+  color: var(--ink);
+}
+
+/* A divider: the caret's line shows its `---`, on the same height, which is
+   `RULE_SPARE_PX` more than Reading's in `readingLook.ts`. */
+.live-editor .cm-line.cm-atomic-hr {
+  height: 14px;
+  line-height: 14px;
+}
+
+/* Tables, in the reading view's frame. The empty lines around one hold the
+   space, so the frame can be the scrolling box itself. */
+.live-editor .cm-atomic-table {
+  padding: 0;
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+}
+.live-editor .cm-atomic-table table {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.live-editor .cm-atomic-table th,
+.live-editor .cm-atomic-table td {
+  min-width: 0;
+  padding: 0.55rem 0.7rem 0.55rem 0;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.live-editor .cm-atomic-table th {
+  border-bottom-color: var(--rule-strong);
+  background: transparent;
+  font-weight: 600;
+}
+.live-editor .cm-atomic-table :is(th, td):first-child {
+  padding-left: 0.7rem;
+}
+.live-editor .cm-atomic-table tr:last-child td {
+  border-bottom: 0;
+}
+.live-editor .cm-atomic-table-cell-source {
+  white-space: pre;
+}
+
+/* A wikilink in a cell (`tableLinks.ts`): only its text shows, and all of it
+   while the cell is being typed in. */
+.live-editor .live-editor-cell-link-syntax {
+  display: none;
+}
+.live-editor .cm-atomic-table-cell-source:focus .live-editor-cell-link-syntax {
+  display: inline;
+}
+.live-editor .cm-atomic-table-cell-source:focus .live-editor-cell-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: text;
 }
 
 /* An image drawn under the line that embeds it. */
@@ -2014,6 +2338,12 @@
   z-index: 1;
 }
 
+/* Reading alone shows the hint. It must not make the row taller, or the note
+   moves when the view changes (#852). */
+.note-view-switch .shortcut-hint {
+  margin-block: -0.25rem;
+}
+
 /* A phone's stand-in for the top bar's breadcrumb, in the same type. */
 .note-page-place {
   margin: 0 0 0.45rem;
@@ -2109,25 +2439,41 @@
   text-underline-offset: 0.2em;
 }
 
+/* The arrow that opens a Markdown link to a note. The library's icon is for
+   addresses outside the Vault; this one is Material Symbols Sharp's
+   `arrow_forward`, in the link's own ink. */
+.live-editor .live-editor-note-link .cm-atomic-link::after,
+.live-editor .live-editor-note-link .cm-atomic-link-icon {
+  background-color: var(--ink);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M647-440H160v-80h487L423-744l57-56 320 320-320 320-57-56 224-224Z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M647-440H160v-80h487L423-744l57-56 320 320-320 320-57-56 224-224Z'/%3E%3C/svg%3E");
+}
+
+/* The editor opens neither a file nor a heading, so these have no arrow. */
+.live-editor .live-editor-inert-link .cm-atomic-link::after,
+.live-editor .live-editor-inert-link .cm-atomic-link-icon {
+  display: none;
+}
+
 .live-editor .cm-atomic-wiki-link-missing,
 .live-editor .cm-atomic-wiki-link-unresolved,
 .live-editor .live-editor-missing-link .cm-atomic-link,
 .live-editor .live-editor-missing-link .cm-atomic-wiki-link,
 .live-editor .cm-atomic-wiki-link-missing:hover,
 .live-editor .cm-atomic-wiki-link-unresolved:hover {
-  color: var(--muted);
-  text-decoration-style: dotted;
+  color: var(--err-fg);
+  text-decoration-style: dashed;
   text-decoration-color: currentColor;
   text-decoration-thickness: 1px;
 }
 
 /* The highlighter colours a Markdown link's text in a span of its own, inside
-   the link; a missing one takes the muted ink there and on its arrow. */
-.live-editor .live-editor-missing-link .cm-atomic-link * {
+   the link. */
+.live-editor .cm-atomic-link * {
   color: inherit;
 }
 
 .live-editor .live-editor-missing-link .cm-atomic-link::after,
 .live-editor .live-editor-missing-link .cm-atomic-link-icon {
-  background-color: var(--muted);
+  background-color: var(--err-fg);
 }

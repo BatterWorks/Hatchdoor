@@ -1,0 +1,681 @@
+// Writes a table cell's edit as the change that was made, and nothing else
+// (#852).
+//
+// The table widget of `@atomic-editor/editor` answers every key by writing
+// the whole table again from its cells. The column alignment in `:---:`, the
+// padding and the escapes went with it, and a cell that had fallen behind the
+// note put its old text back. Here the widget still draws, but its writes are
+// dropped (`widgetWrites`) and it is not told of an edit: `CellWriter` writes
+// the one cell that changed, then has the widget draw it from the note. A
+// changed line is used only once it reads back as the same cells with the one
+// edit in it (`lineWithCell`).
+//
+// The widget also trims a cell on every key, so a space typed at its end was
+// gone before the next letter. After such a key the cell is not drawn again:
+// the browser keeps showing the space, and it goes in with the letter that
+// follows.
+//
+// Two more things the widget leaves out are put right on the way: a cell the
+// note has moved on from is drawn again, and columns are aligned as written.
+
+import {
+  Annotation,
+  EditorState,
+  Transaction,
+  type ChangeSpec,
+  type Extension,
+  type Text,
+} from "@codemirror/state";
+import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { ensureSyntaxTree } from "@codemirror/language";
+import type { SyntaxNode, Tree } from "@lezer/common";
+
+import { treeGrew, treeSoFar } from "./focusState";
+
+type Cell = {
+  /** Between the pipes, padding included. */
+  from: number;
+  to: number;
+  /** What is written in it, without the padding. */
+  textFrom: number;
+  text: string;
+};
+
+/** The cells of one table line, split the way the widget splits them. */
+function cellsIn(line: string): Cell[] {
+  let start = line.length - line.trimStart().length;
+  let end = line.trimEnd().length;
+  if (line[start] === "|") {
+    start += 1;
+  }
+  if (end > start && line[end - 1] === "|") {
+    end -= 1;
+  }
+  const cells: Cell[] = [];
+  let from = start;
+  const close = (to: number) => {
+    const raw = line.slice(from, to);
+    cells.push({
+      from,
+      to,
+      textFrom: from + (raw.length - raw.trimStart().length),
+      text: raw.trim(),
+    });
+    from = to + 1;
+  };
+  for (let at = start; at < end; at += 1) {
+    if (line[at] === "\\" && at + 1 < end) {
+      at += 1;
+    } else if (line[at] === "|") {
+      close(at);
+    }
+  }
+  close(end);
+  return cells;
+}
+
+const textsIn = (line: string) => cellsIn(line).map(({ text }) => text);
+
+const sameTexts = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((text, index) => text === b[index]);
+
+/** What would make a line something else than the next row of a table. */
+const STARTS_A_BLOCK =
+  /^\s*(?:\|?\s*$|>|<|[-+*](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|```|~~~|([-_*])\s*(?:\1\s*){2,}$)/;
+
+/** `line` with `text` as the text of its cell `column`, or `null` when no way
+ * of writing it leaves the other cells as they were. `contentFrom` is where
+ * the row starts, after a quote's or a list's mark. */
+export function lineWithCell(
+  line: string,
+  contentFrom: number,
+  column: number,
+  text: string,
+): string | null {
+  const cells = cellsIn(line);
+  const expected = cells.map((cell) => cell.text);
+  while (expected.length < column) {
+    expected.push("");
+  }
+  expected[column] = text;
+
+  const cell = cells[column];
+  const drafts: string[] = [];
+  if (cell) {
+    const around = (from: number, to: number, inserted: string) =>
+      line.slice(0, from) + inserted + line.slice(to);
+    if (cell.text) {
+      drafts.push(
+        around(cell.textFrom, cell.textFrom + cell.text.length, text),
+      );
+    }
+    // A space on either side, for a cell with none that ends in a backslash.
+    drafts.push(around(cell.from, cell.to, text ? ` ${text} ` : "  "));
+  } else {
+    // A row may be shorter than its header; the cells between stay empty.
+    const written = line.trimEnd();
+    const closed = cells[cells.length - 1].to < written.length;
+    const between = " |".repeat(column - cells.length);
+    drafts.push(
+      closed
+        ? `${written}${between} ${text} |`
+        : `${written} |${between} ${text}`,
+    );
+  }
+
+  const mark = line.slice(0, contentFrom);
+  const close = (draft: string) => `${draft.trimEnd()} |`;
+  const open = (draft: string) => `${mark}| ${draft.slice(contentFrom)}`;
+  const reads = (draft: string) =>
+    draft.startsWith(mark) &&
+    sameTexts(textsIn(draft), expected) &&
+    // Without a pipe in front, `> 5` or `- x` would end the table.
+    (column > 0 || !STARTS_A_BLOCK.test(draft.slice(contentFrom)));
+  for (const wrap of [
+    (draft: string) => draft,
+    close,
+    (draft: string) => close(open(draft)),
+    open,
+  ]) {
+    const line = drafts.map(wrap).find(reads);
+    if (line !== undefined) {
+      return line;
+    }
+  }
+  return null;
+}
+
+const ESCAPED = /^\\[!-/:-@[-`{-~]/;
+const LINK = /^\[[^\]\n]+\]\(([^\s)"'\n]+)\)/;
+const SPACES = /^\s+/;
+
+type Shown = { char: string; from: number; to: number };
+
+/**
+ * The characters a cell shows for its source, each with the source it stands
+ * for: the widget leaves out the backslash of an escape, except in a link's
+ * address, and draws a run of spaces as one.
+ */
+function shownIn(source: string): Shown[] {
+  const shown: Shown[] = [];
+  let addressFrom = -1;
+  let addressTo = -1;
+  for (let at = 0; at < source.length;) {
+    const rest = source.slice(at);
+    const link = LINK.exec(rest);
+    if (link && at >= addressTo) {
+      addressTo = at + link[0].length - 1;
+      addressFrom = addressTo - link[1].length;
+    }
+    const inAddress = at >= addressFrom && at < addressTo;
+    const spaces = SPACES.exec(rest)?.[0].length ?? 0;
+    const length = spaces || (!inAddress && ESCAPED.test(rest) ? 2 : 1);
+    shown.push({
+      char: spaces ? " " : source[at + length - 1],
+      from: at,
+      to: at + length,
+    });
+    at += length;
+  }
+  return shown;
+}
+
+/**
+ * The same for a cell whose escapes the widget did not all take out, as in
+ * `_a\\_b_`: a backslash that is missing goes with the character after it.
+ * `null` when the cell shows something else than its source.
+ */
+function matchShown(source: string, shownText: string): Shown[] | null {
+  const shown: Shown[] = [];
+  let from = 0;
+  for (const char of shownText.split("")) {
+    let at = from;
+    while (source[at] === "\\" && char !== "\\") {
+      at += 1;
+    }
+    const length = SPACES.exec(source.slice(at))?.[0].length ?? 1;
+    if (source[at] !== char && !(char === " " && /\s/.test(source[at] ?? ""))) {
+      return null;
+    }
+    shown.push({ char, from, to: at + length });
+    from = at + length;
+  }
+  return /^\\*$/.test(source.slice(from)) ? shown : null;
+}
+
+/** What stands for each character of `shownText`, a cell's text as drawn. */
+function readShown(source: string, shownText: string): Shown[] | null {
+  const shown = shownIn(source);
+  return shown.map(({ char }) => char).join("") === shownText
+    ? shown
+    : matchShown(source, shownText);
+}
+
+/** Whether the character a cell shows at `index` is written as an escape. */
+export function escapedAt(
+  source: string,
+  shownText: string,
+  index: number,
+): boolean {
+  const flat = (text: string) => text.replace(/\s+/g, " ").trimStart();
+  const at = readShown(source, flat(shownText).trimEnd())?.[
+    flat(shownText.slice(0, index)).length
+  ];
+  return at !== undefined && at.char !== " " && at.to - at.from > 1;
+}
+
+/** `text` with a backslash before each pipe that would end the cell. */
+function escapePipes(text: string): string {
+  return text.replace(/\\[\s\S]|\|/g, (part) => (part === "|" ? "\\|" : part));
+}
+
+/** How many characters two texts share at the start, and then at the end. */
+function shared(a: string[], b: string[]): { head: number; tail: number } {
+  const most = Math.min(a.length, b.length);
+  let head = 0;
+  while (head < most && a[head] === b[head]) {
+    head += 1;
+  }
+  let tail = 0;
+  while (
+    tail < most - head &&
+    a[a.length - 1 - tail] === b[b.length - 1 - tail]
+  ) {
+    tail += 1;
+  }
+  return { head, tail };
+}
+
+/**
+ * The source of a cell that held `source` and showed `before`, now that it
+ * shows `after`. What the edit did not touch keeps its escapes. A cell that
+ * showed something else than its source stands for is taken as it is typed.
+ */
+export function typedInto(
+  source: string,
+  before: string,
+  after: string,
+): string {
+  const shown = readShown(source, before);
+  if (!shown) {
+    return escapePipes(after);
+  }
+  const chars = shown.map(({ char }) => char);
+  const typed = after.split("");
+  const { head, tail } = shared(chars, typed);
+  const from = shown[head]?.from ?? source.length;
+  const to =
+    shown.length > head + tail ? shown[shown.length - 1 - tail].to : from;
+  const inserted = typed.slice(head, typed.length - tail).join("");
+  return escapePipes(source.slice(0, from) + inserted + source.slice(to));
+}
+
+type Row = {
+  /** The line of the note, and where the row starts in it. */
+  line: { from: number; text: string };
+  contentFrom: number;
+};
+
+/** The table's header, then its rows. */
+function rowsOf(doc: Text, table: SyntaxNode): Row[] {
+  return [
+    ...table.getChildren("TableHeader"),
+    ...table.getChildren("TableRow"),
+  ].map((row) => {
+    const line = doc.lineAt(row.from);
+    return { line, contentFrom: row.from - line.from };
+  });
+}
+
+function alignmentsOf(doc: Text, table: SyntaxNode): string[] {
+  const delimiter = table.getChild("TableDelimiter");
+  return delimiter
+    ? textsIn(doc.lineAt(delimiter.from).text).map((dashes) =>
+        dashes.endsWith(":")
+          ? dashes.startsWith(":")
+            ? "center"
+            : "right"
+          : "",
+      )
+    : [];
+}
+
+/** The table that starts on the line at `pos`. */
+function tableAt(
+  state: EditorState,
+  pos: number,
+  tree: Tree = treeSoFar(state),
+): SyntaxNode | null {
+  const line = state.doc.lineAt(pos);
+  let table: SyntaxNode | null = null;
+  tree.iterate({
+    from: line.from,
+    to: line.to,
+    enter: (node) => {
+      if (node.name === "Table" && node.from >= line.from) {
+        table ??= node.node;
+      }
+    },
+  });
+  return table;
+}
+
+/** Marks the changes made here, which `widgetWrites` lets through. */
+const cellWrite = Annotation.define<boolean>();
+
+/** The lines the widget writes for a whole table, and the table. */
+function wholeTableWrite(
+  tr: Transaction,
+): { table: SyntaxNode; lines: string[] } | null {
+  const writes: Array<{ from: number; to: number; text: string }> = [];
+  tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    writes.push({ from, to, text: inserted.toString() });
+  });
+  const lines = writes[0]?.text.split("\n") ?? [];
+  if (writes.length !== 1 || !/^\|(?: --- \|)+$/.test(lines[1] ?? "")) {
+    return null;
+  }
+  const table = tableAt(tr.startState, writes[0].from);
+  return table?.from === writes[0].from && table.to === writes[0].to
+    ? { table, lines }
+    : null;
+}
+
+/** Tab or Enter in the last cell adds an empty row: that row alone, or `null`
+ * when the widget wrote something else. */
+function addedRow(
+  doc: Text,
+  table: SyntaxNode,
+  lines: string[],
+): ChangeSpec | null {
+  const rows = rowsOf(doc, table);
+  const written = lines.filter((_line, index) => index !== 1);
+  const added = written.pop();
+  if (
+    !added ||
+    !/^\|(?: {2}\|)+$/.test(added) ||
+    written.length !== rows.length
+  ) {
+    return null;
+  }
+  const same = rows.every(({ line }, index) => {
+    const next = textsIn(written[index]);
+    const texts = textsIn(line.text);
+    return next.every((text, column) => text === (texts[column] ?? ""));
+  });
+  return same ? { from: doc.lineAt(table.to).to, insert: `\n${added}` } : null;
+}
+
+const widgetWrites = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(cellWrite)) {
+    return tr;
+  }
+  const write = wholeTableWrite(tr);
+  if (!write) {
+    return tr;
+  }
+  // How the widget marks a cell's edit. `CellWriter` writes those.
+  if (tr.isUserEvent("input.type")) {
+    return [];
+  }
+  // It marks an added row with nothing; a note loaded again has its own mark.
+  if (tr.annotation(Transaction.userEvent)) {
+    return tr;
+  }
+  const changes = addedRow(tr.startState.doc, write.table, write.lines);
+  return changes ? { changes } : tr;
+});
+
+const CELL_SOURCE = ".cm-atomic-table-cell-source";
+/** Spaces the widget would take away as they are typed. */
+const LOOSE_SPACES = /^\s|\s$|\s\s/;
+
+/** What a cell shows, as the widget reads it. */
+const textOf = (source: HTMLElement) =>
+  (source.textContent ?? "").replace(/\s+/g, " ").trim();
+
+/** How far into a cell's text the caret is, or `null` when it is elsewhere. */
+function caretIn(source: HTMLElement): number | null {
+  const selection = window.getSelection();
+  if (!selection?.focusNode || !source.contains(selection.focusNode)) {
+    return null;
+  }
+  const range = document.createRange();
+  range.selectNodeContents(source);
+  range.setEnd(selection.focusNode, selection.focusOffset);
+  return range.toString().length;
+}
+
+function putCaret(source: HTMLElement, offset: number): void {
+  const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT);
+  let left = Math.min(offset, source.textContent?.length ?? 0);
+  let node: Node = source;
+  while (walker.nextNode()) {
+    node = walker.currentNode;
+    const { length } = node as globalThis.Text;
+    if (left <= length) {
+      break;
+    }
+    left -= length;
+  }
+  window.getSelection()?.collapse(node, left);
+}
+
+class CellWriter {
+  readonly view: EditorView;
+  /** What each cell shows for what the note has. */
+  readonly shown = new WeakMap<HTMLElement, string>();
+  /** Cells showing a loose space that the note does not have. */
+  readonly loose = new Set<HTMLElement>();
+  composing: HTMLElement | null = null;
+  drawing = false;
+  destroyed = false;
+
+  constructor(view: EditorView) {
+    this.view = view;
+    const { contentDOM } = view;
+    contentDOM.addEventListener("focusout", this.onFocusOut);
+    contentDOM.addEventListener("compositionstart", this.onCompositionStart);
+    // Capturing, to come before the widget's own listeners on the cell.
+    contentDOM.addEventListener("input", this.onEdit, true);
+    contentDOM.addEventListener("compositionend", this.onEdit, true);
+    contentDOM.addEventListener("paste", this.onPaste, true);
+    queueMicrotask(this.catchUp);
+  }
+
+  onFocusOut = (event: Event) => {
+    const source = sourceOf(event);
+    if (source && this.loose.has(source)) {
+      queueMicrotask(this.catchUp);
+    }
+  };
+
+  onCompositionStart = (event: Event) => {
+    this.composing = sourceOf(event);
+  };
+
+  onEdit = (event: Event) => {
+    if (this.drawing) {
+      return;
+    }
+    if (event.type === "compositionend") {
+      // Wherever it ends: the cell may be gone by then.
+      this.composing = null;
+    }
+    const source = sourceOf(event);
+    if (!source) {
+      return;
+    }
+    event.stopImmediatePropagation();
+    if (this.composing === source || (event as InputEvent).isComposing) {
+      // The word is written once it is composed.
+      return;
+    }
+    this.write(source);
+  };
+
+  /** Paste as one line of plain text, as the widget does. */
+  onPaste = (event: ClipboardEvent) => {
+    const source = sourceOf(event);
+    if (!source) {
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const text = (event.clipboardData?.getData("text/plain") ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const selection = window.getSelection();
+    if (!text || !selection?.rangeCount || caretIn(source) === null) {
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    range.insertNode(document.createTextNode(text));
+    range.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    this.write(source);
+  };
+
+  /** Write what a cell shows into the note, and draw it from there. */
+  write(source: HTMLElement) {
+    const cell = source.parentElement;
+    const row = this.rowOf(source);
+    if (!cell || !row) {
+      return;
+    }
+    const { line, contentFrom, column } = row;
+    const old = textsIn(line.text)[column] ?? "";
+    if (cell.dataset.raw !== old) {
+      // The note changed under a word being composed. It is not the cell the
+      // word was meant for, so the note stays as it is.
+      this.draw(source, old);
+      return;
+    }
+    const typed = textOf(source);
+    const before =
+      this.shown.get(source) ??
+      shownIn(old)
+        .map(({ char }) => char)
+        .join("");
+    const text = typedInto(old, before, typed);
+    const next =
+      text === old
+        ? line.text
+        : lineWithCell(line.text, contentFrom, column, text);
+    if (next === null) {
+      // Nowhere to write it: the cell goes back to what the note says.
+      this.draw(source, old);
+      return;
+    }
+    cell.dataset.raw = text;
+    this.shown.set(source, typed);
+    if (LOOSE_SPACES.test(source.textContent ?? "")) {
+      this.loose.add(source);
+    } else {
+      const caret = caretIn(source);
+      const length = source.textContent?.length ?? 0;
+      this.draw(source, text, caret === null ? undefined : length - caret);
+    }
+    if (next === line.text) {
+      return;
+    }
+    const { head, tail: same } = shared(line.text.split(""), next.split(""));
+    // An insertion at the very start of the table falls outside its widget,
+    // which is then built anew without the caret. A replacement does not.
+    const tail = head === 0 ? Math.min(same, line.text.length - 1) : same;
+    this.view.dispatch({
+      changes: {
+        from: line.from + head,
+        to: line.from + line.text.length - tail,
+        insert: next.slice(head, next.length - tail),
+      },
+      userEvent: "input.type",
+      annotations: cellWrite.of(true),
+    });
+  }
+
+  rowOf(source: HTMLElement): (Row & { column: number }) | null {
+    const cell = source.parentElement;
+    const wrap = source.closest<HTMLElement>(".cm-atomic-table");
+    const tr = source.closest("tr");
+    if (!cell || !wrap || !tr || !this.view.contentDOM.contains(wrap)) {
+      return null;
+    }
+    const { state } = this.view;
+    const pos = this.view.posAtDOM(wrap);
+    // An edit is not to be lost because the parser is not that far yet.
+    const tree = ensureSyntaxTree(state, state.doc.lineAt(pos).to, 1000);
+    const table = tableAt(state, pos, tree ?? undefined);
+    const row =
+      table &&
+      rowsOf(state.doc, table)[[...wrap.querySelectorAll("tr")].indexOf(tr)];
+    return row ? { ...row, column: [...tr.children].indexOf(cell) } : null;
+  }
+
+  update(update: ViewUpdate) {
+    if (
+      update.docChanged ||
+      update.viewportChanged ||
+      update.transactions.some(treeGrew)
+    ) {
+      // The tables are drawn after this returns.
+      queueMicrotask(this.catchUp);
+    }
+  }
+
+  /** Bring the drawn tables up to the note. The widget keeps its cells while
+   * the table has the same number of them, so an undo, or a change made
+   * elsewhere, left the old text on screen. */
+  catchUp = () => {
+    if (this.destroyed) {
+      return;
+    }
+    const { state, contentDOM } = this.view;
+    for (const wrap of contentDOM.querySelectorAll<HTMLElement>(
+      ".cm-atomic-table",
+    )) {
+      const table = tableAt(state, this.view.posAtDOM(wrap));
+      const trs = wrap.querySelectorAll("tr");
+      const rows = table ? rowsOf(state.doc, table) : [];
+      if (!table || rows.length !== trs.length) {
+        continue;
+      }
+      const alignments = alignmentsOf(state.doc, table);
+      trs.forEach((tr, index) => {
+        const texts = textsIn(rows[index].line.text);
+        [...tr.children].forEach((cell, column) => {
+          if (cell instanceof HTMLElement) {
+            cell.style.textAlign = alignments[column] ?? "";
+            this.refresh(cell, texts[column] ?? "");
+          }
+        });
+      });
+    }
+  };
+
+  refresh(cell: HTMLElement, text: string) {
+    const source = cell.querySelector<HTMLElement>(CELL_SOURCE);
+    if (!source || source === this.composing) {
+      return;
+    }
+    if (!this.shown.has(source)) {
+      this.shown.set(source, textOf(source));
+    }
+    const left = this.loose.has(source) && source !== document.activeElement;
+    if (cell.dataset.raw !== text || left) {
+      this.draw(source, text);
+    }
+  }
+
+  /** Have the widget draw a cell, with the caret as far from the end as
+   * `afterCaret` says, or else where it was. */
+  draw(source: HTMLElement, text: string, afterCaret?: number) {
+    const caret = caretIn(source);
+    source.textContent = text;
+    // The one event on which the widget draws a cell whatever its state.
+    this.drawing = true;
+    source.dispatchEvent(new CompositionEvent("compositionend"));
+    this.drawing = false;
+    source.parentElement!.dataset.raw = text;
+    this.loose.delete(source);
+    this.shown.set(source, textOf(source));
+    if (caret === null) {
+      return;
+    }
+    if (source !== document.activeElement) {
+      // The widget put the caret back in a cell that was left.
+      window.getSelection()?.removeAllRanges();
+      return;
+    }
+    const length = source.textContent?.length ?? 0;
+    putCaret(
+      source,
+      afterCaret === undefined ? caret : Math.max(0, length - afterCaret),
+    );
+    // On which the widget shows the marks around the caret.
+    source.dispatchEvent(new MouseEvent("mouseup"));
+  }
+
+  destroy() {
+    this.destroyed = true;
+    const { contentDOM } = this.view;
+    contentDOM.removeEventListener("focusout", this.onFocusOut);
+    contentDOM.removeEventListener("compositionstart", this.onCompositionStart);
+    contentDOM.removeEventListener("input", this.onEdit, true);
+    contentDOM.removeEventListener("compositionend", this.onEdit, true);
+    contentDOM.removeEventListener("paste", this.onPaste, true);
+  }
+}
+
+function sourceOf(event: Event): HTMLElement | null {
+  return event.target instanceof Element
+    ? event.target.closest<HTMLElement>(CELL_SOURCE)
+    : null;
+}
+
+export const tableCells: Extension = [
+  widgetWrites,
+  ViewPlugin.fromClass(CellWriter),
+];

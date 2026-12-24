@@ -72,9 +72,13 @@ import { linkDestination, missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
 import { paneOf, readPlace, returnToPlace, type EditorPlace } from "./place";
+import { readingLook } from "./readingLook";
 import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
+import { tableCells } from "./tableCells";
+import { tableLinks } from "./tableLinks";
 import { WidgetPortals } from "./WidgetPortals";
 import { createPortalRegistry } from "./widgetPortals";
+import { wikilinkSyntax } from "./wikilinkSyntax";
 
 export type LiveEditorHandle = {
   focus: () => void;
@@ -289,7 +293,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               close: "Close",
             }),
             // GitHub-flavored, to match the reading view's remark-gfm.
-            markdown({ base: markdownLanguage, extensions: highlightMarkdown }),
+            markdown({
+              base: markdownLanguage,
+              extensions: [highlightMarkdown, wikilinkSyntax],
+            }),
             markdownLanguage.data.of({
               closeBrackets: {
                 brackets: ["(", "[", "{", "'", '"', "*", "_", "`"],
@@ -326,7 +333,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               (note) => propsRef.current.formatNoteLink(note),
             ),
             tables({ onLinkClick: openLink }),
+            tableCells,
+            tableLinks({
+              resolveNote: (target) => propsRef.current.resolveNote(target),
+              onOpen: (target) =>
+                propsRef.current.onOpenNote({ form: "wikilink", target }),
+            }),
             inlinePreview({ onLinkClick: openLink }),
+            readingLook,
             wikilinksRef.current.of(noteWikilinks(propsRef)),
             missingNoteLinks(
               (link) => propsRef.current.isMissingNote?.(link) ?? false,

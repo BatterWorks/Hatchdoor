@@ -364,7 +364,7 @@ describe("a missing link in Editing (#851)", () => {
       [...document.querySelectorAll(".live-editor-missing-link")].map(
         (mark) => mark.textContent,
       ),
-    ).toEqual(["[Gone|d]"]);
+    ).toEqual(["[[Gone|d]]"]);
   });
 
   it("marks a missing Markdown link in a table cell", async () => {
