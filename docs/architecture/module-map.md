@@ -6212,11 +6212,12 @@ which the page accepts as its own note's new path without asking, once, and
 then replaces out of the history entry. The explorer tree is not asked: it
 serves the index snapshot, which can lag a new note by minutes. Because the
 route reuses the page, a key change also writes any debounced draft out at
-once, inline draft recovery waits for the read made under the new key, the
-draft writer's target stays on the note left until that read lands, because the
-editor going away commits its last text while the address already names the next
-note's Vault (#901), and autosave is resumed, so a save refused on one note does not leave the next
-unsaved. `NotePage`'s
+once, inline draft recovery waits for the read made under the new key, and
+autosave is resumed, so a save refused on one note does not leave the next
+unsaved. The editor going away commits its last text while the address already
+names the next note (#901). The draft writer's target therefore stays on the
+note left for as long as the page still holds it, and autosave's `noteId` moves
+only with the visit. `NotePage`'s
 `Vault` property row (`NoteProperties`'s `vaultName`, above) is a name only
 — it carries no condition slot, so #152's demo-mode amber clamp has nothing
 to touch there. `handleSave`'s catch and the live editor's `onUploadError`

@@ -23,13 +23,21 @@ type File = { content: string; hash: string };
 /** Notes on disk by `<vault>/<slug>`, each at `<slug>.md` in its Vault. A
  * write is checked against the hash on disk, as the server does. */
 function serve(files: Record<string, File>) {
-  const server = { files, refuseWrites: false };
+  const server = {
+    files,
+    refuseWrites: false,
+    /** Awaited before a write is applied, reads answering meanwhile. */
+    beforeWrite: undefined as Promise<void> | undefined,
+    writes: 0,
+  };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const [, vaultId, slug] =
       /\/vaults\/([^/]+)\/notes\/([^/?]+)$/.exec(url) ?? [];
     const file = files[`${vaultId}/${slug}`];
     if (file && init?.method === "PUT") {
+      server.writes += 1;
+      await server.beforeWrite;
       if (server.refuseWrites) {
         return json({ code: "vault_unavailable", message: "Unavailable" }, 503);
       }
@@ -135,35 +143,41 @@ afterEach(() => {
 describe("leaving a note with the caret still in it (#901)", () => {
   // The same text in both files is the worst case: a draft filed under the
   // wrong one would match its version and be saved into it.
-  const twoVaults = () => ({
+  const notes = () => ({
     "vault-a/README": { content: "The same text.\n", hash: "same" },
     "vault-b/README": { content: "The same text.\n", hash: "same" },
+    "vault-b/Other": { content: "The same text.\n", hash: "same" },
   });
 
   it.each([
-    ["Back", "vault-a/README", "vault-b/README"],
-    ["Forward", "vault-b/README", "vault-a/README"],
+    ["the other Vault's note on Back", "vault-a/README", "vault-b/README"],
+    ["the other Vault's note on Forward", "vault-b/README", "vault-a/README"],
+    ["another note of the Vault on Back", "vault-b/Other", "vault-b/README"],
+    ["another note of the Vault on Forward", "vault-b/README", "vault-b/Other"],
   ])(
-    "keeps the text out of the other Vault's note on %s",
-    async (way, first, second) => {
-      const server = serve(twoVaults());
+    "saves the text where it was typed, not in %s",
+    async (_, first, second) => {
+      const forward = first === "vault-b/README";
+      const other = forward ? second : first;
+      const [otherVault, otherSlug] = other.split("/");
+      const server = serve(notes());
       const router = openBoth(first, second);
-      if (way === "Forward") {
+      if (forward) {
         await editor();
         await act(() => router.navigate(-1));
       }
       await typeWithTheCaretIn(TYPED);
-      await act(() => router.navigate(way === "Back" ? -1 : 1));
+      await act(() => router.navigate(forward ? 1 : -1));
 
       await waitFor(() =>
         expect(server.files["vault-b/README"].content).toBe(TYPED),
       );
       expect(await editor()).toHaveTextContent("The same text.");
-      expect(loadNoteDraft("vault-a", "README.md")).toBeNull();
+      expect(loadNoteDraft(otherVault, `${otherSlug}.md`)).toBeNull();
       expect(loadNoteDraft("vault-b", "README.md")).toBeNull();
       expect(screen.queryByText(HELD)).not.toBeInTheDocument();
       expect(screen.queryByText(RESTORED)).not.toBeInTheDocument();
-      expect(server.files["vault-a/README"].content).toBe("The same text.\n");
+      expect(server.files[other].content).toBe("The same text.\n");
     },
   );
 
@@ -173,10 +187,7 @@ describe("leaving a note with the caret still in it (#901)", () => {
   ])(
     "finds the text again on returning from %s when its save failed",
     async (_where, other, otherVault, otherPath) => {
-      const server = serve({
-        ...twoVaults(),
-        "vault-b/Other": { content: "The same text.\n", hash: "same" },
-      });
+      const server = serve(notes());
       server.refuseWrites = true;
       const router = openBoth(other, "vault-b/README");
       await typeWithTheCaretIn(TYPED);
@@ -197,21 +208,34 @@ describe("leaving a note with the caret still in it (#901)", () => {
     },
   );
 
-  it("saves the text and leaves no draft on a move within the Vault", async () => {
-    const server = serve({
-      "vault-b/Other": { content: "The same text.\n", hash: "same" },
-      "vault-b/README": { content: "The same text.\n", hash: "same" },
-    });
-    const router = openBoth("vault-b/Other", "vault-b/README");
-    await typeWithTheCaretIn(TYPED);
-    await act(() => router.navigate(-1));
+  // The return reads the note before the save on the way out is applied, and
+  // restores its text. It has to know that save as this note's own, or it
+  // sends the text again and is refused for its own edit (#803).
+  it.each(["vault-a/README", "vault-b/Other"])(
+    "takes over the save still out on a quick return from %s",
+    async (other) => {
+      const server = serve(notes());
+      let apply = () => {};
+      server.beforeWrite = new Promise((resolve) => (apply = resolve));
+      const router = openBoth(other, "vault-b/README");
+      await typeWithTheCaretIn(TYPED);
+      await act(() => router.navigate(-1));
+      expect(await editor()).toHaveTextContent("The same text.");
+      await act(() => router.navigate(1));
+      expect(await screen.findByText(RESTORED)).toBeInTheDocument();
+      await act(async () => apply());
 
-    await waitFor(() =>
-      expect(server.files["vault-b/README"].content).toBe(TYPED),
-    );
-    expect(await editor()).toHaveTextContent("The same text.");
-    expect(loadNoteDraft("vault-b", "README.md")).toBeNull();
-    expect(loadNoteDraft("vault-b", "Other.md")).toBeNull();
-    expect(server.files["vault-b/Other"].content).toBe("The same text.\n");
-  });
+      await waitFor(() =>
+        expect(server.files["vault-b/README"].content).toBe(TYPED),
+      );
+      await waitFor(() =>
+        expect(loadNoteDraft("vault-b", "README.md")).toBeNull(),
+      );
+      expect(server.writes).toBe(1);
+      expect(
+        screen.queryByText(/This note changed somewhere else/),
+      ).not.toBeInTheDocument();
+      expect(server.files[other].content).toBe("The same text.\n");
+    },
+  );
 });
