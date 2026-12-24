@@ -12,8 +12,9 @@ use super::managed_checkout::ManagedHttpsCredentials;
 use super::message::WriteLedger;
 use super::path_from_bytes;
 use super::sync::{
-    Staging, index_entry, is_only_announced, refresh_vault_index, restore_skip_worktree,
-    seed_index, set_entries, skip_worktree_paths, staging, touches_any, update_index,
+    Staging, index_entry, is_in_place, is_only_announced, refresh_vault_index,
+    restore_skip_worktree, seed_index, set_entries, skip_worktree_paths, stage_path, staging,
+    touches_any, update_index,
 };
 use crate::vault_registry::VaultId;
 
@@ -616,10 +617,11 @@ fn escaped_paths(paths: &[Vec<u8>]) -> Vec<String> {
 
 /// The size of the file on disk at `path` when it is over
 /// [`super::MAX_OBJECT_BYTES`]. A symbolic link is judged by itself, since
-/// Git stores only its target path.
+/// Git stores only its target path, and so is one above `path`.
 fn too_large_on_disk(workdir: &Path, path: &Path) -> Option<u64> {
     std::fs::symlink_metadata(workdir.join(path))
         .ok()
+        .filter(|_| is_in_place(workdir, path))
         .filter(|metadata| metadata.is_file())
         .map(|metadata| metadata.len())
         .filter(|size| *size > super::MAX_OBJECT_BYTES)
@@ -845,15 +847,7 @@ fn stage_vault_drift(
             left_out.unreadable.push(bytes);
             continue;
         }
-        if workdir.join(path).exists() {
-            index
-                .add_path(path)
-                .map_err(|_| ManagedSyncError::Validation)?;
-        } else {
-            index
-                .remove_path(path)
-                .map_err(|_| ManagedSyncError::Validation)?;
-        }
+        stage_path(index, workdir, path).map_err(|_| ManagedSyncError::Validation)?;
         staged.push(vault_path.to_path_buf());
     }
     Ok((staged, left_out))
@@ -1180,7 +1174,9 @@ fn head_tree(repository: &Repository) -> Result<git2::Tree<'_>, ManagedSyncError
 /// file over the size limit can stop the merge here, reported as
 /// [`ManagedSyncError::FileTooLarge`]. When a merge that will conflict has
 /// such a file among its changes, the conflict is returned from here instead:
-/// writing the merge out and undoing it could need the file (#863).
+/// writing the merge out and undoing it could need the file (#863). So is one
+/// between a file and a folder of the same name, which libgit2 may even take for
+/// a clean merge, see [`files_named_like_a_folder`] (#895).
 fn merge_result_tree(
     repository: &Repository,
     local_oid: git2::Oid,
@@ -1206,13 +1202,20 @@ fn merge_result_tree(
                 ManagedSyncError::Validation
             }
         })?;
-    if merged.has_conflicts() {
+    let clashing = files_named_like_a_folder(&merged);
+    if merged.has_conflicts() || !clashing.is_empty() {
         let large = large_files_changed_since_the_split(repository, &local, &remote)
             .map_err(|_| ManagedSyncError::Validation)?;
-        if !large.is_empty() {
-            return Err(ManagedSyncError::Conflict {
-                files: conflict_paths(&mut merged),
-            });
+        if !large.is_empty() || !clashing.is_empty() {
+            let mut files = conflict_paths(&mut merged);
+            files.extend(
+                clashing
+                    .iter()
+                    .map(|path| super::escaped_path(path.as_os_str().as_bytes())),
+            );
+            files.sort();
+            files.dedup();
+            return Err(ManagedSyncError::Conflict { files });
         }
         return remote.tree().map_err(|_| ManagedSyncError::Validation);
     }
@@ -1220,6 +1223,25 @@ fn merge_result_tree(
         .write_tree_to(repository)
         .and_then(|tree| repository.find_tree(tree))
         .map_err(|_| ManagedSyncError::Validation)
+}
+
+/// The files in `merged` that share their name with a folder it holds files
+/// in. The disk cannot hold both. When libgit2 sees the conflict, it writes the
+/// file beside the folder, as `Plans~<commit>`. No index entry names that file,
+/// so [`abort_merge`] cannot tell it from a note. Depending on the other names
+/// in the folder it can also miss the conflict, and one side would then
+/// replace the other.
+fn files_named_like_a_folder(merged: &git2::Index) -> BTreeSet<PathBuf> {
+    let paths = merged
+        .iter()
+        .map(|entry| path_from_bytes(&entry.path).to_path_buf())
+        .collect::<BTreeSet<_>>();
+    paths
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|folder| paths.contains(*folder))
+        .map(Path::to_path_buf)
+        .collect()
 }
 
 /// Whether `oid` is a file over [`super::MAX_OBJECT_BYTES`]. Reads the size
@@ -3301,6 +3323,148 @@ mod tests {
             std::fs::read_to_string(elsewhere.join("x.md")).expect("outside file"),
             "outside\n"
         );
+    }
+
+    /// #895: libgit2 writes one side of such a conflict beside the other, as
+    /// `Plans~<commit>`. Undoing the merge left that file, and the next turn
+    /// committed it as a note and wrote another.
+    #[test]
+    fn a_conflict_between_a_file_and_a_folder_leaves_no_extra_file() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let vault = &config.vault_path;
+        let note = "one\ntwo\nthree\nfour\n";
+        std::fs::write(vault.join("Plans"), note).expect("file");
+        std::fs::create_dir(vault.join("Trips")).expect("folder");
+        std::fs::write(vault.join("Trips/a.md"), note).expect("note");
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("first sync");
+        let edited = "one\ntwo\nthree\nfive\n";
+        remote_commit(root.path(), "vault/Plans", edited, "edit file");
+        remote_commit(root.path(), "vault/Trips/a.md", edited, "edit note");
+        std::fs::remove_file(vault.join("Plans")).expect("remove file");
+        std::fs::create_dir(vault.join("Plans")).expect("folder");
+        std::fs::write(vault.join("Plans/b.md"), "something else\n").expect("note");
+        std::fs::remove_dir_all(vault.join("Trips")).expect("remove folder");
+        std::os::unix::fs::symlink("missing", vault.join("Trips")).expect("link");
+
+        let mut committed = None;
+        for _ in 0..2 {
+            let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("both sides changed");
+
+            assert_conflict_names(&error, &["vault/Plans", "vault/Trips", "vault/Trips/a.md"]);
+            let mut names = std::fs::read_dir(vault)
+                .expect("vault")
+                .map(|entry| entry.expect("entry").file_name())
+                .collect::<Vec<_>>();
+            names.sort();
+            assert_eq!(names, ["Home.md", "Plans", "Trips"]);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            assert_eq!(checkout.state(), git2::RepositoryState::Clean);
+            assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
+            let head = local_head(&config);
+            assert_eq!(*committed.get_or_insert(head), head, "one commit is enough");
+        }
+    }
+
+    /// #895: libgit2 calls this merge clean, since the note both sides had in
+    /// the folder sorts between the two names it compares. Checked out, it
+    /// replaced the link with a folder.
+    #[test]
+    fn a_note_added_to_a_folder_replaced_here_is_a_conflict() {
+        for is_link in [true, false] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let trips = config.vault_path.join("Trips");
+            std::fs::create_dir(&trips).expect("folder");
+            std::fs::write(trips.join("a.md"), "note\n").expect("note");
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("first sync");
+            remote_commit(root.path(), "vault/Trips/new.md", "remote\n", "add note");
+            std::fs::remove_dir_all(&trips).expect("remove folder");
+            if is_link {
+                std::os::unix::fs::symlink("missing", &trips).expect("link");
+            } else {
+                std::fs::write(&trips, "file\n").expect("file");
+            }
+
+            let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("a file and a folder of one name");
+
+            assert_conflict_names(&error, &["vault/Trips"]);
+            let found = std::fs::symlink_metadata(&trips).expect("still there");
+            assert_eq!(found.is_symlink(), is_link);
+            assert!(!found.is_dir());
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            assert_eq!(checkout.state(), git2::RepositoryState::Clean);
+        }
+    }
+
+    /// #895: a file or a link is gone once a folder has its place. The notes of
+    /// a folder are gone once a link has its place, even when the link leads to
+    /// files of the same names. A link with no target is still a link.
+    #[test]
+    fn two_way_commits_files_links_and_folders_that_replace_each_other() {
+        use std::os::unix::fs::symlink;
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let vault = &config.vault_path;
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("link target");
+        std::fs::write(elsewhere.join("a.md"), "outside\n").expect("outside note");
+        std::fs::create_dir(vault.join("moved")).expect("folder");
+        std::fs::write(vault.join("moved/a.md"), "note\n").expect("note");
+        std::fs::write(vault.join("moved/big.bin"), "small\n").expect("file");
+        std::fs::write(vault.join("file"), "file\n").expect("file");
+        symlink(&elsewhere, vault.join("link")).expect("link");
+        symlink("file", vault.join("retargeted")).expect("link");
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("first sync");
+
+        for name in ["file", "link"] {
+            std::fs::remove_file(vault.join(name)).expect("remove");
+            std::fs::create_dir(vault.join(name)).expect("folder");
+            std::fs::write(vault.join(name).join("a.md"), "note\n").expect("note");
+        }
+        std::fs::remove_dir_all(vault.join("moved")).expect("remove folder");
+        symlink(&elsewhere, vault.join("moved")).expect("link");
+        // Over the size limit, and outside the Vault.
+        std::fs::File::create(elsewhere.join("big.bin"))
+            .and_then(|file| file.set_len(super::super::MAX_OBJECT_BYTES + 1))
+            .expect("sparse file");
+        symlink("missing", vault.join("new")).expect("link");
+        std::fs::remove_file(vault.join("retargeted")).expect("remove");
+        symlink("missing", vault.join("retargeted")).expect("link");
+
+        let outcome =
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("second sync");
+
+        assert_eq!(
+            outcome,
+            ManagedSyncOutcome::TwoWaySynchronized {
+                committed: true,
+                integrated: false
+            }
+        );
+        let remote = Repository::open_bare(root.path().join("remote.git")).expect("remote");
+        let head = remote.head().expect("head").peel_to_tree().expect("tree");
+        let folder = head.get_path(Path::new("vault")).expect("vault");
+        let folder = remote.find_tree(folder.id()).expect("vault tree");
+        let at_remote = |path: &str| {
+            let entry = folder.get_path(Path::new(path)).expect(path);
+            let blob = remote.find_blob(entry.id()).expect("blob");
+            let text = String::from_utf8(blob.content().to_vec()).expect("text");
+            (entry.filemode(), text)
+        };
+        let file = |text: &str| (i32::from(git2::FileMode::Blob), text.to_string());
+        let link = |target: &str| (i32::from(git2::FileMode::Link), target.to_string());
+        assert_eq!(folder.len(), 6);
+        assert_eq!(at_remote("Home.md"), file("# Home\n"));
+        assert_eq!(at_remote("file/a.md"), file("note\n"));
+        assert_eq!(at_remote("link/a.md"), file("note\n"));
+        assert_eq!(
+            at_remote("moved"),
+            link(elsewhere.to_str().expect("target"))
+        );
+        assert_eq!(at_remote("new"), link("missing"));
+        assert_eq!(at_remote("retargeted"), link("missing"));
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
     }
 
     #[test]

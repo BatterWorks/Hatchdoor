@@ -3901,7 +3901,15 @@ which compares the index with the commit entry by entry, because libgit2's diff
 leaves out a new file marked `assume-unchanged`. A path announced with `git add
 -N` has nothing staged and gives way to the committed version. An index write
 waits up to two seconds for another Git process's lock and then starts from what
-that process wrote (#894). Both modes'
+that process wrote (#894). Both modes stage a changed path through `stage_path`,
+which goes by what is on disk at the path itself: an ordinary folder there means
+the tracked file is gone, a symbolic link is committed as a link whatever it
+leads to, a named pipe counts as nothing, and a file reached only through a link
+above the path is not there, so nothing outside the Vault is read in. A merge
+that would hold a file and a folder of one name is reported as a conflict from
+memory and never written out: libgit2 would leave an extra file that
+`abort_merge` cannot tell from a note, or miss the conflict and replace one side
+(#895). Both modes'
 commits also leave out every path whose index entry carries Git's
 `skip-worktree` flag, missing from disk or edited, and every path that would
 take its place (`touches_any`): `seed_index` reads the flags before it fills
