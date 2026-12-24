@@ -6700,7 +6700,8 @@ renders a failure sentence off `git_error.code` (`GIT_FAILURE_COPY`, plus an
 unrecognised-code fallback). The entries marked `files` list the affected
 files from `git_error.detail`'s `affected_paths` data, not from the message
 string.
-While the Vault's `capabilities.publish_recovery` is true, the console also
+While a managed Vault's first clone runs, the console reads "Downloading" and not
+"Healthy" (#867). While the Vault's `capabilities.publish_recovery` is true, the console also
 renders `RecoveryBranchPanel` (ADR-30): the recovery branch name
 (`recoveryBranchName`) with a copy control, a host link for an HTTPS remote
 (`recoveryBranchUrl`), the last published commit, and
