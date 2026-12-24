@@ -107,11 +107,14 @@ pub enum ManagedSyncError {
     /// checkout that would need the file starts, or by a push, whose commits
     /// stay local. `files` is empty when a fetch was refused, because the
     /// library does not say which file it was (#863).
-    ///
-    /// Also raised at the end of a turn that committed and synchronized
-    /// everything else, naming the changed files inside the Vault it left out
-    /// for their size (#890).
     FileTooLarge {
+        files: Vec<String>,
+    },
+    /// The turn committed and synchronized everything else, but left out
+    /// these changed files inside the Vault because they are over
+    /// [`super::MAX_OBJECT_BYTES`]: once pushed, no Hatchdoor could download
+    /// them again (#890).
+    LeftOutTooLarge {
         files: Vec<String>,
     },
     /// The turn committed and synchronized everything else, but left out
@@ -173,6 +176,9 @@ impl std::fmt::Display for ManagedSyncError {
             Self::Remote => formatter.write_str("managed checkout remote operation failed"),
             Self::FileTooLarge { files } => {
                 formatter.write_str(&super::file_too_large_message(files))
+            }
+            Self::LeftOutTooLarge { files } => {
+                formatter.write_str(&super::left_out_too_large_message(files))
             }
             Self::UnsupportedFileNames { files } => {
                 formatter.write_str(&super::left_out_message(files))
@@ -359,16 +365,12 @@ where
         let relation = graph(repository, config)?;
 
         if relation.behind > 0 {
-            reject_left_out_files_in_the_way(
-                repository,
-                config,
-                &prepared.too_large,
-                relation.remote_oid,
-            )?;
+            let too_large = &prepared.left_out.too_large;
+            reject_too_large_files_in_the_way(repository, config, too_large, relation.remote_oid)?;
             if relation.ahead == 0 {
                 fast_forward(repository, config, relation.remote_oid)?;
             } else {
-                merge_remote(repository, config, relation.remote_oid)?;
+                merge_remote(repository, config, relation.remote_oid, too_large)?;
             }
             open_validated_repository(config)?;
             integrated = true;
@@ -565,8 +567,14 @@ fn dirty_worktree_error(files: &[Vec<u8>]) -> ManagedSyncError {
 
 /// What [`prepare_two_way_worktree`] did: whether it committed, and the
 /// files inside the Vault it had to leave out, as repository-relative paths.
+#[derive(Default)]
 struct PreparedWorktree {
     committed: bool,
+    left_out: LeftOut,
+}
+
+#[derive(Default)]
+struct LeftOut {
     too_large: Vec<Vec<u8>>,
     unreadable: Vec<Vec<u8>>,
 }
@@ -576,13 +584,17 @@ impl PreparedWorktree {
     /// so one of them never holds back every other note (#638, #890). A turn
     /// has one error, so unreadable names wait until no file is too large.
     fn report_left_out(&self) -> Result<(), ManagedSyncError> {
-        if !self.too_large.is_empty() {
-            Err(ManagedSyncError::FileTooLarge {
-                files: escaped_paths(&self.too_large),
+        let LeftOut {
+            too_large,
+            unreadable,
+        } = &self.left_out;
+        if !too_large.is_empty() {
+            Err(ManagedSyncError::LeftOutTooLarge {
+                files: escaped_paths(too_large),
             })
-        } else if !self.unreadable.is_empty() {
+        } else if !unreadable.is_empty() {
             Err(ManagedSyncError::UnsupportedFileNames {
-                files: escaped_paths(&self.unreadable),
+                files: escaped_paths(unreadable),
             })
         } else {
             Ok(())
@@ -594,12 +606,55 @@ fn escaped_paths(paths: &[Vec<u8>]) -> Vec<String> {
     paths.iter().map(|path| super::escaped_path(path)).collect()
 }
 
-/// Whether the file on disk at `path` is over [`super::MAX_OBJECT_BYTES`].
-/// Committing it would push a file no Hatchdoor could download again (#890).
-/// A symbolic link is judged by itself, since Git stores only its target path.
-fn is_too_large_on_disk(workdir: &Path, path: &Path) -> bool {
+/// The size of the file on disk at `path` when it is over
+/// [`super::MAX_OBJECT_BYTES`]. A symbolic link is judged by itself, since
+/// Git stores only its target path.
+fn too_large_on_disk(workdir: &Path, path: &Path) -> Option<u64> {
     std::fs::symlink_metadata(workdir.join(path))
-        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > super::MAX_OBJECT_BYTES)
+        .ok()
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len())
+        .filter(|size| *size > super::MAX_OBJECT_BYTES)
+}
+
+/// Read the repository's status without libgit2 hashing a file over the size
+/// limit. It hashes a changed file whose index entry records no size, as one
+/// committed empty does, and for a file of 4 GiB or more it gets the length
+/// wrong and fails the whole read. Any other recorded size makes it report
+/// the file as changed unread, so such an entry holds one for the read (#890).
+fn read_statuses<'repo>(
+    repository: &'repo Repository,
+    options: Option<&mut git2::StatusOptions>,
+) -> Result<git2::Statuses<'repo>, git2::Error> {
+    let mut index = repository.index()?;
+    let unsized_large = repository
+        .workdir()
+        .map(|workdir| {
+            index
+                .iter()
+                .filter(|entry| entry.file_size == 0)
+                .filter_map(|entry| {
+                    let size = too_large_on_disk(workdir, path_from_bytes(&entry.path))?;
+                    Some((entry, size))
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for (entry, size) in &unsized_large {
+        // An index keeps the low 32 bits of a size. This must differ from
+        // them, or the entry would pass for unchanged and be hashed too.
+        let low_bits = (size & u64::from(u32::MAX)) as u32;
+        index.add(&git2::IndexEntry {
+            file_size: low_bits.wrapping_add(1).max(1),
+            path: entry.path.clone(),
+            ..*entry
+        })?;
+    }
+    let statuses = repository.statuses(options);
+    for (entry, _) in &unsized_large {
+        index.add(entry)?;
+    }
+    statuses
 }
 
 fn path_from_bytes(path: &[u8]) -> &Path {
@@ -622,25 +677,12 @@ fn prepare_two_way_worktree(
     if !outside.is_empty() {
         return Err(dirty_worktree_error(&outside));
     }
+    if files.is_empty() {
+        return Ok(PreparedWorktree::default());
+    }
     // Run even when every change will be left out: it also takes an
     // operator's staging out of the index this turn's merge reads (#864).
-    let committed =
-        !files.is_empty() && commit_vault_drift(repository, config, &vault_relative, ledger)?;
-    // Measured after the commit, so a file still growing while it ran is
-    // reported if it was left out.
-    let workdir = repository.workdir().ok_or(ManagedSyncError::Validation)?;
-    let (too_large, others): (Vec<_>, Vec<_>) = files
-        .into_iter()
-        .partition(|path| is_too_large_on_disk(workdir, path_from_bytes(path)));
-    let unreadable = others
-        .into_iter()
-        .filter(|path| std::str::from_utf8(path).is_err())
-        .collect();
-    Ok(PreparedWorktree {
-        committed,
-        too_large,
-        unreadable,
-    })
+    commit_vault_drift(repository, config, &vault_relative, ledger)
 }
 
 /// Every path Git reports as changed, as raw bytes: a name that is not valid
@@ -649,8 +691,7 @@ fn prepare_two_way_worktree(
 fn changed_paths(repository: &Repository) -> Result<Vec<Vec<u8>>, ManagedSyncError> {
     let mut options = git2::StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
-    Ok(repository
-        .statuses(Some(&mut options))
+    Ok(read_statuses(repository, Some(&mut options))
         .map_err(|_| ManagedSyncError::Validation)?
         .iter()
         .map(|entry| entry.path_bytes().to_vec())
@@ -680,7 +721,7 @@ fn commit_vault_drift(
     config: &ManagedSyncConfig,
     vault_relative: &Path,
     ledger: &WriteLedger,
-) -> Result<bool, ManagedSyncError> {
+) -> Result<PreparedWorktree, ManagedSyncError> {
     // Read the operator's on-disk index status *before* building this
     // commit's own in-memory index below: `has_staged_vault_changes` reads
     // the real `.git/index` file, and nothing before the post-commit
@@ -706,7 +747,7 @@ fn commit_vault_drift(
     } else {
         index.clear().map_err(|_| ManagedSyncError::Validation)?;
     }
-    let changed = stage_vault_drift(repository, &mut index, vault_relative)?;
+    let (changed, left_out) = stage_vault_drift(repository, &mut index, vault_relative)?;
     let tree = repository
         .find_tree(
             index
@@ -719,7 +760,10 @@ fn commit_vault_drift(
             .tree()
             .is_ok_and(|parent_tree| parent_tree.id() == tree.id())
     }) {
-        return Ok(false);
+        return Ok(PreparedWorktree {
+            committed: false,
+            left_out,
+        });
     }
 
     let signature = signature(config)?;
@@ -755,7 +799,10 @@ fn commit_vault_drift(
         super::sync::refresh_vault_index(repository, &mut index, parent_tree.as_ref(), &tree)
             .map_err(|_| ManagedSyncError::Validation)?;
     }
-    Ok(true)
+    Ok(PreparedWorktree {
+        committed: true,
+        left_out,
+    })
 }
 
 /// True when the Vault subtree already has genuinely staged changes distinct
@@ -774,8 +821,7 @@ fn has_staged_vault_changes(
         | git2::Status::INDEX_DELETED
         | git2::Status::INDEX_RENAMED
         | git2::Status::INDEX_TYPECHANGE;
-    repository
-        .statuses(None)
+    read_statuses(repository, None)
         .map_err(|_| ManagedSyncError::Validation)?
         .iter()
         .try_fold(false, |found, entry| {
@@ -790,12 +836,14 @@ fn has_staged_vault_changes(
 }
 
 /// Stage every changed path under the Vault into `index`, and return those
-/// paths relative to the Vault root.
+/// paths relative to the Vault root, with the files that had to be left out:
+/// a name that is not valid UTF-8 (#638), and a file over the size limit, which
+/// no Hatchdoor could download again once pushed (#890).
 fn stage_vault_drift(
     repository: &Repository,
     index: &mut git2::Index,
     vault_relative: &Path,
-) -> Result<Vec<PathBuf>, ManagedSyncError> {
+) -> Result<(Vec<PathBuf>, LeftOut), ManagedSyncError> {
     let mut options = git2::StatusOptions::new();
     options
         .include_untracked(true)
@@ -803,23 +851,35 @@ fn stage_vault_drift(
         .renames_head_to_index(false)
         .renames_index_to_workdir(false);
     let workdir = repository.workdir().ok_or(ManagedSyncError::Validation)?;
-    let mut staged = Vec::new();
-    for entry in repository
-        .statuses(Some(&mut options))
+    let changed = read_statuses(repository, Some(&mut options))
         .map_err(|_| ManagedSyncError::Validation)?
         .iter()
-    {
-        // A name that is not valid UTF-8 (#638) and a file over the size
-        // limit (#890) are left out here and reported by
-        // `prepare_two_way_worktree` instead.
-        let Ok(path) = entry.path() else {
+        .map(|entry| entry.path_bytes().to_vec())
+        .filter(|path| super::status_bytes_in_vault(path, vault_relative))
+        .collect::<Vec<_>>();
+    // Read before anything is staged, while the index still says what `HEAD`
+    // holds at these paths.
+    let committed_large = changed
+        .iter()
+        .filter_map(|path| index.get_path(path_from_bytes(path), 0))
+        .map(|entry| entry.id)
+        .filter(|oid| is_too_large(repository, *oid))
+        .collect::<Vec<_>>();
+    let mut staged = Vec::new();
+    let mut left_out = LeftOut::default();
+    for bytes in changed {
+        let path = path_from_bytes(&bytes);
+        if let Some(size) = too_large_on_disk(workdir, path)
+            && !is_committed_already(repository, &workdir.join(path), size, &committed_large)
+        {
+            left_out.too_large.push(bytes);
             continue;
-        };
-        let path = Path::new(path);
+        }
         let Ok(vault_path) = path.strip_prefix(vault_relative) else {
             continue;
         };
-        if is_too_large_on_disk(workdir, path) {
+        if path.to_str().is_none() {
+            left_out.unreadable.push(bytes);
             continue;
         }
         if workdir.join(path).exists() {
@@ -833,7 +893,28 @@ fn stage_vault_drift(
         }
         staged.push(vault_path.to_path_buf());
     }
-    Ok(staged)
+    Ok((staged, left_out))
+}
+
+/// Whether `file` is one of the `committed` too-large files under a new name
+/// or mode. Committing that adds nothing the repository does not hold, and
+/// leaving it out would push a rename as a deletion (#890). The file is read
+/// only when its size matches one of them.
+fn is_committed_already(
+    repository: &Repository,
+    file: &Path,
+    size: u64,
+    committed: &[git2::Oid],
+) -> bool {
+    let same_size = repository.odb().is_ok_and(|odb| {
+        committed.iter().any(|oid| {
+            odb.read_header(*oid)
+                .is_ok_and(|(held, _)| held as u64 == size)
+        })
+    });
+    same_size
+        && git2::Oid::hash_file(git2::ObjectType::Blob, file)
+            .is_ok_and(|oid| committed.contains(&oid))
 }
 
 fn fetch(repository: &Repository, config: &ManagedSyncConfig) -> Result<(), ManagedSyncError> {
@@ -933,10 +1014,12 @@ fn fast_forward(
         .map_err(|_| ManagedSyncError::Validation)
 }
 
+/// `too_large` is what this turn's commit left out for its size.
 fn merge_remote(
     repository: &Repository,
     config: &ManagedSyncConfig,
     remote_oid: git2::Oid,
+    too_large: &[Vec<u8>],
 ) -> Result<(), ManagedSyncError> {
     let remote_name = managed_remote_name(repository, config)?;
     let local_oid = repository
@@ -956,7 +1039,18 @@ fn merge_remote(
             Some(&mut options),
             Some(&mut safe_checkout_keeping_ignored()),
         )
-        .map_err(|_| ManagedSyncError::Validation)?;
+        .map_err(|error| {
+            // The merge would write over a file that is not committed. It
+            // follows renames, so a remote edit can reach a left-out file
+            // under a name `reject_too_large_files_in_the_way` cannot match.
+            if error.code() == git2::ErrorCode::Conflict && !too_large.is_empty() {
+                ManagedSyncError::FileTooLarge {
+                    files: escaped_paths(too_large),
+                }
+            } else {
+                ManagedSyncError::Validation
+            }
+        })?;
     let mut index = repository
         .index()
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -1180,7 +1274,7 @@ fn reject_unsafe_checkout(
 /// those files, before anything is written. What is on disk there exists
 /// nowhere else. libgit2 would refuse to write over it too, but with an error
 /// that names nothing (#890).
-fn reject_left_out_files_in_the_way(
+fn reject_too_large_files_in_the_way(
     repository: &Repository,
     config: &ManagedSyncConfig,
     too_large: &[Vec<u8>],
@@ -1190,7 +1284,7 @@ fn reject_left_out_files_in_the_way(
         return Ok(());
     }
     let (local_oid, _) = graph_tips(repository, config)?;
-    let find = || -> Result<Vec<Vec<u8>>, git2::Error> {
+    let find = || -> Result<BTreeSet<String>, git2::Error> {
         let base = split_tree(repository, local_oid, remote_oid)?;
         let remote = repository.find_commit(remote_oid)?.tree()?;
         let diff = repository.diff_tree_to_tree(base.as_ref(), Some(&remote), None)?;
@@ -1211,17 +1305,10 @@ fn reject_left_out_files_in_the_way(
                     path == file || !deleted && (path.starts_with(file) || file.starts_with(path))
                 })
             })
-            .cloned()
+            .map(|file| super::escaped_path(file))
             .collect())
     };
-    let in_the_way = find().map_err(|_| ManagedSyncError::Validation)?;
-    if in_the_way.is_empty() {
-        Ok(())
-    } else {
-        Err(ManagedSyncError::FileTooLarge {
-            files: escaped_paths(&in_the_way),
-        })
-    }
+    reject_too_large(find().map_err(|_| ManagedSyncError::Validation)?)
 }
 
 /// Refuse a checkout of `diff` over `head` that would write over a file
@@ -1230,13 +1317,13 @@ fn reject_left_out_files_in_the_way(
 ///
 /// By the time a turn integrates, every untracked file is either refused as
 /// dirt (Pull-only, and outside the Vault), already committed (Two-way), or
-/// left out and, when its size is why, checked by
-/// [`reject_left_out_files_in_the_way`]. What else is on disk outside `HEAD`
-/// is ignored: a note in a path the
-/// checkout's `.gitignore`, `info/exclude` or `core.excludesFile` covers. A
-/// remote file at that path, a remote file where an ignored folder stands,
-/// and a remote folder where an ignored file stands would each destroy it,
-/// and the note exists nowhere else (ADR-10). `safe_checkout_keeping_ignored` makes
+/// left out of the commit. One left out for its size has been checked by
+/// [`reject_too_large_files_in_the_way`]. What remains is a file left out for
+/// its unreadable name, or an ignored one: a note in a path the checkout's
+/// `.gitignore`, `info/exclude` or `core.excludesFile` covers. A remote file
+/// at that path, a remote file where an ignored folder stands, and a remote
+/// folder where an ignored file stands would each destroy it, and the note
+/// exists nowhere else (ADR-10). `safe_checkout_keeping_ignored` makes
 /// libgit2 refuse the same writes; this check runs first so the refusal names
 /// the notes and leaves no merge state behind.
 ///
@@ -1366,7 +1453,9 @@ fn conflict_paths(index: &mut git2::Index) -> Vec<String> {
 /// merge state, no conflict entries in the index, and no conflict markers on
 /// disk. Runs to completion on every conflicted merge, whatever else the
 /// merge touched: an early return here strands the repository mid-merge with
-/// markers in the Vault's Markdown (#323).
+/// markers in the Vault's Markdown (#323). The one exception is a checkout
+/// that cannot be restored path by path while a tracked file on disk has
+/// outgrown the size limit: see [`holds_uncommitted_large_file`].
 ///
 /// Only the paths the merge itself wrote are restored: the ones whose index
 /// entry now differs from `local_oid` (the remote's cleanly merged changes,
@@ -1410,7 +1499,7 @@ fn abort_merge(
     // The hard reset below would put a tracked file that outgrew the size
     // limit back to its committed version, and its content on disk was never
     // committed. The merge is left for a person to undo instead (#890).
-    if !restored && holds_left_out_changes(repository, &local) {
+    if !restored && holds_uncommitted_large_file(repository, &local) {
         return Err(unfinished_operation_error(repository));
     }
     // A mixed reset reads `local`'s tree into the whole index, which drops
@@ -1435,16 +1524,22 @@ fn abort_merge(
 }
 
 /// Whether a file `local` tracks was changed on disk and is over the size
-/// limit, so no commit holds what it says now.
-fn holds_left_out_changes(repository: &Repository, local: &git2::Commit<'_>) -> bool {
-    let (Some(workdir), Ok(tree)) = (repository.workdir(), local.tree()) else {
-        return false;
+/// limit, so no commit holds what it says now. A status that cannot be read
+/// counts as yes, since the answer decides whether files are overwritten.
+fn holds_uncommitted_large_file(repository: &Repository, local: &git2::Commit<'_>) -> bool {
+    let (Some(workdir), Ok(tree), Ok(changed)) = (
+        repository.workdir(),
+        local.tree(),
+        changed_paths(repository),
+    ) else {
+        return true;
     };
-    changed_paths(repository)
-        .unwrap_or_default()
+    changed
         .iter()
         .map(|path| path_from_bytes(path))
-        .any(|path| tracked_mode(&tree, path).is_some() && is_too_large_on_disk(workdir, path))
+        .any(|path| {
+            tracked_mode(&tree, path).is_some() && too_large_on_disk(workdir, path).is_some()
+        })
 }
 
 /// Every path a just-failed merge wrote: its index entry differs from HEAD
@@ -1462,8 +1557,7 @@ fn merge_written_paths(repository: &Repository) -> Result<Vec<PathBuf>, ManagedS
         .include_untracked(false)
         .renames_head_to_index(false)
         .renames_index_to_workdir(false);
-    repository
-        .statuses(Some(&mut options))
+    read_statuses(repository, Some(&mut options))
         .map_err(|_| ManagedSyncError::Validation)?
         .iter()
         .filter(|entry| entry.status().intersects(merge_written))
@@ -1927,6 +2021,12 @@ mod tests {
         }
     }
 
+    fn left_out(files: &[&str]) -> ManagedSyncError {
+        ManagedSyncError::LeftOutTooLarge {
+            files: files.iter().map(|&path| path.to_owned()).collect(),
+        }
+    }
+
     fn remote_repository(root: &TempDir) -> Repository {
         Repository::open_bare(root.path().join("remote.git")).expect("remote")
     }
@@ -1959,12 +2059,12 @@ mod tests {
 
         assert_eq!(
             commit_managed_checkout(&config, &WriteLedger::new()),
-            Err(too_large(&["vault/big.bin"])),
+            Err(left_out(&["vault/big.bin"])),
             "a commit turn reports it too"
         );
         assert_eq!(
             synchronize_managed_checkout(&config, &WriteLedger::new()),
-            Err(too_large(&["vault/big.bin"]))
+            Err(left_out(&["vault/big.bin"]))
         );
 
         let remote = remote_repository(&root);
@@ -1985,7 +2085,7 @@ mod tests {
 
         assert_eq!(
             synchronize_managed_checkout(&config, &WriteLedger::new()),
-            Err(too_large(&["vault/clip.bin"]))
+            Err(left_out(&["vault/clip.bin"]))
         );
 
         let remote = remote_repository(&root);
@@ -1997,6 +2097,84 @@ mod tests {
         std::fs::remove_file(&clip).expect("remove it");
         synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the error clears");
         assert!(!is_at_head(&remote, "vault/clip.bin"));
+    }
+
+    /// libgit2 hashes a file whose index entry records no size, and gets the
+    /// length of one of 4 GiB or more wrong.
+    #[test]
+    fn a_file_committed_empty_that_grows_past_four_gibibytes_is_left_out_like_any_other() {
+        super::super::lower_object_limit();
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let clip = config.vault_path.join("clip.bin");
+        std::fs::write(&clip, "").expect("empty file");
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync it empty");
+        std::fs::File::options()
+            .write(true)
+            .open(&clip)
+            .and_then(|file| file.set_len(5 * 1024 * 1024 * 1024 + 1))
+            .expect("grow it, sparse");
+        std::fs::write(config.vault_path.join("Note.md"), "note\n").expect("note");
+
+        assert_eq!(
+            synchronize_managed_checkout(&config, &WriteLedger::new()),
+            Err(left_out(&["vault/clip.bin"]))
+        );
+
+        let remote = remote_repository(&root);
+        assert_eq!(file_at_head(&remote, "vault/Note.md"), "note\n");
+        assert_eq!(file_at_head(&remote, "vault/clip.bin"), "");
+        std::fs::write(&clip, "").expect("empty again");
+        assert_eq!(
+            synchronize_managed_checkout(&config, &WriteLedger::new()),
+            Ok(ManagedSyncOutcome::UpToDate)
+        );
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        assert_eq!(changed_paths(&checkout), Ok(Vec::new()));
+    }
+
+    /// Left out, the rename would be pushed as a deletion.
+    #[test]
+    fn renaming_a_large_file_the_repository_already_holds_is_committed() {
+        let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
+        std::fs::rename(
+            config.vault_path.join("big.bin"),
+            config.vault_path.join("moved.bin"),
+        )
+        .expect("rename");
+
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the rename syncs");
+
+        let remote = remote_repository(&root);
+        assert!(is_at_head(&remote, "vault/moved.bin"));
+        assert!(!is_at_head(&remote, "vault/big.bin"));
+    }
+
+    #[test]
+    fn a_remote_edit_that_follows_a_rename_onto_a_left_out_file_names_it() {
+        super::super::lower_object_limit();
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let text = "one line of many\n".repeat(50);
+        std::fs::write(config.vault_path.join("clip.txt"), &text).expect("file");
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync it");
+        let renamed = config.vault_path.join("renamed.txt");
+        std::fs::rename(config.vault_path.join("clip.txt"), &renamed).expect("rename");
+        commit_managed_checkout(&config, &WriteLedger::new()).expect("commit the rename");
+        std::fs::write(&renamed, large_file()).expect("grow it");
+        remote_commit(
+            root.path(),
+            "vault/clip.txt",
+            &format!("{text}remote\n"),
+            "remote edit",
+        );
+
+        assert_eq!(
+            synchronize_managed_checkout(&config, &WriteLedger::new()),
+            Err(too_large(&["vault/renamed.txt"]))
+        );
+
+        assert_eq!(std::fs::read(&renamed).expect("kept"), large_file());
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        assert_eq!(checkout.state(), git2::RepositoryState::Clean);
     }
 
     #[test]
@@ -2024,7 +2202,7 @@ mod tests {
 
         assert_eq!(
             synchronize_managed_checkout(&config, &WriteLedger::new()),
-            Err(too_large(&["vault/big.bin"]))
+            Err(left_out(&["vault/big.bin"]))
         );
 
         assert!(config.vault_path.join("Remote.md").exists());
@@ -3576,7 +3754,7 @@ mod tests {
         .expect("external edit");
 
         let error =
-            merge_remote(&checkout, &config, relation.remote_oid).expect_err("merge conflict");
+            merge_remote(&checkout, &config, relation.remote_oid, &[]).expect_err("merge conflict");
 
         assert!(matches!(error, ManagedSyncError::Conflict { .. }));
         let checkout = Repository::open(&config.repository_path).expect("checkout");

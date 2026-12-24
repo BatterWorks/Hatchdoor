@@ -1713,8 +1713,7 @@ fn finish_commit_turn(
     let standing_remote_failure = control_block
         .snapshot()
         .git_error
-        .map(|error| error.code)
-        .filter(|code| crate::git::managed_task::is_remote_only_failure(code));
+        .filter(|error| crate::git::managed_task::is_remote_only_failure(&error.code));
     match &result {
         Ok(outcome) => {
             info!(%vault_id, ?outcome, "Vault Git commit turn completed");
@@ -1735,9 +1734,14 @@ fn finish_commit_turn(
             // Everything but the files it names was committed, so this too
             // says nothing about the remote, and must not hide a conflict or
             // the recovery branch offered for it. The next sync that goes
-            // through reports the files (#890).
-            if crate::git::managed_task::is_left_out_report(error.code())
-                && standing_remote_failure.is_some_and(|standing| standing != error.code())
+            // through reports the files. A standing error with the same code
+            // that names files is an earlier report like this one, and is
+            // brought up to date; one that names none is a refused download
+            // (#890).
+            if error.completed_the_rest()
+                && standing_remote_failure.is_some_and(|standing| {
+                    standing.code != error.code() || standing.detail.is_none()
+                })
             {
                 return result.map(|_| ());
             }
@@ -1959,6 +1963,11 @@ fn publish_managed_git_turn_outcome(
             }
         }
         Err(error) => {
+            // The sync went through but for the files it left out, so a
+            // conflict it had to get past is resolved here too (#890).
+            if error.completed_the_rest() {
+                let _ = control_block.set_recovery_branch(None);
+            }
             let _ = control_block.set_git_status(
                 VaultGitStatus::Unavailable,
                 Some(VaultRuntimeError {

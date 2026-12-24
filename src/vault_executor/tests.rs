@@ -1666,33 +1666,65 @@ fn a_left_out_file_never_hides_a_standing_conflict() {
         managed_git_control_block(directory.path());
     let cooldown = crate::git::CommitCooldown::new();
     let commit_turn_leaving_out = |code: &str, file: &str| {
+        let detail = crate::vault_work::VaultWorkErrorDetail::AffectedPaths(vec![file.into()]);
         let _ = finish_commit_turn(
             &control_block,
             &cooldown,
             vault_id,
-            Err(VaultWorkError::new(code, file, false)),
+            Err(VaultWorkError::new(code, file, false)
+                .with_detail(detail)
+                .after_completing_the_rest()),
         );
         control_block.snapshot().git_error.expect("a Git error")
     };
 
     let first = commit_turn_leaving_out("managed_git_file_too_large", "a.bin");
     assert_eq!(first.code, "managed_git_file_too_large");
-    let renewed = commit_turn_leaving_out("managed_git_file_too_large", "a.bin, b.bin");
-    assert_eq!(renewed.message, "a.bin, b.bin", "the list is kept current");
+    let renewed = commit_turn_leaving_out("managed_git_file_too_large", "b.bin");
+    assert_eq!(renewed.message, "b.bin", "the list is kept current");
 
-    let conflict = VaultRuntimeError {
-        code: "managed_git_conflict".to_string(),
-        message: "managed checkout merge conflict: vault/Home.md".to_string(),
-        retryable: false,
-        detail: None,
-    };
-    let _ = control_block.set_git_status(VaultGitStatus::Unavailable, Some(conflict.clone()));
-    for code in [
-        "managed_git_file_too_large",
-        "managed_git_unsupported_file_names",
-    ] {
-        assert_eq!(commit_turn_leaving_out(code, "a.bin"), conflict, "{code}");
+    for standing in ["managed_git_conflict", "managed_git_file_too_large"] {
+        let standing = VaultRuntimeError {
+            code: standing.to_string(),
+            message: "a failure of the remote".to_string(),
+            retryable: false,
+            detail: None,
+        };
+        let _ = control_block.set_git_status(VaultGitStatus::Unavailable, Some(standing.clone()));
+        for code in [
+            "managed_git_file_too_large",
+            "managed_git_unsupported_file_names",
+        ] {
+            assert_eq!(commit_turn_leaving_out(code, "a.bin"), standing, "{code}");
+        }
     }
+}
+
+/// #890: a sync that only left files out got past the conflict, so the
+/// recovery branch published for it is no longer reported. One that stopped
+/// leaves it.
+#[test]
+fn a_sync_that_only_left_files_out_ends_the_recovery_branch_report() {
+    let directory = tempdir().expect("temporary state directory");
+    let (_collection, _registry, control_block, vault_id) =
+        managed_git_control_block(directory.path());
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+    let _ = control_block.set_recovery_branch(Some(RecoveryBranchStatus::default()));
+    let publish = |error: VaultWorkError| {
+        publish_managed_git_turn_outcome(
+            &control_block,
+            &coordinator,
+            &managed_git,
+            vault_id,
+            &Err(error),
+        );
+        control_block.snapshot().recovery_branch
+    };
+    let stopped = VaultWorkError::new("managed_git_file_too_large", "a.bin", false);
+
+    assert!(publish(stopped.clone()).is_some());
+    assert!(publish(stopped.after_completing_the_rest()).is_none());
 }
 
 #[test]

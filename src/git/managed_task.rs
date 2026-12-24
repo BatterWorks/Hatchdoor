@@ -751,6 +751,7 @@ pub const CONFLICT_CODE: &str = "managed_git_conflict";
 fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
     use ManagedSyncError::*;
     let message = error.to_string();
+    let left_files_out = matches!(error, LeftOutTooLarge { .. } | UnsupportedFileNames { .. });
     let (code, retryable, detail) = match error {
         Validation => ("managed_git_validation_failed", false, None),
         DirtyWorkingCopy { files } => (
@@ -790,22 +791,30 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
         Authentication => ("managed_git_authentication_failed", false, None),
         Remote => ("managed_git_remote_unreachable", true, None),
         // The file stays too large on every attempt, and a refused fetch
-        // would download everything ahead of it again each time (#863). One
-        // that was left out waits for someone to move or shrink it (#890).
+        // would download everything ahead of it again each time (#863).
         FileTooLarge { files } => (
             "managed_git_file_too_large",
             false,
             (!files.is_empty()).then_some(VaultWorkErrorDetail::AffectedPaths(files)),
         ),
         // Everything else committed and synchronized; these files wait for
-        // someone to rename them, which no retry can do (#638).
+        // someone to move, shrink (#890) or rename (#638) them, which no
+        // retry can do.
+        LeftOutTooLarge { files } => (
+            "managed_git_file_too_large",
+            false,
+            Some(VaultWorkErrorDetail::AffectedPaths(files)),
+        ),
         UnsupportedFileNames { files } => (
             "managed_git_unsupported_file_names",
             false,
             Some(VaultWorkErrorDetail::AffectedPaths(files)),
         ),
     };
-    let work_error = VaultWorkError::new(code, message, retryable);
+    let mut work_error = VaultWorkError::new(code, message, retryable);
+    if left_files_out {
+        work_error = work_error.after_completing_the_rest();
+    }
     match detail {
         Some(detail) => work_error.with_detail(detail),
         None => work_error,
@@ -820,8 +829,8 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
 /// it (#323). Every code here is produced only by [`classify_sync_error`] or
 /// [`classify_checkout_error`] for a remote operation, never by a commit turn,
 /// with one exception: a commit turn also reports `managed_git_file_too_large`
-/// for a file it left out. The code alone does not say which it was, so that
-/// one waits for a sync too (#890).
+/// for a file it left out. A published status does not say which it was, so
+/// that one waits for a sync too (#890).
 pub(crate) fn is_remote_only_failure(code: &str) -> bool {
     matches!(
         code,
@@ -833,16 +842,6 @@ pub(crate) fn is_remote_only_failure(code: &str) -> bool {
             | "managed_git_branch_not_found"
             | "managed_git_file_too_large"
             | "managed_git_pull_only_local_commits"
-    )
-}
-
-/// True for a failure that a commit turn reports after committing everything
-/// but the files it names. It disproves no standing failure of the remote, so
-/// the executor does not let it replace one (#890).
-pub(crate) fn is_left_out_report(code: &str) -> bool {
-    matches!(
-        code,
-        "managed_git_file_too_large" | "managed_git_unsupported_file_names"
     )
 }
 
@@ -2129,6 +2128,14 @@ mod tests {
             assert!(!error.retryable());
             assert!(is_remote_only_failure(error.code()));
         }
+        let left_out = classify_sync_error(ManagedSyncError::LeftOutTooLarge {
+            files: vec!["video.mp4".to_string()],
+        });
+        assert_eq!(left_out.code(), named.code());
+        assert_eq!(left_out.detail(), named.detail());
+        assert!(!left_out.retryable());
+        assert!(left_out.message().contains("left out"));
+        assert!(left_out.completed_the_rest() && !named.completed_the_rest());
         assert_eq!(clone.message(), fetch.message());
         assert_eq!(fetch.detail(), None);
         assert!(named.message().contains("video.mp4"));

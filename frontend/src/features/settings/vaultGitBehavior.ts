@@ -398,7 +398,7 @@ const GIT_FAILURE_COPY: Record<
     tier: "error",
     files: true,
     sentence: () =>
-      "This sync met a file of 2 GiB or more, which Hatchdoor cannot sync. Nothing was lost. If you added or changed it in this Vault, Hatchdoor left it out and committed the rest: move it out of the Vault or make it smaller. If a commit already holds it at that size, pull and push in the checkout with Git itself. If only the remote holds it, take it out of the repository's history. Then press Try again.",
+      "This sync met a file of 2 GiB or more, which Hatchdoor cannot sync. Nothing was lost. If you added or changed it in this Vault, Hatchdoor left it out and committed the rest: move it out of the repository or make it smaller. If a commit already holds it at that size, pull and push in the checkout with Git itself. If only the remote holds it, take it out of the repository's history. Then press Try again.",
   },
   managed_git_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
   existing_git_local_history_unsupported_file_names: UNSUPPORTED_FILE_NAMES,

@@ -154,6 +154,15 @@ pub(crate) fn file_too_large_message(files: &[String]) -> String {
     }
 }
 
+/// The status message for files a commit left out because they are over
+/// [`MAX_OBJECT_BYTES`] (#890).
+pub(crate) fn left_out_too_large_message(files: &[String]) -> String {
+    format!(
+        "these files were left out because Hatchdoor cannot sync a file of 2 GiB or more: {}",
+        files.join(", ")
+    )
+}
+
 /// Give libgit2 the test build's [`MAX_OBJECT_BYTES`]. `git2` does not expose
 /// this option, so the C function is declared here.
 #[cfg(test)]
