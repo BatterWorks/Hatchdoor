@@ -1,4 +1,10 @@
-import { useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   act,
   cleanup,
@@ -13,6 +19,7 @@ import {
   Link,
   MemoryRouter,
   RouterProvider,
+  UNSAFE_DataRouterStateContext as RouterState,
 } from "react-router-dom";
 
 import {
@@ -223,6 +230,61 @@ describe("LeaveGuard (#844)", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("Elsewhere")).toBeInTheDocument();
+  });
+
+  it("follows a newer move over the one it was about to let go (#886)", async () => {
+    let saved: () => void;
+    let mounts = 0;
+    function Work() {
+      const [when, setWhen] = useState(true);
+      saved = () => setWhen(false);
+      // Moves on as the held move is drawn, before the guard lets that one go.
+      const state = useContext(RouterState);
+      const moved = useRef(false);
+      useEffect(() => {
+        mounts += 1;
+      }, []);
+      const blocked = [...(state?.blockers.values() ?? [])].some(
+        (blocker) => blocker.state === "blocked",
+      );
+      useLayoutEffect(() => {
+        if (!blocked || moved.current) return;
+        moved.current = true;
+        void router.navigate("/work?page=two");
+      }, [blocked]);
+      return (
+        <LeaveGuard
+          when={when}
+          message="Something is not saved yet."
+          keepsWork={(next, current) => next.pathname === current.pathname}
+          onSave={async () => true}
+        />
+      );
+    }
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/work",
+          element: (
+            <LeaveGuardProvider>
+              <Work />
+            </LeaveGuardProvider>
+          ),
+        },
+        { path: "/elsewhere", element: <p>Elsewhere</p> },
+      ],
+      { initialEntries: ["/work"] },
+    );
+    render(<RouterProvider router={router} />);
+    await act(async () => {
+      void router.navigate("/elsewhere");
+      saved();
+    });
+
+    expect(router.state.location.search).toBe("?page=two");
+    expect(screen.queryByText("Elsewhere")).toBeNull();
+    // Letting the old move go makes the router throw, and the page starts over.
+    expect(mounts).toBe(1);
   });
 
   it("goes with a move made the moment the last question closed (#886)", async () => {

@@ -45,6 +45,8 @@ type LeaveGuardProps = {
   /** A save the page started itself is still running. There is nothing to ask
    * then: the move waits for that save and goes with it (#854). */
   saveRunning?: boolean;
+  /** With `saveRunning`, this can be called once that save has already ended. It
+   * then answers how that save went, and does not save again (#886). */
   onSave: (next: Location, current: Location) => Promise<LeaveSaveAnswer>;
   /** Drops the unsaved work before the page is left. */
   onDiscard?: () => void;
@@ -84,36 +86,36 @@ function HoldingLeaveGuard({
   onDiscard,
 }: LeaveGuardProps) {
   const current = useLocation();
-  const holds = (next: Location, from: Location) =>
+  const hasUnsavedWork = (next: Location, from: Location) =>
     when && !(keepsWork?.(next, from) ?? false);
   // Where the last move goes while it is held, and what the page does once the
   // question about it is closed. The router asks about every move the moment it
   // is made, before the page draws it, so an answer that comes in between finds
   // the truth here and not in the state.
-  const heldMove = useRef<Location | null>(null);
+  const latestHeld = useRef<Location | null>(null);
+  // How to ask about the save that was running when that move was made.
+  const saveAtMove = useRef<LeaveGuardProps["onSave"] | null>(null);
   const onceClosed = useRef<(() => void) | null>(null);
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    const hold = holds(nextLocation, currentLocation);
-    heldMove.current = hold ? nextLocation : null;
+    const hold = hasUnsavedWork(nextLocation, currentLocation);
+    latestHeld.current = hold ? nextLocation : null;
+    saveAtMove.current = hold && saveRunning ? onSave : null;
     onceClosed.current = null;
     return hold;
   });
   const [saving, setSaving] = useState(false);
   const answering = useRef(false);
-  const heldLocation = blocker.state === "blocked" ? blocker.location : null;
-  const held = heldLocation !== null;
+  const drawnHeld = blocker.state === "blocked" ? blocker.location : null;
+  const held = drawnHeld !== null;
 
   // Whether there was something to ask when the held move was first drawn. A
-  // save can end between the two, and the move then goes on without a question
-  // that has nothing left to ask (#886). Work that goes away under an open
-  // question leaves it open, and its message says so.
+  // save can end between the two, and there is no question left then: the move
+  // goes with that save, as it does with one still running (#886). A question
+  // that is open stays open, even when its work goes away.
   const [asking, setAsking] = useState(false);
   if (!held && asking) setAsking(false);
-  if (held && !asking && (saveRunning || holds(heldLocation, current)))
+  if (held && !asking && (saveRunning || hasUnsavedWork(drawnHeld, current)))
     setAsking(true);
-  useEffect(() => {
-    if (blocker.state === "blocked" && !asking) blocker.proceed();
-  }, [blocker, asking]);
 
   // The dialog gives the focus back by itself, but not while the page's own
   // confirmation has it aside and a save keeps the fields from taking it. Read
@@ -124,11 +126,11 @@ function HoldingLeaveGuard({
   }, [held]);
   // Only for its own move: the next one can be held before this runs (#886).
   useEffect(() => {
-    if (!heldLocation) return;
+    if (!drawnHeld) return;
     return () => {
-      if (heldMove.current === heldLocation) heldMove.current = null;
+      if (latestHeld.current === drawnHeld) latestHeld.current = null;
     };
-  }, [heldLocation]);
+  }, [drawnHeld]);
   useEffect(() => {
     if (!held) return;
     return () => {
@@ -139,14 +141,16 @@ function HoldingLeaveGuard({
     };
   }, [held]);
 
-  const leaveOnceSaved = async () => {
+  const leaveOnceSaved = async (save = onSave) => {
     if (blocker.state !== "blocked" || answering.current) return;
     answering.current = true;
     try {
-      const answer = await onSave(blocker.location, current);
+      const answer = await save(blocker.location, current);
       // A move inside the page meanwhile, such as the browser's Back, has let
       // this one go already.
-      if (!heldMove.current) return;
+      if (!latestHeld.current) return;
+      // Settled, so that nothing below settles it again before it is redrawn.
+      latestHeld.current = null;
       if (answer === true) {
         blocker.proceed();
         return;
@@ -162,6 +166,9 @@ function HoldingLeaveGuard({
 
   useEffect(() => {
     if (saveRunning) void leaveOnceSaved();
+    // The newest move only: the router refuses to let an older one go.
+    else if (held && !asking && latestHeld.current === drawnHeld)
+      void leaveOnceSaved(saveAtMove.current ?? (async () => true));
   });
 
   if (blocker.state !== "blocked" || !asking || aside) return null;

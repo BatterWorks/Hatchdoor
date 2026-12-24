@@ -279,6 +279,17 @@ function mockPage(
   });
 }
 
+/** The dialog with this heading, once it is drawn. It waits on the text and then
+ * asks by role once: a role query over the page is slow enough on a busy machine
+ * to hold up what it waits for (#679, #886). */
+async function findDialog(name: string) {
+  await screen.findByText(name);
+  return screen.getByRole("dialog", { name });
+}
+const question = () => findDialog("Unsaved changes");
+const questionGone = () =>
+  waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -625,9 +636,7 @@ describe("SettingsPage", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    const dialog = await screen.findByRole("dialog", {
-      name: "Before this is saved",
-    });
+    const dialog = await findDialog("Before this is saved");
     expect(
       within(dialog).getByRole("button", { name: "Cancel" }),
     ).toHaveFocus();
@@ -1080,9 +1089,7 @@ describe("How does this work? links (#423)", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
 
       void router.navigate("/");
-      const dialog = await screen.findByRole("dialog", {
-        name: "Unsaved changes",
-      });
+      const dialog = await question();
       expect(dialog).toHaveTextContent(
         "One setting you changed is not saved yet.",
       );
@@ -1177,13 +1184,9 @@ describe("a refused Save and leave shows why (#881)", () => {
   type Router = ReturnType<typeof createMemoryRouter>;
   const saveAndLeave = async (router: Router) => {
     void router.navigate("/");
-    await screen.findByRole("dialog", { name: "Unsaved changes" });
+    await question();
     click("Save and leave");
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "Unsaved changes" }),
-      ).toBeNull(),
-    );
+    await questionGone();
   };
   const at = (router: Router) =>
     `${router.state.location.pathname}${router.state.location.search}`;
@@ -1293,7 +1296,7 @@ describe("a refused Save and leave shows why (#881)", () => {
       await screen.findByLabelText("Vault name");
       click(/Layout/);
       void router.navigate("/");
-      await screen.findByRole("dialog", { name: "Unsaved changes" });
+      await question();
       click("Save and leave");
       await waitFor(() => expect(answer).toBeDefined());
       // Answered in the same breath, before the page has drawn the move.
@@ -1322,7 +1325,7 @@ describe("a refused Save and leave shows why (#881)", () => {
       const row = screen.getByRole("button", { name: /Layout/ });
       row.focus();
       await saveAndLeave(page.router);
-      await screen.findByRole("dialog", { name: "Before this is saved" });
+      await findDialog("Before this is saved");
       return { ...page, row };
     };
 
@@ -1409,12 +1412,6 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value },
     });
-  // On the text first, then by role once: under load the role query alone could
-  // take most of the limit (#679, #886).
-  const question = async () => {
-    await screen.findByText("Unsaved changes");
-    return screen.getByRole("dialog", { name: "Unsaved changes" });
-  };
   const click = (name: string | RegExp) =>
     fireEvent.click(screen.getByRole("button", { name }));
 
@@ -1541,7 +1538,7 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     click("Save and leave");
 
     // One question at a time.
-    await screen.findByRole("dialog", { name: "Before this is saved" });
+    await findDialog("Before this is saved");
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     click("Cancel");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -1554,7 +1551,7 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     click(/Uploads/);
     await question();
     click("Save and leave");
-    await screen.findByRole("dialog", { name: "Before this is saved" });
+    await findDialog("Before this is saved");
     click("Go ahead");
     await waitFor(() =>
       expect(router.state.location.search).toBe("?page=uploads"),
@@ -1692,11 +1689,11 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
   });
 
   it.each([
-    ["is refused", refused],
-    ["goes through", () => saved({ name: "Renamed" })],
+    ["is refused", refused, "That name is taken."],
+    ["goes through", () => saved({ name: "Renamed" }), "Home"],
   ])(
     "saves once when a save already running %s as the question opens (#886)",
-    async (_name, reply) => {
+    async (_name, reply, outcome) => {
       let answer: ((response: Response) => void) | undefined;
       const { router, sent } = await openVault({
         [`PATCH /api/v1/vaults/${FIELD}`]: () =>
@@ -1715,15 +1712,46 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
       observer.observe(document.body, { childList: true, subtree: true });
       void router.navigate("/");
 
-      expect(
-        await screen.findByText(
-          reply === refused ? "That name is taken." : "Home",
-        ),
-      ).toBeVisible();
+      expect(await screen.findByText(outcome)).toBeVisible();
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(sent).toHaveLength(1);
     },
   );
+
+  it("stays when a save that ends as the reader leaves could not turn the Vault back on (#886)", async () => {
+    const gitSource = {
+      type: "existing_git",
+      repository_path: "/notes",
+      mode: "local_history",
+      poll_interval_secs: 86_400,
+    };
+    let answer: ((response: Response) => void) | undefined;
+    const { router } = await openVault({
+      [`POST /api/v1/vaults/${FIELD}/disable`]: () =>
+        saved({ enabled: false }, 4),
+      [`PATCH /api/v1/vaults/${FIELD}`]: () =>
+        saved({ enabled: false, source: gitSource }, 5),
+      [`POST /api/v1/vaults/${FIELD}/enable`]: () =>
+        new Promise<Response>((resolve) => (answer = resolve)),
+    });
+    click("Local history");
+    click("Save Vault");
+    await screen.findByText("Before this is saved");
+    click("Go ahead");
+    await waitFor(() => expect(answer).toBeDefined());
+    // Held while the save runs, and first drawn once it has ended.
+    await act(async () => {
+      void router.navigate("/");
+      answer!(new Response("{}", { status: 500 }));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(
+      screen.getByText(/Hatchdoor could not turn it back on/),
+    ).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.search).toBe(FIELD_PAGE);
+  });
 
   it("keeps the fields when Try again reads the settings anew", async () => {
     let away = true;
