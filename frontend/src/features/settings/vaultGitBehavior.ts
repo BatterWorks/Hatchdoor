@@ -128,20 +128,31 @@ export function buildSourceForBehavior(
 /** The three identity-bearing fields the plaque's affordance opens into
  * fields, applied to whichever source `buildSourceForBehavior` produced.
  * `repository_path` (an existing-Git Vault's own folder) is never edited
- * here — it is the identity fact the plaque states, not a choice. */
+ * here — it is the identity fact the plaque states, not a choice.
+ * `pollMinutes` is `null` for an interval nobody edited: `base` keeps its own
+ * seconds, which the API allows to be more than this page can show (#880). */
 export function withIdentityFields(
   base: VaultSource,
   fields: {
     repositoryUrl: string;
     branch: string;
     subdirectory: string;
-    pollMinutes: number;
+    pollMinutes: number | null;
   },
 ): VaultSource {
   if (base.type === "local") return base;
   const branch = fields.branch.trim() || undefined;
   const vault_subdirectory = fields.subdirectory.trim() || undefined;
-  const poll_interval_secs = clampPollMinutes(String(fields.pollMinutes)) * 60;
+  // The floor only moves an interval saved under Local history, the one
+  // behaviour the registry holds to no minimum. The ceiling only moves one
+  // JavaScript cannot hold exactly, which the server could refuse.
+  const poll_interval_secs =
+    fields.pollMinutes === null
+      ? Math.min(
+          Number.MAX_SAFE_INTEGER,
+          Math.max(MIN_POLL_MINUTES * 60, base.poll_interval_secs),
+        )
+      : clampPollMinutes(String(fields.pollMinutes)) * 60;
   if (base.type === "managed_git") {
     return {
       ...base,

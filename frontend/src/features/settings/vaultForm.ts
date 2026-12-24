@@ -72,19 +72,45 @@ export function formFromVault(vault: VaultSummary): VaultForm {
   };
 }
 
+/** The fields after choosing a Git behaviour. Whenever they come on or go off
+ * the screen they go back to their saved values: a token typed for a remote
+ * behaviour must not ride along, unseen, on a save the server refuses for it
+ * (#338), and what comes back is what the Vault holds now, even when it was
+ * changed elsewhere in between (#880). */
+export function withBehavior(
+  vault: VaultSummary,
+  form: VaultForm,
+  behavior: GitBehavior,
+): VaultForm {
+  if (isRemoteBacked(behavior) && isRemoteBacked(form.behavior))
+    return { ...form, behavior };
+  const saved = formFromVault(vault);
+  const git = Object.fromEntries(GIT_FIELDS.map((key) => [key, saved[key]]));
+  return { ...form, ...(git as Partial<VaultForm>), behavior };
+}
+
+/** The schedule field as a save would leave it. The page shows whole minutes,
+ * and an interval set outside it can be longer than it allows: left as it was
+ * shown, it is not a change. */
+function pollMinutesAsSaved(typed: string, shown: string): string {
+  return typed === shown ? shown : String(clampPollMinutes(typed));
+}
+
 /** The source a save would send for these fields. */
 export function sourceFromForm(
   vault: VaultSummary,
   form: VaultForm,
 ): VaultSource | undefined {
   if (!vault.source || !form.behavior) return vault.source;
+  const shown = formFromVault(vault).pollMinutes;
+  const pollMinutes = pollMinutesAsSaved(form.pollMinutes, shown);
   return withIdentityFields(
     buildSourceForBehavior(vault.source, form.behavior),
     {
       repositoryUrl: form.repositoryUrl,
       branch: form.branch,
       subdirectory: form.subdirectory,
-      pollMinutes: clampPollMinutes(form.pollMinutes),
+      pollMinutes: pollMinutes === shown ? null : Number(pollMinutes),
     },
   );
 }
@@ -118,12 +144,7 @@ function asSaved(form: VaultForm, base: VaultForm): VaultForm {
     repositoryUrl: form.repositoryUrl.trim(),
     branch: form.branch.trim(),
     subdirectory: normalizeSubdirectory(form.subdirectory),
-    // An interval set outside this page can be longer than the page allows:
-    // left as it was shown, it is not a change.
-    pollMinutes:
-      form.pollMinutes === base.pollMinutes
-        ? base.pollMinutes
-        : String(clampPollMinutes(form.pollMinutes)),
+    pollMinutes: pollMinutesAsSaved(form.pollMinutes, base.pollMinutes),
     token: form.token.trim(),
   };
 }

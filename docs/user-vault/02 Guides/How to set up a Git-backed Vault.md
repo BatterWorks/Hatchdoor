@@ -76,11 +76,11 @@ On Local history and Two-way, deleting a note commits it as a move into the hidd
 
 These appear when the behaviour you chose talks to a remote, which is **Pull-only** or **Two-way**, for a folder or a managed checkout:
 
-- **Repository URL**: required for Pull-only and Two-way. Local history does not show it, having nothing to fetch or push. Hatchdoor cannot clone a repository whose history holds a file of 2 GiB or more, even a deleted one (see [[How to troubleshoot common problems#Git sync is failing]]).
+- **Repository URL**: required for Pull-only and Two-way. Local history does not ask for it, having nothing to fetch or push. Hatchdoor cannot clone a repository whose history holds a file of 2 GiB or more, even a deleted one (see [[How to troubleshoot common problems#Git sync is failing]]).
 - **Branch** (optional): leave blank to track the remote's default branch. A name Git does not allow, such as `a..b`, is refused when you save, and a branch the remote does not have stops the Vault with **branch not found** instead of retrying.
 - **Folder within the repository** (optional): leave blank to use the repository root as the Vault.
 - **Sign-in**: **No sign-in** for a public repository, or **Access token** for a private one. The token works over HTTPS only, is never shown again once saved, and is stored apart from every other secret Hatchdoor holds. Hatchdoor sends it only to the host and port in the **Repository URL**, so a remote that redirects elsewhere never receives it.
-- **Sync schedule**: how often Hatchdoor checks the remote when you don't sync by hand. Hatchdoor cannot be told when something is pushed, so it has to ask. It can be anything from 1 minute to 1440 minutes (24 hours). The default is the slowest, once a day, so set a shorter interval for a Vault you want kept current.
+- **Sync schedule**: how often Hatchdoor checks the remote when you don't sync by hand. Hatchdoor cannot be told when something is pushed, so it has to ask. It can be anything from 1 minute to 1440 minutes (24 hours). The default is the slowest, once a day, so set a shorter interval for a Vault you want kept current. An agent or a script can set a longer one, which stays as it is until you change this field.
 
 The schedule is measured from the Vault's last completed check and survives a restart: Hatchdoor remembers when each Vault last checked, so a restart or a redeploy resumes the countdown and does not start a new one. A Vault already past its interval when Hatchdoor starts syncs straight away, and one still inside its interval waits out the rest.
 
@@ -95,7 +95,7 @@ Open the Vault from **Settings**. Its page has a **Save Vault** button in the he
 Two kinds of edit behave differently:
 
 - **Ordinary edits** save at once with **Save Vault**: the name, ignored patterns, archive folder, commit identity, sync schedule, or a switch between Pull-only and Two-way on the same repository.
-- **Identity changes** point the Vault at different content: a different folder path, repository URL, branch or subdirectory. On a local folder you can always edit these fields. On a Vault that comes from Git they are read-only until you select **Edit**. Saving one shows a confirmation first:
+- **Identity changes** point the Vault at different content: a different repository URL, branch or folder within the repository, or turning Git on or off. The three fields are there with **Pull-only** or **Two-way** chosen. On a Vault that comes from Git they are read-only until you select **Edit**. With **Local history** they cannot be edited, and the page shows as text the ones the Vault already has. Saving an identity change shows a confirmation first:
 
 > [!note]
 > "This runs as one step: the Vault pauses, the change saves, and the Vault starts back up. It stays out of the sidebar and All Vaults for that moment." Confirming also clears any stored sign-in token, even if you didn't touch it, so sign in again afterward if the Vault still needs one. If you're moving into Local history, the disk-growth warning above appears again in the same confirmation.

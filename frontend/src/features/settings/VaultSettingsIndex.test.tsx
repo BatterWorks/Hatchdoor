@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "../../api/api";
 import { CONTEXTUAL_HELP, type ContextualHelp, helpLinkName } from "../help";
 import { HelpContext } from "../help/useHelp";
+import { refreshVaultCollection } from "../../vaults";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
 import {
   behaviorOptions,
@@ -2907,6 +2909,159 @@ describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
     await vi.waitFor(() =>
       expect(document.querySelector("[inert]")).toBeNull(),
     );
+  });
+
+  const IDENTITY_FIELDS = [
+    ["Repository URL", "https://example.test/notes.git"],
+    ["Branch", "main"],
+    ["Folder within the repository", "vault"],
+  ] as const;
+
+  function expectNoIdentityFields() {
+    for (const [label] of IDENTITY_FIELDS)
+      expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Edit" }),
+    ).not.toBeInTheDocument();
+  }
+
+  it("shows what a Local history Vault holds as text, with nothing to edit (#880)", async () => {
+    await open(baseVault({ ...REMOTE, mode: "local_history" }));
+    expectNoIdentityFields();
+    for (const [, held] of IDENTITY_FIELDS)
+      expect(screen.getByText(held)).toBeInTheDocument();
+  });
+
+  it("names no repository, branch or folder a Local history Vault does not hold (#880)", async () => {
+    await open(
+      baseVault({
+        type: "existing_git",
+        repository_path: "/notes",
+        mode: "local_history",
+        poll_interval_secs: 86_400,
+      }),
+    );
+    expectNoIdentityFields();
+    for (const name of ["Repository", "Branch", "Folder"])
+      expect(screen.queryByText(name)).not.toBeInTheDocument();
+  });
+
+  it("takes the fields away on choosing Local history for a plain folder (#880)", async () => {
+    await open(baseVault(LOCAL));
+    fireEvent.click(screen.getByRole("button", { name: "Two-way" }));
+    type("Branch", "typed");
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+    expectNoIdentityFields();
+    expect(screen.queryByText("typed")).not.toBeInTheDocument();
+  });
+
+  it.each(["Pull-only", "Two-way"])(
+    "brings the saved values back when Local history gives way to %s (#880)",
+    async (behaviour) => {
+      await open(baseVault(REMOTE));
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      for (const [label] of IDENTITY_FIELDS) type(label, "typed");
+      fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+      expectNoIdentityFields();
+
+      fireEvent.click(screen.getByRole("button", { name: behaviour }));
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      for (const [label, saved] of IDENTITY_FIELDS)
+        expect(screen.getByLabelText(label)).toHaveValue(saved);
+    },
+  );
+
+  it("shows and restores what the Vault holds now, when it changed elsewhere under an unsaved Local history (#880)", async () => {
+    // Two-way when the page opened; an agent then saves it as Local history.
+    let vault = baseVault(REMOTE);
+    mockDetail(vault, {
+      extraRoutes: {
+        "/api/v1/vaults": () =>
+          json({
+            registry_revision: 3,
+            collection_revision: 3,
+            vaults: [vault],
+            demo_mode: false,
+          }),
+      },
+    });
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+
+    vault = baseVault({
+      ...REMOTE,
+      branch: "dev",
+      mode: "local_history",
+      poll_interval_secs: 604_800,
+    });
+    await act(() => refreshVaultCollection());
+    expect(await screen.findByText("dev")).toBeInTheDocument();
+    expect(screen.queryByText("main")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Two-way" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Branch")).toHaveValue("dev");
+    expect(screen.getByLabelText("Sync schedule in minutes")).toHaveValue(
+      10080,
+    );
+  });
+
+  async function savedInterval(
+    source: Record<string, unknown>,
+    change: () => void,
+  ) {
+    let patched: { source?: { poll_interval_secs?: number } } | undefined;
+    mockDetail(baseVault(source), { onPatch: (body) => (patched = body) });
+    await show();
+    change();
+    fireEvent.click(saveButton());
+    await screen.findByText("Saved.");
+    return patched?.source?.poll_interval_secs;
+  }
+
+  it.each([604_800, 90])(
+    "leaves a check interval of %i seconds alone when only the name changes (#880)",
+    async (seconds) => {
+      expect(
+        await savedInterval({ ...REMOTE, poll_interval_secs: seconds }, () =>
+          type("Vault name", "Renamed"),
+        ),
+      ).toBe(seconds);
+    },
+  );
+
+  it("sends an interval too large for the browser to hold exactly as one the server can read (#880)", async () => {
+    // The largest the registry stores, as `JSON.parse` reads it.
+    expect(
+      await savedInterval({ ...REMOTE, poll_interval_secs: 2 ** 64 }, () =>
+        type("Vault name", "Renamed"),
+      ),
+    ).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it.each([
+    ["1440", 86_400],
+    ["20000", 86_400],
+    ["0", 60],
+  ])(
+    "holds an interval typed as %s on a weekly Vault to the page's limits (#880)",
+    async (typed, seconds) => {
+      expect(
+        await savedInterval({ ...REMOTE, poll_interval_secs: 604_800 }, () =>
+          type("Sync schedule in minutes", typed),
+        ),
+      ).toBe(seconds);
+    },
+  );
+
+  it("sends an interval the server takes when a Local history Vault gets a remote (#880)", async () => {
+    // Local history never checks a remote, so the registry holds any interval.
+    expect(
+      await savedInterval(
+        { ...REMOTE, mode: "local_history", poll_interval_secs: 5 },
+        () => fireEvent.click(screen.getByRole("button", { name: "Two-way" })),
+      ),
+    ).toBe(60);
   });
 
   it("keeps the fields when the server refuses the save", async () => {

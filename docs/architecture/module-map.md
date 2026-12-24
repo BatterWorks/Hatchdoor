@@ -6736,7 +6736,9 @@ greyed. The plaque above it states the folder's source kind as a fixed
 identity fact and, once the behaviour requires a remote, gains an
 affordance that opens its repository, branch and folder
 (`vault_subdirectory`) lines into fields; a Vault's own `repository_path`
-disk location is never itself editable here. Every change that would alter
+disk location is never itself editable here. Under Local history, where a save
+ignores what is typed in the three, the ones the Vault holds are text (#880).
+Every change that would alter
 `same_source_identity` (`src/vault_registry.rs`) — crossing the No-Git/Git
 boundary, or editing repository/branch/folder — runs one refuse-then-confirm
 round trip: a confirmation modal, then a client-orchestrated
@@ -6769,7 +6771,11 @@ down as `otherUnsaved`. Sign-in is one no-sign-in/access-
 token control with no separate Remove; the token field is always empty and
 its state reads `saved`, `none`, or (the instant an identity field changes)
 `will be cleared`. The sync schedule is a 1–1440-minute field (client-side
-bounded; the registry enforces only a 60s floor) defaulting to 1440,
+bounded; the registry enforces only a 60s floor) defaulting to 1440. A save
+that did not edit it sends back the Vault's own `poll_interval_secs`, which the
+API allows to be longer or not a whole minute (#880). One under 60s,
+which the registry accepts under Local history alone, is raised to 60s when
+the Vault gets a remote. The field is
 shown whenever the drafted behaviour is remote-backed — this resolves #148's
 outstanding AC4: the local-edit-to-commit trigger is not a configurable
 debounce and does not belong to this field, which answers a different
