@@ -181,6 +181,15 @@ describe("a search match in a table cell of the live editor (#885)", () => {
     },
   );
 
+  it("keeps a wikilink's mark while the caret is in the text around the table", async () => {
+    const { view } = await mount(
+      "Text.\n\n| a |\n| - |\n| [[Quokka\\|the animal]] |\n",
+    );
+    await act(async () => view.contentDOM.focus());
+    expect(view.contentDOM).toHaveFocus();
+    expect(current()).toContain("the animal");
+  });
+
   it("does not paint again for a caret that only moves", async () => {
     const { view } = await mount(TABLE);
     const ranges = () => [...CSS.highlights.get("table-search-hit")!];

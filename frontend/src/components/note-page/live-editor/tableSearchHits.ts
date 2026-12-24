@@ -39,7 +39,7 @@ const MARKDOWN_LINK = "cm-atomic-link-wrap";
 const isRaw = (link: Element) =>
   link.classList.contains(MARKDOWN_LINK)
     ? link.classList.contains("active")
-    : link.closest(":focus") !== null;
+    : link.closest(CELL_SOURCE)?.matches(":focus");
 
 /** The text of the link around `range`, when the match is in a part of the
  * link that the cell does not show. */
