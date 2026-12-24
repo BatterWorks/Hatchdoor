@@ -1710,6 +1710,11 @@ fn finish_commit_turn(
     vault_id: VaultId,
     result: Result<ManagedGitOutcome, VaultWorkError>,
 ) -> Result<(), VaultWorkError> {
+    let standing_remote_failure = control_block
+        .snapshot()
+        .git_error
+        .map(|error| error.code)
+        .filter(|code| crate::git::managed_task::is_remote_only_failure(code));
     match &result {
         Ok(outcome) => {
             info!(%vault_id, ?outcome, "Vault Git commit turn completed");
@@ -1721,16 +1726,21 @@ fn finish_commit_turn(
             // every save, so clearing it here would hide the one failure
             // that needs a human almost as soon as it appeared (#323).
             // Anything else is a failure this turn just disproved.
-            let remote_failure_stands = control_block
-                .snapshot()
-                .git_error
-                .is_some_and(|error| crate::git::managed_task::is_remote_only_failure(&error.code));
-            if !remote_failure_stands {
+            if standing_remote_failure.is_none() {
                 let _ = control_block.set_git_status(VaultGitStatus::Ready, None);
             }
         }
         Err(error) => {
             commit_cooldown.arm(vault_id);
+            // Everything but the files it names was committed, so this too
+            // says nothing about the remote, and must not hide a conflict or
+            // the recovery branch offered for it. The next sync that goes
+            // through reports the files (#890).
+            if crate::git::managed_task::is_left_out_report(error.code())
+                && standing_remote_failure.is_some_and(|standing| standing != error.code())
+            {
+                return result.map(|_| ());
+            }
             let _ = control_block.set_git_status(
                 VaultGitStatus::Unavailable,
                 Some(VaultRuntimeError {

@@ -226,7 +226,9 @@ reading it back out of a local pack. With 1.9.7 such a file synced. Left alone,
 minute, and a rename on the remote removed the file from the checkout before
 failing to write it back. Hatchdoor now checks sizes before a sync writes to the
 checkout and reports `managed_git_file_too_large` (`src/git/mod.rs`,
-`MAX_OBJECT_BYTES`). The library's limit stays at its default. A libgit2 update
+`MAX_OBJECT_BYTES`). A Two-way Vault also leaves a changed file over that size
+out of its commits, so that it never pushes one it could not download again
+(#890). The library's limit stays at its default. A libgit2 update
 that moves the limit or rewords its errors has to move that constant and
 `object_too_large` with it.
 

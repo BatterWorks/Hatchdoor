@@ -852,7 +852,9 @@ whichever lane the turn ran in.
   published, file list included, until a sync turn resolves it (#323). Syncs
   run on the poll interval and commits on every save, so the earlier rule,
   a commit clears everything, erased a conflict within one save of it
-  appearing.
+  appearing. A commit turn that only left files out
+  (`git::managed_task::is_left_out_report`) committed the rest, so its report
+  does not replace a different standing remote-only failure either (#890).
 - `dispatch_recovery_turn` executes a `VaultWorkKind::Recovery` turn
   (ADR-30): it re-checks the Vault's `publish_recovery` capability (a sync may
   have resolved the conflict while the request waited), then
@@ -3567,7 +3569,17 @@ whose commits stay local. A fast-forward or merge that would write such a file
 is refused by size in `reject_unsafe_checkout` before the checkout starts,
 because libgit2 removes old files first. A conflicting merge with such a file
 among its changes is reported as an ordinary conflict without being written
-out, because undoing it could need the file. The files are
+out, because undoing it could need the file. A changed file over the limit
+inside a Two-way Vault is left out of the commit, by its size on disk, while
+everything else commits and synchronizes, and the turn, a commit turn included,
+then reports it as the same `FileTooLarge` (#890). A remote change at the path
+of such a file stops the turn before anything is written
+(`reject_left_out_files_in_the_way`), and `abort_merge` leaves the merge open
+rather than hard-reset over a tracked one. Because `managed_git_file_too_large`
+is remote-only, a left-out file's report clears at the next sync, not at the
+next commit turn. `is_left_out_report` names the two codes a commit turn
+reports after committing the rest; the Vault work executor does not let those
+replace a standing remote-only failure. The files are
 affected paths when known, and absent when a download was refused. Status paths are read
 as bytes (`status_bytes_in_vault`): a changed file inside the Vault whose name
 is not valid UTF-8 is left out of the commit while everything else commits

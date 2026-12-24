@@ -1656,6 +1656,45 @@ fn a_successful_commit_turn_clears_a_failure_a_commit_could_have_caused() {
     assert!(after.git_error.is_none());
 }
 
+/// #890: a commit turn that leaves files out commits the rest, so it neither
+/// hides a standing conflict, which would withdraw the recovery branch, nor
+/// goes unreported when nothing else stands.
+#[test]
+fn a_left_out_file_never_hides_a_standing_conflict() {
+    let directory = tempdir().expect("temporary state directory");
+    let (_collection, _registry, control_block, vault_id) =
+        managed_git_control_block(directory.path());
+    let cooldown = crate::git::CommitCooldown::new();
+    let commit_turn_leaving_out = |code: &str, file: &str| {
+        let _ = finish_commit_turn(
+            &control_block,
+            &cooldown,
+            vault_id,
+            Err(VaultWorkError::new(code, file, false)),
+        );
+        control_block.snapshot().git_error.expect("a Git error")
+    };
+
+    let first = commit_turn_leaving_out("managed_git_file_too_large", "a.bin");
+    assert_eq!(first.code, "managed_git_file_too_large");
+    let renewed = commit_turn_leaving_out("managed_git_file_too_large", "a.bin, b.bin");
+    assert_eq!(renewed.message, "a.bin, b.bin", "the list is kept current");
+
+    let conflict = VaultRuntimeError {
+        code: "managed_git_conflict".to_string(),
+        message: "managed checkout merge conflict: vault/Home.md".to_string(),
+        retryable: false,
+        detail: None,
+    };
+    let _ = control_block.set_git_status(VaultGitStatus::Unavailable, Some(conflict.clone()));
+    for code in [
+        "managed_git_file_too_large",
+        "managed_git_unsupported_file_names",
+    ] {
+        assert_eq!(commit_turn_leaving_out(code, "a.bin"), conflict, "{code}");
+    }
+}
+
 #[test]
 fn publish_managed_git_turn_outcome_isolates_a_failure_from_already_acquired_local_markdown() {
     let directory = tempdir().expect("temporary state directory");

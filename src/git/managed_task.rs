@@ -790,7 +790,8 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
         Authentication => ("managed_git_authentication_failed", false, None),
         Remote => ("managed_git_remote_unreachable", true, None),
         // The file stays too large on every attempt, and a refused fetch
-        // would download everything ahead of it again each time (#863).
+        // would download everything ahead of it again each time (#863). One
+        // that was left out waits for someone to move or shrink it (#890).
         FileTooLarge { files } => (
             "managed_git_file_too_large",
             false,
@@ -817,7 +818,10 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
 /// remote that cannot be reached. The executor keeps such a failure
 /// published across commit turns so it stays visible until a sync resolves
 /// it (#323). Every code here is produced only by [`classify_sync_error`] or
-/// [`classify_checkout_error`] for a remote operation, never by a commit turn.
+/// [`classify_checkout_error`] for a remote operation, never by a commit turn,
+/// with one exception: a commit turn also reports `managed_git_file_too_large`
+/// for a file it left out. The code alone does not say which it was, so that
+/// one waits for a sync too (#890).
 pub(crate) fn is_remote_only_failure(code: &str) -> bool {
     matches!(
         code,
@@ -829,6 +833,16 @@ pub(crate) fn is_remote_only_failure(code: &str) -> bool {
             | "managed_git_branch_not_found"
             | "managed_git_file_too_large"
             | "managed_git_pull_only_local_commits"
+    )
+}
+
+/// True for a failure that a commit turn reports after committing everything
+/// but the files it names. It disproves no standing failure of the remote, so
+/// the executor does not let it replace one (#890).
+pub(crate) fn is_left_out_report(code: &str) -> bool {
+    matches!(
+        code,
+        "managed_git_file_too_large" | "managed_git_unsupported_file_names"
     )
 }
 
