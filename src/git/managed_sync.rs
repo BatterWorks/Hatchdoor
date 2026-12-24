@@ -1,6 +1,7 @@
 //! Synchronization graphs for a validated, Vault-ID-owned managed checkout.
 
 use std::collections::BTreeSet;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use git2::{
@@ -11,7 +12,8 @@ use super::managed_checkout::ManagedHttpsCredentials;
 use super::message::WriteLedger;
 use super::path_from_bytes;
 use super::sync::{
-    refresh_vault_index, restore_skip_worktree, seed_index, skip_worktree_paths, touches_marked,
+    Staging, index_entry, is_only_announced, refresh_vault_index, restore_skip_worktree,
+    seed_index, set_entries, skip_worktree_paths, staging, touches_any, update_index,
 };
 use crate::vault_registry::VaultId;
 
@@ -377,11 +379,7 @@ where
                 relation.remote_oid,
             )?;
             reject_marked_files_in_the_way(repository, relation.remote_oid)?;
-            if relation.ahead == 0 {
-                fast_forward(repository, config, relation.remote_oid)?;
-            } else {
-                merge_remote(repository, config, relation.remote_oid)?;
-            }
+            integrate(repository, config, &relation)?;
             open_validated_repository(config)?;
             integrated = true;
         }
@@ -695,8 +693,6 @@ fn prepare_two_way_worktree(
     if files.is_empty() {
         return Ok(PreparedWorktree::default());
     }
-    // Run even when every change will be left out: it also takes an
-    // operator's staging out of the index this turn's merge reads (#864).
     commit_vault_drift(repository, config, &vault_relative, ledger)
 }
 
@@ -737,21 +733,12 @@ fn commit_vault_drift(
     vault_relative: &Path,
     ledger: &WriteLedger,
 ) -> Result<PreparedWorktree, ManagedSyncError> {
-    // Read the operator's on-disk index status *before* building this
-    // commit's own in-memory index below: `has_staged_vault_changes` reads
-    // the real `.git/index` file, and nothing before the post-commit
-    // refresh at the bottom of this function ever calls `.write()` on it, so
-    // this check's result stays valid for the whole function regardless of
-    // exactly when it runs — but checking first keeps the intent obvious.
-    let preserve_vault_index = has_staged_vault_changes(repository, vault_relative)?;
     let parent = repository
         .head()
         .ok()
         .and_then(|head| head.peel_to_commit().ok());
-    // The repository hands out one shared index, so this seeds the index the
-    // rest of the turn sees too. When staged Vault content is preserved below
-    // it stays seeded on purpose: reloading it from disk would bring that
-    // staging back before the turn's merge, which libgit2 then refuses (#864).
+    // The repository hands out one shared index, so what is seeded here goes
+    // back to what the disk holds before the rest of the turn reads it.
     let mut index = repository
         .index()
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -774,6 +761,7 @@ fn commit_vault_drift(
         .as_ref()
         .is_some_and(|parent_tree| parent_tree.id() == tree.id())
     {
+        index.read(true).map_err(|_| ManagedSyncError::Validation)?;
         return Ok(PreparedWorktree {
             committed: false,
             left_out,
@@ -798,57 +786,20 @@ fn commit_vault_drift(
             .map_err(|_| ManagedSyncError::Validation)
     })?;
 
-    // `commit` advances HEAD but does not update the on-disk index. Refresh
-    // precisely the Vault subtree when it had no existing staging. If an
-    // operator did stage Vault content (a manual `git add` distinct from
-    // HEAD), retain that index exactly: it may intentionally differ from
-    // both the working tree and the just-created commit. The same contract as
-    // `sync.rs`'s `commit_working_tree`.
-    if !preserve_vault_index {
-        refresh_vault_index(repository, &mut index, parent_tree.as_ref(), &tree)
-            .map_err(|_| ManagedSyncError::Validation)?;
-    }
+    // `commit` advances HEAD but does not update the on-disk index.
+    refresh_vault_index(repository, &mut index, parent_tree.as_ref(), &tree)
+        .map_err(|_| ManagedSyncError::Validation)?;
     Ok(PreparedWorktree {
         committed: true,
         left_out,
     })
 }
 
-/// True when the Vault subtree already has genuinely staged changes distinct
-/// from HEAD — an operator's manual `git add` inside the Vault, not yet
-/// committed. Mirrors `sync.rs`'s `has_staged_vault_changes` (used by
-/// `commit_working_tree` for the exact same "retain the operator's staged
-/// index" contract) with `ManagedSyncError` in place of `GitError`, since
-/// `managed_sync.rs` and `sync.rs` do not share one error enum and this
-/// ~15-line function is cheaper to mirror than to unify.
-fn has_staged_vault_changes(
-    repository: &Repository,
-    vault_relative: &Path,
-) -> Result<bool, ManagedSyncError> {
-    let staged = git2::Status::INDEX_NEW
-        | git2::Status::INDEX_MODIFIED
-        | git2::Status::INDEX_DELETED
-        | git2::Status::INDEX_RENAMED
-        | git2::Status::INDEX_TYPECHANGE;
-    read_statuses(repository, None)
-        .map_err(|_| ManagedSyncError::Validation)?
-        .iter()
-        .try_fold(false, |found, entry| {
-            if found {
-                return Ok(true);
-            }
-            Ok(
-                super::status_bytes_in_vault(entry.path_bytes(), vault_relative)
-                    && entry.status().intersects(staged),
-            )
-        })
-}
-
 /// Stage every changed path under the Vault into `index`, and return those
 /// paths relative to the Vault root, with the files that had to be left out:
 /// a name that is not valid UTF-8 (#638), and a file over the size limit, which
-/// no Hatchdoor could download again once pushed (#890). A path that
-/// [`touches_marked`] is no change (#893).
+/// no Hatchdoor could download again once pushed (#890). A path that touches one
+/// of the `marked` files ([`touches_any`]) is no change (#893).
 fn stage_vault_drift(
     repository: &Repository,
     index: &mut git2::Index,
@@ -867,7 +818,7 @@ fn stage_vault_drift(
         .iter()
         .map(|entry| entry.path_bytes().to_vec())
         .filter(|path| super::status_bytes_in_vault(path, vault_relative))
-        .filter(|path| !touches_marked(marked, path_from_bytes(path)))
+        .filter(|path| !touches_any(marked, path_from_bytes(path)))
         .collect::<Vec<_>>();
     // Read before anything is staged, while the index still says what `HEAD`
     // holds at these paths.
@@ -991,6 +942,76 @@ fn graph(
         ahead,
         behind,
         remote_oid: remote,
+    })
+}
+
+/// Take in the remote's changes, by fast-forward or by merge, around what an
+/// operator staged in the Vault. libgit2 refuses to merge over staged content,
+/// and both ways end by writing out the index they worked on, so the staging is
+/// taken out of that index first and put back afterwards, whether the remote's
+/// changes went in or a conflict was undone (#894).
+fn integrate(
+    repository: &Repository,
+    config: &ManagedSyncConfig,
+    relation: &BranchRelation,
+) -> Result<(), ManagedSyncError> {
+    let staged = take_out_staging(repository).map_err(|_| ManagedSyncError::Validation)?;
+    let outcome = if relation.ahead == 0 {
+        fast_forward(repository, config, relation.remote_oid)
+    } else {
+        merge_remote(repository, config, relation.remote_oid)
+    };
+    let put_back = put_back_staging(repository, staged).map_err(|_| ManagedSyncError::Validation);
+    outcome.and(put_back)
+}
+
+/// Set every staged path back to what `HEAD` holds, in memory only, and return
+/// what was staged there. Every other entry stays as it is.
+fn take_out_staging(repository: &Repository) -> Result<Staging, git2::Error> {
+    let head = repository.head()?.peel_to_tree()?;
+    let mut index = repository.index()?;
+    let marked = skip_worktree_paths(&index);
+    let staged = staging(&index, Some(&head))?;
+    let committed = staged
+        .keys()
+        .map(|path| {
+            let entry = tracked_entry(&head, path)
+                .filter(|(_, mode)| *mode != i32::from(git2::FileMode::Tree))
+                .map(|(id, mode)| index_entry(path, id, mode as u32));
+            (path.clone(), entry)
+        })
+        .collect::<Staging>();
+    set_entries(&mut index, committed.iter())?;
+    restore_skip_worktree(&mut index, &marked)?;
+    Ok(staged)
+}
+
+/// Put back on disk what [`take_out_staging`] took out. A path the remote
+/// changed too keeps its staged version: that one exists nowhere else, and the
+/// remote's is in `HEAD`. A path only announced with `git add -N` has no such
+/// version, and gives way to what the remote put there.
+///
+/// A merge left open for a person to finish keeps its own index, where a staged
+/// entry would settle a conflict.
+fn put_back_staging(repository: &Repository, mut staged: Staging) -> Result<(), git2::Error> {
+    if staged.is_empty() {
+        return Ok(());
+    }
+    let head = repository.head()?.peel_to_tree()?;
+    let gives_way = |path: &Path| {
+        tracked_entry(&head, path).is_some()
+            || path.ancestors().any(|folder| {
+                tracked_entry(&head, folder)
+                    .is_some_and(|(_, mode)| mode != i32::from(git2::FileMode::Tree))
+            })
+    };
+    staged
+        .retain(|path, entry| !(entry.as_ref().is_some_and(is_only_announced) && gives_way(path)));
+    update_index(&mut repository.index()?, |index| {
+        if repository.state() != git2::RepositoryState::Clean || index.has_conflicts() {
+            return Ok(());
+        }
+        set_entries(index, staged.iter())
     })
 }
 
@@ -1310,8 +1331,9 @@ fn reject_unsafe_checkout(
     reject_ignored_files_in_the_way(repository, &head, &diff)
 }
 
-/// The files the index on disk marks `skip-worktree`, see [`seed_index`]. The
-/// index in memory follows `HEAD`, so it lacks one that is in no commit.
+/// The files the index on disk marks `skip-worktree`, see [`seed_index`]. During
+/// an integration the index in memory follows `HEAD`, so it lacks one that is in
+/// no commit.
 fn marked_files(repository: &Repository) -> Result<BTreeSet<PathBuf>, ManagedSyncError> {
     git2::Index::open(&repository.path().join("index"))
         .map(|index| skip_worktree_paths(&index))
@@ -1327,8 +1349,9 @@ fn marked_files(repository: &Repository) -> Result<BTreeSet<PathBuf>, ManagedSyn
 /// off the disk already.
 ///
 /// A marked file in no commit, staged as new, is always in the way: the index
-/// an integration writes out follows `HEAD` and would drop its entry with the
-/// mark, and the next turn would commit it.
+/// an integration writes out follows `HEAD` and drops its entry with the mark.
+/// [`put_back_staging`] would restore both, but after a turn cut short before
+/// that the next one would commit the file.
 fn reject_marked_files_in_the_way(
     repository: &Repository,
     remote_oid: git2::Oid,
@@ -1399,7 +1422,6 @@ fn marked_files_changed(
 }
 
 fn reject_marked(files: BTreeSet<PathBuf>) -> Result<(), ManagedSyncError> {
-    use std::os::unix::ffi::OsStrExt;
     if files.is_empty() {
         Ok(())
     } else {
@@ -1981,20 +2003,7 @@ mod tests {
     ) {
         let id = repository.blob(contents).expect("blob");
         index
-            .add(&git2::IndexEntry {
-                ctime: git2::IndexTime::new(0, 0),
-                mtime: git2::IndexTime::new(0, 0),
-                dev: 0,
-                ino: 0,
-                mode: 0o100_644,
-                uid: 0,
-                gid: 0,
-                file_size: 0,
-                id,
-                flags: 0,
-                flags_extended: 0,
-                path: path.as_ref().to_vec(),
-            })
+            .add(&index_entry(path_from_bytes(path.as_ref()), id, 0o100_644))
             .expect("index entry");
     }
 
@@ -3406,22 +3415,12 @@ mod tests {
         )
         .expect("actor checkout");
         let mut index = repository.index().expect("index");
-        let zero = git2::IndexTime::new(0, 0);
         index
-            .add(&git2::IndexEntry {
-                ctime: zero,
-                mtime: zero,
-                dev: 0,
-                ino: 0,
-                mode: u32::try_from(i32::from(git2::FileMode::Commit)).expect("mode"),
-                uid: 0,
-                gid: 0,
-                file_size: 0,
-                id: target,
-                flags: 0,
-                flags_extended: 0,
-                path: path.as_bytes().to_vec(),
-            })
+            .add(&index_entry(
+                Path::new(path),
+                target,
+                u32::try_from(i32::from(git2::FileMode::Commit)).expect("mode"),
+            ))
             .expect("stage gitlink");
         index.write().expect("write index");
         let tree = repository
@@ -3746,6 +3745,9 @@ mod tests {
     #[test]
     fn a_conflict_that_cannot_be_undone_file_by_file_never_resets_a_marked_note() {
         let (root, config) = fixture_with_marked_notes();
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        std::fs::write(config.vault_path.join("Home.md"), "staged\n").expect("staged content");
+        stage(&checkout, "vault/Home.md");
         std::fs::write(config.vault_path.join("Home.md"), "ours\n").expect("edit");
         remote_tree_commit(root.path(), "conflict", |remote, index| {
             put(remote, index, "vault/Home.md", b"theirs\n");
@@ -3760,6 +3762,11 @@ mod tests {
             ManagedSyncError::OperationInProgress { .. }
         ));
         assert_marked_notes_untouched(&config);
+        // #894: putting the staged note back would settle its conflict.
+        let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
+        let index = checkout.index().expect("index on disk");
+        assert!(index.has_conflicts());
+        assert!(index.get_path(Path::new("vault/Home.md"), 0).is_none());
     }
 
     /// #893: a note staged as new and then marked is in no commit, so an index
@@ -3844,31 +3851,422 @@ mod tests {
         }
     }
 
-    /// #864: libgit2 refuses a merge that would overwrite staged content, so a
-    /// turn that committed next to staged Vault content must merge on the
-    /// HEAD-seeded index it committed from, not on one reloaded from disk.
+    /// Every path the index on disk holds otherwise than `HEAD`, with the text
+    /// staged there, or `None` for a staged removal.
+    fn staged(config: &ManagedSyncConfig) -> Vec<(String, Option<String>)> {
+        let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
+        let index = checkout.index().expect("index on disk");
+        let head = head_tree(&checkout).expect("head tree");
+        let diff = checkout
+            .diff_tree_to_index(Some(&head), Some(&index), None)
+            .expect("staged changes");
+        diff.deltas()
+            .map(|delta| {
+                let path = delta.new_file().path().expect("path");
+                let text = index.get_path(path, 0).map(|entry| {
+                    let blob = checkout.find_blob(entry.id).expect("staged blob");
+                    String::from_utf8(blob.content().to_vec()).expect("UTF-8 file")
+                });
+                (path.to_str().expect("UTF-8 path").to_owned(), text)
+            })
+            .collect()
+    }
+
+    /// #894: the merge or fast-forward that takes in the remote's changes
+    /// writes the index out, and must not drop what an operator staged.
     #[test]
-    fn two_way_still_merges_when_vault_content_is_staged() {
+    fn staged_vault_content_survives_a_turn_that_integrates() {
+        for (later_edit, committed) in [("worktree\n", true), ("# Home\n", false)] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            let home = config.vault_path.join("Home.md");
+            std::fs::write(&home, "staged\n").expect("staged content");
+            stage(&checkout, "vault/Home.md");
+            std::fs::write(&home, later_edit).expect("later edit");
+            remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+
+            assert_eq!(
+                synchronize_managed_checkout(&config, &WriteLedger::new()),
+                Ok(ManagedSyncOutcome::TwoWaySynchronized {
+                    committed,
+                    integrated: true,
+                })
+            );
+
+            assert_eq!(
+                staged(&config),
+                [("vault/Home.md".to_owned(), Some("staged\n".to_owned()))]
+            );
+            let remote = remote_repository(&root);
+            assert_eq!(file_at_head(&remote, "vault/Home.md"), later_edit);
+            assert_eq!(std::fs::read_to_string(&home).expect("note"), later_edit);
+            assert!(config.vault_path.join("Other.md").exists());
+        }
+    }
+
+    /// #894: what is staged may be a new note or a removal, and the remote may
+    /// have changed the same note. The staged version stays, since it exists
+    /// nowhere else, and the remote's is in the commit and on disk.
+    #[test]
+    fn every_kind_of_staging_stays_when_the_remote_changed_the_same_notes() {
+        for diverged in [false, true] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            for note in ["vault/Gone.md", "vault/Plain.md"] {
+                commit(&checkout, note, "committed\n", note);
+            }
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("push the notes");
+            for note in ["Home.md", "New.md"] {
+                std::fs::write(config.vault_path.join(note), "staged\n").expect("staged content");
+                stage(&checkout, &format!("vault/{note}"));
+            }
+            std::fs::write(config.vault_path.join("Home.md"), "# Home\n").expect("put back");
+            std::fs::remove_file(config.vault_path.join("New.md")).expect("take away");
+            git(
+                &config.repository_path,
+                &["rm", "-q", "--cached", "vault/Gone.md"],
+            );
+            if diverged {
+                std::fs::write(config.vault_path.join("Plain.md"), "local\n").expect("edit");
+            }
+            remote_tree_commit(root.path(), "same notes", |remote, index| {
+                for note in ["vault/Home.md", "vault/New.md", "vault/Gone.md"] {
+                    put(remote, index, note, b"theirs\n");
+                }
+            });
+
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+
+            let expected = [
+                ("vault/Gone.md".to_owned(), None),
+                ("vault/Home.md".to_owned(), Some("staged\n".to_owned())),
+                ("vault/New.md".to_owned(), Some("staged\n".to_owned())),
+            ];
+            assert_eq!(staged(&config), expected);
+            let remote = remote_repository(&root);
+            for note in ["Home.md", "New.md", "Gone.md"] {
+                let on_disk = std::fs::read_to_string(config.vault_path.join(note)).expect("note");
+                assert_eq!(on_disk, "theirs\n");
+                assert_eq!(file_at_head(&remote, &format!("vault/{note}")), "theirs\n");
+            }
+
+            // The next turn neither commits the staging nor loses it.
+            let head = local_head(&config);
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("next sync");
+            assert_eq!(local_head(&config), head);
+            assert_eq!(staged(&config), expected);
+        }
+    }
+
+    /// #894: staging may put a file where the repository has a folder, or a
+    /// folder where it has a file.
+    #[test]
+    fn staging_that_swaps_a_file_and_a_folder_survives_a_merge() {
         let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        commit(&checkout, "vault/folder/Note.md", "note\n", "a folder");
+        commit(&checkout, "vault/file", "file\n", "a file");
+        let mut index = checkout.index().expect("operator index");
+        index
+            .remove_dir(Path::new("vault/folder"), 0)
+            .expect("remove the folder");
+        put(&checkout, &mut index, "vault/folder", b"now a file\n");
+        put(
+            &checkout,
+            &mut index,
+            "vault/file/Note.md",
+            b"in a folder\n",
+        );
+        index.write().expect("write operator staging");
+        let text = |text: &str| Some(text.to_owned());
+        let mut expected = vec![
+            ("vault/file".to_owned(), None),
+            ("vault/file/Note.md".to_owned(), text("in a folder\n")),
+            ("vault/folder".to_owned(), text("now a file\n")),
+            ("vault/folder/Note.md".to_owned(), None),
+        ];
+        assert_eq!(staged(&config), expected);
+        remote_commit(
+            root.path(),
+            "vault/folder/Added.md",
+            "remote\n",
+            "remote note",
+        );
+
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+
+        expected.insert(3, ("vault/folder/Added.md".to_owned(), None));
+        assert_eq!(staged(&config), expected);
+        git(&config.repository_path, &["write-tree"]);
+        let remote = remote_repository(&root);
+        assert_eq!(file_at_head(&remote, "vault/folder/Note.md"), "note\n");
+        assert_eq!(file_at_head(&remote, "vault/file"), "file\n");
+    }
+
+    /// #894: undoing a conflicted merge resets the index too.
+    #[test]
+    fn staged_vault_content_survives_a_conflict_that_is_undone() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        std::fs::write(config.vault_path.join("New.md"), "staged\n").expect("staged content");
+        stage(&checkout, "vault/New.md");
+        std::fs::write(config.vault_path.join("New.md"), "later\n").expect("later edit");
+        std::fs::write(config.vault_path.join("Home.md"), "ours\n").expect("edit");
+        remote_commit(root.path(), "vault/Home.md", "theirs\n", "conflict");
+
+        for _ in 0..2 {
+            let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("merge conflict");
+            assert_conflict_names(&error, &["vault/Home.md"]);
+            assert_eq!(
+                staged(&config),
+                [("vault/New.md".to_owned(), Some("staged\n".to_owned()))]
+            );
+        }
+    }
+
+    /// #894: a note committed beside staged content is not itself left staged,
+    /// back to its old version. `git add -N` stages no content to keep.
+    #[test]
+    fn a_two_way_commit_leaves_only_the_staged_note_staged() {
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
         let checkout = Repository::open(&config.repository_path).expect("checkout");
         std::fs::write(config.vault_path.join("Home.md"), "staged\n").expect("staged content");
         stage(&checkout, "vault/Home.md");
-        std::fs::write(config.vault_path.join("Home.md"), "worktree\n").expect("later edit");
+        for note in ["Home.md", "Announced.md", "Other.md"] {
+            std::fs::write(config.vault_path.join(note), "worktree\n").expect("edit");
+        }
+        git(
+            &config.repository_path,
+            &["add", "-N", "vault/Announced.md"],
+        );
+
+        for (turn, text) in [
+            (
+                commit_managed_checkout as fn(&ManagedSyncConfig, &WriteLedger) -> _,
+                "one\n",
+            ),
+            (synchronize_managed_checkout, "two\n"),
+        ] {
+            std::fs::write(config.vault_path.join("Other.md"), text).expect("edit");
+            turn(&config, &WriteLedger::new()).expect("turn");
+            let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
+            assert_eq!(file_at_head(&checkout, "vault/Other.md"), text);
+            assert_eq!(
+                staged(&config),
+                [("vault/Home.md".to_owned(), Some("staged\n".to_owned()))]
+            );
+        }
+    }
+
+    /// #894: a file outside the Vault whose edits its owner hid from Git is no
+    /// change while Vault content is staged, whether the remote moved or not.
+    #[test]
+    fn a_hidden_file_outside_the_vault_stops_no_sync_while_vault_content_is_staged() {
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            commit(&checkout, "local.conf", "shared\n", "outside file");
+            git(
+                &config.repository_path,
+                &["update-index", flag, "local.conf"],
+            );
+            std::fs::write(config.repository_path.join("local.conf"), "mine\n").expect("own edit");
+            let home = config.vault_path.join("Home.md");
+            std::fs::write(&home, "staged\n").expect("staged content");
+            git(&config.repository_path, &["add", "vault/Home.md"]);
+
+            for (text, remote_moves) in [("# Home\n", false), ("one\n", true), ("two\n", false)] {
+                std::fs::write(&home, text).expect("edit");
+                if remote_moves {
+                    remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+                }
+                synchronize_managed_checkout(&config, &WriteLedger::new())
+                    .unwrap_or_else(|error| panic!("{flag}, {text}: {error}"));
+                assert_eq!(
+                    staged(&config),
+                    [("vault/Home.md".to_owned(), Some("staged\n".to_owned()))]
+                );
+            }
+            let remote = remote_repository(&root);
+            assert_eq!(file_at_head(&remote, "vault/Home.md"), "two\n");
+            assert_eq!(file_at_head(&remote, "local.conf"), "shared\n");
+        }
+    }
+
+    /// #894: libgit2's diff and status leave out a new file that was staged and
+    /// then marked `assume-unchanged`, so nothing but the index itself says that
+    /// a merge must not commit it.
+    #[test]
+    fn a_staged_file_marked_assume_unchanged_is_never_committed_by_a_merge() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        std::fs::write(config.repository_path.join("private.conf"), "private\n").expect("own file");
+        git(&config.repository_path, &["add", "private.conf"]);
+        git(
+            &config.repository_path,
+            &["update-index", "--assume-unchanged", "private.conf"],
+        );
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("edit");
         remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
 
-        let outcome =
-            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
-
         assert_eq!(
-            outcome,
-            ManagedSyncOutcome::TwoWaySynchronized {
+            synchronize_managed_checkout(&config, &WriteLedger::new()),
+            Ok(ManagedSyncOutcome::TwoWaySynchronized {
                 committed: true,
                 integrated: true,
-            }
+            })
         );
+
+        assert!(!is_at_head(&remote_repository(&root), "private.conf"));
         let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
-        assert_eq!(file_at_head(&checkout, "vault/Home.md"), "worktree\n");
-        assert_eq!(file_at_head(&checkout, "vault/Other.md"), "remote\n");
+        let entry = checkout
+            .index()
+            .expect("index on disk")
+            .get_path(Path::new("private.conf"), 0)
+            .expect("still staged");
+        assert_ne!(entry.flags & git2::IndexEntryFlag::VALID.bits(), 0);
+    }
+
+    /// #894: `git add -N` stages nothing, so it holds no place against a note
+    /// the remote added or a file that replaced its folder.
+    #[test]
+    fn an_announced_note_gives_way_to_what_is_committed() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let vault = &config.vault_path;
+        std::fs::create_dir(vault.join("a")).expect("folder");
+        std::fs::create_dir(vault.join("b")).expect("folder");
+        for note in ["vault/a/New.md", "vault/b/New.md", "vault/Theirs.md"] {
+            std::fs::write(config.repository_path.join(note), "mine\n").expect("note");
+            git(&config.repository_path, &["add", "-N", note]);
+        }
+        for folder in ["a", "b"] {
+            std::fs::remove_dir_all(vault.join(folder)).expect("remove the folder");
+        }
+        std::fs::write(vault.join("a"), "a file\n").expect("a file in its place");
+        std::fs::remove_file(vault.join("Theirs.md")).expect("take away");
+        remote_commit(root.path(), "vault/Theirs.md", "theirs\n", "remote note");
+        remote_commit(root.path(), "vault/b", "a file\n", "remote file");
+
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+
+        assert_eq!(staged(&config), []);
+        git(&config.repository_path, &["write-tree"]);
+        assert_eq!(
+            file_at_head(&remote_repository(&root), "vault/Theirs.md"),
+            "theirs\n"
+        );
+    }
+
+    /// #894: a staged removal holds no entry, so a file committed where the
+    /// removed note's folder was is not left out of the index for it.
+    #[test]
+    fn a_file_that_replaced_a_removed_folder_is_not_left_staged() {
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        commit(&checkout, "vault/x/Note.md", "note\n", "a folder");
+        git(&config.repository_path, &["rm", "-q", "vault/x/Note.md"]);
+        std::fs::write(config.vault_path.join("x"), "a file\n").expect("a file in its place");
+
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+
+        assert_eq!(staged(&config), []);
+    }
+
+    /// #894: another Git process may hold the index for an instant, and staged
+    /// something by the time it lets go. Giving up would leave the committed note
+    /// staged back to its old version, and writing the index read before the wait
+    /// would drop what the other process staged.
+    #[test]
+    fn a_turn_waits_for_another_git_process_and_keeps_what_it_staged() {
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        let git_dir = config.repository_path.join(".git");
+        // Git writes the new index into the lock file, then renames it.
+        let lock = git_dir.join("index.lock");
+        std::fs::copy(git_dir.join("index"), git_dir.join("other")).expect("copy the index");
+        let mut other = git2::Index::open(&git_dir.join("other")).expect("the other index");
+        put(&checkout, &mut other, "vault/Staged.md", b"staged\n");
+        other.write().expect("write the other index");
+        std::fs::rename(git_dir.join("other"), &lock).expect("lock the index");
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("edit");
+        let process = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::fs::rename(lock, git_dir.join("index")).expect("let go");
+        });
+
+        commit_managed_checkout(&config, &WriteLedger::new()).expect("commit");
+
+        process.join().expect("the other process");
+        assert_eq!(
+            staged(&config),
+            [("vault/Staged.md".to_owned(), Some("staged\n".to_owned()))]
+        );
+    }
+
+    /// #894: a checkout made on a disk that ignores letter case holds one entry
+    /// for both spellings, so the order of removing and adding them matters.
+    #[test]
+    fn a_staged_rename_by_letter_case_survives_a_merge() {
+        for (old, new) in [
+            ("vault/Note.md", "vault/note.md"),
+            ("vault/note.md", "vault/Note.md"),
+        ] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            commit(&checkout, old, "note\n", "a note");
+            git(
+                &config.repository_path,
+                &["config", "core.ignorecase", "true"],
+            );
+            git(&config.repository_path, &["mv", old, new]);
+            // As such a disk answers: the file is there under the old name too.
+            std::fs::rename(
+                config.repository_path.join(new),
+                config.repository_path.join(old),
+            )
+            .expect("old name on disk");
+            remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+
+            let names = Repository::open(&config.repository_path)
+                .expect("reopen checkout")
+                .index()
+                .expect("index on disk")
+                .iter()
+                .map(|entry| String::from_utf8(entry.path).expect("UTF-8 path"))
+                .filter(|path| path.eq_ignore_ascii_case(old))
+                .collect::<Vec<_>>();
+            assert_eq!(names, [new]);
+            assert!(is_at_head(&remote_repository(&root), old));
+        }
+    }
+
+    /// #894: Git must still see an edit of the same length made in the second
+    /// the note was staged, when a later turn has written the index anew.
+    #[test]
+    fn an_edit_right_after_staging_still_shows_after_a_turn() {
+        for remote_moves in [false, true] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            if remote_moves {
+                remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+            }
+            let home = config.vault_path.join("Home.md");
+            std::fs::write(&home, "aaaa\n").expect("staged content");
+            stage(&checkout, "vault/Home.md");
+            std::fs::write(&home, "bbbb\n").expect("later edit");
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("two-way sync");
+
+            let output = std::process::Command::new("git")
+                .args(["diff", "--name-only"])
+                .current_dir(&config.repository_path)
+                .output()
+                .expect("run git");
+            assert_eq!(output.stdout, b"vault/Home.md\n", "{remote_moves}");
+        }
     }
 
     #[test]

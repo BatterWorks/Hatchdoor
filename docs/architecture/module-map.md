@@ -3884,16 +3884,27 @@ the exception to "writes do not block on sync" above, scoped to exactly the
 Vault whose turn is running; this is coarser than the legacy single-Vault
 task's fine-grained per-phase locking (which releases across network-only
 fetch/push), a deliberate trade favoring a small, low-risk diff over matching
-that finer discipline. `commit_vault_drift` preserves an
-operator's already-staged Vault-subtree index content across a Two-way
-commit rather than overwriting it with working-tree drift (issue #96's
-reopening defect 3), mirroring `sync.rs`'s `commit_working_tree`; a turn that
-also integrates remote changes still loses that staging to the merge. Both
-write only the committed Vault paths into the index on disk, through
-`refresh_vault_index`, and leave every entry outside the Vault as it was
-(#864). Both also leave out every path whose index entry carries Git's
+that finer discipline. What an operator staged is never committed, and it
+stays staged across every turn, Two-way or Local history (issue #96's reopening
+defect 3), with one exception: a merge left open for a person to finish keeps
+its own index, without the staging. A commit takes the working tree's version,
+and the staged one stays in the index on disk: `refresh_vault_index` writes only
+the committed Vault paths there, passes over a staged path and one that would
+take its place, and leaves every entry outside the Vault as it was (#864). A
+Two-way turn that takes in the remote's changes (`integrate`) takes the staged
+paths out of the index first, since libgit2 refuses to merge over them, and puts
+them back once the changes are in or a conflict is undone. A path the remote
+changed too keeps its staged version, as that one exists nowhere else and the
+merged one is in `HEAD`. Until they are back they exist in memory only, so a
+process killed in that instant loses them. What is staged is read by `staging`,
+which compares the index with the commit entry by entry, because libgit2's diff
+leaves out a new file marked `assume-unchanged`. A path announced with `git add
+-N` has nothing staged and gives way to the committed version. An index write
+waits up to two seconds for another Git process's lock and then starts from what
+that process wrote (#894). Both modes'
+commits also leave out every path whose index entry carries Git's
 `skip-worktree` flag, missing from disk or edited, and every path that would
-take its place (`touches_marked`): `seed_index` reads the flags before it fills
+take its place (`touches_any`): `seed_index` reads the flags before it fills
 the index from `HEAD` and carries them over, and an undone merge puts them
 back, so `HEAD` keeps those files and the flag survives the turn. A remote
 change to one stops the sync as `Conflict` naming it, as does any remote change
