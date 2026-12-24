@@ -621,83 +621,47 @@ fn too_large_on_disk(workdir: &Path, path: &Path) -> Option<u64> {
         .filter(|size| *size > super::MAX_OBJECT_BYTES)
 }
 
-/// Read the repository's status, settling here whether these files changed:
+/// Read the repository's status without libgit2 reading a file that outgrew the
+/// size limit and whose index entry records no size, as for a file committed
+/// empty or changed in the same moment as an index write. libgit2 would read
+/// all of it, every time, and fail the whole status from 4 GiB. Its committed
+/// size alone shows that it changed, so its entry is lent a size that says so,
+/// in the shared index in memory only, for the length of the read (#890).
 ///
-/// - A file of 4 GiB or more. An index keeps only the low 32 bits of a size, so
-///   libgit2 gives such a file's length wrong when it hashes one, and then
-///   fails the whole read.
-/// - A file over the size limit whose entry records no size, as after a change
-///   made in the same moment as an index write. libgit2 would read all of it,
-///   every time, only to find it changed.
-///
-/// Each such entry is lent values that answer the question, in the shared index
-/// in memory only, for the length of the read (#890).
+/// Every other file is libgit2's to settle, one the repository already holds
+/// over the limit included.
 fn read_statuses<'repo>(
     repository: &'repo Repository,
     options: Option<&mut git2::StatusOptions>,
 ) -> Result<git2::Statuses<'repo>, git2::Error> {
-    /// `GIT_INDEX_ENTRY_VALID`: take the entry as unchanged.
-    const ASSUME_UNCHANGED: u16 = 0x8000;
     let mut index = repository.index()?;
     // The status read would reload an index another process rewrote, and drop
     // what is lent below.
     index.read(false)?;
+    let odb = repository.odb()?;
     let workdir = repository.workdir();
-    let large = index
+    let outgrown = index
         .iter()
+        .filter(|entry| entry.file_size == 0)
         .filter_map(|entry| {
-            let file = workdir?.join(path_from_bytes(&entry.path));
-            let metadata = std::fs::symlink_metadata(&file).ok()?;
-            let settled_here = metadata.len() > u64::from(u32::MAX)
-                || (entry.file_size == 0 && metadata.len() > super::MAX_OBJECT_BYTES);
-            (metadata.is_file() && settled_here).then_some((entry, file, metadata))
+            let size = too_large_on_disk(workdir?, path_from_bytes(&entry.path))?;
+            let (committed, _) = odb.read_header(entry.id).ok()?;
+            (committed as u64 != size).then_some((entry, size))
         })
         .collect::<Vec<_>>();
-    for (entry, file, metadata) in &large {
-        let mut lent = copy_of(entry);
-        if holds_entry_content(repository, entry, file, metadata) {
-            lent.flags |= ASSUME_UNCHANGED;
-        } else {
-            // Any size but the file's own, or none, reads as changed.
-            lent.file_size = (metadata.len() as u32).wrapping_add(1).max(1);
-        }
-        index.add(&lent)?;
+    for (entry, size) in &outgrown {
+        index.add(&git2::IndexEntry {
+            path: entry.path.clone(),
+            // Any size but the low 32 bits of the file's own, or none.
+            file_size: (*size as u32).wrapping_add(1).max(1),
+            ..*entry
+        })?;
     }
     let statuses = repository.statuses(options);
-    for (entry, ..) in &large {
+    for (entry, _) in &outgrown {
         index.add(entry)?;
     }
     statuses
-}
-
-fn copy_of(entry: &git2::IndexEntry) -> git2::IndexEntry {
-    git2::IndexEntry {
-        path: entry.path.clone(),
-        ..*entry
-    }
-}
-
-/// Whether the file on disk still holds what `entry` records. It is read only
-/// when its size is right and the entry's size, time or inode is not.
-fn holds_entry_content(
-    repository: &Repository,
-    entry: &git2::IndexEntry,
-    file: &Path,
-    metadata: &std::fs::Metadata,
-) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let same_size = repository
-        .odb()
-        .and_then(|odb| odb.read_header(entry.id))
-        .is_ok_and(|(size, _)| size as u64 == metadata.len());
-    // The index keeps the low 32 bits of these too.
-    let same_file = entry.file_size == metadata.len() as u32
-        && entry.ino == metadata.ino() as u32
-        && entry.mtime.seconds() == metadata.mtime() as i32
-        && entry.mtime.nanoseconds() == metadata.mtime_nsec() as u32;
-    same_size
-        && (same_file
-            || git2::Oid::hash_file(git2::ObjectType::Blob, file).is_ok_and(|oid| oid == entry.id))
 }
 
 fn path_from_bytes(path: &[u8]) -> &Path {
@@ -2199,7 +2163,7 @@ mod tests {
     /// Reading 2 GiB or more at every sync takes from seconds to minutes. The
     /// file cannot be opened here, so a status that tries to read it fails.
     #[test]
-    fn a_large_file_whose_entry_records_no_size_is_settled_unread() {
+    fn a_file_that_outgrew_the_limit_is_settled_unread_when_its_entry_records_no_size() {
         use std::os::unix::fs::PermissionsExt;
         super::super::lower_object_limit();
         let (_root, config) = fixture(ManagedSyncMode::TwoWay);

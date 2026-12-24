@@ -3583,9 +3583,9 @@ committed, since leaving it out would push a deletion. A remote change at the
 path of a left-out file stops the turn before anything is written
 (`reject_too_large_files_in_the_way`), and `abort_merge` leaves the merge open
 rather than hard-reset over a tracked one. Every status read goes through
-`read_statuses`, which settles whether a file of 4 GiB or more changed, because
-libgit2 fails the whole read when it hashes one, and whether an over-limit file
-changed whose index entry records no size, which libgit2 would read in full.
+`read_statuses`, which settles by its size alone that a file outgrew the limit
+when its index entry records no size: libgit2 would read it in full, and fail
+the whole status from 4 GiB.
 `managed_git_file_too_large` is remote-only except for a left-out file, which
 the executor tells by its message (`is_left_out_too_large_message`), so that
 report clears at the next sync or commit turn that finds no such file. Both left-out errors are
