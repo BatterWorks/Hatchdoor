@@ -523,7 +523,7 @@ export function VaultSettingsDetail({
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [othersNotSaved, setOthersNotSaved] = useState(false);
-  const saveInFlight = useRef<Promise<boolean> | null>(null);
+  const lastSave = useRef<{ answer: Promise<boolean>; running: boolean }>(null);
   const [syncing, setSyncing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [recoveryPending, setRecoveryPending] = useState(false);
@@ -972,12 +972,20 @@ export function VaultSettingsDetail({
   };
 
   /** Save Vault and "Save and leave" are the same save: a second ask while one
-   * runs gets that one's answer. */
+   * runs gets that one's answer. So does an ask from a page still drawn as
+   * saving after the save has ended, which would otherwise send it again
+   * (#886). */
   const save = () => {
-    saveInFlight.current ??= startSave().finally(() => {
-      saveInFlight.current = null;
-    });
-    return saveInFlight.current;
+    const last = lastSave.current;
+    if (last && (last.running || saving)) return last.answer;
+    const next = {
+      running: true,
+      answer: startSave().finally(() => {
+        next.running = false;
+      }),
+    };
+    lastSave.current = next;
+    return next.answer;
   };
 
   const answerConfirmation = (goAhead: boolean) => {

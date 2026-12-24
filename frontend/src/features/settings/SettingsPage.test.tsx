@@ -293,8 +293,10 @@ describe("SettingsPage", () => {
     // Wait on the text, then look the button up by role once (#679). A role
     // query over the whole freshly drawn page is the file's first and costs
     // over a second under load, and it holds up the Vault list request while
-    // it runs, so `findByRole` timed out after one or two attempts.
-    await screen.findByText("Field notes");
+    // it runs, so `findByRole` timed out after one or two attempts. This first
+    // draw is also the slowest of the file, up to 840 ms on a busy machine, so
+    // it alone gets a longer limit (#886).
+    await screen.findByText("Field notes", {}, { timeout: 5_000 });
     fireEvent.click(screen.getByRole("button", { name: /Field notes/ }));
 
     expect(
@@ -322,7 +324,8 @@ describe("SettingsPage", () => {
   it("returns to a This server section from an open Vault page", async () => {
     mockPage();
     renderSettingsPage();
-    fireEvent.click(await screen.findByRole("button", { name: /Field notes/ }));
+    await screen.findByText("Field notes");
+    fireEvent.click(screen.getByRole("button", { name: /Field notes/ }));
     expect(
       await screen.findByRole("heading", { name: "Field notes" }),
     ).toBeVisible();
@@ -341,7 +344,8 @@ describe("SettingsPage", () => {
     mockPage([vault("Field notes"), vault("Archive", false)]);
     renderSettingsPage();
 
-    const paused = await screen.findByRole("button", { name: /Archive/ });
+    await screen.findByText("Archive");
+    const paused = screen.getByRole("button", { name: /Archive/ });
     expect(paused).toHaveAttribute("data-paused", "true");
     expect(screen.getByText("paused")).toBeVisible();
     expect(screen.getByText("This server")).toBeVisible();
@@ -767,7 +771,8 @@ describe("Resume keeps unsaved edits (#645)", () => {
       return base(input, init);
     });
     renderSettingsPage();
-    fireEvent.click(await screen.findByRole("button", { name: /Archive/ }));
+    await screen.findByText("Archive");
+    fireEvent.click(screen.getByRole("button", { name: /Archive/ }));
     await screen.findByRole("heading", { name: "Archive" });
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
@@ -1098,8 +1103,10 @@ describe("How does this work? links (#423)", () => {
       );
 
       void router.navigate("/");
+      // On the text first, as above: the role query took most of the limit.
+      await screen.findByText("Leave without saving");
       fireEvent.click(
-        await screen.findByRole("button", { name: "Leave without saving" }),
+        screen.getByRole("button", { name: "Leave without saving" }),
       );
 
       expect(await screen.findByText("Home")).toBeInTheDocument();
@@ -1402,8 +1409,12 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value },
     });
-  const question = () =>
-    screen.findByRole("dialog", { name: "Unsaved changes" });
+  // On the text first, then by role once: under load the role query alone could
+  // take most of the limit (#679, #886).
+  const question = async () => {
+    await screen.findByText("Unsaved changes");
+    return screen.getByRole("dialog", { name: "Unsaved changes" });
+  };
   const click = (name: string | RegExp) =>
     fireEvent.click(screen.getByRole("button", { name }));
 
@@ -1679,6 +1690,40 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     expect(await screen.findByText("Home")).toBeInTheDocument();
     expect(sent).toHaveLength(1);
   });
+
+  it.each([
+    ["is refused", refused],
+    ["goes through", () => saved({ name: "Renamed" })],
+  ])(
+    "saves once when a save already running %s as the question opens (#886)",
+    async (_name, reply) => {
+      let answer: ((response: Response) => void) | undefined;
+      const { router, sent } = await openVault({
+        [`PATCH /api/v1/vaults/${FIELD}`]: () =>
+          new Promise<Response>((resolve) => (answer = resolve)),
+      });
+      rename();
+      click("Save Vault");
+      await waitFor(() => expect(answer).toBeDefined());
+      // An observer hears of the drawn question before React runs the effects
+      // that follow it, which is the instant this is about.
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector("[role=dialog]")) return;
+        observer.disconnect();
+        answer!(reply());
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      void router.navigate("/");
+
+      expect(
+        await screen.findByText(
+          reply === refused ? "That name is taken." : "Home",
+        ),
+      ).toBeVisible();
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sent).toHaveLength(1);
+    },
+  );
 
   it("keeps the fields when Try again reads the settings anew", async () => {
     let away = true;

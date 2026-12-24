@@ -84,21 +84,36 @@ function HoldingLeaveGuard({
   onDiscard,
 }: LeaveGuardProps) {
   const current = useLocation();
-  // Whether the last move is held, and what the page does once the question
-  // about it is closed. The router asks about every move the moment it is made,
-  // before the page draws it, so an answer that comes in between finds the
-  // truth here and not in the state.
-  const heldRef = useRef(false);
+  const holds = (next: Location, from: Location) =>
+    when && !(keepsWork?.(next, from) ?? false);
+  // Where the last move goes while it is held, and what the page does once the
+  // question about it is closed. The router asks about every move the moment it
+  // is made, before the page draws it, so an answer that comes in between finds
+  // the truth here and not in the state.
+  const heldMove = useRef<Location | null>(null);
   const onceClosed = useRef<(() => void) | null>(null);
   const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    heldRef.current =
-      when && !(keepsWork?.(nextLocation, currentLocation) ?? false);
+    const hold = holds(nextLocation, currentLocation);
+    heldMove.current = hold ? nextLocation : null;
     onceClosed.current = null;
-    return heldRef.current;
+    return hold;
   });
   const [saving, setSaving] = useState(false);
   const answering = useRef(false);
-  const held = blocker.state === "blocked";
+  const heldLocation = blocker.state === "blocked" ? blocker.location : null;
+  const held = heldLocation !== null;
+
+  // Whether there was something to ask when the held move was first drawn. A
+  // save can end between the two, and the move then goes on without a question
+  // that has nothing left to ask (#886). Work that goes away under an open
+  // question leaves it open, and its message says so.
+  const [asking, setAsking] = useState(false);
+  if (!held && asking) setAsking(false);
+  if (held && !asking && (saveRunning || holds(heldLocation, current)))
+    setAsking(true);
+  useEffect(() => {
+    if (blocker.state === "blocked" && !asking) blocker.proceed();
+  }, [blocker, asking]);
 
   // The dialog gives the focus back by itself, but not while the page's own
   // confirmation has it aside and a save keeps the fields from taking it. Read
@@ -107,10 +122,16 @@ function HoldingLeaveGuard({
   useLayoutEffect(() => {
     if (held) focusBefore.current = document.activeElement;
   }, [held]);
+  // Only for its own move: the next one can be held before this runs (#886).
+  useEffect(() => {
+    if (!heldLocation) return;
+    return () => {
+      if (heldMove.current === heldLocation) heldMove.current = null;
+    };
+  }, [heldLocation]);
   useEffect(() => {
     if (!held) return;
     return () => {
-      heldRef.current = false;
       giveFocusBack(focusBefore.current);
       const next = onceClosed.current;
       onceClosed.current = null;
@@ -125,7 +146,7 @@ function HoldingLeaveGuard({
       const answer = await onSave(blocker.location, current);
       // A move inside the page meanwhile, such as the browser's Back, has let
       // this one go already.
-      if (!heldRef.current) return;
+      if (!heldMove.current) return;
       if (answer === true) {
         blocker.proceed();
         return;
@@ -143,7 +164,7 @@ function HoldingLeaveGuard({
     if (saveRunning) void leaveOnceSaved();
   });
 
-  if (blocker.state !== "blocked" || aside) return null;
+  if (blocker.state !== "blocked" || !asking || aside) return null;
   const next = blocker.location;
   const waiting = saving || saveRunning;
   return (

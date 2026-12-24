@@ -1,4 +1,6 @@
+import { useState } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -183,6 +185,70 @@ describe("LeaveGuard (#844)", () => {
     expect(router.state.location.pathname).toBe("/work");
 
     finish!(true);
+    expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+  });
+
+  it("asks nothing when the work is saved before the question is drawn (#886)", async () => {
+    let saved: () => void;
+    function Work() {
+      const [when, setWhen] = useState(true);
+      saved = () => setWhen(false);
+      return (
+        <LeaveGuard
+          when={when}
+          message="Something is not saved yet."
+          onSave={async () => true}
+        />
+      );
+    }
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/work",
+          element: (
+            <LeaveGuardProvider>
+              <Work />
+            </LeaveGuardProvider>
+          ),
+        },
+        { path: "/elsewhere", element: <p>Elsewhere</p> },
+      ],
+      { initialEntries: ["/work"] },
+    );
+    render(<RouterProvider router={router} />);
+    await act(async () => {
+      void router.navigate("/elsewhere");
+      saved();
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Elsewhere")).toBeInTheDocument();
+  });
+
+  it("goes with a move made the moment the last question closed (#886)", async () => {
+    renderGuarded({ when: true });
+    const leave = () =>
+      fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    leave();
+    const stay = await screen.findByRole("button", { name: "Stay" });
+    // An observer hears of the closed dialog before React runs the effects
+    // that follow it, which is the instant this is about.
+    const closed = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (document.querySelector("[role=dialog]")) return;
+        observer.disconnect();
+        leave();
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    // Outside `act`, which would run those effects at once.
+    stay.click();
+    await waitFor(() => closed);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
     expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
   });
 

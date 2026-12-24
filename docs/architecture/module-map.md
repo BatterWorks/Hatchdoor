@@ -4747,7 +4747,10 @@ Under a router without that ability, as in the unit tests, `LeaveGuard` renders
 nothing. Its `message` and `onSave` are told where the reader is going, for a
 page that keeps part of its work on some moves. `aside` hides the dialog while
 the page asks its own question about the save, and `saveRunning` lets a move
-wait for a save already under way and go with it (#854). `onSave` answers
+wait for a save already under way and go with it (#854). `onSave` can then be
+called after that save has ended, and must answer with its result rather than
+save again. A held move goes on without a question when the work was saved
+before the question could be drawn (#886). `onSave` answers
 whether the save went through; one that did not may answer with a function
 instead, what the page does about it, which the guard runs once the question
 is closed and only if the move was still held. `LeaveDialog` is the same
