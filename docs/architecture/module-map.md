@@ -6294,6 +6294,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
 - `frontend/src/components/note-page/live-editor/tableCells.ts`
 - `frontend/src/components/note-page/live-editor/tableLinks.ts`
+- `frontend/src/components/note-page/live-editor/tableSearchHits.ts`
 - `frontend/src/components/note-page/live-editor/widgetPortals.ts`
 - `frontend/src/components/note-page/live-editor/wikilinkSyntax.ts`
 - `frontend/src/components/note-page/SaveState.tsx`
@@ -6351,7 +6352,10 @@ link; `tableLinks.ts` draws the wikilinks in table cells in the DOM and opens
 them through `onOpenNote`; `tableCells.ts` drops the table widget's rewrites of
 the whole table with a transaction filter and writes the one cell typed in,
 keeps a space typed at a cell's end, draws a cell again once the note has
-moved on from it, and aligns the columns;
+moved on from it, and aligns the columns; #885: `tableSearchHits.ts` marks the
+`?q=` matches in table cells with the CSS Custom Highlight API, over ranges it
+places through `tableCells.ts` (`drawnTables`, `drawnParts`) and `tableLinks.ts`
+(`rangeIn`), and changes nothing in a cell; `note-content.css` styles its two highlight names;
 the first three read `focusState.ts`, so a blur
 renders everything the way the inline preview does; #783: these layers and
 `imageWidgets.ts` read the note's tree through `focusState.ts`'s
@@ -6590,7 +6594,7 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
 `live-editor/noteLinks`, `live-editor/place` (#855),
 `live-editor/readingLook`, `live-editor/tableCells`,
-`live-editor/tableLinks` (#852), and
+`live-editor/tableLinks` (#852), `live-editor/tableSearchHits` (#885), and
 `properties` tests;
 `useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.

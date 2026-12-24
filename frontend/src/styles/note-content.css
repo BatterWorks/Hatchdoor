@@ -1936,6 +1936,16 @@
 .live-editor .search-hit.active-hit {
   background: var(--highlight-active);
 }
+/* The same in a table cell, painted over the text with no element of its own
+   (`tableSearchHits.ts`). */
+.live-editor ::highlight(table-search-hit) {
+  background-color: var(--highlight);
+  color: var(--ink);
+}
+.live-editor ::highlight(table-search-hit-active) {
+  background-color: var(--highlight-active);
+  color: var(--ink);
+}
 
 /* The floating toolbar over a selection (desktop only). Ink on paper
    inverted, like the topbar menu, so it reads as a control over the text.

@@ -5,6 +5,9 @@
 // The current match is a mark too, never a selection: the inline preview shows
 // the raw Markdown of whatever is selected, so stepping to a match inside a
 // link used to undo the link (#855).
+//
+// A match in a table is `tableSearchHits.ts`'s: the table widget draws in
+// place of the text these marks are on.
 
 import {
   Prec,
@@ -192,6 +195,14 @@ const searchField = StateField.define<Search>({
 });
 
 export const searchHighlight: Extension = searchField;
+
+/** The matches and which one the reader is on. `hits` is a new array whenever
+ * the matches may have moved. */
+export function currentSearch(
+  state: EditorState,
+): Readonly<Pick<Search, "hits" | "current">> {
+  return state.field(searchField);
+}
 
 /** The matches as marked, in document order. */
 export function searchHits(state: EditorState): SearchHit[] {
