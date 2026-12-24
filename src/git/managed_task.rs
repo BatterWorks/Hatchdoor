@@ -751,6 +751,7 @@ pub const CONFLICT_CODE: &str = "managed_git_conflict";
 fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
     use ManagedSyncError::*;
     let message = error.to_string();
+    let left_files_out = matches!(error, LeftOutTooLarge { .. } | UnsupportedFileNames { .. });
     let (code, retryable, detail) = match error {
         Validation => ("managed_git_validation_failed", false, None),
         DirtyWorkingCopy { files } => (
@@ -797,14 +798,23 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
             (!files.is_empty()).then_some(VaultWorkErrorDetail::AffectedPaths(files)),
         ),
         // Everything else committed and synchronized; these files wait for
-        // someone to rename them, which no retry can do (#638).
+        // someone to move, shrink (#890) or rename (#638) them, which no
+        // retry can do.
+        LeftOutTooLarge { files } => (
+            "managed_git_file_too_large",
+            false,
+            Some(VaultWorkErrorDetail::AffectedPaths(files)),
+        ),
         UnsupportedFileNames { files } => (
             "managed_git_unsupported_file_names",
             false,
             Some(VaultWorkErrorDetail::AffectedPaths(files)),
         ),
     };
-    let work_error = VaultWorkError::new(code, message, retryable);
+    let mut work_error = VaultWorkError::new(code, message, retryable);
+    if left_files_out {
+        work_error = work_error.after_completing_the_rest();
+    }
     match detail {
         Some(detail) => work_error.with_detail(detail),
         None => work_error,
@@ -817,7 +827,10 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
 /// remote that cannot be reached. The executor keeps such a failure
 /// published across commit turns so it stays visible until a sync resolves
 /// it (#323). Every code here is produced only by [`classify_sync_error`] or
-/// [`classify_checkout_error`] for a remote operation, never by a commit turn.
+/// [`classify_checkout_error`] for a remote operation, never by a commit turn,
+/// with one exception: any turn reports `managed_git_file_too_large` for a
+/// file it left out, which is no failure of the remote. The executor tells
+/// that one by its message (#890).
 pub(crate) fn is_remote_only_failure(code: &str) -> bool {
     matches!(
         code,
@@ -2115,6 +2128,14 @@ mod tests {
             assert!(!error.retryable());
             assert!(is_remote_only_failure(error.code()));
         }
+        let left_out = classify_sync_error(ManagedSyncError::LeftOutTooLarge {
+            files: vec!["video.mp4".to_string()],
+        });
+        assert_eq!(left_out.code(), named.code());
+        assert_eq!(left_out.detail(), named.detail());
+        assert!(!left_out.retryable());
+        assert!(left_out.message().contains("left out"));
+        assert!(left_out.completed_the_rest() && !named.completed_the_rest());
         assert_eq!(clone.message(), fetch.message());
         assert_eq!(fetch.detail(), None);
         assert!(named.message().contains("video.mp4"));

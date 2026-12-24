@@ -390,14 +390,15 @@ const GIT_FAILURE_COPY: Record<
     sentence: () =>
       "This Vault's remote has no branch with the name set above, so nothing was downloaded. Nothing was lost. Correct the branch name, or create the branch on your Git host, then press Try again.",
   },
-  // Issue #863. The files are listed only when the checkout already holds
-  // them, and a restart drops the list, so the sentence covers both cases.
+  // Issues #863 and #890. One code covers a file left out of a commit, one
+  // the checkout holds and one only the remote holds. The list of files does
+  // not say which it is, and a restart drops it, so the sentence covers all.
   managed_git_file_too_large: {
     label: "file too large",
     tier: "error",
     files: true,
     sentence: () =>
-      "This sync met a file of 2 GiB or more, which Hatchdoor cannot sync. Nothing was lost. If the checkout already holds the file, pull and push there with Git itself. If only the remote holds it, take it out of the repository's history. Then press Try again.",
+      "This sync met a file of 2 GiB or more, which Hatchdoor cannot sync. Nothing was lost. If you added or changed it in this Vault, Hatchdoor left it out and committed the rest: move it out of the repository or make it smaller. If a commit already holds it at that size, pull and push in the checkout with Git itself. If only the remote holds it, take it out of the repository's history. Then press Try again.",
   },
   managed_git_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
   existing_git_local_history_unsupported_file_names: UNSUPPORTED_FILE_NAMES,

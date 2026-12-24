@@ -76,7 +76,7 @@ On Local history and Two-way, deleting a note commits it as a move into the hidd
 
 These appear when the behaviour you chose talks to a remote, which is **Pull-only** or **Two-way**, for a folder or a managed checkout:
 
-- **Repository URL**: required for Pull-only and Two-way. Local history does not ask for it, having nothing to fetch or push. Hatchdoor cannot clone a repository whose history holds a file of 2 GiB or more, even a deleted one (see [[How to troubleshoot common problems#Git sync is failing]]).
+- **Repository URL**: required for Pull-only and Two-way. Local history does not ask for it, having nothing to fetch or push. Hatchdoor cannot clone a repository whose history holds a file of 2 GiB or more, even a deleted one, and a Two-way Vault leaves a file that large out of its commits (see [[How to troubleshoot common problems#Git sync is failing]]).
 - **Branch** (optional): leave blank to track the remote's default branch. A name Git does not allow, such as `a..b`, is refused when you save, and a branch the remote does not have stops the Vault with **branch not found** instead of retrying.
 - **Folder within the repository** (optional): leave blank to use the repository root as the Vault.
 - **Sign-in**: **No sign-in** for a public repository, or **Access token** for a private one. The token works over HTTPS only, is never shown again once saved, and is stored apart from every other secret Hatchdoor holds. Hatchdoor sends it only to the host and port in the **Repository URL**, so a remote that redirects elsewhere never receives it.

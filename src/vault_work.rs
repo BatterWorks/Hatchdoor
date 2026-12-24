@@ -79,6 +79,7 @@ pub struct VaultWorkError {
     message: String,
     retryable: bool,
     detail: Option<VaultWorkErrorDetail>,
+    completed_the_rest: bool,
 }
 
 impl VaultWorkError {
@@ -88,7 +89,16 @@ impl VaultWorkError {
             message: message.into(),
             retryable,
             detail: None,
+            completed_the_rest: false,
         }
+    }
+
+    /// Mark a failure that only reports what the operation left out after
+    /// doing all the rest: a Git turn that committed, and synced, everything
+    /// but the files it names (#890).
+    pub fn after_completing_the_rest(mut self) -> Self {
+        self.completed_the_rest = true;
+        self
     }
 
     /// Attach structured detail alongside `code`/`message`/`retryable` — see
@@ -115,6 +125,11 @@ impl VaultWorkError {
 
     pub fn detail(&self) -> Option<&VaultWorkErrorDetail> {
         self.detail.as_ref()
+    }
+
+    /// See [`Self::after_completing_the_rest`].
+    pub fn completed_the_rest(&self) -> bool {
+        self.completed_the_rest
     }
 }
 

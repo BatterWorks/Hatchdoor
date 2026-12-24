@@ -1710,6 +1710,13 @@ fn finish_commit_turn(
     vault_id: VaultId,
     result: Result<ManagedGitOutcome, VaultWorkError>,
 ) -> Result<(), VaultWorkError> {
+    let standing_remote_failure = control_block
+        .snapshot()
+        .git_error
+        .filter(|error| crate::git::managed_task::is_remote_only_failure(&error.code))
+        // A file left out shares its code with one that stopped a sync, but a
+        // commit turn finds out by itself whether it is still there (#890).
+        .filter(|error| !crate::git::is_left_out_too_large_message(&error.message));
     match &result {
         Ok(outcome) => {
             info!(%vault_id, ?outcome, "Vault Git commit turn completed");
@@ -1721,16 +1728,19 @@ fn finish_commit_turn(
             // every save, so clearing it here would hide the one failure
             // that needs a human almost as soon as it appeared (#323).
             // Anything else is a failure this turn just disproved.
-            let remote_failure_stands = control_block
-                .snapshot()
-                .git_error
-                .is_some_and(|error| crate::git::managed_task::is_remote_only_failure(&error.code));
-            if !remote_failure_stands {
+            if standing_remote_failure.is_none() {
                 let _ = control_block.set_git_status(VaultGitStatus::Ready, None);
             }
         }
         Err(error) => {
             commit_cooldown.arm(vault_id);
+            // Everything but the files it names was committed, so this too
+            // says nothing about the remote, and must not hide a conflict or
+            // the recovery branch offered for it. The next sync that goes
+            // through reports the files (#890).
+            if error.completed_the_rest() && standing_remote_failure.is_some() {
+                return result.map(|_| ());
+            }
             let _ = control_block.set_git_status(
                 VaultGitStatus::Unavailable,
                 Some(VaultRuntimeError {
@@ -1949,6 +1959,11 @@ fn publish_managed_git_turn_outcome(
             }
         }
         Err(error) => {
+            // The sync went through but for the files it left out, so a
+            // conflict it had to get past is resolved here too (#890).
+            if error.completed_the_rest() {
+                let _ = control_block.set_recovery_branch(None);
+            }
             let _ = control_block.set_git_status(
                 VaultGitStatus::Unavailable,
                 Some(VaultRuntimeError {

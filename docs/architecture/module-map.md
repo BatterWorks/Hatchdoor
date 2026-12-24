@@ -591,6 +591,8 @@ together would let a due sync swallow a pending commit or the reverse.
 `VaultWorkKind::Recovery` (ADR-30) is its own kind for the same reason: an
 operator's request to publish a conflicted Vault's recovery branch must
 neither swallow nor be swallowed by a sync due at the same moment.
+`VaultWorkError::after_completing_the_rest` marks a failure that did all its
+work except for the files it names; `completed_the_rest` reads the mark (#890).
 A stopped worker returns `None` rather than waiting for discarded work.
 `VaultWorkCoordinator::request_if_idle` is `request` for an automatic,
 unattended producer: it admits a turn only when that kind is neither active
@@ -852,7 +854,11 @@ whichever lane the turn ran in.
   published, file list included, until a sync turn resolves it (#323). Syncs
   run on the poll interval and commits on every save, so the earlier rule,
   a commit clears everything, erased a conflict within one save of it
-  appearing.
+  appearing. A commit turn that only left files out
+  (`VaultWorkError::completed_the_rest`) committed the rest, so its report
+  does not replace a standing remote-only failure either, and a file left out
+  for its size is not one itself. A sync turn that only left files out clears the recovery
+  branch report as a successful one does (#890).
 - `dispatch_recovery_turn` executes a `VaultWorkKind::Recovery` turn
   (ADR-30): it re-checks the Vault's `publish_recovery` capability (a sync may
   have resolved the conflict while the request waited), then
@@ -3473,7 +3479,8 @@ work, fast-forwards remote-only advancement, creates a merge commit for clean
 divergence, aborts every conflict back to the pre-merge local commit, and
 never pushes after conflict. The abort runs to completion whatever else the
 merge touched, inside the Vault subtree or outside it, leaving no MERGE_HEAD,
-no conflict entries, and no conflict markers; it force-restores only the paths
+no conflict entries, and no conflict markers, with one exception below
+(#890); it force-restores only the paths
 the merge wrote, so a note an external editor saved mid-turn survives for the
 next turn to commit, and falls back to a whole-tree hard reset only when that
 targeted restore fails (#323). It otherwise uses safe checkout transitions and
@@ -3567,7 +3574,23 @@ whose commits stay local. A fast-forward or merge that would write such a file
 is refused by size in `reject_unsafe_checkout` before the checkout starts,
 because libgit2 removes old files first. A conflicting merge with such a file
 among its changes is reported as an ordinary conflict without being written
-out, because undoing it could need the file. The files are
+out, because undoing it could need the file. A changed file over the limit
+inside a Two-way Vault is left out of the commit, by its size on disk, while
+everything else commits and synchronizes, and the turn, a commit turn included,
+then reports it as `ManagedSyncError::LeftOutTooLarge`, under the same code
+(#890). One whose content `HEAD` already holds, renamed or with a new mode, is
+committed, since leaving it out would push a deletion. A remote change at the
+path of a left-out file stops the turn before anything is written
+(`reject_too_large_files_in_the_way`), and `abort_merge` leaves the merge open
+rather than hard-reset over a tracked one. Every status read goes through
+`read_statuses`, which settles by its size alone that a file outgrew the limit
+when its index entry records no size: libgit2 would read it in full, and fail
+the whole status from 4 GiB.
+`managed_git_file_too_large` is remote-only except for a left-out file, which
+the executor tells by its message (`is_left_out_too_large_message`), so that
+report clears at the next sync or commit turn that finds no such file. Both left-out errors are
+marked `VaultWorkError::after_completing_the_rest`, which the Vault work
+executor reads. The files are
 affected paths when known, and absent when a download was refused. Status paths are read
 as bytes (`status_bytes_in_vault`): a changed file inside the Vault whose name
 is not valid UTF-8 is left out of the commit while everything else commits
