@@ -2143,7 +2143,15 @@ write API/types, and configuration for archive or upload limits.
   refuses the whole write - except where that
   destination is the asset's own file, which is a move to nowhere rather than a
   collision: no move and no rewrite are planned for it, and `moved_assets`
-  counts what actually moved (#238).
+  counts what actually moved (#238). One file gets one move however many ways
+  the note spells it, and no two files of one plan get the same destination;
+  a trashed asset keeps its Vault-relative path under `.hatchdoor-trash`, with
+  a number added when that name is taken there. The moving note's own reference
+  to a travelling asset is rewritten only when it no longer reaches it as
+  written (#873).
+- A failure of a journaled write names paths inside the Vault: `rollback`
+  takes the Vault's own folder out of the quoted paths the move and write
+  primitives report, so a primitive quotes every path it names (#873).
 - Paths remain within the canonical vault root.
 - The upload allowlist is ingest policy only. `import_attachment` and the HTTP
   upload route apply it; `move_attachment`, `rename_attachment` and

@@ -225,7 +225,8 @@ pub fn delete_attachment(
     // Checked before the trash path is derived from it, so a refusal never
     // creates a trash folder for a file that is not going there.
     ensure_movable_attachment_path(vault_root, &source_path)?;
-    let trash_relative = unique_trash_attachment_relative_path(vault_root, source_relative_path)?;
+    let trash_relative =
+        unique_trash_attachment_relative_path(vault_root, source_relative_path, &[])?;
     // The trash folder is created by the move once its plan stands, so a
     // refused delete leaves none behind either (#360).
     let trash_path = vault_root.join(&trash_relative);

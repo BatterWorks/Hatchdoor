@@ -6,7 +6,7 @@ use crate::vault::markdown_links::percent_decode;
 use crate::vault::paths::split_wikilink_asset_body;
 use crate::vault::types::{NoteEntry, VaultIndex};
 
-use super::fs_ops::read_existing_note;
+use super::fs_ops::{bounded_vault_path, read_existing_note};
 use super::paths::{
     ensure_existing_path_inside_root, is_markdown_path, is_trashed_path, relative_link_target,
     resolve_reference_inside_root, same_existing_path, unique_trash_attachment_relative_path,
@@ -81,9 +81,14 @@ pub(super) fn asset_move_plan(
         AssetsUsedElsewhere::collect(vault_root, index, &moved_entry.slug, baseline_rewrites)
     });
 
-    let mut moves = Vec::new();
+    let mut moves: Vec<AssetMove> = Vec::new();
     let mut rewrites = Vec::new();
-    let mut stationary: HashMap<PathBuf, String> = HashMap::new();
+    // Where each travelling file goes, by the file itself rather than by the
+    // way a reference spells it: `a.png` and `./a.png` are one file and one
+    // move (#873).
+    let mut destinations: HashMap<PathBuf, PathBuf> = HashMap::new();
+    // The note's own references that have to change, as written.
+    let mut repointed: HashMap<PathBuf, String> = HashMap::new();
     for (relative_asset, source_relative) in resolved {
         let source_asset = vault_root.join(&source_relative);
         if !source_asset.exists() || !source_asset.is_file() {
@@ -110,17 +115,34 @@ pub(super) fn asset_move_plan(
         let Some(own_folder_relative) = own_folder_relative else {
             if let Some(target) = relative_link_target(vault_root, destination_note, &source_asset)
             {
-                stationary.insert(relative_asset, target);
+                repointed.insert(relative_asset, target);
             }
             continue;
         };
+        let source_file = source_asset
+            .canonicalize()
+            .unwrap_or_else(|_| source_asset.clone());
+        if let Some(destination_asset) = destinations.get(&source_file) {
+            if let Some(target) = travelling_reference(
+                vault_root,
+                destination_note,
+                &relative_asset,
+                destination_asset,
+            ) {
+                repointed.insert(relative_asset, target);
+            }
+            continue;
+        }
         let destination_asset = if allow_trash_collision {
-            // Trashing a note: the destination lives under .hatchdoor-trash and
-            // may already hold an asset of the same relative path from an earlier
-            // delete. Relocate to a unique name rather than failing the delete.
+            // Trashing a note: the asset keeps its path under .hatchdoor-trash,
+            // as the note does, so the trashed copy still shows it and both can
+            // be carried back by hand (#873). The trash may already hold that
+            // name from an earlier delete. Relocate to a unique name rather
+            // than failing the delete.
             vault_root.join(unique_trash_attachment_relative_path(
                 vault_root,
-                own_folder_relative,
+                &source_relative,
+                &moves,
             )?)
         } else {
             destination_dir.join(own_folder_relative)
@@ -139,14 +161,23 @@ pub(super) fn asset_move_plan(
         }
         if !allow_trash_collision && destination_asset.exists() {
             return Err(WriteError::Conflict(format!(
-                "Destination asset already exists: {}",
-                destination_asset.display()
+                "Destination asset already exists: '{}'",
+                bounded_vault_path(vault_root, &destination_asset)
             )));
         }
         moves.push(AssetMove {
             source: source_asset.clone(),
             destination: destination_asset.clone(),
         });
+        if let Some(target) = travelling_reference(
+            vault_root,
+            destination_note,
+            &relative_asset,
+            &destination_asset,
+        ) {
+            repointed.insert(relative_asset, target);
+        }
+        destinations.insert(source_file, destination_asset.clone());
         let mut baseline = baseline_rewrites.to_vec();
         baseline.extend(rewrites.clone());
         rewrites.extend(asset_reference_rewrite_plan(
@@ -159,13 +190,12 @@ pub(super) fn asset_move_plan(
             unrewritable,
         ));
     }
-    // The moving note is excluded from `asset_reference_rewrite_plan` because a
-    // reference to an asset travelling with it stays valid. A reference to an
-    // asset left behind does not, so the exclusion is narrowed to exactly the
-    // travelling ones and the rest are repointed here. The rewrite is keyed to
-    // the note's destination path: by the time rewrites are applied, the note
-    // itself has already moved there.
-    if !stationary.is_empty() {
+    // `asset_reference_rewrite_plan` leaves the moving note out, so its own
+    // references are repointed here: every one to an asset left behind, and
+    // one to a travelling asset that no longer reaches it as written. The
+    // rewrite is keyed to the note's destination path: by the time rewrites
+    // are applied, the note itself has already moved there.
+    if !repointed.is_empty() {
         // The backlink planner keys the note's own self-link rewrite to that
         // same destination path (#254), and the merge keeps only the last
         // entry per path, so this composes onto whatever is already planned
@@ -184,7 +214,7 @@ pub(super) fn asset_move_plan(
             utf8: true,
         });
         let rewritten = transform_asset_references(&base.content, |target| {
-            stationary
+            repointed
                 .get(target)
                 .cloned()
                 .unwrap_or_else(|| target.to_string_lossy().into_owned())
@@ -198,6 +228,29 @@ pub(super) fn asset_move_plan(
         }
     }
     Ok((moves, rewrites))
+}
+
+/// What the moving note must write instead of `reference` to reach an asset
+/// that travelled to `destination_asset`, or `None` when the reference still
+/// reaches it as written.
+///
+/// It usually does, because the asset keeps its place relative to the note.
+/// It does not when the reference names the folder the note left
+/// (`../folder/a.png`), or when the trash already held the asset's name and
+/// it was given another one there (#873).
+fn travelling_reference(
+    vault_root: &Path,
+    destination_note: &Path,
+    reference: &Path,
+    destination_asset: &Path,
+) -> Option<String> {
+    let destination_dir = destination_note.parent().unwrap_or(vault_root);
+    let reached = resolve_reference_inside_root(vault_root, destination_dir, reference)
+        .map(|relative| vault_root.join(relative));
+    if reached.as_deref() == Some(destination_asset) {
+        return None;
+    }
+    relative_link_target(vault_root, destination_note, destination_asset)
 }
 
 pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {

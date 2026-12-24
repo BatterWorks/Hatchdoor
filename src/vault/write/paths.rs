@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::types::WriteError;
+use super::fs_ops::bounded_vault_path;
+use super::types::{AssetMove, WriteError};
 
 pub(crate) fn normalize_note_relative_path(input: &str) -> Result<String, WriteError> {
     let trimmed = input.trim().replace('\\', "/");
@@ -277,20 +278,19 @@ pub(super) fn ensure_uploadable_attachment_path(path: &Path) -> Result<(), Write
 }
 
 pub(super) fn canonical_root(root: &Path) -> Result<PathBuf, WriteError> {
-    fs::canonicalize(root).map_err(|error| {
-        WriteError::Io(format!(
-            "failed to canonicalize vault root '{}': {error}",
-            root.display()
-        ))
-    })
+    fs::canonicalize(root)
+        .map_err(|error| WriteError::Io(format!("failed to canonicalize the vault root: {error}")))
 }
 
-pub(super) fn ensure_existing_path_inside_root(root: &Path, path: &Path) -> Result<(), WriteError> {
-    let root = canonical_root(root)?;
+pub(super) fn ensure_existing_path_inside_root(
+    given_root: &Path,
+    path: &Path,
+) -> Result<(), WriteError> {
+    let root = canonical_root(given_root)?;
     let path = fs::canonicalize(path).map_err(|error| {
         WriteError::Io(format!(
             "failed to canonicalize path '{}': {error}",
-            path.display()
+            bounded_vault_path(given_root, path)
         ))
     })?;
     if !path.starts_with(&root) {
@@ -315,7 +315,7 @@ pub(super) fn create_parent_dir_inside_root(
     fs::create_dir_all(parent).map_err(|error| {
         WriteError::Io(format!(
             "failed to create {label} directory '{}': {error}",
-            parent.display()
+            bounded_vault_path(vault_root, parent)
         ))
     })?;
     ensure_existing_path_inside_root(&root, parent)
@@ -423,7 +423,7 @@ pub(super) fn vault_relative_file_path(
     let path = fs::canonicalize(path).map_err(|error| {
         WriteError::Io(format!(
             "failed to canonicalize attachment '{}': {error}",
-            path.display()
+            bounded_vault_path(vault_root, path)
         ))
     })?;
     if !path.starts_with(&root) {
@@ -444,15 +444,23 @@ pub(super) fn is_trashed_path(vault_root: &Path, path: &Path) -> Result<bool, Wr
         }))
 }
 
+/// A name in the trash for the attachment at `relative_path` that is free on
+/// disk and that none of `planned`, the moves the same operation already
+/// makes, is going to take (#873).
 pub(super) fn unique_trash_attachment_relative_path(
     vault_root: &Path,
     relative_path: &str,
+    planned: &[AssetMove],
 ) -> Result<String, WriteError> {
     let normalized = normalize_attachment_relative_path(relative_path)?;
     let base = format!(".hatchdoor-trash/{normalized}");
     let mut candidate = base.clone();
     let mut suffix = 2usize;
-    while vault_root.join(&candidate).exists() {
+    let taken = |candidate: &str| {
+        let path = vault_root.join(candidate);
+        path.exists() || planned.iter().any(|asset| asset.destination == path)
+    };
+    while taken(&candidate) {
         let path = Path::new(&base);
         let stem = path
             .file_stem()

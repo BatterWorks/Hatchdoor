@@ -290,6 +290,7 @@ impl MutationJournal {
         cause: WriteError,
         observer: impl FnMut(&'static str),
     ) -> WriteError {
+        let cause = without_vault_folder(&self.vault_root, cause);
         let error = self.undo_completed(cause, observer);
         if let Some(intent_log) = self.recorded.take() {
             intent_log.clear();
@@ -374,7 +375,7 @@ impl MutationJournal {
     }
 }
 
-fn bounded_vault_path(vault_root: &Path, path: &Path) -> String {
+pub(super) fn bounded_vault_path(vault_root: &Path, path: &Path) -> String {
     path.strip_prefix(vault_root)
         .ok()
         .filter(|relative| !relative.as_os_str().is_empty())
@@ -390,6 +391,25 @@ fn bounded_write_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "<vault path>".to_string())
+}
+
+/// `error` with every quoted path under `vault_root` named from inside the
+/// Vault. The move and write primitives are handed whole paths and quote them
+/// in what they report, and a client reads that word for word, so the folder
+/// the server keeps the Vault in is taken out here, where every failure of a
+/// journaled write passes (#873).
+fn without_vault_folder(vault_root: &Path, error: WriteError) -> WriteError {
+    // Joining nothing ends the path in exactly one `/`.
+    let quoted_folder = format!("'{}", vault_root.join("").display());
+    let strip = |message: String| message.replace(&quoted_folder, "'");
+    match error {
+        WriteError::Conflict(message) => WriteError::Conflict(strip(message)),
+        WriteError::InvalidInput(message) => WriteError::InvalidInput(strip(message)),
+        WriteError::Io(message) => WriteError::Io(strip(message)),
+        named_inside_already @ (WriteError::LinkRewriteUnsupported(_)
+        | WriteError::HeadingNotFound(_)
+        | WriteError::UndoUnavailable(_)) => named_inside_already,
+    }
 }
 
 fn annotate_rollback_succeeded(error: WriteError) -> WriteError {
@@ -1391,7 +1411,7 @@ fn try_move_file_if_unchanged(
     create_move_gate(&destination_parent, &destination_name).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             WriteError::Conflict(format!(
-                "destination already exists: {}",
+                "destination already exists: '{}'",
                 destination.display()
             ))
         } else {
@@ -1472,7 +1492,7 @@ fn try_move_file_no_follow(source: &Path, destination: &Path) -> Result<(), Move
     create_move_gate(&destination_parent, &destination_name).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             WriteError::Conflict(format!(
-                "destination already exists: {}",
+                "destination already exists: '{}'",
                 destination.display()
             ))
         } else {
