@@ -9,8 +9,8 @@ use tempfile::TempDir;
 
 use super::super::types::{WriteError, WriteOutcome};
 use super::super::undo::{DeleteUndo, RecentDeletes, undo_delete_note};
-use super::build;
 use super::journaled::{TRIP, interrupted_at_every_step, trip_with_a_shared_picture};
+use super::{build, files_shown_by};
 use crate::cache::parse::content_hash;
 use crate::vault::{ExcludeMatcher, VaultIndex, VaultScanConfig};
 
@@ -101,12 +101,12 @@ fn undo_puts_the_note_its_picture_and_every_reference_back_byte_for_byte() {
     assert_eq!(
         read(root, ".hatchdoor-trash/Notes/Plan v1.2.md"),
         "# Plan\r\n[[ Plan v1.2 ]] ![](./photo.png) ![](../../Cover.png)\r\n",
-        "the trashed copy still shows the picture that stayed"
+        "the trashed copy still shows the picture that went and the one that stayed"
     );
     assert_eq!(
         read(root, "Other.md"),
-        "[[ Plan v1.2 |the plan]] ![[.hatchdoor-trash/photo.png|200]]\r\n\
-         ![alt]( .hatchdoor-trash/photo.png \"t\")\n"
+        "[[ Plan v1.2 |the plan]] ![[.hatchdoor-trash/Notes/photo.png|200]]\r\n\
+         ![alt]( .hatchdoor-trash/Notes/photo.png \"t\")\n"
     );
 
     let outcome = undo(root, &record).expect("undo");
@@ -124,13 +124,86 @@ fn undo_puts_the_note_its_picture_and_every_reference_back_byte_for_byte() {
     assert_eq!(outcome.quality_warnings, Vec::<String>::new());
 }
 
+/// The trash already holds that `foo.png`, so the note's own one becomes
+/// `foo-2.png` there, a name its other picture must not be given too (#873).
+#[test]
+fn a_delete_gives_each_picture_its_own_name_in_the_trash_and_undo_puts_both_back() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write(
+        root,
+        ".hatchdoor-trash/Notes/foo.png",
+        "from an earlier delete",
+    );
+    write(root, "Notes/foo.png", "one");
+    write(root, "Notes/foo-2.png", "two");
+    write(root, "Notes/Note.md", "![](foo.png) ![](foo-2.png)\n");
+    write(
+        root,
+        "Other.md",
+        "![](Notes/foo.png) ![](Notes/foo-2.png)\n",
+    );
+    let before = files(root);
+
+    let record = delete(root, "Note");
+
+    let shown = vec![b"one".to_vec(), b"two".to_vec()];
+    assert_eq!(
+        files_shown_by(root, ".hatchdoor-trash/Notes/Note.md"),
+        shown
+    );
+    assert_eq!(files_shown_by(root, "Other.md"), shown);
+    assert_eq!(
+        read(root, ".hatchdoor-trash/Notes/foo.png"),
+        "from an earlier delete"
+    );
+
+    undo(root, &record).expect("undo");
+
+    assert_eq!(files(root), before);
+}
+
+/// A plain space ends a Markdown destination, so a trashed path with one in
+/// it is written encoded, and the undo reads it back (#873).
+#[test]
+fn a_picture_in_a_folder_with_a_space_keeps_its_links_through_a_delete_and_its_undo() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write(root, "My (old) Trips/photo.png", "png");
+    write(root, "My (old) Trips/Plan.md", "![](photo.png)\n");
+    let other = "![](photo.png \"t\") ![[photo.png|200]]\n";
+    write(root, "My (old) Trips/Other.md", other);
+
+    let record = delete(root, "Plan");
+
+    let repointed = read(root, "My (old) Trips/Other.md");
+    assert_eq!(
+        repointed,
+        "![](../.hatchdoor-trash/My%20%28old%29%20Trips/photo.png \"t\") \
+         ![[../.hatchdoor-trash/My (old) Trips/photo.png|200]]\n"
+    );
+    write(
+        root,
+        "My (old) Trips/Other.md",
+        format!("Edited.\n{repointed}"),
+    );
+
+    let outcome = undo(root, &record).expect("undo");
+
+    assert_eq!(outcome.quality_warnings, Vec::<String>::new());
+    assert_eq!(
+        read(root, "My (old) Trips/Other.md"),
+        format!("Edited.\n{other}")
+    );
+}
+
 #[test]
 fn undo_changes_only_the_reference_in_a_note_edited_since() {
     let tmp = trip_vault();
     let root = tmp.path();
     let record = delete(root, "Trip");
     let edited = read(root, "n1.md").replace("# Note 1", "# Note one\nA new line,  spaced.");
-    assert!(edited.contains(".hatchdoor-trash/photo.png"));
+    assert!(edited.contains(".hatchdoor-trash/Trips/photo.png"));
     write(root, "n1.md", &edited);
 
     let outcome = undo(root, &record).expect("undo");
@@ -166,8 +239,8 @@ fn undo_restores_the_note_and_names_a_note_it_cannot_repoint() {
     let record = delete(root, "Trip");
     // Retyped in a form the rewrite does not read, and saved in an old
     // encoding by another program.
-    let escaped = "![](%2Ehatchdoor-trash/photo.png)\n";
-    let latin1 = b"caf\xe9 ![](.hatchdoor-trash/photo.png)\n";
+    let escaped = "![](<.hatchdoor-trash/Trips/photo.png>)\n";
+    let latin1 = b"caf\xe9 ![](.hatchdoor-trash/Trips/photo.png)\n";
     write(root, "n0.md", escaped);
     write(root, "n1.md", latin1);
 
@@ -234,18 +307,26 @@ fn undo_is_unavailable_once_the_trash_no_longer_holds_what_the_delete_put_there(
     });
     let changed = refused(|root| write(root, ".hatchdoor-trash/Trips/Trip.md", "edited"));
     let picture = refused(|root| {
-        fs::remove_file(root.join(".hatchdoor-trash/photo.png")).expect("remove picture");
+        fs::remove_file(root.join(".hatchdoor-trash/Trips/photo.png")).expect("remove picture");
     });
-    let another_picture =
-        refused(|root| write(root, ".hatchdoor-trash/photo.png", "some other picture"));
+    let another_picture = refused(|root| {
+        write(
+            root,
+            ".hatchdoor-trash/Trips/photo.png",
+            "some other picture",
+        )
+    });
     for (error, named) in [
         (
             another_picture,
-            "'.hatchdoor-trash/photo.png' was changed in the trash",
+            "'.hatchdoor-trash/Trips/photo.png' was changed in the trash",
         ),
         (gone, "'.hatchdoor-trash/Trips/Trip.md' is not in the trash"),
         (changed, "'.hatchdoor-trash/Trips/Trip.md' was changed"),
-        (picture, "'.hatchdoor-trash/photo.png' is not in the trash"),
+        (
+            picture,
+            "'.hatchdoor-trash/Trips/photo.png' is not in the trash",
+        ),
     ] {
         let WriteError::UndoUnavailable(message) = error else {
             panic!("expected undo to be unavailable, got {error:?}");
@@ -320,7 +401,7 @@ fn a_note_deleted_after_another_still_shows_the_picture_both_had() {
         let before = files(root);
         let deletes = RecentDeletes::default();
         deletes.remember(delete(root, "Trip"));
-        assert!(read(root, &second).contains(".hatchdoor-trash/photo.png"));
+        assert!(read(root, &second).contains(".hatchdoor-trash/Trips/photo.png"));
         deletes.remember(delete(root, "Second"));
 
         for trashed in ["Trips/Trip", second.trim_end_matches(".md")] {
@@ -343,8 +424,8 @@ fn undo_does_not_warn_about_text_that_only_mentions_the_trashed_path() {
     write(
         root,
         "About.md",
-        "The file .hatchdoor-trash/photo.png and `![](.hatchdoor-trash/photo.png)`.\n\n\
-         ```\n![](.hatchdoor-trash/photo.png)\n```\n\n![](.hatchdoor-trash/photo.png.bak)\n",
+        "The file .hatchdoor-trash/Trips/photo.png and `![](.hatchdoor-trash/Trips/photo.png)`.\n\n\
+         ```\n![](.hatchdoor-trash/Trips/photo.png)\n```\n\n![](.hatchdoor-trash/Trips/photo.png.bak)\n",
     );
 
     let outcome = undo(root, &record).expect("undo");

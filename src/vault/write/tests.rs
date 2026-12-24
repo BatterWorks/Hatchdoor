@@ -2189,7 +2189,7 @@ fn delete_note_trashes_an_asset_whose_bytes_are_not_valid_utf8() {
 
     assert!(!root.join("Notes/photo.jpg").exists());
     assert_eq!(
-        fs::read(root.join(".hatchdoor-trash/photo.jpg")).expect("trashed asset"),
+        fs::read(root.join(".hatchdoor-trash/Notes/photo.jpg")).expect("trashed asset"),
         BINARY_ASSET
     );
 }
@@ -3282,6 +3282,214 @@ fn moving_a_note_still_refuses_a_different_file_at_an_asset_destination() {
 }
 
 // ---------------------------------------------------------------------------
+// #873: the plan listed travelling files by how each reference is written, so
+// one file under two spellings got two moves to one destination, and the
+// write was refused every time.
+// ---------------------------------------------------------------------------
+
+/// Every `![](target)` of the note, as the file it reaches from there.
+fn files_shown_by(root: &Path, note_relative_path: &str) -> Vec<Vec<u8>> {
+    let note = root.join(note_relative_path);
+    let content = fs::read_to_string(&note).expect("read note");
+    let folder = note.parent().expect("note folder");
+    content
+        .split("![](")
+        .skip(1)
+        .map(|rest| rest.split_once(')').expect("closed embed").0)
+        .map(|target| {
+            fs::read(folder.join(target))
+                .unwrap_or_else(|error| panic!("'{target}' in '{note_relative_path}': {error}"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_note_showing_one_file_under_three_spellings_moves_archives_and_deletes() {
+    type Write = fn(&Path, &VaultIndex, &crate::vault::types::NoteEntry, &str) -> WriteOutcome;
+    let writes: [(&str, Write); 3] = [
+        ("other/deep/Note.md", |root, index, entry, hash| {
+            move_or_rename_note(root, index, entry, "other/deep/Note.md", hash).expect("move")
+        }),
+        ("90-archive/Note.md", |root, index, entry, hash| {
+            archive_note(root, index, entry, "90-archive/", hash).expect("archive")
+        }),
+        (
+            ".hatchdoor-trash/folder/Note.md",
+            |root, index, entry, hash| delete_note(root, index, entry, hash).expect("delete"),
+        ),
+    ];
+    for (landed, write) in writes {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let body = "![](a.png) ![](./a.png) ![](../folder/a.png)\n";
+        fs::create_dir_all(root.join("folder")).expect("folder");
+        fs::write(root.join("folder/a.png"), BINARY_ASSET).expect("asset");
+        fs::write(root.join("folder/Note.md"), body).expect("note");
+        let index = build(root);
+        let entry = index.find_by_slug("note").expect("note");
+
+        let outcome = write(root, &index, entry, &content_hash(body));
+
+        assert_eq!(outcome.moved_assets, 1, "{landed}");
+        assert!(!root.join("folder/a.png").exists(), "{landed}");
+        assert_eq!(
+            files_shown_by(root, landed),
+            vec![BINARY_ASSET.to_vec(); 3],
+            "{landed}"
+        );
+    }
+}
+
+/// A link the first move wrote encoded is read back by the next one, for a file
+/// that stays and for one that travels.
+#[test]
+fn a_link_written_encoded_is_still_followed_on_the_next_move() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = "![](../shared[1]/50%.png) ![](my%20pic.png)\n";
+    for folder in ["shared[1]", "folder"] {
+        fs::create_dir_all(root.join(folder)).expect("folder");
+    }
+    fs::write(root.join("shared[1]/50%.png"), "stays").expect("shared asset");
+    fs::write(root.join("folder/my pic.png"), "travels").expect("own asset");
+    fs::write(root.join("folder/Note.md"), body).expect("note");
+
+    for (target, expected) in [
+        (
+            "a/b/Note.md",
+            "![](../../shared%5B1%5D/50%25.png) ![](my%20pic.png)\n",
+        ),
+        (
+            "c/Note.md",
+            "![](../shared%5B1%5D/50%25.png) ![](my%20pic.png)\n",
+        ),
+    ] {
+        let index = build(root);
+        let entry = index.find_by_slug("note").expect("note");
+        let hash = content_hash(&fs::read_to_string(&entry.path).expect("read note"));
+        move_or_rename_note(root, &index, entry, target, &hash).expect("move");
+
+        let moved = root.join(target);
+        assert_eq!(fs::read_to_string(&moved).expect("moved note"), expected);
+        assert_eq!(
+            fs::read(moved.with_file_name("my pic.png")).expect("own asset beside it"),
+            b"travels"
+        );
+    }
+}
+
+/// A file one reference takes along is followed by the note's others, from the
+/// note's folder or from the Vault root, percent-encoded or not.
+#[test]
+fn a_travelling_file_is_followed_by_note_and_vault_paths_encoded_or_not() {
+    let vault = || {
+        let tmp = TempDir::new().expect("tempdir");
+        let folder = tmp.path().join("folder");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(folder.join("my pic.png"), BINARY_ASSET).expect("asset");
+        fs::write(folder.join("Note.md"), SPELLINGS).expect("note");
+        tmp
+    };
+    const SPELLINGS: &str = "![[my pic.png]] ![](my%20pic.png) \
+                             ![[folder/my pic.png|9]] ![](/folder/my%20pic.png)\n";
+    let hash = content_hash(SPELLINGS);
+
+    let tmp = vault();
+    let index = build(tmp.path());
+    let entry = index.find_by_slug("note").expect("note");
+    let moved = move_or_rename_note(tmp.path(), &index, entry, "other/Note.md", &hash);
+    assert_eq!(moved.expect("move").moved_assets, 1);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("other/Note.md")).expect("moved note"),
+        "![[my pic.png]] ![](my%20pic.png) ![[my pic.png|9]] ![](my%20pic.png)\n"
+    );
+
+    let tmp = vault();
+    let trash = tmp.path().join(".hatchdoor-trash/folder");
+    fs::create_dir_all(&trash).expect("trash");
+    fs::write(trash.join("my pic.png"), "from an earlier delete").expect("trashed asset");
+    let index = build(tmp.path());
+    let entry = index.find_by_slug("note").expect("note");
+    let deleted = delete_note(tmp.path(), &index, entry, &hash).expect("delete");
+    assert_eq!(deleted.moved_assets, 1);
+    assert_eq!(
+        fs::read_to_string(trash.join("Note.md")).expect("trashed note"),
+        "![[my pic-2.png]] ![](my%20pic-2.png) ![[my pic-2.png|9]] ![](my%20pic-2.png)\n"
+    );
+}
+
+/// A refusal reaches the web app and an agent word for word, so it names the
+/// path inside the Vault and never the server's own folder (#873).
+#[cfg(unix)]
+#[test]
+fn a_refused_move_archive_or_delete_names_no_folder_of_the_server() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let taken = "![](a.png)\n";
+    let unsafe_source = "![](a.png) ![](link.png)\n";
+    for folder in ["folder", "other", "90-archive"] {
+        fs::create_dir_all(root.join(folder)).expect("folder");
+    }
+    fs::write(root.join("folder/a.png"), "mine").expect("asset");
+    fs::write(root.join("other/a.png"), "someone else's").expect("occupant");
+    // A link that leads nowhere is not seen until the move meets it.
+    symlink(root.join("gone.png"), root.join("90-archive/a.png")).expect("occupying link");
+    symlink(root.join("folder/a.png"), root.join("folder/link.png")).expect("linked asset");
+    fs::write(root.join("folder/Taken.md"), taken).expect("note");
+    fs::write(root.join("folder/Linked.md"), unsafe_source).expect("note");
+    let index = build(root);
+    let taken_note = index.find_by_slug("taken").expect("taken");
+    let linked_note = index.find_by_slug("linked").expect("linked");
+    let taken_hash = content_hash(taken);
+    let linked_hash = content_hash(unsafe_source);
+
+    let refusals = [
+        (
+            move_or_rename_note(root, &index, taken_note, "other/Taken.md", &taken_hash),
+            "other/a.png",
+        ),
+        (
+            archive_note(root, &index, taken_note, "90-archive/", &taken_hash),
+            "90-archive/a.png",
+        ),
+        (
+            move_or_rename_note(root, &index, linked_note, "new/Linked.md", &linked_hash),
+            "folder/link.png",
+        ),
+        (
+            delete_note(root, &index, linked_note, &linked_hash),
+            "folder/link.png",
+        ),
+    ];
+
+    let server_folder = root.to_string_lossy().into_owned();
+    for (refusal, named) in refusals {
+        let Err(WriteError::Conflict(message)) = refusal else {
+            panic!("expected a conflict about '{named}', got {refusal:?}");
+        };
+        assert!(message.contains(named), "{message}");
+        assert!(!message.contains(&server_folder), "{message}");
+    }
+
+    // The note's folder was swapped for a link since the index was built, which
+    // the check before the first step meets.
+    fs::rename(root.join("folder"), root.join("elsewhere")).expect("move folder away");
+    symlink(root.join("elsewhere"), root.join("folder")).expect("linked folder");
+    for refusal in [
+        move_or_rename_note(root, &index, taken_note, "new/Taken.md", &taken_hash),
+        delete_note(root, &index, taken_note, &taken_hash),
+    ] {
+        let Err(WriteError::Io(message)) = refusal else {
+            panic!("expected an I/O failure, got {refusal:?}");
+        };
+        assert!(message.contains("'folder/Taken'"), "{message}");
+        assert!(!message.contains(&server_folder), "{message}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // #247: the upload allowlist is ingest policy, not a rule about files the
 // Vault already stores. Before this, every extension outside the eight
 // uploadable ones was permanently immovable, and the note-move planner did not
@@ -3579,7 +3787,7 @@ fn archive_and_delete_carry_a_video_the_way_they_carry_an_image() {
 
     assert_eq!(outcome.moved_assets, 1);
     assert_eq!(
-        fs::read(root.join(".hatchdoor-trash/demo.mp4")).expect("trashed video"),
+        fs::read(root.join(".hatchdoor-trash/90-archive/demo.mp4")).expect("trashed video"),
         BINARY_ASSET
     );
 }
@@ -5275,7 +5483,7 @@ fn deleting_a_note_leaves_the_modification_time_of_a_note_showing_its_picture_al
     assert_eq!(deleted.rewritten_notes, 1);
     assert_eq!(
         fs::read_to_string(&other).expect("other"),
-        "[[Target]] ![](.hatchdoor-trash/image.png)"
+        "[[Target]] ![](.hatchdoor-trash/Notes/image.png)"
     );
     assert_eq!(modified_time(&other), february_first());
 }

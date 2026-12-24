@@ -1979,8 +1979,8 @@ write API/types, and configuration for archive or upload limits.
   original failure; one that cannot run leaves the write committed and
   unverified, and reports `recovery_required` rather than a plain failure, so
   no caller is told a write did not land when it did. A `recovery_required`
-  message is the one write failure that reaches an API client unsanitized, so
-  it names the note and its sidecar without the directories above them.
+  message reaches every API client word for word, so it names the note and its
+  sidecar without the directories above them.
 - A write that is refused or fails before its commit removes its sidecar, so
   nothing it prepared reaches Git (#630). A symlink or anything other than a
   regular file at the destination is refused as invalid input, not as a
@@ -2143,7 +2143,22 @@ write API/types, and configuration for archive or upload limits.
   refuses the whole write - except where that
   destination is the asset's own file, which is a move to nowhere rather than a
   collision: no move and no rewrite are planned for it, and `moved_assets`
-  counts what actually moved (#238).
+  counts what actually moved (#238). One file gets one move however many ways
+  the note spells it, and no two files of one plan get the same destination;
+  a trashed asset keeps its Vault-relative path under `.hatchdoor-trash`, with
+  a number added when that name is taken there. The moving note's own reference
+  to a travelling asset, from its folder or from the Vault root, is rewritten
+  only when it no longer reaches it as written (#873).
+- The asset planner, the attachment list and every asset rewrite read a
+  Markdown destination as written and then percent-decoded, and a rewrite
+  writes a new one encoded, since a plain space or parenthesis would end the
+  link (#873). The two sides change together: a link written in a form the
+  planner does not read is lost on the note's next move.
+- A refused rename, move, archive or delete names paths inside the Vault.
+  `without_vault_folder` takes the Vault's own folder out of the quoted paths
+  the move and write primitives report, in the journal's `rollback`, so a
+  primitive quotes every path it names; the hash check before it names the
+  note (#873).
 - Paths remain within the canonical vault root.
 - The upload allowlist is ingest policy only. `import_attachment` and the HTTP
   upload route apply it; `move_attachment`, `rename_attachment` and
