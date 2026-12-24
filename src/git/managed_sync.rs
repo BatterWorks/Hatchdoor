@@ -12,9 +12,9 @@ use super::managed_checkout::ManagedHttpsCredentials;
 use super::message::WriteLedger;
 use super::path_from_bytes;
 use super::sync::{
-    Staging, index_entry, is_in_place, is_only_announced, refresh_vault_index,
-    restore_skip_worktree, seed_index, set_entries, skip_worktree_paths, stage_path, staging,
-    touches_any, update_index,
+    Staging, catch_up_vault_index, index_entry, is_in_place, is_index_behind, is_only_announced,
+    refresh_vault_index, restore_skip_worktree, seed_index, set_entries, skip_worktree_paths,
+    stage_path, staging, touches_any, update_index,
 };
 use crate::vault_registry::VaultId;
 
@@ -636,15 +636,16 @@ fn too_large_on_disk(workdir: &Path, path: &Path) -> Option<u64> {
 ///
 /// Every other file is libgit2's to settle, one the repository already holds
 /// over the limit included.
+///
+/// The shared index is read as it is in memory. libgit2 would reload one that
+/// another process rewrote, which drops what is lent here, and what a commit is
+/// being built from (#896). A caller that wants the index on disk reads it first.
 fn read_statuses<'repo>(
     repository: &'repo Repository,
-    options: Option<&mut git2::StatusOptions>,
+    options: &mut git2::StatusOptions,
 ) -> Result<git2::Statuses<'repo>, git2::Error> {
     use std::os::unix::fs::MetadataExt;
     let mut index = repository.index()?;
-    // The status read would reload an index another process rewrote, and drop
-    // what is lent below.
-    index.read(false)?;
     let odb = repository.odb()?;
     let workdir = repository.workdir();
     let outgrown = index
@@ -670,7 +671,7 @@ fn read_statuses<'repo>(
             ..*entry
         })?;
     }
-    let statuses = repository.statuses(options);
+    let statuses = repository.statuses(Some(options.no_refresh(true)));
     for (entry, _) in &outgrown {
         index.add(entry)?;
     }
@@ -692,10 +693,15 @@ fn prepare_two_way_worktree(
     if !outside.is_empty() {
         return Err(dirty_worktree_error(&outside));
     }
-    if files.is_empty() {
+    if files.is_empty() && !is_index_behind(repository) {
         return Ok(PreparedWorktree::default());
     }
     commit_vault_drift(repository, config, &vault_relative, ledger)
+}
+
+/// Reload the shared index when another process has written it.
+fn read_index_again(repository: &Repository) -> Result<(), git2::Error> {
+    repository.index()?.read(false)
 }
 
 /// Every path Git reports as changed, as raw bytes: a name that is not valid
@@ -704,7 +710,8 @@ fn prepare_two_way_worktree(
 fn changed_paths(repository: &Repository) -> Result<Vec<Vec<u8>>, ManagedSyncError> {
     let mut options = git2::StatusOptions::new();
     options.include_untracked(true).recurse_untracked_dirs(true);
-    Ok(read_statuses(repository, Some(&mut options))
+    Ok(read_index_again(repository)
+        .and_then(|()| read_statuses(repository, &mut options))
         .map_err(|_| ManagedSyncError::Validation)?
         .iter()
         .map(|entry| entry.path_bytes().to_vec())
@@ -763,7 +770,8 @@ fn commit_vault_drift(
         .as_ref()
         .is_some_and(|parent_tree| parent_tree.id() == tree.id())
     {
-        index.read(true).map_err(|_| ManagedSyncError::Validation)?;
+        catch_up_vault_index(repository, &mut index, vault_relative, &tree)
+            .map_err(|_| ManagedSyncError::Validation)?;
         return Ok(PreparedWorktree {
             committed: false,
             left_out,
@@ -789,8 +797,14 @@ fn commit_vault_drift(
     })?;
 
     // `commit` advances HEAD but does not update the on-disk index.
-    refresh_vault_index(repository, &mut index, parent_tree.as_ref(), &tree)
-        .map_err(|_| ManagedSyncError::Validation)?;
+    refresh_vault_index(
+        repository,
+        &mut index,
+        vault_relative,
+        parent_tree.as_ref(),
+        &tree,
+    )
+    .map_err(|_| ManagedSyncError::Validation)?;
     Ok(PreparedWorktree {
         committed: true,
         left_out,
@@ -815,7 +829,7 @@ fn stage_vault_drift(
         .renames_head_to_index(false)
         .renames_index_to_workdir(false);
     let workdir = repository.workdir().ok_or(ManagedSyncError::Validation)?;
-    let changed = read_statuses(repository, Some(&mut options))
+    let changed = read_statuses(repository, &mut options)
         .map_err(|_| ManagedSyncError::Validation)?
         .iter()
         .map(|entry| entry.path_bytes().to_vec())
@@ -1773,7 +1787,8 @@ fn merge_written_paths(repository: &Repository) -> Result<Vec<PathBuf>, ManagedS
         .include_untracked(false)
         .renames_head_to_index(false)
         .renames_index_to_workdir(false);
-    read_statuses(repository, Some(&mut options))
+    read_index_again(repository)
+        .and_then(|()| read_statuses(repository, &mut options))
         .map_err(|_| ManagedSyncError::Validation)?
         .iter()
         .filter(|entry| entry.status().intersects(merge_written))
@@ -2348,7 +2363,7 @@ mod tests {
             .expect("grow it");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o200)).expect("chmod");
 
-        let statuses = read_statuses(&checkout, None).expect("status");
+        let statuses = read_statuses(&checkout, &mut git2::StatusOptions::new()).expect("status");
 
         assert!(statuses.iter().any(|entry| entry.status().is_wt_modified()));
     }
@@ -2384,7 +2399,7 @@ mod tests {
         index.add(&entry).expect("add");
 
         let modified = || {
-            let count = read_statuses(&checkout, None)
+            let count = read_statuses(&checkout, &mut git2::StatusOptions::new())
                 .expect("status")
                 .iter()
                 .filter(|entry| entry.status().is_wt_modified())
@@ -4365,6 +4380,87 @@ mod tests {
             staged(&config),
             [("vault/Staged.md".to_owned(), Some("staged\n".to_owned()))]
         );
+    }
+
+    /// #896: libgit2 reloads an index another process rewrote before it reads a
+    /// status, which would put what was just staged there in the commit.
+    #[test]
+    fn a_file_staged_outside_the_vault_during_a_turn_is_not_committed() {
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("edit");
+        let head = head_tree(&checkout).expect("head tree");
+
+        let mut index = checkout.index().expect("index");
+        let marked = seed_index(&mut index, Some(&head)).expect("seed the index");
+        std::fs::write(config.repository_path.join("outside.md"), "outside\n").expect("file");
+        git(&config.repository_path, &["add", "outside.md"]);
+        stage_vault_drift(&checkout, &mut index, Path::new("vault"), &marked).expect("stage drift");
+
+        let tree = index.write_tree_to(&checkout).expect("the commit's tree");
+        let tree = checkout.find_tree(tree).expect("tree");
+        assert!(tracked_entry(&tree, Path::new("outside.md")).is_none());
+        assert_ne!(
+            tracked_entry(&tree, Path::new("vault/Home.md")),
+            tracked_entry(&head, Path::new("vault/Home.md"))
+        );
+    }
+
+    /// #896: a commit made while the index is locked leaves the index behind.
+    /// Once the lock is gone, the next turn brings it up, also when it takes in
+    /// the remote's changes, and keeps what the operator staged.
+    #[test]
+    fn a_turn_that_met_a_locked_index_leaves_nothing_of_its_own_staged() {
+        for (later_edit, remote_moves) in [(true, false), (false, false), (false, true)] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            for note in ["vault/Gone.md", "vault/Staged.md"] {
+                commit(&checkout, note, "committed\n", note);
+            }
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("push the notes");
+            std::fs::write(config.vault_path.join("Staged.md"), "staged\n").expect("content");
+            stage(&checkout, "vault/Staged.md");
+            for note in ["Staged.md", "Home.md", "New.md"] {
+                std::fs::write(config.vault_path.join(note), "worktree\n").expect("edit");
+            }
+            std::fs::remove_file(config.vault_path.join("Gone.md")).expect("delete note");
+            let lock = config.repository_path.join(".git/index.lock");
+            std::fs::write(&lock, "").expect("lock the index");
+            synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("the index cannot be written");
+            if remote_moves {
+                remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+            }
+            std::fs::remove_file(&lock).expect("let go of the index");
+            if later_edit {
+                std::fs::write(config.vault_path.join("Home.md"), "later\n").expect("edit");
+            }
+
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
+
+            assert_eq!(
+                staged(&config),
+                [("vault/Staged.md".to_owned(), Some("staged\n".to_owned()))]
+            );
+            let remote = remote_repository(&root);
+            assert!(is_at_head(&remote, "vault/New.md"));
+            assert!(!is_at_head(&remote, "vault/Gone.md"));
+        }
+    }
+
+    /// #896: a lock nobody removes stops no commit from reaching the remote.
+    #[test]
+    fn a_commit_made_beside_a_stale_lock_is_pushed_by_the_next_turn() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("edit");
+        std::fs::write(config.repository_path.join(".git/index.lock"), "").expect("lock");
+        synchronize_managed_checkout(&config, &WriteLedger::new())
+            .expect_err("the index cannot be written");
+
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
+
+        let remote = remote_repository(&root);
+        assert_eq!(file_at_head(&remote, "vault/Home.md"), "local\n");
     }
 
     /// #894: a checkout made on a disk that ignores letter case holds one entry

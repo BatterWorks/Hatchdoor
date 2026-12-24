@@ -3901,8 +3901,17 @@ which compares the index with the commit entry by entry, because libgit2's diff
 leaves out a new file marked `assume-unchanged`. A path announced with `git add
 -N` has nothing staged and gives way to the committed version. An index write
 waits up to two seconds for another Git process's lock and then starts from what
-that process wrote (#894). Both modes stage a changed path through `stage_path`,
-which goes by what is on disk at the path itself: an ordinary folder there means
+that process wrote (#894). A commit is built in the repository's shared index, in
+memory, and no status read reloads it from disk meanwhile, so a path another
+process stages during a turn is not in the commit (#896). From the moment a
+commit lands until the index on disk has followed it, the reference
+`HATCHDOOR_INDEX_BASE` in the repository's own Git folder names the tree the
+index was last brought up to. It stays when the index could not be written or
+the process died, and the next turn, with or without something to commit, brings
+up every Vault path that still equals that tree; any other difference from
+`HEAD` is an operator's staging. A turn that has nothing to commit does not fail
+when the index is still locked, so its earlier commits are pushed (#896). Both
+modes stage a changed path through `stage_path`, which goes by what is on disk at the path itself: an ordinary folder there means
 the tracked file is gone, a symbolic link is committed as a link whatever it
 leads to, a named pipe counts as nothing, and a file reached only through a link
 above the path is not there, so nothing outside the Vault is read in. A merge
