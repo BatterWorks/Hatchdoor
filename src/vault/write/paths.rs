@@ -1,8 +1,9 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use super::fs_ops::bounded_vault_path;
+use super::fs_ops::{bounded_vault_path, is_on_fat};
 use super::types::{AssetMove, WriteError};
+use crate::vault::paths::strip_md_extension;
 
 pub(crate) fn normalize_note_relative_path(input: &str) -> Result<String, WriteError> {
     let trimmed = input.trim().replace('\\', "/");
@@ -49,11 +50,11 @@ pub(crate) fn normalize_note_relative_path(input: &str) -> Result<String, WriteE
     let mut normalized = parts.join("/");
     // Any case, like the index (#637): `Report.MD` names that note rather
     // than a new `Report.MD.md`.
-    let stem = crate::vault::paths::strip_md_extension(&normalized);
+    let stem = strip_md_extension(&normalized);
     if stem.len() == normalized.len() {
         normalized.push_str(".md");
     }
-    let stem = crate::vault::paths::strip_md_extension(&normalized);
+    let stem = strip_md_extension(&normalized);
     if stem.is_empty() || stem.ends_with('/') {
         return Err(WriteError::InvalidInput(
             "note filename cannot be empty".to_string(),
@@ -133,6 +134,7 @@ pub(super) fn resolve_new_note_path(
     let root = canonical_root(vault_root)?;
     let normalized = normalize_note_relative_path(relative_path)?;
     let mut path = vault_root.join(&normalized);
+    ensure_note_path_fits(&path)?;
     // `Report.MD` names an existing `Report.md`, and the other way round: a
     // note's extension counts in any case (#637), so a second file differing
     // only there would be a twin the index hides, and the write would report
@@ -141,7 +143,7 @@ pub(super) fn resolve_new_note_path(
     if fs::symlink_metadata(&path).is_err() {
         let existing = vault_root.join(crate::vault::note_file_name(
             vault_root,
-            crate::vault::paths::strip_md_extension(&normalized),
+            strip_md_extension(&normalized),
         ));
         if fs::symlink_metadata(&existing).is_ok() {
             path = existing;
@@ -153,6 +155,74 @@ pub(super) fn resolve_new_note_path(
         ensure_existing_path_inside_root(&root, parent)?;
     }
     Ok(path)
+}
+
+/// The longest file name on FAT, in UTF-16 units. A FAT disk mounted without
+/// `utf8` counts bytes instead, so there a long name in accented or non-Latin
+/// letters can pass this check and fail at the write.
+const FAT_NAME_UNITS: usize = 255;
+
+/// What the file system finds too long in a path nothing is at yet.
+enum TooLong {
+    Folder(String),
+    File(String),
+    /// Every name fits, and the path as a whole does not.
+    Path,
+}
+
+/// The first thing in `path` the file system would refuse to create for its
+/// length. The limit is the file system's own (#878), learned by looking
+/// each new name up; vfat alone reports a long name only on creation. Names
+/// below a folder that does not exist yet are looked up in the nearest one
+/// that does, since the answer would otherwise be only that the folder is
+/// missing.
+fn too_long(path: &Path) -> Option<TooLong> {
+    let existing = nearest_existing_ancestor(path);
+    let on_fat = is_on_fat(&existing);
+    let mut new_names = path
+        .strip_prefix(&existing)
+        .unwrap_or(path)
+        .components()
+        .peekable();
+    while let Some(name) = new_names.next() {
+        let looked_up = existing.join(name);
+        let name = name.as_os_str().to_string_lossy();
+        let over_fat_limit = on_fat && name.encode_utf16().count() > FAT_NAME_UNITS;
+        // A lookup at the path limit fails for the path, whatever the name.
+        let lookup_refused = looked_up.as_os_str().len() < libc::PATH_MAX as usize
+            && lookup_finds_too_long(&looked_up);
+        if over_fat_limit || lookup_refused {
+            let name = name.into_owned();
+            return Some(match new_names.peek() {
+                Some(_) => TooLong::Folder(name),
+                None => TooLong::File(name),
+            });
+        }
+    }
+    lookup_finds_too_long(path).then_some(TooLong::Path)
+}
+
+fn lookup_finds_too_long(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidFilename)
+}
+
+/// Refuse a note path the file system finds too long, before anything is
+/// created for it (#878).
+fn ensure_note_path_fits(path: &Path) -> Result<(), WriteError> {
+    let refusal = |kind: &str, name: &str| {
+        let start: String = name.chars().take(40).collect();
+        format!("The {kind} name '{start}\u{2026}' is too long. Choose a shorter one.")
+    };
+    let message = match too_long(path) {
+        None => return Ok(()),
+        Some(TooLong::Folder(name)) => refusal("folder", &name),
+        Some(TooLong::File(name)) => refusal("note", &name),
+        Some(TooLong::Path) => "The note's folders and name are too long together. \
+                                Choose a shorter name, or a folder that is less deep."
+            .to_string(),
+    };
+    Err(WriteError::InvalidInput(message))
 }
 
 pub(super) fn resolve_new_attachment_path(
@@ -455,7 +525,7 @@ pub(super) fn unique_trash_attachment_relative_path(
             .filter(|value| !value.is_empty())
             .map(|parent| format!("{parent}/"))
             .unwrap_or_default();
-        candidate = format!("{parent}{stem}-{suffix}{extension}");
+        candidate = numbered_path(vault_root, &format!("{parent}{stem}"), suffix, &extension);
         suffix += 1;
     }
     candidate
@@ -469,8 +539,25 @@ pub(super) fn unique_trash_relative_path(
     let mut candidate = base.clone();
     let mut suffix = 2usize;
     while vault_root.join(format!("{candidate}.md")).exists() {
-        candidate = format!("{base}-{suffix}");
+        let numbered = numbered_path(vault_root, &base, suffix, ".md");
+        candidate = strip_md_extension(&numbered).to_string();
         suffix += 1;
     }
     Ok(candidate)
+}
+
+/// `<stem>-<number><extension>`, with the end of the name in `stem` cut off
+/// where the number would make it too long (#878). Where cutting cannot make
+/// room, because the extension fills the name, it is returned uncut.
+fn numbered_path(vault_root: &Path, stem: &str, number: usize, extension: &str) -> String {
+    let numbered = |stem: &str| format!("{stem}-{number}{extension}");
+    let mut cut = stem;
+    while !cut.is_empty() && !cut.ends_with('/') {
+        let candidate = numbered(cut);
+        if too_long(&vault_root.join(&candidate)).is_none() {
+            return candidate;
+        }
+        cut = &cut[..cut.floor_char_boundary(cut.len() - 1)];
+    }
+    numbered(stem)
 }

@@ -1979,6 +1979,19 @@ mod tests {
             self.vault_path.join(relative_path).exists()
         }
 
+        /// What the Vault's own folder holds, dot-files included, sorted.
+        fn root_names(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(&self.vault_path)
+                .expect("read vault directory")
+                .map(|entry| {
+                    let name = entry.expect("vault entry").file_name();
+                    name.to_string_lossy().into_owned()
+                })
+                .collect();
+            names.sort();
+            names
+        }
+
         /// Runs `probe` with this Vault's directory made read-only, restoring
         /// the original permissions afterwards so the `TempDir` can still be
         /// cleaned up.
@@ -2412,6 +2425,203 @@ mod tests {
 
         assert_code(&error, "invalid_write_input");
         assert!(!workspace.vault_path.join("../escape.md").exists());
+    }
+
+    /// #878: the file system's own refusal reached the web app as "Internal
+    /// server error". The folder a refused note would have gone into is not
+    /// made either.
+    #[tokio::test]
+    async fn a_name_too_long_for_the_file_system_is_refused_and_writes_nothing() {
+        let workspace = workspace(Fixture::new(&[("Home.md", "# Home\n")]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+        let current = hash("# Home\n");
+        let long = "x".repeat(300);
+        let long_note = "The note name 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…' is too long. \
+                         Choose a shorter one.";
+        let long_folder = "The folder name 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…' is too long. \
+                           Choose a shorter one.";
+
+        let refusals = [
+            (
+                core.create_note(vault_id, &long, "# Long\n", false).await,
+                long_note,
+            ),
+            (
+                core.create_note(vault_id, &format!("New/{long}"), "# Long\n", false)
+                    .await,
+                long_note,
+            ),
+            (
+                core.create_note(vault_id, &format!("New/{long}/Note"), "# Long\n", false)
+                    .await,
+                long_folder,
+            ),
+            (
+                core.rename_note(vault_id, "home", &long, &current).await,
+                long_note,
+            ),
+            (
+                core.move_note(vault_id, "home", &format!("New/{long}"), &current)
+                    .await,
+                long_folder,
+            ),
+            (
+                core.move_rename_note(vault_id, "home", &format!("New/{long}"), &current)
+                    .await,
+                long_note,
+            ),
+        ];
+
+        for (outcome, sentence) in refusals {
+            let error = outcome.expect_err("a name this long must be refused");
+            assert_code(&error, "invalid_write_input");
+            assert_eq!(error.message, sentence);
+            assert!(!error.retryable);
+        }
+        assert_eq!(workspace.root_names(), ["Home.md"]);
+        assert_eq!(workspace.read("Home.md"), "# Home\n");
+    }
+
+    /// #878: Linux allows a file name 255 bytes, and a save's temporary file,
+    /// named after the note, went over that long before the note did.
+    #[tokio::test]
+    async fn a_name_the_file_system_just_accepts_can_be_created_edited_and_renamed() {
+        // Two bytes a letter, so a cut in the middle of one would show.
+        let longest = "\u{e9}".repeat(126);
+        let file = format!("{longest}.md");
+        assert_eq!(file.len(), 255);
+        let workspace = workspace(Fixture::new(&[("Home.md", "# Home\n")]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+
+        let created = core
+            .create_note(vault_id, &longest, "# Long\n", false)
+            .await
+            .expect("create");
+        let slug = created.slug.expect("slug");
+        core.append_to_note(vault_id, &slug, "more\n", &hash("# Long\n"))
+            .await
+            .expect("append");
+        assert_eq!(workspace.read(&file), "# Long\nmore\n");
+        assert_eq!(workspace.root_names(), ["Home.md", file.as_str()]);
+
+        core.move_rename_note(
+            vault_id,
+            "home",
+            &format!("Projects/{longest}"),
+            &hash("# Home\n"),
+        )
+        .await
+        .expect("move and rename");
+        assert_eq!(workspace.read(&format!("Projects/{file}")), "# Home\n");
+    }
+
+    #[tokio::test]
+    async fn a_name_one_byte_over_the_limit_is_refused_and_makes_no_folder() {
+        let over = format!("{}x", "\u{e9}".repeat(126));
+        assert_eq!(format!("{over}.md").len(), 256);
+        let workspace = workspace(Fixture::new(&[]));
+        let error = workspace
+            .core()
+            .create_note(
+                workspace.vault_id,
+                &format!("New/{over}"),
+                "# Long\n",
+                false,
+            )
+            .await
+            .expect_err("one byte over must be refused");
+        assert_code(&error, "invalid_write_input");
+        assert!(workspace.root_names().is_empty());
+    }
+
+    /// Linux takes a path of 4,095 bytes. The folder is there already in the
+    /// first case, so only the name is new, and it is not what is too long.
+    #[tokio::test]
+    async fn a_path_too_long_as_a_whole_is_not_blamed_on_a_name() {
+        let workspace = workspace(Fixture::new(&[]));
+        let mut deep = String::new();
+        while workspace.vault_path.as_os_str().len() + deep.len() < 4085 {
+            let room = 4085 - workspace.vault_path.as_os_str().len() - deep.len();
+            deep.push('/');
+            deep.push_str(&"d".repeat(room.clamp(2, 200) - 1));
+        }
+        let deep = deep.trim_start_matches('/');
+        std::fs::create_dir_all(workspace.vault_path.join(deep)).expect("deep folder");
+        let missing = vec!["m".repeat(200); 21].join("/");
+
+        for folder in [deep, missing.as_str()] {
+            let error = workspace
+                .core()
+                .create_note(
+                    workspace.vault_id,
+                    &format!("{folder}/Meeting notes"),
+                    "# Deep\n",
+                    false,
+                )
+                .await
+                .expect_err("a path this long must be refused");
+            assert_code(&error, "invalid_write_input");
+            assert_eq!(
+                error.message,
+                "The note's folders and name are too long together. \
+                 Choose a shorter name, or a folder that is less deep."
+            );
+        }
+        // Only the folder made above, and none of the missing ones.
+        assert_eq!(workspace.root_names(), [deep.split('/').next().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn an_attachment_with_the_longest_name_can_be_deleted_twice() {
+        let longest = format!("{}.png", "x".repeat(251));
+        let workspace = workspace(Fixture::new(&[]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+
+        let mut trashed = Vec::new();
+        for bytes in [b"first".to_vec(), b"second".to_vec()] {
+            core.import_attachment(vault_id, &longest, bytes, 1024, false)
+                .await
+                .expect("import");
+            let deleted = core
+                .delete_attachment(vault_id, &longest)
+                .await
+                .expect("delete");
+            trashed.push(deleted.trashed_path.expect("trashed path"));
+        }
+
+        assert_eq!(workspace.read(&trashed[0]), "first");
+        assert_eq!(workspace.read(&trashed[1]), "second");
+        assert!(trashed[1].ends_with("-2.png"), "{}", trashed[1]);
+    }
+
+    /// The second delete adds a number to the name in the trash, which has to
+    /// fit there too.
+    #[tokio::test]
+    async fn a_note_with_the_longest_name_can_be_deleted_twice() {
+        let longest = "\u{e9}".repeat(126);
+        let workspace = workspace(Fixture::new(&[]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+
+        let mut trashed = Vec::new();
+        for content in ["first\n", "second\n"] {
+            let created = core
+                .create_note(vault_id, &longest, content, false)
+                .await
+                .expect("create");
+            let deleted = core
+                .delete_note(vault_id, &created.slug.expect("slug"), &hash(content))
+                .await
+                .expect("delete");
+            trashed.push(deleted.trashed_path.expect("trashed path"));
+        }
+
+        assert_eq!(workspace.read(&format!("{}.md", trashed[0])), "first\n");
+        assert_eq!(workspace.read(&format!("{}.md", trashed[1])), "second\n");
+        assert!(trashed[1].ends_with("-2"), "{}", trashed[1]);
     }
 
     #[tokio::test]
