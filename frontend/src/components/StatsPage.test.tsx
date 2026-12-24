@@ -402,9 +402,13 @@ describe("Statistics while the server or a Vault is away (#845)", () => {
       await screen.findByText(/^Hatchdoor can't find this Vault's folder/),
     ).toBeInTheDocument();
 
+    const reads = () =>
+      sent.filter((line) => line.includes("/stats/detail")).length;
+    const before = reads();
     folder.present = true;
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("41")).toBeInTheDocument();
+    expect(reads()).toBe(before + 1);
     expect(sent.filter((line) => line.startsWith("POST"))).toEqual([
       expect.stringMatching(/\/refresh$/),
       expect.stringMatching(/\/refresh$/),
@@ -465,6 +469,22 @@ describe("Statistics while the server or a Vault is away (#845)", () => {
       await refreshVaultCollection();
     });
     expect(await screen.findByText("41")).toBeInTheDocument();
+
+    // It answers now, so a later index turn leaves the page as it is.
+    const reads = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => String(url).includes("/stats/detail"))
+        .length;
+    const before = reads();
+    for (const search of ["indexing", "browsable"] as const) {
+      vault = { ...vault, search };
+      await act(async () => {
+        await refreshVaultCollection();
+      });
+      expect(screen.getByText("41")).toBeInTheDocument();
+    }
+    expect(reads()).toBe(before);
   });
 
   it("asks about the pressed section's Vault alone (#867)", async () => {

@@ -619,6 +619,10 @@ describe("NotePage and a folder the server has to look at again (#867)", () => {
       }
     });
     await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    // The answer lands, and anything it would set off is sent.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
     expect(await screen.findByText(RAW)).toBeInTheDocument();
     expect(server.posts).toHaveLength(1);
   });

@@ -6571,7 +6571,7 @@ Try again, however many Vaults are in scope, above the Vaults that did answer;
 a Vault's own failure stays in its section, in the words of its condition, with
 Try again unless the server says it cannot help, which has the server look at
 that Vault's missing folder before reading again (#867). A Vault that starts or stops
-answering, or publishes its first index (#867), is read again by itself (#845).
+answering, or publishes its first index after a read that failed (#867), is read again by itself (#845).
 
 **Consumed dependencies:** shared API/error/types/UI, `app/vaultSlotLogic.ts`'s
 `readFailureSentence`, `failedOnMissingFolder` and `vaultBehindFailure`,

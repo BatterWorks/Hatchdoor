@@ -340,6 +340,15 @@ function localIsoDate(date: Date): string {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
+/** Whether this Vault has published an index to count from. */
+function hasIndex(vault: VaultSummary | undefined): boolean {
+  return (
+    vault !== undefined &&
+    vault.search !== "unavailable" &&
+    vault.search !== "indexing"
+  );
+}
+
 export function StatsPage() {
   const [scope] = useVaultScope();
   const {
@@ -355,14 +364,9 @@ export function StatsPage() {
   // single-Vault read, so `all` is N reads presented as N sections rather
   // than one merged total that would silently add unlike Vaults together.
   // A Vault that starts or stops answering is read again too, so a folder put
-  // back shows its numbers without a press of Try again. So is one that has
-  // just published its first index: until then it has no numbers to give.
+  // back shows its numbers without a press of Try again.
   const targetKey = targets
-    .map((vault) => {
-      const indexed =
-        vault.search !== "unavailable" && vault.search !== "indexing";
-      return `${vault.vault_id}:${vault.activation}:${indexed}`;
-    })
+    .map((vault) => `${vault.vault_id}:${vault.activation}`)
     .join(",");
   const [results, setResults] = useState<VaultStatsResult[]>([]);
   const [loading, setLoading] = useState(true);
@@ -371,7 +375,9 @@ export function StatsPage() {
   const [rechecking, setRechecking] = useState(false);
 
   useEffect(() => {
-    if (loadingVaults) {
+    // Held while the server looks at a folder: what it finds changes
+    // `targetKey`, and one read after it is enough.
+    if (loadingVaults || rechecking) {
       return;
     }
     if (targets.length === 0) {
@@ -394,7 +400,24 @@ export function StatsPage() {
     };
     // `targetKey` stands in for `targets`, which is a fresh array each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingVaults, targetKey, attempt]);
+  }, [loadingVaults, targetKey, attempt, rechecking]);
+
+  // A Vault asked before its first index had no numbers to give, so it is
+  // asked again once that is published (#867). Only one whose read failed: a
+  // Vault that answered keeps its numbers through every later index.
+  useEffect(() => {
+    const published = results.some(
+      (result) =>
+        result.failure &&
+        !hasIndex(result.vault) &&
+        hasIndex(
+          vaults.find((vault) => vault.vault_id === result.vault.vault_id),
+        ),
+    );
+    if (published) {
+      setAttempt((count) => count + 1);
+    }
+  }, [results, vaults]);
 
   // A Vault whose history the server was still reading is asked again, alone
   // and in place, until its chart is final or the retries run out (#300). A
@@ -491,6 +514,7 @@ export function StatsPage() {
       await recheckVault(vault);
       setLoading(true);
       setRechecking(false);
+      return;
     }
     readAgain();
   };
