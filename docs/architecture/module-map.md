@@ -4790,7 +4790,9 @@ button opens a three-option menu (System, Light, Dark) through `useTheme`'s
 `cycleTheme` stays for callers without a menu. Below 920px both menus are
 sheets over the scope sheet's `.scope-sheet-backdrop`, which closes them on
 the click rather than the pointerdown, so the tap reaches nothing on the page
-(#856). A chosen theme sets the
+(#856). Below 920px, while a sheet, Search or a dialog is open, `topbar.css`
+isolates `.live-editor`, so CodeMirror's find bar and tooltips and the keyboard bar stay
+under it (#888). A chosen theme sets the
 browser bar from `--bg` in the computed style, in one `theme-color` tag put
 in front of the build's two; auto removes it (#648). An item of the "…" menu
 hands focus back to the menu's button before it acts, so a dialog it opens
@@ -7081,7 +7083,10 @@ server that is down.
 owns (#530): the theme menu (`.theme-menu*`), the phone meta row and its
 "On this page" chip and heading sheet (`.topbar-meta-row`, `.topbar-toc-*`,
 `.toc-sheet-*`). They are the Application shell's, rendered by
-`app/AppTopbar.tsx`, and touch no feature.
+`app/AppTopbar.tsx`, and touch no feature. The one exception is the rule that
+isolates the note editor's `.live-editor` root under an open sheet, Search or
+dialog (#888): it holds only while everything the editor floats stays inside
+that root.
 
 **Coordination rule:** a feature work packet should prefer its owned stylesheet.
 Changes to shared selectors, tokens, or responsive rules must name affected

@@ -3478,7 +3478,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       first, then every Vault in Vault-management order, reusing the desktop Scope zone's own
       <code>.scope-row</code>/<code>.scope-row-label</code>/<code>.is-selected</code> grammar (§27)
       row for row. Picking one sets scope and dismisses the sheet in the same tap; tapping the
-      backdrop or anywhere outside the sheet dismisses without changing scope. The drawer holds notes
+      backdrop or anywhere outside the sheet dismisses without changing scope. The backdrop covers the
+      editor whole, its find bar and selection toolbar included, so that tap presses nothing (#888).
+      The drawer holds notes
       and nothing else below 920px: the sidebar's Scope zone is not rendered there at all (§05), so
       this sheet is the only narrowing control on a phone.</p>
 

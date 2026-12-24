@@ -44,7 +44,9 @@
 - In Reading, a note opened from a search shows the bar that steps through its matches, "Match 1 of 2" with Prev and Next. The words were marked but the bar was missing after a switch from Editing, and could be missing when the note opened. The bar now follows a switch between Editing and Reading, with the number of matches that view counts, and a reload of the note no longer sends you back to the first match. [#884]
 - In Editing, the matches of a search are marked inside tables too, with the stronger colour on the one you are on, as in Reading. The bar counted them, but nothing in the table showed where they were. A match in a part of a link that a cell does not show, such as its address, marks the link's text. Marks in tables need Chrome or Edge 105, Safari 17.2, Firefox 140 or newer. [#885]
 - The "Unsaved changes" question no longer gets stuck when two things happen in the same instant. Leaving a Vault's page in Settings just as its save ended could save the Vault a second time, or open the question with nothing left to save. Following a link just as an earlier question closed could leave you on the page after "Save and leave" had saved. [#886]
+- On a phone, a tap beside the scope sheet or the "On this page" sheet only closes it, where the same tap could press the editor's find bar or selection toolbar and change the note, such as with "Replace all" or Bold. Those parts dim with the rest of the page. On a screen that narrow, they no longer lie over Search or a dialog either. [#888]
 
+[#888]: https://github.com/BatterWorks/Hatchdoor/issues/888
 [#886]: https://github.com/BatterWorks/Hatchdoor/issues/886
 [#885]: https://github.com/BatterWorks/Hatchdoor/issues/885
 [#884]: https://github.com/BatterWorks/Hatchdoor/issues/884
