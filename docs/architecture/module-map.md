@@ -6354,8 +6354,8 @@ the whole table with a transaction filter and writes the one cell typed in,
 keeps a space typed at a cell's end, draws a cell again once the note has
 moved on from it, and aligns the columns; #885: `tableSearchHits.ts` marks the
 `?q=` matches in table cells with the CSS Custom Highlight API, over ranges it
-places through `tableCells.ts` (`drawnTables`, `placesIn`), and changes nothing
-in a cell; `note-content.css` styles its two highlight names;
+places through `tableCells.ts` (`drawnTables`, `drawnParts`) and `tableLinks.ts`
+(`rangeIn`), and changes nothing in a cell; `note-content.css` styles its two highlight names;
 the first three read `focusState.ts`, so a blur
 renders everything the way the inline preview does; #783: these layers and
 `imageWidgets.ts` read the note's tree through `focusState.ts`'s

@@ -196,9 +196,9 @@ const searchField = StateField.define<Search>({
 
 export const searchHighlight: Extension = searchField;
 
-/** The matches and which one the reader is on. A new object each time what is
- * marked may have changed. */
-export function searchIn(
+/** The matches and which one the reader is on. `hits` is a new array whenever
+ * the matches may have moved. */
+export function currentSearch(
   state: EditorState,
 ): Readonly<Pick<Search, "hits" | "current">> {
   return state.field(searchField);

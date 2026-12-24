@@ -17,6 +17,8 @@ import { isPdfTarget } from "./renderedBlocks";
 import { escapedAt } from "./tableCells";
 
 export const LINK_CLASS = "live-editor-cell-link";
+/** The part of a drawn link that shows. */
+export const LINK_TEXT_CLASS = `${LINK_CLASS}-text`;
 const WIKILINK = /(?<!!)\[\[([^\]\r\n]+)\]\]/g;
 const CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
 
@@ -52,7 +54,7 @@ function drawParts(element: HTMLElement, source: string, label: string): void {
   const at = Math.max(2, source.lastIndexOf(label));
   element.replaceChildren(
     span(`${LINK_CLASS}-syntax`, source.slice(0, at)),
-    span(`${LINK_CLASS}-text`, source.slice(at, at + label.length)),
+    span(LINK_TEXT_CLASS, source.slice(at, at + label.length)),
     span(`${LINK_CLASS}-syntax`, source.slice(at + label.length)),
   );
 }

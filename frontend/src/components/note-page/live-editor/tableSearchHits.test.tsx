@@ -158,6 +158,43 @@ describe("a search match in a table cell of the live editor (#885)", () => {
     expect(others()).toEqual([]);
   });
 
+  it.each([
+    ["[page](quokka.md)", ".cm-atomic-link", "page"],
+    ["[[Quokka\\|the animal]]", ".live-editor-cell-link-text", "the animal"],
+  ])(
+    "marks only the match in %s while the caret is in it",
+    async (written, text, label) => {
+      const { cell } = await mount(`| a |\n| - |\n| ${written} |\n`);
+      expect(current()).toContain(label);
+
+      await act(async () => {
+        cell(1).focus();
+        const shown = cell(1).querySelector(text)!;
+        window.getSelection()!.collapse(shown.firstChild, 1);
+        fireEvent.mouseUp(cell(1));
+      });
+      expect(current()).toHaveLength(1);
+      expect(current()).not.toContain(label);
+
+      await act(async () => cell(1).blur());
+      expect(current()).toContain(label);
+    },
+  );
+
+  it("does not paint again for a caret that only moves", async () => {
+    const { view } = await mount(TABLE);
+    const ranges = () => [...CSS.highlights.get("table-search-hit")!];
+    const before = ranges();
+    await act(async () => {
+      view.dispatch({ selection: { anchor: 3 } });
+    });
+    // The very ranges painted before, and not new ones on the same words.
+    expect(ranges().every((range, index) => range === before[index])).toBe(
+      true,
+    );
+    expect(ranges()).toHaveLength(before.length);
+  });
+
   it("marks a match in a table inside a quote", async () => {
     await mount("> | a | b |\n> | - | - |\n> | x | quokka |\n");
     expect(current()).toEqual(["quokka"]);
@@ -169,9 +206,18 @@ describe("a search match in a table cell of the live editor (#885)", () => {
     expect(others()).toEqual([]);
   });
 
-  it("draws the table in a browser without the highlight API", async () => {
+  it("does nothing in a browser without the highlight API", async () => {
     vi.stubGlobal("CSS", {});
-    const { cell } = await mount(TABLE);
-    expect(cell(2).textContent).toBe("Quokka");
+    // Painting happens in a microtask, where an error reaches no caller.
+    const onError = vi.fn();
+    process.on("uncaughtException", onError);
+    try {
+      const { cell } = await mount(TABLE);
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(cell(2).textContent).toBe("Quokka");
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      process.off("uncaughtException", onError);
+    }
   });
 });

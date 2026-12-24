@@ -211,12 +211,20 @@ function readShown(source: string, shownText: string): Shown[] | null {
     : matchShown(source, shownText);
 }
 
-/** A part of a cell's source, and where it shows in the cell's text. */
-type Placed = { from: number; to: number; at: number; end: number };
+/** A part of a cell's source, and where it is in the cell's text as drawn. */
+type DrawnPart = {
+  sourceFrom: number;
+  sourceTo: number;
+  drawnFrom: number;
+  drawnTo: number;
+};
 
-/** Where each character of a cell's source shows in `drawnText`, the text of
- * the cell as drawn. `null` when the cell shows something else. */
-export function placesIn(source: string, drawnText: string): Placed[] | null {
+/** What each character of `drawnText`, the text of a cell as drawn, stands
+ * for. `null` when the cell shows something else than `source`. */
+export function drawnParts(
+  source: string,
+  drawnText: string,
+): DrawnPart[] | null {
   const drawn = [...drawnText.matchAll(/\s+|\S/g)];
   // The spaces around a cell's text are not in its source.
   const isSpace = (match?: RegExpExecArray) => match && !match[0].trim();
@@ -229,8 +237,13 @@ export function placesIn(source: string, drawnText: string): Placed[] | null {
   const text = drawn.map(([part]) => (part.trim() ? part : " ")).join("");
   return (
     readShown(source, text)?.map(({ from, to }, index) => {
-      const { index: at, 0: part } = drawn[index];
-      return { from, to, at, end: at + part.length };
+      const { index: drawnFrom, 0: part } = drawn[index];
+      return {
+        sourceFrom: from,
+        sourceTo: to,
+        drawnFrom,
+        drawnTo: drawnFrom + part.length,
+      };
     }) ?? null
   );
 }

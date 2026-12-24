@@ -11,16 +11,17 @@
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 
-import { searchIn } from "./searchHighlight";
-import { CELL_SOURCE, cellsIn, drawnTables, placesIn } from "./tableCells";
-import { LINK_CLASS, rangeIn } from "./tableLinks";
+import { currentSearch } from "./searchHighlight";
+import { CELL_SOURCE, cellsIn, drawnParts, drawnTables } from "./tableCells";
+import { LINK_CLASS, LINK_TEXT_CLASS, rangeIn } from "./tableLinks";
 
 /** The names `note-content.css` styles. */
 const HIT = "table-search-hit";
 const ACTIVE_HIT = "table-search-hit-active";
+type HitName = typeof HIT | typeof ACTIVE_HIT;
 
 /** The highlight under a name, which every editor on the page adds to. */
-function highlightFor(name: string): Highlight {
+function highlightFor(name: HitName): Highlight {
   let highlight = CSS.highlights.get(name);
   if (!highlight) {
     highlight = new Highlight();
@@ -31,13 +32,23 @@ function highlightFor(name: string): Highlight {
   return highlight;
 }
 
+const MARKDOWN_LINK = "cm-atomic-link-wrap";
+
+/** Whether a link in a cell shows as written: a Markdown link while the caret
+ * is in it, a wikilink while the caret is anywhere in the cell. */
+const isRaw = (link: Element) =>
+  link.classList.contains(MARKDOWN_LINK)
+    ? link.classList.contains("active")
+    : link.closest(":focus") !== null;
+
 /** The text of the link around `range`, when the match is in a part of the
- * link that the cell shows only while the caret is in it. */
+ * link that the cell does not show. */
 function linkTextFor(range: Range): Range | null {
-  const text = range.startContainer.parentElement
-    ?.closest(`.cm-atomic-link-wrap, .${LINK_CLASS}`)
-    ?.querySelector(`.cm-atomic-link, .${LINK_CLASS}-text`);
-  if (!text || range.intersectsNode(text)) {
+  const link = range.startContainer.parentElement?.closest(
+    `.${MARKDOWN_LINK}, .${LINK_CLASS}`,
+  );
+  const text = link?.querySelector(`.cm-atomic-link, .${LINK_TEXT_CLASS}`);
+  if (!link || !text || isRaw(link) || range.intersectsNode(text)) {
     return null;
   }
   const whole = document.createRange();
@@ -50,29 +61,54 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
     readonly view: EditorView;
     readonly observer: MutationObserver;
     painted: Array<{ highlight: Highlight; range: Range }> = [];
+    isDue = false;
     destroyed = false;
 
     constructor(view: EditorView) {
       this.view = view;
-      // The widget redraws a cell on each keystroke, outside the editor's own
-      // updates, so the DOM is what says when.
-      this.observer = new MutationObserver(this.paint);
+      // The widget redraws a cell on each keystroke, and opens a link to the
+      // caret, outside the editor's own updates, so the DOM is what says when.
+      this.observer = new MutationObserver((records) => {
+        if (
+          records.some(
+            ({ type, target }) =>
+              type === "childList" ||
+              (target as Element).classList.contains(MARKDOWN_LINK),
+          )
+        ) {
+          this.schedule();
+        }
+      });
       this.observer.observe(view.contentDOM, {
         childList: true,
         subtree: true,
+        attributeFilter: ["class"],
       });
+      view.contentDOM.addEventListener("focusin", this.schedule);
+      view.contentDOM.addEventListener("focusout", this.schedule);
     }
 
     update(update: ViewUpdate) {
-      if (searchIn(update.startState) !== searchIn(update.state)) {
-        // The tables are drawn after this returns.
-        queueMicrotask(this.paint);
+      const before = currentSearch(update.startState);
+      const now = currentSearch(update.state);
+      if (before.hits !== now.hits || before.current !== now.current) {
+        this.schedule();
       }
     }
 
+    /** Paint once what is going on now is done: the tables are drawn after
+     * `update`, and a key in a cell both draws it and changes the note. */
+    schedule = () => {
+      if (!this.isDue) {
+        this.isDue = true;
+        queueMicrotask(this.paint);
+      }
+    };
+
     paint = () => {
+      this.isDue = false;
       this.clear();
-      const { hits, current } = searchIn(this.view.state);
+      const { hits, current } = currentSearch(this.view.state);
       if (this.destroyed || hits.length === 0 || !globalThis.CSS?.highlights) {
         return;
       }
@@ -109,7 +145,7 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
     paintRow(
       line: string,
       tr: HTMLTableRowElement,
-      hits: Array<{ from: number; to: number; name: string }>,
+      hits: Array<{ from: number; to: number; name: HitName }>,
     ) {
       cellsIn(line).forEach(({ textFrom, text }, column) => {
         const own = hits.filter(
@@ -117,24 +153,25 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
         );
         const source =
           tr.children[column]?.querySelector<HTMLElement>(CELL_SOURCE);
-        const places =
+        const parts =
           own.length > 0 && source
-            ? placesIn(text, source.textContent ?? "")
+            ? drawnParts(text, source.textContent ?? "")
             : null;
-        if (!source || !places) {
+        if (!source || !parts) {
           return;
         }
         for (const { from, to, name } of own) {
-          const shown = places.filter(
-            (place) => place.from < to - textFrom && place.to > from - textFrom,
+          const shown = parts.filter(
+            ({ sourceFrom, sourceTo }) =>
+              sourceFrom < to - textFrom && sourceTo > from - textFrom,
           );
           if (shown.length === 0) {
             continue;
           }
           const range = rangeIn(
             source,
-            shown[0].at,
-            shown[shown.length - 1].end,
+            shown[0].drawnFrom,
+            shown[shown.length - 1].drawnTo,
           );
           this.mark(name, range);
           const linkText = linkTextFor(range);
@@ -145,7 +182,7 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
       });
     }
 
-    mark(name: string, range: Range) {
+    mark(name: HitName, range: Range) {
       const highlight = highlightFor(name);
       highlight.add(range);
       this.painted.push({ highlight, range });
@@ -161,6 +198,8 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
     destroy() {
       this.destroyed = true;
       this.observer.disconnect();
+      this.view.contentDOM.removeEventListener("focusin", this.schedule);
+      this.view.contentDOM.removeEventListener("focusout", this.schedule);
       this.clear();
     }
   },
