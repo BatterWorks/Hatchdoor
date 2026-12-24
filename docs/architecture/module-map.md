@@ -2063,6 +2063,15 @@ write API/types, and configuration for archive or upload limits.
   `write-intents/<vault-id>.leftovers/`, since one can hold the only copy of
   an outside edit, and logs each action. A record from a newer schema, or
   one that cannot be read, is logged and left in place.
+- A note path the file system finds too long, in one name or as a whole, is
+  refused as invalid input in `resolve_new_note_path`, before a folder is
+  created or a plan recorded (#878). The limit is the file system's own:
+  `too_long` looks each new name up. FAT reports an over-long name only on
+  creation, so there it counts UTF-16 units instead. An
+  attachment path gets no such check. A temporary file carries at most the
+  first 95 bytes of its destination's name, so it fits where names may have
+  143 bytes or more, and a numbered name in the trash is cut to
+  fit, unless its extension alone fills it.
 - Delete is recoverable trash; archive is move-based (ADR-11). A delete plans
   no rewrite of a link to the note (#848): only references to an asset that
   goes to the trash with it change, and only those count in

@@ -192,6 +192,8 @@ A Vault on such a filesystem writes with slightly weaker protection, and Hatchdo
 
 Any save that fails for a filesystem reason is written to Hatchdoor's own log, not only to the log of the agent or browser that asked. Check the server log first; it names the Vault and the underlying error.
 
+Creating, renaming or moving a note to a name that is too long is not such a failure, and the log does not name it: the dialog, or your agent's error, says whether to shorten the note's name, a folder's name or the path as a whole. Most file systems allow 255 bytes, `.md` included. That is about 250 plain letters, fewer with accents, emoji or a script such as Japanese, and some encrypted NAS folders allow only 143.
+
 One failure deserves its own treatment: `write_recovery_required`. It means the opposite of every other write failure. The new content was written and then could not be checked or put back, because something outside Hatchdoor changed the Vault directory mid-write. Do not retry it. The message names the note and the leftover file holding the previous content, and a person has to decide which version the note should keep. It is logged on the server too.
 
 ## Git sync is failing

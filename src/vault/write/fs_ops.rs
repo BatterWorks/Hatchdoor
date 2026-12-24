@@ -1322,15 +1322,36 @@ fn ensure_safe_destination_at(
     }
 }
 
+/// Whether `directory` is on a FAT file system, such as a USB stick. Its
+/// Linux driver reports an over-long name on creation and not on lookup, and
+/// the limit it states is six times the real one.
+pub(super) fn is_on_fat(directory: &Path) -> bool {
+    let Ok(directory) = CString::new(directory.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::statfs(directory.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    unsafe { stats.assume_init() }.f_type == libc::MSDOS_SUPER_MAGIC
+}
+
 fn open_existing_file_no_follow(path: &Path) -> Result<fs::File, std::io::Error> {
     let (parent, filename) = open_parent_dir_no_follow_io(path)?;
     open_file_at_no_follow(&parent, &filename)
 }
 
+/// How much of the destination's name its temporary file carries, in bytes.
+/// The marker and random suffix add 48, and a file system limits the whole
+/// name: to 255 bytes on most, to 143 on eCryptfs, which Synology's encrypted
+/// shared folders use. With 95 the temporary name fits in both (#878).
+const SIDECAR_NAME_BYTES: usize = 95;
+
 /// Every in-flight write parks its bytes at this prefix beside the
 /// destination, so one name covers creating them and recognising them.
 fn temporary_sidecar_prefix(filename: &str) -> String {
-    format!(".{filename}.hatchdoor-tmp-")
+    let kept = &filename[..filename.floor_char_boundary(SIDECAR_NAME_BYTES)];
+    format!(".{kept}.hatchdoor-tmp-")
 }
 
 fn create_unique_temporary_file(
