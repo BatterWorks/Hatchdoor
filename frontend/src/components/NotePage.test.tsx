@@ -203,6 +203,36 @@ describe("NotePage saves through every Vault condition (#372)", () => {
     confirmSpy.mockRestore();
   });
 
+  it("gives the focus back when Source's Cancel ends in staying (#881)", async () => {
+    const vault = syncStoppedVault("Beta");
+    serveWritable(vault.vault_id);
+    const usual = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      init?.method === "PUT"
+        ? jsonResponse({ message: "The disk is full." }, 500)
+        : usual(input, init),
+    );
+    renderNote(vault.vault_id, { vaults: [vault] });
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByRole("textbox"), {
+      target: { value: "Body, edited." },
+    });
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    for (const stay of ["Stay", "Escape", "Save and leave"]) {
+      cancel.focus();
+      fireEvent.click(cancel);
+      await screen.findByRole("dialog", { name: "Unsaved changes" });
+      expect(cancel).not.toHaveFocus();
+      if (stay === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+      else fireEvent.click(screen.getByRole("button", { name: stay }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(cancel).toBeEnabled());
+      expect(cancel).toHaveFocus();
+    }
+    expect(await screen.findByText("The disk is full.")).toBeInTheDocument();
+  });
+
   it("saves a note in a Vault whose sync stopped on files changed by hand, with no notice", async () => {
     const vault = syncStoppedVault("Beta");
     const saved = serveWritable(vault.vault_id);

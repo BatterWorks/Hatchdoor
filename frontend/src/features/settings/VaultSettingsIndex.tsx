@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Location } from "react-router-dom";
 
 import { apiFetch } from "../../api/api";
-import { LeaveGuard } from "../../app/LeaveGuard";
+import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 import { UnknownCount, VaultSlot } from "../../app/vaultSlot";
 import {
   readFailureSentence,
@@ -391,13 +391,15 @@ const LOCAL_HISTORY_CONSEQUENCE =
 type OtherUnsavedSettings = {
   count: number;
   message: string;
-  /** Saves them, and answers whether that went through. */
-  save: () => Promise<boolean>;
+  saving: boolean;
+  /** Saves them. Without `opensSection` a refusal leaves this page open. */
+  save: (opensSection: boolean) => Promise<LeaveSaveAnswer>;
 };
 
 const NOTHING_ELSE_UNSAVED: OtherUnsavedSettings = {
   count: 0,
   message: "",
+  saving: false,
   save: async () => true,
 };
 
@@ -457,9 +459,11 @@ function VaultLeaveGuard({
       onSave={async (next, current) => {
         if (holds && !(await own.save())) return false;
         if (othersLeftBehind(next, current) === 0) return true;
-        const othersSaved = await otherUnsaved.save();
-        if (!othersSaved) onOthersNotSaved?.();
-        return othersSaved;
+        // A page left with fields of its own unsaved stays, and its notice
+        // says that another section is not saved (#881).
+        const answer = await otherUnsaved.save(!holds);
+        if (answer !== true) onOthersNotSaved?.();
+        return answer;
       }}
     />
   );
@@ -655,6 +659,10 @@ export function VaultSettingsDetail({
     !gone &&
     !disconnecting &&
     hasUnsavedChanges(page.vault, page.form);
+
+  // A refusal of the other sections' save may open one of them, so nothing can
+  // be typed here while it runs either (#881).
+  const fieldsHeld = saving || otherUnsaved.saving;
 
   // With no fields on screen, only the other sections can hold a leave.
   const idleGuard = (
@@ -1233,7 +1241,7 @@ export function VaultSettingsDetail({
           sections marks which one.
         </div>
       ) : null}
-      <div className="settings-rows" inert={saving}>
+      <div className="settings-rows" inert={fieldsHeld}>
         <label className="settings-row">
           <span>
             <span className="settings-row-label">Name</span>
@@ -1310,7 +1318,7 @@ export function VaultSettingsDetail({
         </label>
       </div>
       {vault.source ? (
-        <div className="settings-plaque" inert={saving}>
+        <div className="settings-plaque" inert={fieldsHeld}>
           <div className="settings-plaque-head-row">
             <p className="settings-plaque-head">Identity</p>
             {remoteBackedDraft && !plaqueFieldsEditable ? (
@@ -1361,7 +1369,7 @@ export function VaultSettingsDetail({
         </div>
       ) : null}
       {vault.source ? (
-        <div className="settings-rows" inert={saving}>
+        <div className="settings-rows" inert={fieldsHeld}>
           <div className="settings-row">
             <span>
               <span className="settings-row-label">Git behaviour</span>

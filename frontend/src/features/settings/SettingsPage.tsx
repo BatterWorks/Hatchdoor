@@ -9,7 +9,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
-import { LeaveGuard } from "../../app/LeaveGuard";
+import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 
 import { apiFetch } from "../../api/api";
 import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
@@ -60,14 +60,24 @@ type UsageReportStatus = {
 };
 
 type Consequence = "reindex";
-type Confirmation = {
-  consequence: Consequence;
+type PendingSave = {
   updates: Record<string, string>;
   /** Every consequence already accepted for this same save, so accepting a
    * second one (e.g. a downgrade onto a vault that also needs fresh local
    * history) does not forget the first (issue #57). */
   confirm: Consequence[];
+  /** Whether a refusal may open the section it is about: it may for "Save and
+   * leave", whose settings can belong to a section off screen (#881). */
+  opensSection: boolean;
 };
+type Confirmation = PendingSave & { consequence: Consequence };
+
+/** What came of a save. A refusal lists the settings the server named, if it
+ * named any. */
+type SaveOutcome =
+  | { state: "saved" }
+  | { state: "needs-confirmation"; confirmation: Confirmation }
+  | { state: "refused"; keys: string[] };
 
 /** These legacy instance settings describe one Vault. Their controls move to
  * that Vault's page; #149 supplies the detailed Git behaviour and sign-in UI.
@@ -550,11 +560,8 @@ export function SettingsPage({
     setReplacing((old) => withoutKeys(old, sectionKeys));
   };
 
-  /** Answers whether the settings were saved. */
-  const send = async (
-    updates: Record<string, string>,
-    confirm: Consequence[] = [],
-  ): Promise<boolean> => {
+  const send = async (pending: PendingSave): Promise<SaveOutcome> => {
+    const { updates, confirm } = pending;
     setSaving(true);
     setErrors({});
     setBanner(null);
@@ -571,16 +578,17 @@ export function SettingsPage({
         confirmation_required?: Consequence;
       };
       if (response.status === 409 && payload.confirmation_required) {
-        setConfirmation({
-          consequence: payload.confirmation_required,
-          updates,
-          confirm,
-        });
-        return false;
+        return {
+          state: "needs-confirmation",
+          confirmation: {
+            ...pending,
+            consequence: payload.confirmation_required,
+          },
+        };
       }
       if (response.status === 409) {
         setBusy(BUSY_MESSAGE);
-        return false;
+        return { state: "refused", keys: [] };
       }
       if (!response.ok) {
         const fields = payload.fields ?? [];
@@ -602,7 +610,10 @@ export function SettingsPage({
             ? general.join(" ")
             : (payload.error ?? "Nothing was saved."),
         );
-        return false;
+        return {
+          state: "refused",
+          keys: fields.flatMap((field) => field.key ?? []),
+        };
       }
       const sentKeys = new Set(Object.keys(updates));
       setSettings(payload.settings ?? settings);
@@ -612,13 +623,54 @@ export function SettingsPage({
       setRevealed((old) => withoutKeys(old, sentKeys));
       setReplacing((old) => withoutKeys(old, sentKeys));
       setSaved("Saved");
-      return true;
+      return { state: "saved" };
     } catch {
       setBanner("Settings could not be saved. Try again.");
-      return false;
+      return { state: "refused", keys: [] };
     } finally {
       setSaving(false);
     }
+  };
+
+  /** What the page does about a save that did not go through: asks for the
+   * consent it needs, or opens the section that shows why it was refused. That
+   * is the first with a setting the server named or, when it named none, with a
+   * setting that was sent. `null` when there is nothing to do, as when the page
+   * on screen shows the reason already. A Vault's page and the unsaved drafts
+   * never do (#881). */
+  const answerTo = (
+    outcome: SaveOutcome,
+    { updates, opensSection }: PendingSave,
+  ): (() => void) | null => {
+    if (outcome.state === "saved") return null;
+    if (outcome.state === "needs-confirmation")
+      return () => setConfirmation(outcome.confirmation);
+    if (!opensSection) return null;
+    const { keys } = outcome;
+    const concerns = (id: SectionId, among: string[]) =>
+      among.some((key) => COPY[key]?.section === id);
+    const onSection = !selectedVaultId && !showDrafts;
+    if (onSection && (keys.length === 0 || concerns(active, keys))) return null;
+    const among = keys.length > 0 ? keys : Object.keys(updates);
+    const target = SECTIONS.find((item) => concerns(item.id, among));
+    return target ? () => setSearchParams({ page: target.id }) : null;
+  };
+
+  // The history entry on screen, for a save answered after the reader moved on.
+  const entryRef = useRef<string | null>(null);
+  useEffect(() => {
+    entryRef.current = location.key;
+    return () => {
+      entryRef.current = null;
+    };
+  }, [location.key]);
+
+  /** A save the page sends itself, with no move waiting on it. */
+  const sendFromPage = async (pending: PendingSave) => {
+    const outcome = await send(pending);
+    if (outcome.state === "refused" && entryRef.current !== location.key)
+      return;
+    answerTo(outcome, pending)?.();
   };
 
   const save = () => {
@@ -641,10 +693,15 @@ export function SettingsPage({
       // server: nicer UX, but the server remains the authority (issue #57) —
       // the save still carries "reindex" in `confirm`, and an API caller that
       // skips this dialog still gets refused with `409` by the server.
-      setConfirmation({ consequence: "reindex", updates, confirm: [] });
+      setConfirmation({
+        consequence: "reindex",
+        updates,
+        confirm: [],
+        opensSection: false,
+      });
       return;
     }
-    void send(updates);
+    void sendFromPage({ updates, confirm: [], opensSection: false });
   };
 
   // Every section's unsaved rows, for the question asked on the way out of
@@ -652,7 +709,9 @@ export function SettingsPage({
   const unsavedRows = settings.filter(
     (item) => !item.locked && drafts[item.key] !== undefined,
   );
-  const saveEverything = async (): Promise<boolean> => {
+  const saveEverything = async (
+    opensSection: boolean,
+  ): Promise<LeaveSaveAnswer> => {
     const updates = Object.fromEntries(
       unsavedRows.map((item) => [
         item.key,
@@ -661,12 +720,13 @@ export function SettingsPage({
           : drafts[item.key],
       ]),
     );
+    const pending = { updates, confirm: [], opensSection };
     if (unsavedRows.some((item) => item.class === "reindex")) {
       // Stay, and show what this save sets off before anything is sent.
-      setConfirmation({ consequence: "reindex", updates, confirm: [] });
-      return false;
+      return () => setConfirmation({ ...pending, consequence: "reindex" });
     }
-    return send(updates);
+    const outcome = await send(pending);
+    return answerTo(outcome, pending) ?? outcome.state === "saved";
   };
 
   const generateMcpToken = async () => {
@@ -895,7 +955,7 @@ export function SettingsPage({
           message={unsavedMessage}
           // Another page of Settings keeps the changes: they wait there.
           keepsWork={(next, current) => next.pathname === current.pathname}
-          onSave={saveEverything}
+          onSave={() => saveEverything(true)}
         />
       )}
       <div className="settings-layout">
@@ -1025,6 +1085,7 @@ export function SettingsPage({
             otherUnsaved={{
               count: unsavedRows.length,
               message: unsavedMessage,
+              saving,
               save: saveEverything,
             }}
             onDisconnect={() => setSearchParams({}, { replace: true })}
@@ -1273,12 +1334,12 @@ export function SettingsPage({
               type="button"
               className="settings-btn settings-btn-hot"
               onClick={() => {
-                const pending = confirmation;
+                const { consequence, ...pending } = confirmation;
                 setConfirmation(null);
-                void send(pending.updates, [
-                  ...pending.confirm,
-                  pending.consequence,
-                ]);
+                void sendFromPage({
+                  ...pending,
+                  confirm: [...pending.confirm, consequence],
+                });
               }}
             >
               Go ahead

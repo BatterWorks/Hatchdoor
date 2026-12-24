@@ -4747,8 +4747,13 @@ Under a router without that ability, as in the unit tests, `LeaveGuard` renders
 nothing. Its `message` and `onSave` are told where the reader is going, for a
 page that keeps part of its work on some moves. `aside` hides the dialog while
 the page asks its own question about the save, and `saveRunning` lets a move
-wait for a save already under way and go with it (#854). `LeaveDialog` is
-the same question for a page's own way out. `app/demoAnalytics.ts`
+wait for a save already under way and go with it (#854). `onSave` answers
+whether the save went through; one that did not may answer with a function
+instead, what the page does about it, which the guard runs once the question
+is closed and only if the move was still held. `LeaveDialog` is the same
+question for a page's own way out, and takes neither Escape nor Tab while its
+save runs. When the question goes, the focus returns to what had it before,
+unless something else on the page has taken it (#881). `app/demoAnalytics.ts`
 (ADR-55, #823) is the one place the app loads an outside script: `App.tsx`
 calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
 `/api/v1/demo/analytics` once per page load and adds one deferred Umami
@@ -6767,7 +6772,12 @@ unsaved fields asks through `LeaveGuard`, on a move inside Settings too, and
 the save it offers is the button's own, confirmation included. The router
 holds one guard at a time, so while a Vault's page is open its guard also asks
 for settings left unsaved in the other sections, which `SettingsPage` hands
-down as `otherUnsaved`. Sign-in is one no-sign-in/access-
+down as `otherUnsaved`. When a "Save and leave" is refused, there or
+after the page's own confirmation, Settings opens the first section with a
+refused setting, or with a changed one when the refusal names none and the page
+on screen cannot show it. A section that shows the reason already stays, and so
+does a Vault's page that had unsaved fields of its own, or a reader who has
+opened another page meanwhile (#881). Sign-in is one no-sign-in/access-
 token control with no separate Remove; the token field is always empty and
 its state reads `saved`, `none`, or (the instant an identity field changes)
 `will be cleared`. The sync schedule is a 1–1440-minute field (client-side

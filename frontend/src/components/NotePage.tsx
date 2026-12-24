@@ -2223,6 +2223,9 @@ export function NotePage({
       setRecoveredDraftNotice(null);
       returnToLineRef.current = sourceCaretBodyLine(draftContent);
       setIsEditing(false);
+      // Not left to the end of the save, which waits for the note to be read
+      // again.
+      setAskLeaveSource(false);
       setInlineDirty(false);
       onWriteNotice?.(describeWriteOutcome(outcome));
       // Patch the saved content in place so the reader updates instantly without
@@ -2444,10 +2447,10 @@ export function NotePage({
             discardEditing();
           }}
           onSave={() => {
-            // Closed first: a save that fails says why in the editor, and
-            // the question would cover it.
-            setAskLeaveSource(false);
-            void handleSave();
+            // Open until the save is answered, as when a link asks. Cancel
+            // takes no focus while the save runs, so closing first lost the
+            // keyboard's place when the save failed (#881).
+            void handleSave().finally(() => setAskLeaveSource(false));
           }}
         />
       ) : null}
