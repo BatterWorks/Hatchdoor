@@ -1,4 +1,13 @@
 import {
+  startTransition,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,6 +20,7 @@ import {
   Link,
   MemoryRouter,
   RouterProvider,
+  UNSAFE_DataRouterStateContext as RouterState,
 } from "react-router-dom";
 
 import {
@@ -183,6 +193,135 @@ describe("LeaveGuard (#844)", () => {
     expect(router.state.location.pathname).toBe("/work");
 
     finish!(true);
+    expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+  });
+
+  it("asks nothing when the work is saved before the question is drawn (#886)", async () => {
+    let saved: () => void;
+    function Work() {
+      const [when, setWhen] = useState(true);
+      saved = () => setWhen(false);
+      return (
+        <LeaveGuard
+          when={when}
+          message="Something is not saved yet."
+          onSave={async () => true}
+        />
+      );
+    }
+    const router = createMemoryRouter(
+      [
+        {
+          path: "/work",
+          element: (
+            <LeaveGuardProvider>
+              <Work />
+            </LeaveGuardProvider>
+          ),
+        },
+        { path: "/elsewhere", element: <p>Elsewhere</p> },
+      ],
+      { initialEntries: ["/work"] },
+    );
+    render(<RouterProvider router={router} />);
+    await act(async () => {
+      void router.navigate("/elsewhere");
+      saved();
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Elsewhere")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["let through", "/work?page=two"],
+    ["held too", "/third"],
+  ])(
+    "follows a newer move, %s, over the one it was about to let go (#886)",
+    async (_name, newer) => {
+      let saved: () => void;
+      let mounts = 0;
+      function Work() {
+        const [when, setWhen] = useState(true);
+        // Drawn together with the held move, so the guard the router asks about
+        // the newer one still holds.
+        saved = () => startTransition(() => setWhen(false));
+        // Moves on as the held move is drawn, before the guard lets that one go.
+        const state = useContext(RouterState);
+        const moved = useRef(false);
+        useEffect(() => {
+          mounts += 1;
+        }, []);
+        const blocked = [...(state?.blockers.values() ?? [])].some(
+          (blocker) => blocker.state === "blocked",
+        );
+        useLayoutEffect(() => {
+          if (!blocked || moved.current) return;
+          moved.current = true;
+          void router.navigate(newer);
+        }, [blocked]);
+        return (
+          <LeaveGuard
+            when={when}
+            message="Something is not saved yet."
+            keepsWork={(next, current) => next.pathname === current.pathname}
+            onSave={async () => true}
+          />
+        );
+      }
+      const router = createMemoryRouter(
+        [
+          {
+            path: "/work",
+            element: (
+              <LeaveGuardProvider>
+                <Work />
+              </LeaveGuardProvider>
+            ),
+          },
+          { path: "/elsewhere", element: <p>Elsewhere</p> },
+          { path: "/third", element: <p>Third</p> },
+        ],
+        { initialEntries: ["/work"] },
+      );
+      render(<RouterProvider router={router} />);
+      await act(async () => {
+        void router.navigate("/elsewhere");
+        saved();
+      });
+
+      const { pathname, search } = router.state.location;
+      expect(`${pathname}${search}`).toBe(newer);
+      expect(screen.queryByText("Elsewhere")).toBeNull();
+      // Letting the old move go makes the router throw, and the page starts over.
+      expect(mounts).toBe(1);
+    },
+  );
+
+  it("goes with a move made the moment the last question closed (#886)", async () => {
+    renderGuarded({ when: true });
+    const leave = () =>
+      fireEvent.click(screen.getByRole("link", { name: "Away" }));
+    leave();
+    const stay = await screen.findByRole("button", { name: "Stay" });
+    // An observer hears of the closed dialog before React runs the effects
+    // that follow it, which is the instant this is about.
+    const closed = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (document.querySelector("[role=dialog]")) return;
+        observer.disconnect();
+        leave();
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    // Outside `act`, which would run those effects at once.
+    stay.click();
+    await waitFor(() => closed);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Save and leave" }),
+    );
     expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
   });
 
