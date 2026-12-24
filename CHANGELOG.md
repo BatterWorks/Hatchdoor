@@ -45,7 +45,9 @@
 - In Editing, the matches of a search are marked inside tables too, with the stronger colour on the one you are on, as in Reading. The bar counted them, but nothing in the table showed where they were. A match in a part of a link that a cell does not show, such as its address, marks the link's text. Marks in tables need Chrome or Edge 105, Safari 17.2, Firefox 140 or newer. [#885]
 - The "Unsaved changes" question no longer gets stuck when two things happen in the same instant. Leaving a Vault's page in Settings just as its save ended could save the Vault a second time, or open the question with nothing left to save. Following a link just as an earlier question closed could leave you on the page after "Save and leave" had saved. [#886]
 - On a phone, a tap beside the scope sheet or the "On this page" sheet only closes it, where the same tap could press the editor's find bar or selection toolbar and change the note, such as with "Replace all" or Bold. Those parts dim with the rest of the page. On a screen that narrow, they no longer lie over Search or a dialog either. [#888]
+- Text you type just before going to another Vault's note stays with the note you typed it in. Going Back or Forward at once also kept it as an unsaved edit of the other note when both had the same path, as two `README.md` files do. That note then said "An unsaved edit to this note is being held", and when both held the same text, the edit was saved into it. [#901]
 
+[#901]: https://github.com/BatterWorks/Hatchdoor/issues/901
 [#888]: https://github.com/BatterWorks/Hatchdoor/issues/888
 [#886]: https://github.com/BatterWorks/Hatchdoor/issues/886
 [#885]: https://github.com/BatterWorks/Hatchdoor/issues/885
