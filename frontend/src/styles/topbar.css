@@ -613,14 +613,20 @@
   z-index: 60;
 }
 
-/* The theme menu and the note menu are sheets over this backdrop too (#856).
-   Theirs sits inside the top bar, whose own layer (40) is under the editor's
-   floating parts: the keyboard bar (55), the find bar (300) and the selection
-   toolbar (500), the last two set by CodeMirror. A tap on one of those went
-   through, so the bar rises over them while a menu is open, and stays under
-   the token prompt (1000). */
-.app-topbar:has(.scope-sheet-backdrop) {
-  z-index: 600;
+/* The editor's floating parts have orders of their own: the keyboard bar 55,
+   the find bar 300 and the selection toolbar 500, the last two set by
+   CodeMirror. They stood over the two sheets, and over the theme menu and the
+   note menu, which count at the top bar's 40, so a tap beside one of the four
+   could press "Replace all" (#856, #888). While one of them is open those
+   orders count only inside the editor, which then lies under the backdrop
+   whole. Search and the dialogs are named too: a press on one of them closes
+   a menu left open under it, and without its own mention here the find bar
+   would come back on top in the middle of that press. */
+@media (max-width: 920px) {
+  body:has(.scope-sheet-backdrop, .search-overlay, .modal-backdrop)
+    .live-editor {
+    isolation: isolate;
+  }
 }
 
 /* A swipe on it moves nothing: without a list under the finger, the browser

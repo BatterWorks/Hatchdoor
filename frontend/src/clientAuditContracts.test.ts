@@ -164,6 +164,17 @@ describe("client audit launch contracts", () => {
     );
   });
 
+  // CodeMirror gives its find bar 300 and its tooltips 500, over the sheets,
+  // so a tap beside an open sheet pressed "Replace all" (#888). A top bar
+  // raised over them covered Search and the dialogs instead. The stacking
+  // itself shows only in a browser; this holds the one rule that sets it.
+  it("contains the live editor's layers while a sheet, Search or a dialog is open", () => {
+    expect(topbarCss).toMatch(
+      /body:has\(\.scope-sheet-backdrop, \.search-overlay, \.modal-backdrop\)\s+\.live-editor\s*{[^}]*isolation:\s*isolate/s,
+    );
+    expect(topbarCss).not.toMatch(/\.app-topbar:has\([^)]*\)\s*{[^}]*z-index/s);
+  });
+
   it("uses the hotbar as the sole top safe-area spacer on mobile", () => {
     expect(responsiveCss).not.toMatch(
       /\.app-topbar\s*{[^}]*env\(safe-area-inset-top\)/s,
