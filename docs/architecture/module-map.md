@@ -1979,8 +1979,8 @@ write API/types, and configuration for archive or upload limits.
   original failure; one that cannot run leaves the write committed and
   unverified, and reports `recovery_required` rather than a plain failure, so
   no caller is told a write did not land when it did. A `recovery_required`
-  message is the one write failure that reaches an API client unsanitized, so
-  it names the note and its sidecar without the directories above them.
+  message reaches every API client word for word, so it names the note and its
+  sidecar without the directories above them.
 - A write that is refused or fails before its commit removes its sidecar, so
   nothing it prepared reaches Git (#630). A symlink or anything other than a
   regular file at the destination is refused as invalid input, not as a
@@ -2147,11 +2147,16 @@ write API/types, and configuration for archive or upload limits.
   the note spells it, and no two files of one plan get the same destination;
   a trashed asset keeps its Vault-relative path under `.hatchdoor-trash`, with
   a number added when that name is taken there. The moving note's own reference
-  to a travelling asset is rewritten only when it no longer reaches it as
-  written (#873).
-- A failure of a journaled write names paths inside the Vault: `rollback`
-  takes the Vault's own folder out of the quoted paths the move and write
-  primitives report, so a primitive quotes every path it names (#873).
+  to a travelling asset, from its folder or from the Vault root, is rewritten
+  only when it no longer reaches it as written (#873).
+- Every asset rewrite reads a Markdown destination as written and then
+  percent-decoded, and writes a new one encoded, since a plain space or
+  parenthesis would end the link (#873).
+- A refused rename, move, archive or delete names paths inside the Vault.
+  `without_vault_folder` takes the Vault's own folder out of the quoted paths
+  the move and write primitives report, in the journal's `rollback` and on the
+  hash check a note's move and delete make before it, so a primitive quotes
+  every path it names (#873).
 - Paths remain within the canonical vault root.
 - The upload allowlist is ingest policy only. `import_attachment` and the HTTP
   upload route apply it; `move_attachment`, `rename_attachment` and

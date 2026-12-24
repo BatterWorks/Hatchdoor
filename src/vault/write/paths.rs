@@ -444,16 +444,16 @@ pub(super) fn is_trashed_path(vault_root: &Path, path: &Path) -> Result<bool, Wr
         }))
 }
 
-/// A name in the trash for the attachment at `relative_path` that is free on
+/// A name in the trash for the attachment at `relative_path`, a normalised
+/// Vault-relative path, that is free on
 /// disk and that none of `planned`, the moves the same operation already
 /// makes, is going to take (#873).
 pub(super) fn unique_trash_attachment_relative_path(
     vault_root: &Path,
     relative_path: &str,
     planned: &[AssetMove],
-) -> Result<String, WriteError> {
-    let normalized = normalize_attachment_relative_path(relative_path)?;
-    let base = format!(".hatchdoor-trash/{normalized}");
+) -> String {
+    let base = format!(".hatchdoor-trash/{relative_path}");
     let mut candidate = base.clone();
     let mut suffix = 2usize;
     let taken = |candidate: &str| {
@@ -480,7 +480,7 @@ pub(super) fn unique_trash_attachment_relative_path(
         candidate = format!("{parent}{stem}-{suffix}{extension}");
         suffix += 1;
     }
-    Ok(candidate)
+    candidate
 }
 
 pub(super) fn unique_trash_relative_path(

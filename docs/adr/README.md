@@ -48,7 +48,7 @@ Copy this for a new record:
 | 08 | [Bearer-token auth with a query-param fallback](#adr-08--bearer-token-auth-with-a-query-param-fallback) | Accepted; amended in #703: the query token works on three GET routes only | Keep token compares constant-time; don't leak tokens to logs; accept the query token only on `QUERY_TOKEN_ROUTES` |
 | 09 | [MCP off by default, own token, Origin allowlist](#adr-09--mcp-off-by-default-own-token-origin-allowlist) | Accepted | Read-only MCP still requires a token; keep the anti-rebinding checks |
 | 10 | [Optional git sync as a debounced background task](#adr-10--optional-git-sync-as-a-debounced-background-task) | Superseded by ADR-18 (mechanism only) | Never force-checkout over uncommitted manual vault edits (restated in ADR-18) |
-| 11 | [Soft delete (trash) and archive-by-move](#adr-11--soft-delete-trash-and-archive-by-move) | Accepted; amended in #848: a delete keeps links, and the web app can undo it | Don't hard-delete note or asset files; don't remove or rewrite links to a deleted note; never overwrite a file to make room for an undo |
+| 11 | [Soft delete (trash) and archive-by-move](#adr-11--soft-delete-trash-and-archive-by-move) | Accepted; amended in #848: a delete keeps links, and the web app can undo it; and in #873: a trashed asset keeps its folder | Don't hard-delete note or asset files; don't remove or rewrite links to a deleted note; never overwrite a file to make room for an undo |
 | 12 | [Distroless, rootless, multi-stage container](#adr-12--distroless-rootless-multi-stage-container) | Accepted | Don't assume a shell at runtime; keep the image rootless |
 | 13 | [Deliberate minimalism: trait seams only where they pay](#adr-13--deliberate-minimalism-trait-seams-only-where-they-pay) | Accepted | Don't add speculative abstractions, state libraries, or frameworks |
 | 14 | [No deployment step requires a browser](#adr-14--no-deployment-step-requires-a-browser) | Accepted; first-boot consequence narrowed by ADR-40 | Don't add a setting the UI can set but the environment can't, or a startup gate only a browser can clear |
@@ -207,7 +207,7 @@ Copy this for a new record:
 
 ## ADR-11 — Soft delete (trash) and archive-by-move
 
-- **Status:** Accepted; amended in #848
+- **Status:** Accepted; amended in #848 and #873
 - **Context:** Agents and the UI can delete or archive notes. Destructive deletes on user data are unacceptable.
 - **Decision:** Delete moves notes, and the referenced assets that live inside the note's own folder, into `.hatchdoor-trash` (excluded from indexing). A referenced asset kept elsewhere stays where it is. A note at the Vault root has the whole Vault as its folder, so for a root note an asset also stays where it is when any other note embeds or links to it, in any link form; only the assets no other note uses go with it, on a delete, a move and an archive alike. Archive moves notes under `HATCHDOOR_ARCHIVE_PREFIX` (default `90-archive/`), which also drives archived-link styling.
 - **Consequences:** Deletes are recoverable; nothing is unlinked from disk by Hatchdoor. The trash folder is skipped when deciding whether a vault is empty.

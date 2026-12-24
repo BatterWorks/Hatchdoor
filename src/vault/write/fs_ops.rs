@@ -383,10 +383,9 @@ pub(super) fn bounded_vault_path(vault_root: &Path, path: &Path) -> String {
         .unwrap_or_else(|| bounded_write_name(path))
 }
 
-/// The note's own name, with the directories it sits under left off. A
-/// recovery message is the one write failure that reaches an API client
-/// unsanitized, so it carries this rather than the absolute host path the
-/// rest of this layer puts in its logs.
+/// The note's own name, with the directories it sits under left off, for a
+/// message that reaches an API client from where the Vault's folder is not
+/// known.
 fn bounded_write_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -395,10 +394,11 @@ fn bounded_write_name(path: &Path) -> String {
 
 /// `error` with every quoted path under `vault_root` named from inside the
 /// Vault. The move and write primitives are handed whole paths and quote them
-/// in what they report, and a client reads that word for word, so the folder
-/// the server keeps the Vault in is taken out here, where every failure of a
-/// journaled write passes (#873).
-fn without_vault_folder(vault_root: &Path, error: WriteError) -> WriteError {
+/// in what they report, and an MCP client reads that word for word, so the
+/// folder the server keeps the Vault in is taken out here (#873). A journal's
+/// `rollback` does it for every step, and a note's move and delete for the
+/// check they make before they have a journal.
+pub(super) fn without_vault_folder(vault_root: &Path, error: WriteError) -> WriteError {
     // Joining nothing ends the path in exactly one `/`.
     let quoted_folder = format!("'{}", vault_root.join("").display());
     let strip = |message: String| message.replace(&quoted_folder, "'");

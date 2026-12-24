@@ -10,7 +10,7 @@ use super::canvas::{SkippedCanvas, canvas_rewrite_plan, split_rewritten};
 use super::frontmatter::{FrontmatterEdit, edit_frontmatter_block};
 use super::fs_ops::{
     MutationJournal, atomic_create, atomic_write, atomic_write_if_unchanged, ensure_content_hash,
-    read_existing_note,
+    read_existing_note, without_vault_folder,
 };
 use super::intent::IntentLog;
 use super::paths::{
@@ -688,7 +688,8 @@ fn move_or_rename_note_with_hook(
     intent_log: Option<&IntentLog>,
     mut after_phase: impl FnMut(MutationPhase) -> Result<(), WriteError>,
 ) -> Result<WriteOutcome, WriteError> {
-    ensure_content_hash(entry, expected_content_hash)?;
+    ensure_content_hash(entry, expected_content_hash)
+        .map_err(|error| without_vault_folder(vault_root, error))?;
     let target_path = resolve_new_note_path(vault_root, target_relative_path)?;
     if target_path.exists() {
         return Err(WriteError::Conflict(format!(
@@ -847,7 +848,8 @@ fn delete_note_with_hook(
     intent_log: Option<&IntentLog>,
     mut after_phase: impl FnMut(MutationPhase) -> Result<(), WriteError>,
 ) -> Result<(WriteOutcome, DeleteUndo), WriteError> {
-    ensure_content_hash(entry, expected_content_hash)?;
+    ensure_content_hash(entry, expected_content_hash)
+        .map_err(|error| without_vault_folder(vault_root, error))?;
     let trash_relative = unique_trash_relative_path(vault_root, &entry.relative_path)?;
     let trash_path = trashed_note_path(vault_root, &trash_relative);
 

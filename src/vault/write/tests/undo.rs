@@ -163,6 +163,40 @@ fn a_delete_gives_each_picture_its_own_name_in_the_trash_and_undo_puts_both_back
     assert_eq!(files(root), before);
 }
 
+/// A plain space ends a Markdown destination, so a trashed path with one in
+/// it is written encoded, and the undo reads it back (#873).
+#[test]
+fn a_picture_in_a_folder_with_a_space_keeps_its_links_through_a_delete_and_its_undo() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    write(root, "My (old) Trips/photo.png", "png");
+    write(root, "My (old) Trips/Plan.md", "![](photo.png)\n");
+    let other = "![](photo.png \"t\") ![[photo.png|200]]\n";
+    write(root, "My (old) Trips/Other.md", other);
+
+    let record = delete(root, "Plan");
+
+    let repointed = read(root, "My (old) Trips/Other.md");
+    assert_eq!(
+        repointed,
+        "![](../.hatchdoor-trash/My%20%28old%29%20Trips/photo.png \"t\") \
+         ![[../.hatchdoor-trash/My (old) Trips/photo.png|200]]\n"
+    );
+    write(
+        root,
+        "My (old) Trips/Other.md",
+        format!("Edited.\n{repointed}"),
+    );
+
+    let outcome = undo(root, &record).expect("undo");
+
+    assert_eq!(outcome.quality_warnings, Vec::<String>::new());
+    assert_eq!(
+        read(root, "My (old) Trips/Other.md"),
+        format!("Edited.\n{other}")
+    );
+}
+
 #[test]
 fn undo_changes_only_the_reference_in_a_note_edited_since() {
     let tmp = trip_vault();
@@ -205,7 +239,7 @@ fn undo_restores_the_note_and_names_a_note_it_cannot_repoint() {
     let record = delete(root, "Trip");
     // Retyped in a form the rewrite does not read, and saved in an old
     // encoding by another program.
-    let escaped = "![](%2Ehatchdoor-trash/Trips/photo.png)\n";
+    let escaped = "![](<.hatchdoor-trash/Trips/photo.png>)\n";
     let latin1 = b"caf\xe9 ![](.hatchdoor-trash/Trips/photo.png)\n";
     write(root, "n0.md", escaped);
     write(root, "n1.md", latin1);

@@ -3340,6 +3340,46 @@ fn a_note_showing_one_file_under_three_spellings_moves_archives_and_deletes() {
     }
 }
 
+/// Every spelling Hatchdoor shows a file by follows it: from the note's folder
+/// or from the Vault root, percent-encoded or not.
+#[test]
+fn every_spelling_of_a_travelling_file_follows_it() {
+    let vault = || {
+        let tmp = TempDir::new().expect("tempdir");
+        let folder = tmp.path().join("folder");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(folder.join("my pic.png"), BINARY_ASSET).expect("asset");
+        fs::write(folder.join("Note.md"), SPELLINGS).expect("note");
+        tmp
+    };
+    const SPELLINGS: &str = "![[my pic.png]] ![](my%20pic.png) \
+                             ![[folder/my pic.png|9]] ![](/folder/my%20pic.png)\n";
+    let hash = content_hash(SPELLINGS);
+
+    let tmp = vault();
+    let index = build(tmp.path());
+    let entry = index.find_by_slug("note").expect("note");
+    let moved = move_or_rename_note(tmp.path(), &index, entry, "other/Note.md", &hash);
+    assert_eq!(moved.expect("move").moved_assets, 1);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("other/Note.md")).expect("moved note"),
+        "![[my pic.png]] ![](my%20pic.png) ![[my pic.png|9]] ![](my%20pic.png)\n"
+    );
+
+    let tmp = vault();
+    let trash = tmp.path().join(".hatchdoor-trash/folder");
+    fs::create_dir_all(&trash).expect("trash");
+    fs::write(trash.join("my pic.png"), "from an earlier delete").expect("trashed asset");
+    let index = build(tmp.path());
+    let entry = index.find_by_slug("note").expect("note");
+    let deleted = delete_note(tmp.path(), &index, entry, &hash).expect("delete");
+    assert_eq!(deleted.moved_assets, 1);
+    assert_eq!(
+        fs::read_to_string(trash.join("Note.md")).expect("trashed note"),
+        "![[my pic-2.png]] ![](my%20pic-2.png) ![[my pic-2.png|9]] ![](my%20pic-2.png)\n"
+    );
+}
+
 /// A refusal reaches the web app and an agent word for word, so it names the
 /// path inside the Vault and never the server's own folder (#873).
 #[cfg(unix)]
@@ -3350,7 +3390,7 @@ fn a_refused_move_archive_or_delete_names_no_folder_of_the_server() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     let taken = "![](a.png)\n";
-    let unsafe_source = "![](link.png)\n";
+    let unsafe_source = "![](a.png) ![](link.png)\n";
     for folder in ["folder", "other", "90-archive"] {
         fs::create_dir_all(root.join(folder)).expect("folder");
     }
@@ -3392,6 +3432,21 @@ fn a_refused_move_archive_or_delete_names_no_folder_of_the_server() {
             panic!("expected a conflict about '{named}', got {refusal:?}");
         };
         assert!(message.contains(named), "{message}");
+        assert!(!message.contains(&server_folder), "{message}");
+    }
+
+    // The note's folder was swapped for a link since the index was built, which
+    // the check before the first step meets.
+    fs::rename(root.join("folder"), root.join("elsewhere")).expect("move folder away");
+    symlink(root.join("elsewhere"), root.join("folder")).expect("linked folder");
+    for refusal in [
+        move_or_rename_note(root, &index, taken_note, "new/Taken.md", &taken_hash),
+        delete_note(root, &index, taken_note, &taken_hash),
+    ] {
+        let Err(WriteError::Io(message)) = refusal else {
+            panic!("expected an I/O failure, got {refusal:?}");
+        };
+        assert!(message.contains("'folder/Taken.md'"), "{message}");
         assert!(!message.contains(&server_folder), "{message}");
     }
 }
