@@ -8,9 +8,13 @@ import {
   SERVER_AWAY,
   SERVER_UNREACHABLE,
 } from "../api/apiError";
-import { readFailureSentence } from "../app/vaultSlotLogic";
+import {
+  failedOnMissingFolder,
+  readFailureSentence,
+  vaultBehindFailure,
+} from "../app/vaultSlotLogic";
 import { useVaultScope } from "../hooks/useVaultScope";
-import { useVaultCollection } from "../vaults";
+import { recheckVault, useVaultCollection } from "../vaults";
 
 import { StateBlock } from "./ui";
 import type {
@@ -336,6 +340,15 @@ function localIsoDate(date: Date): string {
   return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
+/** Whether this Vault has published an index to count from. */
+function hasIndex(vault: VaultSummary | undefined): boolean {
+  return (
+    vault !== undefined &&
+    vault.search !== "unavailable" &&
+    vault.search !== "indexing"
+  );
+}
+
 export function StatsPage() {
   const [scope] = useVaultScope();
   const {
@@ -359,9 +372,12 @@ export function StatsPage() {
   const [loading, setLoading] = useState(true);
   // Bumped by Try again, which reads every Vault in scope afresh.
   const [attempt, setAttempt] = useState(0);
+  const [rechecking, setRechecking] = useState(false);
 
   useEffect(() => {
-    if (loadingVaults) {
+    // Held while the server looks at a folder: what it finds changes
+    // `targetKey`, and one read after it is enough.
+    if (loadingVaults || rechecking) {
       return;
     }
     if (targets.length === 0) {
@@ -384,7 +400,24 @@ export function StatsPage() {
     };
     // `targetKey` stands in for `targets`, which is a fresh array each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingVaults, targetKey, attempt]);
+  }, [loadingVaults, targetKey, attempt, rechecking]);
+
+  // A Vault asked before its first index had no numbers to give, so it is
+  // asked again once that is published (#867). Only one whose read failed: a
+  // Vault that answered keeps its numbers through every later index.
+  useEffect(() => {
+    const published = results.some(
+      (result) =>
+        result.failure &&
+        !hasIndex(result.vault) &&
+        hasIndex(
+          vaults.find((vault) => vault.vault_id === result.vault.vault_id),
+        ),
+    );
+    if (published) {
+      setAttempt((count) => count + 1);
+    }
+  }, [results, vaults]);
 
   // A Vault whose history the server was still reading is asked again, alone
   // and in place, until its chart is final or the retries run out (#300). A
@@ -424,7 +457,7 @@ export function StatsPage() {
     };
   }, [results, historyRetries]);
 
-  if (loadingVaults || loading) {
+  if (loadingVaults || loading || rechecking) {
     return (
       <div className="stats-loading">
         <div className="stats-loading-strip" />
@@ -465,7 +498,26 @@ export function StatsPage() {
     );
   }
 
-  const tryAgain = () => setAttempt((count) => count + 1);
+  const vaultBehind = (result: VaultStatsResult) =>
+    vaultBehindFailure(
+      vaults.find((vault) => vault.vault_id === result.vault.vault_id),
+      result.vault,
+    );
+  const readAgain = () => setAttempt((count) => count + 1);
+  // The server looks at this section's missing folder first: it would
+  // otherwise answer from its last look, up to a minute ago (#867). Only this
+  // one, because for a Vault downloaded from Git looking means a sync.
+  const tryAgain = async (result: VaultStatsResult) => {
+    const vault = vaultBehind(result);
+    if (result.failure && failedOnMissingFolder(result.failure, vault)) {
+      setRechecking(true);
+      await recheckVault(vault);
+      setLoading(true);
+      setRechecking(false);
+      return;
+    }
+    readAgain();
+  };
   // The server being away is one fact, not one per Vault: said once, over
   // whatever answered before it went (#845).
   const answered = results.filter((result) => !result.failure?.serverAway);
@@ -476,7 +528,7 @@ export function StatsPage() {
         title="Stats Unavailable"
         description={SERVER_AWAY}
         actionLabel="Try again"
-        onAction={tryAgain}
+        onAction={readAgain}
       />
     ) : null;
   if (serverAway && answered.length === 0) {
@@ -522,13 +574,7 @@ export function StatsPage() {
                 result.failure
                   ? readFailureSentence(
                       result.failure,
-                      // The Vault as it is now, or as it was when asked if it
-                      // has come back since and is being read again.
-                      vaults.find(
-                        (vault) =>
-                          vault.vault_id === result.vault.vault_id &&
-                          vault.activation === "unavailable",
-                      ) ?? result.vault,
+                      vaultBehind(result),
                       demoMode,
                     )
                   : "Could not load vault stats."
@@ -536,7 +582,7 @@ export function StatsPage() {
               actionLabel={
                 result.failure?.retryable === false ? undefined : "Try again"
               }
-              onAction={tryAgain}
+              onAction={() => void tryAgain(result)}
             />
           )}
         </section>

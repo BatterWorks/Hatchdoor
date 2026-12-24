@@ -296,6 +296,34 @@ export async function refreshVaultCollection(): Promise<void> {
 }
 
 /**
+ * Have the server look at `vault`'s folder now, then reload the collection
+ * with what it found (#867). Left alone it looks once a minute, so a read sent
+ * right after a folder is put back would still be refused.
+ *
+ * `/refresh` looks before it answers. A folder Hatchdoor downloads itself is
+ * only ever looked at by a sync, so that one gets `/retry`, which queues it:
+ * its result arrives later, as a revision. One already on its way is left to
+ * finish. Nothing is sent on a demo, which refuses both.
+ */
+export async function recheckVault(vault: VaultSummary): Promise<void> {
+  if (state.demoMode) {
+    return;
+  }
+  const managed = vault.source?.type === "managed_git";
+  if (!managed || vault.git !== "pending") {
+    try {
+      await apiFetch(
+        `/api/v1/vaults/${encodeURIComponent(vault.vault_id)}/${managed ? "retry" : "refresh"}`,
+        { method: "POST" },
+      );
+    } catch {
+      // The read that follows meets the same silence, and says so.
+    }
+  }
+  await refreshVaultCollection();
+}
+
+/**
  * The current `expected_registry_revision`, read fresh rather than from the
  * snapshot: a mutation guarded by optimistic concurrency has to compare against
  * what the server holds now, not what the last load happened to see. The

@@ -1066,9 +1066,15 @@ export function VaultSettingsDetail({
       : "Commit now";
   const conditionHelp = vaultConditionHelp(vault, paused);
   const folderRetry = !paused && !consoleVisible && vault.capabilities.retry;
-  const healthySentence = remoteBacked
-    ? "This Vault's Git sync is healthy."
-    : "This Vault's Git history is up to date.";
+  const firstDownload =
+    vault.source?.type === "managed_git" &&
+    vault.git === "pending" &&
+    vault.activation === "unavailable";
+  const healthySentence = firstDownload
+    ? "Sync starts once the first download is done."
+    : remoteBacked
+      ? "This Vault's Git sync is healthy."
+      : "This Vault's Git history is up to date.";
 
   return (
     <div className="settings-main settings-vault-detail">
@@ -1129,7 +1135,11 @@ export function VaultSettingsDetail({
               {remoteBacked ? "Sync" : "History"}
             </span>
             <span className="settings-console-val">
-              {gitFailure ? gitFailure.label : "Healthy"}
+              {gitFailure
+                ? gitFailure.label
+                : firstDownload
+                  ? "Downloading"
+                  : "Healthy"}
             </span>
           </div>
           <div

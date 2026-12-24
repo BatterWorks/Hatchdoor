@@ -317,17 +317,57 @@ describe("deriveVaultSlot", () => {
       });
     });
 
-    it("does not say so of a Git Vault that did download", () => {
-      // A pull that removed the Vault's own subfolder leaves Git healthy.
-      const vault = missing({
+    const managed = (
+      overrides: Partial<VaultSummary>,
+      subdirectory?: string,
+    ): VaultSummary =>
+      missing({
         source: {
           ...gitSource,
           type: "managed_git",
           repository_url: "https://git.example/notes.git",
-          vault_subdirectory: "notes",
+          vault_subdirectory: subdirectory,
         },
-        git: "ready",
+        ...overrides,
       });
+    const NOT_IN_REPOSITORY =
+      "This Vault's folder is not in the downloaded Git repository. Check the subfolder in this Vault's settings.";
+
+    it("says a Git Vault's first download is running, with nothing to check or press (#867)", () => {
+      const vault = managed({ git: "pending" });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence:
+          "This Vault's notes are being downloaded from Git for the first time.",
+      });
+    });
+
+    it("says the subfolder is not there when a pull removed it (#867)", () => {
+      const vault = managed({ git: "ready" }, "notes");
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: NOT_IN_REPOSITORY,
+      });
+    });
+
+    it("says the same when the first download was refused for it (#867)", () => {
+      const refused = {
+        git: "unavailable" as const,
+        git_error: {
+          code: "managed_git_validation_failed",
+          message: "managed checkout failed validation",
+          retryable: false,
+        },
+      };
+      expect(
+        deriveVaultSlot(managed(refused, "notes"), undefined),
+      ).toMatchObject({ sentence: NOT_IN_REPOSITORY });
+      // Without a subfolder there is none to check.
+      expect(deriveVaultSlot(managed(refused), undefined)).toMatchObject({
+        sentence: expect.stringContaining("haven't been downloaded"),
+      });
+    });
+
+    it("keeps the server's message for a downloaded Git Vault with no subfolder", () => {
+      const vault = managed({ git: "ready" });
       expect(deriveVaultSlot(vault, undefined)).toMatchObject({
         sentence: vault.activation_error?.message,
       });

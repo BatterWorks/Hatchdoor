@@ -333,6 +333,197 @@ describe("Statistics while the server or a Vault is away (#845)", () => {
     expect(await screen.findAllByText("41")).toHaveLength(2);
   });
 
+  /** An instance whose one Vault answers only once the server has looked at
+   * its folder again, as `folder` stands then. Returns every request sent. */
+  function mockFolderWatch(
+    source: VaultSummary["source"],
+    demoMode = false,
+  ): { sent: string[]; folder: { present: boolean } } {
+    const missing: VaultSummary = {
+      ...unavailableVault("Gone"),
+      source,
+      git: source?.type === "managed_git" ? "ready" : "disabled",
+      activation_error: {
+        code: "vault_path_unavailable",
+        message: "Vault path '/srv/notes' is unavailable: (os error 2)",
+        retryable: true,
+      },
+    };
+    const back: VaultSummary = {
+      ...SECOND,
+      vault_id: missing.vault_id,
+      name: "Gone",
+      source,
+    };
+    const folder = { present: false };
+    let noticed = false;
+    const sent: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        sent.push(`${init?.method ?? "GET"} ${url}`);
+        if (init?.method === "POST") {
+          noticed = folder.present;
+          return jsonResponse({}, noticed ? 202 : 409);
+        }
+        if (url.includes("/stats/detail")) {
+          return noticed
+            ? answered(missing.vault_id, 41)
+            : jsonResponse(
+                {
+                  code: "vault_unavailable",
+                  message: "Vault is unavailable: (os error 2)",
+                  retryable: true,
+                },
+                503,
+              );
+        }
+        if (url.endsWith("/api/v1/vaults")) {
+          return jsonResponse(
+            discoveryResponse([noticed ? back : missing], demoMode),
+          );
+        }
+        return jsonResponse({ data: [], partial: false, participants: [] });
+      },
+    );
+    return { sent, folder };
+  }
+
+  it("has the server look at the folder before reading again on Try again (#867)", async () => {
+    const { sent, folder } = mockFolderWatch({
+      type: "local",
+      path: "/srv/notes",
+    });
+    renderStats();
+    const button = await screen.findByRole("button", { name: "Try again" });
+
+    fireEvent.click(button);
+    expect(
+      await screen.findByText(/^Hatchdoor can't find this Vault's folder/),
+    ).toBeInTheDocument();
+
+    const reads = () =>
+      sent.filter((line) => line.includes("/stats/detail")).length;
+    const before = reads();
+    folder.present = true;
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("41")).toBeInTheDocument();
+    expect(reads()).toBe(before + 1);
+    expect(sent.filter((line) => line.startsWith("POST"))).toEqual([
+      expect.stringMatching(/\/refresh$/),
+      expect.stringMatching(/\/refresh$/),
+    ]);
+  });
+
+  it("asks for a sync where only a sync can bring the folder back (#867)", async () => {
+    const { sent } = mockFolderWatch({
+      type: "managed_git",
+      repository_url: "https://git.example/notes.git",
+      vault_subdirectory: "notes",
+      mode: "two_way",
+      poll_interval_secs: 300,
+    });
+    renderStats();
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    await waitFor(() =>
+      expect(sent.filter((line) => line.startsWith("POST"))).toEqual([
+        expect.stringMatching(/\/retry$/),
+      ]),
+    );
+  });
+
+  it("reads a Vault again once its first index is published (#867)", async () => {
+    // A folder missing since the Vault was added, put back: the Vault answers
+    // at once, and has numbers only when it has been indexed.
+    let vault = healthyVault("Fresh", { search: "indexing" });
+    const { vault_id } = vault;
+    let indexed = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/stats/detail")) {
+          return indexed
+            ? answered(vault_id, 41)
+            : jsonResponse(
+                {
+                  code: "vault_unavailable",
+                  message: "No snapshot.",
+                  retryable: true,
+                },
+                503,
+              );
+        }
+        if (url.endsWith("/api/v1/vaults")) {
+          return jsonResponse(discoveryResponse([vault], false));
+        }
+        return jsonResponse({ data: [], partial: false, participants: [] });
+      },
+    );
+    renderStats();
+    expect(await screen.findByText("No snapshot.")).toBeInTheDocument();
+
+    indexed = true;
+    vault = { ...vault, search: "browsable" };
+    await act(async () => {
+      await refreshVaultCollection();
+    });
+    expect(await screen.findByText("41")).toBeInTheDocument();
+
+    // It answers now, so a later index turn leaves the page as it is.
+    const reads = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => String(url).includes("/stats/detail"))
+        .length;
+    const before = reads();
+    for (const search of ["indexing", "browsable"] as const) {
+      vault = { ...vault, search };
+      await act(async () => {
+        await refreshVaultCollection();
+      });
+      expect(screen.getByText("41")).toBeInTheDocument();
+    }
+    expect(reads()).toBe(before);
+  });
+
+  it("asks about the pressed section's Vault alone (#867)", async () => {
+    const [one, two] = ["One", "Two"].map((name): VaultSummary => ({
+      ...unavailableVault(name),
+      source: { type: "local", path: `/srv/${name}` },
+    }));
+    const fetched = mockDetails([one, two], () =>
+      jsonResponse(
+        { code: "vault_unavailable", message: "Gone.", retryable: true },
+        503,
+      ),
+    );
+    renderStats();
+    const buttons = await screen.findAllByRole("button", { name: "Try again" });
+    fireEvent.click(buttons[1]);
+
+    const posts = () =>
+      fetched.mock.calls.filter(([, init]) => init?.method === "POST");
+    await waitFor(() => expect(posts()).toHaveLength(1));
+    await screen.findAllByRole("button", { name: "Try again" });
+    expect(posts().map(([url]) => String(url))).toEqual([
+      expect.stringContaining(two.vault_id),
+    ]);
+  });
+
+  it("only reads again on a demo, whose reader may not ask (#867)", async () => {
+    const { sent } = mockFolderWatch(undefined, true);
+    renderStats();
+    const reads = () =>
+      sent.filter((line) => line.includes("/stats/detail")).length;
+    const button = await screen.findByRole("button", { name: "Try again" });
+    const before = reads();
+    fireEvent.click(button);
+
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    expect(sent.some((line) => line.startsWith("POST"))).toBe(false);
+  });
+
   it("reads a Vault again when its folder comes back, never showing the raw message", async () => {
     const missing: VaultSummary = {
       ...unavailableVault("Gone"),
