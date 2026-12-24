@@ -5923,7 +5923,11 @@ its form, and `newNoteFromLink`, the folder and name of the note a missing
 link asks for, or nothing for a file. `renderers.tsx` draws such an address
 with `MissingLink.tsx`: a button where `NotePage` provides a
 `MissingLinkContext` value (writing on and the Vault writable), marked but
-inert everywhere else, the Source preview included. A link inside an embed is read
+inert everywhere else, the Source preview included. A done task's own text goes
+in a `.task-done` span (#852), so its strike leaves the items under it alone. The
+live editor repeats this view's `.note-body` rules: a change to one, or to a
+margin, needs its twin under `.live-editor` or in `live-editor/readingLook.ts`.
+A link inside an embed is read
 from the embedded note's folder. Opening one asks the
 server again first (`findLinkedNote`), so a note that has appeared since opens
 instead, and a server that cannot answer gets a notice, never a new note. With
@@ -6276,9 +6280,13 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
 - `frontend/src/components/note-page/live-editor/place.ts`
+- `frontend/src/components/note-page/live-editor/readingLook.ts`
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
+- `frontend/src/components/note-page/live-editor/tableCells.ts`
+- `frontend/src/components/note-page/live-editor/tableLinks.ts`
 - `frontend/src/components/note-page/live-editor/widgetPortals.ts`
+- `frontend/src/components/note-page/live-editor/wikilinkSyntax.ts`
 - `frontend/src/components/note-page/SaveState.tsx`
 - `frontend/src/components/note-page/attachmentDrop.ts`
 - `frontend/src/components/note-page/autocomplete.ts`
@@ -6325,7 +6333,17 @@ while the caret is off its line, looking again as the background parser
 extends the tree (`caretAwareField`'s `refindOnParse`), and colours the
 table widget's cell
 highlights in the DOM, wrapping the emoji so the cell's text is unchanged;
-all three read `focusState.ts`, so a blur
+#852: the editor draws a note as the reading view does, so the `.note-body`
+rules in `note-content.css` have `.live-editor` twins there and
+`readingLook.ts` puts the reading view's space, indents and list markers on
+the lines in view, leaving callouts, fences, pictures and embeds as they
+were; `wikilinkSyntax.ts` parses `[[Note|text]]` as a wikilink and not as a
+link; `tableLinks.ts` draws the wikilinks in table cells in the DOM and opens
+them through `onOpenNote`; `tableCells.ts` drops the table widget's rewrites of
+the whole table with a transaction filter and writes the one cell typed in,
+keeps a space typed at a cell's end, draws a cell again once the note has
+moved on from it, and aligns the columns;
+the first three read `focusState.ts`, so a blur
 renders everything the way the inline preview does; #783: these layers and
 `imageWidgets.ts` read the note's tree through `focusState.ts`'s
 `treeSoFar`, which hands back what is parsed so far when the 50 ms parse
@@ -6343,7 +6361,9 @@ an embed named from the Vault root resolves as it does in Reading view; the
 wikilink extension skips attachment targets so an embed line is drawn by its
 widget rather than styled as a missing link;
 `onOpenNote` takes a `NoteLinkRef` (#851), the link's form and target, and
-Markdown links to notes go through it too; `missingNoteLinks.ts` marks the
+Markdown links to notes go through it too; `missingNoteLinks.ts` marks every
+Markdown link that stays in the Vault, by whether it opens a note, for its
+arrow (#852), and the
 missing links the wikilink extension leaves alone, aliased wikilinks and
 Markdown ones, through the `isMissingNote` prop, which reads the page's cache;
 `assetsResolved` makes it look again, table cells included; a change of
@@ -6525,7 +6545,8 @@ configured limit, and treats as unknown (no size check, the server answers)
 when it cannot be read within `ATTACHMENT_LIMIT_FETCH_TIMEOUT_MS`.
 
 **Coordination paths:** `App.tsx`, `NotePage.tsx`, `types.ts`,
-`noteEnhancements.css`, `vite.config.ts` and `src/test/setup.ts` (vitest
+`note-content.css` (the `.live-editor` rules, and the `.note-body` margins
+`readingLook.ts` repeats, #852), `noteEnhancements.css`, `vite.config.ts` and `src/test/setup.ts` (vitest
 inlines `@atomic-editor/editor`, whose ESM imports carry no extensions, and
 polyfills the `Range` rects CodeMirror measures with), `features/settings/UnsavedDrafts.tsx` (consumes the
 held-draft model and `openCreateDialog`'s target-Vault override), backend
@@ -6558,7 +6579,9 @@ frontmatter, conflict, and autocomplete tests; `sourceMap`,
 `live-editor/commands`, `live-editor/renderedBlocks` (#544: each block kind
 and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
-`live-editor/noteLinks`, `live-editor/place` (#855), and
+`live-editor/noteLinks`, `live-editor/place` (#855),
+`live-editor/readingLook`, `live-editor/tableCells`,
+`live-editor/tableLinks` (#852), and
 `properties` tests;
 `useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.

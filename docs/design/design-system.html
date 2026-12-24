@@ -1206,6 +1206,14 @@
     color: var(--hot);
     font-weight: 600;
   }
+  .note-body { --task-inset: calc(1.36 * 1.18rem); }
+  .note-body ul > li.task-list-item { padding-left: var(--task-inset); }
+  .note-body ul > li.task-list-item::before { display: none; }
+  .note-body li.task-list-item input[type="checkbox"] { appearance: none; -webkit-appearance: none; box-sizing: border-box; display: inline-grid; place-content: center; float: left; font-size: 1.18rem; width: 1.05em; height: 1.05em; margin: 0.14em 0.31em 0 calc(-1 * var(--task-inset)); border: 1.5px solid var(--muted); border-radius: 0.22em; background: transparent; }
+  .note-body li.task-list-item input[type="checkbox"]::after { content: ""; width: 0.26em; height: 0.5em; border: solid var(--paper); border-width: 0 0.12em 0.12em 0; transform: rotate(45deg) translate(-0.03em, -0.04em); opacity: 0; }
+  .note-body li.task-list-item input[type="checkbox"]:checked { border-color: var(--hot); background: var(--hot); }
+  .note-body li.task-list-item input[type="checkbox"]:checked::after { opacity: 1; }
+  .note-body .task-done { text-decoration: line-through; text-decoration-color: var(--muted); }
   .note-body blockquote {
     margin: 1.8rem 0;
     padding: 0.2rem 0 0.2rem 1.4rem;
@@ -2373,7 +2381,7 @@
     <section class="doc-section" id="body-lists">
       <div class="doc-section-num">§11</div>
       <h2>Lists</h2>
-      <p class="blurb">Unordered: Inter Tight sans at 1.02rem with a 1px hot tick as bullet. Ordered: same body, but the number renders in mono hot.</p>
+      <p class="blurb">Unordered: Inter Tight sans at 1.02rem with a 1px hot tick as bullet. Ordered: same body, but the number renders in mono hot. The live editor draws lists with the same rules (<a href="#editing">§20</a>).</p>
       <div>
         <div class="stage paper stage-note">
           <div class="note-body">
@@ -2397,6 +2405,18 @@
         </div>
       </div>
       <div class="tag-row"><span class="key">.note-body ul</span><span class="key">.note-body ol</span><span class="key">li::before</span></div>
+
+      <h3 class="doc-sub">Task box</h3>
+      <p class="blurb">One box in both views (#852). A <span class="key">--muted</span> outline while open; filled <span class="key">--hot</span> with a <span class="key">--paper</span> tick when done, and the task&rsquo;s own text struck through in <span class="key">--muted</span>, not that of the items under it. The words stay in <span class="key">--ink</span>. It stands where the dash would. Its corners are rounded, <code>0.22em</code>, the maintainer&rsquo;s choice of the editor&rsquo;s box for both views and an exception to the zero-radius rule. In Reading it shows the state and is not a control.</p>
+      <div class="stage paper stage-note">
+        <div class="note-body">
+          <ul>
+            <li class="task-list-item"><input type="checkbox" disabled> Call the plumber</li>
+            <li class="task-list-item"><span class="task-done"><input type="checkbox" checked disabled> Pay the invoice</span></li>
+          </ul>
+        </div>
+      </div>
+      <div class="tag-row"><span class="key">li.task-list-item</span><span class="key">.task-done</span><span class="key">.cm-atomic-task-checkbox</span><span class="key">--task-inset</span></div>
     </section>
 
     <!-- ───────── BLOCKQUOTE ───────── -->
@@ -2786,7 +2806,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="doc-section-num">§20</div>
       <h2>Live editor</h2>
       <p class="blurb">On a writable Vault the note body <b>is</b> one CodeMirror editor, Obsidian Live Preview style (#540). Markdown syntax shows on the caret line and renders everywhere else; the document is the file&rsquo;s text and nothing re-serializes it. The editor carries no chrome of its own: no border, no fill, no gutter, so a note in the editor and a note in Reading view sit on the same paper at the same measure.</p>
-      <p class="blurb">The library exposes its typography and palette as custom properties. They are <b>mapped onto Forge tokens</b> in <span class="key">note-content.css</span> and never set to a literal: prose is <span class="key">--font-serif</span> at the paragraph&rsquo;s own 1.18rem / 1.62, the caret and links are <span class="key">--hot</span>, selection and search hits are <span class="key">--highlight</span>, a fenced code block is the dark <span class="key">--code-surface</span> slab. Headings take the level&rsquo;s own face on their line, transforms excepted, so the typist sees the string being written.</p>
+      <p class="blurb">The library exposes its typography and palette as custom properties. They are <b>mapped onto Forge tokens</b> in <span class="key">note-content.css</span> and never set to a literal: prose is <span class="key">--font-serif</span> at the paragraph&rsquo;s own 1.18rem / 1.62, the caret is <span class="key">--hot</span>, links are <span class="key">--ink</span> over a <span class="key">--hot</span> underline, selection and search hits are <span class="key">--highlight</span>, a fenced code block is the dark <span class="key">--code-surface</span> slab. </p>
+      <p class="blurb"><b>The editor draws a note as Reading does (#852)</b>: headings, lists, quotes, tables, links and the space between blocks, so a change to a <span class="key">.note-body</span> rule needs its <span class="key">.live-editor</span> twin. Type and colour are in <span class="key">note-content.css</span>; the space and the indents, which depend on what stands next to what, are in <span class="key">readingLook.ts</span>. An empty line between two blocks is as tall as the margin Reading puts there. A heading drops its capitals on the caret&rsquo;s line, so the typist sees the string being written, and a nested <code>a.</code> shows the number that is typed. What stays apart: a line break inside a paragraph, which Reading joins; the first heading that repeats the title, which Reading hides; the icons after links, below; a divider, which Reading leaves to the browser; the first number of a list, which Reading always draws as 1; a second empty line; the dashes under an underlined heading; a table inside a quote, which the library draws without the quote; and callouts, code, math, HTML and embeds, with the space around them.</p>
+      <p class="blurb"><b>A Markdown link carries the icon that opens it</b>, since a click on its text puts the caret there. To an address outside the Vault: the library&rsquo;s &ldquo;external link&rdquo; box in <span class="key">--hot</span>. To a note: the Sharp <code>arrow_forward</code> in <span class="key">--ink</span>, or <span class="key">--err-fg</span> when the note is missing. To a file or a heading, which the editor does not open: none. A wikilink opens from its text and has none.</p>
       <div class="tag-row"><span class="key">.live-editor</span><span class="key">.atomic-cm-editor</span><span class="key">--atomic-editor-*</span><span class="key">caret-color: --hot</span></div>
 
       <h3 class="doc-sub">Inline code</h3>

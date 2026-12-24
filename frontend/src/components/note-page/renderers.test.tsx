@@ -188,3 +188,38 @@ describe("block anchors in the note renderers (#578)", () => {
     ).toEqual(["help-^abc", "help-^def"]);
   });
 });
+
+describe("task lists in the reading view (#852)", () => {
+  function renderTasks(markdown: string) {
+    return render(
+      <ReactMarkdown
+        remarkPlugins={NOTE_SYNTAX_PLUGINS}
+        components={createNoteMarkdownComponents(
+          VAULT_ID,
+          "Notes/Entry",
+          new Map(),
+        )}
+      >
+        {markdown}
+      </ReactMarkdown>,
+    );
+  }
+
+  it("crosses out a done task's own text and not the items under it", () => {
+    const { container } = renderTasks(
+      "- [x] Done **well**\n  - Under it\n- [ ] Open\n",
+    );
+    const done = container.querySelectorAll(".task-done");
+    expect(done).toHaveLength(1);
+    expect(done[0]).toHaveTextContent(/^Done well$/);
+  });
+
+  it("still only shows the state of its boxes", () => {
+    renderTasks("- [x] Done\n- [ ] Open\n");
+    const [done, open] = screen.getAllByRole("checkbox");
+    expect(done).toBeChecked();
+    expect(open).not.toBeChecked();
+    expect(done).toBeDisabled();
+    expect(open).toBeDisabled();
+  });
+});

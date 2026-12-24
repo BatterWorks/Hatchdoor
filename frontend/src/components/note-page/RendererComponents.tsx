@@ -190,6 +190,50 @@ export function CalloutOrQuote({
   return <blockquote id={id}>{children}</blockquote>;
 }
 
+const BLOCK_TAGS = new Set(
+  "blockquote div figure h1 h2 h3 h4 h5 h6 hr ol p pre table ul".split(" "),
+);
+
+type RenderedNode = {
+  checked?: boolean;
+  node?: { tagName?: string };
+};
+
+/** The tag an element was made from, whichever component draws it. */
+function sourceTag(node: ReactNode): string | undefined {
+  if (!isValidElement<RenderedNode>(node)) {
+    return undefined;
+  }
+  return typeof node.type === "string"
+    ? node.type
+    : isParagraphElement(node)
+      ? "p"
+      : node.props.node?.tagName;
+}
+
+/** A done task's own text in a span that crosses it out (#852). The line
+ * would otherwise run on through the items nested under it. */
+function crossOutDoneTask(children: ReactNode): ReactNode {
+  const nodes = Children.toArray(children);
+  const at = nodes.findIndex((node) => BLOCK_TAGS.has(sourceTag(node) ?? ""));
+  const own = at < 0 ? nodes : nodes.slice(0, at);
+  const done = own.some(
+    (node) =>
+      isValidElement<RenderedNode>(node) &&
+      sourceTag(node) === "input" &&
+      node.props.checked === true,
+  );
+  if (done) {
+    return (
+      <>
+        <span className="task-done">{own}</span>
+        {at < 0 ? null : nodes.slice(at)}
+      </>
+    );
+  }
+  return children;
+}
+
 /** A list item; a task item keeps its class so the box lines up. */
 export function ListItem({
   className,
@@ -205,7 +249,7 @@ export function ListItem({
     : undefined;
   return (
     <li className={liClass} id={id}>
-      {children}
+      {liClass ? crossOutDoneTask(children) : children}
     </li>
   );
 }
