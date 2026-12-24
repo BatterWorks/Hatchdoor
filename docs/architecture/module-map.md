@@ -6034,7 +6034,7 @@ note navigation/rendering behavior, the reading view's component map produced by
 remembered `hatchdoor.noteReadingView` says otherwise, and the rendered page
 always on a read-only or demo Vault; headings and search hits are scrolled to
 through the editor's handle when it is mounted; Reading's matches are counted
-again whenever its body comes on screen or is drawn afresh, the bar shows the
+again whenever its body comes on screen or any part of it is drawn afresh, the bar shows the
 count of the view on screen, and the landing on the first match runs once per
 arrival, never on a recount or a change of view, #884), the Vault-free `createManualMarkdownComponents`
 (#417: the same callouts, code, tables and headings, a `base` block shown as
@@ -6102,8 +6102,9 @@ Forward to a place that was read with the space arms it again (#855).
 `placeRef` prop the shell reads the reader's place in the live editor and gives
 it back, and is told `loading` while the note is being read and `no-editor` in
 Reading, in Source or after a failed read. It also owns which match of a search
-the reader is on, handed to the live editor as `currentHit`: in Editing that
-stays while an edit is saved and starts over on arrival at a note.
+the reader is on, handed to the live editor as `currentHit` and marked by
+the page itself in Reading: it stays while the text changes and over a change of
+view, as a number within that view's count, and starts over on arrival (#884).
 
 `NotePage` takes the Layout setting's `noteWidth` (#698) from the shell and
 renders it as `data-note-width` on `.note-page-layout`; `styles/note-content.css`

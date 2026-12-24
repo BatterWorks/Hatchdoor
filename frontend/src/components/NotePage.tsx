@@ -262,6 +262,19 @@ export type NotePlaceHandle = {
   returnTo: (place: NotePlace) => "there" | "loading" | "no-editor";
 };
 
+/** The matches marked in Reading's body. The duplicate title heading keeps its
+ * marks (it stays line-addressable) but is hidden, so its hits are neither
+ * counted nor landed on (#585). */
+function visibleSearchHits(body: HTMLElement | null): HTMLSpanElement[] {
+  return Array.from(
+    body?.querySelectorAll<HTMLSpanElement>("mark.search-hit") ?? [],
+  ).filter((hit) => !hit.closest(".note-heading-duplicate"));
+}
+
+function sameElements(a: Element[], b: Element[]): boolean {
+  return a.length === b.length && a.every((element, i) => element === b[i]);
+}
+
 export function NotePage({
   onActiveNoteChange,
   onHeadingsChange,
@@ -1902,24 +1915,13 @@ export function NotePage({
   const searchArrival = JSON.stringify([noteKey, searchQuery, matchHeading]);
   const landedArrivalRef = useRef<string | null>(null);
 
+  // Jumping to the first hit is a landing gesture: it runs once per arrival,
+  // never again on a later recount, which would throw the reader back to the
+  // top of the note the moment they clicked something near the bottom.
   useLayoutEffect(() => {
-    // The duplicate title heading keeps its marks (it stays line-addressable)
-    // but is hidden, so its hits are neither counted nor landed on (#585).
-    const hits = readingBody
-      ? Array.from(
-          readingBody.querySelectorAll<HTMLSpanElement>("mark.search-hit"),
-        ).filter((hit) => !hit.closest(".note-heading-duplicate"))
-      : [];
-    setReadingHits(hits);
+    const hits = visibleSearchHits(readingBody);
+    setReadingHits((shown) => (sameElements(shown, hits) ? shown : hits));
 
-    // Jumping to the first hit is a landing gesture: it runs once per
-    // arrival, never again on a later recount, which would throw the reader
-    // back to the top of the note the moment they clicked something near the
-    // bottom. An arrival in Editing is over there, so a switch to Reading
-    // keeps the reader's place.
-    if (liveEditingEnabled) {
-      landedArrivalRef.current = searchArrival;
-    }
     // Until the note is read and its links are resolved, the body on screen
     // can still be the note being left.
     if (
@@ -1941,15 +1943,26 @@ export function NotePage({
   }, [
     readingBody,
     markdown,
-    // A new set of components draws every element, marks included, afresh.
-    markdownComponents,
     settling,
-    liveEditingEnabled,
     searchArrival,
     noteKey,
     matchHeading,
     jumpToHeadingWithTail,
   ]);
+
+  // Parts of the body draw themselves again without the page: a note embed
+  // does once its note is read, with new marks in place of the counted ones.
+  useEffect(() => {
+    if (!readingBody || !searchQuery) {
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      const hits = visibleSearchHits(readingBody);
+      setReadingHits((shown) => (sameElements(shown, hits) ? shown : hits));
+    });
+    observer.observe(readingBody, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [readingBody, searchQuery]);
 
   // The marks follow the text in both views, so the reader stays on their
   // match while an edit is saved, and starts over only on arrival (#855).
@@ -2652,7 +2665,12 @@ export function NotePage({
                     <UiButton
                       className="close-note note-view-toggle"
                       aria-pressed={readingView}
-                      onClick={() => chooseReadingView(true)}
+                      onClick={() => {
+                        // The arrival was in Editing. Changing the view is
+                        // not another one, so it keeps the reader's place.
+                        landedArrivalRef.current = searchArrival;
+                        chooseReadingView(true);
+                      }}
                     >
                       Reading
                     </UiButton>

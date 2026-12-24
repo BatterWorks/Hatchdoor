@@ -1,4 +1,10 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -184,6 +190,27 @@ describe("highlights (#572)", () => {
       expect(hit?.textContent).toBe("fleet");
       expect(hit).toHaveClass("active-hit");
     });
+  });
+});
+
+describe("search hits in a note embed (#884)", () => {
+  it("steps to the match the embed drew again once it was read", async () => {
+    const { container } = renderReadingView(
+      "First quokka.\n\n![[Other note|a quokka]]\n",
+      "?q=quokka",
+    );
+    // The embed's note cannot be read, so a plain link takes the frame's
+    // place, with a mark of its own.
+    const link = await waitFor(() => {
+      const found = container.querySelector("[data-note-embed-fallback]");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    await screen.findByText("Match 1 of 2");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const active = container.querySelectorAll("mark.active-hit");
+    expect(active).toHaveLength(1);
+    expect(link).toContainElement(active[0] as HTMLElement);
   });
 });
 
