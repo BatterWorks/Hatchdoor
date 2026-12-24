@@ -634,6 +634,7 @@ fn read_statuses<'repo>(
     repository: &'repo Repository,
     options: Option<&mut git2::StatusOptions>,
 ) -> Result<git2::Statuses<'repo>, git2::Error> {
+    use std::os::unix::fs::MetadataExt;
     let mut index = repository.index()?;
     // The status read would reload an index another process rewrote, and drop
     // what is lent below.
@@ -644,7 +645,13 @@ fn read_statuses<'repo>(
         .iter()
         .filter(|entry| entry.file_size == 0)
         .filter_map(|entry| {
-            let size = too_large_on_disk(workdir?, path_from_bytes(&entry.path))?;
+            let path = path_from_bytes(&entry.path);
+            let size = too_large_on_disk(workdir?, path)?;
+            // The low 32 bits of an exact multiple of 4 GiB are 0 as well.
+            let modified = std::fs::symlink_metadata(workdir?.join(path)).ok()?.mtime();
+            if size as u32 == 0 && entry.mtime.seconds() == modified as i32 {
+                return None;
+            }
             let (committed, _) = odb.read_header(entry.id).ok()?;
             (committed as u64 != size).then_some((entry, size))
         })
@@ -2184,30 +2191,8 @@ mod tests {
         assert!(statuses.iter().any(|entry| entry.status().is_wt_modified()));
     }
 
-    /// A loose object of which only the header is there: a status read asks for
-    /// no more, and storing 4 GiB would take a test minutes.
-    fn blob_header(repository: &Repository, size: u64) -> git2::Oid {
-        let content = format!("blob {size}\0");
-        let mut sums = (1_u32, 0_u32);
-        for byte in content.bytes() {
-            sums.0 = (sums.0 + u32::from(byte)) % 65_521;
-            sums.1 = (sums.1 + sums.0) % 65_521;
-        }
-        // One stored block in a zlib stream.
-        let length = u16::try_from(content.len()).expect("short");
-        let mut object = vec![0x78, 0x01, 0x01];
-        object.extend(length.to_le_bytes());
-        object.extend((!length).to_le_bytes());
-        object.extend(content.bytes());
-        object.extend((sums.1 << 16 | sums.0).to_be_bytes());
-        let name = "ab".repeat(20);
-        let folder = repository.path().join("objects/ab");
-        std::fs::create_dir_all(&folder).expect("object folder");
-        std::fs::write(folder.join(&name[2..]), object).expect("loose object");
-        git2::Oid::from_str(&name).expect("object name")
-    }
-
     /// The low 32 bits of this size are 0, as for a file committed empty.
+    /// The blob has another size, as the pointer Git LFS commits has.
     #[test]
     fn an_untouched_file_of_four_gibibytes_never_reads_as_changed() {
         use std::os::unix::fs::MetadataExt;
@@ -2227,7 +2212,6 @@ mod tests {
             .get_path(Path::new("vault/Home.md"), 0)
             .expect("entry");
         let entry = git2::IndexEntry {
-            id: blob_header(&checkout, metadata.len()),
             path: b"vault/huge.bin".to_vec(),
             file_size: 0,
             ino: metadata.ino() as u32,
@@ -2263,6 +2247,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_large_file_whose_entry_records_no_size_reads_as_unchanged() {
+        let (_root, config) = fixture_holding_a_large_file(ManagedSyncMode::PullOnly);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        let mut index = checkout.index().expect("index");
+        let mut entry = index
+            .get_path(Path::new("vault/big.bin"), 0)
+            .expect("entry");
+        entry.file_size = 0;
+        index.add(&entry).expect("add");
+
+        assert_eq!(
+            changed_paths(&checkout).expect("status"),
+            Vec::<Vec<u8>>::new()
+        );
+    }
+
+    #[test]
     fn renaming_a_large_file_the_repository_already_holds_is_committed() {
         let (root, config) = fixture_holding_a_large_file(ManagedSyncMode::TwoWay);
         std::fs::rename(
@@ -2289,6 +2290,7 @@ mod tests {
         std::fs::rename(config.vault_path.join("clip.txt"), &renamed).expect("rename");
         commit_managed_checkout(&config, &WriteLedger::new()).expect("commit the rename");
         std::fs::write(&renamed, large_file()).expect("grow it");
+        std::fs::write(config.vault_path.join("aside.bin"), large_file()).expect("not in the way");
         remote_commit(
             root.path(),
             "vault/clip.txt",
