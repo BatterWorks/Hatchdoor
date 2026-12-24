@@ -3891,8 +3891,17 @@ reopening defect 3), mirroring `sync.rs`'s `commit_working_tree`; a turn that
 also integrates remote changes still loses that staging to the merge. Both
 write only the committed Vault paths into the index on disk, through
 `refresh_vault_index`, and leave every entry outside the Vault as it was
-(#864). A Two-way turn refuses a change `git status` shows outside the Vault,
-staged ones included, before it commits.
+(#864). Both also leave out every path whose index entry carries Git's
+`skip-worktree` flag, missing from disk or edited, and every path that would
+take its place (`touches_marked`): `seed_index` reads the flags before it fills
+the index from `HEAD` and carries them over, and an undone merge puts them
+back, so `HEAD` keeps those files and the flag survives the turn. A remote
+change to one stops the sync as `Conflict` naming it, as does any remote change
+while one is staged as new and in no commit, and a merge that could only be undone
+by a hard reset is left open while one is on disk (#893). A Two-way turn
+refuses a change outside the Vault, staged ones included, before it commits:
+what `git status` shows there, and a `skip-worktree` file missing from disk,
+which libgit2 reports as deleted.
 
 **Validation:** `cargo test git`, `cargo test managed_checkout`, and affected
 adapter/server tests. Managed graph changes additionally run `cargo test

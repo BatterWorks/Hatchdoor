@@ -9,6 +9,10 @@ use git2::{
 
 use super::managed_checkout::ManagedHttpsCredentials;
 use super::message::WriteLedger;
+use super::path_from_bytes;
+use super::sync::{
+    refresh_vault_index, restore_skip_worktree, seed_index, skip_worktree_paths, touches_marked,
+};
 use crate::vault_registry::VaultId;
 
 /// The two managed remote behaviors that share checkout synchronization.
@@ -332,6 +336,7 @@ fn synchronize_pull_only(
         return Ok(ManagedSyncOutcome::UpToDate);
     }
 
+    reject_marked_files_in_the_way(repository, relation.remote_oid)?;
     fast_forward(repository, config, relation.remote_oid)?;
     open_validated_repository(config)?;
     Ok(ManagedSyncOutcome::PullOnlyFastForwarded)
@@ -371,6 +376,7 @@ where
                 &prepared.left_out.too_large,
                 relation.remote_oid,
             )?;
+            reject_marked_files_in_the_way(repository, relation.remote_oid)?;
             if relation.ahead == 0 {
                 fast_forward(repository, config, relation.remote_oid)?;
             } else {
@@ -671,11 +677,6 @@ fn read_statuses<'repo>(
     statuses
 }
 
-fn path_from_bytes(path: &[u8]) -> &Path {
-    use std::os::unix::ffi::OsStrExt;
-    Path::new(std::ffi::OsStr::from_bytes(path))
-}
-
 fn prepare_two_way_worktree(
     repository: &Repository,
     config: &ManagedSyncConfig,
@@ -754,14 +755,14 @@ fn commit_vault_drift(
     let mut index = repository
         .index()
         .map_err(|_| ManagedSyncError::Validation)?;
-    if let Some(parent) = &parent {
-        index
-            .read_tree(&parent.tree().map_err(|_| ManagedSyncError::Validation)?)
-            .map_err(|_| ManagedSyncError::Validation)?;
-    } else {
-        index.clear().map_err(|_| ManagedSyncError::Validation)?;
-    }
-    let (changed, left_out) = stage_vault_drift(repository, &mut index, vault_relative)?;
+    let parent_tree = parent
+        .as_ref()
+        .map(|parent| parent.tree())
+        .transpose()
+        .map_err(|_| ManagedSyncError::Validation)?;
+    let marked =
+        seed_index(&mut index, parent_tree.as_ref()).map_err(|_| ManagedSyncError::Validation)?;
+    let (changed, left_out) = stage_vault_drift(repository, &mut index, vault_relative, &marked)?;
     let tree = repository
         .find_tree(
             index
@@ -769,11 +770,10 @@ fn commit_vault_drift(
                 .map_err(|_| ManagedSyncError::Validation)?,
         )
         .map_err(|_| ManagedSyncError::Validation)?;
-    if parent.as_ref().is_some_and(|parent| {
-        parent
-            .tree()
-            .is_ok_and(|parent_tree| parent_tree.id() == tree.id())
-    }) {
+    if parent_tree
+        .as_ref()
+        .is_some_and(|parent_tree| parent_tree.id() == tree.id())
+    {
         return Ok(PreparedWorktree {
             committed: false,
             left_out,
@@ -805,12 +805,7 @@ fn commit_vault_drift(
     // both the working tree and the just-created commit. The same contract as
     // `sync.rs`'s `commit_working_tree`.
     if !preserve_vault_index {
-        let parent_tree = parent
-            .as_ref()
-            .map(|parent| parent.tree())
-            .transpose()
-            .map_err(|_| ManagedSyncError::Validation)?;
-        super::sync::refresh_vault_index(repository, &mut index, parent_tree.as_ref(), &tree)
+        refresh_vault_index(repository, &mut index, parent_tree.as_ref(), &tree)
             .map_err(|_| ManagedSyncError::Validation)?;
     }
     Ok(PreparedWorktree {
@@ -852,11 +847,13 @@ fn has_staged_vault_changes(
 /// Stage every changed path under the Vault into `index`, and return those
 /// paths relative to the Vault root, with the files that had to be left out:
 /// a name that is not valid UTF-8 (#638), and a file over the size limit, which
-/// no Hatchdoor could download again once pushed (#890).
+/// no Hatchdoor could download again once pushed (#890). A path that
+/// [`touches_marked`] is no change (#893).
 fn stage_vault_drift(
     repository: &Repository,
     index: &mut git2::Index,
     vault_relative: &Path,
+    marked: &BTreeSet<PathBuf>,
 ) -> Result<(Vec<PathBuf>, LeftOut), ManagedSyncError> {
     let mut options = git2::StatusOptions::new();
     options
@@ -870,6 +867,7 @@ fn stage_vault_drift(
         .iter()
         .map(|entry| entry.path_bytes().to_vec())
         .filter(|path| super::status_bytes_in_vault(path, vault_relative))
+        .filter(|path| !touches_marked(marked, path_from_bytes(path)))
         .collect::<Vec<_>>();
     // Read before anything is staged, while the index still says what `HEAD`
     // holds at these paths.
@@ -1042,6 +1040,8 @@ fn merge_remote(
     let remote = repository
         .find_annotated_commit(remote_oid)
         .map_err(|_| ManagedSyncError::Validation)?;
+    let marked = marked_files(repository)?;
+    reject_merge_into_marked_files(repository, &marked, &result, remote_oid)?;
     let mut options = MergeOptions::new();
     repository
         .merge(
@@ -1058,7 +1058,7 @@ fn merge_remote(
         .map_err(|_| ManagedSyncError::Validation)?;
     if index.has_conflicts() {
         let files = conflict_paths(&mut index);
-        abort_merge(repository, config, local_oid)?;
+        abort_merge(repository, config, local_oid, &marked)?;
         return Err(ManagedSyncError::Conflict { files });
     }
     let tree = repository
@@ -1310,6 +1310,117 @@ fn reject_unsafe_checkout(
     reject_ignored_files_in_the_way(repository, &head, &diff)
 }
 
+/// The files the index on disk marks `skip-worktree`, see [`seed_index`]. The
+/// index in memory follows `HEAD`, so it lacks one that is in no commit.
+fn marked_files(repository: &Repository) -> Result<BTreeSet<PathBuf>, ManagedSyncError> {
+    git2::Index::open(&repository.path().join("index"))
+        .map(|index| skip_worktree_paths(&index))
+        .map_err(|_| ManagedSyncError::Validation)
+}
+
+/// Refuse to integrate `remote_oid` when it changes a file marked
+/// `skip-worktree`, as a [`ManagedSyncError::Conflict`] naming it, before
+/// anything is written. Such a file's own edits exist nowhere else, and one
+/// off the disk has no file to merge into. libgit2 refuses too, but its status
+/// leaves an edited one out, so the turn could not say which (#893). The one
+/// change it does take is the removal, in a fast-forward, of a file that is
+/// off the disk already.
+///
+/// A marked file in no commit, staged as new, is always in the way: the index
+/// an integration writes out follows `HEAD` and would drop its entry with the
+/// mark, and the next turn would commit it.
+fn reject_marked_files_in_the_way(
+    repository: &Repository,
+    remote_oid: git2::Oid,
+) -> Result<(), ManagedSyncError> {
+    let marked = marked_files(repository)?;
+    if marked.is_empty() {
+        return Ok(());
+    }
+    let workdir = repository.workdir().ok_or(ManagedSyncError::Validation)?;
+    let find = || -> Result<BTreeSet<PathBuf>, git2::Error> {
+        let local = repository.head()?.peel_to_commit()?;
+        let head = local.tree()?;
+        let remote = repository.find_commit(remote_oid)?.tree()?;
+        let fast_forward = repository.graph_descendant_of(remote_oid, local.id())?;
+        let base = split_tree(repository, local.id(), remote_oid)?;
+        let mut files = marked_files_changed(repository, &marked, base.as_ref(), &remote)?;
+        files.retain(|path| {
+            let theirs = tracked_entry(&remote, path);
+            theirs != tracked_entry(&head, path)
+                && !(fast_forward && theirs.is_none() && !is_on_disk(workdir, path))
+        });
+        files.extend(
+            marked
+                .iter()
+                .filter(|path| tracked_entry(&head, path).is_none())
+                .cloned(),
+        );
+        Ok(files)
+    };
+    reject_marked(find().map_err(|_| ManagedSyncError::Validation)?)
+}
+
+/// Refuse a merge whose `result` changes a marked file the remote did not
+/// itself change: it follows a rename made here (#893). `result` stands for a
+/// merge that will conflict when it is the `remote`'s own tree, and says
+/// nothing then: the files a conflict wrote are put back.
+fn reject_merge_into_marked_files(
+    repository: &Repository,
+    marked: &BTreeSet<PathBuf>,
+    result: &git2::Tree<'_>,
+    remote_oid: git2::Oid,
+) -> Result<(), ManagedSyncError> {
+    if marked.is_empty() {
+        return Ok(());
+    }
+    let find = || -> Result<BTreeSet<PathBuf>, git2::Error> {
+        if repository.find_commit(remote_oid)?.tree_id() == result.id() {
+            return Ok(BTreeSet::new());
+        }
+        let head = repository.head()?.peel_to_tree()?;
+        marked_files_changed(repository, marked, Some(&head), result)
+    };
+    reject_marked(find().map_err(|_| ManagedSyncError::Validation)?)
+}
+
+fn marked_files_changed(
+    repository: &Repository,
+    marked: &BTreeSet<PathBuf>,
+    from: Option<&git2::Tree<'_>>,
+    to: &git2::Tree<'_>,
+) -> Result<BTreeSet<PathBuf>, git2::Error> {
+    Ok(repository
+        .diff_tree_to_tree(from, Some(to), None)?
+        .deltas()
+        .filter_map(|delta| Some(path_from_bytes(delta.new_file().path_bytes()?).to_path_buf()))
+        .filter(|path| marked.contains(path))
+        .collect())
+}
+
+fn reject_marked(files: BTreeSet<PathBuf>) -> Result<(), ManagedSyncError> {
+    use std::os::unix::ffi::OsStrExt;
+    if files.is_empty() {
+        Ok(())
+    } else {
+        Err(ManagedSyncError::Conflict {
+            files: files
+                .iter()
+                .map(|path| super::escaped_path(path.as_os_str().as_bytes()))
+                .collect(),
+        })
+    }
+}
+
+fn tracked_entry(tree: &git2::Tree<'_>, path: &Path) -> Option<(git2::Oid, i32)> {
+    let entry = tree.get_path(path).ok()?;
+    Some((entry.id(), entry.filemode()))
+}
+
+fn is_on_disk(workdir: &Path, path: &Path) -> bool {
+    std::fs::symlink_metadata(workdir.join(path)).is_ok()
+}
+
 /// Refuse to integrate `remote_oid` when it changes a path where a file left
 /// out for its size stands, as [`ManagedSyncError::FileTooLarge`] naming
 /// those files, before anything is written. What is on disk there exists
@@ -1496,7 +1607,8 @@ fn conflict_paths(index: &mut git2::Index) -> Vec<String> {
 /// merge touched: an early return here strands the repository mid-merge with
 /// markers in the Vault's Markdown (#323). The one exception is a checkout
 /// that cannot be restored path by path while a tracked file on disk has
-/// outgrown the size limit: see [`holds_uncommitted_large_file`].
+/// outgrown the size limit, see [`holds_uncommitted_large_file`], or a marked
+/// one is there.
 ///
 /// Only the paths the merge itself wrote are restored: the ones whose index
 /// entry now differs from `local_oid` (the remote's cleanly merged changes,
@@ -1505,10 +1617,14 @@ fn conflict_paths(index: &mut git2::Index) -> Vec<String> {
 /// during the turn, which `git_merge`'s safe checkout deliberately left
 /// alone, and that edit exists nowhere else. Such a note keeps its content
 /// and is committed by the next turn as ordinary drift.
+///
+/// The reset at the end clears every `skip-worktree` mark, so the ones the
+/// index carried before the merge, `marked`, are put back (#893).
 fn abort_merge(
     repository: &Repository,
     config: &ManagedSyncConfig,
     local_oid: git2::Oid,
+    marked: &BTreeSet<PathBuf>,
 ) -> Result<(), ManagedSyncError> {
     let local = repository
         .find_commit(local_oid)
@@ -1539,8 +1655,15 @@ fn abort_merge(
     };
     // The hard reset below would put a tracked file that outgrew the size
     // limit back to its committed version, and its content on disk was never
-    // committed. The merge is left for a person to undo instead (#890).
-    if !restored && holds_uncommitted_large_file(repository, &local) {
+    // committed. The same goes for a file marked `skip-worktree`, whose own
+    // edits no status shows (#893). The merge is left for a person to undo
+    // instead (#890).
+    let holds_marked_file = || {
+        repository
+            .workdir()
+            .is_none_or(|workdir| marked.iter().any(|path| is_on_disk(workdir, path)))
+    };
+    if !restored && (holds_marked_file() || holds_uncommitted_large_file(repository, &local)) {
         return Err(unfinished_operation_error(repository));
     }
     // A mixed reset reads `local`'s tree into the whole index, which drops
@@ -1558,6 +1681,14 @@ fn abort_merge(
     repository
         .reset(local.as_object(), reset_type, None)
         .map_err(|_| unfinished_operation_error(repository))?;
+    if !marked.is_empty() {
+        let mut index = repository
+            .index()
+            .map_err(|_| ManagedSyncError::Validation)?;
+        restore_skip_worktree(&mut index, marked)
+            .and_then(|()| index.write())
+            .map_err(|_| ManagedSyncError::Validation)?;
+    }
     repository
         .cleanup_state()
         .map_err(|_| unfinished_operation_error(repository))?;
@@ -3453,6 +3584,264 @@ mod tests {
         let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
         assert_eq!(file_at_head(&checkout, "vault/Home.md"), "two\n");
         assert_eq!(file_at_head(&checkout, "local.conf"), "shared\n");
+    }
+
+    /// A Two-way fixture whose Vault also holds two notes marked
+    /// `skip-worktree`: `Absent.md`, taken off the disk as a sparse checkout
+    /// does, and `Private.md`, with edits of its own.
+    fn fixture_with_marked_notes() -> (TempDir, ManagedSyncConfig) {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        for path in MARKED_NOTES {
+            commit(&checkout, path, "committed\n", path);
+        }
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("push the notes");
+        mark_the_notes(&config);
+        (root, config)
+    }
+
+    fn mark_the_notes(config: &ManagedSyncConfig) {
+        for path in MARKED_NOTES {
+            git(
+                &config.repository_path,
+                &["update-index", "--skip-worktree", path],
+            );
+        }
+        std::fs::remove_file(config.vault_path.join("Absent.md")).expect("hide note");
+        std::fs::write(config.vault_path.join("Private.md"), "private\n").expect("private edit");
+    }
+
+    const MARKED_NOTES: [&str; 2] = ["vault/Absent.md", "vault/Private.md"];
+
+    /// Both notes as committed in `HEAD`, still marked in the index on disk, and
+    /// untouched in the working tree.
+    fn assert_marked_notes_untouched(config: &ManagedSyncConfig) {
+        let checkout = Repository::open(&config.repository_path).expect("reopen checkout");
+        let marked = marked_files(&checkout).expect("index on disk");
+        for path in MARKED_NOTES {
+            assert_eq!(file_at_head(&checkout, path), "committed\n", "{path}");
+            assert!(marked.contains(Path::new(path)), "{path} is still marked");
+        }
+        assert!(!config.vault_path.join("Absent.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(config.vault_path.join("Private.md")).expect("private note"),
+            "private\n"
+        );
+    }
+
+    /// #893: neither a note a sparse checkout took off the disk nor a marked
+    /// note's own edits are changes to commit or push.
+    #[test]
+    fn two_way_leaves_notes_marked_skip_worktree_as_committed() {
+        let (root, config) = fixture_with_marked_notes();
+
+        for turn in [commit_managed_checkout, synchronize_managed_checkout] {
+            for text in ["one\n", "two\n"] {
+                std::fs::write(config.vault_path.join("Home.md"), text).expect("edit");
+                turn(&config, &WriteLedger::new()).expect("turn");
+                assert_marked_notes_untouched(&config);
+                let checkout = Repository::open(&config.repository_path).expect("checkout");
+                assert_eq!(file_at_head(&checkout, "vault/Home.md"), text);
+            }
+        }
+        let remote = remote_repository(&root);
+        assert_eq!(file_at_head(&remote, "vault/Home.md"), "two\n");
+        for path in MARKED_NOTES {
+            assert_eq!(file_at_head(&remote, path), "committed\n", "{path}");
+        }
+        assert_eq!(
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("nothing to do"),
+            ManagedSyncOutcome::UpToDate
+        );
+        assert_marked_notes_untouched(&config);
+    }
+
+    /// #893: a turn writes the index out again when it takes in the remote's
+    /// changes, by fast-forward or by merge, or undoes a conflicted merge.
+    #[test]
+    fn two_way_keeps_the_skip_worktree_marks_when_the_remote_moved() {
+        let (root, config) = fixture_with_marked_notes();
+
+        remote_commit(root.path(), "vault/Other.md", "one\n", "fast forward");
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("fast-forward");
+        assert_marked_notes_untouched(&config);
+
+        remote_commit(root.path(), "vault/Other.md", "two\n", "merge");
+        std::fs::write(config.vault_path.join("Home.md"), "local\n").expect("edit");
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("merge");
+        assert_marked_notes_untouched(&config);
+
+        remote_commit(root.path(), "vault/Home.md", "theirs\n", "conflict");
+        std::fs::write(config.vault_path.join("Home.md"), "ours\n").expect("edit");
+        for _ in 0..2 {
+            let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("merge conflict");
+            assert!(matches!(error, ManagedSyncError::Conflict { .. }));
+            assert_marked_notes_untouched(&config);
+        }
+    }
+
+    /// #893: a marked note's own edits exist nowhere else, and one off the disk
+    /// has no file to merge into, so a remote change to either stops the turn
+    /// and names it.
+    #[test]
+    fn a_remote_change_to_a_note_marked_skip_worktree_stops_and_names_it() {
+        for (path, removed) in [
+            ("vault/Absent.md", false),
+            ("vault/Absent.md", true),
+            ("vault/Private.md", false),
+            ("vault/Private.md", true),
+        ] {
+            for diverged in [false, true] {
+                let (root, config) = fixture_with_marked_notes();
+                remote_tree_commit(root.path(), "remote change", |remote, index| {
+                    if removed {
+                        index.remove_path(Path::new(path)).expect("remove note");
+                    } else {
+                        put(remote, index, path, b"theirs\n");
+                    }
+                });
+                if diverged {
+                    std::fs::write(config.vault_path.join("Home.md"), "ours\n").expect("edit");
+                }
+
+                let result = synchronize_managed_checkout(&config, &WriteLedger::new());
+
+                let checkout = Repository::open(&config.repository_path).expect("checkout");
+                assert_eq!(checkout.state(), git2::RepositoryState::Clean);
+                if path == "vault/Absent.md" && removed && !diverged {
+                    result.expect("the note is gone on both sides");
+                    assert!(!is_at_head(&checkout, path));
+                    continue;
+                }
+                assert_conflict_names(&result.expect_err("the note is in the way"), &[path]);
+                assert_marked_notes_untouched(&config);
+            }
+        }
+    }
+
+    /// #893: only what the remote changed is in its way, not what an unpushed
+    /// commit here did to a note before it was marked.
+    #[test]
+    fn a_conflict_beside_a_marked_note_with_unpushed_commits_names_the_conflict() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        for path in MARKED_NOTES {
+            commit(&checkout, path, "committed\n", path);
+        }
+        mark_the_notes(&config);
+        std::fs::write(config.vault_path.join("Home.md"), "ours\n").expect("edit");
+        remote_commit(root.path(), "vault/Home.md", "theirs\n", "conflict");
+
+        let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+            .expect_err("the notes conflict");
+
+        assert_conflict_names(&error, &["vault/Home.md"]);
+        assert_marked_notes_untouched(&config);
+    }
+
+    /// #893: the hard reset that undoes a merge when the restore path by path
+    /// fails, here over a name that is not valid UTF-8, would put a marked note
+    /// back to its committed version.
+    #[test]
+    fn a_conflict_that_cannot_be_undone_file_by_file_never_resets_a_marked_note() {
+        let (root, config) = fixture_with_marked_notes();
+        std::fs::write(config.vault_path.join("Home.md"), "ours\n").expect("edit");
+        remote_tree_commit(root.path(), "conflict", |remote, index| {
+            put(remote, index, "vault/Home.md", b"theirs\n");
+            put(remote, index, b"vault/caf\xe9.md", b"name\n");
+        });
+
+        let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+            .expect_err("the merge is left open");
+
+        assert!(matches!(
+            error,
+            ManagedSyncError::OperationInProgress { .. }
+        ));
+        assert_marked_notes_untouched(&config);
+    }
+
+    /// #893: a note staged as new and then marked is in no commit, so an index
+    /// that follows `HEAD` has no entry to carry its mark. The turn commits and
+    /// pushes around it, and stops before it takes anything in.
+    #[test]
+    fn a_new_note_marked_skip_worktree_is_never_committed() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        std::fs::write(config.vault_path.join("New.md"), "private\n").expect("new note");
+        stage(&checkout, "vault/New.md");
+        git(
+            &config.repository_path,
+            &["update-index", "--skip-worktree", "vault/New.md"],
+        );
+        let assert_left_out = |home: &str| {
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            assert!(!is_at_head(&checkout, "vault/New.md"));
+            assert!(!is_at_head(&remote_repository(&root), "vault/New.md"));
+            assert_eq!(file_at_head(&checkout, "vault/Home.md"), home);
+            let marked = marked_files(&checkout).expect("index on disk");
+            assert_eq!(marked, BTreeSet::from([PathBuf::from("vault/New.md")]));
+        };
+
+        for home in ["one\n", "two\n"] {
+            std::fs::write(config.vault_path.join("Home.md"), home).expect("edit");
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("push");
+            assert_left_out(home);
+            assert_eq!(
+                file_at_head(&remote_repository(&root), "vault/Home.md"),
+                home
+            );
+        }
+
+        remote_commit(root.path(), "vault/Other.md", "theirs\n", "remote note");
+        for home in ["two\n", "three\n", "three\n"] {
+            std::fs::write(config.vault_path.join("Home.md"), home).expect("edit");
+            let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("nothing is taken in");
+            assert_conflict_names(&error, &["vault/New.md"]);
+            assert_left_out(home);
+        }
+    }
+
+    /// #893: a merge follows a rename made here, so a remote edit under the old
+    /// name lands on the new one, which may be marked by now.
+    #[test]
+    fn a_remote_edit_that_follows_a_rename_onto_a_marked_note_names_it() {
+        for on_disk in [None, Some(false), Some(true)] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            let text = "one line of many\n".repeat(50);
+            std::fs::write(config.vault_path.join("Old.md"), &text).expect("note");
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync it");
+            let renamed = config.vault_path.join("Renamed.md");
+            std::fs::rename(config.vault_path.join("Old.md"), &renamed).expect("rename");
+            commit_managed_checkout(&config, &WriteLedger::new()).expect("commit the rename");
+            git(
+                &config.repository_path,
+                &["update-index", "--skip-worktree", "vault/Renamed.md"],
+            );
+            match on_disk {
+                None => std::fs::remove_file(&renamed).expect("hide note"),
+                Some(false) => {}
+                Some(true) => std::fs::write(&renamed, "private\n").expect("private edit"),
+            }
+            let before = std::fs::read(&renamed).ok();
+            remote_commit(
+                root.path(),
+                "vault/Old.md",
+                &format!("{text}remote\n"),
+                "remote edit",
+            );
+
+            let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("the marked note is in the way");
+
+            assert_conflict_names(&error, &["vault/Renamed.md"]);
+            assert_eq!(std::fs::read(&renamed).ok(), before);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            assert_eq!(checkout.state(), git2::RepositoryState::Clean);
+            assert_eq!(marked_files(&checkout).expect("index on disk").len(), 1);
+        }
     }
 
     /// #864: libgit2 refuses a merge that would overwrite staged content, so a
