@@ -8,14 +8,14 @@ use super::layers::LayerMap;
 use super::links::build_link_graph;
 use super::markdown_links::{NotePaths, note_link_target};
 use super::paths::{
-    content_snippet, folder_distance, is_note_path, is_servable_asset, nfc_title,
+    LinkForm, content_snippet, folder_distance, is_note_path, is_servable_asset, nfc_title,
     normalize_link_target, normalize_title, note_slug_base, relative_note_path_without_ext,
     resolve_path_ladder, slugify, split_wikilink_note_body, unique_slug,
     walk_error_costs_only_itself,
 };
 use super::types::{
-    ExplorerFolder, ExplorerNote, Note, NoteEntry, NoteLink, NoteLinks, NoteMetadata, SearchHit,
-    VaultIndex, VaultScanConfig,
+    AssetRelocation, ExplorerFolder, ExplorerNote, Note, NoteEntry, NoteLink, NoteLinks,
+    NoteMetadata, SearchHit, VaultIndex, VaultScanConfig,
 };
 use super::{BoundedReadError, read_note_text};
 use crate::cache::parse::{content_hash, parse_frontmatter_metadata};
@@ -459,23 +459,54 @@ impl VaultIndex {
     /// Returns `None` when nothing matches, which lets a caller render a
     /// missing-link affordance instead of emitting a URL that 404s.
     pub fn resolve_asset(&self, raw_target: &str, note_dir: &str) -> Option<&str> {
+        self.resolve_asset_after(raw_target, note_dir, &[])
+            .map(|(path, _)| path)
+    }
+
+    /// [`Self::resolve_asset`] as it will answer once every file in `moves`
+    /// is at its new place, and the rung it answers on. The write layer asks
+    /// it which references a move would break (#874).
+    pub(crate) fn resolve_asset_after<'a>(
+        &'a self,
+        raw_target: &str,
+        note_dir: &str,
+        moves: &'a [AssetRelocation],
+    ) -> Option<(&'a str, LinkForm)> {
         let target = raw_target.split(['?', '#']).next().unwrap_or(raw_target);
-        let (hit, _) = resolve_path_ladder(
+        let stays = |path: &&str| moves.iter().all(|asset| asset.from != *path);
+        let arrived = moves
+            .iter()
+            .filter(|asset| asset.listed)
+            .map(|asset| asset.to.as_str());
+        resolve_path_ladder(
             target,
             note_dir,
-            |candidate| self.asset_paths.get(candidate).map(String::as_str),
-            |name| {
-                // `candidates` is sorted, and `min_by_key` keeps the first of
-                // equal keys, so equidistant namesakes resolve by path order
-                // rather than by walk order.
-                self.assets_by_name
-                    .get(&name.to_lowercase())?
-                    .iter()
-                    .min_by_key(|candidate| folder_distance(note_dir, candidate))
-                    .map(String::as_str)
+            |candidate| {
+                arrived.clone().find(|path| *path == candidate).or_else(|| {
+                    self.asset_paths
+                        .get(candidate)
+                        .map(String::as_str)
+                        .filter(stays)
+                })
             },
-        )?;
-        Some(hit)
+            |name| {
+                let name = name.to_lowercase();
+                // Equidistant namesakes resolve by path order rather than by
+                // walk order.
+                self.assets_by_name
+                    .get(&name)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter(stays)
+                    .chain(arrived.clone().filter(|path| {
+                        path.rsplit('/')
+                            .next()
+                            .is_some_and(|file| file.to_lowercase() == name)
+                    }))
+                    .min_by_key(|path| (folder_distance(note_dir, path), *path))
+            },
+        )
     }
 
     /// Resolve the destination of a Markdown note link (ADR-28) to its note.

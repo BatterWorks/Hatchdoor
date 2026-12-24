@@ -16,7 +16,7 @@ use crate::vault::{ExcludeMatcher, VaultIndex, VaultScanConfig};
 
 /// Every file under `root` by Vault-relative path. Folders are left out: a
 /// delete leaves the ones it made in the trash.
-fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(super) fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -33,18 +33,18 @@ fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     found
 }
 
-fn write(root: &Path, relative: &str, content: impl AsRef<[u8]>) {
+pub(super) fn write(root: &Path, relative: &str, content: impl AsRef<[u8]>) {
     let path = root.join(relative);
     fs::create_dir_all(path.parent().expect("parent")).expect("folder");
     fs::write(path, content).expect("write");
 }
 
-fn read(root: &Path, relative: &str) -> String {
+pub(super) fn read(root: &Path, relative: &str) -> String {
     fs::read_to_string(root.join(relative)).expect("read")
 }
 
 /// Delete the note `name` resolves to and keep what its undo needs.
-fn delete(root: &Path, name: &str) -> DeleteUndo {
+pub(super) fn delete(root: &Path, name: &str) -> DeleteUndo {
     let index = build(root);
     let entry = index.resolve_wikilink(name).expect("note").clone();
     let hash = content_hash(&fs::read_to_string(&entry.path).expect("read note"));
@@ -53,7 +53,7 @@ fn delete(root: &Path, name: &str) -> DeleteUndo {
         .1
 }
 
-fn undo(root: &Path, record: &DeleteUndo) -> Result<WriteOutcome, WriteError> {
+pub(super) fn undo(root: &Path, record: &DeleteUndo) -> Result<WriteOutcome, WriteError> {
     undo_delete_note(root, &build(root), record, None)
 }
 
@@ -237,28 +237,26 @@ fn undo_restores_the_note_and_names_a_note_it_cannot_repoint() {
     let tmp = trip_vault();
     let root = tmp.path();
     let record = delete(root, "Trip");
-    // Retyped in a form the rewrite does not read, and saved in an old
-    // encoding by another program.
-    let escaped = "![](<.hatchdoor-trash/Trips/photo.png>)\n";
+    // One retyped in another form, one saved in an old encoding by another
+    // program.
     let latin1 = b"caf\xe9 ![](.hatchdoor-trash/Trips/photo.png)\n";
-    write(root, "n0.md", escaped);
+    write(root, "n0.md", "![](<.hatchdoor-trash/Trips/photo.png>)\n");
     write(root, "n1.md", latin1);
 
     let outcome = undo(root, &record).expect("undo");
 
     assert_eq!(read(root, "Trips/Trip.md"), TRIP);
-    assert_eq!(read(root, "n0.md"), escaped);
+    assert_eq!(read(root, "n0.md"), "![](<Trips/photo.png>)\n");
     assert_eq!(fs::read(root.join("n1.md")).expect("n1"), latin1);
     assert_eq!(
         read(root, "n2.md"),
         "# Note 2\n[[Trip]] ![[Trips/photo.png]]\n"
     );
-    assert_eq!(outcome.rewritten_notes, 1);
+    assert_eq!(outcome.rewritten_notes, 2);
     assert_eq!(
         outcome.quality_warnings,
         vec![
-            "'n0' was left as it is: it still points at the trashed copy of a restored file.",
-            "'n1' was left as it is: it still points at the trashed copy of a restored file.",
+            "'n1' was left as it is: a link in it to a restored file, or to one of the same name, could not be updated.",
         ]
     );
 }

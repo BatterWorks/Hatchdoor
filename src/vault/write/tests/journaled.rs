@@ -256,7 +256,7 @@ fn an_attachment_move_stopped_at_any_step_is_finished_by_the_repair() {
         for number in 0..3 {
             fs::write(
                 root.join(format!("n{number}.md")),
-                format!("# Note {number}\n![[image.png]]\n"),
+                format!("# Note {number}\n![[/image.png]]\n"),
             )
             .expect("note");
         }

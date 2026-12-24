@@ -48,8 +48,10 @@ const noteLinkResolveCache = new Map<string, ResolvedWikilink | null>();
 /**
  * Forget what this Vault's links and embeds resolved to. A delete and its Undo
  * change the answer of every link to that note while the page lives on, so the
- * app calls this after both (#848), and so does a new note (#851). The note on
- * screen asks again at once, any other when it is next drawn.
+ * app calls this after both (#848), and after a new note (#851). So does a
+ * rename, a move or an archive: a name alone, `![[photo.png]]`, stays as
+ * written when its file goes elsewhere (#874). The note on screen asks again at
+ * once, any other when it is next drawn.
  */
 export function forgetResolvedTargets(vaultId: VaultId): void {
   const caches: Map<string, unknown>[] = [

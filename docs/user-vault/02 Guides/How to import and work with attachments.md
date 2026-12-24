@@ -95,13 +95,26 @@ These tools act on bytes the Vault already stores, so the upload list does not a
 
 Moving or renaming an attachment also updates every Obsidian canvas card that shows it; see [[Supported Markdown reference#Obsidian syntax Hatchdoor does not handle]] for what Hatchdoor does with a canvas.
 
+A note's link follows the file whichever way the path is written, and keeps that form where it still works:
+
+| You wrote | After `Trips/photo.png` moves to `Archive/` |
+| --- | --- |
+| A path from the top of the Vault, `![[Trips/photo.png]]` | `![[Archive/photo.png]]` |
+| The same with a leading slash, `![](/Trips/photo.png)` | `![](/Archive/photo.png)` |
+| A path from the note's own folder, `![](../Trips/photo.png)` | `![](../Archive/photo.png)` |
+| The name alone, `![[photo.png]]` | Unchanged, since the name still finds it |
+
+A Markdown link you click, such as `[Read](report.pdf)`, opens a file from the note's own folder only. When that file moves elsewhere, the link gets the path from there, `[Read](../Archive/report.pdf)`.
+
+A link that still reaches its file is never touched. A name alone changes when it stops finding the file: the file got a new name, went to the trash, or is of a type Hatchdoor does not display, such as a video, which no name finds outside the note's own folder. It also changes when another file of the same name now sits nearer the note and would show in its place. That can change a note that shows the other file, but never what the note shows. A link to a trashed picture, PDF or canvas is written from the note's own folder, because Hatchdoor does not look for trashed files by name.
+
 Reference rewriting goes by the file extension, so a link to a file with no extension is left as written when that file moves. Rename the file to carry an extension if you want its links to follow it.
 
-A note that is not valid UTF-8 text, such as a Latin-1 export from an older tool, cannot have its references rewritten without damaging the bytes that are not text. If one references the attachment you move, rename or delete, the call is refused with `link_rewrite_unsupported` and nothing is written; the message names each such note. Re-save those notes as UTF-8 and try again.
+A note that is not valid UTF-8 text, such as a Latin-1 export from an older tool, cannot have its references rewritten without damaging the bytes that are not text. If one holds a link that would have to change, the call is refused with `link_rewrite_unsupported` and nothing is written; the message names each such note. Re-save those notes as UTF-8 and try again.
 
 ### When the note moves or is deleted
 
-Moving, archiving or deleting a note, in the Web UI or through an agent, takes along the attachments kept in that note's own folder or a subfolder of it. An attachment kept anywhere else, such as a shared `Attachments/` folder, stays where it is, and only the moved note's link to it is rewritten so it still opens.
+Moving, archiving or deleting a note, in the Web UI or through an agent, takes along the attachments kept in that note's own folder or a subfolder of it. An attachment kept anywhere else, such as a shared `Attachments/` folder, stays where it is, and only the moved note's link to it is rewritten, when it needs to be, so it still opens. Links in other notes to an attachment that went along follow it, in any of the forms listed above.
 
 A note at the top of the Vault has no folder of its own, so there the rule is different: an attachment goes with it only when no other note uses it. If any other note shows or links to that attachment, whether by its path, by name alone as in `![[image.png]]`, or with a Markdown link, the attachment stays where it is and that other note is not touched. A rename leaves the note where it is, so nothing moves.
 

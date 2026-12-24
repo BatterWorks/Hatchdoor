@@ -251,6 +251,7 @@ export function useNoteActions({
         const { vaultId, slug, contentHash, relativePath } =
           requireActiveNoteHash();
         const outcome = await renameNote(vaultId, slug, trimmed, contentHash);
+        forgetResolvedTargets(vaultId);
         setNoteActionDialog(null);
         setWriteNotice(describeWriteOutcome(outcome));
         await refreshVault();
@@ -306,6 +307,7 @@ export function useNoteActions({
           targetFolder,
           contentHash,
         );
+        forgetResolvedTargets(vaultId);
         setNoteActionDialog(null);
         setWriteNotice(describeWriteOutcome(outcome));
         await refreshVault();
@@ -347,6 +349,7 @@ export function useNoteActions({
       const { vaultId, slug, contentHash, relativePath } =
         requireActiveNoteHash();
       const outcome = await archiveNote(vaultId, slug, contentHash);
+      forgetResolvedTargets(vaultId);
       setNoteActionDialog(null);
       setWriteNotice(describeWriteOutcome(outcome));
       await refreshVault();

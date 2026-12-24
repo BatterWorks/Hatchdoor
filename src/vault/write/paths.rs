@@ -339,31 +339,6 @@ pub(super) fn same_existing_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-pub(super) fn relative_link_target(
-    vault_root: &Path,
-    from_note: &Path,
-    target: &Path,
-) -> Option<String> {
-    let from_dir = from_note.parent().unwrap_or(vault_root);
-    let from_relative = from_dir.strip_prefix(vault_root).ok()?;
-    let target_relative = target.strip_prefix(vault_root).ok()?;
-    let from_parts = path_parts(from_relative)?;
-    let target_parts = path_parts(target_relative)?;
-    let common_len = from_parts
-        .iter()
-        .zip(target_parts.iter())
-        .take_while(|(left, right)| left == right)
-        .count();
-    let mut parts = Vec::new();
-    parts.extend((common_len..from_parts.len()).map(|_| "..".to_string()));
-    parts.extend(target_parts[common_len..].iter().cloned());
-    if parts.is_empty() {
-        target_parts.last().cloned()
-    } else {
-        Some(parts.join("/"))
-    }
-}
-
 /// The vault-relative path of a directory that sits inside `vault_root`, as a
 /// `/`-joined string; the empty string for the vault root itself.
 pub(super) fn vault_relative_dir(vault_root: &Path, dir: &Path) -> Option<String> {
@@ -439,9 +414,12 @@ pub(super) fn vault_relative_file_path(
 pub(super) fn is_trashed_path(vault_root: &Path, path: &Path) -> Result<bool, WriteError> {
     Ok(vault_relative_file_path(vault_root, path)?
         .as_deref()
-        .is_some_and(|relative| {
-            relative == ".hatchdoor-trash" || relative.starts_with(".hatchdoor-trash/")
-        }))
+        .is_some_and(in_trash))
+}
+
+/// Whether a Vault-relative path is the trash or something in it.
+pub(super) fn in_trash(relative_path: &str) -> bool {
+    relative_path == ".hatchdoor-trash" || relative_path.starts_with(".hatchdoor-trash/")
 }
 
 /// A name in the trash for the attachment at `relative_path`, a normalised
