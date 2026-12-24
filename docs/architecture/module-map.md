@@ -6033,7 +6033,10 @@ note navigation/rendering behavior, the reading view's component map produced by
 `NotePage` shows the live editor on a writable Vault unless the browser's
 remembered `hatchdoor.noteReadingView` says otherwise, and the rendered page
 always on a read-only or demo Vault; headings and search hits are scrolled to
-through the editor's handle when it is mounted), the Vault-free `createManualMarkdownComponents`
+through the editor's handle when it is mounted; Reading's matches are counted
+again whenever its body comes on screen or is drawn afresh, the bar shows the
+count of the view on screen, and the landing on the first match runs once per
+arrival, never on a recount or a change of view, #884), the Vault-free `createManualMarkdownComponents`
 (#417: the same callouts, code, tables and headings, a `base` block shown as
 its source, no Vault endpoint, and links left to the caller's `renderLink`),
 consumed by the Help reader, the paragraph marker `CalloutOrQuote` uses to
@@ -6244,7 +6247,7 @@ the Vault and the note in one `ActiveNoteMeta` always come from the same read
 opened, overall and per Vault.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.place.test.tsx` (#855), `App.scope-note-restore.test.tsx` (the open
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
