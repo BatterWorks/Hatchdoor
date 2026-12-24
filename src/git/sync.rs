@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use git2::{Repository, Signature};
@@ -539,19 +541,15 @@ fn commit_working_tree(
     let head_commit = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
     let vault_relative = vault_relative_path(repo, config)?;
     let preserve_vault_index = has_staged_vault_changes(repo, &vault_relative)?;
-    if let Some(parent) = &head_commit {
-        index.read_tree(&parent.tree()?)?;
-    } else {
-        index.clear()?;
-    }
-    let (changed, left_out) = stage_vault_drift(repo, &mut index, &vault_relative)?;
-    let tree_oid = index.write_tree_to(repo)?;
-    let tree = repo.find_tree(tree_oid)?;
-
     let parent_tree = head_commit
         .as_ref()
         .map(|parent| parent.tree())
         .transpose()?;
+    let marked = seed_index(&mut index, parent_tree.as_ref())?;
+    let (changed, left_out) = stage_vault_drift(repo, &mut index, &vault_relative, &marked)?;
+    let tree_oid = index.write_tree_to(repo)?;
+    let tree = repo.find_tree(tree_oid)?;
+
     if let Some(parent) = head_commit {
         if parent_tree
             .as_ref()
@@ -587,6 +585,71 @@ fn commit_working_tree(
         committed: true,
         left_out,
     })
+}
+
+/// Fill `index` from `HEAD`'s tree, or empty it when there is none, to build a
+/// commit in. Returns the paths marked `skip-worktree`, read afresh from the
+/// index on disk, which a turn must not stage: a sparse checkout took them off
+/// the disk, or their owner keeps edits there that are not for committing.
+/// libgit2 reports the missing ones as deleted all the same (#893). The marks
+/// are carried over, because the merge that may follow writes this index to
+/// disk.
+pub(super) fn seed_index(
+    index: &mut git2::Index,
+    head: Option<&git2::Tree<'_>>,
+) -> Result<BTreeSet<PathBuf>, git2::Error> {
+    index.read(true)?;
+    let marked = skip_worktree_paths(index);
+    match head {
+        Some(tree) => index.read_tree(tree)?,
+        None => index.clear()?,
+    }
+    restore_skip_worktree(index, &marked)?;
+    Ok(marked)
+}
+
+/// Whether `entry` carries Git's `skip-worktree` flag.
+fn is_skip_worktree(entry: &git2::IndexEntry) -> bool {
+    entry.flags_extended & SKIP_WORKTREE != 0
+}
+
+const SKIP_WORKTREE: u16 = git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+
+pub(super) fn skip_worktree_paths(index: &git2::Index) -> BTreeSet<PathBuf> {
+    index
+        .iter()
+        .filter(is_skip_worktree)
+        .map(|entry| super::path_from_bytes(&entry.path).to_path_buf())
+        .collect()
+}
+
+/// Put the `skip-worktree` flag back on the entries of `paths` that `index`
+/// holds. Reading a tree into an index clears it from every entry.
+pub(super) fn restore_skip_worktree(
+    index: &mut git2::Index,
+    paths: &BTreeSet<PathBuf>,
+) -> Result<(), git2::Error> {
+    if !paths.is_empty() {
+        super::accept_missing_contents();
+    }
+    for path in paths {
+        if let Some(mut entry) = index.get_path(path, 0) {
+            entry.flags_extended |= SKIP_WORKTREE;
+            index.add(&entry)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether staging `path` would touch a path in `marked`: it is one, or it is
+/// a folder where a marked file belongs or the reverse, which would take the
+/// marked file out of the commit.
+pub(super) fn touches_marked(marked: &BTreeSet<PathBuf>, path: &Path) -> bool {
+    path.ancestors().any(|ancestor| marked.contains(ancestor))
+        || marked
+            .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
+            .next()
+            .is_some_and(|next| next.starts_with(path))
 }
 
 /// Bring the index on disk up to the commit just built in `index`, touching
@@ -700,11 +763,13 @@ fn has_staged_vault_changes(repo: &Repository, vault_relative: &Path) -> Result<
 /// keeps special characters in the Vault directory literal. Returns the paths
 /// it staged, relative to the Vault root, and the changed paths inside the
 /// Vault it left out because their names are not valid UTF-8, escaped and
-/// relative to the repository (#638).
+/// relative to the repository (#638). A path that
+/// [`touches_marked`] is no change (#893).
 fn stage_vault_drift(
     repo: &Repository,
     index: &mut git2::Index,
     vault_relative: &Path,
+    marked: &BTreeSet<PathBuf>,
 ) -> Result<(Vec<PathBuf>, Vec<String>), GitError> {
     let mut options = git2::StatusOptions::new();
     options
@@ -715,7 +780,9 @@ fn stage_vault_drift(
     let mut staged = Vec::new();
     let mut left_out = Vec::new();
     for entry in repo.statuses(Some(&mut options))?.iter() {
-        if !super::status_bytes_in_vault(entry.path_bytes(), vault_relative) {
+        if !super::status_bytes_in_vault(entry.path_bytes(), vault_relative)
+            || touches_marked(marked, super::path_from_bytes(entry.path_bytes()))
+        {
             continue;
         }
         let Ok(path) = entry.path() else {
@@ -1154,6 +1221,148 @@ mod tests {
             .diff_tree_to_index(Some(&head), None, None)
             .expect("diff of HEAD to the index");
         assert_eq!(diff.deltas().len(), 0, "nothing is left staged");
+    }
+
+    /// #893: a sparse checkout marks a note `skip-worktree` and takes it off
+    /// the disk. That is no deletion, and a marked note's own edits are not for
+    /// committing either.
+    #[test]
+    fn local_history_leaves_notes_marked_skip_worktree_as_committed() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes).expect("notes directory");
+        for name in ["shown.md", "absent.md", "private.md"] {
+            fs::write(notes.join(name), "committed").expect("note");
+        }
+        commit_all(&repo, "initial commit");
+        let marked = ["notes/absent.md", "notes/private.md"];
+        let mut index = repo.index().expect("index");
+        for path in marked {
+            let mut entry = index.get_path(Path::new(path), 0).expect("entry");
+            entry.flags_extended |= SKIP_WORKTREE;
+            index.add(&entry).expect("mark entry");
+        }
+        index.write().expect("write index");
+        fs::remove_file(notes.join("absent.md")).expect("hide note");
+        fs::write(notes.join("private.md"), "private").expect("private edit");
+        let mut config = base_config(&notes);
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+
+        // The last turn finds only the marked notes and commits nothing.
+        for (text, committed) in [("one", true), ("two", true), ("two", false)] {
+            fs::write(notes.join("shown.md"), text).expect("edit note");
+            let mut named = Vec::new();
+            let outcome = commit_local(&config, &[], |changed| {
+                named = changed.to_vec();
+                "local Vault history".to_string()
+            })
+            .expect("commit subtree");
+            assert_eq!(outcome.committed, committed);
+            if committed {
+                assert_eq!(named, [PathBuf::from("shown.md")]);
+            }
+
+            let repo = Repository::open(root.path()).expect("reopen repository");
+            let head = repo.head().expect("head").peel_to_tree().expect("tree");
+            let at_head = |path: &str| {
+                let entry = head.get_path(Path::new(path)).expect("note at HEAD");
+                let blob = repo.find_blob(entry.id()).expect("blob");
+                String::from_utf8(blob.content().to_vec()).expect("text")
+            };
+            assert_eq!(at_head("notes/shown.md"), text);
+            let index = repo.index().expect("index on disk");
+            for path in marked {
+                assert_eq!(at_head(path), "committed", "{path}");
+                let entry = index.get_path(Path::new(path), 0).expect("entry");
+                assert!(is_skip_worktree(&entry), "{path} is still marked");
+            }
+        }
+        assert!(!notes.join("absent.md").exists());
+    }
+
+    /// Take `path` off the disk and mark it, as a sparse checkout does.
+    fn hide(repo: &Repository, path: &str) {
+        let mut index = repo.index().expect("index");
+        let mut entry = index.get_path(Path::new(path), 0).expect("entry");
+        entry.flags_extended |= SKIP_WORKTREE;
+        index.add(&entry).expect("mark entry");
+        index.write().expect("write index");
+        fs::remove_file(repo.workdir().expect("workdir").join(path)).expect("hide file");
+    }
+
+    /// #893: `git clone --filter=blob:none --sparse` never downloads what the
+    /// hidden files hold, and libgit2 refuses to add such an entry to an index.
+    #[test]
+    fn local_history_commits_beside_hidden_files_that_were_never_downloaded() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes).expect("notes directory");
+        fs::write(notes.join("shown.md"), "one").expect("note");
+        fs::write(notes.join("hidden.md"), "hidden note").expect("note");
+        fs::write(root.path().join("outside.md"), "hidden file").expect("file");
+        commit_all(&repo, "initial commit");
+        for path in ["notes/hidden.md", "outside.md"] {
+            hide(&repo, path);
+            let index = repo.index().expect("index");
+            let id = index.get_path(Path::new(path), 0).expect("entry").id;
+            let id = id.to_string();
+            fs::remove_file(repo.path().join("objects").join(&id[..2]).join(&id[2..]))
+                .expect("drop the content");
+        }
+        fs::write(notes.join("shown.md"), "two").expect("edit note");
+        let mut config = base_config(&notes);
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+
+        let outcome = commit_local(&config, &[], |_| "local Vault history".to_string())
+            .expect("commit subtree");
+
+        assert!(outcome.committed);
+        let repo = Repository::open(root.path()).expect("reopen repository");
+        let head = repo.head().expect("head").peel_to_tree().expect("tree");
+        for path in ["notes/hidden.md", "outside.md"] {
+            assert!(head.get_path(Path::new(path)).is_ok(), "{path}");
+        }
+        assert_eq!(
+            skip_worktree_paths(&repo.index().expect("index on disk")).len(),
+            2
+        );
+    }
+
+    /// #893: a folder and a file cannot share a name in a commit, so staging
+    /// the one that is on disk would remove the hidden other from history.
+    #[test]
+    fn local_history_never_replaces_a_hidden_note_with_a_namesake() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        let hidden = ["file", "folder/note.md"];
+        fs::create_dir(root.path().join("folder")).expect("folder");
+        for path in hidden {
+            fs::write(root.path().join(path), "committed").expect("note");
+        }
+        commit_all(&repo, "initial commit");
+        for path in hidden {
+            hide(&repo, path);
+        }
+        fs::remove_dir(root.path().join("folder")).expect("remove folder");
+        fs::write(root.path().join("folder"), "now a file").expect("file");
+        fs::create_dir(root.path().join("file")).expect("now a folder");
+        fs::write(root.path().join("file/note.md"), "note").expect("note");
+        fs::write(root.path().join("folder.md"), "beside it").expect("note");
+        let mut config = base_config(root.path());
+        config.mode = GitMode::Local;
+
+        commit_local(&config, &[], |_| "local Vault history".to_string()).expect("commit");
+
+        let head = repo.head().expect("head").peel_to_tree().expect("tree");
+        for path in ["file", "folder/note.md", "folder.md"] {
+            let entry = head.get_path(Path::new(path)).expect(path);
+            assert_eq!(entry.kind(), Some(git2::ObjectType::Blob), "{path}");
+        }
+        assert_eq!(head.len(), 3);
     }
 
     #[test]
