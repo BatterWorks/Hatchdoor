@@ -42,7 +42,7 @@ type Cell = {
 };
 
 /** The cells of one table line, split the way the widget splits them. */
-function cellsIn(line: string): Cell[] {
+export function cellsIn(line: string): Cell[] {
   let start = line.length - line.trimStart().length;
   let end = line.trimEnd().length;
   if (line[start] === "|") {
@@ -211,6 +211,30 @@ function readShown(source: string, shownText: string): Shown[] | null {
     : matchShown(source, shownText);
 }
 
+/** A part of a cell's source, and where it shows in the cell's text. */
+type Placed = { from: number; to: number; at: number; end: number };
+
+/** Where each character of a cell's source shows in `drawnText`, the text of
+ * the cell as drawn. `null` when the cell shows something else. */
+export function placesIn(source: string, drawnText: string): Placed[] | null {
+  const drawn = [...drawnText.matchAll(/\s+|\S/g)];
+  // The spaces around a cell's text are not in its source.
+  const isSpace = (match?: RegExpExecArray) => match && !match[0].trim();
+  if (isSpace(drawn[0])) {
+    drawn.shift();
+  }
+  if (isSpace(drawn[drawn.length - 1])) {
+    drawn.pop();
+  }
+  const text = drawn.map(([part]) => (part.trim() ? part : " ")).join("");
+  return (
+    readShown(source, text)?.map(({ from, to }, index) => {
+      const { index: at, 0: part } = drawn[index];
+      return { from, to, at, end: at + part.length };
+    }) ?? null
+  );
+}
+
 /** Whether the character a cell shows at `index` is written as an escape. */
 export function escapedAt(
   source: string,
@@ -320,6 +344,33 @@ function tableAt(
   return table;
 }
 
+type DrawnTable = {
+  table: SyntaxNode;
+  /** The rows of the note, header first, each with the row that draws it. */
+  rows: Array<Row & { tr: HTMLTableRowElement }>;
+};
+
+/** The tables on screen, in the note's order. One that does not have the rows
+ * the note has is left out: the widget is about to draw it again. */
+export function drawnTables(view: EditorView): DrawnTable[] {
+  const { state, contentDOM } = view;
+  const tables: DrawnTable[] = [];
+  for (const wrap of contentDOM.querySelectorAll<HTMLElement>(
+    ".cm-atomic-table",
+  )) {
+    const table = tableAt(state, view.posAtDOM(wrap));
+    const trs = wrap.querySelectorAll("tr");
+    const rows = table ? rowsOf(state.doc, table) : [];
+    if (table && rows.length === trs.length) {
+      tables.push({
+        table,
+        rows: rows.map((row, index) => ({ ...row, tr: trs[index] })),
+      });
+    }
+  }
+  return tables;
+}
+
 /** Marks the changes made here, which `widgetWrites` lets through. */
 const cellWrite = Annotation.define<boolean>();
 
@@ -386,7 +437,7 @@ const widgetWrites = EditorState.transactionFilter.of((tr) => {
   return changes ? { changes } : tr;
 });
 
-const CELL_SOURCE = ".cm-atomic-table-cell-source";
+export const CELL_SOURCE = ".cm-atomic-table-cell-source";
 /** Spaces the widget would take away as they are typed. */
 const LOOSE_SPACES = /^\s|\s$|\s\s/;
 
@@ -592,19 +643,10 @@ class CellWriter {
     if (this.destroyed) {
       return;
     }
-    const { state, contentDOM } = this.view;
-    for (const wrap of contentDOM.querySelectorAll<HTMLElement>(
-      ".cm-atomic-table",
-    )) {
-      const table = tableAt(state, this.view.posAtDOM(wrap));
-      const trs = wrap.querySelectorAll("tr");
-      const rows = table ? rowsOf(state.doc, table) : [];
-      if (!table || rows.length !== trs.length) {
-        continue;
-      }
-      const alignments = alignmentsOf(state.doc, table);
-      trs.forEach((tr, index) => {
-        const texts = textsIn(rows[index].line.text);
+    for (const { table, rows } of drawnTables(this.view)) {
+      const alignments = alignmentsOf(this.view.state.doc, table);
+      rows.forEach(({ line, tr }) => {
+        const texts = textsIn(line.text);
         [...tr.children].forEach((cell, column) => {
           if (cell instanceof HTMLElement) {
             cell.style.textAlign = alignments[column] ?? "";

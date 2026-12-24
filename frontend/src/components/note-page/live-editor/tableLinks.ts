@@ -16,7 +16,7 @@ import { wikilinkLabel } from "./noteLinks";
 import { isPdfTarget } from "./renderedBlocks";
 import { escapedAt } from "./tableCells";
 
-const LINK_CLASS = "live-editor-cell-link";
+export const LINK_CLASS = "live-editor-cell-link";
 const WIKILINK = /(?<!!)\[\[([^\]\r\n]+)\]\]/g;
 const CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
 
@@ -58,7 +58,7 @@ function drawParts(element: HTMLElement, source: string, label: string): void {
 }
 
 /** The part of `root` between two offsets in its text. */
-function rangeIn(root: HTMLElement, from: number, to: number): Range {
+export function rangeIn(root: HTMLElement, from: number, to: number): Range {
   const range = document.createRange();
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   let start = 0;

@@ -76,6 +76,7 @@ import { readingLook } from "./readingLook";
 import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
 import { tableCells } from "./tableCells";
 import { tableLinks } from "./tableLinks";
+import { tableSearchHits } from "./tableSearchHits";
 import { WidgetPortals } from "./WidgetPortals";
 import { createPortalRegistry } from "./widgetPortals";
 import { wikilinkSyntax } from "./wikilinkSyntax";
@@ -355,6 +356,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             highlightColours,
             propsRef.current.touch ? [] : selectionToolbar,
             searchHighlight,
+            tableSearchHits,
             // An empty note said nothing about being a place to type (#844).
             placeholder("Start writing…"),
             EditorView.contentAttributes.of({
