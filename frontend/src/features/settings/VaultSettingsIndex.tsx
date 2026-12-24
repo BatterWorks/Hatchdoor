@@ -54,6 +54,7 @@ import {
   hasUnsavedChanges,
   sourceFromForm,
   type VaultForm,
+  withBehavior,
 } from "./vaultForm";
 
 function conditionSentence(slot: VaultSlotState): string {
@@ -61,6 +62,29 @@ function conditionSentence(slot: VaultSlotState): string {
     ? slot.sentence
     : "This Vault is ready to use.";
 }
+
+/** The identity lines that depend on the Git behaviour: fields for one with a
+ * remote, text for Local history. `unset` is what an empty one says. */
+const PLAQUE_FIELDS = [
+  {
+    name: "Repository",
+    label: "Repository URL",
+    field: "repositoryUrl",
+    unset: "not set",
+  },
+  {
+    name: "Branch",
+    label: "Branch",
+    field: "branch",
+    unset: "repository default",
+  },
+  {
+    name: "Folder",
+    label: "Folder within the repository",
+    field: "subdirectory",
+    unset: "repository root",
+  },
+] as const;
 
 /** What the detail header knows about a Vault's last change: still being
  * read, refused (an unavailable or still-indexing Vault answers `/recent`
@@ -671,34 +695,20 @@ export function VaultSettingsDetail({
       : false;
 
   const remoteBackedDraft = isRemoteBacked(form.behavior);
-  const showPlaqueFields = form.behavior !== null && form.behavior !== "no_git";
-  const plaqueFieldsEditable = vault.source?.type === "local" || plaqueEditing;
+  const plaqueFieldsEditable =
+    remoteBackedDraft && (vault.source?.type === "local" || plaqueEditing);
+  // A save ignores what is typed in these for Local history, so there they are
+  // only facts the Vault already holds, if it holds any (#880).
+  const plaqueValues = remoteBackedDraft ? form : formFromVault(vault);
+  const plaqueRows = PLAQUE_FIELDS.filter(
+    ({ field }) =>
+      remoteBackedDraft ||
+      (form.behavior === "local_history" && plaqueValues[field] !== ""),
+  );
 
-  /** A behaviour switch clears whatever it takes off the screen, as the
-   * creation flow's `selectBehavior` does (#338): a token typed for a remote
-   * behaviour must not ride along, unseen, on a save the server refuses for
-   * it. Fields that leave go back to their saved values rather than empty,
-   * since this edits an existing Vault. */
   const selectBehavior = (next: GitBehavior) => {
-    if (isRemoteBacked(next)) {
-      edit({ behavior: next });
-      return;
-    }
-    const saved = formFromVault(vault);
-    edit({
-      behavior: next,
-      signIn: saved.signIn,
-      token: "",
-      pollMinutes: saved.pollMinutes,
-      ...(next === "no_git"
-        ? {
-            repositoryUrl: saved.repositoryUrl,
-            branch: saved.branch,
-            subdirectory: saved.subdirectory,
-          }
-        : {}),
-    });
-    if (next === "no_git") setPlaqueEditing(false);
+    edit(withBehavior(vault, form, next));
+    if (!isRemoteBacked(next)) setPlaqueEditing(false);
   };
 
   /** The `PATCH` body shared by a plain field save and the identity round
@@ -1303,7 +1313,7 @@ export function VaultSettingsDetail({
         <div className="settings-plaque" inert={saving}>
           <div className="settings-plaque-head-row">
             <p className="settings-plaque-head">Identity</p>
-            {showPlaqueFields && !plaqueFieldsEditable ? (
+            {remoteBackedDraft && !plaqueFieldsEditable ? (
               <button
                 type="button"
                 className="settings-mini"
@@ -1328,61 +1338,25 @@ export function VaultSettingsDetail({
                     : "–"}
               </dd>
             </div>
-            {showPlaqueFields ? (
-              <>
-                <div className="settings-plaque-row">
-                  <dt>Repository</dt>
-                  <dd>
-                    {plaqueFieldsEditable ? (
-                      <input
-                        className="settings-input settings-plaque-field"
-                        aria-label="Repository URL"
-                        value={form.repositoryUrl}
-                        onChange={(event) =>
-                          edit({ repositoryUrl: event.target.value })
-                        }
-                      />
-                    ) : (
-                      form.repositoryUrl || "not set"
-                    )}
-                  </dd>
-                </div>
-                <div className="settings-plaque-row">
-                  <dt>Branch</dt>
-                  <dd>
-                    {plaqueFieldsEditable ? (
-                      <input
-                        className="settings-input settings-plaque-field"
-                        aria-label="Branch"
-                        value={form.branch}
-                        onChange={(event) =>
-                          edit({ branch: event.target.value })
-                        }
-                      />
-                    ) : (
-                      form.branch || "repository default"
-                    )}
-                  </dd>
-                </div>
-                <div className="settings-plaque-row">
-                  <dt>Folder</dt>
-                  <dd>
-                    {plaqueFieldsEditable ? (
-                      <input
-                        className="settings-input settings-plaque-field"
-                        aria-label="Folder within the repository"
-                        value={form.subdirectory}
-                        onChange={(event) =>
-                          edit({ subdirectory: event.target.value })
-                        }
-                      />
-                    ) : (
-                      form.subdirectory || "repository root"
-                    )}
-                  </dd>
-                </div>
-              </>
-            ) : null}
+            {plaqueRows.map(({ name, label, field, unset }) => (
+              <div className="settings-plaque-row" key={field}>
+                <dt>{name}</dt>
+                <dd>
+                  {plaqueFieldsEditable ? (
+                    <input
+                      className="settings-input settings-plaque-field"
+                      aria-label={label}
+                      value={plaqueValues[field]}
+                      onChange={(event) =>
+                        edit({ [field]: event.target.value })
+                      }
+                    />
+                  ) : (
+                    plaqueValues[field] || unset
+                  )}
+                </dd>
+              </div>
+            ))}
           </dl>
         </div>
       ) : null}
