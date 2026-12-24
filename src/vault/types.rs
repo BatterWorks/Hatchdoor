@@ -77,6 +77,16 @@ pub struct VaultIndex {
     pub layers: super::layers::LayerMap,
 }
 
+/// One file an operation is about to put elsewhere, for asking how references
+/// will resolve afterwards. Both paths are `/`-joined and Vault-relative.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AssetRelocation {
+    pub(crate) from: String,
+    pub(crate) to: String,
+    /// Whether the index will list the file at `to`.
+    pub(crate) listed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExplorerFolder {
     pub name: String,

@@ -291,7 +291,7 @@ pub fn resolve_path_ladder<T>(
 /// result would escape the Vault root. Escaping is rejected rather than clamped:
 /// a clamped `../../secret.png` would silently resolve to a different file than
 /// the author wrote.
-fn join_vault_path(base_dir: &str, target: &str) -> Option<String> {
+pub(crate) fn join_vault_path(base_dir: &str, target: &str) -> Option<String> {
     let mut stack: Vec<&str> = base_dir
         .split('/')
         .filter(|part| !part.is_empty())

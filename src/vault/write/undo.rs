@@ -1,17 +1,18 @@
 //! Undoing a delete (ADR-11, #848): what a delete has to remember, and the
 //! one journaled write that takes it back.
 
-use std::cell::Cell;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use crate::cache::parse::content_hash;
-use crate::vault::markdown_links::{markdown_destinations, percent_decode};
+use crate::vault::markdown_links::{note_dir, relative_path};
+use crate::vault::paths::join_vault_path;
 use crate::vault::types::{NoteEntry, VaultIndex};
 
+use super::asset_reach::AssetReach;
 use super::assets::{asset_reference_rewrite_plan, transform_asset_references};
 use super::fs_ops::read_existing_note;
 use super::intent::IntentLog;
@@ -19,8 +20,7 @@ use super::notes::{
     CanvasRepair, create_destination_dirs, execute_note_mutation, slug_for_relative_path,
     touched_paths,
 };
-use super::paths::{relative_link_target, same_existing_path};
-use super::rewrites::{merge_rewrites, read_note_for_rewrite, rewrite_base_or_read};
+use super::rewrites::read_note_for_rewrite;
 use super::types::{AssetMove, TextRewrite, WriteError, WriteOutcome};
 
 /// What one delete moved and rewrote, and the text it replaced.
@@ -258,7 +258,7 @@ pub fn undo_delete_note(
         trashed_slug.as_deref().unwrap_or(""),
         &asset_moves,
     );
-    match restored_body(vault_root, undo, &note_path, &trash_path) {
+    match restored_body(vault_root, undo, &trash_path) {
         RestoredBody::AsTrashed => {}
         RestoredBody::Rewritten(content) => rewrites.push(TextRewrite {
             path: note_path.clone(),
@@ -405,12 +405,7 @@ enum RestoredBody {
 
 /// The note's own text as it goes back: the one it had before the delete,
 /// with a reference to an asset that left the trash meanwhile following it.
-fn restored_body(
-    vault_root: &Path,
-    undo: &DeleteUndo,
-    note_path: &Path,
-    trash_path: &Path,
-) -> RestoredBody {
+fn restored_body(vault_root: &Path, undo: &DeleteUndo, trash_path: &Path) -> RestoredBody {
     let Some(trashed) = read_note_for_rewrite(trash_path) else {
         return RestoredBody::AsTrashed;
     };
@@ -418,21 +413,20 @@ fn restored_body(
         .original_body
         .clone()
         .unwrap_or_else(|| trashed.content.clone());
-    let note_dir = note_path.parent().unwrap_or(vault_root);
+    let folder = note_dir(&undo.relative_path);
     for asset in &undo.returned_since {
-        let trashed_asset = vault_root.join(&asset.trashed);
-        let original_asset = vault_root.join(&asset.original);
-        if fs::symlink_metadata(&trashed_asset).is_ok()
-            || fs::symlink_metadata(&original_asset).is_err()
+        if fs::symlink_metadata(vault_root.join(&asset.trashed)).is_ok()
+            || fs::symlink_metadata(vault_root.join(&asset.original)).is_err()
         {
             continue;
         }
-        body = transform_asset_references(&body, |target| {
+        body = transform_asset_references(&body, |reference| {
             // Nothing is left at the trashed path to compare files by.
-            (without_dots(&note_dir.join(target)) == trashed_asset)
-                .then(|| relative_link_target(vault_root, note_path, &original_asset))
-                .flatten()
-                .unwrap_or_else(|| target.to_string_lossy().into_owned())
+            let names_it = [folder, ""].iter().any(|folder| {
+                join_vault_path(folder, reference.target)
+                    .is_some_and(|path| Path::new(&path) == asset.trashed)
+            });
+            names_it.then(|| relative_path(folder, &asset.original.to_string_lossy()))
         });
     }
     if body == trashed.content {
@@ -444,56 +438,10 @@ fn restored_body(
     }
 }
 
-/// `path` with every `.` and `..` worked out from its text alone.
-fn without_dots(path: &Path) -> PathBuf {
-    let mut plain = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                plain.pop();
-            }
-            other => plain.push(other),
-        }
-    }
-    plain
-}
-
 fn left_alone_warning(note: &str) -> String {
-    format!("'{note}' was left as it is: it still points at the trashed copy of a restored file.")
-}
-
-/// Whether a link or embed in `content` still names one of `trashed_assets`,
-/// in a form the rewrite does not read, such as one typed with `%20` since.
-/// Text that only mentions the path, in a code block for one, does not count.
-fn still_names_trashed_asset(
-    vault_root: &Path,
-    note_dir: &Path,
-    content: &str,
-    trashed_assets: &[AssetMove],
-) -> bool {
-    let found = Cell::new(false);
-    let check = |written: &str| {
-        let decoded = percent_decode(written);
-        let names_one = [written, decoded.as_str()].iter().any(|target| {
-            [note_dir, vault_root].iter().any(|folder| {
-                let named = folder.join(target);
-                trashed_assets
-                    .iter()
-                    .any(|asset| same_existing_path(&named, &asset.source))
-            })
-        });
-        found.set(found.get() || names_one);
-    };
-    transform_asset_references(content, |target| {
-        let written = target.to_string_lossy().into_owned();
-        check(&written);
-        written
-    });
-    for destination in markdown_destinations(content) {
-        check(destination);
-    }
-    found.get()
+    format!(
+        "'{note}' was left as it is: a link in it to a restored file, or to one of the same name, could not be updated."
+    )
 }
 
 /// Point every reference to a returning asset back at its old place, and say
@@ -507,10 +455,15 @@ fn reference_restore_plan(
 ) -> (Vec<TextRewrite>, Vec<String>) {
     let mut unreadable = BTreeSet::new();
     let mut rewrites = Vec::new();
+    // A note that gets its earlier text back gets it to the byte (ADR-11), so
+    // the pass below leaves it out. It would read that text against the Vault
+    // as it is now, with the files still in the trash.
+    let mut restored = HashSet::new();
     for note in &undo.rewritten {
         let path = vault_root.join(&note.path);
         match read_note_for_rewrite(&path) {
             Some(text) if content_hash(&text.content) == note.applied_hash => {
+                restored.insert(path.clone());
                 rewrites.push(TextRewrite {
                     path,
                     original_hash: note.applied_hash.clone(),
@@ -529,37 +482,19 @@ fn reference_restore_plan(
     }
 
     let mut unrewritable = Vec::new();
-    for asset in asset_moves {
-        let planned = asset_reference_rewrite_plan(
-            vault_root,
+    if !asset_moves.is_empty() {
+        rewrites.extend(asset_reference_rewrite_plan(
+            &AssetReach::new(vault_root, index, asset_moves),
             index,
-            trashed_slug,
-            &asset.source,
-            &asset.destination,
-            &rewrites,
+            |entry| entry.slug == trashed_slug || restored.contains(&entry.path),
+            &[],
             &mut unrewritable,
-        );
-        rewrites = merge_rewrites(rewrites, planned);
+        ));
     }
-
-    let mut left_alone: BTreeSet<String> = unrewritable
+    let left_alone: BTreeSet<String> = unrewritable
         .into_iter()
         .map(|note| note.relative_path)
         .collect();
-    if !asset_moves.is_empty() {
-        for entry in index.ordered_entries() {
-            if entry.slug == trashed_slug {
-                continue;
-            }
-            let Some(text) = rewrite_base_or_read(&entry.path, &rewrites) else {
-                continue;
-            };
-            let note_dir = entry.path.parent().unwrap_or(vault_root);
-            if still_names_trashed_asset(vault_root, note_dir, &text.content, asset_moves) {
-                left_alone.insert(entry.relative_path);
-            }
-        }
-    }
 
     let warnings = left_alone
         .into_iter()

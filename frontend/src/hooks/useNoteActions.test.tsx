@@ -212,6 +212,62 @@ describe("useNoteActions: Move names where it took the note (#627)", () => {
   });
 });
 
+describe("useNoteActions: links after a note takes its files along (#874)", () => {
+  type Actions = ReturnType<typeof useNoteActions>;
+  it.each<[string, (actions: Actions) => Promise<void>]>([
+    ["rename", (actions) => actions.handleRenameNote("New")],
+    ["move", (actions) => actions.handleMoveNote("b")],
+    ["archive", (actions) => actions.handleArchiveNote()],
+  ])("asks again what links resolve to after a %s", async (kind, run) => {
+    const target = `Linked ${kind}`;
+    const answers = (slug: string) =>
+      jsonResponse({
+        vault_id: "vault-1",
+        results: [{ target, slug, archived: false }],
+      });
+    const linked = async () =>
+      (await resolveNoteTargets("vault-1", "Home", [target])).get(target)?.slug;
+    mockedApiFetch.mockResolvedValueOnce(answers("before"));
+    expect(await linked()).toBe("before");
+
+    const { result } = renderHook(
+      () =>
+        useNoteActions({
+          activeNote: {
+            vaultId: "vault-1",
+            title: "Plan",
+            slug: "plan",
+            relativePath: "a/Plan",
+            exportContent: "",
+            contentHash: "h1",
+          },
+          vaults: [healthyVault("Alpha")],
+          refreshVault: vi.fn().mockResolvedValue(undefined),
+          setWriteNotice: vi.fn(),
+        }),
+      { wrapper },
+    );
+    mockedApiFetch.mockResolvedValueOnce(
+      jsonResponse({
+        vault_id: "vault-1",
+        ok: true,
+        slug: "plan",
+        relative_path: "b/Plan",
+        content_hash: "h2",
+        quality_warnings: [],
+        rewritten_notes: 0,
+        moved_assets: 1,
+        trashed_path: null,
+        layer: null,
+      }),
+    );
+    await act(() => run(result.current));
+
+    mockedApiFetch.mockResolvedValueOnce(answers("after"));
+    expect(await linked()).toBe("after");
+  });
+});
+
 describe("useNoteActions: undoing a delete (#848)", () => {
   const TRASHED = ".hatchdoor-trash/z/Plan";
 

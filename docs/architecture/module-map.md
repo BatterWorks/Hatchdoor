@@ -1790,10 +1790,14 @@ list both read it from there, so neither walks the Vault for canvases.
 `resolve_note_link` answers a Markdown note link (ADR-28) through the same
 path ladder (`resolve_path_ladder` in `paths.rs`, which `resolve_asset` now
 calls too) over `note_paths`, the catalogue's notes keyed by path and by
-filename. `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code, attachment embeds are left out, an embed whose name reads as a note's counts (#848), and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
-`markdown_links.rs` is the one scanner for Markdown links: the link
+filename. `resolve_asset_after` is `resolve_asset` over the catalogue as a
+planned set of file moves (`AssetRelocation`) will leave it, for the write
+layer (#874). `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code, attachment embeds are left out, an embed whose name reads as a note's counts (#848), and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
+`markdown_links.rs` is the one scanner for Markdown links to notes: the link
 graph reads it, and so does the write layer's rename and move
-rewriting, through `rewrite_note_links`.
+rewriting, through `rewrite_note_links`. The write layer's rewriting of links
+to files scans on its own and takes only the destination parser from here
+(`inline_destination`, `definition_destination`, `decode_destination`, #874).
 `link_style.rs` answers a Vault's link style (ADR-33) through
 `vault_link_style`: `.obsidian/app.json` decides when it exists, read and
 never written, and otherwise the Vault's existing links vote. The vote is
@@ -1802,8 +1806,8 @@ note's wikilinks and `![[...]]` embeds against its Markdown note links and
 local `![](...)` images, with the same readers the link graph uses, and a
 process-wide memo keeps each note's counts until its size or modification
 time changes, so a listing re-reads only changed notes. The scanner records
-inline images as `MarkdownLink::Image` for that count only, and no rewriter
-touches them.
+inline images as `MarkdownLink::Image` for that count only, and
+`rewrite_note_links` leaves them alone.
 `note_file.rs` is the one bounded reader of a Vault file (#636): `read_bounded` refuses anything but a regular file (a FIFO, a device, a symbolic link) without opening it for a blocking read, and refuses a file over the caller's bound before reading it. `read_note_text` is that read for a note's text under `MAX_NOTE_BYTES` (8 MiB, the MCP reply cap): `read_note_by_slug`, the read core's exact reads and attachment list, the link graph and `count_link_forms` read notes through it, `find_text` through `read_bounded` with the same bound, and the `app.json` probe under 64 KiB. The Index turn's note upsert reads through `read_note_text` too, so a note over the bound is listed without being read, under the `oversized` content-hash marker, with no text, chunks, links or tags, and one that became a FIFO or device after the scan loses its row in that turn (#670, #672). `read_open_bounded` is the same bounded read of a handle the caller opened itself: the write layer opens a note through its no-follow walk and reads it with it before an edit, so an edit of a note over `MAX_NOTE_BYTES` is refused as `invalid_write_input` without reading it whole (#670), and every later read of a note in the same write goes through it too (#672). `open_without_blocking` is the open those reads share, with no read attached: the write layer's attachment report opens through it and streams the whole file, since attachments have no bound (#736). `note_file_name` gives the file name of a note known only by its extension-free relative path, as a published snapshot row is, finding a `.MD` or `.Md` extension when no `.md` file is there (#637).
 `sections.rs` is the one rule for what a Section is (#502), crate-private as `NoteSections`: `scan` finds every body ATX heading outside fenced or indented code (at most three leading spaces, no leading tab, one to six `#` characters and then whitespace), `span` gives the byte range from a heading's line to the next heading of the same or a higher level, and `heading_paths` gives each heading's path, its enclosing headings' text and its own joined with ` > `, passing over a heading with no text. The write layer, the read core's outline and section reads, and the chunker's heading paths share this scan and cannot disagree about a span or a path (#635). The crate-private `body_start` re-export locates the end of the canonical frontmatter block for section scanning and the read core's text-match place classification. `scan` skips that block automatically; `scan_from` starts at a caller-supplied line boundary for a caller that already has the same offset (#625).
 
@@ -1858,6 +1862,7 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
 **Owned paths:**
 
 - `src/vault/write.rs`
+- `src/vault/write/asset_reach.rs`
 - `src/vault/write/assets.rs`
 - `src/vault/write/attachments.rs`
 - `src/vault/write/canvas.rs`
@@ -1871,6 +1876,7 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
 - `src/vault/write/types.rs`
 - `src/vault/write/undo.rs`
 - `src/vault/write/tests.rs`
+- `src/vault/write/tests/asset_links.rs`
 - `src/vault/write/tests/canvas.rs`
 - `src/vault/write/tests/journaled.rs`
 - `src/vault/write/tests/undo.rs`
@@ -1907,7 +1913,10 @@ when it creates, edits or removes the frontmatter block (#633).
 (ADR-13), and its second caller is the Vault-wide tag rename and delete in
 `tags.rs` (#242, #258).
 
-**Consumed dependencies:** vault index/types, the local filesystem (and,
+**Consumed dependencies:** vault index/types, among them
+`VaultIndex::resolve_asset_after` with `AssetRelocation` and `LinkForm`, the
+read model's path and destination readers (`join_vault_path`, `relative_path`
+and those of `markdown_links.rs`, #874), the local filesystem (and,
 for the intent record, the `write-intents/` folder beside the Vault registry,
 written with `serde_json`), the
 filesystem rename-flag capability (`src/rename_flags.rs`) that decides whether
@@ -2063,9 +2072,11 @@ write API/types, and configuration for archive or upload limits.
   the trashed assets and every old path (the `.md` case twin and a parent
   that is no longer a folder included) before it creates a folder or records
   a plan, and overwrites nothing. A note still at the hash the delete wrote
-  gets its exact earlier text; in any other note `asset_reference_rewrite_plan`
-  changes only references to a returning asset, and a note left naming the
-  trashed copy is reported in `quality_warnings` instead of refusing.
+  gets its exact earlier text, and `asset_reference_rewrite_plan` skips it: that
+  text is right for the Vault the undo leaves. In any other note the plan
+  changes only references that would lose their file, or show another of the
+  same name, and a note that is not UTF-8 is left as it is and reported in
+  `quality_warnings` instead of refusing.
   `RecentDeletes::mark_undone` hands the returned assets to the deletes still
   remembered, so a note deleted after them comes back with its references right.
   `DeleteUndo` holds Vault-relative paths taken from the delete itself, so no
@@ -2125,7 +2136,7 @@ write API/types, and configuration for archive or upload limits.
 - The note being renamed or moved is one more note holding links to the target,
   so its own body follows that same rule (#254). Its rewrite is keyed to the
   note's destination path, because the note has already moved by the time
-  rewrites are applied, and it composes with the stationary-asset rewrite that
+  rewrites are applied, and it composes with the rewrite of its file references that
   targets the same path rather than replacing it. `rewritten_notes` still
   counts only the other notes, so a rename whose one stale link is the note's
   own reports zero. Delete leaves the trashed body's self-link as written.
@@ -2146,14 +2157,27 @@ write API/types, and configuration for archive or upload limits.
   counts what actually moved (#238). One file gets one move however many ways
   the note spells it, and no two files of one plan get the same destination;
   a trashed asset keeps its Vault-relative path under `.hatchdoor-trash`, with
-  a number added when that name is taken there. The moving note's own reference
-  to a travelling asset, from its folder or from the Vault root, is rewritten
-  only when it no longer reaches it as written (#873).
-- The asset planner, the attachment list and every asset rewrite read a
-  Markdown destination as written and then percent-decoded, and a rewrite
-  writes a new one encoded, since a plain space or parenthesis would end the
-  link (#873). The two sides change together: a link written in a form the
-  planner does not read is lost on the note's next move.
+  a number added when that name is taken there (#873).
+- Every file reference that reached a file before a write reaches it after, in
+  the moving note and in every other one (#874). `AssetReach` in
+  `asset_reach.rs` is the one place that decides it: it resolves a reference as
+  the app does, through `VaultIndex::resolve_asset_after` and then from the
+  note's folder, once over the Vault as it is and once with the operation's
+  moves applied. A reference that still reaches its file stays byte for byte;
+  another is written in the author's own form (bare, from the Vault root, with
+  a leading `/`, relative) where that form reaches the file, and otherwise in
+  the first that does. A bare name a moved file would capture is pinned to its
+  own file, as #626 does for a note link. A trashed file the app displays is
+  written from the note's folder, since the index leaves the trash out. A file
+  it does not display, such as a video, also counts from the Vault root, in the
+  trash too. A Markdown link or definition that reached its file from the
+  note's folder is held to that folder: the app opens those from nowhere else.
+- The rewrite reads more forms than the planner that decides which assets
+  travel (`referenced_assets`), the attachment list and the note download: those
+  read only a path from the note's folder. A bare name left as written after
+  its file moved is therefore missed by all three (#905, #908). A rewrite
+  writes a Markdown path encoded, since a plain space or parenthesis would end
+  the link (#873).
 - A refused rename, move, archive or delete names paths inside the Vault.
   `without_vault_folder` takes the Vault's own folder out of the quoted paths
   the move and write primitives report, in the journal's `rollback`, so a
@@ -6420,7 +6444,9 @@ remembered as missing.
 `writeApi.ts`'s `undoDelete` and opens the restored note; a refused Undo shows
 the server's sentence and keeps the button, except on `undo_unavailable`.
 Both call `forgetResolvedTargets` (`note-page/wikilinks.ts`), since they change
-what every link to the note resolves to, and Undo arrives with `restored`
+what every link to the note resolves to, and so do the rename, move and archive
+handlers, since a file that went along can keep the name a link finds it by
+(#874). Undo arrives with `restored`
 router state, which `NotePage` treats as a fresh visit like `created`.
 `useWriteMode`'s `setWriteNotice(message, action?)` keeps a notice that still
 holds an action when a later write has nothing to report (`null`), and

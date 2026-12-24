@@ -1,9 +1,11 @@
 //! Markdown-form note links (ADR-28): `[t](p.md)`, `[t](<p.md>)` and the
 //! reference form `[t][r]` with `[r]: p.md`.
 //!
-//! One scanner serves the link graph and every rewriter in the write layer, so
-//! what counts as a note link and what a rename is willing to edit cannot
-//! drift apart. `frontend/src/components/note-page/markdownLinks.ts` carries
+//! One scanner serves the link graph and every rewriter of note links in the
+//! write layer, so what counts as a note link and what a rename is willing to
+//! edit cannot drift apart. The rewriter of links to files has a looser scan of
+//! its own and shares the destination parser (`inline_destination`,
+//! `definition_destination`). `frontend/src/components/note-page/markdownLinks.ts` carries
 //! the same recognition for the renderer; the two have to change together.
 
 use std::collections::HashMap;
@@ -372,7 +374,7 @@ pub(crate) fn note_link_target(raw: &str) -> Option<NoteLinkTarget> {
     if raw_path.starts_with("//") || has_url_scheme(raw_path) {
         return None;
     }
-    let path = percent_decode(&unescape_backslashes(raw_path));
+    let path = decode_destination(raw_path);
     let file_name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
     let stem = strip_md_extension(file_name);
     if stem.len() == file_name.len() || stem.is_empty() {
@@ -557,6 +559,12 @@ impl NotePaths {
 /// it. `extension` is the target file's own, in its own case, so a link to
 /// `Deep.MD` names `Deep.MD` (#740).
 pub(crate) fn relative_note_path(from_dir: &str, target: &str, extension: &str) -> String {
+    format!("{}.{extension}", relative_path(from_dir, target))
+}
+
+/// The path from the folder `from_dir` to the file at `target`, both
+/// Vault-relative.
+pub(crate) fn relative_path(from_dir: &str, target: &str) -> String {
     let from: Vec<&str> = from_dir
         .split('/')
         .filter(|part| !part.is_empty())
@@ -569,7 +577,7 @@ pub(crate) fn relative_note_path(from_dir: &str, target: &str, extension: &str) 
         .count();
     let mut parts: Vec<&str> = vec![".."; from.len() - shared];
     parts.extend(&to[shared..]);
-    format!("{}.{extension}", parts.join("/"))
+    parts.join("/")
 }
 
 /// The Vault-relative folder of a note's extension-free relative path.
@@ -695,18 +703,24 @@ pub(crate) fn rewrite_note_links(
     out
 }
 
-/// Every destination a Markdown link, link definition or image in `content`
-/// names, as written, whatever it points at.
-pub(crate) fn markdown_destinations(content: &str) -> Vec<&str> {
-    scan_markdown_links(content)
-        .into_iter()
-        .filter_map(|link| match link {
-            MarkdownLink::Inline { destination, .. }
-            | MarkdownLink::Definition { destination, .. }
-            | MarkdownLink::Image { destination } => Some(&content[destination.span]),
-            MarkdownLink::Reference { .. } => None,
-        })
-        .collect()
+/// The destination of the inline link whose `(` ends just before `start` in
+/// `line`, wherever a `)` closes it. What stands between the two is not
+/// checked, so a title in a form only some renderers know does no harm.
+pub(crate) fn inline_destination(line: &str, start: usize) -> Option<LinkDestination> {
+    let bytes = line.as_bytes();
+    let (destination, after) = parse_destination(bytes, skip_spaces(bytes, start), true)?;
+    bytes[after..].contains(&b')').then_some(destination)
+}
+
+/// The destination of `line` when it is a link definition.
+pub(crate) fn definition_destination(line: &str) -> Option<LinkDestination> {
+    parse_definition(line.as_bytes()).map(|(_, destination)| destination)
+}
+
+/// The path a destination, or the part of it before its suffix, stands for:
+/// Markdown's backslash escapes and then `%XX` taken out.
+pub(crate) fn decode_destination(raw: &str) -> String {
+    percent_decode(&unescape_backslashes(raw))
 }
 
 #[cfg(test)]

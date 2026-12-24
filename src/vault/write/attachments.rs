@@ -6,6 +6,7 @@ use std::path::Path;
 use crate::vault::types::{NoteEntry, VaultIndex};
 use crate::vault::{BoundedReadError, LayerMap, open_without_blocking};
 
+use super::asset_reach::AssetReach;
 use super::assets::{asset_reference_rewrite_plan, referenced_assets};
 use super::canvas::{SkippedCanvas, canvas_rewrite_plan, split_rewritten};
 use super::fs_ops::{MutationJournal, atomic_create_bytes_with_before_commit, atomic_write_bytes};
@@ -18,7 +19,7 @@ use super::paths::{
     unique_trash_attachment_relative_path, vault_relative_file_path,
 };
 use super::rewrites::refuse_unrewritable;
-use super::types::{AttachmentInfo, AttachmentOutcome, MutationPhase, WriteError};
+use super::types::{AssetMove, AttachmentInfo, AttachmentOutcome, MutationPhase, WriteError};
 
 /// The existing attachments `content`, the text of the note `entry` names,
 /// references. The caller reads the note, so it decides the bound (#636).
@@ -267,12 +268,14 @@ fn move_attachment_by_paths_with_hook(
     ensure_movable_attachment_path(vault_root, source_path)?;
     ensure_movable_attachment_path(vault_root, target_path)?;
     let mut unrewritable = Vec::new();
+    let moves = [AssetMove {
+        source: source_path.to_path_buf(),
+        destination: target_path.to_path_buf(),
+    }];
     let mut rewrites = asset_reference_rewrite_plan(
-        vault_root,
+        &AssetReach::new(vault_root, index, &moves),
         index,
-        "",
-        source_path,
-        target_path,
+        |_| false,
         &[],
         &mut unrewritable,
     );

@@ -1,0 +1,244 @@
+//! Which file a reference in a note reaches, before an operation's moves and
+//! after them, and what to write when the two differ (#874).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::vault::markdown_links::relative_path;
+use crate::vault::paths::{LinkForm, is_servable_asset, join_vault_path};
+use crate::vault::types::{AssetRelocation, VaultIndex};
+
+use super::assets::{FileReference, ReferenceSyntax, transform_asset_references};
+use super::paths::in_trash;
+use super::types::AssetMove;
+
+/// The files one operation moves, and how every reference resolves before and
+/// after it.
+///
+/// A reference is read the way the app reads it: by the index's own ladder
+/// (`VaultIndex::resolve_asset`), then as a path from the note's folder, which
+/// is how a file the index does not list is still shown. A file no reader
+/// displays, such as a video, is also found from the Vault root. The app reads
+/// a Markdown link, unlike a picture, from the note's folder alone, so one that
+/// works that way has to go on doing so.
+pub(super) struct AssetReach<'a> {
+    vault_root: &'a Path,
+    canonical_root: Option<PathBuf>,
+    index: &'a VaultIndex,
+    moves: Vec<AssetRelocation>,
+}
+
+impl<'a> AssetReach<'a> {
+    pub(super) fn new(vault_root: &'a Path, index: &'a VaultIndex, moves: &[AssetMove]) -> Self {
+        let mut reach = Self {
+            vault_root,
+            canonical_root: fs::canonicalize(vault_root).ok(),
+            index,
+            moves: Vec::new(),
+        };
+        let relocations = moves
+            .iter()
+            .filter_map(|asset| {
+                let written_from = vault_relative(vault_root, &asset.source)?;
+                let from = reach
+                    .vault_path_of(&asset.source)
+                    .unwrap_or_else(|| written_from.clone());
+                let to = vault_relative(vault_root, &asset.destination)?;
+                // The index leaves the trash out by default, so nothing may
+                // count on finding a file there by name or from the root.
+                let listed = is_servable_asset(Path::new(&to))
+                    && !in_trash(&to)
+                    && (index.asset_paths.contains(&written_from)
+                        || in_trash(&from)
+                        || !is_servable_asset(Path::new(&from)));
+                Some(AssetRelocation { from, to, listed })
+            })
+            .collect();
+        reach.moves = relocations;
+        reach
+    }
+
+    /// `content` with every reference that would lose its file changed to
+    /// reach it, for a note that sits in `folder_before` now and in
+    /// `folder_after` once the operation is done. Every other byte is kept.
+    pub(super) fn follow(&self, content: &str, folder_before: &str, folder_after: &str) -> String {
+        transform_asset_references(content, |reference| {
+            let target = reference.target;
+            if self.opens_a_note(reference, folder_before) {
+                return Some(target.to_string());
+            }
+            let (file, form) = self.reached_now(target, folder_before)?;
+            let file_after = self
+                .moves
+                .iter()
+                .find(|asset| asset.from == file)
+                .map_or(file, |asset| asset.to.clone());
+            let from_folder_only =
+                reference.syntax == ReferenceSyntax::MarkdownLink && form == LinkForm::NoteRelative;
+            let reached = if from_folder_only {
+                beside_note(target, folder_after).and_then(|path| self.file_at(&path, &self.moves))
+            } else {
+                self.reached_after(target, folder_after)
+            };
+            if reached.as_ref() == Some(&file_after) {
+                return Some(target.to_string());
+            }
+            if from_folder_only {
+                return Some(relative_path(folder_after, &file_after));
+            }
+            Some(self.written_as(reference, form, &file_after, folder_after))
+        })
+    }
+
+    /// Whether a plain wikilink opens a note rather than the file of that
+    /// name. The app opens only a PDF or a canvas from one.
+    fn opens_a_note(&self, reference: &FileReference<'_>, folder: &str) -> bool {
+        let name = reference.target.to_ascii_lowercase();
+        reference.syntax == ReferenceSyntax::Wikilink
+            && !name.ends_with(".pdf")
+            && !name.ends_with(".canvas")
+            && self
+                .index
+                .resolve_wikilink_match(reference.target, folder)
+                .is_some()
+    }
+
+    /// The file `target` reaches before the moves.
+    ///
+    /// The index can miss a file written a moment ago. One that is about to
+    /// move counts all the same, or its reference would be left behind.
+    fn reached_now(&self, target: &str, folder: &str) -> Option<(String, LinkForm)> {
+        let moving = |path: &String| self.moves.iter().any(|asset| asset.from == *path);
+        if let Some(path) = beside_note(target, folder).filter(moving) {
+            return Some((path, LinkForm::NoteRelative));
+        }
+        self.reached(target, folder, &[]).or_else(|| {
+            from_root(target)
+                .and_then(|(path, form)| Some((self.file_at(&path, &[])?, form)))
+                .filter(|(path, _)| moving(path))
+        })
+    }
+
+    /// The file `target` reaches once every move is done.
+    fn reached_after(&self, target: &str, folder: &str) -> Option<String> {
+        self.reached(target, folder, &self.moves)
+            .map(|(path, _)| path)
+    }
+
+    fn reached(
+        &self,
+        target: &str,
+        folder: &str,
+        moves: &[AssetRelocation],
+    ) -> Option<(String, LinkForm)> {
+        if let Some((path, form)) = self.index.resolve_asset_after(target, folder, moves) {
+            return Some((path.to_string(), form));
+        }
+        if let Some(path) = beside_note(target, folder).and_then(|path| self.file_at(&path, moves))
+        {
+            return Some((path, LinkForm::NoteRelative));
+        }
+        let (path, form) = from_root(target)?;
+        let file = self.file_at(&path, moves)?;
+        (!is_servable_asset(Path::new(&file))).then_some((file, form))
+    }
+
+    /// The file at the Vault-relative `path` once `moves` are done.
+    fn file_at(&self, path: &str, moves: &[AssetRelocation]) -> Option<String> {
+        if moves.iter().any(|asset| asset.to == path) {
+            return Some(path.to_string());
+        }
+        self.on_disk(path)
+            .filter(|path| moves.iter().all(|asset| asset.from != *path))
+    }
+
+    /// The author's own form of a path to `file`, wherever that form reaches
+    /// it from `folder`, and otherwise the first one that does.
+    fn written_as(
+        &self,
+        reference: &FileReference<'_>,
+        form: LinkForm,
+        file: &str,
+        folder: &str,
+    ) -> String {
+        let name = file.rsplit('/').next().unwrap_or(file).to_string();
+        let relative = relative_path(folder, file);
+        let anchored = format!("/{file}");
+        let bare = !reference.target.contains(['/', '\\']);
+        let candidates = match form {
+            _ if bare => [name, relative.clone(), anchored, file.to_string()],
+            LinkForm::Root => [anchored, relative.clone(), file.to_string(), name],
+            LinkForm::VaultRelative => [file.to_string(), anchored, relative.clone(), name],
+            LinkForm::NoteRelative | LinkForm::ByName => {
+                [relative.clone(), anchored, file.to_string(), name]
+            }
+        };
+        // A reader takes `#` and `?` for the end of the path, and a wikilink
+        // ends at `|` and `]`.
+        let cut_short: &[char] = match reference.syntax {
+            ReferenceSyntax::MarkdownImage | ReferenceSyntax::MarkdownLink => &['#', '?'],
+            ReferenceSyntax::Wikilink | ReferenceSyntax::Embed => &['#', '?', '|', ']'],
+        };
+        candidates
+            .into_iter()
+            .filter(|candidate| !candidate.contains(cut_short))
+            .find(|candidate| self.reached_after(candidate, folder).as_deref() == Some(file))
+            .unwrap_or(relative)
+    }
+
+    /// The file at the Vault-relative `path`, by the place it has in the
+    /// Vault. A link to a moving file stands for that file, since it leads
+    /// nowhere once the file has gone.
+    fn on_disk(&self, path: &str) -> Option<String> {
+        let path = self.vault_root.join(path);
+        if !path.is_file() {
+            return None;
+        }
+        let place = self.vault_path_of(&path)?;
+        let leads_to = fs::canonicalize(&path)
+            .ok()
+            .and_then(|file| vault_relative(self.canonical_root.as_deref()?, &file));
+        Some(match leads_to {
+            Some(file)
+                if self.moves.iter().any(|asset| asset.from == file)
+                    && self.moves.iter().all(|asset| asset.from != place) =>
+            {
+                file
+            }
+            _ => place,
+        })
+    }
+
+    /// The Vault-relative path of `path` with every linked folder on the way
+    /// followed, but not a link in its last place: that one is a file of its
+    /// own.
+    fn vault_path_of(&self, path: &Path) -> Option<String> {
+        let folder = fs::canonicalize(path.parent()?).ok()?;
+        vault_relative(
+            self.canonical_root.as_deref()?,
+            &folder.join(path.file_name()?),
+        )
+    }
+}
+
+/// `target` as a path from the note's own folder. A leading `/` names the
+/// Vault root, and never that folder.
+fn beside_note(target: &str, folder: &str) -> Option<String> {
+    (!target.starts_with('/'))
+        .then(|| join_vault_path(folder, target))
+        .flatten()
+}
+
+/// `target` as a path from the Vault root, with or without a leading `/`.
+fn from_root(target: &str) -> Option<(String, LinkForm)> {
+    let form = if target.starts_with('/') {
+        LinkForm::Root
+    } else {
+        LinkForm::VaultRelative
+    };
+    Some((join_vault_path("", target)?, form))
+}
+
+fn vault_relative(root: &Path, path: &Path) -> Option<String> {
+    path.strip_prefix(root).ok()?.to_str().map(str::to_string)
+}

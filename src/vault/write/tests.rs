@@ -7,6 +7,7 @@ use super::*;
 use crate::cache::parse::{content_hash, extract_tags};
 use crate::vault::types::{VaultIndex, VaultScanConfig};
 
+mod asset_links;
 mod canvas;
 mod journaled;
 mod undo;
@@ -2335,11 +2336,12 @@ fn note_delete_compensates_a_failure_after_rewrites() {
 
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
-    fs::write(root.join("Target.md"), "body ![](asset.pdf)").expect("target");
-    fs::write(root.join("asset.pdf"), "original asset").expect("asset");
+    fs::create_dir_all(root.join("Notes")).expect("notes");
+    fs::write(root.join("Notes/Target.md"), "body ![](asset.pdf)").expect("target");
+    fs::write(root.join("Notes/asset.pdf"), "original asset").expect("asset");
     fs::write(
         root.join("Backlink.md"),
-        "before [[Target]] after ![](asset.pdf)",
+        "before [[Target]] after ![](Notes/asset.pdf)",
     )
     .expect("backlink");
     let index = build(root);
@@ -2367,19 +2369,19 @@ fn note_delete_compensates_a_failure_after_rewrites() {
     };
     assert!(message.contains("rollback succeeded"));
     assert_eq!(
-        fs::read_to_string(root.join("Target.md")).expect("restored note"),
+        fs::read_to_string(root.join("Notes/Target.md")).expect("restored note"),
         "body ![](asset.pdf)"
     );
     assert_eq!(
-        fs::read_to_string(root.join("asset.pdf")).expect("restored asset"),
+        fs::read_to_string(root.join("Notes/asset.pdf")).expect("restored asset"),
         "original asset"
     );
     assert_eq!(
         fs::read_to_string(root.join("Backlink.md")).expect("restored backlink"),
-        "before [[Target]] after ![](asset.pdf)"
+        "before [[Target]] after ![](Notes/asset.pdf)"
     );
-    assert!(!root.join(".hatchdoor-trash/Target.md").exists());
-    assert!(!root.join(".hatchdoor-trash/asset.pdf").exists());
+    assert!(!root.join(".hatchdoor-trash/Notes/Target.md").exists());
+    assert!(!root.join(".hatchdoor-trash/Notes/asset.pdf").exists());
 }
 
 #[test]
@@ -2470,9 +2472,10 @@ fn vault_with_an_asset_beside_its_note(root: &Path) -> String {
     body.to_string()
 }
 
-/// Resolve a note's asset reference the way a Markdown renderer would, so a
-/// test asserts the link still points at a real file rather than just matching
-/// the string a particular implementation happens to emit.
+/// Resolve a note's asset reference the way the app does, by the index and then
+/// from the note's own folder, so a test asserts the link still points at a
+/// real file rather than just matching the string a particular implementation
+/// happens to emit.
 fn embedded_asset_resolves_to(root: &Path, note_relative_path: &str, asset_relative_path: &str) {
     let note = root.join(note_relative_path);
     let content = fs::read_to_string(&note).expect("read note for reference check");
@@ -2481,10 +2484,13 @@ fn embedded_asset_resolves_to(root: &Path, note_relative_path: &str, asset_relat
         .and_then(|(_, rest)| rest.split_once(')'))
         .map(|(target, _)| target.to_string())
         .unwrap_or_else(|| panic!("note '{note_relative_path}' has no markdown embed: {content}"));
-    let resolved = note
-        .parent()
-        .expect("note parent")
-        .join(&target)
+    let folder = note_relative_path
+        .rsplit_once('/')
+        .map_or("", |(folder, _)| folder);
+    let index = build(root);
+    let resolved = index
+        .resolve_asset(&target, folder)
+        .map_or_else(|| root.join(folder).join(&target), |path| root.join(path))
         .canonicalize()
         .unwrap_or_else(|error| panic!("embed '{target}' does not resolve: {error}"));
     assert_eq!(
@@ -2568,7 +2574,7 @@ fn a_note_whose_reference_an_earlier_move_rewrote_can_still_be_moved_archived_an
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     let a_body = "# A\n![](image.png)\n";
-    let b_body = "# B\n![](image.png)\n";
+    let b_body = "# B\n![](./image.png)\n";
     fs::create_dir_all(root.join("folder-x")).expect("folder-x");
     fs::write(root.join("folder-x/A.md"), a_body).expect("a");
     fs::write(root.join("folder-x/B.md"), b_body).expect("b");
@@ -3401,7 +3407,8 @@ fn a_travelling_file_is_followed_by_note_and_vault_paths_encoded_or_not() {
     assert_eq!(moved.expect("move").moved_assets, 1);
     assert_eq!(
         fs::read_to_string(tmp.path().join("other/Note.md")).expect("moved note"),
-        "![[my pic.png]] ![](my%20pic.png) ![[my pic.png|9]] ![](my%20pic.png)\n"
+        "![[my pic.png]] ![](my%20pic.png) \
+         ![[other/my pic.png|9]] ![](/other/my%20pic.png)\n"
     );
 
     let tmp = vault();
