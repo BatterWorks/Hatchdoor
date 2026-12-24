@@ -1,5 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Path, PathBuf};
 
 use git2::{Repository, Signature};
@@ -528,9 +529,9 @@ pub fn commit_local(
 }
 
 /// Stage all Vault-subtree drift from an in-memory index seeded at HEAD
-/// and commit if it differs. Afterwards, refresh only that subtree in the
-/// on-disk index so it agrees with the new HEAD; an operator's staging outside
-/// the Vault stays untouched and is never swept into Local history.
+/// and commit if it differs. Afterwards, bring only the committed paths in the
+/// on-disk index up to the new HEAD; what an operator staged, inside the Vault
+/// or outside it, stays staged and is never swept into Local history.
 fn commit_working_tree(
     repo: &Repository,
     config: &GitConfig,
@@ -540,7 +541,6 @@ fn commit_working_tree(
     let mut index = repo.index()?;
     let head_commit = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
     let vault_relative = vault_relative_path(repo, config)?;
-    let preserve_vault_index = has_staged_vault_changes(repo, &vault_relative)?;
     let parent_tree = head_commit
         .as_ref()
         .map(|parent| parent.tree())
@@ -574,13 +574,8 @@ fn commit_working_tree(
         let sig = signature(config)?;
         repo.commit(Some("HEAD"), &sig, &sig, &message(&changed), &tree, &[])?;
     }
-    // `commit` advances HEAD but does not update the index. Refresh precisely
-    // the Vault subtree when it had no existing staging. If an operator did
-    // stage Vault content, retain that index exactly: it may intentionally
-    // differ from both the working tree and the just-created commit.
-    if !preserve_vault_index {
-        refresh_vault_index(repo, &mut index, parent_tree.as_ref(), &tree)?;
-    }
+    // `commit` advances HEAD but does not update the index.
+    refresh_vault_index(repo, &mut index, parent_tree.as_ref(), &tree)?;
     Ok(CommitOutcome {
         committed: true,
         left_out,
@@ -592,8 +587,8 @@ fn commit_working_tree(
 /// index on disk, which a turn must not stage: a sparse checkout took them off
 /// the disk, or their owner keeps edits there that are not for committing.
 /// libgit2 reports the missing ones as deleted all the same (#893). The marks
-/// are carried over, because the merge that may follow writes this index to
-/// disk.
+/// are carried over, so a status read from this index still passes over an
+/// edited one.
 pub(super) fn seed_index(
     index: &mut git2::Index,
     head: Option<&git2::Tree<'_>>,
@@ -614,6 +609,7 @@ fn is_skip_worktree(entry: &git2::IndexEntry) -> bool {
 }
 
 const SKIP_WORKTREE: u16 = git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+const INTENT_TO_ADD: u16 = git2::IndexEntryExtendedFlag::INTENT_TO_ADD.bits();
 
 pub(super) fn skip_worktree_paths(index: &git2::Index) -> BTreeSet<PathBuf> {
     index
@@ -641,19 +637,145 @@ pub(super) fn restore_skip_worktree(
     Ok(())
 }
 
-/// Whether staging `path` would touch a path in `marked`: it is one, or it is
-/// a folder where a marked file belongs or the reverse, which would take the
-/// marked file out of the commit.
-pub(super) fn touches_marked(marked: &BTreeSet<PathBuf>, path: &Path) -> bool {
-    path.ancestors().any(|ancestor| marked.contains(ancestor))
-        || marked
+/// Whether putting `path` in an index would touch one of `files`: it is one, or
+/// it is a folder where one of them belongs or the reverse, which would take
+/// that file out of the index.
+pub(super) fn touches_any(files: &BTreeSet<PathBuf>, path: &Path) -> bool {
+    path.ancestors().any(|ancestor| files.contains(ancestor))
+        || files
             .range::<Path, _>((Bound::Included(path), Bound::Unbounded))
             .next()
             .is_some_and(|next| next.starts_with(path))
 }
 
+/// What was staged at each path: an entry, or `None` for a removal.
+pub(super) type Staging = BTreeMap<PathBuf, Option<git2::IndexEntry>>;
+
+/// Everything `index` holds otherwise than `tree`: what an operator staged, when
+/// `tree` is the commit the index was last brought up to. Compared entry by
+/// entry, because libgit2's own diff and status leave out a new file marked
+/// `assume-unchanged`, and a merge would then commit it (#894).
+///
+/// A file edited again in the second it was staged can look unchanged by its
+/// time and size. Git tells by the index being no newer than the file, which
+/// ends once a turn writes the index again, so such an entry comes back without
+/// its size, as Git itself marks it.
+pub(super) fn staging(
+    index: &git2::Index,
+    tree: Option<&git2::Tree<'_>>,
+) -> Result<Staging, git2::Error> {
+    let mut committed = git2::Index::new()?;
+    if let Some(tree) = tree {
+        committed.read_tree(tree)?;
+    }
+    let mut committed = committed
+        .iter()
+        .map(|entry| (entry.path, (entry.id, git_mode(entry.mode))))
+        .collect::<BTreeMap<_, _>>();
+    let written = index
+        .path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map_or(0, |metadata| metadata.mtime());
+    let mut staged = Staging::new();
+    for mut entry in index.iter() {
+        if committed.remove(&entry.path) != Some((entry.id, git_mode(entry.mode))) {
+            let path = super::path_from_bytes(&entry.path).to_path_buf();
+            if i64::from(entry.mtime.seconds()) >= written {
+                entry.file_size = 0;
+            }
+            staged.insert(path, Some(entry));
+        }
+    }
+    staged.extend(
+        committed
+            .into_keys()
+            .map(|path| (super::path_from_bytes(&path).to_path_buf(), None)),
+    );
+    Ok(staged)
+}
+
+/// `mode` as an index records it. Trees written by very old tools hold others,
+/// such as `100664`.
+fn git_mode(mode: u32) -> u32 {
+    match mode {
+        0o100_000..=0o107_777 if mode & 0o100 != 0 => 0o100_755,
+        0o100_000..=0o107_777 => 0o100_644,
+        _ => mode,
+    }
+}
+
+/// Whether `entry` was made by `git add -N`, which announces a path and stages
+/// no content.
+pub(super) fn is_only_announced(entry: &git2::IndexEntry) -> bool {
+    entry.flags_extended & INTENT_TO_ADD != 0
+}
+
+/// An index entry that says nothing about the file on disk, so that Git reads
+/// the file to compare it.
+pub(super) fn index_entry(path: &Path, id: git2::Oid, mode: u32) -> git2::IndexEntry {
+    git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode,
+        uid: 0,
+        gid: 0,
+        file_size: 0,
+        id,
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_os_str().as_bytes().to_vec(),
+    }
+}
+
+/// Make `index` hold each of `entries` at its path, or nothing there. Every
+/// removal comes first: on a checkout that ignores letter case, removing the old
+/// name of a renamed note would take out the new one too. libgit2 also keeps
+/// what lies under a folder when a file takes the folder's place, and Git takes
+/// that for a broken index.
+pub(super) fn set_entries<'a>(
+    index: &mut git2::Index,
+    entries: impl Iterator<Item = (&'a PathBuf, &'a Option<git2::IndexEntry>)> + Clone,
+) -> Result<(), git2::Error> {
+    for (path, _) in entries.clone().filter(|(_, entry)| entry.is_none()) {
+        index.remove_path(path)?;
+    }
+    for (path, entry) in entries {
+        if let Some(entry) = entry {
+            index.remove_dir(path, 0)?;
+            index.add(entry)?;
+        }
+    }
+    Ok(())
+}
+
+/// Make `change` to the index as it is on disk and write it out, waiting up to
+/// two seconds for another Git process to let go of it. An editor's `git status`
+/// locks it for an instant right after files change, and an index left unwritten
+/// loses what an operator staged (#894). It is read again before every try,
+/// since that process may have written it.
+pub(super) fn update_index(
+    index: &mut git2::Index,
+    change: impl Fn(&mut git2::Index) -> Result<(), git2::Error>,
+) -> Result<(), git2::Error> {
+    let mut waits_left = 40;
+    loop {
+        index.read(true)?;
+        change(index)?;
+        match index.write() {
+            Err(error) if error.code() == git2::ErrorCode::Locked && waits_left > 0 => {
+                waits_left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            written => return written,
+        }
+    }
+}
+
 /// Bring the index on disk up to the commit just built in `index`, touching
-/// only the paths that differ between its parent and it.
+/// only the paths that differ between its parent and it, and leave `index` as
+/// it is on disk.
 ///
 /// A repository hands out one shared index, so the HEAD-seeded one a commit
 /// was built in is not the operator's: writing it back would drop whatever
@@ -663,6 +785,12 @@ pub(super) fn touches_marked(marked: &BTreeSet<PathBuf>, path: &Path) -> bool {
 /// as an ordinary unstaged change. The paths come from the two trees, which
 /// name them as the index does even when the Vault folder is a submodule and
 /// so a single entry itself.
+///
+/// A path the operator staged keeps its staged version, which may differ from
+/// both the working tree and the commit. The other paths are still brought up:
+/// left behind, they would read as staged back to their old version, and no
+/// later turn could tell them from real staging (#894). `git add -N` only
+/// announces a path and stages no content, so the commit replaces it.
 pub(super) fn refresh_vault_index(
     repo: &Repository,
     index: &mut git2::Index,
@@ -675,15 +803,21 @@ pub(super) fn refresh_vault_index(
         .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
         .flatten()
         .map(|path| (path.to_path_buf(), index.get_path(path, 0)))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    index.read(true)?;
-    for (path, entry) in entries {
-        match entry {
-            Some(entry) => index.add(&entry)?,
-            None => index.remove_path(&path)?,
-        }
-    }
-    index.write()
+        .collect::<Staging>();
+    update_index(index, |index| {
+        let mut staged = staging(index, parent)?;
+        staged.retain(|_, entry| !entry.as_ref().is_some_and(is_only_announced));
+        let entries_kept = staged
+            .iter()
+            .filter(|(_, entry)| entry.is_some())
+            .map(|(path, _)| path.clone())
+            .collect::<BTreeSet<_>>();
+        let committed = entries
+            .iter()
+            .filter(|(path, _)| !staged.contains_key(*path) && !touches_any(&entries_kept, path));
+        // The staged ones too, for the sizes [`staging`] took off them.
+        set_entries(index, committed.chain(&staged))
+    })
 }
 
 /// Refuse to commit a checkout that is part-way through a merge, rebase,
@@ -740,31 +874,13 @@ fn vault_relative_path(repo: &Repository, config: &GitConfig) -> Result<PathBuf,
     Ok(relative.to_path_buf())
 }
 
-fn has_staged_vault_changes(repo: &Repository, vault_relative: &Path) -> Result<bool, GitError> {
-    let statuses = repo.statuses(None)?;
-    let staged = git2::Status::INDEX_NEW
-        | git2::Status::INDEX_MODIFIED
-        | git2::Status::INDEX_DELETED
-        | git2::Status::INDEX_RENAMED
-        | git2::Status::INDEX_TYPECHANGE;
-    statuses.iter().try_fold(false, |found, entry| {
-        if found {
-            return Ok(true);
-        }
-        Ok(
-            super::status_bytes_in_vault(entry.path_bytes(), vault_relative)
-                && entry.status().intersects(staged),
-        )
-    })
-}
-
 /// Add or remove exactly the changed, non-ignored paths reported by Git inside
 /// the configured Vault. Working from status entries rather than a pathspec
 /// keeps special characters in the Vault directory literal. Returns the paths
 /// it staged, relative to the Vault root, and the changed paths inside the
 /// Vault it left out because their names are not valid UTF-8, escaped and
-/// relative to the repository (#638). A path that
-/// [`touches_marked`] is no change (#893).
+/// relative to the repository (#638). A path that touches
+/// one of the `marked` files ([`touches_any`]) is no change (#893).
 fn stage_vault_drift(
     repo: &Repository,
     index: &mut git2::Index,
@@ -781,7 +897,7 @@ fn stage_vault_drift(
     let mut left_out = Vec::new();
     for entry in repo.statuses(Some(&mut options))?.iter() {
         if !super::status_bytes_in_vault(entry.path_bytes(), vault_relative)
-            || touches_marked(marked, super::path_from_bytes(entry.path_bytes()))
+            || touches_any(marked, super::path_from_bytes(entry.path_bytes()))
         {
             continue;
         }
@@ -1392,13 +1508,15 @@ mod tests {
             author_email: "test@example.invalid".to_string(),
         };
 
-        commit_local(&config, &[], |_| "local Vault history".to_string())
-            .expect("commit working tree");
+        for text in ["first", "second"] {
+            fs::write(config.vault_path.join("other.md"), text).expect("another note");
+            commit_local(&config, &[], |_| "local Vault history".to_string())
+                .expect("commit working tree");
+        }
 
         let head = repo.head().expect("head").peel_to_commit().expect("commit");
-        let committed = head
-            .tree()
-            .expect("tree")
+        let tree = head.tree().expect("tree");
+        let committed = tree
             .get_path(Path::new("notes/inside.md"))
             .expect("committed note")
             .to_object(&repo)
@@ -1407,6 +1525,18 @@ mod tests {
             .expect("note blob");
         assert_eq!(committed.content(), b"working tree content");
         let repo = Repository::open(root.path()).expect("reopen repository");
+        let index = repo.index().expect("operator index after the turn");
+        let staged = repo
+            .diff_tree_to_index(Some(&tree), Some(&index), None)
+            .expect("staged changes");
+        assert_eq!(
+            staged
+                .deltas()
+                .map(|delta| delta.new_file().path().expect("path").to_path_buf())
+                .collect::<Vec<_>>(),
+            [PathBuf::from("notes/inside.md")],
+            "a note committed beside it is not left staged as its old version (#894)"
+        );
         let staged = repo
             .index()
             .expect("operator index after the turn")
