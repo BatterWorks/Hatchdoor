@@ -1517,10 +1517,11 @@ describe("Settings that did not load (#845)", () => {
   it("brings the reason into view on a phone, where the index stacks above it", async () => {
     const scrollIntoView = vi.fn();
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
-    vi.stubGlobal("requestAnimationFrame", (run: () => void) => {
+    const requestFrame = vi.fn((run: () => void) => {
       run();
       return 0;
     });
+    vi.stubGlobal("requestAnimationFrame", requestFrame);
     const original = Element.prototype.scrollIntoView;
     Element.prototype.scrollIntoView = scrollIntoView;
     try {
@@ -1528,8 +1529,11 @@ describe("Settings that did not load (#845)", () => {
         throw new TypeError("Failed to fetch");
       });
       renderSettingsPage();
-      await screen.findByText(AWAY);
-      expect(scrollIntoView).toHaveBeenCalled();
+      // The page scrolls just after it draws the reason, so wait for the
+      // scroll: on a busy machine the reason alone can come first (#876).
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+      // The first of the page's two scrolls, not the late one alone.
+      expect(requestFrame).toHaveBeenCalled();
       expect(scrollIntoView.mock.contexts[0]).toContainElement(
         screen.getByText(AWAY),
       );
