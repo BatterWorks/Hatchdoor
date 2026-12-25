@@ -42,6 +42,7 @@ import {
   highlightSpecialChars,
   keymap,
   placeholder,
+  tooltips,
 } from "@codemirror/view";
 import {
   atomicEditorTheme,
@@ -96,8 +97,9 @@ export type LiveEditorHandle = {
   /** The 1-based body line at the top of the pane, or null before the
    * editor exists. */
   topLine: () => number | null;
-  /** Centre the n-th search hit. `currentHit` is what marks it. */
-  scrollToHit: (index: number) => void;
+  /** Centre the n-th search hit, and whether there is one. `currentHit` is
+   * what marks it. */
+  scrollToHit: (index: number) => boolean;
   /** Where the reader is, by the note's text (#855). */
   place: () => EditorPlace | null;
   /** Back to a place. Cheap when already there, so it can be asked again
@@ -367,6 +369,16 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             callouts,
             highlightColours,
             propsRef.current.touch ? [] : selectionToolbar,
+            // The top bar lies over the editor while something is open, so a
+            // toolbar for the pane's first line goes under the line (#972).
+            tooltips({
+              tooltipSpace: (v) => ({
+                top: Math.max(0, paneOf(v)?.getBoundingClientRect().top ?? 0),
+                left: 0,
+                bottom: document.documentElement.clientHeight,
+                right: document.documentElement.clientWidth,
+              }),
+            }),
             searchHighlight,
             tableSearchHits,
             // An empty note said nothing about being a place to type (#844).
@@ -527,7 +539,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
           const view = viewRef.current;
           const hit = view && searchHits(view.state)[index];
           if (!hit) {
-            return;
+            return false;
           }
           // Stepping is reading. The caret comes along, to the start of the
           // line, because a link it was left in stays raw.
@@ -537,6 +549,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             effects: EditorView.scrollIntoView(hit.from, { y: "center" }),
           });
           centreTableHit(view, hit);
+          return true;
         },
         place: () => viewRef.current && readPlace(viewRef.current),
         returnTo: (place) => {

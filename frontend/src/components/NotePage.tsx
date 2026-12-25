@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type Ref,
+  type RefObject,
 } from "react";
 
 import ReactMarkdown from "react-markdown";
@@ -296,6 +297,7 @@ export function NotePage({
   vaults,
   noteWidth = DEFAULT_NOTE_WIDTH,
   placeRef,
+  landedEntriesRef,
 }: {
   onActiveNoteChange: (meta: ActiveNoteMeta | null) => void;
   /** The open note's headings as the table of contents lists them (#530),
@@ -336,6 +338,10 @@ export function NotePage({
   noteWidth?: NoteWidth;
   /** Where the reader is in the live editor, for Back and Forward (#855). */
   placeRef?: Ref<NotePlaceHandle>;
+  /** The history entries whose search has had its landing, kept by the shell
+   * because this page goes away between notes. Coming back to one of them is
+   * a return, which gives the reader's place and lands nowhere (#972). */
+  landedEntriesRef?: RefObject<Set<string>>;
 }) {
   const params = useParams<{ vaultId: string; slug: string }>();
   const location = useLocation();
@@ -1926,6 +1932,29 @@ export function NotePage({
   // One arrival from a search: a visit to a note, and what was looked for.
   const searchArrival = JSON.stringify([noteKey, searchQuery, matchHeading]);
   const landedArrivalRef = useRef<string | null>(null);
+  // The editor's own landing, apart: whether the note can be written is known
+  // after the note is, so it can show in the other view for a moment, and the
+  // view it settles in still has to land.
+  const editorLandedArrivalRef = useRef<string | null>(null);
+  // Answered once per arrival, since landing in one view marks the entry
+  // before the other view may ask.
+  const returnRef = useRef({ arrival: "", isReturn: false });
+  const isReturn = useCallback(() => {
+    if (returnRef.current.arrival !== searchArrival) {
+      returnRef.current = {
+        arrival: searchArrival,
+        isReturn: landedEntriesRef?.current.has(location.key) === true,
+      };
+    }
+    return returnRef.current.isReturn;
+  }, [landedEntriesRef, location.key, searchArrival]);
+  const jumpToMatchHeading = useCallback(() => {
+    if (matchHeading) {
+      const parts = matchHeading.split(" > ");
+      const lastSegment = parts[parts.length - 1] ?? matchHeading;
+      jumpToHeadingWithTail(slugifyHeading(lastSegment));
+    }
+  }, [matchHeading, jumpToHeadingWithTail]);
 
   // Jumping to the first hit is a landing gesture: it runs once per arrival,
   // never again on a later recount, which would throw the reader back to the
@@ -1945,12 +1974,14 @@ export function NotePage({
       return;
     }
     landedArrivalRef.current = searchArrival;
+    if (isReturn()) {
+      return;
+    }
+    landedEntriesRef?.current.add(location.key);
     if (hits.length > 0) {
       scrollElementIntoView(hits[0], { block: "center", inline: "nearest" });
-    } else if (matchHeading) {
-      const parts = matchHeading.split(" > ");
-      const lastSegment = parts[parts.length - 1] ?? matchHeading;
-      jumpToHeadingWithTail(slugifyHeading(lastSegment));
+    } else {
+      jumpToMatchHeading();
     }
   }, [
     readingBody,
@@ -1958,8 +1989,10 @@ export function NotePage({
     settling,
     searchArrival,
     noteKey,
-    matchHeading,
-    jumpToHeadingWithTail,
+    isReturn,
+    jumpToMatchHeading,
+    landedEntriesRef,
+    location.key,
   ]);
 
   // Parts of the body draw themselves again without the page: a note embed
@@ -2030,6 +2063,78 @@ export function NotePage({
     lastHashJumpRef.current = hashJumpKey;
     jumpToHeadingWithTail(hashTarget);
   });
+
+  // The same landing in the editor (#972). On every commit, and in a passive
+  // effect, because the editor counts its matches in one of its own, which
+  // runs before this one; a count of none causes no render to wait for.
+  useEffect(() => {
+    if (
+      !liveEditorRef.current ||
+      noteLoadedForRef.current !== noteKey ||
+      editorLandedArrivalRef.current === searchArrival
+    ) {
+      return;
+    }
+    editorLandedArrivalRef.current = searchArrival;
+    if (
+      isReturn() ||
+      !(searchQuery || matchHeading) ||
+      // Another jump has its own place: the address names a heading, or the
+      // reader comes out of Source at the line they were editing.
+      headingLinesRef.current.has(hashTarget) ||
+      returnToLineRef.current !== null
+    ) {
+      return;
+    }
+    landedEntriesRef?.current.add(location.key);
+    // After React's development-only second mount, which builds the editor
+    // anew and would lose the scroll.
+    window.requestAnimationFrame(() => {
+      if (
+        currentNoteKeyRef.current === noteKey &&
+        editorLandedArrivalRef.current === searchArrival &&
+        !liveEditorRef.current?.scrollToHit(0)
+      ) {
+        jumpToMatchHeading();
+      }
+    });
+  });
+
+  // From the reader's first move after a landing their place is their own, and
+  // the other view has nothing left to do for this arrival. That holds for the
+  // buttons that change the view, and for write access that comes back minutes
+  // later. Capture: the editor keeps some of its presses to itself.
+  useEffect(() => {
+    const settle = () => {
+      if (
+        landedArrivalRef.current === searchArrival ||
+        editorLandedArrivalRef.current === searchArrival
+      ) {
+        landedArrivalRef.current = searchArrival;
+        editorLandedArrivalRef.current = searchArrival;
+      }
+    };
+    const moves = ["wheel", "touchstart", "pointerdown", "keydown", "click"];
+    for (const move of moves) {
+      window.addEventListener(move, settle, { capture: true, passive: true });
+    }
+    return () => {
+      for (const move of moves) {
+        window.removeEventListener(move, settle, { capture: true });
+      }
+    };
+  }, [searchArrival]);
+
+  // The same result picked again is a new history entry with nothing left to
+  // land, and coming back to it is a return like any other.
+  useEffect(() => {
+    if (
+      landedArrivalRef.current === searchArrival ||
+      editorLandedArrivalRef.current === searchArrival
+    ) {
+      landedEntriesRef?.current.add(location.key);
+    }
+  }, [landedEntriesRef, location.key, searchArrival]);
 
   // Leaving the entry forgets its jump. The page outlives the visit, so
   // coming Back to a section's address found its jump already spent and
@@ -2677,12 +2782,7 @@ export function NotePage({
                     <UiButton
                       className="close-note note-view-toggle"
                       aria-pressed={readingView}
-                      onClick={() => {
-                        // The arrival was in Editing. Changing the view is
-                        // not another one, so it keeps the reader's place.
-                        landedArrivalRef.current = searchArrival;
-                        chooseReadingView(true);
-                      }}
+                      onClick={() => chooseReadingView(true)}
                     >
                       Reading
                     </UiButton>

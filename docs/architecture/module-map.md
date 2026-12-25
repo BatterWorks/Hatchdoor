@@ -4968,9 +4968,11 @@ button opens a three-option menu (System, Light, Dark) through `useTheme`'s
 `cycleTheme` stays for callers without a menu. Below 920px both menus are
 sheets over the scope sheet's `.scope-sheet-backdrop`, which closes them on
 the click rather than the pointerdown, so the tap reaches nothing on the page
-(#856). Below 920px, while a sheet, Search or a dialog is open, `topbar.css`
-isolates `.live-editor`, so CodeMirror's find bar and tooltips and the keyboard bar stay
-under it (#888). A chosen theme sets the
+(#856). While a sheet, Search, a dialog or one of the two menus is open, at any
+width, `topbar.css` isolates `.live-editor`, so CodeMirror's find bar and
+tooltips and the keyboard bar stay under it (#888, #972); under Help, which
+leaves the note in use beside it, it gives `.live-editor-host` an order below
+the top bar's instead. A chosen theme sets the
 browser bar from `--bg` in the computed style, in one `theme-color` tag put
 in front of the build's two; auto removes it (#648). An item of the "…" menu
 hands focus back to the menu's button before it acts, so a dialog it opens
@@ -6242,7 +6244,8 @@ always on a read-only or demo Vault; headings and search hits are scrolled to
 through the editor's handle when it is mounted; Reading's matches are counted
 again whenever its body comes on screen or any part of it is drawn afresh, the bar shows the
 count of the view on screen, and the landing on the first match runs once per
-arrival, never on a recount or a change of view, #884), the Vault-free `createManualMarkdownComponents`
+arrival, in either view, never on a recount, an edit or a change of view, #884,
+#972), the Vault-free `createManualMarkdownComponents`
 (#417: the same callouts, code, tables and headings, a `base` block shown as
 its source, no Vault endpoint, and links left to the caller's `renderLink`),
 consumed by the Help reader, the paragraph marker `CalloutOrQuote` uses to
@@ -6311,6 +6314,12 @@ Reading, in Source or after a failed read. It also owns which match of a search
 the reader is on, handed to the live editor as `currentHit` and marked by
 the page itself in Reading: it stays while the text changes and over a change of
 view, as a number within that view's count, and starts over on arrival (#884).
+Its `landedEntriesRef` prop is a set the shell keeps of the history entries whose
+search has had its landing: coming back to one is a return, so the page does not
+land again and the shell gives the place back (#972). A new entry in the same
+note, as when a result is picked again, starts with the place of the one before
+it, which was the top if it never scrolled. The reader's first press, key or scroll after a landing ends the arrival
+for both views.
 
 `NotePage` takes the Layout setting's `noteWidth` (#698) from the shell and
 renders it as `data-note-width` on `.note-page-layout`; `styles/note-content.css`
@@ -6529,7 +6538,8 @@ wikilink extensions; `LiveEditor` is uncontrolled and reconciles `value` only
 when it differs from its document, reports every change through `onChange`
 for the idle flush and the draft and the document through `onCommit` on blur
 or Escape, exposes `scrollToLine`/`scrollToHit`/`focus`/`blur` through its
-handle (`scrollToHit` moves the caret to the match's line and selects nothing;
+handle (`scrollToHit` moves the caret to the match's line, selects nothing and
+answers whether there was a match (#972);
 the `currentHit` prop marks the current match with `.active-hit`, and
 `searchHighlight.ts` marks a whole link, once, when a match is in a part of it
 that is not drawn, #855), gives its place as a line, its text and its distance from
@@ -6538,7 +6548,8 @@ hands the shell through `placeRef`, and owns the `[[` completion in the Vault's 
 both from one completion source listed ahead of the inline preview, so that
 Enter reaches an open list first (#855),
 the desktop-only selection toolbar (marks, then heading, bullet and to-do for
-the line; held down while the find bar is open), the touch keyboard bar,
+the line; held down while the find bar is open, and under its line where the
+pane, which bounds every tooltip, has no room over it, #972), the touch keyboard bar,
 CodeMirror's find and replace bar on `Ctrl+F` with Hatchdoor's wording set
 through `EditorState.phrases`, the image widgets
 under their lines, paste/drop attachment uploads and the `?q=` highlight;
@@ -7300,9 +7311,11 @@ owns (#530): the theme menu (`.theme-menu*`), the phone meta row and its
 "On this page" chip and heading sheet (`.topbar-meta-row`, `.topbar-toc-*`,
 `.toc-sheet-*`). They are the Application shell's, rendered by
 `app/AppTopbar.tsx`, and touch no feature. The one exception is the rule that
-isolates the note editor's `.live-editor` root under an open sheet, Search or
-dialog (#888): it holds only while everything the editor floats stays inside
-that root.
+isolates the note editor's `.live-editor` root under an open sheet, drawer,
+Search, dialog or top bar menu (#888, #972), with the two beside it that order the
+editor under Help and lower a table's right-click menu, which the editor
+library hangs from the page's body, while any of these is open: the first two hold only while everything
+else the editor floats stays inside that root.
 
 **Coordination rule:** a feature work packet should prefer its owned stylesheet.
 Changes to shared selectors, tokens, or responsive rules must name affected
