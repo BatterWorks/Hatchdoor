@@ -8,33 +8,36 @@
 # than that, so the script stops itself first and the session compiles the rest.
 #
 # The compile must match the test line of `just check` (justfile), features
-# included, or the session cannot reuse it. Nothing here may need a secret.
+# included, or the session cannot reuse it; scripts/cloud-prepare.test.mjs
+# holds the two equal. Nothing here may need a secret.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
-# Seconds after the start at which the compile is stopped.
+# Seconds after the start at which whatever still runs is stopped.
 deadline=185
 status=0
 
-# Runs one build step in what is left of the time.
-build() {
-  local left=$((deadline - SECONDS))
-  [ "$left" -gt 0 ] || return 0
-  timeout -k 5 "$left" "$@"
-  local code=$?
+# Runs a command in what is left of the time and says how it ended.
+within_deadline() {
+  local left=$((deadline - SECONDS)) code=124
+  if [ "$left" -gt 0 ]; then
+    timeout -k 5 "$left" "$@"
+    code=$?
+  fi
   echo "${SECONDS}s: $* exit=$code (124 is the time limit)"
-  [ "$code" -eq 0 ] || [ "$code" -eq 124 ] || status=1
+  return "$code"
 }
 
-(cd frontend && npm ci --no-audit --no-fund) &
+# A half-installed node_modules would look installed to a session.
+(cd frontend && { within_deadline npm ci --no-audit --no-fund || { rm -rf node_modules; exit 1; }; }) &
 npm=$!
-cargo fetch --locked || status=1
+within_deadline cargo fetch --locked || status=1
 wait "$npm" || status=1
-echo "${SECONDS}s: downloads done"
 
 # OpenSSL's C code is one step of about a minute that other libraries wait for.
 # Cargo starts it late when left alone, and a step cut short is lost.
-build cargo build --locked -p openssl-sys
-build cargo test --locked --all --features eval --no-run
+within_deadline cargo build --locked -p openssl-sys || status=1
+# Reaching the time limit here is expected.
+within_deadline cargo test --locked --all --features eval --no-run || [ $? -eq 124 ] || status=1
 
 exit "$status"
