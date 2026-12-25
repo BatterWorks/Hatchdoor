@@ -36,6 +36,9 @@ function highlightFor(name: HitName): Highlight {
   return highlight;
 }
 
+/** What a reader does that ends the hold on a match. */
+const READER_ACTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
 const MARKDOWN_LINK = "cm-atomic-link-wrap";
 
 /** Whether a link in a cell shows as written: a Markdown link while the caret
@@ -94,6 +97,8 @@ function rangesDrawnFor(
  * Bring a match in a drawn table to the middle of the pane (#971). The editor
  * takes a whole table for one place, so its own scrolling ends at the table's
  * edge. Call it after asking for that. Does nothing for a match elsewhere.
+ * Pictures in the rows above load once they are near and push the match away,
+ * so it is held there for two seconds, or until the reader does something.
  */
 export function centreTableHit(view: EditorView, hit: SearchHit): void {
   // Asking for a place on screen has the editor do the scrolling it was asked
@@ -116,23 +121,51 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
     hit.from - line.from,
     hit.to - line.from,
   );
-  // A match that does not show, such as a picture's path, has no size. Its
-  // cell stands in for it, and the row for a cell the header has no column for.
-  const rect =
-    cell?.ranges
-      .map((range) => range.getBoundingClientRect())
-      .find(({ width }) => width > 0) ??
-    (cell?.source.parentElement ?? tr).getBoundingClientRect();
-  const paneRect = pane.getBoundingClientRect();
-  pane.scrollTop +=
-    rect.top + rect.height / 2 - (paneRect.top + paneRect.height / 2);
-  // A wide table scrolls sideways on its own.
   const wrap = tr.closest(".cm-atomic-table")!;
-  const wrapRect = wrap.getBoundingClientRect();
-  if (rect.left < wrapRect.left || rect.right > wrapRect.right) {
-    wrap.scrollLeft +=
-      rect.left + rect.width / 2 - (wrapRect.left + wrapRect.width / 2);
+  const centre = () => {
+    // A match that does not show, such as a picture's path, has no size. Its
+    // cell stands in for it, and the row for a cell the header has no column
+    // for.
+    const rect =
+      cell?.ranges
+        .map((range) => range.getBoundingClientRect())
+        .find(({ width }) => width > 0) ??
+      (cell?.source.parentElement ?? tr).getBoundingClientRect();
+    const paneRect = pane.getBoundingClientRect();
+    const drift =
+      rect.top + rect.height / 2 - (paneRect.top + paneRect.height / 2);
+    if (Math.abs(drift) > 1) {
+      pane.scrollTop += drift;
+    }
+    // A wide table scrolls sideways on its own.
+    const wrapRect = wrap.getBoundingClientRect();
+    if (rect.left < wrapRect.left || rect.right > wrapRect.right) {
+      wrap.scrollLeft +=
+        rect.left + rect.width / 2 - (wrapRect.left + wrapRect.width / 2);
+    }
+  };
+  centre();
+
+  const deadline = performance.now() + 2000;
+  let frame = 0;
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    for (const type of READER_ACTS) {
+      window.removeEventListener(type, stop, true);
+    }
+  };
+  const hold = () => {
+    if (performance.now() > deadline || !tr.isConnected) {
+      stop();
+      return;
+    }
+    centre();
+    frame = requestAnimationFrame(hold);
+  };
+  for (const type of READER_ACTS) {
+    window.addEventListener(type, stop, { capture: true, passive: true });
   }
+  frame = requestAnimationFrame(hold);
 }
 
 export const tableSearchHits: Extension = ViewPlugin.fromClass(

@@ -6,8 +6,8 @@ import { EditorView } from "@codemirror/view";
 
 import { LiveEditor } from "./LiveEditor";
 
-async function mount(written: string) {
-  const value = `| a | b |\n| - | - |\n| ${written} | alone |\n`;
+async function mount(written: string, after = "") {
+  const value = `| a | b |\n| - | - |\n| ${written} | alone |\n${after}`;
   const element = (settledFor: string, root: string) => (
     <MemoryRouter>
       <LiveEditor
@@ -77,13 +77,19 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     ["linked [![alt](pic.png)](https://a.example) here", "linked  here"],
     ["`![](pic.png)` as code", "`![](pic.png)` as code"],
     ["[![a](pic.png) caption](https://a.example)", "caption"],
+    ["[![a](pic.png) see `x[0]`](https://a.example/b(c(d)))", "see `x[0]`"],
+    // No links, so their words are text. The widget takes the first bracket
+    // for a link's all the same, and hides it.
+    ["[![a](pic.png)](taken in May)", "](taken in May)"],
+    ["[![a](pic.png)][draft]", "][draft]"],
+    ["\\[![a](pic.png)\\](see)", "[](see)"],
     ["[site](https://a.example)![the alt](pic.png)", "site"],
   ])("shows the text of %s", async (written, expected) => {
     const { source } = await mount(written);
     expect(shown(source())).toBe(expected);
     expect(hasText(source())).toBe(true);
     // The cell still reads back as what is written.
-    expect(source().textContent).toBe(written.replace("\\", ""));
+    expect(source().textContent).toBe(written.replaceAll("\\", ""));
   });
 
   it.each([
@@ -94,11 +100,25 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     "[![alt](pic.png)](https://a.example)",
     '[![alt](pic.png)](https://a.example "Title")',
     "[![](pic.png)](https://a.example/Foo_(bar))",
-    "[![](pic.png)][ref]",
+    '[![](pic.png)](https://a.example "smile :)")',
     "![a](pic_(1).png)",
   ])("shows no Markdown for %s", async (written) => {
     const { source } = await mount(written);
     expect(hasText(source())).toBe(false);
+  });
+
+  it("hides a link by reference around a picture", async () => {
+    const { source } = await mount(
+      "[![](pic.png)][My Ref]",
+      "\n[my ref]: https://a.example\n",
+    );
+    expect(hasText(source())).toBe(false);
+  });
+
+  it("is not held up by a row of pictures in an open bracket", async () => {
+    const row = "![a](x.png) ".repeat(40);
+    const { source } = await mount(`[${row}]`);
+    expect(shown(source()).replace(/\s/g, "")).toBe("]");
   });
 
   it("leaves no link arrow behind, and keeps that of a link beside it", async () => {

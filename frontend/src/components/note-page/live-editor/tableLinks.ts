@@ -22,20 +22,6 @@ export const LINK_TEXT_CLASS = `${LINK_CLASS}-text`;
 const WIKILINK = /(?<!!)\[\[([^\]\r\n]+)\]\]/g;
 const CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
 
-/** The matches of `pattern` in a cell's text that are not written as code. */
-export function matchesOutsideCode(
-  text: string,
-  pattern: RegExp,
-): RegExpExecArray[] {
-  const code = [...text.matchAll(CODE_SPAN)];
-  return [...text.matchAll(pattern)].filter(
-    ({ index }) =>
-      !code.some(
-        (match) => index > match.index && index < match.index + match[0].length,
-      ),
-  );
-}
-
 type CellLink = {
   /** As written, brackets included. */
   source: string;
@@ -155,17 +141,26 @@ export function tableLinks(options: {
         }
         const text = source.textContent ?? "";
         const raw = source.parentElement?.dataset.raw ?? "";
+        const code = [...text.matchAll(CODE_SPAN)];
         // From the last one back, so that each cut leaves the rest in place.
-        for (const { 0: written, index } of matchesOutsideCode(
-          text,
-          WIKILINK,
-        ).reverse()) {
+        for (const { 0: written, index } of [
+          ...text.matchAll(WIKILINK),
+        ].reverse()) {
           const link = readLink(written);
+          const inCode = code.some(
+            (match) =>
+              index > match.index && index < match.index + match[0].length,
+          );
           // A link to a file stays as written, as it does in a paragraph.
           // `\[\[Note\]\]` shows brackets, and is no link.
           const escaped =
             escapedAt(raw, text, index) || escapedAt(raw, text, index + 1);
-          if (escaped || !link.target || (!link.alias && isFile(link.target))) {
+          if (
+            inCode ||
+            escaped ||
+            !link.target ||
+            (!link.alias && isFile(link.target))
+          ) {
             continue;
           }
           const range = rangeIn(source, index, index + written.length);

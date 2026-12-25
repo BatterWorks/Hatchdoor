@@ -11,29 +11,22 @@
 // The widget also asks for a picture by its path as written, which is no
 // address of the app's, so the same pass gives it the one the page resolves.
 
+import { markdownLanguage } from "@codemirror/lang-markdown";
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
+import type { SyntaxNode } from "@lezer/common";
 
 import { assetsResolved, type ResolveAssetSrc } from "./imageWidgets";
 import { linkDestination } from "./missingNoteLinks";
 import { CELL_SOURCE, drawnParts } from "./tableCells";
-import { isTypedIn, matchesOutsideCode, rangeIn } from "./tableLinks";
+import { isTypedIn, rangeIn } from "./tableLinks";
 
 const PICTURE_CLASS = "live-editor-cell-picture";
 /** On the source of a cell that has text as well as a picture. */
 const BESIDE_CLASS = "live-editor-cell-beside-picture";
 const CELL_IMAGE = "img.cm-atomic-table-cell-image";
-/** An address, with parentheses in it as long as they come in pairs. The
- * widget stops at the first `)`, so what it took is the second choice. */
-const ADDRESS = /(?:[^\s()"']|\([^\s()]*\))+|[^\s)"']+/.source;
-/** A picture wherever the widget finds one, with its path. */
-const IMAGE = `!\\[[^\\]]*\\]\\((${ADDRESS})(?:\\s+["'][^)]*["'])?\\)`;
-const PICTURE = new RegExp(IMAGE, "g");
-/** A link around a picture, with what stands between its brackets. */
-const PICTURE_LINK = new RegExp(
-  `\\[((?:[^\\[\\]\\n]|${IMAGE})*)\\](?:\\((?:[^()\\n]|\\([^()\\n]*\\))*\\)|\\[[^\\]\\n]*\\])`,
-  "g",
-);
+/** A picture as the widget finds one, with its path up to the first `)`. */
+const PICTURE = /!\[[^\]]*\]\(([^\s)"']+)(?:\s+["'][^)]*["'])?\)/g;
 const LINE_BREAK = /<br\s*\/?>/gi;
 
 /** Wrap what `range` holds of each text in it, and take its arrows along. */
@@ -85,34 +78,67 @@ function hasTextBeside(source: HTMLElement): boolean {
   return text.replace(LINE_BREAK, "").trim() !== "";
 }
 
-/** What stands for pictures in a cell's source: each one, and the brackets and
- * the address of a link around one. */
-function picturesIn(raw: string): Array<{ from: number; to: number }> {
-  return [
-    ...matchesOutsideCode(raw, PICTURE).map(({ 0: written, index }) => ({
-      from: index,
-      to: index + written.length,
-    })),
-    ...matchesOutsideCode(raw, PICTURE_LINK).flatMap(
-      ({ 0: written, 1: inside, index }) =>
-        inside.search(PICTURE) < 0
-          ? []
-          : [
-              { from: index, to: index + 1 },
-              {
-                from: index + 1 + inside.length,
-                to: index + written.length,
-              },
-            ],
-    ),
-  ];
+type Picture = {
+  path: string;
+  /** What stands for it in the cell's source: its own Markdown, and the
+   * brackets and the address of a link around it. */
+  parts: Array<{ from: number; to: number }>;
+};
+
+/** The pictures the widget draws for a cell's source, in its order. It looks
+ * for them with a pattern; where each one ends, and what is a link, the
+ * Markdown parser knows. */
+function picturesIn(
+  raw: string,
+  isReference: (label: string) => boolean,
+): Picture[] {
+  const tree = markdownLanguage.parser.parse(raw);
+  return [...raw.matchAll(PICTURE)].map(({ index, 1: found }) => {
+    let node: SyntaxNode | null = tree.resolveInner(index, 1);
+    while (node && !(node.name === "Image" && node.from === index)) {
+      node = node.parent;
+    }
+    if (!node) {
+      // In code, or after a backslash: no picture, though the widget has one.
+      return { path: found, parts: [] };
+    }
+    const url = node.getChildren("URL").pop();
+    const parts = [{ from: node.from, to: node.to }];
+    for (let link = node.parent; link; link = link.parent) {
+      const label = link.getChild("LinkLabel");
+      const close = link.getChildren("LinkMark")[1];
+      if (
+        link.name === "Link" &&
+        close &&
+        (link.getChildren("URL").some(({ from }) => from > close.from) ||
+          (label && isReference(raw.slice(label.from + 1, label.to - 1))))
+      ) {
+        parts.push(
+          { from: link.from, to: link.from + 1 },
+          { from: close.from, to: link.to },
+        );
+      }
+    }
+    return {
+      path: url ? linkDestination(raw.slice(url.from, url.to)) : found,
+      parts,
+    };
+  });
 }
 
-function drawCell(source: HTMLElement, raw: string): void {
+/** Whether the note says where the link label `label` leads. */
+function hasReference(note: string, label: string): boolean {
+  const flat = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+  return [...note.matchAll(/^[ >]*\[([^\]\n]+)\]:/gm)].some(
+    ([, defined]) => flat(defined) === flat(label),
+  );
+}
+
+function drawCell(source: HTMLElement, raw: string, pictures: Picture[]): void {
   if (!source.querySelector(`.${PICTURE_CLASS}`)) {
-    const parts = drawnParts(raw, source.textContent ?? "") ?? [];
-    for (const { from, to } of picturesIn(raw)) {
-      const own = parts.filter(
+    const drawn = drawnParts(raw, source.textContent ?? "") ?? [];
+    for (const { from, to } of pictures.flatMap(({ parts }) => parts)) {
+      const own = drawn.filter(
         ({ sourceFrom, sourceTo }) => sourceFrom < to && sourceTo > from,
       );
       if (own.length > 0) {
@@ -158,18 +184,19 @@ export function tablePictures(resolve: ResolveAssetSrc): Extension {
             continue;
           }
           const raw = cell.dataset.raw ?? "";
-          // The widget draws them in the order they are written.
-          const paths = [...raw.matchAll(PICTURE)].map(([, path]) => path);
+          const pictures = picturesIn(raw, (label) =>
+            hasReference(this.view.state.doc.toString(), label),
+          );
           cell
             .querySelectorAll<HTMLImageElement>(CELL_IMAGE)
             .forEach((img, index) => {
               if (!this.paths.has(img)) {
-                this.paths.set(img, linkDestination(paths[index] ?? ""));
+                this.paths.set(img, pictures[index]?.path ?? "");
                 this.address(img);
               }
             });
           if (!isTypedIn(source)) {
-            drawCell(source, raw);
+            drawCell(source, raw, pictures);
           }
         }
       };

@@ -239,7 +239,7 @@ describe("a search match in a table cell of the live editor (#885)", () => {
 describe("stepping to a match in a table (#971)", () => {
   const ROW = 40;
   /** The table starts this far down the page. */
-  const TABLE_TOP = 1000;
+  let tableTop = 1000;
   const PANE_HEIGHT = 600;
 
   // jsdom lays nothing out. Rows of 40px and characters of 10px stand in for
@@ -253,12 +253,12 @@ describe("stepping to a match in a table (#971)", () => {
       const tr = element.closest("tr");
       const wrap = element.closest<HTMLElement>(".cm-atomic-table");
       if (!tr || !wrap) {
-        return new DOMRect(0, TABLE_TOP - pane.scrollTop, 300, 20);
+        return new DOMRect(0, tableTop - pane.scrollTop, 300, 20);
       }
       const row = [...wrap.querySelectorAll("tr")].indexOf(tr);
       return new DOMRect(
         from * 10 - wrap.scrollLeft,
-        TABLE_TOP + row * ROW - pane.scrollTop,
+        tableTop + row * ROW - pane.scrollTop,
         (to - from) * 10,
         ROW,
       );
@@ -268,7 +268,7 @@ describe("stepping to a match in a table (#971)", () => {
         .spyOn(Element.prototype, "getBoundingClientRect")
         .mockImplementation(function (this: Element) {
           return this.classList.contains("cm-atomic-table")
-            ? new DOMRect(0, TABLE_TOP - pane.scrollTop, 300, 5000)
+            ? new DOMRect(0, tableTop - pane.scrollTop, 300, 5000)
             : rectOf(this, 0, 1);
         }),
       vi
@@ -280,7 +280,7 @@ describe("stepping to a match in a table (#971)", () => {
     return {
       pane,
       middleOf: (row: number) =>
-        TABLE_TOP + row * ROW + ROW / 2 - PANE_HEIGHT / 2,
+        tableTop + row * ROW + ROW / 2 - PANE_HEIGHT / 2,
       restore: () => rects.forEach((rect) => rect.mockRestore()),
     };
   }
@@ -300,7 +300,11 @@ describe("stepping to a match in a table (#971)", () => {
       "",
     ].join("\n");
 
-  async function step(value: string, hit: number) {
+  async function step(
+    value: string,
+    hit: number,
+    then?: (pane: HTMLElement) => Promise<void>,
+  ) {
     const { view } = await mount(value);
     const layout = layOut();
     try {
@@ -308,6 +312,7 @@ describe("stepping to a match in a table (#971)", () => {
       view.dom.parentElement!.replaceWith(layout.pane);
       layout.pane.append(view.dom);
       await act(async () => handle.current!.scrollToHit(hit));
+      await then?.(layout.pane);
       return {
         top: layout.pane.scrollTop,
         left: view.contentDOM.querySelector(".cm-atomic-table")!.scrollLeft,
@@ -315,6 +320,7 @@ describe("stepping to a match in a table (#971)", () => {
       };
     } finally {
       layout.restore();
+      tableTop = 1000;
     }
   }
 
@@ -335,6 +341,20 @@ describe("stepping to a match in a table (#971)", () => {
     // The table shows 300px, and the match runs from 1010 to 1070.
     expect(left).toBeGreaterThanOrEqual(1070 - 300);
     expect(left).toBeLessThanOrEqual(1010);
+  });
+
+  const frames = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+  it("stays there while pictures above it load, until the reader scrolls", async () => {
+    const { top } = await step(rows({ 5: "quokka" }), 0, async (pane) => {
+      tableTop += 300;
+      await frames();
+      expect(pane.scrollTop).toBe(920 + 300);
+      fireEvent.wheel(pane);
+      tableTop += 300;
+      await frames();
+    });
+    expect(top).toBe(920 + 300);
   });
 
   it("does not need the highlight API", async () => {
