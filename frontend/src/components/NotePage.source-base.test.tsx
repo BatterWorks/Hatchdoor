@@ -34,6 +34,8 @@ function serve() {
     content: "As it was.\n",
     hash: "h0",
     away: false,
+    /** The text whose write lands with its answer lost on the way. */
+    loseAnswer: null as string | null,
     writes: [] as string[],
     /** Awaited before a write is applied. */
     beforeWrite: undefined as Promise<void> | undefined,
@@ -70,6 +72,9 @@ function serve() {
       server.hash += "+";
       const content_hash = server.hash;
       await beforeAnswer;
+      if (sent.content === server.loseAnswer) {
+        throw new TypeError("Failed to fetch");
+      }
       return json({
         vault_id: "v",
         ok: true,
@@ -511,6 +516,90 @@ describe("Source and the page's own saves (#990)", () => {
     bump(2);
     await draftPause();
     expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("keeps a draft when Source's save landed unanswered after the page's", async () => {
+    const server = serve();
+    open();
+    const release = hold(server);
+    await type("Mine.\n");
+    press("Source");
+    write("More.\n");
+    press("Save");
+    await settle();
+    server.loseAnswer = "More.\n";
+    await release();
+    await waitFor(() => expect(source().disabled).toBe(false));
+    expect(server.content).toBe("More.\n");
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
+
+  it("keeps a draft of saved text sent again and refused", async () => {
+    const server = serve();
+    open();
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await settle();
+    server.hash = "theirs";
+    await type("Newer.\n", false);
+    await draftPause();
+    await type("Mine.\n", false);
+    // The pause after which autosave sends it.
+    await wait(2100);
+    await screen.findByText(/Edits aren't saving/);
+    act(() => void window.dispatchEvent(new Event("pagehide")));
+    cleanup();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
+
+  it("keeps a draft of saved text once an earlier version is back on disk", async () => {
+    const server = serve();
+    const { bump } = open();
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await settle();
+    server.content = "As it was.\n";
+    server.hash = "h0";
+    bump(2);
+    await waitFor(async () =>
+      expect(await editor()).toHaveTextContent("As it was."),
+    );
+    server.away = true;
+    await type("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
+
+  it("writes no draft of saved text after someone else's version loads", async () => {
+    const server = serve();
+    const { bump } = open();
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await settle();
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    bump(2);
+    await draftPause();
+    expect(await editor()).toHaveTextContent("Theirs.");
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("restores nothing over a note that differs by its last line break", async () => {
+    const server = serve();
+    saveNoteDraft("v", "Plan", {
+      vaultId: "v",
+      relativePath: "Plan",
+      content: "As it was.",
+      baseContentHash: "h0",
+      savedAt: 1,
+    });
+    open();
+    await editor();
+    await settle();
+    expect(screen.queryByText(/Restored an edit/)).not.toBeInTheDocument();
+    expect(server.writes).toEqual([]);
   });
 
   it("reviews a failed save against the last one that landed", async () => {
