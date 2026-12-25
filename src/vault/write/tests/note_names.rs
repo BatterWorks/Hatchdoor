@@ -351,3 +351,27 @@ fn a_wikilink_behind_a_bracket_leads_to_its_note_as_a_markdown_link() {
         assert_eq!(linked_from(root, "Ref.md"), links, "{before}");
     }
 }
+
+/// #1004: only a closed code span keeps a wikilink as it is written.
+#[test]
+fn a_wikilink_behind_a_lone_backtick_follows_its_note() {
+    let links = "A ` then [[Target]] and ![[Target#H|x]] here.\n\n\
+                 | ` | [[Target]] |\n|---|---|\n| ` | [[Target\\|t]] |\n";
+    let code = "\n`[[Target]]` and ``a ` [[Target]]\n[[Target]]`` `` ` ``\n";
+    let tmp = vault(&[
+        ("Target.md", "body\n"),
+        ("Links.md", &format!("{links}{code}")),
+    ]);
+    let root = tmp.path();
+
+    let index = build(root);
+    let entry = index.find_by_slug("target").expect("note").clone();
+    let outcome = move_or_rename_note(root, &index, &entry, "Goal.md", &content_hash("body\n"))
+        .expect("move");
+
+    assert_eq!(outcome.rewritten_notes, 1);
+    assert_eq!(
+        read(root, "Links.md"),
+        format!("{}{code}", links.replace("Target", "Goal"))
+    );
+}

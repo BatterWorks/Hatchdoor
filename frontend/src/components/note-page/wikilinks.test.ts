@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 
 import { attachmentEmbedPath } from "./attachmentDrop";
 import { parseNoteEmbedHref } from "./noteEmbeds";
-import { parseNoteTree } from "./noteTree";
+import { parseNoteTree, readNoteSpans, WIKILINK_PATTERN } from "./noteTree";
+import sharedCases from "./wikilinks.cases.json";
 import {
   markdownAssetHref,
   resolveAssetHref,
@@ -11,6 +12,17 @@ import {
 } from "./wikilinks";
 
 const VAULT_ID = "vault-1";
+
+// The server's reader is held to the same cases (`wikilinks.rs`).
+describe("which wikilinks the page draws (#1004)", () => {
+  it.each(sharedCases)("$name", ({ markdown, links }) => {
+    const { shownAsWritten } = readNoteSpans(markdown);
+    const drawn = [...markdown.matchAll(WIKILINK_PATTERN)]
+      .filter((match) => !shownAsWritten(match.index))
+      .map(([, , body]) => body);
+    expect(drawn).toEqual(links);
+  });
+});
 
 describe("markdownAssetHref (#907)", () => {
   const base = "/api/v1/vaults/vault-1/assets";

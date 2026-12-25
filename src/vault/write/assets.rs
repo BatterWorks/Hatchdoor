@@ -1,15 +1,16 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::cache::parse::{content_hash, for_non_code_line};
-use crate::cache::prose::content_lines;
+use crate::cache::parse::content_hash;
 use crate::vault::markdown_links::{
-    DefinedLabels, LinkDestination, decode_destination, definition_destination, encode_link_path,
-    encode_property_link_path, inline_destination, note_dir, percent_decode,
+    DefinedLabels, DestinationSyntax, FileDestination, decode_destination, encode_link_path,
+    encode_property_link_path, file_destinations, note_dir, percent_decode,
 };
-use crate::vault::paths::{split_wikilink, split_wikilink_asset_body};
+use crate::vault::paths::split_wikilink_asset_body;
 use crate::vault::types::{NoteEntry, VaultIndex};
+use crate::vault::wikilinks::{WrittenWikilink, wikilinks};
 
 use super::asset_reach::AssetReach;
 use super::fs_ops::{bounded_vault_path, read_existing_note};
@@ -215,18 +216,26 @@ pub(super) fn asset_move_plan(
 /// adds those from [`AssetReach::files_named_in`].
 fn referenced_assets(content: &str) -> Vec<PathBuf> {
     let mut assets = Vec::new();
-    for_non_code_line(content, |line| {
-        visit_markdown_targets(line, &mut |target| {
-            assets.extend(asset_path_from_target(target));
-            let decoded = percent_decode(target);
-            if decoded != target {
-                assets.extend(asset_path_from_target(&decoded));
+    for reference in written_references(content) {
+        match reference {
+            WrittenReference::Wikilink(link) => {
+                assets.extend(asset_path_from_target(
+                    split_wikilink_asset_body(link.body).0,
+                ));
             }
-        });
-        visit_wiki_targets(line, &mut |target| {
-            assets.extend(asset_path_from_target(target));
-        });
-    });
+            WrittenReference::Markdown(file)
+                if file.syntax != DestinationSyntax::Definition && !file.destination.angle =>
+            {
+                let target = &content[file.destination.span];
+                assets.extend(asset_path_from_target(target));
+                let decoded = percent_decode(target);
+                if decoded != target {
+                    assets.extend(asset_path_from_target(&decoded));
+                }
+            }
+            WrittenReference::Markdown(_) => {}
+        }
+    }
     assets
 }
 
@@ -436,31 +445,80 @@ pub(super) fn transform_asset_references(
 ) -> String {
     let labels = DefinedLabels::of(content);
     let mut out = String::with_capacity(content.len());
-    for line in content_lines(content) {
-        let Some(inner) = line.prose else {
-            out.push_str(line.text);
-            out.push_str(line.ending);
-            continue;
-        };
-        let (marks, text) = line.text.split_at(inner);
-        let definition = definition_destination(text)
-            .and_then(|destination| with_new_destination(text, &destination, &new_target))
-            .map(|definition| format!("{marks}{definition}"));
-        out.push_str(&definition.unwrap_or_else(|| {
-            transform_non_inline_code_segments(line.text, |before, plain| {
-                let markdown_rewritten =
-                    transform_markdown_references(before, plain, line.in_properties, &new_target);
-                transform_wiki_references(
-                    &markdown_rewritten,
-                    line.in_properties,
-                    &new_target,
+    let mut done = 0usize;
+    let mut last_link_end = None;
+    for reference in written_references(content) {
+        let (span, replacement) = match reference {
+            WrittenReference::Markdown(file) => {
+                let span = file.destination.span.clone();
+                (span, rewritten_destination(content, &file, &new_target))
+            }
+            WrittenReference::Wikilink(link) => {
+                let span = link.span.clone();
+                let start = span.start - usize::from(link.embed);
+                let behind_a_link = last_link_end == Some(start);
+                last_link_end = Some(span.end);
+                if span.start < done {
+                    continue;
+                }
+                let before = if link.line.start >= done {
+                    Cow::Borrowed(&content[link.line.start..start])
+                } else {
+                    let line_at = out.rfind('\n').map_or(0, |end| end + 1);
+                    Cow::Owned([&out[line_at..], &content[done..start]].concat())
+                };
+                let rewritten = rewritten_wikilink(
+                    content,
+                    &link,
+                    &before,
+                    behind_a_link,
                     &labels,
-                )
-            })
-        }));
-        out.push_str(line.ending);
+                    &new_target,
+                );
+                (span, rewritten)
+            }
+        };
+        // One can stand in the text or the destination of another.
+        if let Some(replacement) = replacement
+            && span.start >= done
+        {
+            out.push_str(&content[done..span.start]);
+            out.push_str(&replacement);
+            done = span.end;
+        }
     }
+    out.push_str(&content[done..]);
     out
+}
+
+/// A place in a note's prose where a file can be named.
+enum WrittenReference<'a> {
+    Wikilink(WrittenWikilink<'a>),
+    Markdown(FileDestination),
+}
+
+impl WrittenReference<'_> {
+    fn start(&self) -> usize {
+        match self {
+            Self::Wikilink(link) => link.span.start,
+            Self::Markdown(file) => file.destination.span.start,
+        }
+    }
+}
+
+/// Every place in the prose of `content` where a file can be named, in order.
+fn written_references(content: &str) -> Vec<WrittenReference<'_>> {
+    let mut found: Vec<_> = file_destinations(content)
+        .into_iter()
+        .map(WrittenReference::Markdown)
+        .chain(
+            wikilinks(content)
+                .into_iter()
+                .map(WrittenReference::Wikilink),
+        )
+        .collect();
+    found.sort_by_key(WrittenReference::start);
+    found
 }
 
 /// Show `visit` each file reference in the prose of `content`, in the readings
@@ -473,131 +531,26 @@ pub(super) fn visit_asset_references(content: &str, visit: impl FnMut(&FileRefer
     });
 }
 
-/// `line` with `transform_plain` applied to what is not inline code. It is
-/// given what comes before each such part too. A run of backticks nothing on
-/// the line closes is text, as the app shows it.
-fn transform_non_inline_code_segments(
-    line: &str,
-    transform_plain: impl Fn(&str, &str) -> String,
-) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut plain_start = 0usize;
-    let mut idx = 0usize;
-    while let Some(start) = line[idx..].find('`').map(|found| idx + found) {
-        let backslashes = line[..start].bytes().rev().take_while(|&b| b == b'\\');
-        if backslashes.count() % 2 == 1 {
-            idx = start + 1;
-            continue;
-        }
-        let run = backtick_run(&line[start..]);
-        let Some(end) = closing_run_end(line, start + run, run) else {
-            idx = start + run;
-            continue;
-        };
-        out.push_str(&transform_plain(
-            &line[..plain_start],
-            &line[plain_start..start],
-        ));
-        out.push_str(&line[start..end]);
-        plain_start = end;
-        idx = end;
-    }
-    out.push_str(&transform_plain(&line[..plain_start], &line[plain_start..]));
-    out
-}
-
-fn backtick_run(text: &str) -> usize {
-    text.bytes().take_while(|&byte| byte == b'`').count()
-}
-
-/// Just past the next run of exactly `run` backticks from `from` on.
-fn closing_run_end(line: &str, from: usize, run: usize) -> Option<usize> {
-    let mut idx = from;
-    while let Some(start) = line[idx..].find('`').map(|found| idx + found) {
-        let found = backtick_run(&line[start..]);
-        idx = start + found;
-        if found == run {
-            return Some(idx);
-        }
-    }
-    None
-}
-
-/// `line` is one stretch of prose, and `before` the rest of the line up to it.
-fn transform_markdown_references(
-    before: &str,
-    line: &str,
-    in_properties: bool,
-    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
-) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut done = 0usize;
-    let mut from = 0usize;
-    while let Some(start) = line[from..].find("](").map(|found| from + found + 2) {
-        from = start;
-        let Some(LinkDestination { span, angle }) = inline_destination(line, start) else {
-            continue;
-        };
-        from = span.end;
-        let syntax = if closes_image_text(before, &line[..start - 2]) {
-            ReferenceSyntax::MarkdownImage
-        } else {
-            ReferenceSyntax::MarkdownLink
-        };
-        let encode = if in_properties {
-            encode_property_link_path
-        } else {
-            encode_link_path
-        };
-        let written = &line[span.clone()];
-        if let Some(path) = new_destination(written, syntax, new_target, |path| encode(path, angle))
-        {
-            out.push_str(&line[done..span.start]);
-            out.push_str(&path);
-            done = span.end;
-        }
-    }
-    out.push_str(&line[done..]);
-    out
-}
-
-/// Whether the `]` just past `before` and `text` ends the text of an image,
-/// `![text]`. Text that begins on an earlier line counts as a link's.
-fn closes_image_text(before: &str, text: &str) -> bool {
-    let mut bytes = text.bytes().rev().chain(before.bytes().rev());
-    let mut depth = 1usize;
-    while let Some(byte) = bytes.next() {
-        match byte {
-            b']' => depth += 1,
-            b'[' => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return bytes.next() == Some(b'!');
-        }
-    }
-    false
-}
-
-/// `line`, a link definition, with the path at `destination` replaced, or
-/// `None` when it stays.
-fn with_new_destination(
-    line: &str,
-    destination: &LinkDestination,
+/// What to write in place of the destination of `file`, or `None` when it stays.
+fn rewritten_destination(
+    content: &str,
+    file: &FileDestination,
     new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> Option<String> {
-    let LinkDestination { span, angle } = destination;
-    let path = new_destination(
-        &line[span.clone()],
-        ReferenceSyntax::Definition,
-        new_target,
-        |path| encode_link_path(path, *angle),
-    )?;
-    Some(format!(
-        "{}{path}{}",
-        &line[..span.start],
-        &line[span.end..]
-    ))
+    let syntax = match file.syntax {
+        DestinationSyntax::Link => ReferenceSyntax::MarkdownLink,
+        DestinationSyntax::Image => ReferenceSyntax::MarkdownImage,
+        DestinationSyntax::Definition => ReferenceSyntax::Definition,
+    };
+    let encode = if file.in_properties && syntax != ReferenceSyntax::Definition {
+        encode_property_link_path
+    } else {
+        encode_link_path
+    };
+    let written = &content[file.destination.span.clone()];
+    new_destination(written, syntax, new_target, |path| {
+        encode(path, file.destination.angle)
+    })
 }
 
 /// What to write in place of the Markdown destination `raw`, suffix included.
@@ -655,86 +608,52 @@ fn names_a_file(target: &str) -> bool {
     asset_path_from_target(target.strip_prefix('/').unwrap_or(target)).is_some()
 }
 
+/// What to write in place of `link`, whose `!` stays where it is, or `None` when
+/// it stays. `before` is what its line says up to it, or to its `!`, once
+/// rewritten.
+///
 /// A wikilink stays as written where only a Markdown link would reach the file
 /// and that would break the YAML of a property (#982): see [`LinkPlace`].
-fn transform_wiki_references(
-    line: &str,
-    in_properties: bool,
-    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+fn rewritten_wikilink(
+    content: &str,
+    link: &WrittenWikilink<'_>,
+    before: &str,
+    behind_a_link: bool,
     labels: &DefinedLabels<'_>,
-) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    let mut after_a_link = false;
-    while let Some(start) = rest.find("[[") {
-        let syntax = if rest[..start].ends_with('!') {
-            ReferenceSyntax::Embed
-        } else {
-            ReferenceSyntax::Wikilink
-        };
-        out.push_str(&rest[..start]);
-        let behind_a_link = start == 0 && after_a_link;
-        let behind = &rest[start + 2..];
-        let (body, after) = match split_wikilink(behind) {
-            Ok(split) => split,
-            Err(after) => {
-                out.push_str(&rest[start..rest.len() - after.len()]);
-                rest = after;
-                after_a_link = false;
-                continue;
-            }
-        };
-        rest = after;
-        after_a_link = true;
-        let place = LinkPlace::of(in_properties, out.strip_suffix('!').unwrap_or(&out), rest);
-        let (target, after_target) = split_wikilink_asset_body(body);
-        match changed_target(target, syntax, new_target) {
-            Some((NewReference::Path(path), suffix)) if place.holds_wikilink_to(&path) => {
-                out.push_str(&format!("[[{path}{suffix}{after_target}]]"));
-            }
-            // An embed's `!` is already out, so it comes out as an image.
-            Some((NewReference::Path(path) | NewReference::Markdown(path), suffix))
-                if place.takes_markdown() =>
-            {
-                let text = alias_from_suffix(after_target).unwrap_or(target);
-                let link = markdown_link(&place.read(text), &path, suffix, place);
-                if !behind_a_link && needs_space_before(&out, &link, place, labels) {
-                    out.push(' ');
-                }
-                out.push_str(&link);
-            }
-            // Nothing changes, so the author's spacing around it survives, as
-            // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from
-            // here.
-            _ => out.push_str(&format!("[[{body}]]")),
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+) -> Option<String> {
+    let syntax = if link.embed {
+        ReferenceSyntax::Embed
+    } else {
+        ReferenceSyntax::Wikilink
+    };
+    let after = &content[link.span.end..link.line.end];
+    let place = LinkPlace::of(link.in_properties, before, after);
+    let (target, after_target) = split_wikilink_asset_body(link.body);
+    match changed_target(target, syntax, new_target)? {
+        (NewReference::Path(path), suffix) if place.holds_wikilink_to(&path) => {
+            Some(format!("[[{path}{suffix}{after_target}]]"))
         }
-    }
-    out.push_str(rest);
-    out
-}
-
-fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
-    let mut rest = line;
-    while let Some(start) = rest.find("](") {
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find(')') else {
-            break;
-        };
-        visit(rest[..end].split_whitespace().next().unwrap_or("").trim());
-        rest = &rest[end + 1..];
-    }
-}
-
-fn visit_wiki_targets(line: &str, visit: &mut impl FnMut(&str)) {
-    let mut rest = line;
-    while let Some(start) = rest.find("[[") {
-        rest = match split_wikilink(&rest[start + 2..]) {
-            Ok((body, after)) => {
-                visit(split_wikilink_asset_body(body).0);
-                after
-            }
-            Err(after) => after,
-        };
+        // An embed's `!` is already out, so it comes out as an image.
+        (NewReference::Path(path) | NewReference::Markdown(path), suffix)
+            if place.takes_markdown() =>
+        {
+            let text = alias_from_suffix(after_target).unwrap_or(target);
+            let written = markdown_link(&place.read(text), &path, suffix, place);
+            // Behind an embed's `!` the brackets are a picture's.
+            let space = !link.embed
+                && !behind_a_link
+                && needs_space_before(before, &written, place, labels);
+            Some(if space {
+                format!(" {written}")
+            } else {
+                written
+            })
+        }
+        // Nothing changes, so the author's spacing around it survives, as
+        // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from
+        // here.
+        _ => None,
     }
 }
 

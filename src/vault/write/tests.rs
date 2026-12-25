@@ -3952,7 +3952,7 @@ fn a_wikilink_to_a_note_whose_title_contains_a_dot_is_not_an_asset() {
 #[test]
 fn an_asset_reference_inside_code_is_not_collected_or_rewritten_by_a_move() {
     // Pins this rewriter to the shared Markdown code-region scanner
-    // (`cache::parse::for_non_code_line`, consolidated in #248). An embed
+    // (`cache::prose::content_lines`, consolidated in #248). An embed
     // written inside a fenced block or an inline code span is documentation of
     // syntax, not a live reference: it must not drag a file along on a move,
     // and its text must survive the rewrite untouched.

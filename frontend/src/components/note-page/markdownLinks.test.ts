@@ -200,6 +200,19 @@ describe("findMarkdownFilePaths (#907)", () => {
     expect(paths).toContain("my%20pic.png");
   });
 
+  it("finds a file named on the next line (#1004)", () => {
+    expect(
+      findMarkdownFilePaths(
+        "> [p]:\r\n> a.png\n\n![b](\nb.png)\n\n[c](\n  c.pdf\n  'title')",
+      ),
+    ).toEqual(["a.png", "b.png", "c.pdf"]);
+    expect(
+      findMarkdownFilePaths(
+        "[a]:\na.png\n[b]:\nb.png\nText ![c](c.png\n'title') [d](d.pdf\n)",
+      ),
+    ).toEqual(["a.png", "b.png", "c.png", "d.pdf"]);
+  });
+
   it("finds a definition inside a quote and a list item", () => {
     expect(
       findMarkdownFilePaths(

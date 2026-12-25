@@ -20,11 +20,7 @@ import {
 
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import {
-  markdown,
-  markdownKeymap,
-  markdownLanguage,
-} from "@codemirror/lang-markdown";
+import { markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
 import { indentOnInput } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
 import {
@@ -52,7 +48,6 @@ import {
   highlightMarkdown,
   inlinePreview,
   startAsteriskList,
-  wikiLinks,
 } from "@atomic-editor/editor";
 import "@atomic-editor/editor/styles.css";
 
@@ -73,18 +68,22 @@ import {
 import { indentedCode } from "./indentedCode";
 import { KeyboardBar } from "./KeyboardBar";
 import { linkDestination, noteLinkTarget } from "../markdownLinks";
+import { noteMarkdown } from "./linkBrackets";
 import type { NoteLinkRef } from "../missingLinks";
+import { noteWikilinks } from "./noteWikilinks";
 import { missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
 import { paneOf, readPlace, returnToPlace, type EditorPlace } from "./place";
 import { readingLook } from "./readingLook";
+import { referenceLinks } from "./referenceLinks";
 import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
 import { severalCarets } from "./severalCarets";
 import { tables } from "./tableCaret";
 import { tableCells } from "./tableCells";
 import { tableLinks } from "./tableLinks";
 import { tablePictures } from "./tablePictures";
+import { tableReferences } from "./tableReferences";
 import { centreTableHit, tableSearchHits } from "./tableSearchHits";
 import { WidgetPortals } from "./WidgetPortals";
 import { createPortalRegistry } from "./widgetPortals";
@@ -160,24 +159,15 @@ export type LiveEditorProps = {
   onUploadError?: (error: unknown) => void;
 };
 
-/** The wikilink extension, asking the page for each link's note. */
-function noteWikilinks(propsRef: RefObject<LiveEditorProps>) {
-  return wikiLinks({
+/** The wikilinks, asking the page for each link's note. */
+function wikilinksOf(propsRef: RefObject<LiveEditorProps>) {
+  return noteWikilinks({
     onOpen: (target) =>
       propsRef.current.onOpenNote({ form: "wikilink", target }),
     // An attachment embed is drawn by its own widget under the line; its
     // target is a file, not a note to resolve or open.
-    shouldResolve: (target) => !isImageTarget(target) && !isPdfTarget(target),
-    resolve: async (target) => {
-      const resolved = await propsRef.current.resolveNote(target);
-      return resolved
-        ? {
-            target,
-            label: resolved.label,
-            status: resolved.missing ? "missing" : "resolved",
-          }
-        : null;
-    },
+    isNote: (target) => !isImageTarget(target) && !isPdfTarget(target),
+    resolve: (target) => propsRef.current.resolveNote(target),
   });
 }
 
@@ -251,18 +241,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
       if (!host) {
         return;
       }
-      const openLink = (written: string) => {
-        const url = linkDestination(written);
-        // A bare `www.example.md` or `name@example.md` in the text is an
-        // address, `.md` being a country's ending too, and comes here looking
-        // just like the destination of `[x](name@example.md)`, which is a note.
-        const bareAddress =
-          /^(?:www\.|[^\s/@]+@)/i.test(url) &&
-          !viewRef.current?.state.doc.toString().includes(`](${written}`);
-        if (noteLinkTarget(url) && !bareAddress) {
-          propsRef.current.onOpenNote({ form: "markdown", target: url });
-          return;
-        }
+      const openWebAddress = (url: string) => {
         try {
           const target = new URL(url);
           if (["http:", "https:", "mailto:"].includes(target.protocol)) {
@@ -271,6 +250,27 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
         } catch {
           // Note content is untrusted: a relative target that names no note,
           // or a malformed one, opens nothing.
+        }
+      };
+      const openDestination = (url: string) => {
+        if (noteLinkTarget(url)) {
+          propsRef.current.onOpenNote({ form: "markdown", target: url });
+        } else {
+          openWebAddress(url);
+        }
+      };
+      const openWritten = (written: string) => {
+        const url = linkDestination(written);
+        // A bare `www.example.md` or `name@example.md` in the text is an
+        // address, `.md` being a country's ending too, and comes here looking
+        // just like the destination of `[x](name@example.md)`, which is a note.
+        const bareAddress =
+          /^(?:www\.|[^\s/@]+@)/i.test(url) &&
+          !viewRef.current?.state.doc.toString().includes(`](${written}`);
+        if (bareAddress) {
+          openWebAddress(url);
+        } else {
+          openDestination(url);
         }
       };
       const view = new EditorView({
@@ -311,11 +311,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               "replace all": "Replace all",
               close: "Close",
             }),
-            // GitHub-flavored, to match the reading view's remark-gfm.
-            markdown({
-              base: markdownLanguage,
-              extensions: [highlightMarkdown, wikilinkSyntax],
-            }),
+            noteMarkdown([highlightMarkdown, wikilinkSyntax]),
             markdownLanguage.data.of({
               closeBrackets: {
                 brackets: ["(", "[", "{", "'", '"', "*", "_", "`"],
@@ -351,8 +347,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               () => propsRef.current.noteCandidates,
               (note) => propsRef.current.formatNoteLink(note),
             ),
-            tables({ onLinkClick: openLink }),
+            // Every link a cell draws was written as one.
+            tables({
+              onLinkClick: (written) =>
+                openDestination(linkDestination(written)),
+            }),
             tableCells,
+            tableReferences,
             tableLinks({
               resolveNote: (target) => propsRef.current.resolveNote(target),
               onOpen: (target) =>
@@ -361,10 +362,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             tablePictures((raw, form) =>
               propsRef.current.resolveAssetSrc(raw, form),
             ),
-            inlinePreview({ onLinkClick: openLink }),
+            inlinePreview({ onLinkClick: openWritten }),
+            referenceLinks(openDestination),
             readingLook,
             indentedCode,
-            wikilinksRef.current.of(noteWikilinks(propsRef)),
+            wikilinksRef.current.of(wikilinksOf(propsRef)),
             missingNoteLinks(
               (link) => propsRef.current.isMissingNote?.(link) ?? false,
             ),
@@ -509,7 +511,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
         viewRef.current?.dispatch({
           // The extension remembers each answer for as long as it stays
           // configured, so a new one takes its place.
-          effects: wikilinksRef.current.reconfigure(noteWikilinks(propsRef)),
+          effects: wikilinksRef.current.reconfigure(wikilinksOf(propsRef)),
         });
       }
     }, [props.linksRevision]);

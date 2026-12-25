@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use crate::cache::parse::{frontmatter_span, parse_fence_marker, parse_frontmatter_metadata};
-use crate::vault::slugify;
+use crate::vault::{slugify, wikilinks};
 
 /// Every page, by its path under `docs/user-vault`. A page added to that
 /// folder and missing here fails `every_manual_page_is_bundled`.
@@ -787,72 +787,22 @@ fn rewrite_wikilinks_with(
 ) -> (String, Vec<String>) {
     let mut out = String::with_capacity(markdown.len());
     let mut unresolved = Vec::new();
-    for (line, in_code) in fenced_lines(markdown) {
-        if in_code {
-            out.push_str(line);
-        } else {
-            rewrite_line(
-                line,
-                this_page,
-                targets,
-                &destination,
-                &mut out,
-                &mut unresolved,
-            );
+    let mut done = 0;
+    for written in wikilinks(markdown) {
+        let link = (!written.embed)
+            .then(|| link_markdown(written.body, this_page, targets, &destination))
+            .flatten();
+        match link {
+            Some(link) => {
+                out.push_str(&markdown[done..written.span.start]);
+                out.push_str(&link);
+                done = written.span.end;
+            }
+            None => unresolved.push(markdown[written.span].to_string()),
         }
     }
+    out.push_str(&markdown[done..]);
     (out, unresolved)
-}
-
-/// One prose line of [`rewrite_wikilinks`]: copies `line` to `out`, rewriting
-/// each wikilink that sits outside an inline code span.
-fn rewrite_line(
-    line: &str,
-    this_page: &str,
-    targets: &LinkTargets,
-    destination: &dyn Fn(&str, Option<&str>) -> Option<String>,
-    out: &mut String,
-    unresolved: &mut Vec<String>,
-) {
-    let bytes = line.as_bytes();
-    let mut code_ticks = 0usize;
-    let mut copied = 0usize;
-    let mut at = 0usize;
-    while at < bytes.len() {
-        if bytes[at] == b'`' {
-            let run = bytes[at..].iter().take_while(|byte| **byte == b'`').count();
-            if code_ticks == 0 {
-                code_ticks = run;
-            } else if run == code_ticks {
-                code_ticks = 0;
-            }
-            at += run;
-            continue;
-        }
-        if code_ticks == 0 && bytes[at..].starts_with(b"[[") {
-            let Some(close) = line[at + 2..].find("]]") else {
-                break;
-            };
-            let inner = &line[at + 2..at + 2 + close];
-            let end = at + 2 + close + 2;
-            let embed = at > 0 && bytes[at - 1] == b'!';
-            match (!embed)
-                .then(|| link_markdown(inner, this_page, targets, destination))
-                .flatten()
-            {
-                Some(link) => {
-                    out.push_str(&line[copied..at]);
-                    out.push_str(&link);
-                    copied = end;
-                }
-                None => unresolved.push(line[at..end].to_string()),
-            }
-            at = end;
-            continue;
-        }
-        at += 1;
-    }
-    out.push_str(&line[copied..]);
 }
 
 /// The Markdown link for one wikilink's inner text, or `None` when it names
@@ -1034,19 +984,12 @@ mod tests {
         }
     }
 
-    /// The destination of every inline Markdown link outside code.
+    /// The destination of every Markdown link and definition outside code.
     fn link_destinations(markdown: &str) -> Vec<String> {
-        let mut found = Vec::new();
-        crate::cache::parse::for_non_code_line(markdown, |line| {
-            let mut rest = line;
-            while let Some(open) = rest.find("](") {
-                let after = &rest[open + 2..];
-                let Some(close) = after.find(')') else { break };
-                found.push(after[..close].to_string());
-                rest = &after[close..];
-            }
-        });
-        found
+        crate::vault::file_destinations(markdown)
+            .into_iter()
+            .map(|file| markdown[file.destination.span].to_string())
+            .collect()
     }
 
     #[test]
