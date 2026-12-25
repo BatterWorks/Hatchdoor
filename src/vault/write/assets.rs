@@ -400,8 +400,10 @@ pub(super) enum ReferenceSyntax {
     Embed,
     /// `![](file.png)`.
     MarkdownImage,
-    /// `[text](file.pdf)` or `[label]: file.png`.
+    /// `[text](file.pdf)`.
     MarkdownLink,
+    /// `[label]: file.png`.
+    Definition,
 }
 
 /// `content` with each file reference in its prose replaced by the path
@@ -564,7 +566,7 @@ fn with_new_destination(
     let path = new_destination(
         &line[span.clone()],
         *angle,
-        ReferenceSyntax::MarkdownLink,
+        ReferenceSyntax::Definition,
         new_target,
     )?;
     Some(format!(
@@ -598,7 +600,9 @@ fn changed_target<'a>(
     for (written, suffix) in std::iter::once((path, suffix)).chain(whole) {
         let decoded = matches!(
             syntax,
-            ReferenceSyntax::MarkdownImage | ReferenceSyntax::MarkdownLink
+            ReferenceSyntax::MarkdownImage
+                | ReferenceSyntax::MarkdownLink
+                | ReferenceSyntax::Definition
         )
         .then(|| decode_destination(written));
         for target in decoded.as_deref().into_iter().chain([written]) {

@@ -6,7 +6,9 @@ import { NOTE_SYNTAX_PLUGINS } from "../../lib/markdownSyntax";
 import {
   createManualMarkdownComponents,
   createNoteMarkdownComponents,
+  noteUrlTransform,
 } from "./renderers";
+import { ResolvedAssetsContext, rewriteWikilinks } from "./wikilinks";
 
 vi.mock("./PdfPreview", () => ({
   PdfPreview: ({ src, label }: { src: string; label: string }) => (
@@ -18,17 +20,20 @@ vi.mock("./PdfPreview", () => ({
 
 const VAULT_ID = "vault-1";
 
-function renderMarkdown(markdown: string) {
+function renderMarkdown(markdown: string, assets = new Map<string, string>()) {
   render(
-    <ReactMarkdown
-      components={createNoteMarkdownComponents(
-        VAULT_ID,
-        "Notes/Entry",
-        new Map(),
-      )}
-    >
-      {markdown}
-    </ReactMarkdown>,
+    <ResolvedAssetsContext.Provider value={assets}>
+      <ReactMarkdown
+        urlTransform={noteUrlTransform}
+        components={createNoteMarkdownComponents(
+          VAULT_ID,
+          "Notes/Entry",
+          new Map(),
+        )}
+      >
+        {rewriteWikilinks(VAULT_ID, markdown, "Notes/Entry", new Map(), assets)}
+      </ReactMarkdown>
+    </ResolvedAssetsContext.Provider>,
   );
 }
 
@@ -43,6 +48,102 @@ describe("note markdown asset renderer", () => {
     expect(screen.getByTestId("pdf-preview")).toHaveTextContent(
       "Quarterly report",
     );
+  });
+
+  it("opens a PDF link written with %20 from the note's folder (#907)", () => {
+    renderMarkdown("[doc](my%20doc.pdf) ![full](100%.png)");
+
+    expect(screen.getByRole("link")).toHaveAttribute(
+      "href",
+      "/api/v1/vaults/vault-1/assets/Notes/my%20doc.pdf",
+    );
+    expect(screen.getByRole("img", { name: "full" })).toHaveAttribute(
+      "src",
+      "/api/v1/vaults/vault-1/assets/Notes/100%25.png",
+    );
+  });
+
+  it("opens and draws the file the server found for a Markdown path (#907)", () => {
+    const base = "/api/v1/vaults/vault-1/assets/enc";
+    const lookalike = "Text\n[photo]: plain.pdf\n\n    [Read](plain.pdf)";
+    renderMarkdown(
+      [
+        "[far](/enc/my%20doc.pdf) [bare](plain.pdf) [wrapped",
+        "text](plain.pdf#page=2) ![x][ref] [![y](my%20pic.png)][ref]",
+        "",
+        lookalike,
+        "",
+        "[ref]: /enc/my%20pic.png",
+      ].join("\n"),
+      new Map([
+        ["/enc/my doc.pdf", "enc/my doc.pdf"],
+        ["plain.pdf", "enc/plain.pdf"],
+        ["/enc/my pic.png", "enc/my pic.png"],
+        ["my pic.png", "enc/my pic.png"],
+      ]),
+    );
+
+    const pdfs = [...document.querySelectorAll("a.pdf-link")];
+    expect(pdfs.map((link) => link.getAttribute("href"))).toEqual([
+      `${base}/my%20doc.pdf`,
+      `${base}/plain.pdf`,
+      `${base}/plain.pdf#page=2`,
+    ]);
+    for (const name of ["x", "y"]) {
+      expect(screen.getByRole("img", { name })).toHaveAttribute(
+        "src",
+        `${base}/my%20pic.png`,
+      );
+    }
+    // Text that only looks like a link shows as written, never as the asset
+    // address, which carries the web token.
+    expect(document.body.textContent).not.toContain("/api/v1");
+  });
+
+  it("finds a file with an odd name (#907)", () => {
+    const names = new Map([
+      ["shot 10:30.png", "enc/shot 10:30.png"],
+      ["literal%20.png", "enc/literal%20.png"],
+      ["literal%20.pdf", "enc/literal%20.pdf"],
+      ["take#2.png", "enc/take#2.png"],
+      ["take#2.pdf", "enc/take#2.pdf"],
+      ["why?.pdf", "enc/why?.pdf"],
+    ]);
+    renderMarkdown(
+      "![a](shot%2010:30.png) ![b](literal%20.png) ![c](take\\#2.png) " +
+        "[d](take\\#2.pdf) [e](why%3F.pdf) [h](literal%20.pdf#page=3) [f](javascript:alert%281%29) ![g](x:y.png)",
+      names,
+    );
+
+    const base = "/api/v1/vaults/vault-1/assets/enc";
+    const sources = ["a", "b", "c", "g"].map((name) =>
+      screen.getByRole("img", { name }).getAttribute("src"),
+    );
+    expect(sources).toEqual([
+      `${base}/shot%2010%3A30.png`,
+      `${base}/literal%2520.png`,
+      `${base}/take%232.png`,
+      null,
+    ]);
+    const links = [...document.querySelectorAll("a")];
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      `${base}/take%232.pdf`,
+      `${base}/why%3F.pdf`,
+      `${base}/literal%2520.pdf#page=3`,
+      "",
+    ]);
+  });
+
+  it("takes no other address that ends in .pdf for a PDF", () => {
+    renderMarkdown(
+      "![cover](https://example.com/thumb?src=a.pdf) [s](page.html#a.pdf)",
+    );
+
+    expect(screen.getByRole("img", { name: "cover" })).toHaveAttribute(
+      "src",
+      "https://example.com/thumb?src=a.pdf",
+    );
+    expect(document.querySelector("a.pdf-link")).toBeNull();
   });
 
   it("keeps non-PDF embeds as lazy images", () => {

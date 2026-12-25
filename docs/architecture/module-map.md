@@ -1799,7 +1799,8 @@ list both read it from there, so neither walks the Vault for canvases.
 `resolve_note_link` answers a Markdown note link (ADR-28) through the same
 path ladder (`resolve_path_ladder` in `paths.rs`, which `resolve_asset` now
 calls too) over `note_paths`, the catalogue's notes keyed by path and by
-filename. `resolve_asset_after` is `resolve_asset` over the catalogue as a
+filename. `resolve_asset` tries a target whole before it cuts a `#` or `?` suffix, for a
+file with one in its name (#907). `resolve_asset_after` is `resolve_asset` over the catalogue as a
 planned set of file moves (`AssetRelocation`) will leave it, for the write
 layer (#874). `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code, attachment embeds are left out, an embed whose name reads as a note's counts (#848), and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
 `markdown_links.rs` is the one scanner for Markdown links to notes: the link
@@ -2170,9 +2171,9 @@ write API/types, and configuration for archive or upload limits.
   path to it from the note's folder, or when the app shows or opens it from the
   note (`AssetReach::files_named_in`, #905): beside the note on disk, then
   through `VaultIndex::resolve_asset`, then, for a file the app does not
-  display, by its path from the Vault root. In that second reading a Markdown
-  link or definition counts from the note's folder alone, a plain wikilink only
-  for a PDF or a canvas, and a file behind a symbolic link not at all, so only
+  display, by its path from the Vault root. In that second
+  reading a Markdown link to anything but a PDF counts from the note's folder
+  alone (#907), a plain wikilink only for a PDF or a canvas, and a file behind a symbolic link not at all, so only
   a plain path can refuse the move for leading out of the Vault.
 - An asset travels with its note only from inside the note's own folder (#225);
   for a note at the Vault root, whose folder is the whole Vault, only when no
@@ -2196,8 +2197,9 @@ write API/types, and configuration for archive or upload limits.
   own file, as #626 does for a note link. A trashed file the app displays is
   written from the note's folder, since the index leaves the trash out. A file
   it does not display, such as a video, also counts from the Vault root, in the
-  trash too. A Markdown link or definition that reached its file from the
-  note's folder is held to that folder: the app opens those from nowhere else.
+  trash too. A Markdown link to anything but a PDF that reached its file from
+  the note's folder is held to that folder: the app does not look those up, and
+  other readers take them from there (#907).
 - The rewrite and the travel plan read more forms than the attachment list
   (`referenced_assets`) and the note download: those read only a path from the
   note's folder, so both miss a bare name left as written after its file moved
@@ -5971,6 +5973,7 @@ src/App.startup-workspace-states.test.tsx`, then full frontend checks.
 
 - `frontend/src/components/NotePage.tsx`
 - `frontend/src/components/note-page/NoteEmbed.tsx`
+- `frontend/src/components/note-page/NoteFiles.tsx`
 - `frontend/src/components/note-page/NotePreview.tsx`
 - `frontend/src/components/note-page/MissingLink.tsx`
 - `frontend/src/components/note-page/PdfPreview.tsx`
@@ -6023,18 +6026,28 @@ server again first (`findLinkedNote`), so a note that has appeared since opens
 instead, and a server that cannot answer gets a notice, never a new note. With
 no such note, `NotePage` calls its `onCreateNoteFromLink` prop, which `App.tsx`
 takes from `hooks/useCreateFromLink.ts` (Note editing). `forgetResolvedTargets` also makes `useResolvedWikilinks` ask again
-for the note on screen, through the `revision` it returns. Local Markdown
-images (`findMarkdownImages`) go out as `asset_targets` too, decoded, and a
-resolved one is pointed at the asset route, so a root-anchored or bare-name
-`![](path)`, the forms ADR-33's inserts can write, renders; an unresolved
-image keeps its destination. `resolveAssetTargets` is the uncached form the
+for the note on screen, through the `revision` it returns. Markdown paths to
+a file go out as `asset_targets` too (#907): `findMarkdownFilePaths` collects
+them, decoded once by `markdownFileReadings`, and reads more than the page draws.
+The hook returns the answers as `assets`, and whatever renders `resolved` wraps
+it in `ResolvedAssetsContext`. `NoteFiles.tsx` draws a picture and a link to a
+PDF from them through `markdownAssetHref`, from the note's folder where nothing
+answered, so every form the server resolves works: root-anchored, bare-name,
+reference-style, in a wrapped link. The Markdown itself keeps these paths as
+written, because an asset address carries the web token and a rewritten line
+can be code or plain text on the page. A path is looked up decoded and
+then as written, and `noteUrlTransform` lets one with a `:` past
+`react-markdown`'s protocol check. A Markdown link to any other file is not
+looked up, and `asset_reach.rs` (Vault mutation) follows links by the same rule,
+so the two change together. The hook splits its question at the server's 200
+targets a request. `resolveAssetTargets` is the uncached form the
 editor asks when choosing a `shortest` attachment path, and
 `findNoteAtPath` (#627) answers, uncached, which slug the note at one exact
 Vault-relative path has now, for the note page's moved-slug check;
 `resolveNoteTargets` (#544) answers wikilink targets alone from the same
 cache the hook fills, one `resolve-batch` per call, for the live editor's
-links, and `cachedAssetHref` (#544) gives one embed target the href the
-rendered body would draw now, the server's path once the hook's batch has
+links, and `cachedAssetHref` (#544) gives one embed target, in its
+wikilink or Markdown form, the href the rendered body would draw now, the server's path once the hook's batch has
 filled the cache and the note-relative reading before, for the editor's image
 and PDF widgets. A link or an embed whose target ends in `.canvas` (#579,
 ADR-53) is treated as a file like a PDF link: it goes out as an asset target
@@ -6452,7 +6465,8 @@ and PDF widgets are the reading view's own components, drawn through
 `widgetPortals.ts`'s registry and `WidgetPortals.tsx`'s portals so they keep
 the page's router and saved-query contexts, and every widget is view-only;
 `LiveEditor`'s `resolveNote` prop is now asynchronous, `resolveImageSrc`
-is `resolveAssetSrc`, and a new `assetsResolvedFor` prop, the body the page's
+is `resolveAssetSrc`, told whether the path is a wikilink's or a Markdown one
+(#907), and a new `assetsResolvedFor` prop, the body the page's
 asset resolution has settled for, redraws every image and PDF widget through
 the resolver when it changes (`imageWidgets.ts`'s `assetsResolved` effect), so
 an embed named from the Vault root resolves as it does in Reading view; the

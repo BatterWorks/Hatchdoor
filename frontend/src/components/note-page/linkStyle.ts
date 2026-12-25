@@ -22,14 +22,14 @@ export function linkStyleOf(vault: VaultSummary | undefined): VaultLinkStyle {
 
 /**
  * A path made safe for a Markdown link destination, encoding only what would
- * break the link: whitespace and control characters, `%`, `#`, brackets and
- * parentheses. Mirrors `encode_link_path` in `src/vault/markdown_links.rs`,
+ * break the link: whitespace and control characters, `%`, `#`, `?`, brackets
+ * and parentheses. Mirrors `encode_link_path` in `src/vault/markdown_links.rs`,
  * which the rename rewriter writes with, so both write the same bytes.
  */
 export function encodeLinkPath(path: string): string {
   let out = "";
   for (const char of path) {
-    if (/[\s\p{Cc}%#[\]()]/u.test(char)) {
+    if (/[\s\p{Cc}%#?[\]()]/u.test(char)) {
       for (const byte of new TextEncoder().encode(char)) {
         out += `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
       }

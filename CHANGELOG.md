@@ -53,6 +53,7 @@
 - Picking a Vault as the scope no longer takes you away from a note of that Vault that is still loading or could not be read, where you landed on the home page or on an older note. It no longer opens a note you deleted in the app either, which showed "Note not found". [#902]
 - A note that shows a picture already in the trash, because the note it belonged to was deleted, keeps showing it when you move or archive that note into another folder. Its link was left as written and led nowhere from there. Undoing the delete now points the moved note at the picture put back, too. [#904]
 - A picture or other file kept in a note's folder goes with the note however the note writes its path. When you moved, archived or deleted a note that names a file by its name alone, from the top of the Vault, as `![](<media/my photo.png>)`, on a reference-style line, with a `#page=3` at the end or with parentheses in its name, the file stayed behind in the old folder. A note at the top of the Vault still leaves a file that another note uses, and now sees that use when the other note writes it on a reference-style line or with parentheses in the name. [#905]
+- A picture or PDF whose path is written with `%20`, as Hatchdoor writes a space itself, now shows and opens. Such a picture was broken in the Editing view, and a Markdown link such as `[Read](my%20report.pdf)` led nowhere. A Markdown link to a PDF, a reference-style picture and a picture inside a link now also find their file from the top of the Vault, `[Read](/Trips/report.pdf)`, or by its name alone, as other pictures do, and the file then moves with its note and is followed when it moves, as theirs is. In the Editing view a picture written as `![](<my photo.png>)`, or with parentheses in its name, shows too. A file with a `#` or a `?` in its name, which a link Hatchdoor writes holds as `%23` or `%3F`, is found from any folder too. The Reading view of a note with more than 200 links no longer shows them all as missing, and a picture written as `![](photo.png)` in a code block shows as you wrote it, where it could show an address holding the web token. [#907]
 
 [#904]: https://github.com/BatterWorks/Hatchdoor/issues/904
 [#902]: https://github.com/BatterWorks/Hatchdoor/issues/902
@@ -68,6 +69,7 @@
 [#881]: https://github.com/BatterWorks/Hatchdoor/issues/881
 [#880]: https://github.com/BatterWorks/Hatchdoor/issues/880
 [#878]: https://github.com/BatterWorks/Hatchdoor/issues/878
+[#907]: https://github.com/BatterWorks/Hatchdoor/issues/907
 [#905]: https://github.com/BatterWorks/Hatchdoor/issues/905
 [#874]: https://github.com/BatterWorks/Hatchdoor/issues/874
 [#873]: https://github.com/BatterWorks/Hatchdoor/issues/873

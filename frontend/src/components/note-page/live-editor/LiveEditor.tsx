@@ -64,7 +64,12 @@ import { callouts } from "./callouts";
 import { highlightColours } from "./highlightColours";
 import { markKeymap } from "./commands";
 import { focusTracking } from "./focusState";
-import { assetsResolved, imageWidgets, isImageTarget } from "./imageWidgets";
+import {
+  assetsResolved,
+  imageWidgets,
+  isImageTarget,
+  type ResolveAssetSrc,
+} from "./imageWidgets";
 import { KeyboardBar } from "./KeyboardBar";
 import { noteLinkTarget } from "../markdownLinks";
 import type { NoteLinkRef } from "../missingLinks";
@@ -128,7 +133,7 @@ export type LiveEditorProps = {
    */
   isMissingNote?: (link: NoteLinkRef) => boolean;
   /** An attachment path as written, turned into something the browser can load. */
-  resolveAssetSrc: (raw: string) => string;
+  resolveAssetSrc: ResolveAssetSrc;
   /**
    * The body the page's link and asset resolution has settled for. Each
    * change draws every embed again through `resolveAssetSrc`, and every
@@ -347,10 +352,13 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               (link) => propsRef.current.isMissingNote?.(link) ?? false,
             ),
             focusTracking,
-            imageWidgets((raw) => propsRef.current.resolveAssetSrc(raw)),
+            imageWidgets((raw, form) =>
+              propsRef.current.resolveAssetSrc(raw, form),
+            ),
             renderedBlocks({
               portals: portalsRef.current,
-              resolveAssetSrc: (raw) => propsRef.current.resolveAssetSrc(raw),
+              resolveAssetSrc: (raw, form) =>
+                propsRef.current.resolveAssetSrc(raw, form),
             }),
             callouts,
             highlightColours,

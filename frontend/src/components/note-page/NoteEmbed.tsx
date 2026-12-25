@@ -28,10 +28,10 @@ import {
   type NoteEmbedScope,
   type NoteEmbedTarget,
 } from "./noteEmbeds";
-import { createNoteMarkdownComponents } from "./renderers";
+import { createNoteMarkdownComponents, noteUrlTransform } from "./renderers";
 import { SavedQueryProvider } from "./SavedQueryBlock";
 import { remarkHideQueryMarkers, useSavedQueries } from "./savedQueries";
-import { useResolvedWikilinks } from "./wikilinks";
+import { ResolvedAssetsContext, useResolvedWikilinks } from "./wikilinks";
 
 const EMBED_REHYPE_PLUGINS = [rehypeKatex, rehypeDropIds];
 const NO_HEADING_IDS = new Map<number, string>();
@@ -196,7 +196,7 @@ function EmbeddedBody({
     () => selectEmbed(body, target.anchor),
     [body, target.anchor],
   );
-  const { resolved } = useResolvedWikilinks(
+  const { resolved, assets } = useResolvedWikilinks(
     scope.vaultId,
     body,
     note.relative_path,
@@ -259,13 +259,16 @@ function EmbeddedBody({
           vaultId={scope.vaultId}
           markdown={resolved}
         >
-          <ReactMarkdown
-            remarkPlugins={remarkPlugins}
-            rehypePlugins={EMBED_REHYPE_PLUGINS}
-            components={components}
-          >
-            {resolved}
-          </ReactMarkdown>
+          <ResolvedAssetsContext.Provider value={assets}>
+            <ReactMarkdown
+              urlTransform={noteUrlTransform}
+              remarkPlugins={remarkPlugins}
+              rehypePlugins={EMBED_REHYPE_PLUGINS}
+              components={components}
+            >
+              {resolved}
+            </ReactMarkdown>
+          </ResolvedAssetsContext.Provider>
         </SavedQueryProvider>
       </NoteEmbedContext.Provider>
     </EmbedFrame>

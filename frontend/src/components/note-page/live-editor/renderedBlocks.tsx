@@ -26,13 +26,13 @@ import { MermaidDiagram } from "../RendererComponents";
 import { PdfPreview } from "../PdfPreview";
 import { SavedQueryBlock } from "../SavedQueryBlock";
 import { caretAwareField, caretTouches, treeSoFar } from "./focusState";
-import { assetsResolved } from "./imageWidgets";
+import { assetsResolved, type ResolveAssetSrc } from "./imageWidgets";
 import type { PortalRegistry } from "./widgetPortals";
 
 export type RenderedBlocksConfig = {
   portals: PortalRegistry;
   /** An attachment path as written, turned into something the browser can load. */
-  resolveAssetSrc: (raw: string) => string;
+  resolveAssetSrc: ResolveAssetSrc;
 };
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)/;
@@ -354,7 +354,7 @@ function blocksIn(
         decoration: Decoration.widget({
           widget: new PdfWidget(
             config.portals,
-            config.resolveAssetSrc(target + (match[2] ?? "")),
+            config.resolveAssetSrc(target + (match[2] ?? ""), "wikilink"),
             label,
           ),
           block: true,

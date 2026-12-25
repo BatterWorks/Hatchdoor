@@ -103,11 +103,10 @@ fn archiving_a_note_keeps_every_form_of_a_reference_to_its_picture() {
     assert_eq!(shown(root, "b/Shows.md"), ["the picture"; 3]);
 }
 
-/// The app opens a Markdown link to a file, and a picture named through a
-/// definition, from the note's folder and nowhere else, so a name that still
-/// finds the file elsewhere in the Vault does not do.
+/// The app looks up a Markdown link to a PDF, and a file named through a
+/// definition, as it does a picture (#907).
 #[test]
-fn a_markdown_link_read_from_the_notes_folder_goes_on_working_from_there() {
+fn a_link_to_a_pdf_and_a_definition_are_followed_as_a_picture_is() {
     let files = [
         ("a/doc.pdf", "the document"),
         (
@@ -122,8 +121,8 @@ fn a_markdown_link_read_from_the_notes_folder_goes_on_working_from_there() {
     move_attachment(root, &build(root), "a/doc.pdf", "c/doc.pdf").expect("move");
     assert_eq!(
         read(root, "a/Links.md"),
-        "[Read](../c/doc.pdf) [`a`](../c/doc.pdf#page=2) [![](doc.pdf)](../c/doc.pdf) ![x][p]\n\n\
-         [p]: ../c/doc.pdf\n"
+        "[Read](doc.pdf) [`a`](../c/doc.pdf#page=2) [![](doc.pdf)](doc.pdf) ![x][p]\n\n\
+         [p]: doc.pdf\n"
     );
     assert_eq!(read(root, "b/Named.md"), "[Read](doc.pdf)\n");
 
@@ -132,7 +131,46 @@ fn a_markdown_link_read_from_the_notes_folder_goes_on_working_from_there() {
     move_note(root, "top", "x/y/Top.md").expect("move");
     assert_eq!(
         read(root, "x/y/Top.md"),
-        "[Read](../../a/doc.pdf) ![](a/doc.pdf)\n"
+        "[Read](a/doc.pdf) ![](a/doc.pdf)\n"
+    );
+}
+
+/// The app looks up no other Markdown link, so one keeps the path that works in
+/// a reader which takes it from the note's folder.
+#[test]
+fn a_markdown_link_to_another_file_goes_on_working_from_the_notes_folder() {
+    let tmp = vault(&[
+        ("a/pic.png", "the picture"),
+        ("a/Links.md", "[See](pic.png)\n"),
+        ("Top.md", "[See](a/pic.png)\n"),
+    ]);
+    let root = tmp.path();
+
+    move_note(root, "top", "x/y/Top.md").expect("move the note");
+    assert_eq!(read(root, "x/y/Top.md"), "[See](../../a/pic.png)\n");
+    move_attachment(root, &build(root), "a/pic.png", "c/pic.png").expect("move the file");
+    assert_eq!(read(root, "a/Links.md"), "[See](../c/pic.png)\n");
+}
+
+/// The app decodes `%23` and `%3F` before it looks the file up.
+#[test]
+fn a_file_with_a_hash_or_question_mark_in_its_name_is_followed() {
+    let tmp = vault(&[
+        ("a/take #2.pdf", "the document"),
+        ("a/why?.pdf", "the question"),
+        (
+            "b/Links.md",
+            "[Read](/a/take%20%232.pdf#page=3) ![](take%20%232.pdf) ![](../a/why%3F.pdf)\n",
+        ),
+    ]);
+    let root = tmp.path();
+
+    move_attachment(root, &build(root), "a/take #2.pdf", "c/take #2.pdf").expect("move");
+    move_attachment(root, &build(root), "a/why?.pdf", "c/why?.pdf").expect("move");
+
+    assert_eq!(
+        read(root, "b/Links.md"),
+        "[Read](/c/take%20%232.pdf#page=3) ![](take%20%232.pdf) ![](../c/why%3F.pdf)\n"
     );
 }
 
@@ -529,9 +567,9 @@ fn a_non_utf8_note_refuses_a_move_only_when_its_reference_would_change() {
 }
 
 /// `a/media/my pic (1).png` in each form the app shows it in, as a note in
-/// `a/` or below it writes it. The last one is a definition, which `shown`
-/// does not read.
-const NAMED_FROM_ITS_FOLDER: [&str; 9] = [
+/// `a/` or below it writes it. The ones with a `[p]` go through a definition,
+/// which `shown` does not read.
+const NAMED_FROM_ITS_FOLDER: [&str; 11] = [
     "![[a/media/my pic (1).png]]",
     "![[/a/media/my pic (1).png|200]]",
     "![](/a/media/my%20pic%20(1).png)",
@@ -541,6 +579,8 @@ const NAMED_FROM_ITS_FOLDER: [&str; 9] = [
     "![](<media/my pic (1).png>)",
     "![](media/my%20pic%20(1).png \"t\")",
     "![t][p]\n\n[p]: media/my%20pic%20(1).png",
+    "![t][p]\n\n[p]: /a/media/my%20pic%20(1).png",
+    "![t][p]\n\n[p]: my%20pic%20(1).png",
 ];
 
 fn vault_naming_its_picture(form: &str) -> TempDir {
@@ -712,15 +752,13 @@ fn a_video_named_from_the_vault_root_travels_with_its_note() {
 #[test]
 fn a_file_stays_when_the_app_does_not_open_the_link_that_names_it() {
     for link in [
-        "[Read](report.pdf)",
-        "[Read](/Trips/report.pdf)",
-        "[Read][r]\n\n[r]: report.pdf",
+        "[See](photo.png)",
+        "[See](/Trips/photo.png)",
         "[[photo.png]]",
         "[[Trips.png]]",
     ] {
         let tmp = vault(&[
             ("Top.md", &format!("{link}\n")),
-            ("Trips/report.pdf", "the report"),
             ("Trips/photo.png", "the photo"),
             ("Trips/Trips.png", "the map"),
             ("notes/Trips.png.md", "# About the map\n"),
@@ -730,7 +768,6 @@ fn a_file_stays_when_the_app_does_not_open_the_link_that_names_it() {
         delete(root, "Top");
 
         for (file, content) in [
-            ("Trips/report.pdf", "the report"),
             ("Trips/photo.png", "the photo"),
             ("Trips/Trips.png", "the map"),
         ] {
@@ -745,6 +782,8 @@ fn a_pdf_travels_for_the_links_the_app_opens_it_from() {
         "[[report.pdf#page=3]]",
         "[Read](media/report.pdf#page=3)",
         "[Read](<media/report.pdf>)",
+        "[Read](report.pdf)",
+        "[Read][r]\n\n[r]: report.pdf",
     ] {
         let tmp = vault(&[
             ("a/Note.md", &format!("{link}\n")),

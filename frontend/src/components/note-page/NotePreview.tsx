@@ -9,9 +9,9 @@ import { hideComments } from "../../lib/noteComments";
 import { extractMarkdownHeadings } from "../../lib/noteHeadings";
 import { NoteProperties } from "./sections";
 import { NoteEmbedContext } from "./noteEmbeds";
-import { createNoteMarkdownComponents } from "./renderers";
+import { createNoteMarkdownComponents, noteUrlTransform } from "./renderers";
 import { remarkHideQueryMarkers } from "./savedQueries";
-import { useResolvedWikilinks } from "./wikilinks";
+import { ResolvedAssetsContext, useResolvedWikilinks } from "./wikilinks";
 import type { VaultId } from "../../types";
 
 const PREVIEW_REHYPE_PLUGINS = [rehypeKatex];
@@ -41,7 +41,7 @@ export function NotePreview({
   const parsed = useMemo(() => parseFrontmatter(content), [content]);
   // Comments hidden the way the Reading view hides them (#573).
   const visibleBody = useMemo(() => hideComments(parsed.body), [parsed.body]);
-  const { resolved: markdown } = useResolvedWikilinks(
+  const { resolved: markdown, assets } = useResolvedWikilinks(
     vaultId,
     visibleBody,
     relativePath,
@@ -82,13 +82,16 @@ export function NotePreview({
         onTagSelect={() => {}}
       />
       <NoteEmbedContext.Provider value={embedScope}>
-        <ReactMarkdown
-          remarkPlugins={PREVIEW_REMARK_PLUGINS}
-          rehypePlugins={PREVIEW_REHYPE_PLUGINS}
-          components={components}
-        >
-          {markdown}
-        </ReactMarkdown>
+        <ResolvedAssetsContext.Provider value={assets}>
+          <ReactMarkdown
+            urlTransform={noteUrlTransform}
+            remarkPlugins={PREVIEW_REMARK_PLUGINS}
+            rehypePlugins={PREVIEW_REHYPE_PLUGINS}
+            components={components}
+          >
+            {markdown}
+          </ReactMarkdown>
+        </ResolvedAssetsContext.Provider>
       </NoteEmbedContext.Provider>
     </div>
   );

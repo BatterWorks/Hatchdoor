@@ -472,7 +472,23 @@ impl VaultIndex {
         note_dir: &str,
         moves: &'a [AssetRelocation],
     ) -> Option<(&'a str, LinkForm)> {
-        let target = raw_target.split(['?', '#']).next().unwrap_or(raw_target);
+        // A `#` or `?` can also belong to the file's own name, which a Markdown
+        // path writes as `%23` or `%3F` (#907), so the whole target goes first.
+        let path = raw_target.split(['?', '#']).next().unwrap_or(raw_target);
+        if path != raw_target
+            && let Some(hit) = self.resolve_asset_path(raw_target, note_dir, moves)
+        {
+            return Some(hit);
+        }
+        self.resolve_asset_path(path, note_dir, moves)
+    }
+
+    fn resolve_asset_path<'a>(
+        &'a self,
+        target: &str,
+        note_dir: &str,
+        moves: &'a [AssetRelocation],
+    ) -> Option<(&'a str, LinkForm)> {
         let stays = |path: &&str| moves.iter().all(|asset| asset.from != *path);
         let arrived = moves
             .iter()
