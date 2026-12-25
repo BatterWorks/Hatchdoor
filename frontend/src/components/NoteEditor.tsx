@@ -182,6 +182,11 @@ export function NoteEditor({
     }
   };
 
+  // An upload ends renders after it began: its embed goes under the properties
+  // as they are by then, not over them as they were (#1000).
+  const updateContentBodyRef = useRef(updateContentBody);
+  updateContentBodyRef.current = updateContentBody;
+
   const updateFrontmatterField = (id: string, value: string) => {
     const nextEntries = frontmatterFields.entries.map((entry) =>
       entry.id === id ? { ...entry, value } : entry,
@@ -204,7 +209,7 @@ export function NoteEditor({
     const nextBody =
       textarea.value.slice(0, start) + embed + textarea.value.slice(end);
     pendingCaretRef.current = start + embed.length;
-    updateContentBody(nextBody);
+    updateContentBodyRef.current(nextBody);
     setAttachmentNotice({
       tone: "success",
       message: `Inserted attachment: ${path}`,

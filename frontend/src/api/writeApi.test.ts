@@ -15,6 +15,7 @@ import {
   MUTATION_FETCH_TIMEOUT_MS,
   updateNote,
   isNoteMovedError,
+  isRefusedWrite,
   uploadAttachment,
   UPLOAD_FETCH_TIMEOUT_MS,
 } from "./writeApi";
@@ -256,6 +257,24 @@ describe("writeApi", () => {
     await expect(
       refusal.catch((error) => isNoteMovedError(error)),
     ).resolves.toBe(true);
+  });
+
+  it.each([
+    [400, true],
+    [409, true],
+    [499, true],
+    [500, false],
+    [503, false],
+  ])("takes a write answered with %i for refused: %s", async (status, is) => {
+    mockedApiFetch.mockResolvedValueOnce(
+      jsonResponse({ code: "x", message: "no" }, status),
+    );
+    const error = await updateNote(VAULT_ID, "plan", "a", "h").catch((e) => e);
+    expect(isRefusedWrite(error)).toBe(is);
+  });
+
+  it("takes a write nobody answered for no refusal", () => {
+    expect(isRefusedWrite(new TypeError("Failed to fetch"))).toBe(false);
   });
 
   it("summarizes write outcome side effects", () => {

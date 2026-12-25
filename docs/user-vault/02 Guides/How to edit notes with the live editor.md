@@ -70,11 +70,11 @@ Hatchdoor writes the note exactly as you typed it, with the file's own line endi
 
 ## If the page goes away mid-edit
 
-Your browser keeps a local copy shortly after you type, and Hatchdoor writes that copy out whenever the tab is closed or hidden. A crash before the local copy is written can still lose the last few keystrokes. Closing or reloading a tab with unsaved text asks for confirmation, including when saving has stopped.
+Your browser keeps a local copy shortly after you type, in **Source** as well, and Hatchdoor writes that copy out whenever the tab is closed or hidden. A crash before the local copy is written can still lose the last few keystrokes. Closing or reloading a tab with unsaved text asks for confirmation, including when saving has stopped.
 
 Reopen the note and the unsaved text is back, above a notice saying so, and the interrupted save finishes on its own. If the note changed on disk while you were away, the text is held rather than written over the newer version: the notice sends you to **Source** instead, where you can compare the two.
 
-A successful save removes the page's own local copy once nothing newer is waiting to be saved, and a copy from elsewhere only when it holds the text that was saved. It does not remove a different edit held by another tab or left from an earlier visit. If new typing replaces an edit based on an older version, that older edit moves to Settings, **Unsaved drafts**, where it stays available to restore or discard.
+Opening **Source** and changing nothing keeps no copy, and neither does text you change back to what the note holds. A successful save removes the page's own local copy once nothing newer is waiting to be saved, and a copy from elsewhere only when it holds the text that was saved. It does not remove a different edit held by another tab or left from an earlier visit. If new typing replaces an edit based on an older version, that older edit moves to Settings, **Unsaved drafts**, where it stays available to restore or discard.
 
 If your browser cannot store that local copy, in private browsing, with a full disk or with site data blocked, a notice says so, because the save is then the only thing keeping your edit.
 

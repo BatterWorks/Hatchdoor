@@ -6499,8 +6499,16 @@ beside the page's own saves (#990): it opens on unsaved text typed in place
 rather than on a stored draft, its base hash follows a save only over the hash
 that save replaced, its Save and its look at the disk wait for a save still
 out, and a draft this visit wrote or restored goes once the page holds nothing
-newer than the Vault. On leaving the
-page of a note that is gone, or when the refusal comes after leaving, its draft
+newer than the Vault. What the Vault is known to hold is `savedContentRef`,
+set by a read or a save that landed, and null while a save is unanswered or
+after one failed without a refusal (`writeApi.ts`'s `isRefusedWrite`, any 4xx);
+a refused Source save puts it back, except after a conflict over the same text
+(#1000).
+Text no different from it gets no draft, and Source's Reload latest replaces it.
+Cancel and leaving drop only a draft of this visit; another tab's stays, or
+moves to the held-draft store when unsaved text typed in place needs its slot.
+A stored draft that equals the note as read is cleared when the note lands.
+On leaving the page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
 another file took (`note_moved`) when no new address is known. `NotePage`'s
 `Vault` property row (`NoteProperties`'s `vaultName`, above) is a name only
@@ -6546,7 +6554,8 @@ Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 `NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901),
 `NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
 typed just before leaving, and typing in a deleted note, #974),
-`NotePage.source-base.test.tsx` (Source beside the page's own saves, #990), `App.scope-note-restore.test.tsx` (the open
+`NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
+which text gets a draft, #1000), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
@@ -6865,6 +6874,8 @@ Each response filters that warning before rendering, even on a re-read. Other
 warnings remain eligible to show on the next answer. Older responses without
 the warning index are shown in full. The shell hides the warnings of another
 Vault while the addressed note loads, avoiding a flash of the wrong warning.
+`writeApi.ts`'s `isRefusedWrite` tells a refusal (any 4xx, so nothing was written)
+from a failure or no answer, by the `status` its errors carry (#1000).
 `writeApi.ts` exports `DEMO_READ_ONLY_CODE`/`isDemoReadOnlyError`, reading
 the `code` every write error now carries (`parseError` returns `{message,
 code}` rather than a bare string) so a demo refusal can be told apart from
