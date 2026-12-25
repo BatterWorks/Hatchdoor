@@ -1949,7 +1949,7 @@ fn publish_managed_git_turn_outcome(
             // was published for is resolved. The branch stays on the remote
             // (ADR-30); only this Vault's report of it is done.
             let _ = control_block.set_recovery_branch(None);
-            publish_local_content_after_git_turn(control_block);
+            publish_local_content_after_git_success(control_block);
             if control_block.is_accepting_operations()
                 && matches!(
                     control_block.snapshot().local_content,
@@ -1974,7 +1974,7 @@ fn publish_managed_git_turn_outcome(
                     detail: error.detail().map(VaultRuntimeErrorDetail::from),
                 }),
             );
-            if publish_managed_folder_after_git_failure(control_block, error) {
+            if publish_managed_folder_after_git_failure(control_block) {
                 coordinator.request(vault_id, VaultWorkKind::Index);
             }
         }
@@ -1988,12 +1988,9 @@ fn publish_managed_git_turn_outcome(
 /// folder back and fail later, at a refused push for one: the Vault is then
 /// served again, and `true` tells the caller to ask for its Index turn.
 ///
-/// A folder there after a failed validation proves nothing, since it may be a
-/// symbolic link out of the repository, so that never makes a Vault available.
-fn publish_managed_folder_after_git_failure(
-    control_block: &VaultControlBlock,
-    error: &VaultWorkError,
-) -> bool {
+/// A failed turn may never have checked where the folder leads, so one that a
+/// symbolic link takes out of the checkout never makes a Vault available.
+fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -> bool {
     if !matches!(
         control_block.definition().source(),
         RegistryVaultSource::ManagedGit { .. }
@@ -2001,21 +1998,36 @@ fn publish_managed_folder_after_git_failure(
         return false;
     }
     let was_active = control_block.snapshot().activation == VaultActivationStatus::Active;
-    let folder_is_there = control_block.vault_path().exists();
-    if was_active == folder_is_there
-        || (folder_is_there && error.code() == "managed_git_validation_failed")
+    let (status, error) = stat_local_content(control_block.vault_path());
+    let readable = status != LocalContentStatus::Unavailable;
+    if was_active == readable
+        || (readable && !is_in_own_checkout(control_block))
+        || control_block
+            .set_local_content_status(status, error)
+            .is_err()
     {
         return false;
     }
-    publish_local_content_after_git_turn(control_block);
-    control_block.snapshot().activation == VaultActivationStatus::Active
+    readable
 }
 
-/// Re-derive and publish local-content availability after a Git
+/// Whether a managed Vault's folder, symbolic links followed, is inside the
+/// checkout Hatchdoor keeps for it, `vaults/<Vault ID>/repository`.
+fn is_in_own_checkout(control_block: &VaultControlBlock) -> bool {
+    let checkout = Path::new("vaults")
+        .join(control_block.definition().vault_id().to_string())
+        .join("repository");
+    control_block
+        .vault_path()
+        .canonicalize()
+        .is_ok_and(|folder| folder.ancestors().any(|path| path.ends_with(&checkout)))
+}
+
+/// Re-derive and publish local-content availability after a successful Git
 /// turn, using the same directory check `activation_snapshot` uses at
 /// `reconcile()` time (via `vault_runtime::stat_local_content`). A managed
 /// Vault's checkout may not have existed the last time that ran.
-fn publish_local_content_after_git_turn(control_block: &VaultControlBlock) {
+fn publish_local_content_after_git_success(control_block: &VaultControlBlock) {
     let (status, error) = stat_local_content(control_block.vault_path());
     let _ = control_block.set_local_content_status(status, error);
 }

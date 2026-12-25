@@ -65,7 +65,7 @@ pub struct ManagedCheckout {
     pub vault_path: PathBuf,
     pub resolved_branch: String,
     pub reused: bool,
-    /// Nothing is at `vault_path`, although everything else about this reused
+    /// No folder is at `vault_path`, although everything else about this reused
     /// checkout is as it should be: a commit on the remote removed the Vault's
     /// subfolder, and a later one may put it back (#898). `vault_path` then
     /// names where the folder would be, inside the repository. Never set on a
@@ -208,9 +208,8 @@ pub fn acquire_or_reuse(
 /// This is [`acquire_or_reuse`] with the acquisition half removed, and that
 /// removal is the point. Cloning talks to the remote; a commit turn must not
 /// (issue #267). Everything it does keep, the ownership check, the receipt
-/// comparison and `validate_checkout`, is local filesystem work. It also
-/// refuses a checkout whose Vault folder is missing, since only a sync can
-/// bring that folder back and there is nothing in it to commit (#898).
+/// comparison and `validate_checkout`, is local filesystem work. It too can
+/// come back with [`ManagedCheckout::vault_folder_missing`] set.
 pub fn reuse_existing_checkout(
     lease: &ManagedCheckoutLease,
     request: &ManagedCheckoutRequest,
@@ -229,12 +228,7 @@ pub fn reuse_existing_checkout(
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             Err(ManagedCheckoutError::DestinationInvalid)
         }
-        Ok(_) => match reuse_checkout(&destination, &lease.vault_directory, request)? {
-            checkout if checkout.vault_folder_missing => {
-                Err(ManagedCheckoutError::ValidationFailed)
-            }
-            checkout => Ok(Some(checkout)),
-        },
+        Ok(_) => reuse_checkout(&destination, &lease.vault_directory, request).map(Some),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(ManagedCheckoutError::DestinationInvalid),
     }
@@ -672,10 +666,11 @@ fn contained_vault_path(
     Ok(vault_path)
 }
 
-/// Where the Vault's subfolder would be, when nothing is there and the part of
-/// its path that does exist stays inside the repository. `None` in every other
-/// case, a symbolic link that leads nowhere included: where that one points
-/// cannot be shown to be inside the repository.
+/// Where the Vault's subfolder would be, when there is nothing there, or a file
+/// in its place or in a parent folder's, and the part of its path that does
+/// exist stays inside the repository. `None` in every other case, a symbolic
+/// link that leads nowhere included: where that one points cannot be shown to
+/// be inside the repository.
 fn missing_vault_path(repository_path: &Path, vault_subdirectory: &Path) -> Option<PathBuf> {
     let mut existing = repository_path.to_path_buf();
     let mut components = vault_subdirectory.components();
@@ -684,27 +679,20 @@ fn missing_vault_path(repository_path: &Path, vault_subdirectory: &Path) -> Opti
             return None;
         };
         let next = existing.join(name);
-        match fs::symlink_metadata(&next) {
-            Ok(_) => {
-                existing = next.canonicalize().ok()?;
-                if !existing.starts_with(repository_path) {
-                    return None;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let rest = components.as_path();
-                let only_names = rest
-                    .components()
-                    .all(|component| matches!(component, Component::Normal(_)));
-                return only_names.then(|| {
-                    if rest.as_os_str().is_empty() {
-                        next
-                    } else {
-                        next.join(rest)
-                    }
-                });
-            }
+        let missing = match fs::symlink_metadata(&next) {
+            Ok(metadata) => metadata.is_file(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
             Err(_) => return None,
+        };
+        if missing {
+            return components.try_fold(next, |path, component| match component {
+                Component::Normal(name) => Some(path.join(name)),
+                _ => None,
+            });
+        }
+        existing = next.canonicalize().ok()?;
+        if !existing.starts_with(repository_path) {
+            return None;
         }
     }
     None

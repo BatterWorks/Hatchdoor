@@ -881,9 +881,8 @@ whichever lane the turn ran in.
   that already has a usable checkout stays browsable through a later sync
   failure. A failed managed turn changes local-content status in two cases
   (#898): its folder is gone, which makes the Vault unavailable, or an
-  unavailable Vault's folder is back and the failure is not
-  `managed_git_validation_failed`, which serves it again and requests its
-  Index turn. A successful
+  unavailable Vault's folder is back inside its own checkout, which serves it
+  again and requests its Index turn. A successful
   turn with usable local Markdown requests that Vault's Index turn through the
   same coordinator.
 
@@ -3424,7 +3423,7 @@ clone removes its own temporary, and while no `repository` is installed the
 next acquisition, under the lease, deletes only the leftover temporaries whose
 names this module generates (`repository.acquiring-<id>`, the receipt's
 `.acquiring-<id>`; symlinks as links) and clones again (#322). A reused
-checkout whose only fault is that nothing is at its Vault subfolder comes back
+checkout whose only fault is that no folder is at its Vault subfolder comes back
 with `ManagedCheckout::vault_folder_missing` set instead of being refused
 (#898); a fresh clone without the subfolder, and a symbolic link that cannot
 be shown to stay inside the repository, are still refused. This boundary
@@ -3451,8 +3450,8 @@ projection (`vault_read.rs`'s `statistics_detail`) is its only consumer.
 `reuse_existing_checkout` is `acquire_or_reuse` with the acquisition half
 removed and `Ok(None)` in its place (#267): a commit turn must open no network
 connection, and cloning is one, so it reuses the checkout a Vault already has
-and reports "nothing here yet" rather than creating one. It refuses a checkout
-whose Vault folder is missing as `managed_git_validation_failed`.
+and reports "nothing here yet" rather than creating one. A commit turn refuses a
+checkout whose Vault folder is missing as `managed_git_validation_failed`.
 
 `retire_managed_checkout` (#639) sets a managed checkout aside before its
 Vault's source identity changes: under a freshly acquired lease (refused as
@@ -3489,12 +3488,7 @@ history, then only fast-forwards a clean checkout. Two-way commits Vault-subtree
 work before every tree-changing graph operation, refuses unrelated repository
 work, fast-forwards remote-only advancement, creates a merge commit for clean
 divergence, aborts every conflict back to the pre-merge local commit, and
-never pushes after conflict. `bring_back_vault_folder` runs first when a
-managed checkout's Vault folder is missing (#898): it fetches and integrates,
-never commits drift or pushes, and succeeds only once the folder is there and
-validates, so the graph above never sees a checkout without one. A folder that
-`HEAD` still holds, deleted on this disk alone, is refused before the fetch.
-The abort runs to completion whatever else the
+never pushes after conflict. The abort runs to completion whatever else the
 merge touched, inside the Vault subtree or outside it, leaving no MERGE_HEAD,
 no conflict entries, and no conflict markers, with one exception below
 (#890); it force-restores only the paths
@@ -3507,7 +3501,14 @@ returning a redacted push-race error. A push the remote accepts but refuses to
 apply (a protected branch, a refusing hook) is read ref by ref through
 libgit2's `push_update_reference` callback and fails the turn as
 `ManagedSyncError::PushRejected` (`managed_git_push_rejected`, not retryable)
-with the remote's one-line reason, instead of passing as synchronized. `commit_managed_checkout` is the Two-way commit without the graph
+with the remote's one-line reason, instead of passing as synchronized.
+`bring_back_vault_folder` runs before that graph when a managed checkout's
+Vault folder is missing (#898): it fetches and integrates, never commits drift
+or pushes, and succeeds only once the folder is there and validates, so the
+graph never sees a checkout without one. A folder that `HEAD` still holds,
+deleted on this disk alone, is refused before the fetch. A conflict it meets is
+reported as one, and the recovery branch then publishes the commits already
+made. `commit_managed_checkout` is the Two-way commit without the graph
 (#267): the same `prepare_two_way_worktree` step, and then it stops, with no
 fetch, merge or push. It validates through `open_commit_repository`, which
 proves the repository shape and Vault containment, and refuses a checkout
@@ -3566,7 +3567,8 @@ Markdown under a concurrent Index turn (#549); the scheduler remembers
 `DEFAULT_POLL_INTERVAL`, and `DEFAULT_TICK_INTERVAL` form the per-Vault managed-Git scheduling boundary —
 the "later consumer" the two paragraphs above anticipated. `run_managed_git_turn`
 is the concrete `acquire_or_reuse`-then-`synchronize_managed_checkout` operation
-`VaultWorkKind::Git` executes; it classifies every `ManagedCheckoutError`/
+`VaultWorkKind::Git` executes, with `bring_back_vault_folder` in between when
+the Vault folder is missing, which makes a successful turn `Pulled` (#898); it classifies every `ManagedCheckoutError`/
 `ManagedSyncError` into a redacted `VaultWorkError{code, message, retryable}`,
 `ManagedCheckoutError::AtomicInstallFailed` carries the reason the install
 failed rather than discarding it, since the first report of that variant
