@@ -75,6 +75,9 @@ const SHOWN_AS_WRITTEN = new Set([
  * spares most notes a second parse. */
 const MAY_HOLD_CODE_OR_DEFINITION = /[`~$<\t]| {4}|\]:/;
 
+/** Nor does text with no link in it have anything to ask about. */
+const MAY_HOLD_LINK = /\[\[|\]\(|\]:/;
+
 let lastRead: { markdown: string; spans: NoteSpans } | undefined;
 
 /** Remembers its last answer: a note's links are looked for and then rewritten
@@ -106,7 +109,10 @@ function spansOf(markdown: string): NoteSpans {
       node.children.forEach((child) => visit(child, cell));
     }
   };
-  if (MAY_HOLD_CODE_OR_DEFINITION.test(markdown)) {
+  if (
+    MAY_HOLD_LINK.test(markdown) &&
+    MAY_HOLD_CODE_OR_DEFINITION.test(markdown)
+  ) {
     // A wikilink is one word here: once it is replaced, a backtick or a `|` in
     // it no longer counts for what surrounds it.
     const text = markdown.replace(WIKILINK_PATTERN, (link) =>
