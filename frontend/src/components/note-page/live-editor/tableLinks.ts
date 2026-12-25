@@ -14,13 +14,13 @@ import { parseWikilinkTarget } from "../../../lib/markdown";
 import { assetsResolved, isImageTarget } from "./imageWidgets";
 import { wikilinkLabel } from "./noteLinks";
 import { isPdfTarget } from "./renderedBlocks";
-import { escapedAt } from "./tableCells";
+import { CELL_SOURCE, escapedAt } from "./tableCells";
 
 export const LINK_CLASS = "live-editor-cell-link";
 /** The part of a drawn link that shows. */
 export const LINK_TEXT_CLASS = `${LINK_CLASS}-text`;
 const WIKILINK = /(?<!!)\[\[([^\]\r\n]+)\]\]/g;
-const CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
+export const CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
 
 type CellLink = {
   /** As written, brackets included. */
@@ -39,6 +39,12 @@ function readLink(source: string): CellLink {
     alias: bar < 0 ? "" : body.slice(bar + 1).trim(),
   };
 }
+
+/** Whether the caret is in the cell that `element` is in. The editor's own
+ * element is around every table and holds the focus while the caret is in the
+ * text, so asking for any focused ancestor is not enough (#971). */
+export const isTypedIn = (element: Element) =>
+  element.closest(CELL_SOURCE)?.matches(":focus") === true;
 
 const isFile = (target: string) => isImageTarget(target) || isPdfTarget(target);
 
@@ -113,7 +119,7 @@ export function tableLinks(options: {
 
       draw = () => {
         for (const source of this.view.contentDOM.querySelectorAll<HTMLElement>(
-          ".cm-atomic-table-cell-source",
+          CELL_SOURCE,
         )) {
           if (
             source !== document.activeElement &&
@@ -200,7 +206,7 @@ export function tableLinks(options: {
           !note.missing &&
           link.source.includes(note.label) &&
           element.textContent === link.source &&
-          !element.closest(":focus")
+          !isTypedIn(element)
         ) {
           drawParts(element, link.source, note.label);
         }
@@ -228,7 +234,7 @@ export function tableLinks(options: {
           event.target instanceof Element
             ? event.target.closest<HTMLElement>(`.${LINK_CLASS}`)
             : null;
-        return element && !element.closest(":focus")
+        return element && !isTypedIn(element)
           ? this.links.get(element)
           : undefined;
       }

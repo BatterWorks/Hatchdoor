@@ -41,6 +41,8 @@ A link to a note that does not exist yet is red with a dashed underline, as it i
 
 The icon at the end of a link to a website opens web addresses (`http` or `https`) and email addresses (`mailto`) only. Other address types do nothing. A Markdown link to a file or to a heading has no arrow: open it from the Reading view.
 
+In a table, click a cell to type in it. `Tab` or `Enter` goes to the next cell, and in the last cell adds a row. Right-click a cell for a menu that adds or removes a row or a column. The columns keep the alignment they are written with, and the rows you do not touch stay as they are. A picture in a cell shows under the cell's text, and its Markdown shows while you type in the cell. The menu and the added row do not work yet in a table inside a quote or a list.
+
 Paste or drop an image or another attachment into the editor and Hatchdoor uploads it and writes the embed on a line of its own, beside your caret or where you dropped it. Images show under the line that embeds them. [[How to import and work with attachments]] covers where files land.
 
 ## On a phone

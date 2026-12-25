@@ -81,7 +81,8 @@ import { readingLook } from "./readingLook";
 import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
 import { tableCells } from "./tableCells";
 import { tableLinks } from "./tableLinks";
-import { tableSearchHits } from "./tableSearchHits";
+import { tablePictures } from "./tablePictures";
+import { centreTableHit, tableSearchHits } from "./tableSearchHits";
 import { WidgetPortals } from "./WidgetPortals";
 import { createPortalRegistry } from "./widgetPortals";
 import { wikilinkSyntax } from "./wikilinkSyntax";
@@ -345,6 +346,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               onOpen: (target) =>
                 propsRef.current.onOpenNote({ form: "wikilink", target }),
             }),
+            tablePictures((raw, form) =>
+              propsRef.current.resolveAssetSrc(raw, form),
+            ),
             inlinePreview({ onLinkClick: openLink }),
             readingLook,
             wikilinksRef.current.of(noteWikilinks(propsRef)),
@@ -532,6 +536,10 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             selection: { anchor: view.state.doc.lineAt(hit.from).from },
             effects: EditorView.scrollIntoView(hit.from, { y: "center" }),
           });
+          // Asking for a place on screen has the editor scroll now, which
+          // draws a table that was far away.
+          view.coordsAtPos(hit.from);
+          centreTableHit(view, hit);
         },
         place: () => viewRef.current && readPlace(viewRef.current),
         returnTo: (place) => {

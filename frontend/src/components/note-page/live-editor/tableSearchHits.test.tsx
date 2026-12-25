@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { undo } from "@codemirror/commands";
+import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EditorView } from "@codemirror/view";
 
-import { LiveEditor } from "./LiveEditor";
+import { LiveEditor, type LiveEditorHandle } from "./LiveEditor";
 
 // jsdom has no CSS Custom Highlight API. The registry is a map of sets of
 // ranges, which is all a test needs to read back what would be painted.
@@ -46,11 +47,14 @@ const TABLE = [
   "",
 ].join("\n");
 
+const handle = createRef<LiveEditorHandle>();
+
 async function mount(value: string, searchQuery = "quokka", currentHit = 0) {
   const onChange = vi.fn();
   const element = (query: string, hit: number) => (
     <MemoryRouter>
       <LiveEditor
+        ref={handle}
         value={value}
         searchQuery={query}
         currentHit={hit}
@@ -228,5 +232,113 @@ describe("a search match in a table cell of the live editor (#885)", () => {
     } finally {
       process.off("uncaughtException", onError);
     }
+  });
+});
+
+describe("stepping to a match in a table (#971)", () => {
+  const ROW = 40;
+  /** The table starts this far down the page. */
+  const TABLE_TOP = 1000;
+  const PANE_HEIGHT = 600;
+
+  // jsdom lays nothing out. Rows of 40px and characters of 10px stand in for
+  // it, in a pane and a table that scroll.
+  function layOut() {
+    const pane = document.createElement("div");
+    pane.className = "note-pane";
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 300, PANE_HEIGHT);
+    const rectOf = (node: Node, from: number, to: number) => {
+      const element = node instanceof Element ? node : node.parentElement!;
+      const tr = element.closest("tr");
+      const wrap = element.closest<HTMLElement>(".cm-atomic-table");
+      if (!tr || !wrap) {
+        return new DOMRect(0, TABLE_TOP - pane.scrollTop, 300, 20);
+      }
+      const row = [...wrap.querySelectorAll("tr")].indexOf(tr);
+      return new DOMRect(
+        from * 10 - wrap.scrollLeft,
+        TABLE_TOP + row * ROW - pane.scrollTop,
+        (to - from) * 10,
+        ROW,
+      );
+    };
+    const rects = [
+      vi
+        .spyOn(Element.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: Element) {
+          return this.classList.contains("cm-atomic-table")
+            ? new DOMRect(0, TABLE_TOP - pane.scrollTop, 300, 5000)
+            : rectOf(this, 0, 1);
+        }),
+      vi
+        .spyOn(Range.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: Range) {
+          return rectOf(this.startContainer, this.startOffset, this.endOffset);
+        }),
+    ];
+    return {
+      pane,
+      middleOf: (row: number) =>
+        TABLE_TOP + row * ROW + ROW / 2 - PANE_HEIGHT / 2,
+      restore: () => rects.forEach((rect) => rect.mockRestore()),
+    };
+  }
+
+  const rows = (written: Record<number, string>) =>
+    [
+      "Text.",
+      "",
+      "| a |",
+      "| - |",
+      ...Array.from(
+        { length: 120 },
+        (_, index) => `| ${written[index + 1] ?? "row"} |`,
+      ),
+      "",
+      "Last quokka.",
+      "",
+    ].join("\n");
+
+  async function step(value: string, hit: number) {
+    const { view } = await mount(value);
+    const layout = layOut();
+    try {
+      // Inside a pane, as the note page has it.
+      view.dom.parentElement!.replaceWith(layout.pane);
+      layout.pane.append(view.dom);
+      await act(async () => handle.current!.scrollToHit(hit));
+      return {
+        top: layout.pane.scrollTop,
+        left: view.contentDOM.querySelector(".cm-atomic-table")!.scrollLeft,
+        middleOf: layout.middleOf,
+      };
+    } finally {
+      layout.restore();
+    }
+  }
+
+  it("brings its row to the middle of the pane", async () => {
+    const value = rows({ 5: "quokka", 110: "quokka" });
+    const first = await step(value, 0);
+    expect(first.top).toBe(first.middleOf(5));
+  });
+
+  it("goes on to one much further down", async () => {
+    const value = rows({ 5: "quokka", 110: "quokka" });
+    const second = await step(value, 1);
+    expect(second.top).toBe(second.middleOf(110));
+  });
+
+  it("brings a match at the end of a long cell into view", async () => {
+    const { left } = await step(rows({ 7: `${"x".repeat(100)} quokka` }), 0);
+    // The table shows 300px, and the match runs from 1010 to 1070.
+    expect(left).toBeGreaterThanOrEqual(1070 - 300);
+    expect(left).toBeLessThanOrEqual(1010);
+  });
+
+  it("does not need the highlight API", async () => {
+    vi.stubGlobal("CSS", {});
+    const { top, middleOf } = await step(rows({ 5: "quokka" }), 0);
+    expect(top).toBe(middleOf(5));
   });
 });

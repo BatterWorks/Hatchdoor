@@ -15,12 +15,18 @@
 // the browser keeps showing the space, and it goes in with the letter that
 // follows.
 //
+// Its menu writes the whole table too, for a row or a column that comes in or
+// goes. `widgetWrites` makes that the change to the lines it is about
+// (`menuChange`, #971).
+//
 // Two more things the widget leaves out are put right on the way: a cell the
 // note has moved on from is drawn again, and columns are aligned as written.
 
 import {
   Annotation,
   EditorState,
+  StateEffect,
+  StateField,
   Transaction,
   type ChangeSpec,
   type Extension,
@@ -143,6 +149,71 @@ export function lineWithCell(
     }
   }
   return null;
+}
+
+/** `line` with an empty cell, or `filler`, put in as its cell `column`, or
+ * with that cell taken out. A row that ends before the column stays as it is.
+ * `null` when no way of writing it reads back as that. */
+function lineWithColumn(
+  { line: { text: line }, contentFrom }: Row,
+  column: number,
+  columns: number,
+  filler: string | null,
+): string | null {
+  const cells = cellsIn(line);
+  const expected = cells.map(({ text }) => text);
+  let draft: string;
+  if (filler !== null) {
+    if (
+      column > cells.length ||
+      (column === cells.length && column < columns)
+    ) {
+      return line;
+    }
+    expected.splice(column, 0, filler);
+    const added = filler ? ` ${filler} ` : "  ";
+    if (column < cells.length) {
+      const { from } = cells[column];
+      const open = line[from - 1] === "|" ? "" : "|";
+      draft = `${line.slice(0, from)}${open}${added}|${line.slice(from)}`;
+    } else {
+      const written = line.trimEnd();
+      const closed = cells[column - 1].to < written.length;
+      draft = `${written}${closed ? "" : " |"}${added}|`;
+    }
+  } else {
+    if (column >= cells.length) {
+      return line;
+    }
+    expected.splice(column, 1);
+    if (expected.length === 0) {
+      // All the row had. An empty cell keeps it a row.
+      expected.push("");
+      draft = `${line.slice(0, contentFrom)}|  |`;
+    } else if (column > 0) {
+      draft =
+        line.slice(0, cells[column - 1].to) + line.slice(cells[column].to);
+    } else {
+      const { from } = cells[0];
+      const next = cells[1];
+      const to = line[from - 1] === "|" ? next.from : next.textFrom;
+      draft = line.slice(0, from) + line.slice(to);
+    }
+  }
+
+  const mark = line.slice(0, contentFrom);
+  const content = draft.slice(contentFrom);
+  return (
+    [content, `| ${content.trim()} |`, `| ${content.trim()}`]
+      .filter(
+        (written) =>
+          // One column is a table only while a pipe says so.
+          (expected.length > 1 || /^\||\|\s*$/.test(written)) &&
+          !STARTS_A_BLOCK.test(written),
+      )
+      .map((written) => mark + written)
+      .find((written) => sameTexts(textsIn(written), expected)) ?? null
+  );
 }
 
 const ESCAPED = /^\\[!-/:-@[-`{-~]/;
@@ -384,6 +455,106 @@ export function drawnTables(view: EditorView): DrawnTable[] {
   return tables;
 }
 
+/** What the menu of a cell can do, by the words on its buttons. The place is
+ * the row of the table and the column that come in or go. */
+const MENU_ACTIONS: Record<
+  string,
+  { of: "row" | "column"; adds: boolean; after: number }
+> = {
+  "Insert row above": { of: "row", adds: true, after: 0 },
+  "Insert row below": { of: "row", adds: true, after: 1 },
+  "Delete row": { of: "row", adds: false, after: 0 },
+  "Insert column left": { of: "column", adds: true, after: 0 },
+  "Insert column right": { of: "column", adds: true, after: 1 },
+  "Delete column": { of: "column", adds: false, after: 0 },
+};
+
+type MenuAction = {
+  of: "row" | "column";
+  adds: boolean;
+  /** Which row, the header being 0, or which column. */
+  at: number;
+};
+
+const setMenuAction = StateEffect.define<MenuAction>();
+
+/** The action just chosen from a cell's menu, until the note changes. The
+ * widget writes the whole table for it, and the text alone does not say which
+ * of two empty columns is the new one. */
+const menuAction = StateField.define<MenuAction | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setMenuAction)) {
+        return effect.value;
+      }
+    }
+    return tr.docChanged ? null : value;
+  },
+});
+
+/** The change to a table that a menu action asks for, or `null` when the
+ * widget wrote something else, `lines`. */
+function menuChange(
+  doc: Text,
+  table: SyntaxNode,
+  { of, adds, at }: MenuAction,
+  lines: string[],
+): ChangeSpec | null {
+  const rows = rowsOf(doc, table);
+  const delimiter = table.getChild("TableDelimiter");
+  const columns = textsIn(rows[0].line.text).length;
+  // As the widget holds them: every row as wide as the header.
+  const texts = rows.map(({ line }) => {
+    const row = textsIn(line.text);
+    return Array.from({ length: columns }, (_, column) => row[column] ?? "");
+  });
+  const blank = Array.from({ length: columns }, () => "");
+  if (of === "row") {
+    texts.splice(at, adds ? 0 : 1, ...(adds ? [blank] : []));
+  } else {
+    texts.forEach((row) => row.splice(at, adds ? 0 : 1, ...(adds ? [""] : [])));
+  }
+  const written = lines.filter((_line, index) => index !== 1).map(textsIn);
+  if (
+    !delimiter ||
+    written.length !== texts.length ||
+    !written.every((row, index) => sameTexts(row, texts[index]))
+  ) {
+    return null;
+  }
+
+  if (of === "row") {
+    // Below the header comes the delimiter row, which is no row of the table.
+    const before = doc.lineAt(
+      at === 1 ? delimiter.from : rows[at - 1].line.from,
+    );
+    return adds
+      ? { from: before.to, insert: `\n|${"  |".repeat(columns)}` }
+      : { from: before.to, to: before.to + 1 + rows[at].line.text.length };
+  }
+  const dashes = doc.lineAt(delimiter.from);
+  const changes: ChangeSpec[] = [];
+  for (const row of [
+    ...rows,
+    { line: dashes, contentFrom: delimiter.from - dashes.from },
+  ]) {
+    const filler = adds ? (row.line === dashes ? "---" : "") : null;
+    const next = lineWithColumn(row, at, columns, filler);
+    if (next === null) {
+      return null;
+    }
+    const { text, from } = row.line;
+    const { head, tail } = shared(text.split(""), next.split(""));
+    changes.push({
+      from: from + head,
+      to: from + text.length - tail,
+      insert: next.slice(head, next.length - tail),
+    });
+  }
+  return changes;
+}
+
 /** Marks the changes made here, which `widgetWrites` lets through. */
 const cellWrite = Annotation.define<boolean>();
 
@@ -442,11 +613,15 @@ const widgetWrites = EditorState.transactionFilter.of((tr) => {
   if (tr.isUserEvent("input.type")) {
     return [];
   }
-  // It marks an added row with nothing; a note loaded again has its own mark.
+  // It marks a menu's action or an added row with nothing; a note loaded again has its own mark.
   if (tr.annotation(Transaction.userEvent)) {
     return tr;
   }
-  const changes = addedRow(tr.startState.doc, write.table, write.lines);
+  const { doc } = tr.startState;
+  const action = tr.startState.field(menuAction);
+  const changes =
+    (action && menuChange(doc, write.table, action, write.lines)) ??
+    addedRow(doc, write.table, write.lines);
   return changes ? { changes } : tr;
 });
 
@@ -485,6 +660,21 @@ function putCaret(source: HTMLElement, offset: number): void {
   window.getSelection()?.collapse(node, left);
 }
 
+/**
+ * Lets a press on a link's text in a cell place the caret (#971). The inline
+ * preview takes the last part of any link's text for the arrow it draws there
+ * and keeps the caret out, but in a cell the arrow is an element of its own.
+ * The press goes on as one on the cell itself, for which the inline preview
+ * holds its drawing still until the button is up, as for any other.
+ */
+function pressLinkText(event: PointerEvent): void {
+  const source = sourceOf(event);
+  if (source && (event.target as Element).closest(".cm-atomic-link")) {
+    event.stopImmediatePropagation();
+    source.dispatchEvent(new PointerEvent("pointerdown", event));
+  }
+}
+
 class CellWriter {
   readonly view: EditorView;
   /** What each cell shows for what the note has. */
@@ -492,18 +682,26 @@ class CellWriter {
   /** Cells showing a loose space that the note does not have. */
   readonly loose = new Set<HTMLElement>();
   composing: HTMLElement | null = null;
+  /** The cell whose menu was opened last. */
+  menuCell: HTMLElement | null = null;
   drawing = false;
   destroyed = false;
 
   constructor(view: EditorView) {
     this.view = view;
     const { contentDOM } = view;
+    // Before the inline preview's own listener on the same element, which this
+    // plugin comes ahead of in the editor's extensions.
+    view.dom.addEventListener("pointerdown", pressLinkText, true);
     contentDOM.addEventListener("focusout", this.onFocusOut);
     contentDOM.addEventListener("compositionstart", this.onCompositionStart);
     // Capturing, to come before the widget's own listeners on the cell.
     contentDOM.addEventListener("input", this.onEdit, true);
     contentDOM.addEventListener("compositionend", this.onEdit, true);
     contentDOM.addEventListener("paste", this.onPaste, true);
+    contentDOM.addEventListener("contextmenu", this.onContextMenu, true);
+    // The widget puts its menu at the end of the page.
+    contentDOM.ownerDocument.addEventListener("click", this.onMenuClick, true);
     queueMicrotask(this.catchUp);
   }
 
@@ -560,6 +758,38 @@ class CellWriter {
     selection.removeAllRanges();
     selection.addRange(range);
     this.write(source);
+  };
+
+  onContextMenu = (event: Event) => {
+    this.menuCell =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>(".cm-atomic-table :is(th, td)")
+        : null;
+  };
+
+  /** Say which action was chosen, before the widget writes it. */
+  onMenuClick = (event: Event) => {
+    const button =
+      event.target instanceof Element
+        ? event.target.closest(".cm-atomic-table-menu-item")
+        : null;
+    const action = MENU_ACTIONS[button?.textContent ?? ""];
+    const cell = this.menuCell;
+    const tr = cell?.closest("tr");
+    if (!action || !cell || !tr || !this.view.contentDOM.contains(cell)) {
+      return;
+    }
+    const at =
+      action.of === "column"
+        ? [...tr.children].indexOf(cell)
+        : [...tr.closest("table")!.querySelectorAll("tr")].indexOf(tr);
+    this.view.dispatch({
+      effects: setMenuAction.of({
+        of: action.of,
+        adds: action.adds,
+        at: at + action.after,
+      }),
+    });
   };
 
   /** Write what a cell shows into the note, and draw it from there. */
@@ -716,11 +946,18 @@ class CellWriter {
   destroy() {
     this.destroyed = true;
     const { contentDOM } = this.view;
+    this.view.dom.removeEventListener("pointerdown", pressLinkText, true);
     contentDOM.removeEventListener("focusout", this.onFocusOut);
     contentDOM.removeEventListener("compositionstart", this.onCompositionStart);
     contentDOM.removeEventListener("input", this.onEdit, true);
     contentDOM.removeEventListener("compositionend", this.onEdit, true);
     contentDOM.removeEventListener("paste", this.onPaste, true);
+    contentDOM.removeEventListener("contextmenu", this.onContextMenu, true);
+    contentDOM.ownerDocument.removeEventListener(
+      "click",
+      this.onMenuClick,
+      true,
+    );
   }
 }
 
@@ -731,6 +968,7 @@ function sourceOf(event: Event): HTMLElement | null {
 }
 
 export const tableCells: Extension = [
+  menuAction,
   widgetWrites,
   ViewPlugin.fromClass(CellWriter),
 ];
