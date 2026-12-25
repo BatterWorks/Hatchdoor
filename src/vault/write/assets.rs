@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -60,7 +61,7 @@ pub(super) fn asset_move_plan(
     // first also keeps a refusal side-effect-free, since an earlier reference
     // would otherwise have had its destination folder created by the time a
     // later one is found to point out of the Vault.
-    let mut resolved = Vec::new();
+    let mut named = Vec::new();
     let mut seen = HashSet::new();
     for relative_asset in referenced_assets(&content) {
         if !seen.insert(relative_asset.clone()) {
@@ -74,8 +75,13 @@ pub(super) fn asset_move_plan(
                 relative_asset.display()
             )));
         };
-        resolved.push(source_relative);
+        named.push(source_relative);
     }
+    // Every other form the app shows a file in only adds to those (#905).
+    named.extend(
+        AssetReach::new(vault_root, index, &[])
+            .files_named_in(&content, note_dir(&moved_entry.relative_path)),
+    );
 
     // A root note's own folder is the whole Vault, so the folder rule alone
     // would send every asset it references along with it, including ones
@@ -86,7 +92,7 @@ pub(super) fn asset_move_plan(
     });
 
     let mut moves: Vec<AssetMove> = Vec::new();
-    for source_relative in resolved {
+    for source_relative in named {
         let source_asset = vault_root.join(&source_relative);
         // One file is one move, however many ways the note spells it (#873).
         if moves.iter().any(|asset| asset.source == source_asset) {
@@ -196,13 +202,14 @@ pub(super) fn asset_move_plan(
     Ok((moves, rewrites))
 }
 
-/// The file every Markdown link or embed and every wikilink in a note's prose
-/// names. A Markdown destination is read as written and then percent-decoded,
-/// since [`transform_asset_references`] writes one encoded and a link it wrote
-/// must still be seen here on the note's next move. That function reads more
-/// forms than this one: `<...>`, link definitions, and a suffix such as
-/// `#page=3`.
-pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {
+/// The path, from the note's own folder, that every plainly written link or
+/// embed in a note's prose names. A Markdown destination counts as written and
+/// percent-decoded.
+///
+/// It reads fewer forms than the app shows: no path from the Vault root, name
+/// alone, `<...>`, link definition or suffix such as `#page=3`. The travel plan
+/// adds those from [`AssetReach::files_named_in`].
+fn referenced_assets(content: &str) -> Vec<PathBuf> {
     let mut assets = Vec::new();
     for_non_code_line(content, |line| {
         visit_markdown_targets(line, &mut |target| {
@@ -226,8 +233,8 @@ pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {
 /// note's own folder, a path from the Vault root (with or without a leading
 /// `/`), and a bare name found anywhere in the Vault. A bare name the index
 /// cannot resolve, such as a video's, counts for every file of that name, so
-/// an unresolved form errs towards leaving an asset where it is. A Markdown
-/// target counts as written and percent-decoded, and in its `<...>` form.
+/// an unresolved form errs towards leaving an asset where it is. Every reading
+/// [`visit_asset_references`] offers counts, for the same reason.
 struct AssetsUsedElsewhere {
     files: HashSet<PathBuf>,
     bare_names: HashSet<String>,
@@ -264,13 +271,10 @@ impl AssetsUsedElsewhere {
             };
             let note_dir = entry.path.parent().unwrap_or(vault_root);
             let note_dir_relative = vault_relative_dir(vault_root, note_dir).unwrap_or_default();
-            for_non_code_line(&base.content, |line| {
-                let mut visit = |target: &str| {
-                    used.record(vault_root, index, note_dir, &note_dir_relative, target);
-                };
-                visit_markdown_targets(line, &mut visit);
-                visit_angle_markdown_targets(line, &mut visit);
-                visit_wiki_targets(line, &mut visit);
+            visit_asset_references(&base.content, |reference| {
+                let target = reference.target;
+                used.record(vault_root, index, note_dir, &note_dir_relative, target);
+                false
             });
         }
         used
@@ -284,8 +288,6 @@ impl AssetsUsedElsewhere {
         note_dir_relative: &str,
         target: &str,
     ) {
-        let target = target.trim();
-        let target = target.split(['?', '#']).next().unwrap_or(target);
         let decoded = percent_decode(target);
         self.record_form(vault_root, index, note_dir, note_dir_relative, target);
         if decoded != target {
@@ -397,14 +399,26 @@ pub(super) enum ReferenceSyntax {
     Embed,
     /// `![](file.png)`.
     MarkdownImage,
-    /// `[text](file.pdf)` or `[label]: file.png`.
+    /// `[text](file.pdf)`.
     MarkdownLink,
+    /// `[label]: file.png`.
+    Definition,
 }
 
-/// `content` with each file reference in its prose replaced by the path
-/// `new_target` answers for it. A reference stays byte for byte when the
-/// answer is the target it was asked about, or `None` for a file it does not
-/// know.
+/// What to write in place of a file reference.
+pub(super) enum NewReference {
+    /// The reference as it is, byte for byte.
+    Keep,
+    /// The same kind of link, to this path. It stays byte for byte when the
+    /// path is the target it already has.
+    Path(String),
+    /// A Markdown link to this path, whatever kind it was: a wikilink becomes
+    /// one, with its alias, or else its target, for the text.
+    Markdown(String),
+}
+
+/// `content` with each file reference in its prose replaced by what
+/// `new_target` answers for it, `None` being a file it does not know.
 ///
 /// A reference is offered in one reading after another until one is known:
 /// without what follows the file name, such as `#page=3`, which is kept, and
@@ -414,7 +428,7 @@ pub(super) enum ReferenceSyntax {
 /// end the link.
 pub(super) fn transform_asset_references(
     content: &str,
-    new_target: impl Fn(&FileReference<'_>) -> Option<String>,
+    new_target: impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
     let mut out = String::with_capacity(content.len());
     let mut fenced_marker: Option<(u8, usize)> = None;
@@ -433,16 +447,18 @@ pub(super) fn transform_asset_references(
             out.push_str(line);
             continue;
         }
-        if let Some(marker) = parse_fence_marker(trimmed) {
+        if let Some(marker) = opens_a_fence(trimmed) {
             fenced_marker = Some(marker);
             out.push_str(line);
             continue;
         }
-        let definition = definition_destination(line_body)
-            .and_then(|destination| with_new_destination(line_body, &destination, &new_target));
+        let (marks, inner) = line_body.split_at(after_container_marks(line_body));
+        let definition = definition_destination(inner)
+            .and_then(|destination| with_new_destination(inner, &destination, &new_target))
+            .map(|definition| format!("{marks}{definition}"));
         out.push_str(&definition.unwrap_or_else(|| {
-            transform_non_inline_code_segments(line_body, |plain| {
-                let markdown_rewritten = transform_markdown_references(plain, &new_target);
+            transform_non_inline_code_segments(line_body, |before, plain| {
+                let markdown_rewritten = transform_markdown_references(before, plain, &new_target);
                 transform_wiki_references(&markdown_rewritten, &new_target)
             })
         }));
@@ -451,52 +467,100 @@ pub(super) fn transform_asset_references(
     out
 }
 
-fn transform_non_inline_code_segments<F>(line: &str, transform_plain: F) -> String
-where
-    F: Fn(&str) -> String,
-{
-    let chars: Vec<char> = line.chars().collect();
+/// Show `visit` each file reference in the prose of `content`, in the readings
+/// [`transform_asset_references`] offers, until it answers `true` for one: that
+/// is the reading the reference has.
+pub(super) fn visit_asset_references(content: &str, visit: impl FnMut(&FileReference<'_>) -> bool) {
+    let visit = RefCell::new(visit);
+    transform_asset_references(content, |reference| {
+        (visit.borrow_mut())(reference).then_some(NewReference::Keep)
+    });
+}
+
+/// The marker and length of the code fence `trimmed_line` opens. One that holds
+/// a backtick after its backticks is inline code instead.
+fn opens_a_fence(trimmed_line: &str) -> Option<(u8, usize)> {
+    parse_fence_marker(trimmed_line)
+        .filter(|&(marker, len)| marker != b'`' || !trimmed_line[len..].contains('`'))
+}
+
+/// Where the content of `line` begins, past the marks of the quotes, callouts
+/// and list items it sits in. `findMarkdownFilePaths` in the web app's
+/// `markdownLinks.ts` reads the same ones.
+fn after_container_marks(line: &str) -> usize {
+    let mut rest = line;
+    loop {
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let bullet = match digits {
+            0 => rest.strip_prefix(['-', '*', '+']),
+            1..=9 => rest[digits..].strip_prefix(['.', ')']),
+            _ => None,
+        };
+        let inner = rest
+            .strip_prefix(|c: char| c == '>' || c.is_whitespace())
+            .or_else(|| bullet?.strip_prefix(char::is_whitespace));
+        match inner {
+            Some(inner) => rest = inner,
+            None => return line.len() - rest.len(),
+        }
+    }
+}
+
+/// `line` with `transform_plain` applied to what is not inline code. It is
+/// given what comes before each such part too. A run of backticks nothing on
+/// the line closes is text, as the app shows it.
+fn transform_non_inline_code_segments(
+    line: &str,
+    transform_plain: impl Fn(&str, &str) -> String,
+) -> String {
     let mut out = String::with_capacity(line.len());
-    let mut plain = String::new();
+    let mut plain_start = 0usize;
     let mut idx = 0usize;
-    let mut inline_marker_len = 0usize;
-    while idx < chars.len() {
-        if chars[idx] == '`' {
-            if inline_marker_len == 0 && !plain.is_empty() {
-                out.push_str(&transform_plain(&plain));
-                plain.clear();
-            }
-            let mut marker_len = 1usize;
-            while idx + marker_len < chars.len() && chars[idx + marker_len] == '`' {
-                marker_len += 1;
-            }
-            for _ in 0..marker_len {
-                out.push('`');
-            }
-            if inline_marker_len == 0 {
-                inline_marker_len = marker_len;
-            } else if marker_len == inline_marker_len {
-                inline_marker_len = 0;
-            }
-            idx += marker_len;
+    while let Some(start) = line[idx..].find('`').map(|found| idx + found) {
+        let backslashes = line[..start].bytes().rev().take_while(|&b| b == b'\\');
+        if backslashes.count() % 2 == 1 {
+            idx = start + 1;
             continue;
         }
-        if inline_marker_len == 0 {
-            plain.push(chars[idx]);
-        } else {
-            out.push(chars[idx]);
-        }
-        idx += 1;
+        let run = backtick_run(&line[start..]);
+        let Some(end) = closing_run_end(line, start + run, run) else {
+            idx = start + run;
+            continue;
+        };
+        out.push_str(&transform_plain(
+            &line[..plain_start],
+            &line[plain_start..start],
+        ));
+        out.push_str(&line[start..end]);
+        plain_start = end;
+        idx = end;
     }
-    if !plain.is_empty() {
-        out.push_str(&transform_plain(&plain));
-    }
+    out.push_str(&transform_plain(&line[..plain_start], &line[plain_start..]));
     out
 }
 
+fn backtick_run(text: &str) -> usize {
+    text.bytes().take_while(|&byte| byte == b'`').count()
+}
+
+/// Just past the next run of exactly `run` backticks from `from` on.
+fn closing_run_end(line: &str, from: usize, run: usize) -> Option<usize> {
+    let mut idx = from;
+    while let Some(start) = line[idx..].find('`').map(|found| idx + found) {
+        let found = backtick_run(&line[start..]);
+        idx = start + found;
+        if found == run {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// `line` is one stretch of prose, and `before` the rest of the line up to it.
 fn transform_markdown_references(
+    before: &str,
     line: &str,
-    new_target: &impl Fn(&FileReference<'_>) -> Option<String>,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
     let mut out = String::with_capacity(line.len());
     let mut done = 0usize;
@@ -507,7 +571,7 @@ fn transform_markdown_references(
             continue;
         };
         from = span.end;
-        let syntax = if closes_image_text(line, start - 2) {
+        let syntax = if closes_image_text(before, &line[..start - 2]) {
             ReferenceSyntax::MarkdownImage
         } else {
             ReferenceSyntax::MarkdownLink
@@ -522,19 +586,19 @@ fn transform_markdown_references(
     out
 }
 
-/// Whether the `]` at `close` ends the text of an image, `![text]`. Text that
-/// begins on an earlier line, or before inline code, counts as a link's.
-fn closes_image_text(line: &str, close: usize) -> bool {
-    let before = &line.as_bytes()[..close];
+/// Whether the `]` just past `before` and `text` ends the text of an image,
+/// `![text]`. Text that begins on an earlier line counts as a link's.
+fn closes_image_text(before: &str, text: &str) -> bool {
+    let mut bytes = text.bytes().rev().chain(before.bytes().rev());
     let mut depth = 1usize;
-    for (idx, byte) in before.iter().enumerate().rev() {
+    while let Some(byte) = bytes.next() {
         match byte {
             b']' => depth += 1,
             b'[' => depth -= 1,
             _ => {}
         }
         if depth == 0 {
-            return before[..idx].ends_with(b"!");
+            return bytes.next() == Some(b'!');
         }
     }
     false
@@ -545,13 +609,13 @@ fn closes_image_text(line: &str, close: usize) -> bool {
 fn with_new_destination(
     line: &str,
     destination: &LinkDestination,
-    new_target: &impl Fn(&FileReference<'_>) -> Option<String>,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> Option<String> {
     let LinkDestination { span, angle } = destination;
     let path = new_destination(
         &line[span.clone()],
         *angle,
-        ReferenceSyntax::MarkdownLink,
+        ReferenceSyntax::Definition,
         new_target,
     )?;
     Some(format!(
@@ -566,9 +630,13 @@ fn new_destination(
     raw: &str,
     angle: bool,
     syntax: ReferenceSyntax,
-    new_target: &impl Fn(&FileReference<'_>) -> Option<String>,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> Option<String> {
-    let (path, suffix) = changed_target(raw, syntax, new_target)?;
+    let (NewReference::Path(path) | NewReference::Markdown(path), suffix) =
+        changed_target(raw, syntax, new_target)?
+    else {
+        return None;
+    };
     Some(format!("{}{suffix}", encode_link_path(&path, angle)))
 }
 
@@ -577,22 +645,29 @@ fn new_destination(
 fn changed_target<'a>(
     raw: &'a str,
     syntax: ReferenceSyntax,
-    new_target: &impl Fn(&FileReference<'_>) -> Option<String>,
-) -> Option<(String, &'a str)> {
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+) -> Option<(NewReference, &'a str)> {
     let raw = raw.trim();
     let (path, suffix) = raw.split_at(raw.find(['?', '#']).unwrap_or(raw.len()));
     let whole = (!suffix.is_empty()).then_some((raw, ""));
     for (written, suffix) in std::iter::once((path, suffix)).chain(whole) {
         let decoded = matches!(
             syntax,
-            ReferenceSyntax::MarkdownImage | ReferenceSyntax::MarkdownLink
+            ReferenceSyntax::MarkdownImage
+                | ReferenceSyntax::MarkdownLink
+                | ReferenceSyntax::Definition
         )
         .then(|| decode_destination(written));
         for target in decoded.as_deref().into_iter().chain([written]) {
             if names_a_file(target)
                 && let Some(new_target) = new_target(&FileReference { target, syntax })
             {
-                return (new_target != target).then_some((new_target, suffix));
+                let stays = match &new_target {
+                    NewReference::Keep => true,
+                    NewReference::Path(path) => path == target,
+                    NewReference::Markdown(_) => false,
+                };
+                return (!stays).then_some((new_target, suffix));
             }
         }
     }
@@ -607,7 +682,7 @@ fn names_a_file(target: &str) -> bool {
 
 fn transform_wiki_references(
     line: &str,
-    new_target: &impl Fn(&FileReference<'_>) -> Option<String>,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
@@ -617,29 +692,85 @@ fn transform_wiki_references(
         } else {
             ReferenceSyntax::Wikilink
         };
-        out.push_str(&rest[..start + 2]);
+        out.push_str(&rest[..start]);
         rest = &rest[start + 2..];
         let Some(end) = rest.find("]]") else {
+            out.push_str("[[");
             break;
         };
         let body = &rest[..end];
         let (target, after_target) = split_wikilink_asset_body(body);
         match changed_target(target, syntax, new_target) {
-            Some((new_target, suffix)) => {
-                out.push_str(&new_target);
-                out.push_str(suffix);
-                out.push_str(after_target);
+            Some((NewReference::Path(path), suffix)) => {
+                out.push_str(&format!("[[{path}{suffix}{after_target}]]"));
+            }
+            // An embed's `!` is already out, so it comes out as an image.
+            Some((NewReference::Markdown(path), suffix)) => {
+                let text = alias_from_suffix(after_target).unwrap_or(target);
+                out.push_str(&format!(
+                    "[{}]({}{})",
+                    escape_markdown_label(text),
+                    encode_link_path(&path, false),
+                    encode_link_suffix(suffix),
+                ));
             }
             // Nothing changes, so the author's spacing around it survives, as
             // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from
             // here.
-            None => out.push_str(body),
+            Some((NewReference::Keep, _)) | None => out.push_str(&format!("[[{body}]]")),
         }
-        out.push_str("]]");
         rest = &rest[end + 2..];
     }
     out.push_str(rest);
     out
+}
+
+/// The display text a wikilink suffix carries, if it carries one.
+///
+/// `suffix` is what [`split_wikilink_asset_body`] returns after the target:
+/// the alias pipe and everything past it, with the backslash that escapes the
+/// pipe inside a table cell still attached (#252).
+fn alias_from_suffix(suffix: &str) -> Option<&str> {
+    suffix
+        .strip_prefix('\\')
+        .unwrap_or(suffix)
+        .strip_prefix('|')
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+}
+
+fn escape_markdown_label(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(
+            ch,
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '.'
+                | '!'
+                | '|'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// A wikilink's `#page=3` as the end of a Markdown destination, which a space
+/// or a parenthesis would close.
+fn encode_link_suffix(suffix: &str) -> String {
+    let (mark, rest) = suffix.split_at(suffix.len().min(1));
+    format!("{mark}{}", encode_link_path(rest, false))
 }
 
 fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
@@ -650,20 +781,6 @@ fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
             break;
         };
         visit(rest[..end].split_whitespace().next().unwrap_or("").trim());
-        rest = &rest[end + 1..];
-    }
-}
-
-/// The `[text](<path with spaces>)` form CommonMark allows, which
-/// [`visit_markdown_targets`] cuts at the first space.
-fn visit_angle_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
-    let mut rest = line;
-    while let Some(start) = rest.find("](<") {
-        rest = &rest[start + 3..];
-        let Some(end) = rest.find('>') else {
-            break;
-        };
-        visit(&rest[..end]);
         rest = &rest[end + 1..];
     }
 }

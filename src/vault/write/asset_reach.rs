@@ -1,6 +1,7 @@
 //! Which file a reference in a note reaches, before an operation's moves and
 //! after them, and what to write when the two differ (#874).
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,10 @@ use crate::vault::markdown_links::relative_path;
 use crate::vault::paths::{LinkForm, is_servable_asset, join_vault_path};
 use crate::vault::types::{AssetRelocation, VaultIndex};
 
-use super::assets::{FileReference, ReferenceSyntax, transform_asset_references};
+use super::assets::{
+    FileReference, NewReference, ReferenceSyntax, transform_asset_references,
+    visit_asset_references,
+};
 use super::paths::in_trash;
 use super::types::AssetMove;
 
@@ -18,9 +22,12 @@ use super::types::AssetMove;
 /// A reference is read the way the app reads it: by the index's own ladder
 /// (`VaultIndex::resolve_asset`), then as a path from the note's folder, which
 /// is how a file the index does not list is still shown. A file no reader
-/// displays, such as a video, is also found from the Vault root. The app reads
-/// a Markdown link, unlike a picture, from the note's folder alone, so one that
-/// works that way has to go on doing so.
+/// displays, such as a video, is also found from the Vault root. The app opens
+/// a Markdown link to a PDF alone (#907). One to any other file works only in a
+/// reader that takes it from the note's folder, and has to go on doing so.
+///
+/// Built with no moves, it also answers which files a note references, for the
+/// attachment list and the note download (#908).
 pub(super) struct AssetReach<'a> {
     vault_root: &'a Path,
     canonical_root: Option<PathBuf>,
@@ -65,7 +72,7 @@ impl<'a> AssetReach<'a> {
         transform_asset_references(content, |reference| {
             let target = reference.target;
             if self.opens_a_note(reference, folder_before) {
-                return Some(target.to_string());
+                return Some(NewReference::Keep);
             }
             let (file, form) = self.reached_now(target, folder_before)?;
             let file_after = self
@@ -74,29 +81,116 @@ impl<'a> AssetReach<'a> {
                 .find(|asset| asset.from == file)
                 .map_or(file, |asset| asset.to.clone());
             let from_folder_only =
-                reference.syntax == ReferenceSyntax::MarkdownLink && form == LinkForm::NoteRelative;
+                is_markdown_link_to_a_non_pdf(reference) && form == LinkForm::NoteRelative;
             let reached = if from_folder_only {
                 beside_note(target, folder_after).and_then(|path| self.file_at(&path, &self.moves))
             } else {
                 self.reached_after(target, folder_after)
             };
             if reached.as_ref() == Some(&file_after) {
-                return Some(target.to_string());
+                return Some(NewReference::Keep);
             }
-            if from_folder_only {
-                return Some(relative_path(folder_after, &file_after));
+            Some(NewReference::Path(if from_folder_only {
+                relative_path(folder_after, &file_after)
+            } else {
+                self.written_as(reference, form, &file_after, folder_after)
+            }))
+        })
+    }
+
+    /// The Vault-relative path of every file the app shows or opens from
+    /// `content`, for a note in `folder` before the moves. A file named twice
+    /// can be listed twice.
+    ///
+    /// A file reached through a symbolic link is left out, since it cannot be
+    /// moved by that path.
+    pub(super) fn files_named_in(&self, content: &str, folder: &str) -> Vec<String> {
+        let mut files = files_in(content, |reference| self.file_shown(reference, folder));
+        files.retain(|path| self.has_no_link(path));
+        files
+    }
+
+    /// The Vault-relative path of every file `content` references, for a note in
+    /// `folder` before the moves. A file named twice can be listed twice.
+    pub(super) fn files_referenced_in(&self, content: &str, folder: &str) -> Vec<String> {
+        files_in(content, |reference| self.file_referenced(reference, folder))
+    }
+
+    /// `content` with every reference the app shows or opens a file for made a
+    /// Markdown link to the path `new_path` answers for that file's
+    /// Vault-relative path, for a note in `folder`. On `None` the reference
+    /// stays as written.
+    pub(super) fn relink(
+        &self,
+        content: &str,
+        folder: &str,
+        new_path: impl FnMut(&str) -> Option<String>,
+    ) -> String {
+        let new_path = RefCell::new(new_path);
+        transform_asset_references(content, |reference| {
+            if reference.syntax == ReferenceSyntax::Wikilink && !opens_as_a_file(reference.target) {
+                return None;
             }
-            Some(self.written_as(reference, form, &file_after, folder_after))
+            let file = self.file_referenced(reference, folder)?;
+            let path = (new_path.borrow_mut())(&file);
+            Some(path.map_or(NewReference::Keep, NewReference::Markdown))
+        })
+    }
+
+    /// The file `reference` names, as the app finds it: by the index, then from
+    /// the note's folder, then, for a file the app does not display, from the
+    /// Vault root. A link the app opens no file for counts from the note's
+    /// folder alone.
+    ///
+    /// Unlike [`Self::file_shown`], which plans a move, it asks the index first
+    /// and keeps a file behind a symbolic link.
+    fn file_referenced(&self, reference: &FileReference<'_>, folder: &str) -> Option<String> {
+        let target = reference.target;
+        let from_folder_only = is_markdown_link_to_a_non_pdf(reference)
+            || (reference.syntax == ReferenceSyntax::Wikilink && !opens_as_a_file(target));
+        if from_folder_only {
+            return beside_note(target, folder).and_then(|path| self.file_at(&path, &[]));
+        }
+        self.reached(target, folder, &[]).map(|(path, _)| path)
+    }
+
+    /// The file the app shows or opens for `reference`, by the path that leads
+    /// to it.
+    ///
+    /// The note's folder is asked on disk first: the index can miss a file
+    /// written a moment ago and answer with a namesake.
+    fn file_shown(&self, reference: &FileReference<'_>, folder: &str) -> Option<String> {
+        let target = reference.target;
+        let exists = |path: &String| self.vault_root.join(path).is_file();
+        let beside = beside_note(target, folder).filter(exists);
+        if is_markdown_link_to_a_non_pdf(reference) {
+            return beside;
+        }
+        if reference.syntax == ReferenceSyntax::Wikilink && !opens_as_a_file(target) {
+            return None;
+        }
+        beside
+            .or_else(|| self.index.resolve_asset(target, folder).map(str::to_string))
+            .or_else(|| {
+                from_root(target)
+                    .map(|(path, _)| path)
+                    .filter(|path| !is_servable_asset(Path::new(path)) && exists(path))
+            })
+    }
+
+    /// Whether the Vault-relative `path` leads to its file without a symbolic
+    /// link on the way or in its last place.
+    fn has_no_link(&self, path: &str) -> bool {
+        self.canonical_root.as_ref().is_some_and(|root| {
+            fs::canonicalize(self.vault_root.join(path)).is_ok_and(|file| file == root.join(path))
         })
     }
 
     /// Whether a plain wikilink opens a note rather than the file of that
-    /// name. The app opens only a PDF or a canvas from one.
+    /// name.
     fn opens_a_note(&self, reference: &FileReference<'_>, folder: &str) -> bool {
-        let name = reference.target.to_ascii_lowercase();
         reference.syntax == ReferenceSyntax::Wikilink
-            && !name.ends_with(".pdf")
-            && !name.ends_with(".canvas")
+            && !opens_as_a_file(reference.target)
             && self
                 .index
                 .resolve_wikilink_match(reference.target, folder)
@@ -174,9 +268,12 @@ impl<'a> AssetReach<'a> {
             }
         };
         // A reader takes `#` and `?` for the end of the path, and a wikilink
-        // ends at `|` and `]`.
+        // ends at `|` and `]`. A Markdown path is written with all of them
+        // encoded.
         let cut_short: &[char] = match reference.syntax {
-            ReferenceSyntax::MarkdownImage | ReferenceSyntax::MarkdownLink => &['#', '?'],
+            ReferenceSyntax::MarkdownImage
+            | ReferenceSyntax::MarkdownLink
+            | ReferenceSyntax::Definition => &[],
             ReferenceSyntax::Wikilink | ReferenceSyntax::Embed => &['#', '?', '|', ']'],
         };
         candidates
@@ -219,6 +316,32 @@ impl<'a> AssetReach<'a> {
             &folder.join(path.file_name()?),
         )
     }
+}
+
+/// Every file `look_up` answers for the references in `content`, in order.
+fn files_in(content: &str, look_up: impl Fn(&FileReference<'_>) -> Option<String>) -> Vec<String> {
+    let mut files = Vec::new();
+    visit_asset_references(content, |reference| {
+        let file = look_up(reference);
+        let known = file.is_some();
+        files.extend(file);
+        known
+    });
+    files
+}
+
+/// Whether `reference` is a Markdown link the app does not look a file up for:
+/// it does so only for a PDF (`PdfLink` in the web app's `NoteFiles.tsx`).
+fn is_markdown_link_to_a_non_pdf(reference: &FileReference<'_>) -> bool {
+    reference.syntax == ReferenceSyntax::MarkdownLink
+        && !reference.target.to_ascii_lowercase().ends_with(".pdf")
+}
+
+/// Whether the app opens a plain wikilink to `target` as a file: only a PDF or
+/// a canvas.
+fn opens_as_a_file(target: &str) -> bool {
+    let name = target.to_ascii_lowercase();
+    name.ends_with(".pdf") || name.ends_with(".canvas")
 }
 
 /// `target` as a path from the note's own folder. A leading `/` names the

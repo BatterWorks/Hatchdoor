@@ -40,6 +40,7 @@ import {
   getStoredNumber,
   getStoredRecentNotes,
   clearStoredLastNote,
+  forgetLastNoteForVault,
   getStoredLastNote,
   getStoredLastNoteForVault,
   getStoredExpandedFolders,
@@ -150,6 +151,7 @@ function VaultWorkspace({
   // second spelling of the path.
   const noteRoute = useMatch("/v/:vaultId/n/:slug");
   const onNoteRoute = noteRoute !== null;
+  const addressedVaultId = noteRoute?.params.vaultId;
   usePageTitle(activeNote);
   const isMobile = useIsMobile(920);
   const { theme, setTheme } = useTheme();
@@ -315,7 +317,8 @@ function VaultWorkspace({
     }
   }, [searchLoading, searchError, searchResults, searchQuery]);
   // The page that held it is gone: leaving it in Recently viewed, or as the
-  // note the next visit reopens, led straight to "Note not found" (#844).
+  // note the next visit (#844) or a pick of its Vault (#902) reopens, led
+  // straight to "Note not found".
   const forgetDeletedNote = useCallback((vaultId: VaultId, slug: string) => {
     setRecentNotes((prev) =>
       prev.filter((item) => !(item.vaultId === vaultId && item.slug === slug)),
@@ -324,6 +327,7 @@ function VaultWorkspace({
     if (last?.vaultId === vaultId && last.slug === slug) {
       clearStoredLastNote();
     }
+    forgetLastNoteForVault(vaultId, slug);
   }, []);
 
   const {
@@ -705,14 +709,16 @@ function VaultWorkspace({
   // screen. Only from a note page — a scope pick made in Settings, on the
   // Graph or in Statistics is a filter, not a request to go and read
   // something. Widening back to `all` moves nobody: it adds Vaults to what is
-  // listed, it does not choose one.
+  // listed, it does not choose one. Nor does picking the Vault the address is
+  // already in, which the open note cannot tell: there is none while a note
+  // loads or after its read failed (#902).
   const handleScopeChange = useCallback(
     (next: VaultScope) => {
       setScope(next);
       if (
         next === scope ||
         next === "all" ||
-        activeNote?.vaultId === next ||
+        addressedVaultId === next ||
         !onNoteRoute
       ) {
         return;
@@ -730,7 +736,7 @@ function VaultWorkspace({
       }
       navigate(`/v/${encodeURIComponent(next)}/n/${encodeURIComponent(slug)}`);
     },
-    [activeNote?.vaultId, navigate, onNoteRoute, scope, setScope],
+    [addressedVaultId, navigate, onNoteRoute, scope, setScope],
   );
 
   const handleScopeZoneCollapsedChange = useCallback((next: boolean) => {

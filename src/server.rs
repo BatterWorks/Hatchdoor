@@ -8689,7 +8689,8 @@ mod tests {
         for directory in ["sources", "private"] {
             std::fs::create_dir_all(vault_root.join(directory)).expect("create asset directory");
         }
-        let hidden_only = "# Home\n\n![[sources/hidden.png]]\n![](private/excluded.png)\n";
+        let hidden_only = "# Home\n\n![[sources/hidden.png]]\n![](private/excluded.png)\n\
+                           ![[hidden.png]]\n![](/sources/hidden.png)\n![[excluded.png]]\n";
         std::fs::write(vault_root.join("Home.md"), hidden_only).expect("write hidden-only note");
         std::fs::write(
             vault_root.join("Mixed.md"),

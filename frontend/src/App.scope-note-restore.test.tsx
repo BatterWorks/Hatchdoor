@@ -7,7 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { MemoryRouter, useNavigate } from "react-router-dom";
+import { Link, MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { VaultApp as App } from "./App";
@@ -40,13 +40,13 @@ function collectionEnvelope(data: unknown): Response {
 }
 
 /** One note per Vault, named after it: `alpha-home` in Alpha, `beta-home` in
- * Beta, nothing at all in Gamma. */
+ * Beta, nothing at all in Gamma. Any other slug is not found. */
 function mockThreeVaultFetch(
   /** Awaited before a note's read answers. */
   beforeNote?: () => Promise<void> | undefined,
 ) {
   vi.spyOn(globalThis, "fetch").mockImplementation(
-    async (input: RequestInfo | URL) => {
+    async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith("/api/v1/vaults")) {
         return jsonResponse(discoveryResponse(THREE_VAULTS));
@@ -70,12 +70,26 @@ function mockThreeVaultFetch(
         return jsonResponse({ results: [] });
       }
       if (url.includes("/write-capabilities")) {
-        return jsonResponse({ enabled: false, warnings: [] });
+        return jsonResponse({ enabled: true, warnings: [] });
       }
 
       const note = /\/vaults\/([^/]+)\/notes\/([^/?]+)/.exec(url);
-      if (note) {
+      if (note && note[2].endsWith("-home")) {
         const [, vaultId, slug] = note;
+        if (init?.method === "DELETE") {
+          return jsonResponse({
+            vault_id: vaultId,
+            ok: true,
+            slug,
+            relative_path: slug,
+            content_hash: `hash-${slug}`,
+            quality_warnings: [],
+            rewritten_notes: 0,
+            moved_assets: 0,
+            trashed_path: `.hatchdoor-trash/${slug}.md`,
+            layer: null,
+          });
+        }
         await beforeNote?.();
         const title = slug === "alpha-home" ? "Alpha Home" : "Beta Home";
         return jsonResponse({
@@ -310,5 +324,80 @@ describe("a note is recorded only with the Vault it was read from (#871)", () =>
       [ALPHA.vault_id]: "alpha-home",
       [BETA.vault_id]: "beta-home",
     });
+  });
+});
+
+describe("a scope pick never leaves the note being opened or opens a deleted one (#902)", () => {
+  function Address() {
+    return <output data-testid="address">{useLocation().pathname}</output>;
+  }
+
+  /** An older note of Beta, which a scope switch would otherwise open. */
+  function rememberOlderBetaNote() {
+    window.localStorage.setItem(
+      LAST_NOTE_BY_VAULT_KEY,
+      JSON.stringify({ [BETA.vault_id]: "older-home" }),
+    );
+  }
+
+  it("stays on a note that is still loading, and opens it", async () => {
+    rememberOlderBetaNote();
+    let release = () => {};
+    mockThreeVaultFetch(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    renderAt(`/v/${BETA.vault_id}/n/beta-home`, <Address />);
+
+    fireEvent.click(await screen.findByRole("radio", { name: /^Beta/ }));
+
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      `/v/${BETA.vault_id}/n/beta-home`,
+    );
+    await act(async () => release());
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Beta Home" }),
+    ).toBeInTheDocument();
+  });
+
+  it("stays on a note that could not be read", async () => {
+    rememberOlderBetaNote();
+    mockThreeVaultFetch();
+    renderAt(`/v/${BETA.vault_id}/n/missing`, <Address />);
+    await screen.findAllByText("Note Unavailable");
+
+    fireEvent.click(await screen.findByRole("radio", { name: /^Beta/ }));
+
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      `/v/${BETA.vault_id}/n/missing`,
+    );
+  });
+
+  it("does not lead back to a note deleted in the app (#902)", async () => {
+    mockThreeVaultFetch();
+    renderAt(
+      `/v/${ALPHA.vault_id}/n/alpha-home`,
+      <>
+        <Address />
+        <Link to={`/v/${BETA.vault_id}/n/beta-home`}>Open Beta's note</Link>
+      </>,
+    );
+    await screen.findByRole("heading", { level: 2, name: "Alpha Home" });
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Delete note" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("address").textContent).toBe("/"),
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Open Beta's note" }));
+    await screen.findByRole("heading", { level: 2, name: "Beta Home" });
+
+    fireEvent.click(screen.getByRole("radio", { name: /^Alpha/ }));
+
+    expect(screen.getByTestId("address").textContent).toBe("/");
   });
 });

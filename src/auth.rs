@@ -900,6 +900,6 @@ mod tests {
                 );
             }
         }
-        assert!(calls >= 5, "found only {calls} withAccessToken calls");
+        assert!(calls >= 4, "found only {calls} withAccessToken calls");
     }
 }

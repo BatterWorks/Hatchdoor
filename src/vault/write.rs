@@ -15,6 +15,7 @@ mod undo;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use attachments::relink_note_files;
 pub use attachments::{
     check_attachment_import_target, delete_attachment, import_attachment_bytes,
     list_note_attachments, move_attachment, rename_attachment,

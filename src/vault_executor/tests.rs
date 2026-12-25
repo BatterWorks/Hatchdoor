@@ -1792,6 +1792,85 @@ fn publish_managed_git_turn_outcome_isolates_a_failure_from_already_acquired_loc
     assert!(after.capabilities.browse);
 }
 
+/// #898: a sync that removes the Vault's folder leaves the Vault unavailable
+/// with the code a restart gives it, and a later one that brings the folder
+/// back serves it again, even when that sync then fails at its push. A folder
+/// that leads out of the checkout never does, whatever the failure.
+#[tokio::test]
+async fn a_failed_sync_that_removes_or_restores_the_vaults_folder_says_so() {
+    let directory = tempdir().expect("temporary state directory");
+    let (_collection, _registry, control_block, vault_id) =
+        managed_git_control_block(directory.path());
+    let folder = control_block.vault_path().to_path_buf();
+    std::fs::create_dir_all(&folder).expect("acquired checkout root");
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+    let publish = |result: Result<crate::git::ManagedGitOutcome, VaultWorkError>| {
+        publish_managed_git_turn_outcome(
+            &control_block,
+            &coordinator,
+            &managed_git,
+            vault_id,
+            &result,
+        );
+        control_block.snapshot()
+    };
+    let failed = |code: &str| Err(VaultWorkError::new(code, "failed", false));
+    // Published without a turn, so that no Index turn is queued yet.
+    publish_local_content_after_git_success(&control_block);
+    assert_eq!(
+        control_block.snapshot().activation,
+        VaultActivationStatus::Active
+    );
+
+    std::fs::remove_dir_all(&folder).expect("the pulled commit removes it");
+    let removed = publish(failed("managed_git_validation_failed"));
+
+    assert_eq!(removed.activation, VaultActivationStatus::Unavailable);
+    assert_eq!(removed.local_content, LocalContentStatus::Unavailable);
+    assert_eq!(
+        removed.activation_error.expect("the folder").code,
+        "vault_path_unavailable"
+    );
+    assert_eq!(
+        removed.git_error.expect("the sync").code,
+        "managed_git_validation_failed"
+    );
+    assert!(!removed.capabilities.browse);
+
+    let outside = directory.path().join("outside");
+    std::fs::create_dir(&outside).expect("folder outside the checkout");
+    std::os::unix::fs::symlink(&outside, &folder).expect("link out of the checkout");
+    for code in [
+        "managed_git_validation_failed",
+        "managed_git_registry_unavailable",
+    ] {
+        let leads_out = publish(failed(code));
+        assert_eq!(
+            leads_out.activation,
+            VaultActivationStatus::Unavailable,
+            "{code}"
+        );
+    }
+    assert!(!coordinator.has_work(vault_id, VaultWorkKind::Index));
+
+    std::fs::remove_file(&folder).expect("remove the link");
+    std::fs::create_dir_all(&folder).expect("the folder is back");
+    let restored = publish(failed("managed_git_push_rejected"));
+    assert_eq!(restored.activation, VaultActivationStatus::Active);
+    assert!(restored.activation_error.is_none());
+    assert_eq!(
+        restored.git_error.expect("the sync").code,
+        "managed_git_push_rejected"
+    );
+    assert!(coordinator.has_work(vault_id, VaultWorkKind::Index));
+
+    std::fs::remove_dir_all(&folder).expect("the pulled commit removes it");
+    std::fs::write(&folder, "a file now").expect("file in its place");
+    let replaced = publish(failed("managed_git_validation_failed"));
+    assert_eq!(replaced.activation, VaultActivationStatus::Unavailable);
+}
+
 /// Drives a real Git-turn *failure* through the full async dispatch path
 /// — credential resolution, `spawn_blocking`, status publishing, and
 /// scheduler recording — via `dispatch_git_turn_with`'s injected

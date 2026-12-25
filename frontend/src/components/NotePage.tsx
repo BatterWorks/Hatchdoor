@@ -96,7 +96,10 @@ import {
 import { NotePreview } from "./note-page/NotePreview";
 import { NoteEmbedContext } from "./note-page/noteEmbeds";
 import { MissingLinkContext, type NoteLinkRef } from "./note-page/missingLinks";
-import { createNoteMarkdownComponents } from "./note-page/renderers";
+import {
+  createNoteMarkdownComponents,
+  noteUrlTransform,
+} from "./note-page/renderers";
 import { SavedQueryProvider } from "./note-page/SavedQueryBlock";
 import {
   remarkHideQueryMarkers,
@@ -117,6 +120,7 @@ import {
   noteLinkAnchor,
   resolveAssetTargets,
   resolveNoteTargets,
+  ResolvedAssetsContext,
   useResolvedWikilinks,
 } from "./note-page/wikilinks";
 
@@ -592,6 +596,11 @@ export function NotePage({
   const latestContentRef = useRef("");
   currentNoteKeyRef.current = noteKey;
 
+  // Which note `note` was read for. The route reuses this component, so on the
+  // render where the key changes `note` still holds the previous note until
+  // the new one's read lands.
+  const noteLoadedForRef = useRef<string | null>(null);
+
   // Draft persistence (#330). One writer serves both write surfaces: source
   // mode's textarea and the live editor, including text still sitting in the
   // editor, which until now existed nowhere but React state and died with the
@@ -600,16 +609,22 @@ export function NotePage({
   // In source mode the draft is based on the hash the editor saves against; in
   // inline mode autosave keeps moving that hash forward and reports each new
   // one through `onSaved`, so the note's own hash is the current base.
+  //
+  // While `note` is still the one being left, `vaultId` already names the next
+  // note's Vault, and the editor going away commits its last text in that very
+  // commit. The target then stays where it was, on the note left (#901).
   const draftTargetRef = useRef<DraftTarget | null>(null);
-  draftTargetRef.current = note
-    ? {
-        vaultId,
-        relativePath: note.relative_path,
-        baseContentHash: isEditing
-          ? editBaseHash || note.content_hash
-          : note.content_hash,
-      }
-    : null;
+  if (!note) {
+    draftTargetRef.current = null;
+  } else if (noteLoadedForRef.current === noteKey) {
+    draftTargetRef.current = {
+      vaultId,
+      relativePath: note.relative_path,
+      baseContentHash: isEditing
+        ? editBaseHash || note.content_hash
+        : note.content_hash,
+    };
+  }
   // Where a scheduled write is going is captured when it is scheduled, not read
   // when it fires: opening another note moves the target, and a timer left over
   // from the previous one would otherwise file its text under the new note.
@@ -732,10 +747,6 @@ export function NotePage({
     };
   }, [writeDraftNow]);
 
-  // Which note `note` was read for. The route reuses this component, so on the
-  // render where the key changes `note` still holds the previous note until
-  // the new one's read lands.
-  const noteLoadedForRef = useRef<string | null>(null);
   // The path of the note open under this key, the note's identity (#627).
   // Every read below goes by slug, which can come back naming another file.
   const openPathRef = useRef<string | null>(null);
@@ -1231,6 +1242,7 @@ export function NotePage({
   const {
     resolved: markdown,
     resolvedFor,
+    assets,
     revision: linksRevision,
   } = useResolvedWikilinks(vaultId, visibleBody, noteRelativePath);
   // The live editor's wikilinks, resolved by the server through the reading
@@ -2806,8 +2818,8 @@ export function NotePage({
                 isMissingNote={(link) =>
                   isKnownMissing(vaultId, note.relative_path, link)
                 }
-                resolveAssetSrc={(raw) =>
-                  cachedAssetHref(vaultId, raw, note.relative_path)
+                resolveAssetSrc={(raw, form) =>
+                  cachedAssetHref(vaultId, raw, note.relative_path, form)
                 }
                 assetsResolvedFor={resolvedFor}
                 linksRevision={linksRevision}
@@ -2839,13 +2851,16 @@ export function NotePage({
                 markdown={renderedMarkdown}
               >
                 <MissingLinkContext.Provider value={openMissingLink}>
-                  <ReactMarkdown
-                    remarkPlugins={NOTE_REMARK_PLUGINS}
-                    rehypePlugins={rehypePlugins}
-                    components={markdownComponents}
-                  >
-                    {renderedMarkdown}
-                  </ReactMarkdown>
+                  <ResolvedAssetsContext.Provider value={assets}>
+                    <ReactMarkdown
+                      urlTransform={noteUrlTransform}
+                      remarkPlugins={NOTE_REMARK_PLUGINS}
+                      rehypePlugins={rehypePlugins}
+                      components={markdownComponents}
+                    >
+                      {renderedMarkdown}
+                    </ReactMarkdown>
+                  </ResolvedAssetsContext.Provider>
                 </MissingLinkContext.Provider>
               </SavedQueryProvider>
             </NoteEmbedContext.Provider>

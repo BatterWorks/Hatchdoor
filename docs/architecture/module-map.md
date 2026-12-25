@@ -877,9 +877,12 @@ whichever lane the turn ran in.
   turn exit reaches: Git status always, plus authoritative local-content
   availability on success (`activation_snapshot` only stats `vault_path` once,
   at `reconcile()` time, before a managed checkout exists), plus
-  `ManagedGitScheduler::record_outcome` so the next attempt is armed. A Git
-  failure never touches local-content status, so a Vault that already has a
-  usable checkout stays browsable through a later sync failure. A successful
+  `ManagedGitScheduler::record_outcome` so the next attempt is armed. A Vault
+  that already has a usable checkout stays browsable through a later sync
+  failure. A failed managed turn changes local-content status in two cases
+  (#898): its folder is gone, which makes the Vault unavailable, or an
+  unavailable Vault's folder is back inside its own checkout, which serves it
+  again and requests its Index turn. A successful
   turn with usable local Markdown requests that Vault's Index turn through the
   same coordinator.
 
@@ -1796,7 +1799,8 @@ list both read it from there, so neither walks the Vault for canvases.
 `resolve_note_link` answers a Markdown note link (ADR-28) through the same
 path ladder (`resolve_path_ladder` in `paths.rs`, which `resolve_asset` now
 calls too) over `note_paths`, the catalogue's notes keyed by path and by
-filename. `resolve_asset_after` is `resolve_asset` over the catalogue as a
+filename. `resolve_asset` tries a target whole before it cuts a `#` or `?` suffix, for a
+file with one in its name (#907). `resolve_asset_after` is `resolve_asset` over the catalogue as a
 planned set of file moves (`AssetRelocation`) will leave it, for the write
 layer (#874). `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code, attachment embeds are left out, an embed whose name reads as a note's counts (#848), and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
 `markdown_links.rs` is the one scanner for Markdown links to notes: the link
@@ -1942,11 +1946,14 @@ the link graph can never disagree about where a target ends (#252).
 `replace_section` takes its headings and its span from the read model's `NoteSections` (#502); which heading the caller means, and the two refusals for a heading that is missing or not unique, stay in `write/notes.rs`. A missing heading is the typed `WriteError::HeadingNotFound` (#625), translated by the mutation core to non-retryable `heading_not_found` rather than generic invalid input.
 
 **Consumers:** the Vault-qualified mutation core (`src/vault_mutation.rs`),
-which since #186 is the sole caller of every write primitive. The one
-exception is `list_note_attachments`, a read that lives here for its path
+which since #186 is the sole caller of every write primitive. Three functions are
+exceptions. The first is `list_note_attachments`, a read that lives here for its path
 handling and is called by the MCP `list_note_attachments` tool through the
 core's own `write_operation_error` translation. It takes the note's text from
-the read core, which reads it under the read model's size bound (#636). The other is
+the read core, which reads it under the read model's size bound (#636).
+The second is `relink_note_files` (#908), a read called by the note download in
+`src/handlers/downloads.rs`: it writes nothing and answers the note's text with
+its file links repointed. The third is
 `repair_interrupted_writes` (#631, ADR-51), which Vault activation in
 `src/vault_runtime.rs` calls once per Vault per process, before the Vault
 admits a write; that module also owns each Vault's `RecentDeletes` (#848). It moves and rewrites files outside the mutation core, so
@@ -2163,6 +2170,14 @@ write API/types, and configuration for archive or upload limits.
   archive, delete (for an asset reference) or attachment move is refused before anything is written,
   folders included, naming every such note under `link_rewrite_unsupported`.
   The tag rename and delete skip an unopenable note the same way.
+- A file counts as named by a moving note when `referenced_assets` reads a plain
+  path to it from the note's folder, or when the app shows or opens it from the
+  note (`AssetReach::files_named_in`, #905): beside the note on disk, then
+  through `VaultIndex::resolve_asset`, then, for a file the app does not
+  display, by its path from the Vault root. In that second
+  reading a Markdown link to anything but a PDF counts from the note's folder
+  alone (#907), a plain wikilink only for a PDF or a canvas, and a file behind a symbolic link not at all, so only
+  a plain path can refuse the move for leading out of the Vault.
 - An asset travels with its note only from inside the note's own folder (#225);
   for a note at the Vault root, whose folder is the whole Vault, only when no
   other note references it in any link form (#701). An occupied destination
@@ -2185,14 +2200,17 @@ write API/types, and configuration for archive or upload limits.
   own file, as #626 does for a note link. A trashed file the app displays is
   written from the note's folder, since the index leaves the trash out. A file
   it does not display, such as a video, also counts from the Vault root, in the
-  trash too. A Markdown link or definition that reached its file from the
-  note's folder is held to that folder: the app opens those from nowhere else.
-- The rewrite reads more forms than the planner that decides which assets
-  travel (`referenced_assets`), the attachment list and the note download: those
-  read only a path from the note's folder. A bare name left as written after
-  its file moved is therefore missed by all three (#905, #908). A rewrite
-  writes a Markdown path encoded, since a plain space or parenthesis would end
-  the link (#873).
+  trash too. A Markdown link to anything but a PDF that reached its file from
+  the note's folder is held to that folder: the app does not look those up, and
+  other readers take them from there (#907).
+- The attachment list (`list_note_attachments`) and the note download
+  (`relink_note_files`) find a file through `AssetReach` too (#908): by
+  `VaultIndex::resolve_asset`, then from the note's own folder, then, for a
+  file the app does not display, from the Vault root. A Markdown link
+  to anything but a PDF, and a plain wikilink to anything but a PDF or a
+  canvas, counts from that folder alone, and the download leaves such a
+  wikilink out. A rewrite writes a Markdown path encoded, since a plain space
+  or parenthesis would end the link (#873).
 - A refused rename, move, archive or delete names paths inside the Vault.
   `without_vault_folder` takes the Vault's own folder out of the quoted paths
   the move and write primitives report, in the journal's `rollback`, so a
@@ -2462,7 +2480,7 @@ back; `VaultExplorerNote` carries no `vault_id`, because the `VaultTree` around
 it already does. Flat projections that mix Vaults in one list —
 `VaultRecentNote`, search hits — keep theirs.
 `exact_note_for_download` returns a `NoteDownload`: a Note, its containing
-directory, and the Vault's `AssetSurface`, from one Vault control-block fetch
+directory, the index it was found in, and the Vault's `AssetSurface`, from one Vault control-block fetch
 and one index build. That is required whenever a caller
 needs both, since a concurrent Vault edit reconciles a *replacement* control
 block rather than mutating the current one in place, so two independent
@@ -3419,7 +3437,11 @@ untouched and are rejected. An interrupted acquisition is not unknown: a failed
 clone removes its own temporary, and while no `repository` is installed the
 next acquisition, under the lease, deletes only the leftover temporaries whose
 names this module generates (`repository.acquiring-<id>`, the receipt's
-`.acquiring-<id>`; symlinks as links) and clones again (#322). This boundary
+`.acquiring-<id>`; symlinks as links) and clones again (#322). A reused
+checkout whose only fault is that no folder is at its Vault subfolder comes back
+with `ManagedCheckout::vault_folder_missing` set instead of being refused
+(#898); a fresh clone without the subfolder, and a symbolic link that cannot
+be shown to stay inside the repository, are still refused. This boundary
 neither fetches nor resets, checks out, polls, or pushes.
 `NoteHistory` (`note_history.rs`, #300, ADR-29) dates each note in a
 Git-backed Vault by the author date of the commit that first added it, following
@@ -3443,7 +3465,8 @@ projection (`vault_read.rs`'s `statistics_detail`) is its only consumer.
 `reuse_existing_checkout` is `acquire_or_reuse` with the acquisition half
 removed and `Ok(None)` in its place (#267): a commit turn must open no network
 connection, and cloning is one, so it reuses the checkout a Vault already has
-and reports "nothing here yet" rather than creating one.
+and reports "nothing here yet" rather than creating one. A commit turn refuses a
+checkout whose Vault folder is missing as `managed_git_validation_failed`.
 
 `retire_managed_checkout` (#639) sets a managed checkout aside before its
 Vault's source identity changes: under a freshly acquired lease (refused as
@@ -3455,7 +3478,10 @@ branch lacks, and `set_aside_checkout` moves the checkout and its receipt
 into `vaults/<id>/retired-checkouts/<UTC timestamp>/`. A commit failure moves
 nothing, and so does a checkout that no longer validates, which cannot be
 committed in: it is refused as `managed_git_validation_failed` (#802), and
-moving it by hand is the documented way out. Nothing deletes from `retired-checkouts/`, and
+moving it by hand is the documented way out. A checkout whose Vault folder is
+missing has nothing to commit and moves without a commit, once
+`check_checkout_without_vault_folder` finds no unfinished Git operation and no
+change outside the folder (#898). Nothing deletes from `retired-checkouts/`, and
 `discard_interrupted_acquisition` never touches it. It returns
 `RetiredCheckout`, or `None` when no checkout exists yet. A move that fails is
 the non-retryable `ManagedCheckoutError::SetAsideFailed`
@@ -3490,7 +3516,14 @@ returning a redacted push-race error. A push the remote accepts but refuses to
 apply (a protected branch, a refusing hook) is read ref by ref through
 libgit2's `push_update_reference` callback and fails the turn as
 `ManagedSyncError::PushRejected` (`managed_git_push_rejected`, not retryable)
-with the remote's one-line reason, instead of passing as synchronized. `commit_managed_checkout` is the Two-way commit without the graph
+with the remote's one-line reason, instead of passing as synchronized.
+`bring_back_vault_folder` runs before that graph when a managed checkout's
+Vault folder is missing (#898): it fetches and integrates, never commits drift
+or pushes, and succeeds only once the folder is there and validates, so the
+graph never sees a checkout without one. A folder that `HEAD` still holds,
+deleted on this disk alone, is refused before the fetch. A conflict it meets is
+reported as one, and the recovery branch then publishes the commits already
+made. `commit_managed_checkout` is the Two-way commit without the graph
 (#267): the same `prepare_two_way_worktree` step, and then it stops, with no
 fetch, merge or push. It validates through `open_commit_repository`, which
 proves the repository shape and Vault containment, and refuses a checkout
@@ -3549,7 +3582,8 @@ Markdown under a concurrent Index turn (#549); the scheduler remembers
 `DEFAULT_POLL_INTERVAL`, and `DEFAULT_TICK_INTERVAL` form the per-Vault managed-Git scheduling boundary —
 the "later consumer" the two paragraphs above anticipated. `run_managed_git_turn`
 is the concrete `acquire_or_reuse`-then-`synchronize_managed_checkout` operation
-`VaultWorkKind::Git` executes; it classifies every `ManagedCheckoutError`/
+`VaultWorkKind::Git` executes, with `bring_back_vault_folder` in between when
+the Vault folder is missing, which makes a successful turn `Pulled` (#898); it classifies every `ManagedCheckoutError`/
 `ManagedSyncError` into a redacted `VaultWorkError{code, message, retryable}`,
 `ManagedCheckoutError::AtomicInstallFailed` carries the reason the install
 failed rather than discarding it, since the first report of that variant
@@ -4168,7 +4202,9 @@ route's own wire shaping — the success response's headers and the HTTP status
 each `AssetPathError` carries — and `downloads.rs` still owns export and
 download-response building (`build_note_export`, `download_response`);
 `build_note_export` bundles only the assets its caller admits, and the
-download route admits by the read core's `AssetSurface`.
+download route admits by the read core's `AssetSurface`. It finds and repoints
+the note's file links through the write layer's `relink_note_files`, over the
+index `NoteDownload` carries (#908), and packs pictures and PDFs only.
 
 `vault_collection_reads.rs` owns one-or-all collection reads and search:
 `GET /api/v1/vaults/{scope}/tree`, `.../recent`, `.../stats`, `.../graph`, and
@@ -5007,14 +5043,17 @@ found". An empty browsing list never triggers that prune, since a broken
 registry produces one too and it is not evidence that anything departed.
 `LAST_NOTE_KEY` stays the single landing note the `"/"` redirect and the
 accordion's landing default read. Four cases move nobody: widening back to
-`all`, picking the Vault whose note is already open, an unchanged pick, and a
+`all`, picking the Vault the address is already in (its note open, loading or
+failed, #902), an unchanged pick, and a
 pick made anywhere but a note route (Settings, Graph, Statistics, the empty
 landing), where the scope is a filter rather than a request to go and read
 something; the note route is matched with the router's own `useMatch`, not a
 second spelling of the path. A switch that lands on `"/"` clears
 `LAST_NOTE_KEY` as it goes: nothing is open any more, so the landing redirect
-finds nothing to put back, now or after a reload. What it does not do is
-check that a remembered note still exists — a note deleted since is a
+finds nothing to put back, now or after a reload. A delete, rename, move or
+archive in the app drops the old slug from that Vault's entry when the entry
+names it (#902). What a switch does not do is
+check that a remembered note still exists — a note deleted outside the app is a
 not-found page that heals as soon as any note in that Vault is opened, the
 same bargain the landing redirect already makes.
 
@@ -5951,6 +5990,7 @@ src/App.startup-workspace-states.test.tsx`, then full frontend checks.
 
 - `frontend/src/components/NotePage.tsx`
 - `frontend/src/components/note-page/NoteEmbed.tsx`
+- `frontend/src/components/note-page/NoteFiles.tsx`
 - `frontend/src/components/note-page/NotePreview.tsx`
 - `frontend/src/components/note-page/MissingLink.tsx`
 - `frontend/src/components/note-page/PdfPreview.tsx`
@@ -6003,18 +6043,28 @@ server again first (`findLinkedNote`), so a note that has appeared since opens
 instead, and a server that cannot answer gets a notice, never a new note. With
 no such note, `NotePage` calls its `onCreateNoteFromLink` prop, which `App.tsx`
 takes from `hooks/useCreateFromLink.ts` (Note editing). `forgetResolvedTargets` also makes `useResolvedWikilinks` ask again
-for the note on screen, through the `revision` it returns. Local Markdown
-images (`findMarkdownImages`) go out as `asset_targets` too, decoded, and a
-resolved one is pointed at the asset route, so a root-anchored or bare-name
-`![](path)`, the forms ADR-33's inserts can write, renders; an unresolved
-image keeps its destination. `resolveAssetTargets` is the uncached form the
+for the note on screen, through the `revision` it returns. Markdown paths to
+a file go out as `asset_targets` too (#907): `findMarkdownFilePaths` collects
+them, decoded once by `markdownFileReadings`, and reads more than the page draws.
+The hook returns the answers as `assets`, and whatever renders `resolved` wraps
+it in `ResolvedAssetsContext`. `NoteFiles.tsx` draws a picture and a link to a
+PDF from them through `markdownAssetHref`, from the note's folder where nothing
+answered, so every form the server resolves works: root-anchored, bare-name,
+reference-style, in a wrapped link. The Markdown itself keeps these paths as
+written, because an asset address carries the web token and a rewritten line
+can be code or plain text on the page. A path is looked up decoded and
+then as written, and `noteUrlTransform` lets one with a `:` past
+`react-markdown`'s protocol check. A Markdown link to any other file is not
+looked up, and `asset_reach.rs` (Vault mutation) follows links by the same rule,
+so the two change together. The hook splits its question at the server's 200
+targets a request. `resolveAssetTargets` is the uncached form the
 editor asks when choosing a `shortest` attachment path, and
 `findNoteAtPath` (#627) answers, uncached, which slug the note at one exact
 Vault-relative path has now, for the note page's moved-slug check;
 `resolveNoteTargets` (#544) answers wikilink targets alone from the same
 cache the hook fills, one `resolve-batch` per call, for the live editor's
-links, and `cachedAssetHref` (#544) gives one embed target the href the
-rendered body would draw now, the server's path once the hook's batch has
+links, and `cachedAssetHref` (#544) gives one embed target, in its
+wikilink or Markdown form, the href the rendered body would draw now, the server's path once the hook's batch has
 filled the cache and the note-relative reading before, for the editor's image
 and PDF widgets. A link or an embed whose target ends in `.canvas` (#579,
 ADR-53) is treated as a file like a PDF link: it goes out as an asset target
@@ -6274,7 +6324,10 @@ serves the index snapshot, which can lag a new note by minutes. Because the
 route reuses the page, a key change also writes any debounced draft out at
 once, inline draft recovery waits for the read made under the new key, and
 autosave is resumed, so a save refused on one note does not leave the next
-unsaved. `NotePage`'s
+unsaved. The editor going away commits its last text while the address already
+names the next note (#901). The draft writer's target therefore stays on the
+note left for as long as the page still holds it, and autosave's `noteId` moves
+only with the visit. `NotePage`'s
 `Vault` property row (`NoteProperties`'s `vaultName`, above) is a name only
 — it carries no condition slot, so #152's demo-mode amber clamp has nothing
 to touch there. `handleSave`'s catch and the live editor's `onUploadError`
@@ -6313,7 +6366,8 @@ the Vault and the note in one `ActiveNoteMeta` always come from the same read
 opened, overall and per Vault.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884), `App.scope-note-restore.test.tsx` (the open
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884),
+`NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
@@ -6432,7 +6486,8 @@ and PDF widgets are the reading view's own components, drawn through
 `widgetPortals.ts`'s registry and `WidgetPortals.tsx`'s portals so they keep
 the page's router and saved-query contexts, and every widget is view-only;
 `LiveEditor`'s `resolveNote` prop is now asynchronous, `resolveImageSrc`
-is `resolveAssetSrc`, and a new `assetsResolvedFor` prop, the body the page's
+is `resolveAssetSrc`, told whether the path is a wikilink's or a Markdown one
+(#907), and a new `assetsResolvedFor` prop, the body the page's
 asset resolution has settled for, redraws every image and PDF widget through
 the resolver when it changes (`imageWidgets.ts`'s `assetsResolved` effect), so
 an embed named from the Vault root resolves as it does in Reading view; the

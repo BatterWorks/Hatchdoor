@@ -48,6 +48,10 @@ describe("encodeLinkPath", () => {
     );
   });
 
+  it("encodes a question mark, which would end a path to a file", () => {
+    expect(encodeLinkPath("why?.png")).toBe("why%3F.png");
+  });
+
   it("keeps accented and non-Latin letters readable", () => {
     expect(encodeLinkPath("Café/日本語 ملاحظة.md")).toBe(
       "Café/日本語%20ملاحظة.md",

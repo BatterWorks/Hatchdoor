@@ -193,6 +193,48 @@ describe("rendered blocks in the live editor (#544)", () => {
 });
 
 describe("embeds follow the page's asset resolution (#544)", () => {
+  it("hands on a picture's whole path and the form it is written in (#907)", () => {
+    const resolve = vi.fn((raw: string) => `/assets/${raw}`);
+    render(
+      <MemoryRouter>
+        <LiveEditor
+          value={
+            "![one](my%20pic.png)\n\n![two](<my pic.png>)\n\n" +
+            '![](https://example.com/a.png)\n\n![a (1)](a(1).png "t")\n\n' +
+            "![[my%20pic.png]]\n"
+          }
+          searchQuery=""
+          touch={false}
+          noteCandidates={[]}
+          formatNoteLink={(note) => `[[${note.title}]]`}
+          onOpenNote={vi.fn()}
+          resolveNote={async () => null}
+          resolveAssetSrc={resolve}
+          assetsResolvedFor=""
+          onChange={vi.fn()}
+          onCommit={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    const drawn = [...document.querySelectorAll(".live-editor-image img")];
+    expect(drawn.map((img) => img.getAttribute("alt"))).toEqual([
+      "one",
+      "two",
+      "",
+      "a (1)",
+      "my%20pic.png",
+    ]);
+    for (const [raw, form] of [
+      ["my%20pic.png", "markdown"],
+      ["my pic.png", "markdown"],
+      ["https://example.com/a.png", "markdown"],
+      ["a(1).png", "markdown"],
+      ["my%20pic.png", "wikilink"],
+    ]) {
+      expect(resolve).toHaveBeenCalledWith(raw, form);
+    }
+  });
+
   it("draws every embed again when the page says the resolver knows more", async () => {
     let known = false;
     const resolve = (raw: string) =>

@@ -1,4 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  createContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import {
   escapeMarkdownLabel,
@@ -10,8 +15,9 @@ import { apiFetch, withAccessToken } from "../../api/api";
 import type { VaultId, VaultResolveBatchResponse } from "../../types";
 import {
   decodePercent,
-  findMarkdownImages,
+  findMarkdownFilePaths,
   findMarkdownNoteLinks,
+  markdownFileReadings,
   noteLinkTarget,
 } from "./markdownLinks";
 import { missingNoteHref, type NoteLinkRef } from "./missingLinks";
@@ -44,6 +50,20 @@ const assetResolveCache = new Map<string, string | null>();
 // Markdown note links (ADR-28) name a note by path from the linking note's
 // folder, so like assets they are keyed by the note's path as well.
 const noteLinkResolveCache = new Map<string, ResolvedWikilink | null>();
+
+// The most targets of all kinds the server takes in one request
+// (`MAX_RESOLVE_BATCH` in `src/handlers/api.rs`); it refuses a longer one whole.
+const MAX_RESOLVE_BATCH = 200;
+
+/** The Vault file each path in a note names, `null` when the server found
+ * none. A Markdown path is kept decoded. */
+export type ResolvedAssets = ReadonlyMap<string, string | null>;
+
+const NO_ASSETS: ResolvedAssets = new Map();
+
+/** The answers for the note being drawn, which its Markdown pictures and PDF
+ * links read ({@link markdownAssetHref}). */
+export const ResolvedAssetsContext = createContext(NO_ASSETS);
 
 /**
  * Forget what this Vault's links and embeds resolved to. A delete and its Undo
@@ -170,7 +190,6 @@ export function rewriteWikilinks(
     vaultId,
     markdown,
     resolvedNoteLinks,
-    resolvedAssets,
   ).replace(WIKILINK_PATTERN, (_whole, bang: string, body: string) => {
     const parsed = parseWikilinkTarget(body);
 
@@ -241,34 +260,16 @@ export function rewriteWikilinks(
 }
 
 /**
- * The Vault file a Markdown image destination names, decoded the way the
- * server reads a written path, plus any `?`/`#` suffix; `null` for an external
- * image, which keeps its own address.
- */
-function imageAssetTarget(
-  raw: string,
-): { path: string; suffix: string } | null {
-  if (raw.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw)) {
-    return null;
-  }
-  const [pathPart, suffix] = splitPathSuffix(raw);
-  const path = decodePercent(pathPart.replace(/\\([!-/:-@[-`{-~])/g, "$1"));
-  return path ? { path, suffix } : null;
-}
-
-/**
  * Point each Markdown note link's destination at its note's route, or at the
- * `/__missing__/` form a missing wikilink gets, and each Markdown image the
- * server resolved at that file, so the renderer needs no branch of its own
- * for them. An image the server did not resolve keeps its destination. Only
- * destinations change: link text and titles stay as written, and so does the
- * line count.
+ * `/__missing__/` form a missing wikilink gets, so the renderer needs no
+ * branch of its own for them. Only destinations change: link text and titles
+ * stay as written, and so does the line count. A path to a file stays as
+ * written too: {@link markdownAssetHref} reads it once it is parsed.
  */
 function rewriteMarkdownDestinations(
   vaultId: VaultId,
   markdown: string,
   resolved: Map<string, ResolvedWikilink | null>,
-  resolvedAssets: Map<string, string | null>,
 ): string {
   const edits: { start: number; end: number; angle: boolean; href: string }[] =
     [];
@@ -282,18 +283,6 @@ function rewriteMarkdownDestinations(
         });
     edits.push({ ...link, href });
   }
-  for (const image of findMarkdownImages(markdown)) {
-    const target = imageAssetTarget(image.raw);
-    const resolvedPath = target ? resolvedAssets.get(target.path) : null;
-    if (target && resolvedPath) {
-      edits.push({
-        ...image,
-        href: assetUrl(vaultId, resolvedPath, target.suffix),
-      });
-    }
-  }
-  edits.sort((left, right) => left.start - right.start);
-
   let out = "";
   let cursor = 0;
   for (const edit of edits) {
@@ -318,7 +307,13 @@ export function useResolvedWikilinks(
   vaultId: VaultId,
   markdown: string,
   noteRelativePath: string,
-): { resolved: string; resolvedFor: string; revision: number } {
+): {
+  resolved: string;
+  resolvedFor: string;
+  revision: number;
+  /** For {@link ResolvedAssetsContext} around whatever draws `resolved`. */
+  assets: ResolvedAssets;
+} {
   // Forgetting asks again for a note that stays on screen: going Back at once
   // from a new note never leaves the page that linked to it (#851).
   const revision = useSyncExternalStore(onForgotten, () => timesForgotten);
@@ -326,6 +321,7 @@ export function useResolvedWikilinks(
     resolved: markdown,
     resolvedFor: markdown,
     revision,
+    assets: NO_ASSETS,
   });
 
   useEffect(() => {
@@ -333,7 +329,12 @@ export function useResolvedWikilinks(
 
     if (!markdown) {
       queueMicrotask(() =>
-        setState({ resolved: "", resolvedFor: "", revision }),
+        setState({
+          resolved: "",
+          resolvedFor: "",
+          revision,
+          assets: NO_ASSETS,
+        }),
       );
       return;
     }
@@ -363,12 +364,10 @@ export function useResolvedWikilinks(
             .filter(isAsset)
             .map((m) => splitPathSuffix(parseWikilinkTarget(m[2]).target)[0])
             .filter((target) => target.length > 0),
-          // A Markdown image names a file by path the same way (ADR-28's
+          // A Markdown path to a file is read the same way (ADR-28's
           // ladder), so it is resolved by the server too: a root-anchored
           // or bare-name path does not resolve against the note's folder.
-          ...findMarkdownImages(markdown)
-            .map((image) => imageAssetTarget(image.raw)?.path)
-            .filter((target): target is string => target !== undefined),
+          ...findMarkdownFilePaths(markdown),
         ]),
       ];
 
@@ -395,11 +394,18 @@ export function useResolvedWikilinks(
       );
 
       const asked = serverTargets(missing, noteRelativePath);
-      if (
-        missing.length > 0 ||
-        missingAssets.length > 0 ||
-        missingNoteLinks.length > 0
-      ) {
+      const asks = [
+        ...asked.sent.map((target) => ({ kind: "targets", target })),
+        ...missingAssets.map((target) => ({ kind: "asset_targets", target })),
+        ...missingNoteLinks.map((target) => ({
+          kind: "note_link_targets",
+          target,
+        })),
+      ];
+      const ask = async (batch: typeof asks) => {
+        const of = (kind: string) =>
+          batch.filter((one) => one.kind === kind).map((one) => one.target);
+        const noteLinks = of("note_link_targets");
         try {
           const res = await apiFetch(
             `/api/v1/vaults/${encodeURIComponent(vaultId)}/resolve-batch`,
@@ -409,13 +415,11 @@ export function useResolvedWikilinks(
                 "Content-Type": "application/json",
               },
               body: JSON.stringify({
-                targets: asked.sent,
-                asset_targets: missingAssets,
+                targets: of("targets"),
+                asset_targets: of("asset_targets"),
                 // Sent only when there are some, so a note without Markdown
                 // note links asks exactly what it asked before ADR-28.
-                ...(missingNoteLinks.length > 0 && {
-                  note_link_targets: missingNoteLinks,
-                }),
+                ...(noteLinks.length > 0 && { note_link_targets: noteLinks }),
                 note_path: noteRelativePath,
               }),
             },
@@ -447,7 +451,12 @@ export function useResolvedWikilinks(
         } catch {
           // Leave unresolved values as null fallback.
         }
+      };
+      const batches: (typeof asks)[] = [];
+      for (let at = 0; at < asks.length; at += MAX_RESOLVE_BATCH) {
+        batches.push(asks.slice(at, at + MAX_RESOLVE_BATCH));
       }
+      await Promise.all(batches.map(ask));
 
       const rewritten = rewriteWikilinks(
         vaultId,
@@ -459,7 +468,12 @@ export function useResolvedWikilinks(
       );
 
       if (!cancelled) {
-        setState({ resolved: rewritten, resolvedFor: markdown, revision });
+        setState({
+          resolved: rewritten,
+          resolvedFor: markdown,
+          revision,
+          assets: assetMap,
+        });
       }
     })();
 
@@ -640,17 +654,28 @@ async function askNoteLink(
  * The href for one embed target as the reading view would draw it now
  * (#544): the server's path when `useResolvedWikilinks` has already asked
  * for it from this note, else the note-relative reading. The live editor's
- * widgets ask this, and ask again once the hook's batch lands.
+ * widgets ask this, and ask again once the hook's batch lands. `form` says how
+ * `rawTarget` is written: a Markdown path is decoded, a wikilink's is not.
  */
 export function cachedAssetHref(
   vaultId: VaultId,
   rawTarget: string,
   noteRelativePath: string,
+  form: NoteLinkRef["form"],
 ): string {
-  const [pathPart] = splitPathSuffix(rawTarget);
-  const resolved =
-    assetResolveCache.get(pathCacheKey(vaultId, noteRelativePath, pathPart)) ??
+  const resolvedPath = (path: string) =>
+    assetResolveCache.get(pathCacheKey(vaultId, noteRelativePath, path)) ??
     null;
+  if (form === "markdown") {
+    return markdownAssetHref(
+      vaultId,
+      rawTarget,
+      noteRelativePath,
+      resolvedPath,
+    );
+  }
+  const [pathPart] = splitPathSuffix(rawTarget);
+  const resolved = resolvedPath(pathPart);
   return assetHref(
     vaultId,
     rawTarget,
@@ -717,17 +742,47 @@ export function resolveAssetHref(
   }
 
   const [pathPart, suffix] = splitPathSuffix(rawTarget);
-  const noteDir = dirname(noteRelativePath);
-  const normalized = normalizeRelativePath(noteDir, pathPart);
-
-  if (!normalized) {
-    return rawTarget;
-  }
-
-  const encoded = normalized.split("/").map(encodeURIComponent).join("/");
-  return withAccessToken(
-    `/api/v1/vaults/${encodeURIComponent(vaultId)}/assets/${encoded}${suffix}`,
+  return (
+    noteFolderHref(vaultId, pathPart, suffix, noteRelativePath) ?? rawTarget
   );
+}
+
+/**
+ * The href of the file a Markdown destination names, as written or as the
+ * Markdown parser hands it on: the server's path when `resolvedPath` has one
+ * for the decoded path, else the path read from the note's own folder. An
+ * external or already routed address is returned as it is.
+ */
+export function markdownAssetHref(
+  vaultId: VaultId,
+  raw: string,
+  noteRelativePath: string,
+  resolvedPath: (path: string) => string | null | undefined,
+): string {
+  const readings = markdownFileReadings(raw);
+  for (const { path, suffix } of readings) {
+    const found = resolvedPath(path);
+    if (found) {
+      return assetUrl(vaultId, found, suffix);
+    }
+  }
+  if (readings.length === 0 || raw.startsWith("/")) {
+    return raw;
+  }
+  const [{ path, suffix }] = readings;
+  return noteFolderHref(vaultId, path, suffix, noteRelativePath) ?? raw;
+}
+
+/** The route serving `path` read from the note's own folder, or `null` when it
+ * names no file there. */
+function noteFolderHref(
+  vaultId: VaultId,
+  path: string,
+  suffix: string,
+  noteRelativePath: string,
+): string | null {
+  const normalized = normalizeRelativePath(dirname(noteRelativePath), path);
+  return normalized ? assetUrl(vaultId, normalized, suffix) : null;
 }
 
 /**

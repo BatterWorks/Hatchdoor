@@ -218,6 +218,90 @@ pub fn synchronize_managed_checkout(
     }
 }
 
+/// Take in the remote's commits for a checkout whose Vault folder is missing,
+/// so that a commit which puts the folder back is seen (#898). Succeeds only
+/// once the folder is there again, and leaves the rest of the turn, pushing
+/// included, to [`synchronize_managed_checkout`].
+///
+/// Never commits changes found on disk. A folder missing from the disk alone, which the checked-out
+/// commit still holds, is refused as [`ManagedSyncError::Validation`] before
+/// anything is fetched: a remote commit that adds one file to it would bring
+/// back a folder with that file only, and the next Two-way commit would then
+/// record all the others as deleted.
+pub fn bring_back_vault_folder(config: &ManagedSyncConfig) -> Result<(), ManagedSyncError> {
+    let repository = open_repository(config)?;
+    managed_remote_name(&repository, config)?;
+    changes_around_missing_folder(&repository, config)?.refuse_all()?;
+    fetch(&repository, config)?;
+    changes_around_missing_folder(&repository, config)?.refuse_all()?;
+
+    let relation = graph(&repository, config)?;
+    if config.mode == ManagedSyncMode::PullOnly && relation.ahead > 0 {
+        return Err(ManagedSyncError::LocalCommits {
+            ahead: relation.ahead,
+        });
+    }
+    if relation.behind > 0 {
+        reject_marked_files_in_the_way(&repository, relation.remote_oid)?;
+        integrate(&repository, config, &relation)?;
+    }
+    open_validated_repository(config).map(|_| ())
+}
+
+/// Refuse a checkout whose Vault folder is missing when a commit there would
+/// be refused too: an unfinished Git operation, or changes outside the Vault
+/// folder. There is nothing to commit in the folder itself (#898).
+pub fn check_checkout_without_vault_folder(
+    config: &ManagedSyncConfig,
+) -> Result<(), ManagedSyncError> {
+    let repository = open_repository(config)?;
+    let changes = changes_around_missing_folder(&repository, config)?;
+    changes.refuse_outside()
+}
+
+/// The changes Git reports in a checkout whose Vault folder is missing. One
+/// inside the folder says that the checked-out commit or the index still holds
+/// it, so that it went missing on this disk alone.
+struct ChangesAroundMissingFolder {
+    inside: Vec<Vec<u8>>,
+    outside: Vec<Vec<u8>>,
+}
+
+impl ChangesAroundMissingFolder {
+    fn refuse_outside(&self) -> Result<(), ManagedSyncError> {
+        if self.outside.is_empty() {
+            Ok(())
+        } else {
+            Err(dirty_worktree_error(&self.outside))
+        }
+    }
+
+    fn refuse_all(&self) -> Result<(), ManagedSyncError> {
+        self.refuse_outside()?;
+        if self.inside.is_empty() {
+            Ok(())
+        } else {
+            Err(ManagedSyncError::Validation)
+        }
+    }
+}
+
+fn changes_around_missing_folder(
+    repository: &Repository,
+    config: &ManagedSyncConfig,
+) -> Result<ChangesAroundMissingFolder, ManagedSyncError> {
+    // The folder cannot be resolved while it is missing. The checkout boundary
+    // already gave it as a path under the resolved repository.
+    let vault_relative = config
+        .vault_path
+        .strip_prefix(&config.repository_path)
+        .map_err(|_| ManagedSyncError::Validation)?;
+    let (inside, outside) = changed_paths(repository)?
+        .into_iter()
+        .partition(|path| super::status_bytes_in_vault(path, vault_relative));
+    Ok(ChangesAroundMissingFolder { inside, outside })
+}
+
 /// Commit whatever has changed in one previously validated checkout's Vault
 /// subtree, and stop there. No fetch, no merge, no push, no remote of any
 /// kind. See [`VaultWorkKind::Commit`](crate::vault_work::VaultWorkKind).
@@ -278,18 +362,30 @@ pub fn recovery_branch_name(branch: &str, vault_id: VaultId) -> String {
 /// configured branch, and never deletes a remote branch. A recovery branch
 /// someone has added to is refused as [`ManagedSyncError::RecoveryDiverged`].
 ///
+/// With `vault_folder_missing` there is no drift to commit, and the commits
+/// already made are published as they are: a conflict met while bringing the
+/// folder back is resolved the same way (#898).
+///
 /// Like [`synchronize_managed_checkout`], the caller holds the checkout
 /// lease and serializes this with Vault writes.
 pub fn publish_recovery_branch(
     config: &ManagedSyncConfig,
+    vault_folder_missing: bool,
     vault_id: VaultId,
     ledger: &WriteLedger,
 ) -> Result<RecoveryPublication, ManagedSyncError> {
     if config.mode != ManagedSyncMode::TwoWay {
         return Err(ManagedSyncError::Validation);
     }
-    let repository = open_validated_repository(config)?;
-    prepare_two_way_worktree(&repository, config, ledger)?;
+    let repository = if vault_folder_missing {
+        let repository = open_repository(config)?;
+        changes_around_missing_folder(&repository, config)?.refuse_all()?;
+        repository
+    } else {
+        let repository = open_validated_repository(config)?;
+        prepare_two_way_worktree(&repository, config, ledger)?;
+        repository
+    };
 
     let branch = recovery_branch_name(&config.branch, vault_id);
     if !git2::Reference::is_valid_name(&format!("refs/heads/{branch}")) {
@@ -430,12 +526,30 @@ where
 /// What this does *not* check is the remote, which only an operation that
 /// talks to one needs. That is [`open_validated_repository`]'s to add.
 fn open_commit_repository(config: &ManagedSyncConfig) -> Result<Repository, ManagedSyncError> {
+    let repository = open_repository(config)?;
     let repository_path = config
         .repository_path
         .canonicalize()
         .map_err(|_| ManagedSyncError::Validation)?;
     let vault_path = config
         .vault_path
+        .canonicalize()
+        .map_err(|_| ManagedSyncError::Validation)?;
+    if !vault_path.starts_with(&repository_path)
+        || !std::fs::metadata(&vault_path)
+            .map_err(|_| ManagedSyncError::Validation)?
+            .is_dir()
+    {
+        return Err(ManagedSyncError::Validation);
+    }
+    Ok(repository)
+}
+
+/// [`open_commit_repository`] without its look at the Vault folder, for a
+/// checkout whose folder is missing (#898).
+fn open_repository(config: &ManagedSyncConfig) -> Result<Repository, ManagedSyncError> {
+    let repository_path = config
+        .repository_path
         .canonicalize()
         .map_err(|_| ManagedSyncError::Validation)?;
     let repository =
@@ -445,12 +559,7 @@ fn open_commit_repository(config: &ManagedSyncConfig) -> Result<Repository, Mana
         .ok_or(ManagedSyncError::Validation)?
         .canonicalize()
         .map_err(|_| ManagedSyncError::Validation)?;
-    if workdir != repository_path
-        || !vault_path.starts_with(&repository_path)
-        || !std::fs::metadata(&vault_path)
-            .map_err(|_| ManagedSyncError::Validation)?
-            .is_dir()
-    {
+    if workdir != repository_path {
         return Err(ManagedSyncError::Validation);
     }
     let head = repository
@@ -1750,7 +1859,9 @@ fn abort_merge(
     repository
         .cleanup_state()
         .map_err(|_| unfinished_operation_error(repository))?;
-    open_validated_repository(config).map(|_| ())
+    // Not the Vault folder: a merge that was bringing it back leaves it missing
+    // once undone, and the conflict is still what there is to report (#898).
+    managed_remote_name(&open_repository(config)?, config).map(|_| ())
 }
 
 /// Whether a file `local` tracks was changed on disk and is over the size
@@ -2613,8 +2724,9 @@ mod tests {
             put(remote, index, "vault/Later.md", b"later\n");
         });
 
-        let error = publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
-            .expect_err("the whole branch would be sent");
+        let error =
+            publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
+                .expect_err("the whole branch would be sent");
 
         assert_eq!(
             error,
@@ -5116,8 +5228,9 @@ mod tests {
         conflicted(root.path(), &config);
         let remote_master = remote_ref(root.path(), "refs/heads/master").expect("remote master");
 
-        let published = publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
-            .expect("publish");
+        let published =
+            publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
+                .expect("publish");
 
         assert_eq!(
             published.branch,
@@ -5147,12 +5260,14 @@ mod tests {
     fn publishing_again_commits_pending_saves_and_fast_forwards_the_same_branch() {
         let (root, config) = fixture(ManagedSyncMode::TwoWay);
         conflicted(root.path(), &config);
-        let first = publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
-            .expect("first publish");
+        let first =
+            publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
+                .expect("first publish");
         std::fs::write(config.vault_path.join("Later.md"), "later save\n").expect("later save");
 
-        let second = publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
-            .expect("second publish");
+        let second =
+            publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
+                .expect("second publish");
 
         assert_eq!(first.branch, second.branch);
         assert_ne!(first.published_commit, second.published_commit);
@@ -5173,7 +5288,7 @@ mod tests {
     fn a_recovery_branch_someone_added_to_is_refused_and_left_as_it_is() {
         let (root, config) = fixture(ManagedSyncMode::TwoWay);
         conflicted(root.path(), &config);
-        publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
+        publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
             .expect("first publish");
 
         // Someone starts resolving on the recovery branch itself.
@@ -5212,8 +5327,9 @@ mod tests {
         let theirs = remote_ref(root.path(), RECOVERY_REF).expect("recovery tip");
 
         std::fs::write(config.vault_path.join("Later.md"), "later save\n").expect("later save");
-        let error = publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
-            .expect_err("diverged");
+        let error =
+            publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
+                .expect_err("diverged");
 
         assert_eq!(error, ManagedSyncError::RecoveryDiverged);
         assert_eq!(remote_ref(root.path(), RECOVERY_REF), Some(theirs));
@@ -5224,7 +5340,7 @@ mod tests {
     {
         let (root, config) = fixture(ManagedSyncMode::TwoWay);
         conflicted(root.path(), &config);
-        publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
+        publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
             .expect("publish");
 
         // Resolve on the Git host: merge the recovery branch into master.
@@ -5289,7 +5405,7 @@ mod tests {
 
         // The next conflict publishes to the same branch as a fast-forward.
         conflicted_as(root.path(), &config, "second remote side");
-        publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
+        publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
             .expect("a later conflict reuses the branch");
         assert_eq!(
             remote_ref(root.path(), RECOVERY_REF),
@@ -5312,8 +5428,9 @@ mod tests {
         .expect("hold the recovery branch lock");
         let remote_master = remote_ref(root.path(), "refs/heads/master");
 
-        let error = publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new())
-            .expect_err("a refused branch is not published");
+        let error =
+            publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new())
+                .expect_err("a refused branch is not published");
 
         let ManagedSyncError::RecoveryRejected { reason } = &error else {
             panic!("expected a recovery rejection, got {error:?}");
@@ -5327,7 +5444,7 @@ mod tests {
     fn a_pull_only_checkout_never_publishes() {
         let (root, config) = fixture(ManagedSyncMode::PullOnly);
         assert_eq!(
-            publish_recovery_branch(&config, recovery_vault_id(), &WriteLedger::new()),
+            publish_recovery_branch(&config, false, recovery_vault_id(), &WriteLedger::new()),
             Err(ManagedSyncError::Validation)
         );
         assert_eq!(remote_ref(root.path(), RECOVERY_REF), None);
