@@ -39,6 +39,9 @@ function highlightFor(name: HitName): Highlight {
 /** What a reader does that ends the hold on a match. */
 const READER_ACTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
 
+/** What ends the hold each editor has on a match, if it has one. */
+const holds = new WeakMap<EditorView, () => void>();
+
 const MARKDOWN_LINK = "cm-atomic-link-wrap";
 
 /** Whether a link in a cell shows as written: a Markdown link while the caret
@@ -104,6 +107,7 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
   // Asking for a place on screen has the editor do the scrolling it was asked
   // for, which draws a table that was far away.
   view.coordsAtPos(hit.from);
+  holds.get(view)?.();
   const pane = paneOf(view);
   const row = drawnTables(view)
     .flatMap(({ rows }) => rows)
@@ -115,14 +119,15 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
     return;
   }
   const { line, tr } = row;
-  const [cell] = rangesDrawnFor(
-    line.text,
-    tr,
-    hit.from - line.from,
-    hit.to - line.from,
-  );
   const wrap = tr.closest(".cm-atomic-table")!;
   const centre = () => {
+    // Asked again each time: a link is drawn a moment after its table.
+    const [cell] = rangesDrawnFor(
+      line.text,
+      tr,
+      hit.from - line.from,
+      hit.to - line.from,
+    );
     // A match that does not show, such as a picture's path, has no size. Its
     // cell stands in for it, and the row for a cell the header has no column
     // for.
@@ -166,6 +171,7 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
     window.addEventListener(type, stop, { capture: true, passive: true });
   }
   frame = requestAnimationFrame(hold);
+  holds.set(view, stop);
 }
 
 export const tableSearchHits: Extension = ViewPlugin.fromClass(

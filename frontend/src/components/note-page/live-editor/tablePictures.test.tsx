@@ -38,6 +38,7 @@ async function mount(written: string, after = "") {
     return cell;
   };
   return {
+    view,
     source,
     text: () => view.state.doc.toString(),
     written: (next: string) => value.replace(written, next),
@@ -71,6 +72,7 @@ describe("a picture in a table cell of the live editor (#971)", () => {
   it.each([
     ["quokka beside ![](pic.png)", "quokka beside"],
     ["![the alt](pic.png) quokka", "quokka"],
+    ["<div>quokka ![](pic.png)</div>", "<div>quokka </div>"],
     ["one ![a](pic.png) two ![b](_b_/c_d_.png) three", "one  two  three"],
     ["**bold** ![](pic.png 'title')", "bold"],
     ["a\\*b ![](pic.png)", "a*b"],
@@ -113,6 +115,22 @@ describe("a picture in a table cell of the live editor (#971)", () => {
       "\n[my ref]: https://a.example\n",
     );
     expect(hasText(source())).toBe(false);
+  });
+
+  it("follows a reference that is written later", async () => {
+    const { source, view } = await mount("[![](pic.png)][ref]", "\nBelow.\n");
+    expect(shown(source())).toBe("][ref]");
+    const insert = "\n[ref]: https://a.example\n";
+    await act(async () => {
+      view.dispatch({ changes: { from: view.state.doc.length, insert } });
+    });
+    expect(shown(source())).toBe("");
+    await act(async () => {
+      const to = view.state.doc.length;
+      view.dispatch({ changes: { from: to - insert.length, to } });
+    });
+    expect(shown(source())).toBe("][ref]");
+    expect(source().textContent).toBe("[![](pic.png)][ref]");
   });
 
   it("is not held up by a row of pictures in an open bracket", async () => {

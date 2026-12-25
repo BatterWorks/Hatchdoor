@@ -92,16 +92,24 @@ function picturesIn(
   raw: string,
   isReference: (label: string) => boolean,
 ): Picture[] {
-  const tree = markdownLanguage.parser.parse(raw);
+  // A word in front, so that a tag or a mark the cell starts with does not
+  // begin a block, which it cannot in a table.
+  const front = "x ";
+  const tree = markdownLanguage.parser.parse(front + raw);
   return [...raw.matchAll(PICTURE)].map(({ index, 1: found }) => {
-    let node: SyntaxNode | null = tree.resolveInner(index, 1);
-    while (node && !(node.name === "Image" && node.from === index)) {
+    let node: SyntaxNode | null = tree.resolveInner(front.length + index, 1);
+    while (
+      node &&
+      !(node.name === "Image" && node.from === front.length + index)
+    ) {
       node = node.parent;
     }
     if (!node) {
       // In code, or after a backslash: no picture, though the widget has one.
       return { path: found, parts: [] };
     }
+    const written = (part: { from: number; to: number }) =>
+      raw.slice(part.from - front.length, part.to - front.length);
     const url = node.getChildren("URL").pop();
     const parts = [{ from: node.from, to: node.to }];
     for (let link = node.parent; link; link = link.parent) {
@@ -111,7 +119,7 @@ function picturesIn(
         link.name === "Link" &&
         close &&
         (link.getChildren("URL").some(({ from }) => from > close.from) ||
-          (label && isReference(raw.slice(label.from + 1, label.to - 1))))
+          (label && isReference(written(label).slice(1, -1))))
       ) {
         parts.push(
           { from: link.from, to: link.from + 1 },
@@ -120,8 +128,11 @@ function picturesIn(
       }
     }
     return {
-      path: url ? linkDestination(raw.slice(url.from, url.to)) : found,
-      parts,
+      path: url ? linkDestination(written(url)) : found,
+      parts: parts.map(({ from, to }) => ({
+        from: from - front.length,
+        to: to - front.length,
+      })),
     };
   });
 }
@@ -134,10 +145,33 @@ function hasReference(note: string, label: string): boolean {
   );
 }
 
+/** Take the spans of `hide` out again. */
+function showAll(source: HTMLElement): void {
+  for (const hidden of source.querySelectorAll(`.${PICTURE_CLASS}`)) {
+    if (hidden.matches(".cm-atomic-link-icon")) {
+      hidden.classList.remove(PICTURE_CLASS);
+    } else {
+      hidden.replaceWith(...hidden.childNodes);
+    }
+  }
+  source.normalize();
+}
+
+/** Which parts of its source each cell was last drawn without. */
+const hiddenIn = new WeakMap<HTMLElement, string>();
+
 function drawCell(source: HTMLElement, raw: string, pictures: Picture[]): void {
-  if (!source.querySelector(`.${PICTURE_CLASS}`)) {
+  const parts = pictures.flatMap((picture) => picture.parts);
+  // A reference written below the table can make a link of what was text.
+  const wanted = JSON.stringify(parts);
+  const isDrawn = source.querySelector(`.${PICTURE_CLASS}`) !== null;
+  if (!isDrawn || hiddenIn.get(source) !== wanted) {
+    if (isDrawn) {
+      showAll(source);
+    }
+    hiddenIn.set(source, wanted);
     const drawn = drawnParts(raw, source.textContent ?? "") ?? [];
-    for (const { from, to } of pictures.flatMap(({ parts }) => parts)) {
+    for (const { from, to } of parts) {
       const own = drawn.filter(
         ({ sourceFrom, sourceTo }) => sourceFrom < to && sourceTo > from,
       );

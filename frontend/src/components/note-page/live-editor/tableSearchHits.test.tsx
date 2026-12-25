@@ -357,6 +357,17 @@ describe("stepping to a match in a table (#971)", () => {
     expect(top).toBe(920 + 300);
   });
 
+  it("lets go of one match for the next", async () => {
+    const value = rows({ 5: "quokka" });
+    const { top } = await step(value, 0, async (pane) => {
+      // The paragraph under the table, with no key or button in between.
+      await act(async () => handle.current!.scrollToHit(1));
+      pane.scrollTop = 0;
+      await frames();
+    });
+    expect(top).toBe(0);
+  });
+
   it("does not need the highlight API", async () => {
     vi.stubGlobal("CSS", {});
     const { top, middleOf } = await step(rows({ 5: "quokka" }), 0);
