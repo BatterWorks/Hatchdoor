@@ -270,7 +270,10 @@ describe("typing in a note that was deleted (#974)", () => {
     server.slug = "plan";
     bump(2);
     await waitFor(() => expect(server.content).toBe("Typed after.\n"));
-    expect(screen.queryByText(GONE)).not.toBeInTheDocument();
+    // The sentence is still drawn as the save goes out, and goes just after.
+    await waitFor(() =>
+      expect(screen.queryByText(GONE)).not.toBeInTheDocument(),
+    );
   });
 
   it.each([

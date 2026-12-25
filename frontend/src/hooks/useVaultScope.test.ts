@@ -141,10 +141,13 @@ describe("useVaultScope reconciles against the live collection (#335)", () => {
     act(() => emitRevision());
 
     await waitFor(() => expect(result.current.scope).toBe("all"));
-    expect(window.localStorage.getItem(VAULT_SCOPE_KEY)).toBe("all");
-    expect(result.current.notice?.message).toBe(
-      "Beta is paused, so the explorer now shows All Vaults.",
+    // The scope reads "all" at once; an effect stores it and says why.
+    await waitFor(() =>
+      expect(result.current.notice?.message).toBe(
+        "Beta is paused, so the explorer now shows All Vaults.",
+      ),
     );
+    expect(window.localStorage.getItem(VAULT_SCOPE_KEY)).toBe("all");
   });
 
   it("falls back when the sole remaining Vault is not the browsed one", async () => {
@@ -158,10 +161,12 @@ describe("useVaultScope reconciles against the live collection (#335)", () => {
     const { result } = renderScope();
 
     await waitFor(() => expect(result.current.scope).toBe("all"));
-    expect(window.localStorage.getItem(VAULT_SCOPE_KEY)).toBe("all");
-    expect(result.current.notice?.message).toBe(
-      "The Vault you were browsing has been disconnected, so the explorer now shows All Vaults.",
+    await waitFor(() =>
+      expect(result.current.notice?.message).toBe(
+        "The Vault you were browsing has been disconnected, so the explorer now shows All Vaults.",
+      ),
     );
+    expect(window.localStorage.getItem(VAULT_SCOPE_KEY)).toBe("all");
   });
 
   it("falls back from a Vault that is enabled but unavailable", async () => {
@@ -173,8 +178,10 @@ describe("useVaultScope reconciles against the live collection (#335)", () => {
     const { result } = renderScope();
 
     await waitFor(() => expect(result.current.scope).toBe("all"));
-    expect(result.current.notice?.message).toBe(
-      "Offsite is unavailable, so the explorer now shows All Vaults.",
+    await waitFor(() =>
+      expect(result.current.notice?.message).toBe(
+        "Offsite is unavailable, so the explorer now shows All Vaults.",
+      ),
     );
   });
 
