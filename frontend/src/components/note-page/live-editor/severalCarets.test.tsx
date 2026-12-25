@@ -1,11 +1,19 @@
 // The find bar's Select all, and typing at every match (#985).
 
-import { act, fireEvent, render, screen } from "@testing-library/react";
-import { undo } from "@codemirror/commands";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { completionStatus, startCompletion } from "@codemirror/autocomplete";
+import { addCursorBelow, undo } from "@codemirror/commands";
 import {
   findNext,
   openSearchPanel,
   SearchQuery,
+  selectNextOccurrence,
   setSearchQuery,
 } from "@codemirror/search";
 import { EditorView, runScopeHandlers } from "@codemirror/view";
@@ -79,9 +87,17 @@ async function mount(value: string) {
         );
       }
     },
-    press: (key: string) =>
+    press: (key: string, held: KeyboardEventInit = {}) =>
       act(() => {
-        runScopeHandlers(view, new KeyboardEvent("keydown", { key }), "editor");
+        runScopeHandlers(
+          view,
+          new KeyboardEvent("keydown", { key, ...held }),
+          "editor",
+        );
+      }),
+    paste: (text: string) =>
+      fireEvent.paste(content, {
+        clipboardData: { getData: () => text, files: [], items: [] },
       }),
   };
 }
@@ -127,7 +143,48 @@ describe("Select all in the find bar (#985)", () => {
     expect(editor.selected()).toHaveLength(2);
     editor.press("Enter");
     editor.type("b");
-    expect(editor.text()).toMatch(/^- a\n- b\*{0,2}\n- a\n- b\*{0,2}\n$/);
+    expect(editor.text()).toBe("- a\n- b\n- a\n- b\n");
+  });
+
+  it("writes no number twice when Enter is pressed in a numbered list", async () => {
+    const editor = await mount("1. quokka\n2. quokka\n3. x\n");
+    editor.find("quokka");
+    editor.selectAll();
+    editor.type("a");
+    editor.press("Enter");
+    expect(editor.text()).toMatch(/^1\. a\n *\n2\. a\n *\n3\. x\n$/);
+  });
+
+  it("offers no notes, since a pick would go to one caret", async () => {
+    const editor = await mount("quokka\n\nquokka\n");
+    editor.find("quokka");
+    editor.selectAll();
+    editor.type("[[");
+    act(() => void startCompletion(editor.view));
+    await waitFor(() => expect(completionStatus(editor.view.state)).toBeNull());
+  });
+
+  it("is the one thing that makes several", async () => {
+    const editor = await mount("quokka\nquokka\n");
+    act(() => editor.view.dispatch({ selection: { anchor: 0, head: 6 } }));
+    act(() => void selectNextOccurrence(editor.view));
+    expect(editor.selected()).toEqual(["quokka"]);
+    act(() => void addCursorBelow(editor.view));
+    expect(editor.selected()).toHaveLength(1);
+    const adds = editor.view.state
+      .facet(EditorView.clickAddsSelectionRange)
+      .some((asks) => asks(new MouseEvent("mousedown", { ctrlKey: true })));
+    expect(adds).toBe(false);
+  });
+
+  it("brings the several back with undo", async () => {
+    const editor = await mount("quokka\nquokka\n");
+    editor.find("quokka");
+    editor.selectAll();
+    editor.type("a");
+    act(() => editor.view.dispatch({ selection: { anchor: 0 } }));
+    act(() => void undo(editor.view));
+    expect(editor.selected()).toEqual(["quokka", "quokka"]);
   });
 
   it("leaves one caret once a cell is clicked", async () => {
@@ -151,6 +208,83 @@ describe("Select all in the find bar (#985)", () => {
     });
     editor.type("emu");
     expect(editor.text()).toContain("| emu | the quokka is small |");
+  });
+});
+
+describe("the keys at a match in a table (#985)", () => {
+  /** Both, since one match in a table is typed over in the same way. */
+  const ways = ["Next", "Select all"] as const;
+
+  async function at(way: (typeof ways)[number], row: string) {
+    const head = "Above.\n\n| A | B |\n| - | - |\n";
+    const editor = await mount(`${head}${row}\n\nBelow.\n`);
+    editor.find("quokka");
+    if (way === "Next") {
+      act(() => {
+        findNext(editor.view);
+        editor.view.focus();
+      });
+    } else {
+      editor.selectAll();
+    }
+    return {
+      ...editor,
+      row: () => {
+        const text = editor.text();
+        expect(text.startsWith(head)).toBe(true);
+        expect(text.endsWith("\n\nBelow.\n")).toBe(true);
+        return text.slice(head.length, -"\n\nBelow.\n".length);
+      },
+    };
+  }
+
+  it.each(ways)("keep the row's cells as they were, after %s", async (way) => {
+    const editor = await at(way, "| quokka | b |");
+    editor.type("a|b");
+    expect(editor.row()).toBe("| a\\|b | b |");
+    editor.press("Enter");
+    editor.press("Enter", { shiftKey: true });
+    editor.press("Enter", { ctrlKey: true });
+    expect(editor.row()).toBe("| a\\|b | b |");
+    editor.press("Backspace");
+    editor.press("Backspace");
+    expect(editor.row()).toBe("| a | b |");
+    for (let n = 0; n < 5; n += 1) {
+      editor.press("Backspace");
+      editor.press("Delete");
+      editor.press("Backspace", { ctrlKey: true });
+    }
+    expect(editor.row()).toMatch(/^\| *\| b \|$/);
+    editor.type("c");
+    expect(editor.row()).toMatch(/^\| *c *\| b \|$/);
+  });
+
+  it.each(ways)("take a pasted text on one line, after %s", async (way) => {
+    const editor = await at(way, "| quokka | b |");
+    editor.paste("x | y\r\nz");
+    expect(editor.row()).toBe("| x \\| y z | b |");
+  });
+
+  it("let no backslash take the cell's own pipe", async () => {
+    const editor = await at("Next", "|quokka|b|");
+    editor.type("a\\");
+    expect(editor.row()).toBe("|a\\ |b|");
+    editor.type("|");
+    expect(editor.row()).toBe("|a\\| |b|");
+  });
+
+  it("type on in a last cell with no pipe after it", async () => {
+    const editor = await at("Next", "a | quokka");
+    editor.type("emu");
+    expect(editor.row()).toBe("a | emu");
+  });
+
+  it("paste as written where no selection is in a table", async () => {
+    const editor = await mount("quokka\n\nquokka\n");
+    editor.find("quokka");
+    editor.selectAll();
+    editor.paste("a | b\nc\nd");
+    expect(editor.text()).toBe("a | b\nc\nd\n\na | b\nc\nd\n");
   });
 });
 

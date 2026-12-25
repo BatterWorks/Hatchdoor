@@ -28,7 +28,12 @@ import {
 
 import type { SyntaxNode, Tree } from "@lezer/common";
 
-import { isCanvasHref, isPdfHref, noteLinkTarget } from "../markdownLinks";
+import {
+  isCanvasHref,
+  isPdfHref,
+  linkDestination,
+  noteLinkTarget,
+} from "../markdownLinks";
 import type { NoteLinkRef } from "../missingLinks";
 import { shownAsWritten, treeGrew, treeSoFar } from "./focusState";
 
@@ -55,7 +60,8 @@ export function isImageTarget(target: string): boolean {
 }
 const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
 
-/** Labels are the same whatever their case and the white space in them. */
+/** Labels are the same whatever their case and the white space in them. Both
+ * cases, as the parser of Reading does: some letters differ in one alone. */
 const flatLabel = (label: string) =>
   label.trim().replace(/\s+/g, " ").toLowerCase().toUpperCase();
 
@@ -79,7 +85,7 @@ export function referencesIn(state: EditorState): References {
             label && flatLabel(state.sliceDoc(label.from + 1, label.to - 1));
           // The first one of a label counts.
           if (key && url && !paths.has(key)) {
-            paths.set(key, bare(state.sliceDoc(url.from, url.to)));
+            paths.set(key, linkDestination(state.sliceDoc(url.from, url.to)));
           }
         }
         // Definitions stand between paragraphs, never in one.
@@ -93,9 +99,6 @@ export function referencesIn(state: EditorState): References {
   }
   return references;
 }
-
-/** A destination without the `<` and `>` around it. */
-const bare = (destination: string) => destination.replace(/^<(.*)>$/, "$1");
 
 /** Whether a Markdown path names what Reading draws as something else. */
 const isFile = (path: string) =>
@@ -118,9 +121,13 @@ export function readMarkdownImage(
     return null;
   }
   const alt = written(open.to, close.from);
+  // `![^1]` is an exclamation mark and a footnote, which this parser lacks.
+  if (alt.startsWith("^")) {
+    return null;
+  }
   let path: string | undefined;
   if (url && url.from > close.from) {
-    path = bare(written(url.from, url.to));
+    path = linkDestination(written(url.from, url.to));
   } else if (!paren) {
     // `![alt][label]`, `![label][]` and `![label]`.
     const label = image.getChild("LinkLabel");

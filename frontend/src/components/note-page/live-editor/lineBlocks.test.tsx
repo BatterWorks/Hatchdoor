@@ -86,6 +86,7 @@ describe("the picture under a line (#985)", () => {
     ["a PDF by reference", "![a][p]\n\n[p]: paper.pdf"],
     ["a label nothing defines", "![alt][nowhere] ![nowhere]"],
     ["no address", "![r]()"],
+    ["a footnote", "Yes![^1]\n\n[^1]: https://example.com"],
   ])("is not drawn for %s", (_name, written) => {
     expect(mount(written + DEFINED).pictures()).toEqual([]);
   });
@@ -113,6 +114,12 @@ describe("a PDF embed or a formula written as code (#985)", () => {
     expect(content.querySelector(".live-editor-pdf")).toBeNull();
     expect(content.querySelector(".live-editor-math-inline")).toBeNull();
   });
+});
+
+it("draws a formula with a blank line and four spaces in it (#985)", () => {
+  const { content } = mount("a\n\n$$\nx = 1\n\n    y = 2\n$$\n\nend");
+  expect(content.querySelector(".live-editor-math")).not.toBeNull();
+  expect(content.textContent).not.toContain("$$");
 });
 
 describe("code written with four spaces (#985)", () => {

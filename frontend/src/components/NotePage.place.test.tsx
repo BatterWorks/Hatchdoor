@@ -577,6 +577,19 @@ describe("the place when write access comes or goes (#985)", () => {
     expect(scrolledTo).toEqual(["quokka three"]);
   });
 
+  it("goes to a match stepped to on the first screen, which can move down", async () => {
+    serve(undefined, 200, LONG);
+    const { setWriteEnabled } = open("home?q=quokka", undefined, false);
+    await screen.findByText("Match 1 of 3");
+    next();
+    scrolledTo = [];
+    setWriteEnabled(true);
+    await editor();
+    await settled();
+    expect(screen.getByText("Match 2 of 3")).toBeInTheDocument();
+    expect(scrolledTo).toEqual(["quokka two"]);
+  });
+
   it("stays by the heading without a search", async () => {
     serve(undefined, 200, LONG);
     const { setWriteEnabled } = open("home", undefined, false);

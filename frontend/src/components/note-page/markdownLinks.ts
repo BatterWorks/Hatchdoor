@@ -21,6 +21,11 @@ export type MarkdownNoteLink = {
   anchor: string;
 };
 
+/** A Markdown link's destination without the `<` and `>` around it. */
+export function linkDestination(written: string): string {
+  return /^<(.*)>$/.exec(written)?.[1] ?? written;
+}
+
 /** The marks of the quotes, callouts and list items a line can sit in. */
 const CONTAINER_MARKS = /^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/;
 

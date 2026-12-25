@@ -2180,7 +2180,9 @@ export function NotePage({
       const pane = document.querySelector(".note-pane");
       const paneTop = pane?.getBoundingClientRect().top ?? 0;
       viewSwitchPlaceRef.current = null;
-      if ((pane?.scrollTop ?? 0) <= 40) {
+      // At the top there is no place to keep, but for a match stepped to,
+      // which the other view can draw further down.
+      if ((pane?.scrollTop ?? 0) <= 40 && !(atMatch && currentHit > 0)) {
         return;
       }
       let line: number | null = null;
@@ -2204,7 +2206,7 @@ export function NotePage({
         };
       }
     },
-    [noteKey],
+    [noteKey, currentHit],
   );
   const chooseReadingView = useCallback(
     (reading: boolean) => {

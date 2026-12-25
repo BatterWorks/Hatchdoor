@@ -6510,7 +6510,7 @@ the Vault and the note in one `ActiveNoteMeta` always come from the same read
 opened, overall and per Vault.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884),
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 `NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901),
 `NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
 typed just before leaving, and typing in a deleted note, #974), `App.scope-note-restore.test.tsx` (the open
@@ -6592,7 +6592,9 @@ the `currentHit` prop marks the current match with `.active-hit`, and
 `searchHighlight.ts` marks a whole link, once, when a match is in a part of it
 that is not drawn, #855), gives its place as a line, its text and its distance from
 the pane's top (`place`, `returnTo`, in `place.ts`, #855), which `NotePage`
-hands the shell through `placeRef`, and owns the `[[` completion in the Vault's link style, the `/` menu,
+hands the shell through `placeRef` (when write access comes or goes, `NotePage`
+itself takes the place of the view that leaves to the other one, by the bar's
+match or the heading, #985), and owns the `[[` completion in the Vault's link style, the `/` menu,
 both from one completion source listed ahead of the inline preview, so that
 Enter reaches an open list first (#855),
 the desktop-only selection toolbar (marks, then heading, bullet and to-do for
@@ -6642,8 +6644,9 @@ line of a table; #985: both read a Markdown picture through its
 `focusState.ts` says where an embed or a formula is code, HTML or escaped;
 `indentedCode.ts` gives code written with four spaces the class of a fenced
 block; `severalCarets.ts` allows several selections, which the find bar's
-Select all makes, and types into each of them, and into a match in a table,
-before the browser does, so `commands.ts` works on every selection;
+Select all makes and no other key, and types into each of them, and into a
+match in a table, before the browser does, keeping each table row one row;
+`commands.ts` changes every selection;
 `scrollToHit` centres a match in a table by the row drawn for it
 (`centreTableHit` in `tableSearchHits.ts`), and so does the find bar, through
 the `scrollToMatch` of CodeMirror's `search`, whose matches in cells

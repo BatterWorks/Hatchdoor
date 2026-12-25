@@ -63,6 +63,19 @@ export function treeGrew(tr: Transaction): boolean {
   return syntaxTree(tr.state) !== syntaxTree(tr.startState);
 }
 
+/** Whether `node` is, or is in, a node of one of these names. */
+export function isWithin(
+  node: SyntaxNode | null,
+  names: ReadonlySet<string>,
+): boolean {
+  for (; node; node = node.parent) {
+    if (names.has(node.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const SHOWN_AS_WRITTEN = new Set([
   "InlineCode",
   "FencedCode",
@@ -79,16 +92,7 @@ const SHOWN_AS_WRITTEN = new Set([
 /** Whether what begins at `pos` is code, HTML or a character with a backslash
  * before it, in which nothing is an embed or a formula. */
 export function shownAsWritten(tree: Tree, pos: number): boolean {
-  for (
-    let node: SyntaxNode | null = tree.resolveInner(pos, 1);
-    node;
-    node = node.parent
-  ) {
-    if (SHOWN_AS_WRITTEN.has(node.name)) {
-      return true;
-    }
-  }
-  return false;
+  return isWithin(tree.resolveInner(pos, 1), SHOWN_AS_WRITTEN);
 }
 
 /** Whether a selection range sits on `[from, to]`, boundaries included. */

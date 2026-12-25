@@ -73,9 +73,9 @@ import {
 } from "./imageWidgets";
 import { indentedCode } from "./indentedCode";
 import { KeyboardBar } from "./KeyboardBar";
-import { noteLinkTarget } from "../markdownLinks";
+import { linkDestination, noteLinkTarget } from "../markdownLinks";
 import type { NoteLinkRef } from "../missingLinks";
-import { linkDestination, missingNoteLinks } from "./missingNoteLinks";
+import { missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
 import { paneOf, readPlace, returnToPlace, type EditorPlace } from "./place";

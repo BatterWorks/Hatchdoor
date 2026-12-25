@@ -210,9 +210,12 @@ type RenderedBlock = {
 /** Which lines sit inside a code block, by the editor's own parse. */
 function codeLines(state: EditorState): {
   code: Set<number>;
+  /** Those of `code` in a fence. */
+  fenced: Set<number>;
   fences: Array<{ first: Line; last: Line; lang: string }>;
 } {
   const code = new Set<number>();
+  const fenced = new Set<number>();
   const fences: Array<{ first: Line; last: Line; lang: string }> = [];
   const tree = treeSoFar(state);
   tree.iterate({
@@ -224,6 +227,9 @@ function codeLines(state: EditorState): {
       const last = state.doc.lineAt(node.to);
       for (let n = first.number; n <= last.number; n += 1) {
         code.add(n);
+        if (node.name === "FencedCode") {
+          fenced.add(n);
+        }
       }
       if (node.name === "CodeBlock") {
         return false;
@@ -233,7 +239,7 @@ function codeLines(state: EditorState): {
       return false;
     },
   });
-  return { code, fences };
+  return { code, fenced, fences };
 }
 
 function blocksIn(
@@ -241,7 +247,7 @@ function blocksIn(
   config: RenderedBlocksConfig,
 ): RenderedBlock[] {
   const found: RenderedBlock[] = [];
-  const { code, fences } = codeLines(state);
+  const { code, fenced, fences } = codeLines(state);
   const tree = treeSoFar(state);
 
   for (const { first, last, lang } of fences) {
@@ -297,7 +303,9 @@ function blocksIn(
       let closed: Line | null = null;
       for (let m = line.number + 1; m <= state.doc.lines; m += 1) {
         const candidate = state.doc.line(m);
-        if (code.has(m)) {
+        // Not at four spaces: this parser knows no formulas, and takes an
+        // indented line of one for code.
+        if (fenced.has(m)) {
           break;
         }
         const close = MATH_CLOSE.exec(candidate.text);
