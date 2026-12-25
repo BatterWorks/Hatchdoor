@@ -6507,7 +6507,12 @@ newer than the Vault. What the Vault is known to hold is `savedContentRef`,
 set by a read or a save that landed, and null while a save is unanswered or
 after one failed without a refusal (`writeApi.ts`'s `isRefusedWrite`, any 4xx);
 a refused Source save puts it back, except after a conflict over the same text
-(#1000).
+(#1000). A save refused because the note changed reads the note, and is a landed
+one when that holds the very text sent (`saveNoteText`, #1010); a change on disk
+or a review that finds Source's text there takes that version over in silence
+(`tookSameText`). `copyGone` is set when `guardDraft` tells that another tab
+saved the text or the reader discarded its copy, until a draft is written again,
+so the notices promise a copy only while there is one.
 Text no different from it gets no draft, and Source's Reload latest replaces it.
 Cancel and leaving drop only a draft of this visit; another tab's stays, and
 moves to the held-draft store when a draft this page writes needs its slot
@@ -6561,7 +6566,7 @@ Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 typed just before leaving, and typing in a deleted note, #974),
 `NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
 which text gets a draft, #1000, with uploads, tabs and saves that come late,
-#1006), `App.scope-note-restore.test.tsx` (the open
+#1006, and text another tab saved already, #1010), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
