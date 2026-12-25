@@ -1,0 +1,392 @@
+[
+  {
+    "name": "an inline link behind a bracket whose label is not defined",
+    "markdown": "[1][x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a reference link where the label is defined",
+    "markdown": "[1][x](N.md)\n\n[x]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a chain of brackets",
+    "markdown": "[1][2][x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a chain whose last label is defined",
+    "markdown": "[1][2][x](N.md)\n\n[x]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a chain whose middle label is defined",
+    "markdown": "[1][2][x](N.md)\n\n[2]: U.md",
+    "links": ["N.md", "U.md"]
+  },
+  {
+    "name": "empty brackets behind a label that is not defined",
+    "markdown": "[x][](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "empty brackets behind a defined label",
+    "markdown": "[x][](N.md)\n\n[x]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a link inside brackets before an undefined label",
+    "markdown": "[a [x](N.md)][y]",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link inside the text of a reference link",
+    "markdown": "[a [x](N.md)][y]\n\n[y]: U.md",
+    "links": ["N.md", "U.md"]
+  },
+  {
+    "name": "a reference link inside another's text",
+    "markdown": "[a [b][x]][y]\n\n[y]: U.md\n[x]: N.md",
+    "links": ["N.md", "U.md"]
+  },
+  {
+    "name": "a link inside another's text",
+    "markdown": "[a [x](N.md)](M.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a reference inside a link's text",
+    "markdown": "[a [x]](M.md)\n\n[x]: N.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link inside the text of a link behind a bracket",
+    "markdown": "[1][a [b](M.md)](N.md)",
+    "links": ["M.md"]
+  },
+  {
+    "name": "links nested three deep",
+    "markdown": "[a [b [c](C.md)](B.md)](A.md)",
+    "links": ["C.md"]
+  },
+  {
+    "name": "a link behind picture brackets",
+    "markdown": "![1][x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a reference picture",
+    "markdown": "![1][x](N.md)\n\n[x]: U.png",
+    "links": []
+  },
+  {
+    "name": "a link inside picture brackets that make no picture",
+    "markdown": "![a [x](N.md)][y]",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link inside the text of a reference picture",
+    "markdown": "![a [x](N.md)][y]\n\n[y]: U.png",
+    "links": []
+  },
+  {
+    "name": "a linked picture behind a label that is not defined",
+    "markdown": "[![a](p.png)][y](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link inside a picture inside a link",
+    "markdown": "[![a [z](Z.md)](p.png)](N.md)",
+    "links": []
+  },
+  {
+    "name": "a footnote mark with no footnote",
+    "markdown": "[^x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a footnote mark with its footnote",
+    "markdown": "[^x](N.md)\n\n[^x]: hi",
+    "links": []
+  },
+  {
+    "name": "a link behind a footnote mark",
+    "markdown": "[^1][x](N.md)\n\n[^1]: hi\n\n[x]: U.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a footnote mark with no footnote behind a bracket",
+    "markdown": "[1][^x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a footnote mark with its footnote behind a bracket",
+    "markdown": "[1][^x](N.md)\n\n[^x]: hi",
+    "links": []
+  },
+  {
+    "name": "a definition right under text is text",
+    "markdown": "[1][x](N.md)\n[x]: U.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a definition right under a table is a row",
+    "markdown": "[1][x](N.md)\n\n| a |\n|---|\n| b |\n[x]: U.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a second definition right under the first",
+    "markdown": "[1][x](N.md)\n\n[a]: A.md\n[x]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a definition in a code block is code",
+    "markdown": "[1][x](N.md)\n\n```\n[x]: U.md\n```",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a definition in a quote",
+    "markdown": "[1][x](N.md)\n\n> [x]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a label with nothing behind its colon",
+    "markdown": "[1][x](N.md)\n\n[x]:",
+    "links": ["N.md"]
+  },
+  {
+    "name": "text behind a definition's title makes it text",
+    "markdown": "[1][x](N.md)\n\n[x]: U.md \"t\" more",
+    "links": ["N.md"]
+  },
+  {
+    "name": "text right under a definition",
+    "markdown": "[1][x](N.md)\n\n[x]: U.md\nmore [q](Q.md)",
+    "links": ["Q.md", "U.md"]
+  },
+  {
+    "name": "a definition right under a heading",
+    "markdown": "# [1][x](N.md)\n[x]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a definition's address on the next line",
+    "markdown": "[1][x](N.md)\n\n[x]:\nU.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "the same in a quote",
+    "markdown": "> [1][x](N.md)\n>\n> [x]:\n> U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a blank line ends a definition",
+    "markdown": "[1][x](N.md)\n\n[x]:\n\nU.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a definition's title over two lines",
+    "markdown": "[1][x](N.md)\n\n[x]: U.md 'ti\ntle'",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a line under a definition that is no title",
+    "markdown": "[1][x](N.md)\n\n[x]: U.md\n\"t\" more",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a definition's label over two lines",
+    "markdown": "[1][x y](N.md)\n\n[x\ny]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "labels compare without case and white space",
+    "markdown": "[1][X  y](N.md)\n\n[x Y]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "labels compare by folded case",
+    "markdown": "[1][ẞ](N.md)\n\n[SS]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "an escaped bracket in a label that is not defined",
+    "markdown": "[1][x\\]y](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "an escaped bracket in a defined label",
+    "markdown": "[1][x\\]y](N.md)\n\n[x\\]y]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a bracket in code in a link's text",
+    "markdown": "[1][`]`](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a defined label right before a link",
+    "markdown": "[1][x](N.md)\n\n[1]: U.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "in a quote",
+    "markdown": "> [1][x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "in a table cell",
+    "markdown": "| a |\n|---|\n| [1][x](N.md) |",
+    "links": ["N.md"]
+  },
+  {
+    "name": "in a callout's title",
+    "markdown": "> [!note][x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "behind a byte order mark",
+    "markdown": "﻿[1][x](N.md)\n\n[x]: U.md",
+    "links": ["U.md"]
+  },
+  {
+    "name": "a link's text over two lines",
+    "markdown": "[long\ntext](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "the same in a quote",
+    "markdown": "> see [a\n> b](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "the same in a list item",
+    "markdown": "- see [a\n  b](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a label over two lines",
+    "markdown": "a\nb [x\ny z](N.md) c",
+    "links": ["N.md"]
+  },
+  {
+    "name": "an address on the next line",
+    "markdown": "[a](\nN.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a title on the next line",
+    "markdown": "[a](N.md\n\"t\")",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a wrapped link in an underlined heading",
+    "markdown": "[a\nb](N.md)\n===",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a blank line ends a link's text",
+    "markdown": "[a\n\nb](N.md)",
+    "links": []
+  },
+  {
+    "name": "a heading ends a link's text",
+    "markdown": "[a\n# b](N.md)",
+    "links": []
+  },
+  {
+    "name": "an address does not run over a line end",
+    "markdown": "[a](<N\n.md>)",
+    "links": []
+  },
+  {
+    "name": "nor behind a backslash",
+    "markdown": "[a](N\\\n.md)",
+    "links": []
+  },
+  {
+    "name": "a link inside brackets of its own",
+    "markdown": "[[1](N.md)]",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a wikilink behind a link inside brackets",
+    "markdown": "[[1](N.md)] [[W]]",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link inside brackets whose label is defined",
+    "markdown": "[[x](N.md)]\n\n[x]: U.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a wikilink in a link's text",
+    "markdown": "[a [[W]]](N.md)",
+    "links": []
+  },
+  {
+    "name": "a link with no text",
+    "markdown": "[](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link in text that begins like a definition",
+    "markdown": "Text\n[later]: [plan](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link inside picture brackets of its own",
+    "markdown": "![[x](N.md)]",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a label right before a stray bracket",
+    "markdown": "[x][\n\n[x]: U.md",
+    "links": []
+  },
+  {
+    "name": "parentheses that do not close",
+    "markdown": "[a](b(N.md)",
+    "links": []
+  },
+  {
+    "name": "an embed in a link's text",
+    "markdown": "[a ![[p.png]]](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a wikilink in code in a link's text",
+    "markdown": "[a `[[W]]`](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link behind code over two lines",
+    "markdown": "run `npm run\nbuild` then [x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "code over two lines in a link's text",
+    "markdown": "[the `long\nname`](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link in code over two lines",
+    "markdown": "`a\n[x](N.md)` b",
+    "links": []
+  },
+  {
+    "name": "a link behind a lone backtick",
+    "markdown": "` [a](N.md) `` [b](M.md)",
+    "links": ["M.md", "N.md"]
+  },
+  {
+    "name": "a no-break space in a label is no space",
+    "markdown": "[1][note 1](N.md)\n\n[note 1]: U.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a second definition indented far",
+    "markdown": "[1][x](N.md)\n\n[a]: A.md\n      [x]: U.md",
+    "links": ["U.md"]
+  }
+]

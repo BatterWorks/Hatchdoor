@@ -1839,6 +1839,8 @@ graph reads it, and so does the write layer's rename and move
 rewriting, through `rewrite_note_links`. The write layer's rewriting of links
 to files scans on its own and takes only the destination parser from here
 (`inline_destination`, `definition_destination`, `decode_destination`, #874).
+Both ask `DefinedLabels` whether the note defines a label before they write a
+Markdown link behind a bracket (#997).
 Both, and the wikilink rewriter, read their lines from `cache::prose` (#970).
 `link_style.rs` answers a Vault's link style (ADR-33) through
 `vault_link_style`: `.obsidian/app.json` decides when it exists, read and
@@ -1893,11 +1895,15 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
   note's folder, never by the wikilink title rule, and the two rules must not
   be merged. Links in code, image syntax and unused reference definitions do
   not count. A definition counts behind the marks of a quote, a callout or a
-  list item (#970). `frontend/src/components/note-page/markdownLinks.ts` repeats the
-  recognition for the renderer and has to change with `markdown_links.rs`; it
-  has a full parser, so it leaves alone what the page draws as text and the
-  server still follows: a definition's line right under a paragraph, and a link
-  in math, in HTML or in inline code that runs over a line end.
+  list item (#970). `[1][x](Note.md)` is a link to the note unless the note defines
+  `x`, a link inside another link's text is the one that counts, and a link or a
+  definition can run over a line end (#997), so `markdown_links.rs` reads the
+  definitions first and then a paragraph at a time. The web app takes its links
+  from the page's parser (`noteTree.ts`); `markdownLinks.cases.json` beside it
+  holds the cases both sides are tested against. The page leaves alone what it
+  draws as text and the server still follows: a definition's line right under a
+  paragraph, and a link in math, in HTML or over two table cells. A lone backtick
+  still hides the wikilinks behind it on its line from the server.
 
 **Validation:** `cargo test vault` and the full backend checks.
 
@@ -2186,7 +2192,9 @@ write API/types, and configuration for archive or upload limits.
   counting as one that does (`breaks_a_note_wikilink`, #982). When none reaches
   it, as for a note named `C# tips`, the wikilink becomes a Markdown link
   (`markdown_link`, shared with the file rewriter) with the alias or the note's
-  name as its text and its heading or block kept. An embed takes the note's slug
+  name as its text and its heading or block kept. Right behind a bracket, where
+  the note defines a label that would make the two a reference link, a space goes
+  between them (`needs_space_before`, #997). An embed takes the note's slug
   instead, with a folder when the slug alone is not enough, and becomes a
   Markdown link only when neither reaches the note.
 - A rewrite leaves the frontmatter block parsing (#982). `LinkPlace` says where a
@@ -3015,8 +3023,8 @@ layer's frontmatter merge, and `frontmatter_span` to the Bundled manual, which
 strips each page's frontmatter. It is also the single home of the Markdown
 code-region scanner. `prose.rs` (`content_lines`, #970) reads which lines are
 code as the web app's parser does, a fence or an indented block inside a quote, a
-callout, a list item or a footnote included, and where a line's own text begins
-past those marks. The crate-private `for_non_code_line` walks the
+callout, a list item or a footnote included, where a line's own text begins
+past those marks, and whether it carries on the paragraph above it (#997). The crate-private `for_non_code_line` walks the
 lines Markdown renders as prose over it, and `parse_fence_marker` recognizes a
 fence delimiter. The Vault link readers and every rewriter of links read their
 lines from `content_lines`, directly or through `for_non_code_line`. The Bundled
@@ -6183,8 +6191,9 @@ written, and a wikilink's path goes into it as a path (#970), because an asset
 address carries the web token and a rewritten line
 can be code or plain text on the page. `noteTree.ts` holds the parser the page
 draws from (`parseNoteTree`) and `readNoteSpans`, which finds the code, math and
-HTML in a note, so `rewriteWikilinks` and `findMarkdownNoteLinks` leave them as
-written, and where a definition begins. A path is looked up decoded and
+HTML in a note, so `rewriteWikilinks` leaves them as written, and where the
+destination of every link and definition stands, which is what
+`findMarkdownNoteLinks` reads (#997). A path is looked up decoded and
 then as written, and `noteUrlTransform` lets one with a `:` past
 `react-markdown`'s protocol check. A Markdown link to any other file is not
 looked up, and `asset_reach.rs` (Vault mutation) follows links by the same rule,
@@ -6549,7 +6558,9 @@ typed just before leaving, and typing in a deleted note, #974),
 which text gets a draft, #1000), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
-`wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
+`wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
+(read by `markdownLinks.test.ts` and by `cargo test markdown_links`, so a change
+to it runs both, #997), `NotePage.comments.test.tsx` and
 `noteComments.test.ts` (comment hiding and note embeds, #573),
 `NotePage.highlight.test.tsx` and `markdownSyntax.test.tsx` (highlights and the
 editor-toolbar syntax check, #572), Markdown/heading/search/state tests,

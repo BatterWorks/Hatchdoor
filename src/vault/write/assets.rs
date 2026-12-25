@@ -5,10 +5,10 @@ use std::path::{Component, Path, PathBuf};
 use crate::cache::parse::{content_hash, for_non_code_line};
 use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
-    LinkDestination, decode_destination, definition_destination, encode_link_path,
+    DefinedLabels, LinkDestination, decode_destination, definition_destination, encode_link_path,
     encode_property_link_path, inline_destination, note_dir, percent_decode,
 };
-use crate::vault::paths::split_wikilink_asset_body;
+use crate::vault::paths::{split_wikilink, split_wikilink_asset_body};
 use crate::vault::types::{NoteEntry, VaultIndex};
 
 use super::asset_reach::AssetReach;
@@ -19,8 +19,8 @@ use super::paths::{
     vault_relative_dir,
 };
 use super::rewrites::{
-    LinkPlace, RewriteBase, alias_from_suffix, markdown_link, non_utf8_note, planned_base,
-    rewrite_base_or_read,
+    LinkPlace, RewriteBase, alias_from_suffix, markdown_link, needs_space_before, non_utf8_note,
+    planned_base, rewrite_base_or_read,
 };
 use super::types::{AssetMove, TextRewrite, UnrewritableNote, WriteError};
 
@@ -434,6 +434,7 @@ pub(super) fn transform_asset_references(
     content: &str,
     new_target: impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
+    let labels = DefinedLabels::of(content);
     let mut out = String::with_capacity(content.len());
     for line in content_lines(content) {
         let Some(inner) = line.prose else {
@@ -449,7 +450,12 @@ pub(super) fn transform_asset_references(
             transform_non_inline_code_segments(line.text, |before, plain| {
                 let markdown_rewritten =
                     transform_markdown_references(before, plain, line.in_properties, &new_target);
-                transform_wiki_references(&markdown_rewritten, line.in_properties, &new_target)
+                transform_wiki_references(
+                    &markdown_rewritten,
+                    line.in_properties,
+                    &new_target,
+                    &labels,
+                )
             })
         }));
         out.push_str(line.ending);
@@ -655,9 +661,11 @@ fn transform_wiki_references(
     line: &str,
     in_properties: bool,
     new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+    labels: &DefinedLabels<'_>,
 ) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
+    let mut after_a_link = false;
     while let Some(start) = rest.find("[[") {
         let syntax = if rest[..start].ends_with('!') {
             ReferenceSyntax::Embed
@@ -665,17 +673,20 @@ fn transform_wiki_references(
             ReferenceSyntax::Wikilink
         };
         out.push_str(&rest[..start]);
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find("]]") else {
-            out.push_str("[[");
-            break;
+        let behind_a_link = start == 0 && after_a_link;
+        let behind = &rest[start + 2..];
+        let (body, after) = match split_wikilink(behind) {
+            Ok(split) => split,
+            Err(after) => {
+                out.push_str(&rest[start..rest.len() - after.len()]);
+                rest = after;
+                after_a_link = false;
+                continue;
+            }
         };
-        let body = &rest[..end];
-        let place = LinkPlace::of(
-            in_properties,
-            out.strip_suffix('!').unwrap_or(&out),
-            &rest[end + "]]".len()..],
-        );
+        rest = after;
+        after_a_link = true;
+        let place = LinkPlace::of(in_properties, out.strip_suffix('!').unwrap_or(&out), rest);
         let (target, after_target) = split_wikilink_asset_body(body);
         match changed_target(target, syntax, new_target) {
             Some((NewReference::Path(path), suffix)) if place.holds_wikilink_to(&path) => {
@@ -686,14 +697,17 @@ fn transform_wiki_references(
                 if place.takes_markdown() =>
             {
                 let text = alias_from_suffix(after_target).unwrap_or(target);
-                out.push_str(&markdown_link(&place.read(text), &path, suffix, place));
+                let link = markdown_link(&place.read(text), &path, suffix, place);
+                if !behind_a_link && needs_space_before(&out, &link, place, labels) {
+                    out.push(' ');
+                }
+                out.push_str(&link);
             }
             // Nothing changes, so the author's spacing around it survives, as
             // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from
             // here.
             _ => out.push_str(&format!("[[{body}]]")),
         }
-        rest = &rest[end + 2..];
     }
     out.push_str(rest);
     out
@@ -714,13 +728,13 @@ fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
 fn visit_wiki_targets(line: &str, visit: &mut impl FnMut(&str)) {
     let mut rest = line;
     while let Some(start) = rest.find("[[") {
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find("]]") else {
-            break;
+        rest = match split_wikilink(&rest[start + 2..]) {
+            Ok((body, after)) => {
+                visit(split_wikilink_asset_body(body).0);
+                after
+            }
+            Err(after) => after,
         };
-        let (target, _) = split_wikilink_asset_body(&rest[..end]);
-        visit(target);
-        rest = &rest[end + 2..];
     }
 }
 
