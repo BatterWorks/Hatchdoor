@@ -806,6 +806,7 @@ export function NotePage({
     setAddressEmpty(true);
     // Nothing on disk to compare with.
     setNoteChangedOnDisk(false);
+    setConflictDisk(null);
     setLookupAttempt((current) => current + 1);
   }, []);
   // A Rename, Move or Archive made here names where it took the note
@@ -1149,7 +1150,9 @@ export function NotePage({
       // version on disk, which is the loss #330 exists to prevent.
       if (
         autosaveStatusRef.current === "error" ||
-        autosaveStatusRef.current === "conflict"
+        autosaveStatusRef.current === "conflict" ||
+        // Or the page says the note is gone, which this may put right.
+        addressEmptyRef.current
       ) {
         void flagIfChangedOnDisk();
       }
@@ -1592,6 +1595,7 @@ export function NotePage({
             : prev,
         );
         setInlineDirty(latestContentRef.current !== savedContent);
+        setAddressEmpty(false);
       }
       // The vault holds this text now, so the local copy has nothing left to
       // rescue. A debounced write scheduled since carries newer text and
@@ -2446,11 +2450,6 @@ export function NotePage({
     discardEditing();
   };
 
-  // Text typed in place that no save has taken yet. Source shows it, but
-  // closing Source is no answer about it. A conflict is: Source is its review.
-  const unsavedInPlace =
-    inlineDirty && (autosave.status !== "conflict" || addressEmpty);
-
   /** Drops what Source holds for this note, so it cannot come back later as
    * a restored draft and be saved on its own. Text typed in place that no
    * save has taken is not Source's to drop: it shows again behind it, and the
@@ -2458,7 +2457,7 @@ export function NotePage({
   const dropSourceDraft = () => {
     cancelDraftWrite();
     clearNoteDraft(vaultId, note.relative_path);
-    if (unsavedInPlace) {
+    if (inlineDirty) {
       writeDraftNow(note.content);
     }
   };
@@ -2479,7 +2478,7 @@ export function NotePage({
     // latest now that the editor is closed. Not over unsaved text in the page:
     // that is sent again, and the server says how it stands with the disk.
     if (
-      !unsavedInPlace &&
+      !inlineDirty &&
       (noteChangedOnDisk || revisionMovedWhileEditingRef.current)
     ) {
       revisionMovedWhileEditingRef.current = false;
@@ -2491,6 +2490,16 @@ export function NotePage({
         setLoading(false);
       })();
     }
+  };
+
+  /** Puts the disk's version behind Source, which alone holds the reader's
+   * text from then on. */
+  const adoptDiskVersion = (disk: Note) => {
+    setNote(disk);
+    setEditBaseHash(disk.content_hash);
+    autosave.discard();
+    autosave.resume(disk.content_hash);
+    setInlineDirty(false);
   };
 
   const handleReloadLatest = async () => {
@@ -2510,8 +2519,7 @@ export function NotePage({
       if (!ownNoteOrMoved(json.note)) {
         return;
       }
-      setNote(json.note);
-      setEditBaseHash(json.note.content_hash);
+      adoptDiskVersion(json.note);
       saveNoteDraft(vaultId, json.note.relative_path, {
         vaultId,
         relativePath: json.note.relative_path,
@@ -2670,9 +2678,8 @@ export function NotePage({
     if (!conflictNote) {
       return;
     }
-    setNote(conflictNote);
+    adoptDiskVersion(conflictNote);
     setDraftContent(conflictNote.content);
-    setEditBaseHash(conflictNote.content_hash);
     saveNoteDraft(vaultId, conflictNote.relative_path, {
       vaultId,
       relativePath: conflictNote.relative_path,
@@ -2692,8 +2699,7 @@ export function NotePage({
     if (!conflictNote) {
       return;
     }
-    setNote(conflictNote);
-    setEditBaseHash(conflictNote.content_hash);
+    adoptDiskVersion(conflictNote);
     saveNoteDraft(vaultId, conflictNote.relative_path, {
       vaultId,
       relativePath: conflictNote.relative_path,
@@ -2800,10 +2806,10 @@ export function NotePage({
     <div className="note-page-layout" data-note-width={noteWidth}>
       <LeaveGuard
         // No save can answer for a note that is gone, and its text is kept on
-        // the way out like text typed in place.
-        when={sourceDirty && emptyLookup !== "gone"}
+        // the way out like text typed in place, where the browser can keep it.
+        when={sourceDirty && (emptyLookup !== "gone" || draftStorageBlocked)}
         // The draft follows the note to its new address.
-        keepsWork={(next) => next.pathname === movedTo}
+        keepsWork={(next) => next.pathname === movedTo && !draftStorageBlocked}
         message={SOURCE_UNSAVED_MESSAGE}
         runningSave={runningSave}
         onSave={handleSave}

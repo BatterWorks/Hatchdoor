@@ -97,6 +97,15 @@ function serve() {
         404,
       );
     }
+    if (
+      init?.method === "PUT" &&
+      JSON.parse(String(init.body)).expected_content_hash !== server.hash
+    ) {
+      return json(
+        { code: "write_conflict", message: "changed", retryable: false },
+        409,
+      );
+    }
     if (init?.method === "PUT") {
       server.content = JSON.parse(String(init.body)).content;
       server.hash += "+";
@@ -452,6 +461,109 @@ describe("a note deleted while Source is open (#974)", () => {
     expect(
       await screen.findByText(/This note is no longer in the Vault\./),
     ).toBeInTheDocument();
+  });
+
+  it("stops saying so once a save went through", async () => {
+    const server = serve();
+    const { bump } = open();
+    const body = await editor();
+    server.slug = null;
+    bump(2);
+    await screen.findByText("Showing cached note");
+    act(() => body.focus());
+    server.slug = "plan";
+    await type("Typed after.\n");
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    await screen.findByLabelText("Markdown content");
+    expect(screen.queryByText(/no longer in the Vault/)).toBeNull();
+  });
+
+  it("stops saying so when the note is back while the caret is in the body", async () => {
+    const server = serve();
+    const { bump } = open();
+    const body = await editor();
+    server.slug = null;
+    bump(2);
+    await screen.findByText("Showing cached note");
+    act(() => body.focus());
+    server.slug = "plan";
+    bump(3);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    await screen.findByLabelText("Markdown content");
+    expect(screen.queryByText(/no longer in the Vault/)).toBeNull();
+  });
+
+  it("asks before leaving Source when the browser keeps no draft", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await editor();
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("full");
+    });
+    await openSource();
+    // The draft is written after a pause, which is when the page learns it.
+    await act(() => new Promise((r) => setTimeout(r, 700)));
+    server.slug = null;
+    bump(2);
+    await screen.findByText(/This note is no longer in the Vault\./);
+    await act(() => router.navigate("/"));
+    expect(
+      await screen.findByRole("dialog", { name: "Unsaved changes" }),
+    ).toBeInTheDocument();
+  });
+
+  it("says so over an open comparison", async () => {
+    const server = serve();
+    const { bump } = open();
+    await editor();
+    server.content = "On disk.\n";
+    server.hash = "h9";
+    await type("Mine.\n");
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await screen.findByRole("button", { name: "Discard draft and use disk" });
+    server.slug = null;
+    bump(2);
+    expect(
+      await screen.findByText(/This note is no longer in the Vault\./),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the text when a review is cancelled", async () => {
+    const server = serve();
+    const { bump } = open();
+    await editor();
+    server.content = "On disk.\n";
+    server.hash = "h9";
+    await type("Mine.\n");
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await screen.findByRole("button", { name: "Discard draft and use disk" });
+    bump(2);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await settle();
+    expect(await editor()).toHaveTextContent("Mine.");
+    expect(loadNoteDraft("v", PATH)?.content).toBe("Mine.\n");
+  });
+
+  it("sends nothing more once the disk version was chosen", async () => {
+    const server = serve();
+    open();
+    await editor();
+    server.content = "On disk.\n";
+    server.hash = "h9";
+    await type("Mine.\n");
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Discard draft and use disk" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await editor()).toHaveTextContent("On disk.");
+    expect(loadNoteDraft("v", PATH)).toBeNull();
+    expect(screen.queryByText(/Edits aren't saving/)).toBeNull();
+    expect(server.writes).toBe(1);
   });
 
   it("lists nothing when nothing was typed", async () => {
