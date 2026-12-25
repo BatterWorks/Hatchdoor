@@ -6513,6 +6513,12 @@ Cancel and leaving drop only a draft of this visit; another tab's stays, and
 moves to the held-draft store when a draft this page writes needs its slot
 (#1006).
 A stored draft that equals the note as read is cleared when the note lands.
+Every read of the open note goes through `loadNote`, whose answer leaves the
+body alone once the page has text of its own (#1008): an edit, a restored draft
+or a Source save since the read was asked for, or text not saved yet. Then only
+the note's path and slug are taken over, its draft goes to a new path with it, a
+version this page did not write is flagged, and text kept through `note_moved`
+is sent once the page has its note back.
 On leaving the page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
 another file took (`note_moved`) when no new address is known. `NotePage`'s
@@ -6561,7 +6567,7 @@ Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 typed just before leaving, and typing in a deleted note, #974),
 `NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
 which text gets a draft, #1000, with uploads, tabs and saves that come late,
-#1006), `App.scope-note-restore.test.tsx` (the open
+#1006, and reads that do, #1008), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`

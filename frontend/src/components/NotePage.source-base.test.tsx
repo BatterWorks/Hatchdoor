@@ -28,6 +28,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
 const CONFLICT = /This note changed on disk since you started editing/;
+const CHANGED_IN_PLACE = /changed on disk while your edit was waiting/;
 const CHANGED = /This note changed on disk while you were editing/;
 
 /** One note, `Plan.md`. A write is checked against the hash on disk. */
@@ -35,6 +36,8 @@ function serve() {
   const server = {
     content: "As it was.\n",
     hash: "h0",
+    /** The file the address names. */
+    path: "Plan",
     away: false,
     /** The text whose write lands with its answer lost on the way. */
     loseAnswer: null as string | null,
@@ -102,6 +105,12 @@ function serve() {
       if (sent.content === server.refuseText) {
         return json({ message: "refused" }, 413);
       }
+      if (sent.expected_relative_path !== server.path) {
+        return json(
+          { code: "note_moved", message: "moved", retryable: false },
+          409,
+        );
+      }
       if (sent.expected_content_hash !== server.hash) {
         return json(
           { code: "write_conflict", message: "changed", retryable: false },
@@ -120,7 +129,7 @@ function serve() {
         vault_id: "v",
         ok: true,
         slug: "plan",
-        relative_path: "Plan",
+        relative_path: server.path,
         content_hash,
       });
     }
@@ -131,7 +140,7 @@ function serve() {
       note: {
         title: "Plan",
         slug: "plan",
-        relative_path: "Plan",
+        relative_path: server.path,
         content: staleRead ? content : server.content,
         content_hash: staleRead ? hash : server.hash,
         layer: null,
@@ -160,7 +169,7 @@ function hold(
   };
 }
 
-function open(entry = "/v/v/n/plan") {
+function open(entry = "/v/v/n/plan", strict = false) {
   let setRevision: (revision: number) => void = () => {};
   const onWriteNotice = vi.fn();
   function Page() {
@@ -190,6 +199,8 @@ function open(entry = "/v/v/n/plan") {
     <LeaveGuardProvider>
       <RouterProvider router={router} />
     </LeaveGuardProvider>,
+    // The dev build's double run of every effect, the first read's included.
+    { reactStrictMode: strict },
   );
   return {
     router,
@@ -1739,5 +1750,300 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     write("Mine.\n");
     await draftPause();
     expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
+});
+
+// A read's answer leaves text in the page that the Vault does not have.
+describe("a read answered after the page got its own text (#1008)", () => {
+  const bodyText = async () =>
+    EditorView.findFromDOM(await editor())!.state.doc.toString();
+  const keepDraft = (content = "Held.\n") =>
+    saveNoteDraft("v", "Plan", {
+      vaultId: "v",
+      relativePath: "Plan",
+      content,
+      baseContentHash: "h0",
+      savedAt: 1,
+    });
+
+  /** Holds back every read of the note asked for from now on, each answered on
+   * its own with the note as it is then. */
+  function holdReads() {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    const held: (() => void)[] = [];
+    let holding = true;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (
+        holding &&
+        String(input).endsWith("/notes/plan") &&
+        init?.method !== "PUT"
+      ) {
+        await new Promise<void>((resolve) => held.push(resolve));
+      }
+      return answer(input, init);
+    });
+    return {
+      held,
+      answer: async (index: number) => {
+        await act(async () => held[index]());
+        await settle();
+      },
+      stop: () => {
+        holding = false;
+      },
+    };
+  }
+
+  it("keeps a restored draft when the first read was made twice", async () => {
+    const server = serve();
+    server.away = true;
+    keepDraft();
+    const reads = holdReads();
+    open(undefined, true);
+    await waitFor(() => expect(reads.held).toHaveLength(2));
+    await reads.answer(0);
+    await reads.answer(1);
+    expect(await bodyText()).toBe("Held.\n");
+    expect(screen.getByText(/Restored an edit/)).toBeInTheDocument();
+    expect(screen.queryByText(CHANGED_IN_PLACE)).not.toBeInTheDocument();
+  });
+
+  it("keeps it, saved by then, over a refresh asked for before", async () => {
+    const server = serve();
+    server.staleRead = true;
+    keepDraft();
+    let answerFirst = () => {};
+    let answerRefresh = () => {};
+    server.beforeRead = new Promise((resolve) => (answerFirst = resolve));
+    const page = open();
+    await settle();
+    server.beforeRead = new Promise((resolve) => (answerRefresh = resolve));
+    page.bump(2);
+    await settle();
+    await act(async () => answerFirst());
+    await waitFor(() => expect(server.content).toBe("Held.\n"));
+    await heardOfSave();
+    await act(async () => answerRefresh());
+    await settle();
+    expect(await bodyText()).toBe("Held.\n");
+    expect(screen.queryByText(CHANGED_IN_PLACE)).not.toBeInTheDocument();
+  });
+
+  it("reports someone else's version read after the draft was restored", async () => {
+    const server = serve();
+    server.away = true;
+    keepDraft();
+    const reads = holdReads();
+    open(undefined, true);
+    await waitFor(() => expect(reads.held).toHaveLength(2));
+    await reads.answer(0);
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    await reads.answer(1);
+    expect(await bodyText()).toBe("Held.\n");
+    expect(screen.getByText(CHANGED_IN_PLACE)).toBeInTheDocument();
+  });
+
+  it("shows the newest answer when no draft is held", async () => {
+    const server = serve();
+    const reads = holdReads();
+    open(undefined, true);
+    await waitFor(() => expect(reads.held).toHaveLength(2));
+    await reads.answer(0);
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    await reads.answer(1);
+    expect(await bodyText()).toBe("Theirs.\n");
+  });
+
+  it("keeps text typed while Source's Save is read back", async () => {
+    const server = serve();
+    open();
+    await editor();
+    press("Source");
+    write("Saved.\n");
+    const reads = holdReads();
+    press("Save");
+    await waitFor(() => expect(reads.held).toHaveLength(1));
+    await type("Saved, and on.\n", false);
+    await reads.answer(0);
+    expect(await bodyText()).toBe("Saved, and on.\n");
+    await waitFor(() => expect(server.content).toBe("Saved, and on.\n"), {
+      timeout: 4000,
+    });
+  });
+
+  it("keeps unsaved text left before Source's Save is read back", async () => {
+    const server = serve();
+    open();
+    await editor();
+    press("Source");
+    write("Saved.\n");
+    const reads = holdReads();
+    press("Save");
+    await waitFor(() => expect(reads.held).toHaveLength(1));
+    server.away = true;
+    await type("Saved, and on.\n");
+    await settle();
+    await reads.answer(0);
+    expect(await bodyText()).toBe("Saved, and on.\n");
+  });
+
+  it("keeps Source's saved text over a refresh asked for before it", async () => {
+    const server = serve();
+    const page = open();
+    await editor();
+    server.staleRead = true;
+    const release = hold(server, "beforeRead");
+    page.bump(2);
+    await settle();
+    server.beforeRead = undefined;
+    press("Source");
+    write("Saved.\n");
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("Saved.\n"));
+    expect(await bodyText()).toBe("Saved.\n");
+    await release();
+    expect(await bodyText()).toBe("Saved.\n");
+  });
+
+  /** Types while the server is away, and has this app move the note. */
+  async function moveWithUnsavedText(server: ReturnType<typeof serve>) {
+    const page = open();
+    await editor();
+    server.away = true;
+    await type("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+    server.path = "New/Plan";
+    server.away = false;
+    await act(() =>
+      page.router.navigate("/v/v/n/plan", {
+        replace: true,
+        state: { movedFrom: "Plan", movedTo: "New/Plan" },
+      }),
+    );
+  }
+
+  it("keeps unsaved text when this app's own Move is followed", async () => {
+    const server = serve();
+    await moveWithUnsavedText(server);
+    press("Try again");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await heardOfSave();
+    expect(await bodyText()).toBe("Mine.\n");
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(loadNoteDraft("v", "New/Plan")).toBeNull();
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  it("takes the draft along when the text still cannot be saved", async () => {
+    const server = serve();
+    await moveWithUnsavedText(server);
+    const release = hold(server, "beforeRead");
+    press("Try again");
+    await settle();
+    server.refuse = 503;
+    await release();
+    expect(await bodyText()).toBe("Mine.\n");
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(loadNoteDraft("v", "New/Plan")).toMatchObject({
+      content: "Mine.\n",
+      baseContentHash: "h0",
+    });
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  /** Another file has the note's address until the page asks where its note
+   * is, and is told that it is back at this very address. */
+  async function lendAddress(server: ReturnType<typeof serve>) {
+    const page = open();
+    await editor();
+    server.path = "Else/Plan";
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let comesBack = () => {};
+    const back = new Promise<void>((resolve) => (comesBack = resolve));
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const targets: string[] = String(input).includes("/resolve-batch")
+        ? (JSON.parse(String(init?.body)).note_link_targets ?? [])
+        : [];
+      if (targets.length === 0) {
+        return answer(input, init);
+      }
+      await back;
+      server.path = "Plan";
+      return json({
+        vault_id: "v",
+        results: [],
+        note_link_results: targets.map((target) => ({
+          target,
+          slug: "plan",
+          archived: false,
+        })),
+      });
+    });
+    return {
+      bump: page.bump,
+      giveBack: async () => {
+        await act(async () => comesBack());
+        await settle();
+      },
+    };
+  }
+
+  it("keeps and sends unsaved text when the note is back at its address", async () => {
+    const server = serve();
+    const { giveBack } = await lendAddress(server);
+    await type("Mine.\n");
+    await settle();
+    expect(server.content).toBe("As it was.\n");
+    await giveBack();
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await heardOfSave();
+    expect(await bodyText()).toBe("Mine.\n");
+  });
+
+  it("sends text typed while the address was another file's", async () => {
+    const server = serve();
+    const { bump, giveBack } = await lendAddress(server);
+    bump(2);
+    await settle();
+    await type("Mine.\n");
+    await settle();
+    expect(server.writes).toEqual([]);
+    await giveBack();
+    await waitFor(() => expect(server.writes).toEqual(["Mine.\n"]));
+    expect(await bodyText()).toBe("Mine.\n");
+  });
+
+  it("sends it once Source is closed, when Source was open by then", async () => {
+    const server = serve();
+    const { giveBack } = await lendAddress(server);
+    await type("Mine.\n");
+    await settle();
+    press("Source");
+    await giveBack();
+    expect(server.content).toBe("As it was.\n");
+    press("Cancel");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    expect(await bodyText()).toBe("Mine.\n");
+  });
+
+  it("drops the word of a change on disk once the page shows it", async () => {
+    const server = serve();
+    const page = open();
+    await editor();
+    const release = hold(server, "beforeRead");
+    page.bump(2);
+    await settle();
+    act(() => screen.getByRole("textbox", { name: "Note body" }).focus());
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    await release();
+    expect(screen.getByText(CHANGED_IN_PLACE)).toBeInTheDocument();
+    act(() => screen.getByRole("textbox", { name: "Note body" }).blur());
+    page.bump(3);
+    await waitFor(async () => expect(await bodyText()).toBe("Theirs.\n"));
+    expect(screen.queryByText(CHANGED_IN_PLACE)).not.toBeInTheDocument();
   });
 });

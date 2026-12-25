@@ -179,6 +179,16 @@ function heldAfterSave(
     : { content: ended.content, hash };
 }
 
+/** The note as read, beside the text the page holds of it. Of a version the
+ * page is not based on, it takes only what the note is called by. */
+function besideOwnText(held: Note, read: Note): Note {
+  const beside =
+    read.content_hash === held.content_hash
+      ? { ...read, content: held.content }
+      : { ...held, slug: read.slug, relative_path: read.relative_path };
+  return isNoteEqual(held, beside) ? held : beside;
+}
+
 /** The stored draft at a path, if it still is the copy `own`. */
 function storedCopyOf(
   own: NoteDraft | null | undefined,
@@ -981,11 +991,37 @@ export function NotePage({
     [],
   );
 
+  /** The page's note is at another path now, with text the vault does not have:
+   * its draft goes along, since no visit looks for it at the old path. */
+  const moveDraftTo = useCallback(
+    (relativePath: string) => {
+      const target = draftTargetRef.current;
+      if (!target || target.relativePath === relativePath) {
+        return;
+      }
+      const own = lastWrittenDraftRef.current;
+      const atOldPath = storedCopyOf(own, target.vaultId, target.relativePath);
+      draftTargetRef.current = { ...target, relativePath };
+      writeDraftNow(
+        editingRef.current
+          ? sourceContentRef.current
+          : latestContentRef.current,
+      );
+      // Unless the store refused the new copy, which leaves the old as it was.
+      if (atOldPath && lastWrittenDraftRef.current !== own) {
+        clearNoteDraft(target.vaultId, target.relativePath);
+      }
+    },
+    [writeDraftNow],
+  );
+
   const notePath = `/api/v1/vaults/${encodeURIComponent(vaultId)}/notes/${encodeURIComponent(slug)}`;
 
   const loadNote = useCallback(
-    /** Resolves true when the read became this page's note. */
-    async (hardReload: boolean, protectEdits = false): Promise<boolean> => {
+    /** Resolves true when the read found this page's note. Its text stays out
+     * of a page that has text of its own by then (#1008); with `protectEditor`,
+     * also of one with Source open or the caret in the note. */
+    async (hardReload: boolean, protectEditor = false): Promise<boolean> => {
       const editVersion = editVersionRef.current;
       const sends = sendsRef.current;
       const earlierSaveOut = noteSaves.out.has(noteId);
@@ -1024,19 +1060,27 @@ export function NotePage({
         // A clean editor when the request left may no longer be clean when
         // it returns. Even an edit already saved during this read makes its
         // snapshot too old to replace the editor or seed the next save hash.
+        // The first answer under a key has nothing of this note to replace.
         if (
-          protectEdits &&
+          noteLoadedForRef.current === noteKey &&
           (editVersion !== editVersionRef.current ||
-            editingRef.current ||
-            editorFocusedRef.current ||
-            autosaveRef.current?.hasUnsaved())
+            sends !== sendsRef.current ||
+            autosaveRef.current?.hasUnsaved() ||
+            (protectEditor && (editingRef.current || editorFocusedRef.current)))
         ) {
           if (!autosaveRef.current?.isOwnWrite(json.note.content_hash)) {
             setNoteChangedOnDisk(true);
           }
-          return false;
+          if (openPath !== null && openPath !== json.note.relative_path) {
+            moveDraftTo(json.note.relative_path);
+          }
+          setNote((prev) => prev && besideOwnText(prev, json.note));
+          return true;
         }
         noteLoadedForRef.current = noteKey;
+        if (!editingRef.current) {
+          setNoteChangedOnDisk(false);
+        }
         const saved = savedContentRef.current;
         if (saved && json.note.content_hash !== saved.hash) {
           // Written by someone else since: what this page saved is no longer
@@ -1090,6 +1134,7 @@ export function NotePage({
     [
       cancelDraftWrite,
       flagAddressEmpty,
+      moveDraftTo,
       noteId,
       noteKey,
       notePath,
@@ -1949,6 +1994,7 @@ export function NotePage({
     autosave.status === "error" &&
     !autosaveDemoRefusal &&
     !isEditing &&
+    !noteMoved &&
     !resendIsPointless;
   //
   // It is also sent again a few times by the clock, further apart each time:
@@ -2170,14 +2216,26 @@ export function NotePage({
   }, [location.key]);
 
   // A refused save stopped autosave. When the page has its note back under
-  // this slug, saving carries on from the version read.
+  // this slug, saving carries on from the version the page is based on, and
+  // text typed in place meanwhile is sent, once Source is out of the way.
   const wasMovedRef = useRef(false);
   useEffect(() => {
-    if (wasMovedRef.current && !noteMoved && note) {
-      autosaveRef.current?.resume(note.content_hash);
+    if (noteMoved) {
+      wasMovedRef.current = true;
+      return;
     }
-    wasMovedRef.current = noteMoved;
-  }, [noteMoved, note]);
+    const unsaved = autosaveRef.current?.hasUnsaved() ?? false;
+    if (wasMovedRef.current && unsaved && isEditing) {
+      return;
+    }
+    if (wasMovedRef.current && note) {
+      autosaveRef.current?.resume(note.content_hash);
+      if (unsaved) {
+        autosaveRef.current?.commit(latestContentRef.current);
+      }
+    }
+    wasMovedRef.current = false;
+  }, [noteMoved, note, isEditing]);
 
   // Hold off the service worker's own reload while an edit is in the air
   // (#330). A nightly build activates and reloads the page with no prompt, and
@@ -2254,10 +2312,24 @@ export function NotePage({
     lastWrittenDraftRef.current = stored;
     restoredDraftRef.current = stored;
     latestContentRef.current = stored.content;
+    // An edit like any other to a read still out: autosave takes the text
+    // only a render later, and may have saved it by the time that answers
+    // (#1008).
+    editVersionRef.current += 1;
     setEditBaseHash(stored.baseContentHash);
     setInlineDirty(true);
     setDraftContent(stored.content);
-    setNote((prev) => (prev ? { ...prev, content: stored.content } : prev));
+    // With the hash it is an edit of: a newer version can have landed since
+    // this render, and saved against that one the text would erase it.
+    setNote((prev) =>
+      prev
+        ? {
+            ...prev,
+            content: stored.content,
+            content_hash: stored.baseContentHash,
+          }
+        : prev,
+    );
     setRecoveredDraftNotice(
       "Restored an edit that had not reached the vault yet.",
     );
