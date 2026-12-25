@@ -16,8 +16,14 @@
 // follows.
 //
 // Its menu writes the whole table too, for a row or a column that comes in or
-// goes. `widgetWrites` makes that the change to the lines it is about
-// (`menuChange`, #971).
+// goes, and so do Tab and Enter in the last cell. Both are answered here
+// first, with the change to the lines they are about (`menuChange`,
+// `addedRow`, #971).
+//
+// In a quote or a list, or after a few spaces, the widget does not find the
+// table to change, and takes the mark in front of a row for a cell of its own.
+// Here a row starts after that mark (`Row`): each cell is drawn from what the
+// row says, and the column the widget has too many is hidden (#981).
 //
 // Two more things the widget leaves out are put right on the way: a cell the
 // note has moved on from is drawn again, and columns are aligned as written.
@@ -25,8 +31,6 @@
 import {
   Annotation,
   EditorState,
-  StateEffect,
-  StateField,
   Transaction,
   type ChangeSpec,
   type Extension,
@@ -47,7 +51,7 @@ type Cell = {
   text: string;
 };
 
-/** The cells of one table line, split the way the widget splits them. */
+/** The cells of a table's row, split the way the widget splits them. */
 export function cellsIn(line: string): Cell[] {
   let start = line.length - line.trimStart().length;
   let end = line.trimEnd().length;
@@ -89,12 +93,10 @@ const sameTexts = (a: string[], b: string[]) =>
 const STARTS_A_BLOCK =
   /^\s*(?:\|?\s*$|>|<|[-+*](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|```|~~~|([-_*])\s*(?:\1\s*){2,}$)/;
 
-/** `line` with `text` as the text of its cell `column`, or `null` when no way
- * of writing it leaves the other cells as they were. `contentFrom` is where
- * the row starts, after a quote's or a list's mark. */
+/** The row `line` with `text` as the text of its cell `column`, or `null` when
+ * no way of writing it leaves the other cells as they were. */
 export function lineWithCell(
   line: string,
-  contentFrom: number,
   column: number,
   text: string,
 ): string | null {
@@ -129,14 +131,12 @@ export function lineWithCell(
     );
   }
 
-  const mark = line.slice(0, contentFrom);
   const close = (draft: string) => `${draft.trimEnd()} |`;
-  const open = (draft: string) => `${mark}| ${draft.slice(contentFrom)}`;
+  const open = (draft: string) => `| ${draft}`;
   const reads = (draft: string) =>
-    draft.startsWith(mark) &&
     sameTexts(textsIn(draft), expected) &&
     // Without a pipe in front, `> 5` or `- x` would end the table.
-    (column > 0 || !STARTS_A_BLOCK.test(draft.slice(contentFrom)));
+    (column > 0 || !STARTS_A_BLOCK.test(draft));
   for (const wrap of [
     (draft: string) => draft,
     close,
@@ -151,11 +151,11 @@ export function lineWithCell(
   return null;
 }
 
-/** `line` with an empty cell, or `filler`, put in as its cell `column`, or
+/** The row `line` with an empty cell, or `filler`, put in as its cell `column`, or
  * with that cell taken out. A row that ends before the column stays as it is.
  * `null` when no way of writing it reads back as that. */
 function lineWithColumn(
-  { line: { text: line }, contentFrom }: Row,
+  line: string,
   column: number,
   columns: number,
   filler: string | null,
@@ -189,7 +189,7 @@ function lineWithColumn(
     if (expected.length === 0) {
       // All the row had. An empty cell keeps it a row.
       expected.push("");
-      draft = `${line.slice(0, contentFrom)}|  |`;
+      draft = "|  |";
     } else if (column > 0) {
       draft =
         line.slice(0, cells[column - 1].to) + line.slice(cells[column].to);
@@ -201,17 +201,14 @@ function lineWithColumn(
     }
   }
 
-  const mark = line.slice(0, contentFrom);
-  const content = draft.slice(contentFrom);
   return (
-    [content, `| ${content.trim()} |`, `| ${content.trim()}`]
+    [draft, `| ${draft.trim()} |`, `| ${draft.trim()}`]
       .filter(
         (written) =>
           // One column is a table only while a pipe says so.
           (expected.length > 1 || /^\||\|\s*$/.test(written)) &&
           !STARTS_A_BLOCK.test(written),
       )
-      .map((written) => mark + written)
       .find((written) => sameTexts(textsIn(written), expected)) ?? null
   );
 }
@@ -379,33 +376,41 @@ export function typedInto(
 }
 
 type Row = {
-  /** The line of the note, and where the row starts in it. */
-  line: { from: number; text: string };
-  contentFrom: number;
+  /** What its line starts with: a quote's or a list's mark, or spaces. */
+  mark: string;
+  /** Where the row starts, after that. */
+  from: number;
+  /** The rest of the line. */
+  text: string;
 };
+
+function rowAt(doc: Text, from: number): Row {
+  const line = doc.lineAt(from);
+  return {
+    mark: line.text.slice(0, from - line.from),
+    from,
+    text: line.text.slice(from - line.from),
+  };
+}
 
 /** The table's header, then its rows. */
 function rowsOf(doc: Text, table: SyntaxNode): Row[] {
   return [
     ...table.getChildren("TableHeader"),
     ...table.getChildren("TableRow"),
-  ].map((row) => {
-    const line = doc.lineAt(row.from);
-    return { line, contentFrom: row.from - line.from };
-  });
+  ].map(({ from }) => rowAt(doc, from));
+}
+
+/** The dashes under the header. */
+function delimiterOf(doc: Text, table: SyntaxNode): Row | null {
+  const delimiter = table.getChild("TableDelimiter");
+  return delimiter && rowAt(doc, delimiter.from);
 }
 
 function alignmentsOf(doc: Text, table: SyntaxNode): string[] {
-  const delimiter = table.getChild("TableDelimiter");
-  return delimiter
-    ? textsIn(doc.lineAt(delimiter.from).text).map((dashes) =>
-        dashes.endsWith(":")
-          ? dashes.startsWith(":")
-            ? "center"
-            : "right"
-          : "",
-      )
-    : [];
+  return textsIn(delimiterOf(doc, table)?.text ?? "").map((dashes) =>
+    dashes.endsWith(":") ? (dashes.startsWith(":") ? "center" : "right") : "",
+  );
 }
 
 /** The table that starts on the line at `pos`. */
@@ -428,7 +433,7 @@ function tableAt(
   return table;
 }
 
-type DrawnTable = {
+export type DrawnTable = {
   table: SyntaxNode;
   /** The rows of the note, header first, each with the row that draws it. */
   rows: Array<Row & { tr: HTMLTableRowElement }>;
@@ -476,75 +481,49 @@ type MenuAction = {
   at: number;
 };
 
-const setMenuAction = StateEffect.define<MenuAction>();
-
-/** The action just chosen from a cell's menu, until the note changes. The
- * widget writes the whole table for it, and the text alone does not say which
- * of two empty columns is the new one. */
-const menuAction = StateField.define<MenuAction | null>({
-  create: () => null,
-  update(value, tr) {
-    for (const effect of tr.effects) {
-      if (effect.is(setMenuAction)) {
-        return effect.value;
-      }
+/** An empty row put in as row `at`, the header being 0. It starts as the line
+ * above it does, which is never the header's: that one has the list's mark. */
+function addedRow(doc: Text, table: SyntaxNode, at: number): ChangeSpec | null {
+  const rows = rowsOf(doc, table);
+  // Below the header comes the delimiter row, which is no row of the table.
+  const above = at === 1 ? delimiterOf(doc, table) : rows[at - 1];
+  const cells = "  |".repeat(cellsIn(rows[0].text).length);
+  return (
+    above && {
+      from: above.from + above.text.length,
+      insert: `\n${above.mark}|${cells}`,
     }
-    return tr.docChanged ? null : value;
-  },
-});
+  );
+}
 
-/** The change to a table that a menu action asks for, or `null` when the
- * widget wrote something else, `lines`. */
+/** The change to a table that a menu action asks for, or `null` when there is
+ * none that leaves the other cells as they were. */
 function menuChange(
   doc: Text,
   table: SyntaxNode,
   { of, adds, at }: MenuAction,
-  lines: string[],
 ): ChangeSpec | null {
   const rows = rowsOf(doc, table);
-  const delimiter = table.getChild("TableDelimiter");
-  const columns = textsIn(rows[0].line.text).length;
-  // As the widget holds them: every row as wide as the header.
-  const texts = rows.map(({ line }) => {
-    const row = textsIn(line.text);
-    return Array.from({ length: columns }, (_, column) => row[column] ?? "");
-  });
-  const blank = Array.from({ length: columns }, () => "");
   if (of === "row") {
-    texts.splice(at, adds ? 0 : 1, ...(adds ? [blank] : []));
-  } else {
-    texts.forEach((row) => row.splice(at, adds ? 0 : 1, ...(adds ? [""] : [])));
+    if (adds) {
+      return addedRow(doc, table, at);
+    }
+    const line = doc.lineAt(rows[at].from);
+    return { from: line.from - 1, to: line.to };
   }
-  const written = lines.filter((_line, index) => index !== 1).map(textsIn);
-  if (
-    !delimiter ||
-    written.length !== texts.length ||
-    !written.every((row, index) => sameTexts(row, texts[index]))
-  ) {
+  const delimiter = delimiterOf(doc, table);
+  const columns = cellsIn(rows[0].text).length;
+  if (!delimiter || (!adds && columns === 1)) {
     return null;
   }
-
-  if (of === "row") {
-    // Below the header comes the delimiter row, which is no row of the table.
-    const before = doc.lineAt(
-      at === 1 ? delimiter.from : rows[at - 1].line.from,
-    );
-    return adds
-      ? { from: before.to, insert: `\n|${"  |".repeat(columns)}` }
-      : { from: before.to, to: before.to + 1 + rows[at].line.text.length };
-  }
-  const dashes = doc.lineAt(delimiter.from);
   const changes: ChangeSpec[] = [];
-  for (const row of [
-    ...rows,
-    { line: dashes, contentFrom: delimiter.from - dashes.from },
-  ]) {
-    const filler = adds ? (row.line === dashes ? "---" : "") : null;
-    const next = lineWithColumn(row, at, columns, filler);
+  for (const row of [...rows, delimiter]) {
+    const { from, text } = row;
+    const filler = adds ? (row === delimiter ? "---" : "") : null;
+    const next = lineWithColumn(text, at, columns, filler);
     if (next === null) {
       return null;
     }
-    const { text, from } = row.line;
     const { head, tail } = shared(text.split(""), next.split(""));
     changes.push({
       from: from + head,
@@ -558,73 +537,30 @@ function menuChange(
 /** Marks the changes made here, which `widgetWrites` lets through. */
 const cellWrite = Annotation.define<boolean>();
 
-/** The lines the widget writes for a whole table, and the table. */
-function wholeTableWrite(
-  tr: Transaction,
-): { table: SyntaxNode; lines: string[] } | null {
+/** Whether the widget writes a whole table. */
+function isWholeTableWrite(tr: Transaction): boolean {
   const writes: Array<{ from: number; to: number; text: string }> = [];
   tr.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
     writes.push({ from, to, text: inserted.toString() });
   });
-  const lines = writes[0]?.text.split("\n") ?? [];
-  if (writes.length !== 1 || !/^\|(?: --- \|)+$/.test(lines[1] ?? "")) {
-    return null;
+  const dashes = writes[0]?.text.split("\n")[1] ?? "";
+  if (writes.length !== 1 || !/^\|(?: --- \|)+$/.test(dashes)) {
+    return false;
   }
   const table = tableAt(tr.startState, writes[0].from);
-  return table?.from === writes[0].from && table.to === writes[0].to
-    ? { table, lines }
-    : null;
+  return table?.from === writes[0].from && table.to === writes[0].to;
 }
 
-/** Tab or Enter in the last cell adds an empty row: that row alone, or `null`
- * when the widget wrote something else. */
-function addedRow(
-  doc: Text,
-  table: SyntaxNode,
-  lines: string[],
-): ChangeSpec | null {
-  const rows = rowsOf(doc, table);
-  const written = lines.filter((_line, index) => index !== 1);
-  const added = written.pop();
-  if (
-    !added ||
-    !/^\|(?: {2}\|)+$/.test(added) ||
-    written.length !== rows.length
-  ) {
-    return null;
-  }
-  const same = rows.every(({ line }, index) => {
-    const next = textsIn(written[index]);
-    const texts = textsIn(line.text);
-    return next.every((text, column) => text === (texts[column] ?? ""));
-  });
-  return same ? { from: doc.lineAt(table.to).to, insert: `\n${added}` } : null;
-}
-
-const widgetWrites = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || tr.annotation(cellWrite)) {
-    return tr;
-  }
-  const write = wholeTableWrite(tr);
-  if (!write) {
-    return tr;
-  }
-  // How the widget marks a cell's edit. `CellWriter` writes those.
-  if (tr.isUserEvent("input.type")) {
-    return [];
-  }
-  // It marks a menu's action or an added row with nothing; a note loaded again has its own mark.
-  if (tr.annotation(Transaction.userEvent)) {
-    return tr;
-  }
-  const { doc } = tr.startState;
-  const action = tr.startState.field(menuAction);
-  const changes =
-    (action && menuChange(doc, write.table, action, write.lines)) ??
-    addedRow(doc, write.table, write.lines);
-  // What cannot be told apart is better written as the widget has it than lost.
-  return changes ? { changes } : tr;
-});
+/** Drops what the widget writes for a cell's edit. `CellWriter` writes those. */
+const widgetWrites = EditorState.transactionFilter.of((tr) =>
+  tr.docChanged &&
+  !tr.annotation(cellWrite) &&
+  // How the widget marks them.
+  tr.isUserEvent("input.type") &&
+  isWholeTableWrite(tr)
+    ? []
+    : tr,
+);
 
 export const CELL_SOURCE = ".cm-atomic-table-cell-source";
 /** Spaces the widget would take away as they are typed. */
@@ -659,6 +595,14 @@ function putCaret(source: HTMLElement, offset: number): void {
     left -= length;
   }
   window.getSelection()?.collapse(node, left);
+}
+
+/** Go to a cell, as the widget does. */
+function enterCell(source: HTMLElement): void {
+  source.focus();
+  const selection = window.getSelection();
+  selection?.selectAllChildren(source);
+  selection?.collapseToEnd();
 }
 
 /**
@@ -700,6 +644,7 @@ class CellWriter {
     contentDOM.addEventListener("input", this.onEdit, true);
     contentDOM.addEventListener("compositionend", this.onEdit, true);
     contentDOM.addEventListener("paste", this.onPaste, true);
+    contentDOM.addEventListener("keydown", this.onKeyDown, true);
     contentDOM.addEventListener("contextmenu", this.onContextMenu, true);
     // The widget puts its menu at the end of the page.
     contentDOM.ownerDocument.addEventListener("click", this.onMenuClick, true);
@@ -768,40 +713,92 @@ class CellWriter {
         : null;
   };
 
-  /** Say which action was chosen, before the widget writes it. */
+  /** Do what was chosen from the menu, before the widget does. */
   onMenuClick = (event: Event) => {
     const button =
       event.target instanceof Element
         ? event.target.closest(".cm-atomic-table-menu-item")
         : null;
     const action = MENU_ACTIONS[button?.textContent ?? ""];
-    const cell = this.menuCell;
-    const tr = cell?.closest("tr");
-    if (!action || !cell || !tr || !this.view.contentDOM.contains(cell)) {
+    const place = action && this.menuCell && this.placeOf(this.menuCell);
+    if (!place) {
       return;
     }
-    const at =
-      action.of === "column"
-        ? [...tr.children].indexOf(cell)
-        : [...tr.closest("table")!.querySelectorAll("tr")].indexOf(tr);
-    this.view.dispatch({
-      effects: setMenuAction.of({
-        of: action.of,
-        adds: action.adds,
-        at: at + action.after,
-      }),
-    });
+    const { of, adds, after } = action;
+    const at = (of === "column" ? place.column : place.row) + after;
+    const { doc } = this.view.state;
+    const changes = menuChange(doc, place.table, { of, adds, at });
+    if (!changes) {
+      // Left to the widget, which keeps the last column, and has a way of its
+      // own to write what cannot be written here.
+      return;
+    }
+    event.stopImmediatePropagation();
+    button!.closest(".cm-atomic-table-menu")?.remove();
+    this.view.dispatch({ changes, userEvent: "input" });
   };
+
+  /** Tab and Enter go to the next cell, or back with Shift, and in the last
+   * one add a row. The widget would stop at a cell that is hidden. */
+  onKeyDown = (event: KeyboardEvent) => {
+    const source = sourceOf(event);
+    if (!source || (event.key !== "Tab" && event.key !== "Enter")) {
+      return;
+    }
+    event.stopImmediatePropagation();
+    if (event.isComposing) {
+      // The key is the input method's, to end the word with.
+      return;
+    }
+    event.preventDefault();
+    const cells = [
+      ...source
+        .closest(".cm-atomic-table")!
+        .querySelectorAll<HTMLElement>(
+          `:is(th, td):not([hidden]) > ${CELL_SOURCE}`,
+        ),
+    ];
+    const next = cells.indexOf(source) + (event.shiftKey ? -1 : 1);
+    if (next < 0) {
+      source.blur();
+    } else if (next < cells.length) {
+      enterCell(cells[next]);
+    } else {
+      this.addRow(source);
+    }
+  };
+
+  /** Add a row under the last one, and go to its first cell. */
+  addRow(source: HTMLElement) {
+    const place = this.placeOf(source.parentElement);
+    const { doc } = this.view.state;
+    const changes =
+      place && addedRow(doc, place.table, rowsOf(doc, place.table).length);
+    if (!changes) {
+      return;
+    }
+    this.view.dispatch({ changes, userEvent: "input" });
+    this.catchUp();
+    const drawn = drawnTables(this.view).find(
+      ({ table }) => table.from === place.table.from,
+    );
+    const cell =
+      drawn?.rows[drawn.rows.length - 1].tr.querySelector(CELL_SOURCE);
+    if (cell instanceof HTMLElement) {
+      enterCell(cell);
+    }
+  }
 
   /** Write what a cell shows into the note, and draw it from there. */
   write(source: HTMLElement) {
     const cell = source.parentElement;
-    const row = this.rowOf(source);
-    if (!cell || !row) {
+    const place = this.placeOf(cell);
+    if (!cell || !place) {
       return;
     }
-    const { line, contentFrom, column } = row;
-    const old = textsIn(line.text)[column] ?? "";
+    const { column } = place;
+    const row = rowsOf(this.view.state.doc, place.table)[place.row];
+    const old = textsIn(row.text)[column] ?? "";
     if (cell.dataset.raw !== old) {
       // The note changed under a word being composed. It is not the cell the
       // word was meant for, so the note stays as it is.
@@ -815,10 +812,7 @@ class CellWriter {
         .map(({ char }) => char)
         .join("");
     const text = typedInto(old, before, typed);
-    const next =
-      text === old
-        ? line.text
-        : lineWithCell(line.text, contentFrom, column, text);
+    const next = text === old ? row.text : lineWithCell(row.text, column, text);
     if (next === null) {
       // Nowhere to write it: the cell goes back to what the note says.
       this.draw(source, old);
@@ -833,17 +827,17 @@ class CellWriter {
       const length = source.textContent?.length ?? 0;
       this.draw(source, text, caret === null ? undefined : length - caret);
     }
-    if (next === line.text) {
+    if (next === row.text) {
       return;
     }
-    const { head, tail: same } = shared(line.text.split(""), next.split(""));
+    const { head, tail: same } = shared(row.text.split(""), next.split(""));
     // An insertion at the very start of the table falls outside its widget,
     // which is then built anew without the caret. A replacement does not.
-    const tail = head === 0 ? Math.min(same, line.text.length - 1) : same;
+    const tail = head === 0 ? Math.min(same, row.text.length - 1) : same;
     this.view.dispatch({
       changes: {
-        from: line.from + head,
-        to: line.from + line.text.length - tail,
+        from: row.from + head,
+        to: row.from + row.text.length - tail,
         insert: next.slice(head, next.length - tail),
       },
       userEvent: "input.type",
@@ -851,10 +845,13 @@ class CellWriter {
     });
   }
 
-  rowOf(source: HTMLElement): (Row & { column: number }) | null {
-    const cell = source.parentElement;
-    const wrap = source.closest<HTMLElement>(".cm-atomic-table");
-    const tr = source.closest("tr");
+  /** Where a cell is: its table in the note, and its row, the header being 0,
+   * and column there. */
+  placeOf(
+    cell: HTMLElement | null,
+  ): { table: SyntaxNode; row: number; column: number } | null {
+    const wrap = cell?.closest<HTMLElement>(".cm-atomic-table");
+    const tr = cell?.closest("tr");
     if (!cell || !wrap || !tr || !this.view.contentDOM.contains(wrap)) {
       return null;
     }
@@ -863,10 +860,10 @@ class CellWriter {
     // An edit is not to be lost because the parser is not that far yet.
     const tree = ensureSyntaxTree(state, state.doc.lineAt(pos).to, 1000);
     const table = tableAt(state, pos, tree ?? undefined);
-    const row =
-      table &&
-      rowsOf(state.doc, table)[[...wrap.querySelectorAll("tr")].indexOf(tr)];
-    return row ? { ...row, column: [...tr.children].indexOf(cell) } : null;
+    const row = [...wrap.querySelectorAll("tr")].indexOf(tr);
+    return table && row < rowsOf(state.doc, table).length
+      ? { table, row, column: [...tr.children].indexOf(cell) }
+      : null;
   }
 
   update(update: ViewUpdate) {
@@ -889,10 +886,13 @@ class CellWriter {
     }
     for (const { table, rows } of drawnTables(this.view)) {
       const alignments = alignmentsOf(this.view.state.doc, table);
-      rows.forEach(({ line, tr }) => {
-        const texts = textsIn(line.text);
+      const columns = cellsIn(rows[0].text).length;
+      rows.forEach(({ text, tr }) => {
+        const texts = textsIn(text);
         [...tr.children].forEach((cell, column) => {
           if (cell instanceof HTMLElement) {
+            // The widget counts the mark in front of the header as a cell.
+            cell.hidden = column >= columns;
             cell.style.textAlign = alignments[column] ?? "";
             this.refresh(cell, texts[column] ?? "");
           }
@@ -953,6 +953,7 @@ class CellWriter {
     contentDOM.removeEventListener("input", this.onEdit, true);
     contentDOM.removeEventListener("compositionend", this.onEdit, true);
     contentDOM.removeEventListener("paste", this.onPaste, true);
+    contentDOM.removeEventListener("keydown", this.onKeyDown, true);
     contentDOM.removeEventListener("contextmenu", this.onContextMenu, true);
     contentDOM.ownerDocument.removeEventListener(
       "click",
@@ -969,7 +970,6 @@ function sourceOf(event: Event): HTMLElement | null {
 }
 
 export const tableCells: Extension = [
-  menuAction,
   widgetWrites,
   ViewPlugin.fromClass(CellWriter),
 ];

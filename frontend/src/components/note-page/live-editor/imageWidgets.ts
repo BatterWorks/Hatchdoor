@@ -3,7 +3,8 @@
 // where the path is turned into the asset route the browser can load.
 //
 // Covers `![alt](path)` and Obsidian's `![[path]]`. Other embeds (PDFs,
-// notes) stay as source here and render in the reading view.
+// notes) stay as source here and render in the reading view. A picture in a
+// table is drawn in its cell (`tablePictures.ts`, #981).
 //
 // A state field rather than a view plugin: CodeMirror only accepts block
 // widgets from a field, so the whole document is scanned on each change
@@ -48,7 +49,7 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#].*)?$/i;
 export function isImageTarget(target: string): boolean {
   return IMAGE_FILE.test(target);
 }
-const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+export const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
 
 class ImageWidget extends WidgetType {
   readonly src: string;
@@ -82,9 +83,14 @@ class ImageWidget extends WidgetType {
 
 function imagesIn(state: EditorState, resolve: ResolveAssetSrc): DecorationSet {
   const found: Array<{ at: number; src: string; alt: string }> = [];
+  const tables: Array<{ from: number; to: number }> = [];
   const tree = treeSoFar(state);
   tree.iterate({
     enter: (node) => {
+      if (node.name === "Table") {
+        tables.push({ from: node.from, to: node.to });
+        return false;
+      }
       if (node.name !== "Image") {
         return;
       }
@@ -105,6 +111,9 @@ function imagesIn(state: EditorState, resolve: ResolveAssetSrc): DecorationSet {
   });
   for (let n = 1; n <= state.doc.lines; n += 1) {
     const line = state.doc.line(n);
+    if (tables.some(({ from, to }) => from <= line.to && to >= line.from)) {
+      continue;
+    }
     for (const match of line.text.matchAll(WIKI_EMBED)) {
       const target = match[1].trim();
       if (IMAGE_FILE.test(target)) {

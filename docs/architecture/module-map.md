@@ -6624,14 +6624,22 @@ moved on from it, and aligns the columns; #885: `tableSearchHits.ts` marks the
 `?q=` matches in table cells with the CSS Custom Highlight API, over ranges it
 places through `tableCells.ts` (`drawnTables`, `drawnParts`) and `tableLinks.ts`
 (`rangeIn`), and changes nothing in a cell; `note-content.css` styles its two highlight names;
-#971: `tableCells.ts` also turns the widget's whole-table write for a menu action
-into the change to the lines it is about, reading the action from the menu's
-button, and lets a press on a link's text in a cell place the caret;
+#971: `tableCells.ts` also answers a click in the widget's menu, and Tab and
+Enter in a cell, before the widget does, with the change to the lines it is
+about, reading the action from the menu's button, and lets a press on a link's
+text in a cell place the caret; #981: it reads each row from after the quote's
+or list's mark in front of it, which the widget takes for a cell, draws the
+cells from that, hides the column too many (`hidden` on the `th` and `td`) and
+gives a new row the mark of the line above it;
 `tablePictures.ts` hides a picture's Markdown in a cell so the text beside it
-shows, and gives the picture its address through `resolveAssetSrc`, again on
-`assetsResolved`;
+shows, and replaces the pictures the widget draws there by the ones the Markdown
+parser finds, `![[picture]]` included (#981), each at its address from
+`resolveAssetSrc`, again on `assetsResolved`; `imageWidgets.ts` draws none for a
+line of a table;
 `scrollToHit` centres a match in a table by the row drawn for it
-(`centreTableHit` in `tableSearchHits.ts`);
+(`centreTableHit` in `tableSearchHits.ts`), and so does the find bar, through
+the `scrollToMatch` of CodeMirror's `search`, whose matches in cells
+`tableSearchHits.ts` marks while the bar is open (#981);
 `renderedBlocks.tsx`, `callouts.ts` and `highlightColours.ts` read `focusState.ts`, so a blur
 renders everything the way the inline preview does; #783: these layers and
 `imageWidgets.ts` read the note's tree through `focusState.ts`'s
@@ -6872,7 +6880,7 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
 `live-editor/noteLinks`, `live-editor/place` (#855),
 `live-editor/readingLook`, `live-editor/tableCells`,
-`live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971),
+`live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971, #981),
 `live-editor/tableSearchHits` (#885), and
 `properties` tests;
 `useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,

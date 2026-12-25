@@ -24,13 +24,7 @@ describe("a table line with one cell changed (#852)", () => {
     ["parts a last backslash from the pipe", "|a|b|", 0, "C:\\", "| C:\\ |b|"],
     ["closes a row ending in a pipe", "a | b", 1, "b\\|", "a | b\\| |"],
   ])("%s", (_name, line, column, text, expected) => {
-    expect(lineWithCell(line, 0, column, text)).toBe(expected);
-  });
-
-  it("leaves a quote's mark alone", () => {
-    expect(lineWithCell("> | a | b |", 2, 2, "c")).toBe("> | a | c |");
-    expect(lineWithCell("> | a | b |", 2, 0, "x")).toBeNull();
-    expect(lineWithCell("> 1 | b", 2, 0, "> 12")).toBe("> 12 | b");
+    expect(lineWithCell(line, column, text)).toBe(expected);
   });
 });
 
@@ -113,7 +107,7 @@ async function mount(value: string) {
   const view = EditorView.findFromDOM(content as HTMLElement)!;
   const cell = (index: number) => {
     const source = content.querySelectorAll<HTMLElement>(
-      ".cm-atomic-table-cell-source",
+      ":is(th, td):not([hidden]) > .cm-atomic-table-cell-source",
     )[index];
     // jsdom gives focus to an editable element only with a tab index.
     source.tabIndex = 0;
@@ -193,15 +187,17 @@ describe("typing in a table (#852)", () => {
   });
 
   it("writes in a table inside a quote", async () => {
-    const quoted = "> | a | b |\n> | - | - |\n> | c | d |\n";
+    const quoted = "> | a | b |\n> | - | - |\n> | c | d |\n> 1 | 2\n";
     const { cell, text } = await mount(quoted);
-    // The widget counts the quote's mark as a first cell.
-    expect(cell(5).textContent).toBe("d");
-    await type(cell(5), "de");
+    expect(cell(3).textContent).toBe("d");
+    await type(cell(3), "de");
     expect(text()).toBe(quoted.replace("| d |", "| de |"));
-    await type(cell(3), "x");
-    expect(text()).toBe(quoted.replace("| d |", "| de |"));
-    expect(cell(3).textContent).toBe(">");
+    // A row without a pipe in front: the mark is no part of its first cell.
+    expect(cell(4).textContent).toBe("1");
+    await type(cell(4), "> 12");
+    expect(text()).toBe(
+      quoted.replace("| d |", "| de |").replace("> 1 | 2", "> | > 12 | 2 |"),
+    );
   });
 
   it("adds a row on Enter in the last cell, and nothing else", async () => {
@@ -502,5 +498,125 @@ describe("a click on a Markdown link in a cell (#971)", () => {
     )!;
     // The arrow is part of the text's element there.
     expect(pressEnd(link)).toBe(false);
+  });
+});
+
+describe("a table in a quote, a list or after spaces (#981)", () => {
+  const ROWS = {
+    header: "| q | r |",
+    dashes: "| - | -: |",
+    s: "| s  | t\\*u |",
+    v: "v | w",
+  };
+  const PLAIN = Object.values(ROWS);
+
+  /** `rows` as they are written after `first`, and then after `rest`. */
+  const marked = (first: string, rest: string, rows: string[]) =>
+    rows.map((row, index) => (index ? rest : first) + row).join("\n") + "\n";
+
+  const places: Array<[string, string, string]> = [
+    ["a quote", "> ", "> "],
+    ["a quote without a space", ">", ">"],
+    ["a callout", "> [!note] Title\n>\n> ", "> "],
+    ["a quote in a quote", "> > ", "> > "],
+    ["a list", "- ", "  "],
+    ["a list with a tab", "-\t", "\t"],
+    ["a numbered list, under its text", "1. One\n\n   ", "   "],
+    ["a quote in a list", "- > ", "  > "],
+    ["spaces", "  ", "  "],
+  ];
+
+  const actions: Array<[string, number, string[]]> = [
+    [
+      "Insert row above",
+      3,
+      [ROWS.header, ROWS.dashes, "|  |  |", ROWS.s, ROWS.v],
+    ],
+    [
+      "Insert row below",
+      3,
+      [ROWS.header, ROWS.dashes, ROWS.s, "|  |  |", ROWS.v],
+    ],
+    ["Delete row", 5, [ROWS.header, ROWS.dashes, ROWS.s]],
+    [
+      "Insert column left",
+      0,
+      ["|  | q | r |", "| --- | - | -: |", "|  | s  | t\\*u |", "|  |v | w"],
+    ],
+    [
+      "Insert column right",
+      5,
+      ["| q | r |  |", "| - | -: | --- |", "| s  | t\\*u |  |", "v | w |  |"],
+    ],
+    ["Delete column", 0, ["| r |", "| -: |", "| t\\*u |", "| w |"]],
+  ];
+
+  describe.each(places)("%s", (_name, first, rest) => {
+    it("draws the rows without the mark", async () => {
+      const { view, cell } = await mount(marked(first, rest, PLAIN));
+      expect(
+        [0, 1, 2, 3, 4, 5].map((index) => cell(index).textContent),
+      ).toEqual(["q", "r", "s", "t*u", "v", "w"]);
+      expect(cell(3).parentElement!.style.textAlign).toBe("right");
+      expect(
+        view.contentDOM.querySelectorAll(":is(th, td):not([hidden])"),
+      ).toHaveLength(6);
+    });
+
+    it.each(actions)("%s", async (action, index, expected) => {
+      const { cell, text } = await mount(marked(first, rest, PLAIN));
+      await choose(cell(index), action);
+      expect(text()).toBe(marked(first, rest, expected));
+      expect(screen.queryByRole("button", { name: action })).toBeNull();
+    });
+
+    it.each(["Tab", "Enter"])("adds a row on %s", async (key) => {
+      const { view, cell, text } = await mount(marked(first, rest, PLAIN));
+      await act(async () => {
+        cell(5).focus();
+        fireEvent.keyDown(cell(5), { key });
+      });
+      expect(text()).toBe(marked(first, rest, [...PLAIN, "|  |  |"]));
+      // The caret is in the new row's first cell, which shows no mark.
+      expect(cell(6).textContent).toBe("");
+      expect(cell(6).contains(window.getSelection()!.focusNode)).toBe(true);
+      await act(async () => {
+        undo(view);
+      });
+      expect(text()).toBe(marked(first, rest, PLAIN));
+    });
+  });
+
+  it("goes from cell to cell and back", async () => {
+    const { cell } = await mount(marked("- ", "  ", PLAIN));
+    // jsdom gives focus to an editable element only with a tab index.
+    [0, 1, 2].forEach(cell);
+    cell(1).focus();
+    fireEvent.keyDown(cell(1), { key: "Tab" });
+    expect(document.activeElement).toBe(cell(2));
+    fireEvent.keyDown(cell(2), { key: "Enter", shiftKey: true });
+    expect(document.activeElement).toBe(cell(1));
+    cell(0).focus();
+    fireEvent.keyDown(cell(0), { key: "Tab", shiftKey: true });
+    expect(document.activeElement).not.toBe(cell(0));
+  });
+
+  it("leaves Enter to an input method that ends a word with it", async () => {
+    const { cell, text } = await mount(marked("> ", "> ", PLAIN));
+    await act(async () => cell(5).focus());
+    // `true`: the key is not held back.
+    expect(
+      fireEvent.keyDown(cell(5), { key: "Enter", isComposing: true }),
+    ).toBe(true);
+    expect(text()).toBe(marked("> ", "> ", PLAIN));
+    expect(document.activeElement).toBe(cell(5));
+  });
+
+  it("keeps the last column", async () => {
+    const one = marked("> ", "> ", ["| q |", "| - |", "| s |"]);
+    const { cell, text } = await mount(one);
+    await choose(cell(1), "Delete column");
+    expect(text()).toBe(one);
+    expect(screen.queryByRole("button", { name: "Delete column" })).toBeNull();
   });
 });

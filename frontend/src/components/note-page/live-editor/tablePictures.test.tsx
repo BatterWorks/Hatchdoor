@@ -8,6 +8,7 @@ import { LiveEditor } from "./LiveEditor";
 
 async function mount(written: string, after = "") {
   const value = `| a | b |\n| - | - |\n| ${written} | alone |\n${after}`;
+  const asked: string[] = [];
   const element = (settledFor: string, root: string) => (
     <MemoryRouter>
       <LiveEditor
@@ -18,7 +19,10 @@ async function mount(written: string, after = "") {
         formatNoteLink={(note) => `[[${note.title}]]`}
         onOpenNote={vi.fn()}
         resolveNote={async () => null}
-        resolveAssetSrc={(raw) => `${root}/${raw}`}
+        resolveAssetSrc={(raw, form) => {
+          asked.push(form);
+          return `${root}/${raw}`;
+        }}
         assetsResolvedFor={settledFor}
         onChange={vi.fn()}
         onCommit={vi.fn()}
@@ -46,6 +50,8 @@ async function mount(written: string, after = "") {
       rerender(element("settled", root));
       await act(async () => {});
     },
+    /** How each path was said to be written, as it was asked for. */
+    forms: () => asked,
     pictures: () =>
       [...source().parentElement!.querySelectorAll("img")].map((img) =>
         img.getAttribute("src"),
@@ -77,7 +83,6 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     ["**bold** ![](pic.png 'title')", "bold"],
     ["a\\*b ![](pic.png)", "a*b"],
     ["linked [![alt](pic.png)](https://a.example) here", "linked  here"],
-    ["`![](pic.png)` as code", "`![](pic.png)` as code"],
     ["[![a](pic.png) caption](https://a.example)", "caption"],
     ["[![a](pic.png) see `x[0]`](https://a.example/b(c(d)))", "see `x[0]`"],
     // No links, so their words are text. The widget takes the first bracket
@@ -86,6 +91,8 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     ["[![a](pic.png)][draft]", "][draft]"],
     ["\\[![a](pic.png)\\](see)", "[](see)"],
     ["[site](https://a.example)![the alt](pic.png)", "site"],
+    ["beside ![[pic.png]]", "beside"],
+    ["![[pic.png]](left)", "(left)"],
   ])("shows the text of %s", async (written, expected) => {
     const { source } = await mount(written);
     expect(shown(source())).toBe(expected);
@@ -104,6 +111,9 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     "[![](pic.png)](https://a.example/Foo_(bar))",
     '[![](pic.png)](https://a.example "smile :)")',
     "![a](pic_(1).png)",
+    "![[pic.png]]",
+    "![[Files/my pic.png\\|200]]",
+    "**![[_pic_.png]]** ![](b.png)",
   ])("shows no Markdown for %s", async (written) => {
     const { source } = await mount(written);
     expect(hasText(source())).toBe(false);
@@ -155,11 +165,7 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     const { pictures } = await mount(
       "![a](pic_(1).png) `![](code.png)` ![](<pic.png>)",
     );
-    expect(pictures()).toEqual([
-      "/assets/pic_(1).png",
-      "/assets/code.png",
-      "/assets/pic.png",
-    ]);
+    expect(pictures()).toEqual(["/assets/pic_(1).png", "/assets/pic.png"]);
   });
 
   it("draws the picture the note names", async () => {
@@ -198,4 +204,79 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     expect(hasText(source())).toBe(false);
     expect(shown(source())).toBe("one");
   });
+
+  it.each([
+    ["![[pic.png]]", ["pic.png"]],
+    ["![[Files/my pic.png\\|200]]", ["Files/my pic.png"]],
+    ["![[pic.png#left\\|a\\|b]]", ["pic.png"]],
+    ["![](a.png) ![[b.png]] ![](c.png)", ["a.png", "b.png", "c.png"]],
+    ["![](<my pic.png>)", ["my pic.png"]],
+    ["`![](code.png)` ![](pic.png)", ["pic.png"]],
+    ["\\![](no.png) ![[pic.png]]", ["pic.png"]],
+  ])("draws the pictures of %s (#981)", async (written, expected) => {
+    const { pictures } = await mount(written);
+    expect(pictures()).toEqual(expected.map((path) => `/assets/${path}`));
+  });
+
+  it.each([
+    "`![](pic.png)`",
+    "`![[pic.png]]`",
+    "\\![](pic.png)",
+    "\\![[pic.png]]",
+    "![[Some note]]",
+    "![[paper.pdf]]",
+    "[[pic.png]]",
+  ])("draws none for %s, and shows it as text (#981)", async (written) => {
+    const { source, pictures } = await mount(written);
+    expect(pictures()).toEqual([]);
+    expect(source().parentElement!.dataset.hasImage).toBeUndefined();
+    expect(source().textContent).toBe(written.replaceAll("\\", ""));
+    expect(source().querySelector(".live-editor-cell-picture")).toBeNull();
+  });
+
+  it("says that an embed is written as a wikilink", async () => {
+    const { forms } = await mount("![[pic.png]] ![](pic.png)");
+    expect(forms().slice(-2)).toEqual(["wikilink", "markdown"]);
+  });
+
+  it("writes only what is typed beside an embed", async () => {
+    const { source, text, written, pictures } = await mount(
+      "one ![[pic.png\\|200]]",
+    );
+    await act(async () => {
+      source().focus();
+      source().textContent = "one! ![[pic.png|200]]";
+      fireEvent.input(source());
+    });
+    expect(text()).toBe(written("one! ![[pic.png\\|200]]"));
+    expect(pictures()).toEqual(["/assets/pic.png"]);
+    await act(async () => source().blur());
+    expect(shown(source())).toBe("one!");
+  });
+
+  it("draws an embed as it is typed, and takes it away", async () => {
+    const { source, pictures } = await mount("one");
+    for (const [typed, expected] of [
+      ["![[pic.png]]", ["/assets/pic.png"]],
+      ["`![[pic.png]]`", []],
+    ] as const) {
+      await act(async () => {
+        source().focus();
+        source().textContent = typed;
+        fireEvent.input(source());
+      });
+      expect(pictures()).toEqual(expected);
+    }
+  });
+
+  it.each(["![](pic.png)", "![[pic.png]]"])(
+    "draws %s in the last row once, and one below the table under its line (#981)",
+    async (written) => {
+      const { view } = await mount(written, "\n![](below.png)\n");
+      const under = view.contentDOM.querySelectorAll(".live-editor-image img");
+      expect([...under].map((img) => img.getAttribute("src"))).toEqual([
+        "/assets/below.png",
+      ]);
+    },
+  );
 });

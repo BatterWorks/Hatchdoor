@@ -1,6 +1,7 @@
-// Marks the matches of a `?q=` search in table cells (#885). The table widget
-// draws in place of the table's text, so the editor's own marks
-// (`searchHighlight.ts`) have nothing to sit on there.
+// Marks matches in table cells: those of a `?q=` search (#885), and those of
+// the find bar while it is open (#981). The table widget draws in place of the
+// table's text, so the editor's own marks (`searchHighlight.ts`, and
+// CodeMirror's for the bar) have nothing to sit on there.
 //
 // The marks are painted with the CSS Custom Highlight API, over ranges of what
 // the widget drew. The other passes over cells wrap text in spans; this one
@@ -11,12 +12,19 @@
 // Stepping to a match scrolls to what is drawn for it too (`centreTableHit`,
 // #971).
 
-import type { Extension } from "@codemirror/state";
+import { getSearchQuery, searchPanelOpen } from "@codemirror/search";
+import type { EditorState, Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 
 import { paneOf } from "./place";
 import { currentSearch, type SearchHit } from "./searchHighlight";
-import { CELL_SOURCE, cellsIn, drawnParts, drawnTables } from "./tableCells";
+import {
+  CELL_SOURCE,
+  cellsIn,
+  drawnParts,
+  drawnTables,
+  type DrawnTable,
+} from "./tableCells";
 import { isTypedIn, LINK_CLASS, LINK_TEXT_CLASS, rangeIn } from "./tableLinks";
 
 /** The names `note-content.css` styles. */
@@ -66,15 +74,15 @@ function linkTextFor(range: Range): Range | null {
   return whole;
 }
 
-/** The cells of a row that draw what stands between two offsets of its line,
+/** The cells of a row that draw what stands between two offsets of its text,
  * and what they draw for it, none of which may show. */
 function rangesDrawnFor(
-  line: string,
+  row: string,
   tr: HTMLTableRowElement,
   from: number,
   to: number,
 ): Array<{ source: HTMLElement; ranges: Range[] }> {
-  return cellsIn(line).flatMap(({ textFrom, text }, column) => {
+  return cellsIn(row).flatMap(({ textFrom, text }, column) => {
     const source = tr.children[column]?.querySelector<HTMLElement>(CELL_SOURCE);
     if (!source || from >= textFrom + text.length || to <= textFrom) {
       return [];
@@ -109,25 +117,23 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
   view.coordsAtPos(hit.from);
   holds.get(view)?.();
   const pane = paneOf(view);
+  const { doc } = view.state;
+  // A match may be in what no row draws: the mark in front of one, or the
+  // dashes, which stand between the header and the first row.
   const row = drawnTables(view)
-    .flatMap(({ rows }) => rows)
-    .find(
-      ({ line }) =>
-        hit.from >= line.from && hit.from < line.from + line.text.length,
-    );
+    .find(({ table }) => {
+      const from = doc.lineAt(table.from).from;
+      return hit.from >= from && hit.from < table.to;
+    })
+    ?.rows.findLast(({ from }) => hit.from >= doc.lineAt(from).from);
   if (!pane || !row) {
     return;
   }
-  const { line, tr } = row;
+  const { from, text, tr } = row;
   const wrap = tr.closest(".cm-atomic-table")!;
   const centre = () => {
     // Asked again each time: a link is drawn a moment after its table.
-    const [cell] = rangesDrawnFor(
-      line.text,
-      tr,
-      hit.from - line.from,
-      hit.to - line.from,
-    );
+    const [cell] = rangesDrawnFor(text, tr, hit.from - from, hit.to - from);
     // A match that does not show, such as a picture's path, has no size. Its
     // cell stands in for it, and the row for a cell the header has no column
     // for.
@@ -174,6 +180,55 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
   holds.set(view, stop);
 }
 
+type MarkedHit = SearchHit & { name: HitName };
+
+/** The find bar's matches in a stretch of the note, while it is open. The one
+ * it is on is the one it has selected, as in CodeMirror's own marks. */
+function findBarHits(
+  state: EditorState,
+  from: number,
+  to: number,
+): MarkedHit[] {
+  const query = getSearchQuery(state);
+  if (!searchPanelOpen(state) || !query.valid) {
+    return [];
+  }
+  const hits: MarkedHit[] = [];
+  const cursor = query.getCursor(state, from, to);
+  for (let next = cursor.next(); !next.done; next = cursor.next()) {
+    const hit = next.value;
+    // A regular expression can match nothing at all.
+    if (hit.to > hit.from) {
+      const isSelected = state.selection.ranges.some(
+        (range) => range.from === hit.from && range.to === hit.to,
+      );
+      hits.push({
+        from: hit.from,
+        to: hit.to,
+        name: isSelected ? ACTIVE_HIT : HIT,
+      });
+    }
+  }
+  return hits;
+}
+
+/** Whether the find bar may have other matches after an update. */
+function findBarChanged({
+  startState,
+  state,
+  docChanged,
+  selectionSet,
+}: ViewUpdate): boolean {
+  const isOpen = searchPanelOpen(state);
+  return (
+    isOpen !== searchPanelOpen(startState) ||
+    (isOpen &&
+      (docChanged ||
+        selectionSet ||
+        !getSearchQuery(state).eq(getSearchQuery(startState))))
+  );
+}
+
 export const tableSearchHits: Extension = ViewPlugin.fromClass(
   class {
     readonly view: EditorView;
@@ -209,7 +264,11 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
     update(update: ViewUpdate) {
       const before = currentSearch(update.startState);
       const now = currentSearch(update.state);
-      if (before.hits !== now.hits || before.current !== now.current) {
+      if (
+        before.hits !== now.hits ||
+        before.current !== now.current ||
+        findBarChanged(update)
+      ) {
         this.schedule();
       }
     }
@@ -226,48 +285,47 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
     paint = () => {
       this.isDue = false;
       this.clear();
-      const { hits, current } = currentSearch(this.view.state);
-      if (this.destroyed || hits.length === 0 || !globalThis.CSS?.highlights) {
+      const { state } = this.view;
+      if (this.destroyed || !globalThis.CSS?.highlights) {
         return;
       }
-      // Both run in the note's order, and no match runs over a line's end.
-      let next = 0;
-      for (const { rows } of drawnTables(this.view)) {
-        for (const { line, tr } of rows) {
-          while (next < hits.length && hits[next].from < line.from) {
-            next += 1;
-          }
-          const first = next;
-          while (
-            next < hits.length &&
-            hits[next].from < line.from + line.text.length
-          ) {
-            next += 1;
-          }
-          if (next > first) {
-            this.paintRow(
-              line.text,
-              tr,
-              hits.slice(first, next).map((hit, index) => ({
-                from: hit.from - line.from,
-                to: hit.to - line.from,
-                name: first + index === current ? ACTIVE_HIT : HIT,
-              })),
-            );
-          }
-        }
+      const { hits, current } = currentSearch(state);
+      const searched = hits.map<MarkedHit>(({ from, to }, index) => ({
+        from,
+        to,
+        name: index === current ? ACTIVE_HIT : HIT,
+      }));
+      if (searched.length === 0 && !searchPanelOpen(state)) {
+        return;
+      }
+      for (const { table, rows } of drawnTables(this.view)) {
+        this.paintRows(rows, searched);
+        this.paintRows(rows, findBarHits(state, table.from, table.to));
       }
     };
 
-    /** Mark the matches in one row, given by where they are in its line. */
-    paintRow(
-      line: string,
-      tr: HTMLTableRowElement,
-      hits: Array<{ from: number; to: number; name: HitName }>,
-    ) {
-      for (const { from, to, name } of hits) {
-        for (const { ranges } of rangesDrawnFor(line, tr, from, to)) {
-          ranges.forEach((range) => this.mark(name, range));
+    /** Mark what a table's rows draw for `hits`. Both are in the note's order. */
+    paintRows(rows: DrawnTable["rows"], hits: MarkedHit[]) {
+      let next = 0;
+      for (const { from, text, tr } of rows) {
+        while (next < hits.length && hits[next].to <= from) {
+          next += 1;
+        }
+        // The last one may go on in the next row.
+        for (
+          let at = next;
+          at < hits.length && hits[at].from < from + text.length;
+          at += 1
+        ) {
+          const hit = hits[at];
+          for (const { ranges } of rangesDrawnFor(
+            text,
+            tr,
+            hit.from - from,
+            hit.to - from,
+          )) {
+            ranges.forEach((range) => this.mark(hit.name, range));
+          }
         }
       }
     }
