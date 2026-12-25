@@ -73,24 +73,44 @@ export function findMarkdownFilePaths(markdown: string): string[] {
       }
     }
   };
+  // An address, its title and the closing `)` can each stand on a line of
+  // their own.
   const lines = markdown.split(/\r?\n/);
-  for (const [index, written] of lines.entries()) {
-    // The address can stand on the next line, and a title on the one after.
-    const line = /\](?:\(|:)\s*$/.test(written)
-      ? [
-          written,
-          ...lines
-            .slice(index + 1, index + 3)
-            .map((next) => next.replace(CONTAINER_MARKS, "")),
-        ].join(" ")
-      : written;
-    // A definition can sit in a quote, a callout or a list item.
-    const inner = line.replace(CONTAINER_MARKS, "");
-    add(inner, parseDefinition(inner));
+  const endOf = (index: number, line: string, more: number) =>
+    [
+      line,
+      ...lines
+        .slice(index + 1, index + 1 + more)
+        .map((next) => next.replace(CONTAINER_MARKS, "")),
+    ].join(" ");
+  const addFrom = (
+    index: number,
+    line: string,
+    read: (text: string) => Destination | undefined | null,
+  ) => {
+    for (const more of [0, 1, 2]) {
+      const text = endOf(index, line, more);
+      const destination = read(text);
+      if (destination) {
+        add(text, destination);
+        return;
+      }
+    }
+  };
+  for (const [index, line] of lines.entries()) {
+    if (line.includes("]:")) {
+      // A definition can sit in a quote, a callout or a list item.
+      addFrom(index, line.replace(CONTAINER_MARKS, ""), parseDefinition);
+    }
     // Link text can begin on an earlier line, so only its end is looked for.
     let at = line.indexOf("](");
     while (at >= 0) {
-      add(line, parseInlineDestination(line, at + 1)?.destination);
+      const open = at + 1;
+      addFrom(
+        index,
+        line,
+        (text) => parseInlineDestination(text, open)?.destination,
+      );
       at = line.indexOf("](", at + 2);
     }
   }

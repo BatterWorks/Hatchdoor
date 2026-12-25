@@ -20,7 +20,7 @@ import {
 } from "@codemirror/view";
 
 import { parseWikilinkTarget, WIKILINK_OPEN } from "../../../lib/markdown";
-import { inCode, treeGrew, treeSoFar } from "./focusState";
+import { inCodeOrHtml, treeGrew, treeSoFar } from "./focusState";
 
 /** What a target names: the text its link shows, and whether it is there. */
 export type ResolvedNote = { label: string; missing: boolean } | null;
@@ -35,7 +35,8 @@ type Wikilink = {
 
 const WIKILINK = new RegExp(`${WIKILINK_OPEN}([^\\]]+)\\]\\]`, "g");
 
-/** The wikilinks and embeds of a note, as Reading has them: none in code. */
+/** The wikilinks and embeds of a note, as Reading has them: none in code
+ * or HTML. */
 export function wikilinksIn(state: EditorState): Wikilink[] {
   const written = state.doc.toString();
   if (!written.includes("[[")) {
@@ -45,7 +46,7 @@ export function wikilinksIn(state: EditorState): Wikilink[] {
   const found: Wikilink[] = [];
   for (const { 0: whole, 1: body, index: from } of written.matchAll(WIKILINK)) {
     const { target } = parseWikilinkTarget(body);
-    if (!target || inCode(tree.resolveInner(from, 1))) {
+    if (!target || inCodeOrHtml(tree.resolveInner(from, 1))) {
       continue;
     }
     const bar = body.indexOf("|");

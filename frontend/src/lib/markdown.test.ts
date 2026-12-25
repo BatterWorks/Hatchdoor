@@ -85,11 +85,12 @@ const NO_CODE = () => false;
 describe("stripVaultNoteLinks", () => {
   it("leaves code as written (#1004)", () => {
     const code =
-      "Write `[[Note]]` or `[x](/n/x)`, over\n`two [[Lines]]\nof` it.\n\n```\n[[Note]]\n```";
-    const markdown = `${code}\n\nA ` + "` then [[Plan|the plan]].";
+      "Write `[[Note]]`, `[` or `[x](/n/x)`, over\n`two [[Lines]]\nof` it.\n\n```\n[[Note]]\n```";
+    const markdown =
+      `${code}\n\nA ` + "` then [[Plan|the plan]].\n\nIn `[` [x](/n/x).";
     expect(
       stripVaultNoteLinks(markdown, readNoteSpans(markdown).shownAsWritten),
-    ).toBe(`${code}\n\nA ` + "` then the plan.");
+    ).toBe(`${code}\n\nA ` + "` then the plan.\n\nIn `[` x.");
   });
 
   it("strips vault-only note links to readable labels", () => {

@@ -88,6 +88,13 @@ describe("wikilinks in the live editor (#1004)", () => {
     });
   });
 
+  it("draws none in HTML", async () => {
+    const { links } = await mount(
+      "x <!-- [[A]] --> [[B]]\n\n<div>\n[[C]]\n</div>",
+    );
+    expect(links().map((link) => link.textContent)).toEqual(["B"]);
+  });
+
   it("draws a file behind the brackets of an embed shown as code", async () => {
     const { container } = await mount(
       "Type `![[` as in ![[pic.png]].\n\n| a |\n| --- |\n| `![[` ![[cell.png]] |",

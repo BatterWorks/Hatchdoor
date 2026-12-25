@@ -41,12 +41,12 @@ export function escapeMarkdownLabel(input: string): string {
 export const WIKILINK_OPEN = String.raw`\[\[(?=(?:(?!\[\[)[^\]\r\n])+\]\])`;
 
 const VAULT_LINK = new RegExp(
-  String.raw`(?<!!)(?:${WIKILINK_OPEN}([^\]]+)\]\]|\[([^\]]+)\]\((?:\/n\/[^)]+|\/__missing__\/[^)]+)\))`,
+  String.raw`(?<!!)(?:${WIKILINK_OPEN}([^\]]+)\]\]|\[([^[\]]+)\]\((?:\/n\/[^)]+|\/__missing__\/[^)]+)\))`,
   "g",
 );
 
 /** `markdown` with the text of each link into the Vault in its place. What
- * `shownAsWritten` says is code, by its offset, stays. */
+ * the page shows as it is written, by its offset, stays. */
 export function stripVaultNoteLinks(
   markdown: string,
   shownAsWritten: (offset: number) => unknown,

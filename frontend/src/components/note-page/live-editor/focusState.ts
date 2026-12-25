@@ -76,7 +76,7 @@ export function isWithin(
   return false;
 }
 
-const SHOWN_AS_WRITTEN = new Set([
+const CODE_OR_HTML = new Set([
   "InlineCode",
   "FencedCode",
   "CodeBlock",
@@ -86,12 +86,15 @@ const SHOWN_AS_WRITTEN = new Set([
   "Comment",
   "ProcessingInstructionBlock",
   "ProcessingInstruction",
-  "Escape",
 ]);
+const SHOWN_AS_WRITTEN = new Set([...CODE_OR_HTML, "Escape"]);
 
 const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
 
 export const inCode = (at: SyntaxNode): boolean => isWithin(at, CODE);
+
+export const inCodeOrHtml = (at: SyntaxNode): boolean =>
+  isWithin(at, CODE_OR_HTML);
 
 /** Whether what begins at `pos` is code, HTML or a character with a backslash
  * before it, in which nothing is an embed or a formula. */
