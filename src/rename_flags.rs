@@ -29,12 +29,18 @@ pub enum RenameFlag {
     /// Rename only onto a free name, which is how a managed Git checkout is
     /// installed without ever overwriting an existing one.
     NoReplace,
+    /// Swap a file's name with an empty folder's, which is how a move takes a
+    /// name it reserved. It is the same kernel flag as [`Self::Exchange`]
+    /// asked a second question: FAT swaps the two and then lists the file as
+    /// a folder and the folder as a file until the disk is synced, so a walk
+    /// of the Vault fails on it (#911).
+    ExchangeWithFolder,
 }
 
 impl RenameFlag {
     fn bits(self) -> libc::c_uint {
         match self {
-            Self::Exchange => libc::RENAME_EXCHANGE,
+            Self::Exchange | Self::ExchangeWithFolder => libc::RENAME_EXCHANGE,
             Self::NoReplace => libc::RENAME_NOREPLACE,
         }
     }
@@ -42,7 +48,7 @@ impl RenameFlag {
     /// The flag's kernel name, for an operator-facing message.
     pub fn name(self) -> &'static str {
         match self {
-            Self::Exchange => "RENAME_EXCHANGE",
+            Self::Exchange | Self::ExchangeWithFolder => "RENAME_EXCHANGE",
             Self::NoReplace => "RENAME_NOREPLACE",
         }
     }
@@ -65,12 +71,12 @@ pub enum FlagSupport {
 
 /// Whether `flag` works on the filesystem holding `directory`.
 ///
-/// The first call per filesystem runs a real `renameat2` on two dot-prefixed
-/// scratch names inside `directory` and removes them again; later calls read
+/// The first call per filesystem and flag runs a real `renameat2` on two
+/// dot-prefixed scratch names inside `directory` and removes them again; later calls read
 /// the cached verdict. Only a definite verdict is cached, so a read-only or
 /// missing directory is re-probed if it later becomes usable.
 pub fn support(directory: &Path, flag: RenameFlag) -> FlagSupport {
-    if forced_unsupported(directory) {
+    if forced_unsupported(directory, flag) {
         return FlagSupport::Unsupported;
     }
     let key = device_of(directory).map(|device| (device, flag));
@@ -117,7 +123,7 @@ pub fn rename_flagged_at(
     flag: RenameFlag,
 ) -> Result<(), io::Error> {
     #[cfg(test)]
-    if directory_of(from_parent).is_some_and(|directory| forced_unsupported(&directory)) {
+    if directory_of(from_parent).is_some_and(|directory| forced_unsupported(&directory, flag)) {
         return Err(rejected_flag());
     }
     rename_flagged_raw(
@@ -161,7 +167,10 @@ pub fn rename_flagged_paths(
     flag: RenameFlag,
 ) -> Result<(), io::Error> {
     #[cfg(test)]
-    if forced_unsupported(Path::new(std::ffi::OsStr::from_bytes(from.as_bytes()))) {
+    if forced_unsupported(
+        Path::new(std::ffi::OsStr::from_bytes(from.as_bytes())),
+        flag,
+    ) {
         return Err(rejected_flag());
     }
     // `AT_FDCWD` is ignored for the absolute paths this is given.
@@ -197,9 +206,61 @@ fn probe(directory: &Path, flag: RenameFlag) -> FlagSupport {
             let _ = unlink_at(&parent, &second);
             support
         }
+        RenameFlag::ExchangeWithFolder => match create_scratch_folder(&parent) {
+            Ok(second) => {
+                let exchanged = rename_flagged_at(&parent, &first, &parent, &second, flag);
+                let swapped = exchanged.is_ok();
+                let support = match classify(exchanged) {
+                    FlagSupport::Supported => swap_is_listed(directory, &second, &first),
+                    verdict => verdict,
+                };
+                // On success the two names have changed places.
+                let (file, folder) = if swapped {
+                    (&second, &first)
+                } else {
+                    (&first, &second)
+                };
+                let _ = remove_folder_at(&parent, folder);
+                let _ = unlink_at(&parent, file);
+                return support;
+            }
+            Err(_) => FlagSupport::Undetermined,
+        },
     };
     let _ = unlink_at(&parent, &first);
     support
+}
+
+/// Whether the listing of `directory` calls `file` a file and `folder` a
+/// folder. It has to be the listing: asking about either name directly gets
+/// the right answer on FAT even while the listing is wrong, and the listing is
+/// what a walk of the Vault believes.
+fn swap_is_listed(directory: &Path, file: &CString, folder: &CString) -> FlagSupport {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return FlagSupport::Undetermined;
+    };
+    let mut seen = 0;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return FlagSupport::Undetermined;
+        };
+        let name = entry.file_name();
+        let is_folder = name.as_bytes() == folder.as_bytes();
+        if !is_folder && name.as_bytes() != file.as_bytes() {
+            continue;
+        }
+        let Ok(listed) = entry.file_type() else {
+            return FlagSupport::Undetermined;
+        };
+        if listed.is_dir() != is_folder {
+            return FlagSupport::Unsupported;
+        }
+        seen += 1;
+        if seen == 2 {
+            return FlagSupport::Supported;
+        }
+    }
+    FlagSupport::Undetermined
 }
 
 fn classify(result: Result<(), io::Error>) -> FlagSupport {
@@ -256,7 +317,10 @@ fn open_directory(directory: &Path) -> Result<fs::File, io::Error> {
 
 /// Probe scratch names are dot-prefixed, which is what the Vault already
 /// excludes as noise, so a probe that is killed mid-flight leaves nothing a
-/// Vault would index.
+/// Vault would index. On FAT the folder-swap probe itself makes the wrong
+/// listing it looks for, so a walk that enters every folder can fail between
+/// its swap and its cleanup. That is once per filesystem and process, for as
+/// long as one listing takes.
 fn scratch_name() -> Result<CString, io::Error> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)
@@ -285,6 +349,27 @@ fn create_scratch_file(parent: &fs::File) -> Result<CString, io::Error> {
     Ok(name)
 }
 
+fn create_scratch_folder(parent: &fs::File) -> Result<CString, io::Error> {
+    let name = scratch_name()?;
+    // SAFETY: the descriptor and C string outlive the call.
+    let result = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) };
+    if result == 0 {
+        Ok(name)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn remove_folder_at(parent: &fs::File, name: &CString) -> Result<(), io::Error> {
+    // SAFETY: the descriptor and C string outlive the call.
+    let result = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 fn unlink_at(parent: &fs::File, name: &CString) -> Result<(), io::Error> {
     // SAFETY: the descriptor and C string outlive the call.
     let result = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
@@ -296,7 +381,7 @@ fn unlink_at(parent: &fs::File, name: &CString) -> Result<(), io::Error> {
 }
 
 #[cfg(not(test))]
-fn forced_unsupported(_directory: &Path) -> bool {
+fn forced_unsupported(_directory: &Path, _flag: RenameFlag) -> bool {
     false
 }
 
@@ -306,21 +391,38 @@ fn forced_unsupported(_directory: &Path) -> bool {
 /// its tests in parallel and each one owns its own temporary directory.
 #[cfg(test)]
 pub(crate) fn force_unsupported_for_tests(root: &Path) {
+    force_for_tests(root, None);
+}
+
+/// Make every directory under `root` answer as FAT does (#911): a swap with a
+/// folder still goes through when it is asked for, but the probe's verdict is
+/// that it cannot be used. Swapping two files stays supported.
+#[cfg(test)]
+pub(crate) fn force_misreported_folder_exchange_for_tests(root: &Path) {
+    force_for_tests(root, Some(RenameFlag::ExchangeWithFolder));
+}
+
+/// `None` forces every flag.
+#[cfg(test)]
+fn force_for_tests(root: &Path, flag: Option<RenameFlag>) {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     forced_roots()
         .lock()
         .expect("forced rename flag roots poisoned")
-        .push(root);
+        .push((root, flag));
 }
 
 #[cfg(test)]
-fn forced_roots() -> &'static Mutex<Vec<std::path::PathBuf>> {
-    static ROOTS: OnceLock<Mutex<Vec<std::path::PathBuf>>> = OnceLock::new();
+type ForcedRoots = Mutex<Vec<(std::path::PathBuf, Option<RenameFlag>)>>;
+
+#[cfg(test)]
+fn forced_roots() -> &'static ForcedRoots {
+    static ROOTS: OnceLock<ForcedRoots> = OnceLock::new();
     ROOTS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 #[cfg(test)]
-fn forced_unsupported(directory: &Path) -> bool {
+fn forced_unsupported(directory: &Path, flag: RenameFlag) -> bool {
     let canonical = directory
         .canonicalize()
         .unwrap_or_else(|_| directory.to_path_buf());
@@ -328,7 +430,8 @@ fn forced_unsupported(directory: &Path) -> bool {
         .lock()
         .expect("forced rename flag roots poisoned")
         .iter()
-        .any(|root| canonical.starts_with(root) || directory.starts_with(root))
+        .filter(|(_, forced)| forced.is_none_or(|forced| forced == flag))
+        .any(|(root, _)| canonical.starts_with(root) || directory.starts_with(root))
 }
 
 /// What a filesystem that does not implement the flag reports. A forced test
@@ -371,6 +474,59 @@ mod tests {
         assert!(
             leftovers.is_empty(),
             "the probe must clean up after itself, found {leftovers:?}"
+        );
+    }
+
+    /// Asks the probe itself, since `support` may answer from the cache
+    /// another test filled and then touch nothing.
+    #[test]
+    fn the_folder_swap_probe_passes_an_ordinary_filesystem_and_cleans_up() {
+        let directory = tempdir().expect("tempdir");
+        assert_eq!(
+            probe(directory.path(), RenameFlag::ExchangeWithFolder),
+            FlagSupport::Supported
+        );
+        assert_eq!(
+            fs::read_dir(directory.path()).expect("read").count(),
+            0,
+            "the probe must clean up both its file and its folder"
+        );
+    }
+
+    /// What FAT answers after the swap: the file under its new name is listed
+    /// as a folder, or the folder as a file (#911).
+    #[test]
+    fn a_listing_that_calls_the_file_a_folder_fails_the_folder_swap() {
+        let directory = tempdir().expect("tempdir");
+        fs::write(directory.path().join("file"), "").expect("file");
+        fs::create_dir(directory.path().join("folder")).expect("folder");
+        let name = |name: &str| CString::new(name).expect("name");
+
+        assert_eq!(
+            swap_is_listed(directory.path(), &name("file"), &name("folder")),
+            FlagSupport::Supported
+        );
+        assert_eq!(
+            swap_is_listed(directory.path(), &name("folder"), &name("file")),
+            FlagSupport::Unsupported
+        );
+        assert_eq!(
+            swap_is_listed(directory.path(), &name("file"), &name("absent")),
+            FlagSupport::Undetermined
+        );
+    }
+
+    #[test]
+    fn the_fat_override_leaves_a_swap_of_two_files_supported() {
+        let directory = tempdir().expect("tempdir");
+        force_misreported_folder_exchange_for_tests(directory.path());
+        assert_eq!(
+            support(directory.path(), RenameFlag::ExchangeWithFolder),
+            FlagSupport::Unsupported
+        );
+        assert_eq!(
+            support(directory.path(), RenameFlag::Exchange),
+            FlagSupport::Supported
         );
     }
 

@@ -3223,6 +3223,14 @@ fn the_filesystem_report_speaks_only_for_a_directory_that_cannot_compare_and_swa
         report_compare_and_swap_support(vault_id, hostile.path()),
         "a filesystem that rejects the flag is reported"
     );
+
+    let fat = tempdir().expect("tempdir");
+    crate::rename_flags::force_misreported_folder_exchange_for_tests(fat.path());
+    assert!(
+        report_compare_and_swap_support(vault_id, fat.path()),
+        "a filesystem whose moves go without the swap is reported, though its \
+         saves keep theirs"
+    );
 }
 
 /// Issue #324: a managed-Git Vault is activated before its checkout exists, so
