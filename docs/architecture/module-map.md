@@ -6644,7 +6644,7 @@ line of a table; #985: both read a Markdown picture through its
 `focusState.ts` says where an embed or a formula is code, HTML or escaped;
 `indentedCode.ts` gives code written with four spaces the class of a fenced
 block; `severalCarets.ts` allows several selections, which the find bar's
-Select all makes and no other key, and types into each of them, and into a
+Select all and `Ctrl+Shift+L` make and no other key, and types into each of them, and into a
 match in a table, before the browser does, keeping each table row one row;
 `commands.ts` changes every selection;
 `scrollToHit` centres a match in a table by the row drawn for it

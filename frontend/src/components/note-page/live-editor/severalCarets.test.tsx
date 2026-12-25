@@ -21,6 +21,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import { insertLink, setLinePrefix, wrapSelection } from "./commands";
+import type { ExplorerNote } from "../../../types";
 import { LiveEditor } from "./LiveEditor";
 
 const NOTE = [
@@ -36,14 +37,14 @@ const NOTE = [
   "",
 ].join("\n");
 
-async function mount(value: string) {
+async function mount(value: string, noteCandidates: ExplorerNote[] = []) {
   render(
     <MemoryRouter>
       <LiveEditor
         value={value}
         searchQuery=""
         touch={false}
-        noteCandidates={[]}
+        noteCandidates={noteCandidates}
         formatNoteLink={(note) => `[[${note.title}]]`}
         onOpenNote={vi.fn()}
         resolveNote={async () => null}
@@ -95,8 +96,9 @@ async function mount(value: string) {
           "editor",
         );
       }),
+    // The browser says it at the element the selection starts in.
     paste: (text: string) =>
-      fireEvent.paste(content, {
+      fireEvent.paste(content.querySelector(".cm-line") ?? content, {
         clipboardData: { getData: () => text, files: [], items: [] },
       }),
   };
@@ -156,12 +158,19 @@ describe("Select all in the find bar (#985)", () => {
   });
 
   it("offers no notes, since a pick would go to one caret", async () => {
-    const editor = await mount("quokka\n\nquokka\n");
+    const home = { vault_id: "v", title: "Home", slug: "home" };
+    const editor = await mount("quokka\n\nquokka\n", [home]);
+    const offered = () => completionStatus(editor.view.state);
     editor.find("quokka");
     editor.selectAll();
-    editor.type("[[");
+    editor.type("a [[");
     act(() => void startCompletion(editor.view));
-    await waitFor(() => expect(completionStatus(editor.view.state)).toBeNull());
+    await waitFor(() => expect(offered()).toBeNull());
+    // One caret in the same place is offered it.
+    const anchor = editor.view.state.selection.main.head;
+    act(() => editor.view.dispatch({ selection: { anchor } }));
+    act(() => void startCompletion(editor.view));
+    await waitFor(() => expect(offered()).toBe("active"));
   });
 
   it("is the one thing that makes several", async () => {
@@ -275,8 +284,68 @@ describe("the keys at a match in a table (#985)", () => {
 
   it("type on in a last cell with no pipe after it", async () => {
     const editor = await at("Next", "a | quokka");
+    editor.type("x|b");
+    expect(editor.row()).toBe("a | x\\|b");
+    for (let n = 0; n < 6; n += 1) {
+      editor.press("Backspace");
+    }
+    expect(editor.row()).toMatch(/^a \| *$/);
     editor.type("emu");
-    expect(editor.row()).toBe("a | emu");
+    expect(editor.row()).toMatch(/^a \| *emu$/);
+  });
+
+  it.each([
+    ["|quokka|b|", ["a", "\\"], "Delete", "|a\\ |b|"],
+    ["|C:\\quokka|b|", [], "Backspace", "|C:\\ |b|"],
+  ])(
+    "leave no backslash to take a pipe of %s",
+    async (row, typed, key, left) => {
+      const editor = await at("Next", row);
+      editor.type(typed.join(""));
+      editor.press(key);
+      expect(editor.row()).toBe(left);
+    },
+  );
+
+  it("delete on elsewhere when a cell has no more", async () => {
+    const editor = await mount(
+      "the quokka\n\n|A|B|\n|-|-|\n|quokka|b|\n\nend\n",
+    );
+    editor.find("quokka");
+    editor.selectAll();
+    editor.press("Backspace");
+    editor.press("Backspace");
+    expect(editor.text()).toBe("the\n\n|A|B|\n|-|-|\n||b|\n\nend\n");
+    expect(editor.selected()).toHaveLength(2);
+  });
+
+  it("start a line under a table that ends the note", async () => {
+    const note = "A | B\n- | -\n1 | 2";
+    const editor = await mount(note);
+    act(() => editor.view.dispatch({ selection: { anchor: note.length } }));
+    editor.press("Enter");
+    expect(editor.text().trimEnd()).toBe(note);
+    expect(editor.view.state.doc.lines).toBe(4);
+  });
+
+  it("replace a selection of more than a row as anywhere else", async () => {
+    const table = "| A | B |\n| - | - |\n| 1 | 2 |";
+    const editor = await mount(`${table}\n`);
+    const all = { anchor: 0, head: table.length };
+    act(() => editor.view.dispatch({ selection: all }));
+    editor.type("|");
+    expect(editor.text()).toBe("|\n");
+    act(() => void undo(editor.view));
+    editor.press("Enter");
+    expect(editor.text()).toBe("\n\n");
+  });
+
+  it("paste one line to each when there are as many", async () => {
+    const editor = await mount("quokka\n\n|A|B|\n|-|-|\n|quokka|b|\n");
+    editor.find("quokka");
+    editor.selectAll();
+    editor.paste("one\ntwo");
+    expect(editor.text()).toBe("one\n\n|A|B|\n|-|-|\n|two|b|\n");
   });
 
   it("paste as written where no selection is in a table", async () => {
