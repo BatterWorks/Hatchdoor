@@ -341,23 +341,27 @@ describe("pure helpers", () => {
     expect(missingRepository.tier).toBe("error");
     expect(missingRepository.sentence).toContain("committed nothing");
 
-    for (const code of [
-      "managed_git_unsupported_file_names",
-      "existing_git_local_history_unsupported_file_names",
+    for (const [reason, label, path] of [
+      [
+        "unsupported_file_names",
+        "unreadable file names",
+        "notes/caf\\xe9-latin1.md",
+      ],
+      ["unreadable_files", "cannot open files", "notes/private"],
+      ["nested_repository", "repository inside the Vault", "notes/project"],
     ]) {
-      const leftOut = describeGitFailure({
-        code,
-        message: "left out",
-        retryable: false,
-        detail: {
-          kind: "affected_paths",
-          paths: ["notes/caf\\xe9-latin1.md"],
-          total: 1,
-        },
-      });
-      expect(leftOut.label).toBe("unreadable file names");
-      expect(leftOut.tier).toBe("warn");
-      expect(leftOut.files).toEqual(["notes/caf\\xe9-latin1.md"]);
+      for (const lane of ["managed_git", "existing_git_local_history"]) {
+        const leftOut = describeGitFailure({
+          code: `${lane}_${reason}`,
+          message: "left out",
+          retryable: false,
+          detail: { kind: "affected_paths", paths: [path], total: 1 },
+        });
+        expect(leftOut.label).toBe(label);
+        expect(leftOut.tier).toBe("warn");
+        expect(leftOut.files).toEqual([path]);
+        expect(leftOut.sentence).toContain("committed everything else");
+      }
     }
 
     const unknown = describeGitFailure({

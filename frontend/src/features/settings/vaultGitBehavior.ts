@@ -277,6 +277,22 @@ const UNSUPPORTED_FILE_NAMES = {
     "Hatchdoor committed everything else, but left out the files below because their names are not valid UTF-8 text. They are still on disk. Rename them, then press Try again.",
 };
 
+/** Issue #969: committed around, like the ones above. */
+const UNREADABLE_FILES = {
+  label: "cannot open files",
+  tier: "warn" as const,
+  files: true,
+  sentence: () =>
+    "Hatchdoor committed everything else, but it is not allowed to open the files or folders below, or the disk failed. It left them as they were last committed, and deleted nothing. Let it read them again, then press Try again.",
+};
+const NESTED_REPOSITORY = {
+  label: "repository inside the Vault",
+  tier: "warn" as const,
+  files: true,
+  sentence: () =>
+    "Hatchdoor committed everything else, but left out the folders below because Git treats each one as a repository of its own. Their files are still on disk. Move them out of this Vault, or make them ordinary folders, then press Try again.",
+};
+
 /** Issue #121's nine failures, verbatim from its resolution: "the
  * destination is invalid, the remote is unreachable, authentication failed,
  * validation failed, the install failed, the working copy is dirty, a
@@ -402,6 +418,10 @@ const GIT_FAILURE_COPY: Record<
   },
   managed_git_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
   existing_git_local_history_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
+  managed_git_unreadable_files: UNREADABLE_FILES,
+  existing_git_local_history_unreadable_files: UNREADABLE_FILES,
+  managed_git_nested_repository: NESTED_REPOSITORY,
+  existing_git_local_history_nested_repository: NESTED_REPOSITORY,
   // Issue #678. The Vault's own `.git` is gone; Hatchdoor no longer falls
   // back to a repository that happens to enclose the folder.
   existing_git_local_history_repository_missing: {
