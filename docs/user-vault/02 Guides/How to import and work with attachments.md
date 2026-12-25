@@ -88,7 +88,7 @@ These tools act on bytes the Vault already stores, so the upload list does not a
 
 | Tool | Does | Write mode |
 | --- | --- | --- |
-| `list_note_attachments` | Every attachment one note references, without the note's content. Call it before a move or rename to see what the change touches. | Not required |
+| `list_note_attachments` | Every attachment one note references, without the note's content. Call it before a move or rename to see what the change touches. It lists only files named by a plain path from the note's own folder, so it misses one named by its name alone or from the top of the Vault, which still goes along when the note moves. | Not required |
 | `move_attachment` | Moves the file and rewrites every note that referenced it. | Required |
 | `rename_attachment` | Renames the file where it is and rewrites every reference. | Required |
 | `delete_attachment` | Trashes the file under `.hatchdoor-trash` and rewrites every reference, the way `delete_note` trashes a note (see [[MCP tools reference#Write content tools]]), so you can get the file back from disk. | Required |
@@ -114,7 +114,7 @@ A note that is not valid UTF-8 text, such as a Latin-1 export from an older tool
 
 ### When the note moves or is deleted
 
-Moving, archiving or deleting a note, in the Web UI or through an agent, takes along the attachments kept in that note's own folder or a subfolder of it. An attachment kept anywhere else, such as a shared `Attachments/` folder, stays where it is, and only the moved note's link to it is rewritten, when it needs to be, so it still opens. Links in other notes to an attachment that went along follow it, in any of the forms listed above.
+Moving, archiving or deleting a note, in the Web UI or through an agent, takes along the attachments it shows or links to that are kept in its own folder or a subfolder of it, in whichever form the note writes them: any form listed above, `![](<media/my photo.png>)`, a reference-style line, or one with `#page=3` at the end. A plain Markdown link you click counts only when it is a path from the note's own folder, the one place it opens a file from. An attachment kept anywhere else, such as a shared `Attachments/` folder, stays where it is, and only the moved note's link to it is rewritten, when it needs to be, so it still opens. Links in other notes to an attachment that went along follow it, in any of those forms.
 
 A note at the top of the Vault has no folder of its own, so there the rule is different: an attachment goes with it only when no other note uses it. If any other note shows or links to that attachment, whether by its path, by name alone as in `![[image.png]]`, or with a Markdown link, the attachment stays where it is and that other note is not touched. A rename leaves the note where it is, so nothing moves.
 

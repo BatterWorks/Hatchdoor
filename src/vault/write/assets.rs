@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
@@ -60,7 +61,7 @@ pub(super) fn asset_move_plan(
     // first also keeps a refusal side-effect-free, since an earlier reference
     // would otherwise have had its destination folder created by the time a
     // later one is found to point out of the Vault.
-    let mut resolved = Vec::new();
+    let mut named = Vec::new();
     let mut seen = HashSet::new();
     for relative_asset in referenced_assets(&content) {
         if !seen.insert(relative_asset.clone()) {
@@ -74,8 +75,13 @@ pub(super) fn asset_move_plan(
                 relative_asset.display()
             )));
         };
-        resolved.push(source_relative);
+        named.push(source_relative);
     }
+    // Every other form the app shows a file in only adds to those (#905).
+    named.extend(
+        AssetReach::new(vault_root, index, &[])
+            .files_named_in(&content, note_dir(&moved_entry.relative_path)),
+    );
 
     // A root note's own folder is the whole Vault, so the folder rule alone
     // would send every asset it references along with it, including ones
@@ -86,7 +92,7 @@ pub(super) fn asset_move_plan(
     });
 
     let mut moves: Vec<AssetMove> = Vec::new();
-    for source_relative in resolved {
+    for source_relative in named {
         let source_asset = vault_root.join(&source_relative);
         // One file is one move, however many ways the note spells it (#873).
         if moves.iter().any(|asset| asset.source == source_asset) {
@@ -196,12 +202,14 @@ pub(super) fn asset_move_plan(
     Ok((moves, rewrites))
 }
 
-/// The file every Markdown link or embed and every wikilink in a note's prose
-/// names. A Markdown destination is read as written and then percent-decoded,
-/// since [`transform_asset_references`] writes one encoded and a link it wrote
-/// must still be seen here on the note's next move. That function reads more
-/// forms than this one: `<...>`, link definitions, and a suffix such as
-/// `#page=3`.
+/// The path, from the note's own folder, that every plainly written link or
+/// embed in a note's prose names. A Markdown destination counts as written and
+/// percent-decoded.
+///
+/// It reads fewer forms than the app shows: no path from the Vault root, name
+/// alone, `<...>`, link definition or suffix such as `#page=3`. The travel plan
+/// adds those from [`AssetReach::files_named_in`]; the attachment list does not
+/// have them yet (#908).
 pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {
     let mut assets = Vec::new();
     for_non_code_line(content, |line| {
@@ -226,8 +234,8 @@ pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {
 /// note's own folder, a path from the Vault root (with or without a leading
 /// `/`), and a bare name found anywhere in the Vault. A bare name the index
 /// cannot resolve, such as a video's, counts for every file of that name, so
-/// an unresolved form errs towards leaving an asset where it is. A Markdown
-/// target counts as written and percent-decoded, and in its `<...>` form.
+/// an unresolved form errs towards leaving an asset where it is. Every reading
+/// [`visit_asset_references`] offers counts, for the same reason.
 struct AssetsUsedElsewhere {
     files: HashSet<PathBuf>,
     bare_names: HashSet<String>,
@@ -264,13 +272,10 @@ impl AssetsUsedElsewhere {
             };
             let note_dir = entry.path.parent().unwrap_or(vault_root);
             let note_dir_relative = vault_relative_dir(vault_root, note_dir).unwrap_or_default();
-            for_non_code_line(&base.content, |line| {
-                let mut visit = |target: &str| {
-                    used.record(vault_root, index, note_dir, &note_dir_relative, target);
-                };
-                visit_markdown_targets(line, &mut visit);
-                visit_angle_markdown_targets(line, &mut visit);
-                visit_wiki_targets(line, &mut visit);
+            visit_asset_references(&base.content, |reference| {
+                let target = reference.target;
+                used.record(vault_root, index, note_dir, &note_dir_relative, target);
+                false
             });
         }
         used
@@ -284,8 +289,6 @@ impl AssetsUsedElsewhere {
         note_dir_relative: &str,
         target: &str,
     ) {
-        let target = target.trim();
-        let target = target.split(['?', '#']).next().unwrap_or(target);
         let decoded = percent_decode(target);
         self.record_form(vault_root, index, note_dir, note_dir_relative, target);
         if decoded != target {
@@ -449,6 +452,16 @@ pub(super) fn transform_asset_references(
         out.push_str(line_ending);
     }
     out
+}
+
+/// Show `visit` each file reference in the prose of `content`, in the readings
+/// [`transform_asset_references`] offers, until it answers `true` for one: that
+/// is the reading the reference has.
+pub(super) fn visit_asset_references(content: &str, visit: impl FnMut(&FileReference<'_>) -> bool) {
+    let visit = RefCell::new(visit);
+    transform_asset_references(content, |reference| {
+        (visit.borrow_mut())(reference).then(|| reference.target.to_string())
+    });
 }
 
 fn transform_non_inline_code_segments<F>(line: &str, transform_plain: F) -> String
@@ -650,20 +663,6 @@ fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
             break;
         };
         visit(rest[..end].split_whitespace().next().unwrap_or("").trim());
-        rest = &rest[end + 1..];
-    }
-}
-
-/// The `[text](<path with spaces>)` form CommonMark allows, which
-/// [`visit_markdown_targets`] cuts at the first space.
-fn visit_angle_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
-    let mut rest = line;
-    while let Some(start) = rest.find("](<") {
-        rest = &rest[start + 3..];
-        let Some(end) = rest.find('>') else {
-            break;
-        };
-        visit(&rest[..end]);
         rest = &rest[end + 1..];
     }
 }
