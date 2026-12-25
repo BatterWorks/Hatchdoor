@@ -672,6 +672,28 @@ fn undoing_two_deletes_in_either_order_restores_every_file_byte_for_byte() {
     }
 }
 
+/// `A`, `B` and `C` each own a picture that two other notes show: `S` from the
+/// same folder, which no wikilink can name, and `T` from outside it.
+fn three_pictures_shown_by_all() -> TempDir {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("C#")).expect("folder");
+    fs::create_dir_all(root.join("t")).expect("folder");
+    for name in ["A", "B", "C"] {
+        let picture = name.to_lowercase();
+        fs::write(root.join(format!("C#/{picture}.png")), name).expect("picture");
+        fs::write(
+            root.join(format!("C#/{name}.md")),
+            format!("![[{picture}.png]]\n"),
+        )
+        .expect("note");
+    }
+    let shared = "![[a.png|200]] ![[b.png]] ![](/C%23/c.png)\n";
+    fs::write(root.join("C#/S.md"), shared).expect("note");
+    fs::write(root.join("t/T.md"), shared).expect("note");
+    tmp
+}
+
 #[test]
 fn undoing_deletes_in_any_order_restores_a_note_they_all_repointed() {
     fn orders(items: &[&'static str]) -> Vec<Vec<&'static str>> {
@@ -690,26 +712,11 @@ fn undoing_deletes_in_any_order_restores_a_note_they_all_repointed() {
         all
     }
 
-    // `S` shares the folder no wikilink can name; `T` sees it from outside.
     for deletable in [["A", "B", "C"], ["A", "B", "S"], ["A", "S", "T"]] {
         for deleted in orders(&deletable) {
             for undone in orders(&deletable) {
-                let tmp = TempDir::new().expect("tempdir");
+                let tmp = three_pictures_shown_by_all();
                 let root = tmp.path();
-                fs::create_dir_all(root.join("C#")).expect("folder");
-                fs::create_dir_all(root.join("t")).expect("folder");
-                for name in ["A", "B", "C"] {
-                    let picture = name.to_lowercase();
-                    fs::write(root.join(format!("C#/{picture}.png")), name).expect("picture");
-                    fs::write(
-                        root.join(format!("C#/{name}.md")),
-                        format!("![[{picture}.png]]\n"),
-                    )
-                    .expect("note");
-                }
-                let shared = "![[a.png|200]] ![[b.png]] ![](/C%23/c.png)\n";
-                fs::write(root.join("C#/S.md"), shared).expect("note");
-                fs::write(root.join("t/T.md"), shared).expect("note");
                 let before = files(root);
                 let deletes = Deletes::of(root);
                 for note in &deleted {
@@ -726,5 +733,27 @@ fn undoing_deletes_in_any_order_restores_a_note_they_all_repointed() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_delete_between_two_undos_leaves_every_note_its_own_text() {
+    for steps in [
+        ["-S", "-B", "-C", "+S", "-S", "+B", "+S", "+C"],
+        ["-S", "-A", "-B", "+S", "-C", "+A", "+C", "+B"],
+    ] {
+        let tmp = three_pictures_shown_by_all();
+        let root = tmp.path();
+        let before = files(root);
+        let deletes = Deletes::of(root);
+        for step in steps {
+            let (undo, note) = (step.starts_with('+'), &step[1..]);
+            if undo {
+                deletes.undo(&format!("C#/{note}"));
+            } else {
+                deletes.delete(note);
+            }
+        }
+        assert_eq!(files(root), before, "{steps:?}");
     }
 }

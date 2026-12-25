@@ -39,6 +39,9 @@ pub struct DeleteUndo {
     /// The note's text before the delete, when the delete repointed a
     /// reference inside it.
     original_body: Option<String>,
+    /// The hashes of the texts `original_body` replaced as the text to go back
+    /// to, which other records can still know the note by.
+    earlier_originals: Vec<String>,
     assets: Vec<MovedAsset>,
     rewritten: Vec<RewrittenNote>,
     /// The files the note's text before the delete references, kept up to date
@@ -70,6 +73,9 @@ fn file_looks(path: &Path) -> Option<FileLooks> {
 struct RewrittenNote {
     path: PathBuf,
     original: String,
+    /// The hashes of the texts `original` replaced, as
+    /// [`DeleteUndo::earlier_originals`] holds them.
+    earlier_originals: Vec<String>,
     /// The files `original` references, kept up to date as
     /// [`DeleteUndo::held`] is.
     held: Vec<HeldFile>,
@@ -86,10 +92,18 @@ impl RewrittenNote {
         Self {
             path,
             original,
+            earlier_originals: Vec::new(),
             held,
             wrote: hash.clone(),
             applied_hash: hash,
         }
+    }
+
+    /// Whether `hash` is that of a text this record went back to, now or
+    /// before.
+    fn was_original(&self, hash: &str) -> bool {
+        content_hash(&self.original) == hash
+            || self.earlier_originals.iter().any(|earlier| earlier == hash)
     }
 
     /// Whether a text with this `hash` is one this record's delete led to, so
@@ -121,6 +135,7 @@ impl DeleteUndo {
             trashed_path: trash_relative.to_string(),
             trashed_hash: content_hash_before.trim().to_string(),
             original_body: None,
+            earlier_originals: Vec::new(),
             assets: asset_moves
                 .iter()
                 .map(|asset| MovedAsset {
@@ -205,7 +220,9 @@ pub struct UndoneDelete {
 #[derive(Debug)]
 struct WrittenNote {
     path: PathBuf,
-    was: String,
+    /// More than one for the note that comes back, which other records can
+    /// know by a text this one no longer goes back to.
+    was: Vec<String>,
     is: String,
 }
 
@@ -283,17 +300,16 @@ impl RecentDeletes {
             // has to know the text this one left, and to go past what this one
             // had written.
             for written in &undone.written {
-                let own = record
-                    .rewritten
-                    .iter()
-                    .find(|note| note.path == written.path && note.applied_hash == written.was);
+                let own = record.rewritten.iter().find(|note| {
+                    note.path == written.path && written.was.contains(&note.applied_hash)
+                });
                 let known = Arc::make_mut(other)
                     .rewritten
                     .iter_mut()
                     .find(|note| note.path == written.path);
                 if let Some(known) = known
-                    && (known.applied_hash == written.was
-                        || own.is_some_and(|own| known.applied_hash == content_hash(&own.original)))
+                    && (written.was.contains(&known.applied_hash)
+                        || own.is_some_and(|own| own.was_original(&known.applied_hash)))
                 {
                     known.applied_hash.clone_from(&written.is);
                 }
@@ -304,6 +320,7 @@ impl RecentDeletes {
                 });
                 if let Some(later) = later {
                     let later = &mut Arc::make_mut(other).rewritten[later];
+                    later.earlier_originals.push(content_hash(&later.original));
                     later.original.clone_from(&own.original);
                     later.held.clone_from(&own.held);
                 }
@@ -316,6 +333,8 @@ impl RecentDeletes {
                 .find(|note| note.path == other.note && note.led_to(&other.original_hash()));
             if let Some(note) = repointed {
                 let other = Arc::make_mut(other);
+                let replaced = other.original_hash();
+                other.earlier_originals.push(replaced);
                 other.original_body = Some(note.original.clone());
                 other.held.clone_from(&note.held);
             }
@@ -430,9 +449,11 @@ pub fn undo_delete_note(
                 .to_path_buf(),
             // The note that comes back is known to others by the text it had.
             was: if rewrite.path == note_path {
-                undo.original_hash()
+                let mut was = undo.earlier_originals.clone();
+                was.push(undo.original_hash());
+                was
             } else {
-                rewrite.original_hash.clone()
+                vec![rewrite.original_hash.clone()]
             },
             is: content_hash(&rewrite.content),
         })

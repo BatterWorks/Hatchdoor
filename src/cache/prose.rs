@@ -35,7 +35,14 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
         let prose = if offset < body_at {
             Some(0)
         } else {
-            blocks.read(text)
+            // A byte order mark is not part of the first line's text.
+            let line = text.trim_start_matches('\u{feff}');
+            let mark = if offset == 0 {
+                text.len() - line.len()
+            } else {
+                0
+            };
+            blocks.read(&text[mark..]).map(|at| at + mark)
         };
         ContentLine {
             offset,
@@ -463,6 +470,11 @@ mod tests {
                 "---", "Intro", "", "code", "code", "code", "code", "code", "", "b"
             ]
         );
+        assert_eq!(
+            read("\u{feff}```\na\n```\nb"),
+            ["code", "code", "code", "b"]
+        );
+        assert_eq!(read("\u{feff}[a]: b.md"), ["[a]: b.md"]);
         assert_eq!(
             read("\u{feff}---\ntags:\n  - a\n---\n    b"),
             ["\u{feff}---", "tags:", "  - a", "---", "code"]
