@@ -2,7 +2,9 @@
 .search-overlay {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  /* Over the scope sheet and "On this page" (70), under the dialogs (80):
+     Ctrl+K opens Search over an open sheet (#972). */
+  z-index: 75;
   background: var(--overlay-bg);
   display: grid;
   place-items: start center;

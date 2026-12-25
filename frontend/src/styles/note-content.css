@@ -490,6 +490,13 @@
   }
 }
 
+/* Divider: the thin rule the live editor draws (#972). */
+.note-body hr {
+  margin: 0.5em 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
+}
+
 /* Lists */
 .note-body ul,
 .note-body ol {
@@ -1519,6 +1526,18 @@
   --atomic-editor-hl-operator: var(--code-ink-soft);
 }
 
+/* Code reads as code wherever its block stands (#972). In a list or a quote
+   the highlighter gives the text the note's own ink, which in the light theme
+   is the colour of the slab, and a quote and a callout put their own ground
+   and slant on the line. The code takes the colour it has outside them. */
+.live-editor .atomic-cm-editor .cm-line.cm-atomic-fenced-code {
+  --atomic-editor-fg: var(--hot);
+  --atomic-editor-fg-muted: var(--hot);
+  background-color: var(--code-surface);
+  color: var(--hot);
+  font-style: normal;
+}
+
 /* The note pane scrolls, not the editor, so the editor grows with its text. */
 .live-editor .cm-editor {
   height: auto;
@@ -1838,6 +1857,27 @@
   color: inherit;
   text-decoration: none;
   cursor: text;
+}
+
+/* A picture in a cell (`tablePictures.ts`): its Markdown shows while the cell
+   is being typed in. The library hides a resting cell's whole source for a
+   picture, so one with text beside the picture is brought back. */
+.live-editor
+  .cm-atomic-table-cell-source:not(:focus)
+  .live-editor-cell-picture {
+  display: none;
+}
+.live-editor
+  .cm-atomic-table
+  :is(th, td)[data-has-image]:not(:focus-within)
+  .live-editor-cell-beside-picture {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  opacity: 1;
+  pointer-events: auto;
+  white-space: pre;
 }
 
 /* An image drawn under the line that embeds it. */

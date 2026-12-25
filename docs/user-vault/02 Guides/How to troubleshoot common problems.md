@@ -24,6 +24,7 @@ Find what you are seeing in the list below and jump to its section. Each section
 - Search finds nothing, or the wrong notes: [[#Search returns nothing, or not what you expected]]
 - A saved query shows a message instead of a table: [[#A saved query shows a message instead of a table]]
 - Hatchdoor shows an empty box or an error inside a dashboard or a Home Assistant panel: [[#Hatchdoor won't show inside another page]]
+- On an iPhone, the top of the app is blurred: [[#The top of the app is blurred on an iPhone]]
 
 ## Hatchdoor won't start
 
@@ -296,6 +297,12 @@ Hatchdoor refuses to be shown inside a frame on another page, such as a dashboar
 The reason is a trick called clickjacking. A malicious page can load your Hatchdoor in an invisible frame and line up its buttons under something you think you are clicking, so you change or delete notes without seeing it. That works best on an instance with no web token, such as one reached on `127.0.0.1`, which a page in your own browser can reach too. Every answer Hatchdoor sends now carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, which tell the browser never to draw it inside another page.
 
 Fix: open Hatchdoor in its own tab or window, or make the dashboard tile a link instead of an embedded frame. On a phone or tablet, installing it as an app from the browser menu gives it its own window.
+
+## The top of the app is blurred on an iPhone
+
+When Hatchdoor is opened from the Home Screen, the orange line and the top of the bar under it look smeared, while the same page in Safari is sharp. This is a fault in iOS 27 before version 27.3: iOS draws a blur behind the clock, and it reached too far down over the app.
+
+Fix: update the iPhone to iOS 27.3 or later, in **Settings > General > Software Update**. You don't need to change anything in Hatchdoor or add it to the Home Screen again.
 
 ---
 

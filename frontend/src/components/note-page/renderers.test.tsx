@@ -400,3 +400,54 @@ describe("task lists in the reading view (#852)", () => {
     expect(open).toBeDisabled();
   });
 });
+
+describe("the number a list starts at (#972)", () => {
+  /** What the list's counter is set to; its first item adds one. */
+  const counters = (container: HTMLElement) =>
+    Array.from(
+      container.querySelectorAll("ol"),
+      (list) => list.style.counterReset,
+    );
+
+  it("counts from the number the first item is written with", () => {
+    const { container } = renderMarkdown("3. three\n4. four\n");
+    expect(counters(container)).toEqual(["olc 2"]);
+    expect(container.querySelector("ol")).toHaveAttribute("start", "3");
+  });
+
+  it("counts from 0", () => {
+    const { container } = renderMarkdown("0. zero\n1. one\n");
+    expect(counters(container)).toEqual(["olc -1"]);
+  });
+
+  it("leaves a list written from 1 to the stylesheet", () => {
+    const { container } = renderMarkdown("1. one\n2. two\n");
+    expect(counters(container)).toEqual([""]);
+  });
+
+  it.each([
+    [
+      "nested lists",
+      "1. one\n\n   3. c\n\n      3. iii\n",
+      ["", "olc 2", "olc 2"],
+    ],
+    ["a quote", "> 5. five\n", ["olc 4"]],
+    ["a callout", "> [!note] Steps\n>\n> 5. five\n", ["olc 4"]],
+  ])("does so in %s", (_name, markdown, expected) => {
+    const { container } = renderMarkdown(markdown);
+    expect(counters(container)).toEqual(expected);
+  });
+
+  it("does so in the manual", () => {
+    const { container } = render(
+      <ReactMarkdown
+        components={createManualMarkdownComponents(new Map(), (_, text) => (
+          <>{text}</>
+        ))}
+      >
+        {"3. three\n"}
+      </ReactMarkdown>,
+    );
+    expect(counters(container)).toEqual(["olc 2"]);
+  });
+});

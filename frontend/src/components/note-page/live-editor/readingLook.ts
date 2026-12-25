@@ -62,9 +62,9 @@ const QUOTE_INSET = 1.4;
 /** Above and below what a quote holds. */
 const QUOTE_PADDING = 0.2;
 const QUOTE_BAR_PX = 2;
-/** A divider's line is this much taller than the 2px rule Reading draws, half
+/** A divider's line is this much taller than the 1px rule Reading draws, half
  * of it on each side, to leave its `---` something to be clicked on. */
-const RULE_SPARE_PX = 12;
+const RULE_SPARE_PX = 13;
 
 /** Drawn by a widget or a layer of its own, and left alone here. */
 const EMBED_OR_FORMULA = /!\[|^\s*\$\$/;
@@ -224,14 +224,15 @@ class Layout {
       const line = this.line(number);
       line.classes.push("live-editor-quote");
       // The outer quote runs last and would draw over the inner one's bars.
-      if (!line.style.some((rule) => rule.startsWith("background:"))) {
+      // Not the `background` shorthand, which would take a code block's slab.
+      if (!line.style.some((rule) => rule.startsWith("background-image:"))) {
         line.style.push(
-          `background: ${bars
-            .map(
-              (at) =>
-                `linear-gradient(var(--hot), var(--hot)) ${at} 0 / ${QUOTE_BAR_PX}px 100% no-repeat`,
-            )
+          `background-image: ${bars
+            .map(() => "linear-gradient(var(--hot), var(--hot))")
             .join(", ")}`,
+          `background-position: ${bars.map((at) => `${at} 0`).join(", ")}`,
+          `background-size: ${QUOTE_BAR_PX}px 100%`,
+          "background-repeat: no-repeat",
         );
       }
     }

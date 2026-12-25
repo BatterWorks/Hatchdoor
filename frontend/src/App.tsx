@@ -377,6 +377,10 @@ function VaultWorkspace({
     new Map<string, { top: number; place: NotePlace | null }>(),
   );
   const notePlaceRef = useRef<NotePlaceHandle | null>(null);
+  // The entries whose search has gone to its first match. The note page fills
+  // it, and comes and goes itself (#972).
+  const landedEntriesRef = useRef(new Set<string>());
+  const lastEntryRef = useRef({ key: location.key, path: location.pathname });
   const returningRef = useRef(false);
   const navigationType = useNavigationType();
   // Layout effects, so that an entry is let go of in the commit that leaves it:
@@ -389,6 +393,20 @@ function VaultWorkspace({
     }
     const entry = location.key;
     const positions = paneScrollByEntryRef.current;
+    // A new entry in the same note, as for a search result in it, starts where
+    // the pane already is, and may never scroll it. The entry before it is at
+    // the top when it never did (#972).
+    const last = lastEntryRef.current;
+    if (
+      navigationType !== "POP" &&
+      last.key !== entry &&
+      last.path === location.pathname
+    ) {
+      const kept = positions.get(last.key) ?? { top: 0, place: null };
+      positions.set(last.key, kept);
+      positions.set(entry, kept);
+    }
+    lastEntryRef.current = { key: entry, path: location.pathname };
     let frame = 0;
     const remember = () => {
       // The page is short while a note loads, which scrolls the pane too.
@@ -411,12 +429,17 @@ function VaultWorkspace({
       cancelAnimationFrame(frame);
       pane.removeEventListener("scroll", remember);
     };
-  }, [location.key]);
+  }, [location.key, location.pathname, navigationType]);
   useLayoutEffect(() => {
     const pane = notePaneRef.current;
     const saved = paneScrollByEntryRef.current.get(location.key);
     // A heading in the address has its own jump, which wins.
-    if (navigationType !== "POP" || !pane || !saved?.top || location.hash) {
+    if (navigationType !== "POP" || !pane || !saved || location.hash) {
+      return;
+    }
+    if (saved.top === 0) {
+      // Another note opens there. The same one stays where the pane is.
+      pane.scrollTop = 0;
       return;
     }
     const { top: target, place } = saved;
@@ -1363,6 +1386,7 @@ function VaultWorkspace({
                     noteCandidates={noteCandidates}
                     vaults={vaults}
                     placeRef={notePlaceRef}
+                    landedEntriesRef={landedEntriesRef}
                   />
                 )
               }

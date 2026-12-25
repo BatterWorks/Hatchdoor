@@ -615,18 +615,49 @@
 
 /* The editor's floating parts have orders of their own: the keyboard bar 55,
    the find bar 300 and the selection toolbar 500, the last two set by
-   CodeMirror. They stood over the two sheets, and over the theme menu and the
-   note menu, which count at the top bar's 40, so a tap beside one of the four
-   could press "Replace all" (#856, #888). While one of them is open those
-   orders count only inside the editor, which then lies under the backdrop
-   whole. Search and the dialogs are named too: a press on one of them closes
-   a menu left open under it, and without its own mention here the find bar
-   would come back on top in the middle of that press. */
-@media (max-width: 920px) {
-  body:has(.scope-sheet-backdrop, .search-overlay, .modal-backdrop)
-    .live-editor {
-    isolation: isolate;
-  }
+   CodeMirror. They stood over whatever opened over the note, so a press on
+   Search or beside a sheet could reach "Replace all" (#856, #888, #972).
+   While something is open those orders count only inside the editor, which
+   then lies whole under it. Search and the dialogs are named beside the
+   menus because a press on one of them closes a menu left open under it, and
+   without its own mention the find bar would come back on top in the middle of
+   that press. */
+body:has(
+    .scope-sheet-backdrop,
+    .drawer-backdrop,
+    .search-overlay,
+    .modal-backdrop,
+    .topbar-menu[data-open="true"]
+  )
+  .live-editor {
+  isolation: isolate;
+}
+
+/* Help at desktop size leaves the note in use beside it, so what the editor
+   floats stays over the rest of the page (20) and goes under Help (50) and the
+   top bar (40). The keyboard bar is outside the host and keeps its order. */
+body:has(.help-panel) .live-editor-host {
+  position: relative;
+  z-index: 20;
+}
+
+/* The menu of a table's cell hangs from the page's body, at 1000 in the
+   editor library, so the two rules above do not reach it. It goes under the
+   lowest thing that can open over the note, the drawer's backdrop (20), and
+   under Help it stays over the editor's 20. */
+body:has(.help-panel) > .cm-atomic-table-menu {
+  z-index: 39;
+}
+
+body:has(
+    .scope-sheet-backdrop,
+    .drawer-backdrop,
+    .search-overlay,
+    .modal-backdrop,
+    .topbar-menu[data-open="true"]
+  )
+  > .cm-atomic-table-menu {
+  z-index: 19;
 }
 
 /* A swipe on it moves nothing: without a list under the finger, the browser

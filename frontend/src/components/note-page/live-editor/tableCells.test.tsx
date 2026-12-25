@@ -326,3 +326,181 @@ describe("typing in a table (#852)", () => {
     expect(aligned).toEqual(["", "right", "center"]);
   });
 });
+
+/** Choose an action from the menu of a cell. */
+async function choose(cell: HTMLElement, action: string) {
+  await act(async () => {
+    fireEvent.contextMenu(cell);
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: action }));
+  });
+}
+
+describe("a table's menu (#971)", () => {
+  const rows = {
+    header: "| Name | Amount |  Note  |",
+    dashes: "|:-----|-------:|:------:|",
+    one: "| one  |   10   | a\\*b   |",
+    two: "| two  |   20   |        |",
+  };
+  const table = (...lines: string[]) =>
+    ["Before.", "", ...lines, "", "After.", ""].join("\n");
+
+  it.each([
+    [
+      "Insert row above",
+      [rows.header, rows.dashes, "|  |  |  |", rows.one, rows.two],
+    ],
+    [
+      "Insert row below",
+      [rows.header, rows.dashes, rows.one, "|  |  |  |", rows.two],
+    ],
+    ["Delete row", [rows.header, rows.dashes, rows.two]],
+    [
+      "Insert column left",
+      [
+        "| Name |  | Amount |  Note  |",
+        "|:-----| --- |-------:|:------:|",
+        "| one  |  |   10   | a\\*b   |",
+        "| two  |  |   20   |        |",
+      ],
+    ],
+    [
+      "Insert column right",
+      [
+        "| Name | Amount |  |  Note  |",
+        "|:-----|-------:| --- |:------:|",
+        "| one  |   10   |  | a\\*b   |",
+        "| two  |   20   |  |        |",
+      ],
+    ],
+    [
+      "Delete column",
+      [
+        "| Name |  Note  |",
+        "|:-----|:------:|",
+        "| one  | a\\*b   |",
+        "| two  |        |",
+      ],
+    ],
+  ])("%s changes that alone", async (action, expected) => {
+    const { cell, text } = await mount(TABLE);
+    await choose(cell(4), action);
+    expect(text()).toBe(table(...expected));
+    expect(screen.queryByRole("button", { name: action })).toBeNull();
+  });
+
+  it("undoes an action in one step", async () => {
+    const { view, cell, text } = await mount(TABLE);
+    await choose(cell(4), "Delete column");
+    await act(async () => {
+      undo(view);
+    });
+    expect(text()).toBe(TABLE);
+  });
+
+  it.each([
+    // Between two empty columns, the text does not say which one is new.
+    [
+      "Insert column left",
+      1,
+      "|  |  |\n|:-|-:|\n",
+      "|  |  |  |\n|:-| --- |-:|\n",
+    ],
+    [
+      "Insert column right",
+      0,
+      "|  |  |\n|:-|-:|\n",
+      "|  |  |  |\n|:-| --- |-:|\n",
+    ],
+    ["Delete column", 1, "|  |  |\n|:-|-:|\n", "|  |\n|:-|\n"],
+    ["Insert column left", 0, "a | b\n-:|---\n", "|  |a | b\n| --- |-:|---\n"],
+    [
+      "Insert column right",
+      1,
+      "a | b\n-:|---\n",
+      "a | b |  |\n-:|--- | --- |\n",
+    ],
+    // One column left is a table only with its pipes.
+    ["Delete column", 1, "a | b\n-:|---\n", "| a |\n| -: |\n"],
+    ["Delete column", 0, "a | b\n-:|---\n", "| b |\n| --- |\n"],
+    // What was a cell must not become a list.
+    [
+      "Delete column",
+      0,
+      "a | b | c\n-|-|-\nd | - e | f\n",
+      "b | c\n-|-\n| - e | f |\n",
+    ],
+    // A row shorter or longer than its header.
+    [
+      "Delete column",
+      1,
+      "| a | b |\n|-:|-|\n| c |\n| d | e | f |\n",
+      "| a |\n|-:|\n| c |\n| d | f |\n",
+    ],
+    [
+      "Insert column right",
+      1,
+      "| a | b |\n|-:|-|\n| c |\n| d | e | f |\n",
+      "| a | b |  |\n|-:|-| --- |\n| c |\n| d | e |  | f |\n",
+    ],
+    ["Delete column", 0, "| a | b |\n|-|-:|\n| c |\n", "| b |\n|-:|\n|  |\n"],
+    ["Delete row", 2, "| a | b |\n|-|-:|\n| c |", "| a | b |\n|-|-:|"],
+  ])("%s on cell %i of %j", async (action, index, source, expected) => {
+    const { cell, text } = await mount(source);
+    await choose(cell(index), action);
+    expect(text()).toBe(expected);
+  });
+
+  it("keeps the last column, and then adds a row as asked", async () => {
+    const { cell, text } = await mount("| a |\n|--:|\n| b |\n");
+    await choose(cell(1), "Delete column");
+    expect(text()).toBe("| a |\n|--:|\n| b |\n");
+    await act(async () => {
+      cell(1).focus();
+      fireEvent.keyDown(cell(1), { key: "Enter" });
+    });
+    expect(text()).toBe("| a |\n|--:|\n| b |\n|  |\n");
+  });
+});
+
+describe("a click on a Markdown link in a cell (#971)", () => {
+  const LINKED =
+    "See [web](https://a.example).\n\n| a |\n| - |\n| [site](https://b.example) |\n";
+
+  /** Press on the last pixels of a link's text, which end at x = 100. */
+  function pressEnd(link: HTMLElement) {
+    link.style.fontSize = "16px";
+    const rects = [new DOMRect(78, 0, 22, 20)];
+    link.getClientRects = () => rects as unknown as DOMRectList;
+    return fireEvent.pointerDown(link, { button: 0, clientX: 98, clientY: 10 });
+  }
+
+  it("places the caret at the end of the text too", async () => {
+    const { cell } = await mount(LINKED);
+    // `false` is a press the browser places no caret for.
+    expect(
+      pressEnd(cell(1).querySelector<HTMLElement>(".cm-atomic-link")!),
+    ).toBe(true);
+  });
+
+  it("opens from the arrow", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const { cell } = await mount(LINKED);
+    const arrow = cell(1).querySelector(".cm-atomic-link-icon")!;
+    expect(fireEvent.pointerDown(arrow, { button: 0 })).toBe(false);
+    fireEvent.click(arrow);
+    expect(open.mock.calls.map(([url]) => url)).toEqual(["https://b.example"]);
+    open.mockRestore();
+  });
+
+  it("leaves a link in a paragraph as it was", async () => {
+    const { view } = await mount(LINKED);
+    const link = view.contentDOM.querySelector<HTMLElement>(
+      ".cm-line .cm-atomic-link",
+    )!;
+    // The arrow is part of the text's element there.
+    expect(pressEnd(link)).toBe(false);
+  });
+});

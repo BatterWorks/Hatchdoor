@@ -27,7 +27,7 @@ On a Mac, press `Cmd` wherever this page says `Ctrl`.
 | `Ctrl+F` | Opens the find bar above the note |
 | `Escape` | Leaves the editor, which saves what you typed |
 
-Select a word or a phrase and a small toolbar appears over it with bold, italic, strikethrough, code, highlight and link. Three more buttons at its end turn the line you are on into a heading, a bullet or a to-do, and back again on a second press. A selection that runs over more than one line shows no toolbar; the keys above still work on it.
+Select a word or a phrase and a small toolbar appears over it, or under it at the top of the page, with bold, italic, strikethrough, code, highlight and link. Three more buttons at its end turn the line you are on into a heading, a bullet or a to-do, and back again on a second press. A selection that runs over more than one line shows no toolbar; the keys above still work on it.
 
 The highlight button writes a plain highlight. To colour one, type one of Obsidian's colour emoji, such as 🔴, straight after the opening `==`: the highlight takes that colour and the emoji shows only while your caret is on its line. [[Supported Markdown reference#Inline formatting]] lists the six.
 
@@ -40,6 +40,8 @@ Type `[[` and part of a note's title to link to it. Pick one with the arrow keys
 A link to a note that does not exist yet is red with a dashed underline, as it is in the Reading view. Open it the same way and the **New note** dialog comes up with the name and folder filled in from the link. **Create and open** makes the note and opens it; **Cancel** leaves your caret and your place where they were. In the Reading view, click the link, or move to it with `Tab` and press `Enter`.
 
 The icon at the end of a link to a website opens web addresses (`http` or `https`) and email addresses (`mailto`) only. Other address types do nothing. A Markdown link to a file or to a heading has no arrow: open it from the Reading view.
+
+In a table, click a cell to type in it. `Tab` or `Enter` goes to the next cell, and in the last cell adds a row. Right-click a cell for a menu that adds or removes a row or a column. The columns keep the alignment they are written with, and the rows you do not touch stay as they are. A picture in a cell shows under the cell's text, and its Markdown shows while you type in the cell. The menu and the added row do not work yet in a table inside a quote or a list.
 
 Paste or drop an image or another attachment into the editor and Hatchdoor uploads it and writes the embed on a line of its own, beside your caret or where you dropped it. Images show under the line that embeds them. [[How to import and work with attachments]] covers where files land.
 

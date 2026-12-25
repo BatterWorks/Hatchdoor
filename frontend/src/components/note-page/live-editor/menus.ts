@@ -252,8 +252,8 @@ function selectionTooltip(state: EditorState): Tooltip | null {
   return {
     pos: range.from,
     end: range.to,
+    // Under the line where there is no room for it over it (#972).
     above: true,
-    strictSide: true,
     arrow: false,
     create: (view) => {
       const dom = document.createElement("div");

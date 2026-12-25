@@ -10,7 +10,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import { LiveEditor } from "./LiveEditor";
 
-async function mount(cell: string) {
+type ResolveNote = (
+  target: string,
+) => Promise<{ label: string; missing: boolean } | null>;
+
+async function mount(
+  cell: string,
+  resolveNote: ResolveNote = async (target) =>
+    target === "Nowhere" ? null : { label: target, missing: false },
+) {
   const onOpenNote = vi.fn();
   render(
     <MemoryRouter>
@@ -21,9 +29,7 @@ async function mount(cell: string) {
         noteCandidates={[]}
         formatNoteLink={(note) => `[[${note.title}]]`}
         onOpenNote={onOpenNote}
-        resolveNote={async (target) =>
-          target === "Nowhere" ? null : { label: target, missing: false }
-        }
+        resolveNote={resolveNote}
         resolveAssetSrc={(raw) => `/assets/${raw}`}
         onChange={vi.fn()}
         onCommit={vi.fn()}
@@ -89,6 +95,41 @@ describe("a wikilink in a table cell of the live editor (#852)", () => {
     expect(fireEvent.mouseDown(link()!)).toBe(true);
     fireEvent.click(link()!);
     expect(onOpenNote).not.toHaveBeenCalled();
+  });
+
+  it("opens its note while the caret is in the text around the table", async () => {
+    const { onOpenNote, link } = await mount("[[Runbook]]");
+    const content = screen.getByRole("textbox", { name: "Note body" });
+    act(() => content.focus());
+    expect(content).toHaveFocus();
+    expect(fireEvent.mouseDown(link()!)).toBe(false);
+    fireEvent.click(link()!);
+    expect(onOpenNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens its note while the caret is in another cell", async () => {
+    const { onOpenNote, link } = await mount("[[Runbook]]");
+    const other = document.querySelector<HTMLElement>(
+      ".cm-atomic-table-cell-source",
+    )!;
+    other.tabIndex = 0;
+    act(() => other.focus());
+    fireEvent.click(link()!);
+    expect(onOpenNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an archived note's path while the caret is in the text", async () => {
+    let answer!: (note: { label: string; missing: boolean }) => void;
+    const { source } = await mount(
+      "[[Archive/Old]]",
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    act(() => screen.getByRole("textbox", { name: "Note body" }).focus());
+    await act(async () => answer({ label: "Archive/Old", missing: false }));
+    expect(shown(source)).toBe("Archive/Old");
   });
 
   it("opens the note a link names after it was typed in", async () => {

@@ -100,6 +100,25 @@ function createSharedMarkdownComponents(
         </ListItem>
       );
     },
+    // The stylesheet draws an item's number from its own counter, which starts
+    // at 0 whatever `start` says: this sets it to the number before the one
+    // the list is written from (#972).
+    ol(props: { children?: ReactNode; className?: string; start?: number }) {
+      const { children, className, start } = props;
+      return (
+        <ol
+          className={className}
+          start={start}
+          style={
+            start === undefined
+              ? undefined
+              : { counterReset: `olc ${start - 1}` }
+          }
+        >
+          {children}
+        </ol>
+      );
+    },
     blockquote(props: { children?: ReactNode; id?: string }) {
       return (
         <CalloutOrQuote id={blockAnchor(props.id)}>
