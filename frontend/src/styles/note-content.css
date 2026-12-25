@@ -1840,6 +1840,27 @@
   cursor: text;
 }
 
+/* A picture in a cell (`tablePictures.ts`): its Markdown shows while the cell
+   is being typed in. The library hides a resting cell's whole source for a
+   picture, so one with text beside the picture is brought back. */
+.live-editor
+  .cm-atomic-table-cell-source:not(:focus)
+  .live-editor-cell-picture {
+  display: none;
+}
+.live-editor
+  .cm-atomic-table
+  :is(th, td)[data-has-image]:not(:focus-within)
+  .live-editor-cell-beside-picture {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  opacity: 1;
+  pointer-events: auto;
+  white-space: pre;
+}
+
 /* An image drawn under the line that embeds it. */
 .live-editor-image {
   margin: 0.6rem 0 1rem;

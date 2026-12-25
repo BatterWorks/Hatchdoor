@@ -7,13 +7,17 @@
 // changes nothing in a cell, so it cannot move the caret, cut a drawn link in
 // two or end up in what the cell is read back as. A browser without the API
 // shows the table with no marks.
+//
+// Stepping to a match scrolls to what is drawn for it too (`centreTableHit`,
+// #971).
 
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 
-import { currentSearch } from "./searchHighlight";
+import { paneOf } from "./place";
+import { currentSearch, type SearchHit } from "./searchHighlight";
 import { CELL_SOURCE, cellsIn, drawnParts, drawnTables } from "./tableCells";
-import { LINK_CLASS, LINK_TEXT_CLASS, rangeIn } from "./tableLinks";
+import { isTypedIn, LINK_CLASS, LINK_TEXT_CLASS, rangeIn } from "./tableLinks";
 
 /** The names `note-content.css` styles. */
 const HIT = "table-search-hit";
@@ -32,6 +36,12 @@ function highlightFor(name: HitName): Highlight {
   return highlight;
 }
 
+/** What a reader does that ends the hold on a match. */
+const READER_ACTS = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+
+/** What ends the hold each editor has on a match, if it has one. */
+const holds = new WeakMap<EditorView, () => void>();
+
 const MARKDOWN_LINK = "cm-atomic-link-wrap";
 
 /** Whether a link in a cell shows as written: a Markdown link while the caret
@@ -39,7 +49,7 @@ const MARKDOWN_LINK = "cm-atomic-link-wrap";
 const isRaw = (link: Element) =>
   link.classList.contains(MARKDOWN_LINK)
     ? link.classList.contains("active")
-    : link.closest(CELL_SOURCE)?.matches(":focus");
+    : isTypedIn(link);
 
 /** The text of the link around `range`, when the match is in a part of the
  * link that the cell does not show. */
@@ -54,6 +64,114 @@ function linkTextFor(range: Range): Range | null {
   const whole = document.createRange();
   whole.selectNodeContents(text);
   return whole;
+}
+
+/** The cells of a row that draw what stands between two offsets of its line,
+ * and what they draw for it, none of which may show. */
+function rangesDrawnFor(
+  line: string,
+  tr: HTMLTableRowElement,
+  from: number,
+  to: number,
+): Array<{ source: HTMLElement; ranges: Range[] }> {
+  return cellsIn(line).flatMap(({ textFrom, text }, column) => {
+    const source = tr.children[column]?.querySelector<HTMLElement>(CELL_SOURCE);
+    if (!source || from >= textFrom + text.length || to <= textFrom) {
+      return [];
+    }
+    const shown = (drawnParts(text, source.textContent ?? "") ?? []).filter(
+      ({ sourceFrom, sourceTo }) =>
+        sourceFrom < to - textFrom && sourceTo > from - textFrom,
+    );
+    if (shown.length === 0) {
+      return [{ source, ranges: [] }];
+    }
+    const range = rangeIn(
+      source,
+      shown[0].drawnFrom,
+      shown[shown.length - 1].drawnTo,
+    );
+    const linkText = linkTextFor(range);
+    return [{ source, ranges: linkText ? [range, linkText] : [range] }];
+  });
+}
+
+/**
+ * Bring a match in a drawn table to the middle of the pane (#971). The editor
+ * takes a whole table for one place, so its own scrolling ends at the table's
+ * edge. Call it after asking for that. Does nothing for a match elsewhere.
+ * Pictures in the rows above load once they are near and push the match away,
+ * so it is held there for two seconds, or until the reader does something.
+ */
+export function centreTableHit(view: EditorView, hit: SearchHit): void {
+  // Asking for a place on screen has the editor do the scrolling it was asked
+  // for, which draws a table that was far away.
+  view.coordsAtPos(hit.from);
+  holds.get(view)?.();
+  const pane = paneOf(view);
+  const row = drawnTables(view)
+    .flatMap(({ rows }) => rows)
+    .find(
+      ({ line }) =>
+        hit.from >= line.from && hit.from < line.from + line.text.length,
+    );
+  if (!pane || !row) {
+    return;
+  }
+  const { line, tr } = row;
+  const wrap = tr.closest(".cm-atomic-table")!;
+  const centre = () => {
+    // Asked again each time: a link is drawn a moment after its table.
+    const [cell] = rangesDrawnFor(
+      line.text,
+      tr,
+      hit.from - line.from,
+      hit.to - line.from,
+    );
+    // A match that does not show, such as a picture's path, has no size. Its
+    // cell stands in for it, and the row for a cell the header has no column
+    // for.
+    const rect =
+      cell?.ranges
+        .map((range) => range.getBoundingClientRect())
+        .find(({ width }) => width > 0) ??
+      (cell?.source.parentElement ?? tr).getBoundingClientRect();
+    const paneRect = pane.getBoundingClientRect();
+    const drift =
+      rect.top + rect.height / 2 - (paneRect.top + paneRect.height / 2);
+    if (Math.abs(drift) > 1) {
+      pane.scrollTop += drift;
+    }
+    // A wide table scrolls sideways on its own.
+    const wrapRect = wrap.getBoundingClientRect();
+    if (rect.left < wrapRect.left || rect.right > wrapRect.right) {
+      wrap.scrollLeft +=
+        rect.left + rect.width / 2 - (wrapRect.left + wrapRect.width / 2);
+    }
+  };
+  centre();
+
+  const deadline = performance.now() + 2000;
+  let frame = 0;
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    for (const type of READER_ACTS) {
+      window.removeEventListener(type, stop, true);
+    }
+  };
+  const hold = () => {
+    if (performance.now() > deadline || !tr.isConnected) {
+      stop();
+      return;
+    }
+    centre();
+    frame = requestAnimationFrame(hold);
+  };
+  for (const type of READER_ACTS) {
+    window.addEventListener(type, stop, { capture: true, passive: true });
+  }
+  frame = requestAnimationFrame(hold);
+  holds.set(view, stop);
 }
 
 export const tableSearchHits: Extension = ViewPlugin.fromClass(
@@ -147,39 +265,11 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
       tr: HTMLTableRowElement,
       hits: Array<{ from: number; to: number; name: HitName }>,
     ) {
-      cellsIn(line).forEach(({ textFrom, text }, column) => {
-        const own = hits.filter(
-          ({ from, to }) => from < textFrom + text.length && to > textFrom,
-        );
-        const source =
-          tr.children[column]?.querySelector<HTMLElement>(CELL_SOURCE);
-        const parts =
-          own.length > 0 && source
-            ? drawnParts(text, source.textContent ?? "")
-            : null;
-        if (!source || !parts) {
-          return;
+      for (const { from, to, name } of hits) {
+        for (const { ranges } of rangesDrawnFor(line, tr, from, to)) {
+          ranges.forEach((range) => this.mark(name, range));
         }
-        for (const { from, to, name } of own) {
-          const shown = parts.filter(
-            ({ sourceFrom, sourceTo }) =>
-              sourceFrom < to - textFrom && sourceTo > from - textFrom,
-          );
-          if (shown.length === 0) {
-            continue;
-          }
-          const range = rangeIn(
-            source,
-            shown[0].drawnFrom,
-            shown[shown.length - 1].drawnTo,
-          );
-          this.mark(name, range);
-          const linkText = linkTextFor(range);
-          if (linkText) {
-            this.mark(name, linkText);
-          }
-        }
-      });
+      }
     }
 
     mark(name: HitName, range: Range) {

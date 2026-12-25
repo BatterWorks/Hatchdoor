@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { undo } from "@codemirror/commands";
+import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EditorView } from "@codemirror/view";
 
-import { LiveEditor } from "./LiveEditor";
+import { LiveEditor, type LiveEditorHandle } from "./LiveEditor";
 
 // jsdom has no CSS Custom Highlight API. The registry is a map of sets of
 // ranges, which is all a test needs to read back what would be painted.
@@ -46,11 +47,14 @@ const TABLE = [
   "",
 ].join("\n");
 
+const handle = createRef<LiveEditorHandle>();
+
 async function mount(value: string, searchQuery = "quokka", currentHit = 0) {
   const onChange = vi.fn();
   const element = (query: string, hit: number) => (
     <MemoryRouter>
       <LiveEditor
+        ref={handle}
         value={value}
         searchQuery={query}
         currentHit={hit}
@@ -150,6 +154,7 @@ describe("a search match in a table cell of the live editor (#885)", () => {
       ["Quokka", "the animal"],
     ],
     ["a wikilink to a note", "[[Quokka Target]]", ["Quokka"]],
+    ["a word beside a picture", "a quokka ![x](pic.png)", ["quokka"]],
     ["a word after an escape", "\\*\\_ quokka", ["quokka"]],
     ["a word after two spaces", "a  b  quokka", ["quokka"]],
   ])("marks %s", async (_name, written, expected) => {
@@ -228,5 +233,162 @@ describe("a search match in a table cell of the live editor (#885)", () => {
     } finally {
       process.off("uncaughtException", onError);
     }
+  });
+});
+
+describe("stepping to a match in a table (#971)", () => {
+  const ROW = 40;
+  /** The table starts this far down the page. */
+  let tableTop = 1000;
+  const PANE_HEIGHT = 600;
+
+  // jsdom lays nothing out. Rows of 40px and characters of 10px stand in for
+  // it, in a pane and a table that scroll.
+  function layOut() {
+    const pane = document.createElement("div");
+    pane.className = "note-pane";
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 300, PANE_HEIGHT);
+    const rectOf = (node: Node, from: number, to: number) => {
+      const element = node instanceof Element ? node : node.parentElement!;
+      const tr = element.closest("tr");
+      const wrap = element.closest<HTMLElement>(".cm-atomic-table");
+      if (!tr || !wrap) {
+        return new DOMRect(0, tableTop - pane.scrollTop, 300, 20);
+      }
+      const row = [...wrap.querySelectorAll("tr")].indexOf(tr);
+      return new DOMRect(
+        from * 10 - wrap.scrollLeft,
+        tableTop + row * ROW - pane.scrollTop,
+        (to - from) * 10,
+        ROW,
+      );
+    };
+    const rects = [
+      vi
+        .spyOn(Element.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: Element) {
+          return this.classList.contains("cm-atomic-table")
+            ? new DOMRect(0, tableTop - pane.scrollTop, 300, 5000)
+            : rectOf(this, 0, 1);
+        }),
+      vi
+        .spyOn(Range.prototype, "getBoundingClientRect")
+        .mockImplementation(function (this: Range) {
+          return rectOf(this.startContainer, this.startOffset, this.endOffset);
+        }),
+    ];
+    return {
+      pane,
+      middleOf: (row: number) =>
+        tableTop + row * ROW + ROW / 2 - PANE_HEIGHT / 2,
+      restore: () => rects.forEach((rect) => rect.mockRestore()),
+    };
+  }
+
+  const rows = (written: Record<number, string>) =>
+    [
+      "Text.",
+      "",
+      "| a |",
+      "| - |",
+      ...Array.from(
+        { length: 120 },
+        (_, index) => `| ${written[index + 1] ?? "row"} |`,
+      ),
+      "",
+      "Last quokka.",
+      "",
+    ].join("\n");
+
+  async function step(
+    value: string,
+    hit: number,
+    then?: (pane: HTMLElement) => Promise<void>,
+  ) {
+    const { view } = await mount(value);
+    const layout = layOut();
+    try {
+      // Inside a pane, as the note page has it.
+      view.dom.parentElement!.replaceWith(layout.pane);
+      layout.pane.append(view.dom);
+      await act(async () => handle.current!.scrollToHit(hit));
+      await then?.(layout.pane);
+      return {
+        top: layout.pane.scrollTop,
+        left: view.contentDOM.querySelector(".cm-atomic-table")!.scrollLeft,
+        middleOf: layout.middleOf,
+      };
+    } finally {
+      layout.restore();
+      tableTop = 1000;
+    }
+  }
+
+  it("brings its row to the middle of the pane", async () => {
+    const value = rows({ 5: "quokka", 110: "quokka" });
+    const first = await step(value, 0);
+    expect(first.top).toBe(first.middleOf(5));
+  });
+
+  it("goes on to one much further down", async () => {
+    const value = rows({ 5: "quokka", 110: "quokka" });
+    const second = await step(value, 1);
+    expect(second.top).toBe(second.middleOf(110));
+  });
+
+  it("brings a match at the end of a long cell into view", async () => {
+    const { left } = await step(rows({ 7: `${"x".repeat(100)} quokka` }), 0);
+    // The table shows 300px, and the match runs from 1010 to 1070.
+    expect(left).toBeGreaterThanOrEqual(1070 - 300);
+    expect(left).toBeLessThanOrEqual(1010);
+  });
+
+  const frames = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+  it("stays there while pictures above it load, until the reader scrolls", async () => {
+    const { top } = await step(rows({ 5: "quokka" }), 0, async (pane) => {
+      tableTop += 300;
+      await frames();
+      expect(pane.scrollTop).toBe(920 + 300);
+      fireEvent.wheel(pane);
+      tableTop += 300;
+      await frames();
+    });
+    expect(top).toBe(920 + 300);
+  });
+
+  it("follows a match in a link that is drawn after its table", async () => {
+    const value = rows({ 5: `[[${"x".repeat(100)} quokka]]` });
+    const { left } = await step(value, 0, async (pane) => {
+      const cell = pane.querySelectorAll(".cm-atomic-table-cell-source")[5];
+      expect(cell.querySelector(".live-editor-cell-link-text")).not.toBeNull();
+      await act(async () => {
+        // The widget draws the cell anew, and the link is drawn after it.
+        const drawn = cell.textContent;
+        cell.textContent = drawn;
+        pane.querySelector(".cm-atomic-table")!.scrollLeft = 0;
+        await frames();
+      });
+      expect(cell.querySelector(".live-editor-cell-link-text")).not.toBeNull();
+    });
+    expect(left).toBeGreaterThanOrEqual(1070 - 300);
+    expect(left).toBeLessThanOrEqual(1010);
+  });
+
+  it("lets go of one match for the next", async () => {
+    const value = rows({ 5: "quokka" });
+    const { top } = await step(value, 0, async (pane) => {
+      // The paragraph under the table, with no key or button in between.
+      await act(async () => handle.current!.scrollToHit(1));
+      pane.scrollTop = 0;
+      await frames();
+    });
+    expect(top).toBe(0);
+  });
+
+  it("does not need the highlight API", async () => {
+    vi.stubGlobal("CSS", {});
+    const { top, middleOf } = await step(rows({ 5: "quokka" }), 0);
+    expect(top).toBe(middleOf(5));
   });
 });
