@@ -120,8 +120,8 @@ pub struct VaultUndoDeleteRequest {
 pub struct VaultWriteCapabilitiesResponse {
     pub vault_id: VaultId,
     pub enabled: bool,
-    /// Whether this Vault's filesystem can commit a conditional write as one
-    /// atomic exchange. `false` means writes work but through the weaker
+    /// Whether this Vault's filesystem can commit a save as one atomic
+    /// exchange. It does not speak for moves, which lose theirs on FAT (#911). `false` means writes work but through the weaker
     /// check-then-rename path; `null` means the filesystem could not be asked
     /// at all. It answers for the filesystem, not for the Vault's
     /// permissions (#345).

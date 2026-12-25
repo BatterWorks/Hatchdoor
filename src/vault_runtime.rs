@@ -861,7 +861,8 @@ fn resolved_vault_root(stored: PathBuf) -> PathBuf {
 }
 
 /// Say once, when a Vault's runtime is established, that its filesystem cannot
-/// commit a write as one atomic exchange.
+/// commit every write as one atomic exchange: none of them, or on FAT only the
+/// moves (#911).
 ///
 /// A Vault there is still writable, through the check-then-rename path the
 /// write layer falls back to, so this is not an error and does not stop
@@ -875,7 +876,18 @@ fn report_compare_and_swap_support(vault_id: VaultId, vault_path: &Path) -> bool
     use crate::rename_flags::{FlagSupport, RenameFlag, support};
 
     if support(vault_path, RenameFlag::Exchange) != FlagSupport::Unsupported {
-        return false;
+        if support(vault_path, RenameFlag::ExchangeWithFolder) != FlagSupport::Unsupported {
+            return false;
+        }
+        warn!(
+            vault_id = %vault_id,
+            path = %vault_path.display(),
+            "this Vault's filesystem lists a file wrongly after swapping it with a folder, as \
+             FAT does; a rename, move, archive or delete falls back to a non-atomic \
+             check-then-rename and is not protected against a note being changed outside \
+             Hatchdoor at that moment, while saves keep their compare-and-swap"
+        );
+        return true;
     }
     warn!(
         vault_id = %vault_id,

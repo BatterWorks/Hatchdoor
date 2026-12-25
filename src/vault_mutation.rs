@@ -95,8 +95,8 @@ impl NoteWriteOutcome {
 pub struct WriteCapabilities {
     pub mutate_capable: bool,
     pub vault_writable: bool,
-    /// Whether this Vault's filesystem can commit a conditional write as one
-    /// atomic exchange. `Some(false)` means writes still work but through the
+    /// Whether this Vault's filesystem can commit a save as one atomic
+    /// exchange. It does not speak for moves, which lose theirs on FAT (#911). `Some(false)` means writes still work but through the
     /// weaker check-then-rename path, which an editor outside Hatchdoor can
     /// race (ADR-26).
     ///

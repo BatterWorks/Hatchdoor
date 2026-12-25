@@ -979,13 +979,18 @@ checks.
 
 **Public contract:** `RenameFlag`, `FlagSupport`, `support`,
 `flag_unavailable`, `rename_flagged_at`, `rename_flagged_paths`, and the
-test-only `force_unsupported_for_tests`.
+test-only `force_unsupported_for_tests` and
+`force_misreported_folder_exchange_for_tests`.
 `support` answers whether one `renameat2` flag works on the filesystem holding
 a directory, by performing the real operation on dot-prefixed scratch names
 there and caching the verdict per filesystem. `flag_unavailable` is the
 question a failed flagged rename asks: it combines the errno with that probe,
 so misuse of the syscall stays an error while a filesystem that does not
-implement the flag earns a fallback.
+implement the flag earns a fallback. `RenameFlag::ExchangeWithFolder` is
+`RENAME_EXCHANGE` between a file and a folder, supported only where the folder
+listing is right afterwards. FAT performs that swap and then lists it wrongly
+without an error, so a caller asks `support` before swapping and swaps only on
+`Supported`, never on `Undetermined` (#911).
 
 **Consumed dependencies:** `libc` and the local filesystem only. Nothing here
 knows about Vaults, notes, or Git.
@@ -1997,7 +2002,9 @@ write API/types, and configuration for archive or upload limits.
   committed before the check (ADR-26). The fallback keeps every error code and
   message shape, and loses only atomicity against a writer outside Hatchdoor.
   Which path runs is decided by the rename-flag probe, never by a bare
-  `EINVAL`. An undo that succeeds reports the
+  `EINVAL`. A move also takes the fallback where swapping a file with its
+  reservation folder leaves a wrong folder listing, as on FAT, while saves
+  there keep the swap (#911). An undo that succeeds reports the
   original failure; one that cannot run leaves the write committed and
   unverified, and reports `recovery_required` rather than a plain failure, so
   no caller is told a write did not land when it did. A `recovery_required`
@@ -2633,7 +2640,8 @@ It also answers `write_capabilities`, which deliberately does *not* gate on muta
 a Vault that refuses writes has to answer that question rather than fail it.
 `WriteCapabilities` carries three answers, not two: `mutate_capable`,
 `vault_writable`, and `atomic_compare_and_swap`, which reports whether the
-Vault's filesystem can commit a conditional write in one step. That third one
+Vault's filesystem can commit a save in one step. It does not speak for moves,
+which lose theirs on FAT while saves keep it (#911). That third one
 answers for the filesystem rather than for the Vault's permissions, so it is
 `None` only where the filesystem could not be asked and is never `Some(false)`
 for a Vault that is merely read-only (ADR-26, #345). An I/O write failure and
