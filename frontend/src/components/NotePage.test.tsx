@@ -2347,6 +2347,8 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
     await waitFor(() =>
       expect(disk.home.content).toBe("First paragraph, saved inline."),
     );
+    // The page hears of the save a moment after the server has it.
+    await screen.findByText(/^Saved /);
 
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     const textarea = (await screen.findByRole(

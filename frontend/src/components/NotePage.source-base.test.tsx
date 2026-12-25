@@ -149,6 +149,8 @@ function open(entry = "/v/v/n/plan") {
 
 const wait = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)));
 const settle = () => wait(30);
+/** The page knows its save landed, which is a moment after the server has it. */
+const heardOfSave = () => screen.findByText(/^Saved /);
 /** Past the pause after which the page writes a draft. */
 const draftPause = () => wait(800);
 
@@ -374,7 +376,7 @@ describe("Source and the page's own saves (#990)", () => {
       const { router } = open();
       await type("Mine.\n");
       await waitFor(() => expect(server.content).toBe("Mine.\n"));
-      await settle();
+      await heardOfSave();
       if (view === "Source") {
         press("Source");
         write("More.\n");
@@ -453,7 +455,7 @@ describe("Source and the page's own saves (#990)", () => {
     open();
     await type("Mine.\n");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
-    await settle();
+    await heardOfSave();
     press("Source");
     write("More.\n");
     press("Save");
@@ -469,7 +471,7 @@ describe("Source and the page's own saves (#990)", () => {
     const { router } = open();
     await type("Mine.\n");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
-    await settle();
+    await heardOfSave();
     const release = hold(server);
     await type("Newer.\n");
     await type("Mine.\n");
@@ -488,7 +490,7 @@ describe("Source and the page's own saves (#990)", () => {
     const { bump } = open();
     await type("Mine.\n");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
-    await settle();
+    await heardOfSave();
     press("Source");
     server.content = "Theirs.\n";
     server.hash = "theirs";
@@ -511,7 +513,7 @@ describe("Source and the page's own saves (#990)", () => {
     const { bump } = open();
     await type("Mine.");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
-    await settle();
+    await heardOfSave();
     // The page reads the note again before the draft's pause is over.
     bump(2);
     await draftPause();
@@ -541,7 +543,7 @@ describe("Source and the page's own saves (#990)", () => {
     open();
     await type("Mine.\n");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
-    await settle();
+    await heardOfSave();
     server.hash = "theirs";
     await type("Newer.\n", false);
     await draftPause();
@@ -559,7 +561,7 @@ describe("Source and the page's own saves (#990)", () => {
     const { bump } = open();
     await type("Mine.\n");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
-    await settle();
+    await heardOfSave();
     server.content = "As it was.\n";
     server.hash = "h0";
     bump(2);
@@ -577,7 +579,7 @@ describe("Source and the page's own saves (#990)", () => {
     const { bump } = open();
     await type("Mine.\n");
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
-    await settle();
+    await heardOfSave();
     server.content = "Theirs.\n";
     server.hash = "theirs";
     bump(2);
