@@ -110,54 +110,61 @@ test("the settings file stays where it was without profiles", (t) => {
   assert.equal(indexPlaces(devDir, root).settings, at("mine.json"));
 });
 
-test("a profile's first index is a copy of the newest one", async (t) => {
+test("a profile's first index is a copy of the one that holds most of its Vaults", async (t) => {
   const { DatabaseSync } = await import("node:sqlite");
   const root = scratch(t);
   const devDir = path.join(root, ".dev");
   const indexOf = (profile) =>
     path.join(devDir, "cache", profile, "hatchdoor-cache.sqlite3");
   const shared = path.join(root, "data", "cache", "hatchdoor-cache.sqlite3");
-  // As a backend that was killed leaves it: open, its rows still in the log.
-  const write = (file, name, age) => {
+  // As a backend that was killed leaves it: its rows still in the log.
+  const write = (file, pieces, secondsAgo) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const db = new DatabaseSync(file);
     t.after(() => db.close());
-    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE whose (name TEXT)");
-    db.prepare("INSERT INTO whose VALUES (?)").run(name);
-    const then = new Date(Date.now() - age * 1000);
+    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE vault_chunks (vault_id TEXT)");
+    const add = db.prepare("INSERT INTO vault_chunks VALUES (?)");
+    for (const [vault, count] of Object.entries(pieces)) {
+      for (let i = 0; i < count; i += 1) {
+        add.run(vault);
+      }
+    }
+    const then = new Date(Date.now() - secondsAgo * 1000);
     for (const part of [file, `${file}-wal`]) {
       fs.utimesSync(part, then, then);
     }
   };
-  const read = (file) => {
+  const held = (file) => {
     const db = new DatabaseSync(file, { readOnly: true });
     try {
-      return db.prepare("SELECT name FROM whose").get().name;
+      return db.prepare("SELECT count(*) AS n FROM vault_chunks").get().n;
     } finally {
       db.close();
     }
   };
+  const seed = (profile, vaults) =>
+    seedIndex({ index: indexOf(profile), shared }, vaults);
 
   // Nothing to copy: the backend builds its own.
-  assert.equal(await seedIndex({ index: indexOf("clean"), shared }), undefined);
+  assert.equal(await seed("clean", ["healthy"]), undefined);
   assert.equal(fs.existsSync(indexOf("clean")), false);
 
-  write(shared, "before profiles", 60);
-  assert.equal(await seedIndex({ index: indexOf("clean"), shared }), shared);
-  assert.equal(read(indexOf("clean")), "before profiles");
+  // The index from before profiles held every Vault; a newer one does not.
+  write(shared, { healthy: 4, pathological: 9 }, 60);
+  write(indexOf("broken"), { readonly: 3 }, 0);
+  assert.equal(await seed("messy", ["healthy", "pathological", "readonly"]), shared);
+  assert.equal(held(indexOf("messy")), 13);
 
-  write(indexOf("messy"), "messy", 0);
-  fs.utimesSync(indexOf("clean"), new Date(0), new Date(0));
-  await seedIndex({ index: indexOf("broken"), shared });
-  assert.equal(read(indexOf("broken")), "messy");
+  // Of two that hold as much, the newest.
+  assert.equal(await seed("clean", ["healthy"]), indexOf("messy"));
 
   // One that is there is never replaced.
-  assert.equal(await seedIndex({ index: indexOf("clean"), shared }), undefined);
-  assert.equal(read(indexOf("clean")), "before profiles");
+  assert.equal(await seed("clean", ["healthy", "pathological"]), undefined);
 
-  // A file that is no index costs the copy, not the start.
-  fs.writeFileSync(indexOf("messy"), "not a database, by any reading of it");
-  fs.rmSync(`${indexOf("messy")}-wal`);
-  assert.equal(await seedIndex({ index: indexOf("demo"), shared }), undefined);
+  // None of its Vaults anywhere, and a file that is no index: no copy, and
+  // nothing left behind.
+  fs.mkdirSync(path.join(devDir, "cache", "odd"));
+  fs.writeFileSync(indexOf("odd"), "not a database, by any reading of it");
+  assert.equal(await seed("demo", ["demo-para"]), undefined);
   assert.deepEqual(fs.readdirSync(path.dirname(indexOf("demo"))), []);
 });

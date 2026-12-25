@@ -15,7 +15,7 @@ never be staged or committed.
 
 ## Running dev servers
 
-The dev backend listens on 24824 and the frontend on 5173. A `cargo run` by hand uses the product's 42824, which the dev recipes avoid: Linux gives ports from 32768 up to outgoing connections, and one of those can hold it (#976). A new dev port goes below 32768 too.
+The dev backend listens on 24824, under `just prod-check` too, and the frontend on 5173. A `cargo run` by hand uses the product's 42824, which the dev recipes avoid: Linux gives ports from 32768 up to outgoing connections, and one of those can hold it (#976). A new dev port goes below 32768 too.
 
 Use `just dev-start` / `just dev-stop` (see `justfile`) instead of backgrounding
 raw `cargo run` / `npm run dev` calls. Those get orphaned across sessions and
@@ -57,9 +57,9 @@ rebuilds the current profile after you have poked at it.
 
 A reset or a switch keeps:
 
-- the embeddings of every note whose text is the same afterwards. Each profile has its own search index, `.dev/cache/<profile>/`, and the first index of a profile starts as a copy of the newest one. A new or changed note is embedded as usual, and your edits to the fixtures are gone.
-- the settings, the chosen search model included, which all profiles share. They stay in `data/cache/settings.json`, or where `.env` puts them.
-- the backend's state. If it was running, it is stopped while the files change and started again: `just dev-wait` returns once it answers. If it was stopped, it stays stopped.
+- the embeddings of every note whose text is the same afterwards. Each profile has its own search index, `.dev/cache/<profile>/`, and the first index of a profile starts as a copy of the one that holds most of its Vaults. A new or changed note is embedded as usual, and your edits to the fixtures are gone.
+- what you saved in Settings, which all profiles share: it stays in `data/cache/settings.json`, or where `.env` puts it. The chosen search model stays too, in `models/`.
+- the backend's state. If this checkout's was running, it is stopped while the files change and started again: `just dev-wait` returns once it answers. If it was stopped, it stays stopped.
 
 ### Live acceptance helpers
 

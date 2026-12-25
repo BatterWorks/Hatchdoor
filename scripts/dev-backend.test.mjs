@@ -263,6 +263,16 @@ test("a backend that was stopped stays stopped through a reset", async (t) => {
   assert.equal(fs.existsSync(path.join(folder, "backend.pid")), false);
 });
 
+test("a reset leaves a server alone that this checkout did not start", async (t) => {
+  const { folder, ports, start, just } = await scene(t);
+  const other = await start("backend");
+  fs.rmSync(path.join(folder, "backend.pid"));
+  assert.equal((await just("dev-vaults", "clean")).status, 0);
+  assert.equal(alive(other.pid), true);
+  assert.equal(await answers(ports.backend), true);
+  assert.equal(fs.existsSync(path.join(folder, "backend.pid")), false);
+});
+
 test("a refused profile fails, and the backend still comes back", async (t) => {
   const { folder, ok, just, backend } = await fixtureScene(t);
   await ok("dev-vaults", "clean");

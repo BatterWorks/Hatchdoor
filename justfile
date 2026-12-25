@@ -3,7 +3,11 @@
 
 # Share build artifacts across linked worktrees through the primary checkout.
 # Explicit environment values still win for hosts with a dedicated build disk.
-git_common_parent := `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`
+git_common_dir := `git rev-parse --path-format=absolute --git-common-dir`
+git_common_parent := parent_directory(git_common_dir)
+# Beside a bare clone's worktrees there is no primary checkout, and the folder
+# that holds the clone may hold other projects.
+primary_checkout := if file_name(git_common_dir) == ".git" { git_common_parent } else { justfile_directory() }
 cargo_target_dir := env_var_or_default("CARGO_TARGET_DIR", git_common_parent + "/target")
 cargo_home := env_var_or_default("CARGO_HOME", env_var("HOME") + "/.cargo")
 cargo_tmp_dir := env_var_or_default("HATCHDOOR_TMPDIR", cargo_target_dir + "/tmp")
@@ -64,7 +68,7 @@ dev-start profile="": _prepare-cargo _kill-stale
         echo "vault profile: $(cat {{dev_dir}}/vaults-profile 2>/dev/null || echo unknown) (just dev-vaults <profile> to switch)"
     fi
 
-    node scripts/dev-clean.mjs size-warning {{target_warn_gb}} "{{git_common_parent}}" "{{justfile_directory()}}"
+    node scripts/dev-clean.mjs size-warning {{target_warn_gb}} "{{primary_checkout}}" "{{justfile_directory()}}"
 
     {{this_just}} _start-backend
 
@@ -100,10 +104,11 @@ dev-vaults-reset: (_provision "")
 _provision profile: _prepare-cargo
     #!/usr/bin/env bash
     set -uo pipefail
+    # By the pid file alone: what else holds the port may be another
+    # worktree's backend, which reads other fixtures.
     pid=$(cat "{{dev_dir}}/backend.pid" 2>/dev/null)
     running=false
-    if { [ -n "$pid" ] && { kill -0 -- "-$pid" || kill -0 "$pid"; } 2>/dev/null; } ||
-        fuser {{backend_port}}/tcp >/dev/null 2>&1; then
+    if [ -n "$pid" ] && { kill -0 -- "-$pid" || kill -0 "$pid"; } 2>/dev/null; then
         running=true
         {{this_just}} _stop-tracked backend {{backend_port}}
     fi
@@ -315,7 +320,7 @@ dev-status:
 # A folder outside the checkout may hold other projects' output too, so there
 # only this workspace's goes (scripts/dev-clean.mjs).
 dev-clean: _prepare-cargo
-    node scripts/dev-clean.mjs clean "{{git_common_parent}}" "{{justfile_directory()}}"
+    node scripts/dev-clean.mjs clean "{{primary_checkout}}" "{{justfile_directory()}}"
 
 # The checks to run before a pull request: the repository's own scripts,
 # formatting, lints for both the shipped and the all-features build, the

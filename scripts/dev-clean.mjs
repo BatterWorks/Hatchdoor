@@ -181,7 +181,7 @@ function clean(target, checkouts) {
   );
   if (left.length) {
     console.log(
-      `left too, because another project there has a target of the same name:\n  ${left.join("\n  ")}`,
+      `left too, because another project there uses the same name or a longer one ending in it:\n  ${left.join("\n  ")}`,
     );
   }
 }

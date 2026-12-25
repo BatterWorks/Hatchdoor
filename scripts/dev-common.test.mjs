@@ -43,6 +43,10 @@ test("a setting comes from the environment first, then .env", () => {
   );
   assert.equal(settingFrom("HATCHDOOR_MCP_BEARER_TOKEN", {}, env), "from=file");
   assert.equal(settingFrom("HATCHDOOR_WEB_BEARER_TOKEN", {}, env), "");
+  // Forms the backend's own reader takes too.
+  assert.equal(settingFrom("A", {}, "export A=/x/y.json # mine"), "/x/y.json");
+  assert.equal(settingFrom("A", {}, "A='/x # y' # mine"), "/x # y");
+  assert.equal(settingFrom("A", {}, "A=pass#word"), "pass#word");
 });
 
 test("a secret is cut from text in every form it may come back in", () => {

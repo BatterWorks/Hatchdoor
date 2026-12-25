@@ -73,7 +73,7 @@ test("a shared folder keeps every file of a neighbour, one with our target names
   const result = await clean(ours, shared);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /other projects may share it: removed/);
-  assert.match(result.stdout, /same name:\n(.*\n)*.*incremental\/api-/);
+  assert.match(result.stdout, /ending in it:\n(.*\n)*.*incremental\/api-/);
 
   const after = listing(shared);
   assert.deepEqual(

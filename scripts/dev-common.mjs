@@ -32,9 +32,11 @@ export function settingFrom(name, environment, envFileText) {
     return exported;
   }
   for (const line of (envFileText ?? "").split("\n")) {
-    const [key, ...rest] = line.trim().split("=");
-    if (key === name) {
-      return rest.join("=").trim().replace(/^(["'])(.*)\1$/, "$2");
+    const [key, ...rest] = line.trim().replace(/^export\s+/, "").split("=");
+    if (key.trim() === name) {
+      const value = rest.join("=").trim();
+      const quoted = /^(["'])(.*?)\1/.exec(value);
+      return quoted ? quoted[2] : value.replace(/\s+#.*$/, "");
     }
   }
   return "";
