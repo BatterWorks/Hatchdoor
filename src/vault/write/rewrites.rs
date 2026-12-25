@@ -3,10 +3,11 @@ use std::path::Path;
 use crate::cache::parse::content_hash;
 use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
-    NoteLinkEdit, NotePaths, note_dir, relative_note_path, rewrite_note_links,
+    NoteLinkEdit, NotePaths, encode_link_path, note_dir, relative_note_path, rewrite_note_links,
 };
 use crate::vault::paths::{
-    LinkForm, normalize_link_target, normalize_title, split_wikilink_note_body,
+    LinkForm, normalize_link_target, normalize_title, note_slug_base, split_wikilink_asset_body,
+    split_wikilink_note_body,
 };
 use crate::vault::types::{NoteEntry, VaultIndex};
 
@@ -95,7 +96,8 @@ pub(super) struct MovedTo<'a> {
 ///
 /// Markdown note links (ADR-28) are rewritten in the same pass, so a file
 /// holding both forms gets one rewrite: see [`retarget_markdown_link`] for
-/// how a path keeps its form.
+/// how a path keeps its form. A wikilink becomes one when no wikilink reaches
+/// the note's new path (#982): see [`retarget_wikilink`].
 ///
 /// A note that cannot be read is skipped, and a note that is not valid UTF-8
 /// is planned over its lossy text: it is skipped when nothing in it would
@@ -142,42 +144,10 @@ pub(super) fn backlink_rewrite_plan(
         } else {
             folder_before
         };
-        let rewritten = transform_wikilinks(&content, |target| {
-            // Only a link that resolves, the way the link graph resolves it
-            // from this note's folder, to exactly one note changes. One that
-            // ties with a namesake was never clearly any note's, and is left
-            // for whichever note it reaches afterwards (#626).
-            let reached = match index.resolve_wikilink_match(target, folder_before) {
-                Some(found) if found.unique => found.entry,
-                _ => return target.to_string(),
-            };
-            if reached.slug != moved_slug {
-                // A link to another note stays as written while it still
-                // reaches that note after the move, and is pinned to its
-                // full path when the move would hand it to a namesake. A
-                // path a wikilink cannot carry is left as written.
-                if WIKILINK_SYNTAX
-                    .iter()
-                    .any(|c| reached.relative_path.contains(*c))
-                {
-                    return target.to_string();
-                }
-                return reaching_form(
-                    &titles_after,
-                    &reached.slug,
-                    Some(target),
-                    &reached.relative_path,
-                    folder_after,
-                );
-            }
-            // The target resolved to the moved note through any lookup pass,
-            // title or slug, so its folder path is all that decides its form.
-            let bare = bare_new_target
-                .as_deref()
-                .filter(|_| is_bare_target(target));
-            reaching_form(&titles_after, moved_slug, bare, new_target, folder_after)
-        });
-        let rewritten = rewrite_note_links(&rewritten, |link| {
+        // Markdown links first: a wikilink that becomes one below is written
+        // for the Vault as the move leaves it, and must not be read again
+        // against the Vault as it was.
+        let rewritten = rewrite_note_links(&content, |link| {
             let Some((slug, form)) = index.note_paths.resolve(&link.path, folder_before) else {
                 return NoteLinkEdit::Keep;
             };
@@ -204,6 +174,46 @@ pub(super) fn backlink_rewrite_plan(
                 target_after,
                 extension,
             )
+        });
+        let after = AfterMove {
+            titles: &titles_after,
+            paths: &paths_after,
+            folder: folder_after,
+        };
+        let rewritten = transform_wikilinks(&rewritten, |link| {
+            // Only a link that resolves, the way the link graph resolves it
+            // from this note's folder, to exactly one note changes. One that
+            // ties with a namesake was never clearly any note's, and is left
+            // for whichever note it reaches afterwards (#626).
+            let reached = match index.resolve_wikilink_match(link.target, folder_before) {
+                Some(found) if found.unique => found.entry,
+                _ => return NewWikilink::Keep,
+            };
+            if reached.slug != moved_slug {
+                // A link to another note stays as written while it still
+                // reaches that note after the move, and is pinned to its
+                // full path when the move would hand it to a namesake.
+                if after.wikilink_reaches(link.target, &reached.slug) {
+                    return NewWikilink::Keep;
+                }
+                let note = NoteAfter {
+                    slug: &reached.slug,
+                    path: &reached.relative_path,
+                    extension: note_extension(&reached.path),
+                };
+                return retarget_wikilink(&after, link, &note, None);
+            }
+            // The target resolved to the moved note through any lookup pass,
+            // title or slug, so its folder path is all that decides its form.
+            let bare = bare_new_target
+                .as_deref()
+                .filter(|_| is_bare_target(link.target));
+            let note = NoteAfter {
+                slug: moved_slug,
+                path: new_target,
+                extension: note_extension(moved_to.destination),
+            };
+            retarget_wikilink(&after, link, &note, bare)
         });
         if rewritten != content && !note.utf8 {
             unrewritable.push(non_utf8_note(&entry.relative_path));
@@ -244,36 +254,72 @@ fn retarget_markdown_link(
     target_after: &str,
     extension: &str,
 ) -> NoteLinkEdit {
-    let reaches_target = |path: &str| {
-        paths_after
-            .resolve(path, folder_after)
-            .is_some_and(|(slug, _)| slug == target_slug)
-    };
-    if reaches_target(written) {
+    if paths_after
+        .resolve(written, folder_after)
+        .is_some_and(|(slug, _)| slug == target_slug)
+    {
         return NoteLinkEdit::Keep;
     }
-    let name = target_after.rsplit('/').next().unwrap_or(target_after);
-    let preferred = if !written.contains(['/', '\\']) {
-        format!("{name}.{extension}")
-    } else {
-        match form {
-            LinkForm::Root => format!("/{target_after}.{extension}"),
-            LinkForm::VaultRelative => format!("{target_after}.{extension}"),
-            LinkForm::NoteRelative | LinkForm::ByName => {
-                relative_note_path(folder_after, target_after, extension)
-            }
-        }
+    let note = NoteAfter {
+        slug: target_slug,
+        path: target_after,
+        extension,
     };
-    let candidates = [
-        preferred,
-        relative_note_path(folder_after, target_after, extension),
-        format!("/{target_after}.{extension}"),
-    ];
-    let chosen = candidates
-        .iter()
-        .find(|candidate| reaches_target(candidate))
-        .unwrap_or(&candidates[2]);
-    NoteLinkEdit::Retarget(chosen.clone())
+    let form = if written.contains(['/', '\\']) {
+        // A path that names a folder never resolves by name alone.
+        form
+    } else {
+        LinkForm::ByName
+    };
+    NoteLinkEdit::Retarget(
+        markdown_path(paths_after, form, folder_after, &note)
+            .unwrap_or_else(|| format!("/{target_after}.{extension}")),
+    )
+}
+
+/// A note as the operation leaves it.
+struct NoteAfter<'a> {
+    slug: &'a str,
+    /// Its Vault-relative path, without the extension.
+    path: &'a str,
+    /// Its file's extension, in its own case (#740).
+    extension: &'a str,
+}
+
+/// The path a Markdown link in a note under `folder` needs to reach `note`: in
+/// `form` where that works, and otherwise from the linking note and then from
+/// the Vault root. `None` when no path reaches it.
+fn markdown_path(
+    paths_after: &NotePaths,
+    form: LinkForm,
+    folder: &str,
+    note: &NoteAfter<'_>,
+) -> Option<String> {
+    let NoteAfter {
+        slug,
+        path,
+        extension,
+    } = note;
+    let relative = relative_note_path(folder, path, extension);
+    let anchored = format!("/{path}.{extension}");
+    let preferred = match form {
+        LinkForm::ByName => format!("{}.{extension}", note_name(path)),
+        LinkForm::Root => anchored.clone(),
+        LinkForm::VaultRelative => format!("{path}.{extension}"),
+        LinkForm::NoteRelative => relative.clone(),
+    };
+    [preferred, relative, anchored]
+        .into_iter()
+        .find(|candidate| {
+            paths_after
+                .resolve(candidate, folder)
+                .is_some_and(|(reached, _)| reached == *slug)
+        })
+}
+
+/// A note's name: the last part of its extension-free path.
+fn note_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// A note file's extension as its name spells it: `MD` for `Deep.MD`. Every
@@ -298,7 +344,7 @@ fn unambiguous_bare_title(
     moved_slug: &str,
     new_target: &str,
 ) -> Option<String> {
-    let bare = new_target.rsplit('/').next().unwrap_or(new_target);
+    let bare = note_name(new_target);
     let normalized = normalize_title(bare);
     let taken_by_another_note = entries
         .iter()
@@ -306,33 +352,97 @@ fn unambiguous_bare_title(
     (!taken_by_another_note).then(|| bare.to_string())
 }
 
-/// Characters that end or break a wikilink target, so a path holding one
-/// cannot be written into a link.
-const WIKILINK_SYNTAX: [char; 5] = ['#', '^', '|', '[', ']'];
+/// Whether a wikilink can hold `path` as its target: none of the characters
+/// that end or break one, and nothing that ends the line.
+fn fits_a_note_wikilink(path: &str) -> bool {
+    !path.contains(|c: char| matches!(c, '#' | '^' | '|' | '[' | ']') || c.is_control())
+}
 
-/// The first of `preferred`, the note's full `path` and that path anchored at
-/// the Vault root that reaches `slug` from `folder` once the move has
-/// happened (#626). A root-level note's full path is its bare title, which a
-/// namesake can still take, so the `/`-anchored form is the last resort and
-/// is written even if, against expectation, nothing else reaches the note.
-fn reaching_form(
-    after: &VaultIndex,
-    slug: &str,
-    preferred: Option<&str>,
-    path: &str,
-    folder: &str,
-) -> String {
-    let reaches = |form: &str| {
-        after
-            .resolve_wikilink_from(form, folder)
+/// The Vault as the operation leaves it, seen from the folder a linking note
+/// will be in.
+struct AfterMove<'a> {
+    titles: &'a VaultIndex,
+    paths: &'a NotePaths,
+    folder: &'a str,
+}
+
+impl AfterMove<'_> {
+    /// Whether a wikilink to `target` reaches the note `slug`.
+    fn wikilink_reaches(&self, target: &str, slug: &str) -> bool {
+        self.titles
+            .resolve_wikilink_from(target, self.folder)
             .is_some_and(|found| found.slug == slug)
-    };
-    let anchored = format!("/{path}");
-    preferred
+    }
+
+    /// `note`'s name as a slug, with what a wikilink can hold of its folder
+    /// when the slug alone reaches another note. No wikilink holds the name
+    /// itself, but resolution's last tier takes its slug.
+    fn slug_target(&self, note: &NoteAfter<'_>) -> Option<String> {
+        let slug = note_slug_base(note_name(note.path));
+        let folder = note_dir(note.path);
+        let held = folder
+            .rfind(|c: char| !fits_a_note_wikilink(c.encode_utf8(&mut [0; 4])))
+            .map_or(folder, |at| {
+                folder[at..].split_once('/').map_or("", |(_, rest)| rest)
+            });
+        let qualified = (!held.is_empty()).then(|| format!("{held}/{slug}"));
+        std::iter::once(slug).chain(qualified).find(|target| {
+            self.titles
+                .resolve_wikilink_match(target, self.folder)
+                .is_some_and(|found| found.unique && found.entry.slug == note.slug)
+        })
+    }
+}
+
+/// What makes `link` reach `note` once the move has happened.
+///
+/// It stays a wikilink wherever one reaches the note: `bare`, when the caller
+/// allows the bare title, then the full path, then that path anchored at the
+/// Vault root, which a namesake of a root-level note cannot take (#626).
+///
+/// Otherwise the note has a path no wikilink can carry, such as `C# tips`
+/// (#982), and the link becomes a Markdown link. In two places that would cost
+/// more than the link, so its target becomes the note's slug there, which only
+/// Hatchdoor follows: an embed, which has no Markdown form that draws a note,
+/// and a property, where a Markdown link breaks the YAML unless it is a whole
+/// quoted value.
+fn retarget_wikilink(
+    after: &AfterMove<'_>,
+    link: &Wikilink<'_>,
+    note: &NoteAfter<'_>,
+    bare: Option<&str>,
+) -> NewWikilink {
+    let anchored = format!("/{}", note.path);
+    if let Some(target) = [bare, Some(note.path), Some(&anchored)]
         .into_iter()
-        .chain(Some(path))
-        .find(|form| reaches(form))
-        .map_or(anchored, str::to_string)
+        .flatten()
+        .find(|target| fits_a_note_wikilink(target) && after.wikilink_reaches(target, note.slug))
+    {
+        return NewWikilink::Target(target.to_string());
+    }
+    let by_slug = || after.slug_target(note).map(NewWikilink::Target);
+    if (link.embed || (link.in_properties && !link.quoted))
+        && let Some(target) = by_slug()
+    {
+        return target;
+    }
+    if link.in_properties && !link.quoted {
+        return NewWikilink::Keep;
+    }
+    let form = if is_bare_target(link.target) {
+        LinkForm::ByName
+    } else if link.target.starts_with('/') {
+        LinkForm::Root
+    } else {
+        LinkForm::VaultRelative
+    };
+    match markdown_path(after.paths, form, after.folder, note) {
+        Some(path) => NewWikilink::Markdown {
+            path,
+            name: note_name(note.path).to_string(),
+        },
+        None => NewWikilink::Target(anchored),
+    }
 }
 
 /// Whether this target names its note without a folder path.
@@ -345,14 +455,33 @@ fn is_bare_target(target: &str) -> bool {
     !normalize_link_target(target).contains('/')
 }
 
-pub(super) fn transform_wikilinks<F>(content: &str, transform_target: F) -> String
-where
-    F: Fn(&str) -> String,
-{
+/// One wikilink to a note, as the rewriter meets it.
+struct Wikilink<'a> {
+    target: &'a str,
+    /// `![[...]]`.
+    embed: bool,
+    /// Whether it sits in the frontmatter block, which is YAML.
+    in_properties: bool,
+    /// Whether it stands right between two quotes of one kind.
+    quoted: bool,
+}
+
+/// What to write in place of a wikilink.
+enum NewWikilink {
+    /// The link as it is, byte for byte.
+    Keep,
+    /// The same link, to this target.
+    Target(String),
+    /// A Markdown link to this path, `.md` included, with the wikilink's alias
+    /// or else `name` for its text.
+    Markdown { path: String, name: String },
+}
+
+fn transform_wikilinks(content: &str, new_link: impl Fn(&Wikilink<'_>) -> NewWikilink) -> String {
     let mut out = String::with_capacity(content.len());
     for line in content_lines(content) {
         if line.prose.is_some() {
-            out.push_str(&transform_wikilinks_in_line(line.text, &transform_target));
+            transform_wikilinks_in_line(line.text, line.in_properties, &new_link, &mut out);
         } else {
             out.push_str(line.text);
         }
@@ -361,23 +490,20 @@ where
     out
 }
 
-pub(super) fn transform_wikilinks_in_line<F>(line: &str, transform_target: &F) -> String
-where
-    F: Fn(&str) -> String,
-{
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
+fn transform_wikilinks_in_line(
+    line: &str,
+    in_properties: bool,
+    new_link: &impl Fn(&Wikilink<'_>) -> NewWikilink,
+    out: &mut String,
+) {
+    let mut done = 0usize;
     let mut idx = 0usize;
     let mut inline_marker_len = 0usize;
-    while idx < chars.len() {
-        if chars[idx] == '`' {
-            let mut marker_len = 1usize;
-            while idx + marker_len < chars.len() && chars[idx + marker_len] == '`' {
-                marker_len += 1;
-            }
-            for _ in 0..marker_len {
-                out.push('`');
-            }
+    while let Some(found) = line[idx..].find(['`', '[']) {
+        idx += found;
+        let rest = &line[idx..];
+        if rest.starts_with('`') {
+            let marker_len = rest.bytes().take_while(|&byte| byte == b'`').count();
             if inline_marker_len == 0 {
                 inline_marker_len = marker_len;
             } else if marker_len == inline_marker_len {
@@ -386,61 +512,152 @@ where
             idx += marker_len;
             continue;
         }
-        let wiki_start = inline_marker_len == 0
-            && ((idx + 1 < chars.len() && chars[idx] == '[' && chars[idx + 1] == '[')
-                || (idx + 2 < chars.len()
-                    && chars[idx] == '!'
-                    && chars[idx + 1] == '['
-                    && chars[idx + 2] == '['));
-        if wiki_start {
-            let is_embed = chars[idx] == '!';
-            let body_start = if is_embed { idx + 3 } else { idx + 2 };
-            let mut end = body_start;
-            while end + 1 < chars.len() {
-                if chars[end] == ']' && chars[end + 1] == ']' {
-                    break;
-                }
-                end += 1;
-            }
-            if end + 1 < chars.len() {
-                let body: String = chars[body_start..end].iter().collect();
-                if is_embed {
-                    out.push('!');
-                }
-                out.push_str("[[");
-                out.push_str(&transform_wikilink_body(&body, transform_target));
-                out.push_str("]]");
-                idx = end + 2;
-                continue;
-            }
+        let body = rest
+            .strip_prefix("[[")
+            .filter(|_| inline_marker_len == 0)
+            .and_then(|rest| rest.split_once("]]"))
+            .map(|(body, _)| body);
+        let Some(body) = body else {
+            idx += 1;
+            continue;
+        };
+        let embed = line[done..idx].ends_with('!');
+        let start = idx - usize::from(embed);
+        idx += body.len() + "[[]]".len();
+        let quoted = stands_in_quotes(&line[..start], &line[idx..]);
+        let (target, suffix) = split_wikilink_note_body(body);
+        if target.is_empty() {
+            continue;
         }
-        out.push(chars[idx]);
-        idx += 1;
+        let link = Wikilink {
+            target,
+            embed,
+            in_properties,
+            quoted,
+        };
+        let replacement = match new_link(&link) {
+            // Nothing changes, so nothing is rebuilt: the author's spacing and
+            // escapes survive byte for byte (#626).
+            NewWikilink::Keep => continue,
+            NewWikilink::Target(new_target) if new_target == target => continue,
+            NewWikilink::Target(new_target) => {
+                // The split trims `target`, so it starts at the body's first
+                // non-whitespace character. Splicing there swaps the target
+                // alone and keeps the whitespace around it, an escaped pipe and
+                // the alias or anchor after it.
+                let at = body.len() - body.trim_start().len();
+                format!(
+                    "{}[[{}{new_target}{}]]",
+                    if embed { "!" } else { "" },
+                    &body[..at],
+                    &body[at + target.len()..]
+                )
+            }
+            NewWikilink::Markdown { path, name } => {
+                let (anchor, alias) = split_wikilink_asset_body(suffix);
+                // `[[Note^id]]` names a block as `[[Note#^id]]` does, and a
+                // Markdown destination knows only the second form.
+                let anchor = if anchor.starts_with('^') {
+                    format!("#{anchor}")
+                } else {
+                    anchor.to_string()
+                };
+                markdown_link(
+                    alias_from_suffix(alias).unwrap_or(&name),
+                    &path,
+                    &anchor,
+                    in_properties,
+                )
+            }
+        };
+        out.push_str(&line[done..start]);
+        out.push_str(&replacement);
+        done = idx;
     }
-    out
+    out.push_str(&line[done..]);
 }
 
-fn transform_wikilink_body<F>(body: &str, transform_target: &F) -> String
-where
-    F: Fn(&str) -> String,
-{
-    let (target, _) = split_wikilink_note_body(body);
-    if target.is_empty() {
-        return body.to_string();
+/// Whether what stands between `before` and `after` has the same quote mark
+/// right on both sides, as the property `up: "[[Note]]"` has.
+pub(super) fn stands_in_quotes(before: &str, after: &str) -> bool {
+    ['"', '\'']
+        .iter()
+        .any(|&quote| before.ends_with(quote) && after.starts_with(quote))
+}
+
+/// A Markdown link that stands in for a wikilink. `suffix` is the wikilink's
+/// `#Heading`, or empty.
+///
+/// Between the quotes of a property, YAML reads a backslash or a quote as its
+/// own, so there the text goes without the characters that need one and the
+/// destination encodes a quote.
+pub(super) fn markdown_link(text: &str, path: &str, suffix: &str, in_quotes: bool) -> String {
+    let destination = format!(
+        "{}{}",
+        encode_link_path(path, false),
+        encode_link_suffix(suffix)
+    );
+    if in_quotes {
+        let text = text.replace(['\\', '"', '\'', '`', '[', ']'], "");
+        let destination = destination.replace('"', "%22").replace('\'', "%27");
+        // A leading `^` would make it a footnote.
+        return format!("[{}]({destination})", text.trim_start_matches('^'));
     }
-    let new_target = transform_target(target);
-    if new_target == target {
-        // Nothing changes, so nothing is rebuilt: the author's spacing and
-        // escapes survive byte for byte (#626).
-        return body.to_string();
+    format!("[{}]({destination})", escape_markdown_label(text))
+}
+
+/// The display text a wikilink suffix carries, if it carries one.
+///
+/// `suffix` is what [`split_wikilink_asset_body`] returns after the target:
+/// the alias pipe and everything past it, with the backslash that escapes the
+/// pipe inside a table cell still attached (#252).
+pub(super) fn alias_from_suffix(suffix: &str) -> Option<&str> {
+    suffix
+        .strip_prefix('\\')
+        .unwrap_or(suffix)
+        .strip_prefix('|')
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+}
+
+/// `input` as the text of a Markdown link. A `^` at its start would make it a
+/// footnote.
+fn escape_markdown_label(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(
+            ch,
+            '\\' | '`'
+                | '*'
+                | '_'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '('
+                | ')'
+                | '#'
+                | '+'
+                | '.'
+                | '!'
+                | '|'
+                | '^'
+                | '~'
+                | '<'
+                | '$'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
     }
-    // The split trims `target`, so it starts at the body's first
-    // non-whitespace character. Splicing there swaps the target alone and
-    // keeps the whitespace around it, an escaped pipe and the alias or anchor
-    // after it.
-    let start = body.len() - body.trim_start().len();
-    let end = start + target.len();
-    format!("{}{new_target}{}", &body[..start], &body[end..])
+    escaped
+}
+
+/// A wikilink's `#page=3` or `#Heading` as the end of a Markdown destination,
+/// which a space or a parenthesis would close.
+fn encode_link_suffix(suffix: &str) -> String {
+    let (mark, rest) = suffix.split_at(suffix.len().min(1));
+    format!("{mark}{}", encode_link_path(rest, false))
 }
 
 /// Fold two plans into one rewrite per path, keeping the later content.

@@ -241,7 +241,13 @@ pub(crate) fn inline_tags(content: &str) -> Vec<InlineTag> {
     let (_, body) = split_frontmatter(content);
     let body_start = content.len() - body.len();
     let mut found = Vec::new();
-    for_each_prose_line(body, |line| {
+    for line in content_lines(content) {
+        let line_end = line.offset + line.text.len();
+        if line.prose.is_none() || line_end <= body_start {
+            continue;
+        }
+        let from = body_start.max(line.offset);
+        let line = strip_inline_code_segments(&line.text[from - line.offset..], from);
         for token in line.text.split_whitespace() {
             let token = token.trim_matches(|ch: char| {
                 matches!(
@@ -269,14 +275,13 @@ pub(crate) fn inline_tags(content: &str) -> Vec<InlineTag> {
             let end = start + candidate.len();
             let first = line.origins[start];
             let last = line.origins[end - 1];
-            let range = (last + 1 - first == end - start)
-                .then(|| body_start + first..body_start + last + 1);
+            let range = (last + 1 - first == end - start).then(|| first..last + 1);
             found.push(InlineTag {
                 text: candidate,
                 range,
             });
         }
-    });
+    }
     found
 }
 
@@ -292,7 +297,7 @@ fn extract_inline_tags(content: &str, tags: &mut HashSet<String>) {
 ///
 /// Shared with the Vault link reader and the asset-reference rewriter so that
 /// what the link graph reads as prose and what a rewrite is willing to edit cannot
-/// drift apart.
+/// drift apart. [`inline_tags`] reads the same lines, and needs their offsets too.
 pub(crate) fn for_non_code_line<F>(content: &str, mut visit: F)
 where
     F: FnMut(&str),
@@ -309,40 +314,6 @@ where
 struct ProseLine {
     text: String,
     origins: Vec<usize>,
-}
-
-/// The walk that finds inline tags, keeping track of where each surviving byte
-/// came from so a caller can edit what it found. Lines split as `str::lines`
-/// splits them. Only a fence at the start of a line hides a tag here.
-fn for_each_prose_line<F>(content: &str, mut visit: F)
-where
-    F: FnMut(&ProseLine),
-{
-    let mut fenced_marker: Option<(u8, usize)> = None;
-    let mut line_start = 0usize;
-    for raw in content.split_inclusive('\n') {
-        let offset = line_start;
-        line_start += raw.len();
-        let line = match raw.strip_suffix('\n') {
-            Some(line) => line.strip_suffix('\r').unwrap_or(line),
-            None => raw,
-        };
-        let trimmed = line.trim_start();
-        if let Some((marker, min_len)) = fenced_marker {
-            if let Some((close_marker, close_len)) = parse_fence_marker(trimmed)
-                && close_marker == marker
-                && close_len >= min_len
-            {
-                fenced_marker = None;
-            }
-            continue;
-        }
-        if let Some(marker) = parse_fence_marker(trimmed) {
-            fenced_marker = Some(marker);
-            continue;
-        }
-        visit(&strip_inline_code_segments(line, offset));
-    }
 }
 
 /// `line` with every inline code span removed, backticks included. `offset` is
@@ -653,6 +624,63 @@ mod tests {
         assert!(!tags.contains("fenced/tag"), "backtick-fenced tag skipped");
         assert!(!tags.contains("tilde/tag"), "tilde-fenced tag skipped");
         assert!(!tags.contains("inline/tag"), "inline code span skipped");
+    }
+
+    /// #982: code sits in quotes, lists and indented blocks too, as the page
+    /// shows it.
+    #[test]
+    fn hashtags_in_a_code_block_anywhere_are_not_tags() {
+        for (place, content) in [
+            ("a quote", "> ```\n> #a/code\n> ```\n"),
+            ("a callout", "> [!note] T\n> ~~~\n> #a/code\n> ~~~\n"),
+            ("a quote in a quote", "> > ```\n> > #a/code\n> > ```\n"),
+            ("a list item", "- ```\n  #a/code\n  ```\n"),
+            ("a numbered item", "1. x\n\n   ```\n   #a/code\n   ```\n"),
+            ("a footnote", "[^1]: x\n\n    ```\n    #a/code\n    ```\n"),
+            ("an indented block", "\n    #a/code\n"),
+            ("a tab", "\n\t#a/code\n"),
+            ("an indented block in a quote", "> x\n>\n>     #a/code\n"),
+            ("a fence", "```\n#a/code\n```\n"),
+            (
+                "a fence with a longer one's mark inside",
+                "````\n```\n#a/code\n````\n",
+            ),
+            (
+                "a fence a marked line does not close",
+                "```\n``` x\n#a/code\n```\n",
+            ),
+            (
+                "a block under frontmatter",
+                "---\nstatus: x\n---\n    #a/code\n",
+            ),
+        ] {
+            assert!(
+                extract_tags(content).is_empty(),
+                "{place}: {:?}",
+                extract_tags(content)
+            );
+        }
+    }
+
+    #[test]
+    fn hashtags_in_the_prose_of_any_block_are_tags() {
+        for (place, content) in [
+            ("a quote", "> #a/prose\n"),
+            ("a list item", "- #a/prose\n"),
+            ("a paragraph's indented line", "x\n    #a/prose\n"),
+            ("a line after a quote's open fence", "> ```\n#a/prose\n"),
+            ("inline code of three backticks", "```x``` y\n\n#a/prose\n"),
+            (
+                "a line after a quoted block",
+                "> ```\n> #a/code\n> ```\n> #a/prose\n",
+            ),
+        ] {
+            assert_eq!(
+                extract_tags(content),
+                HashSet::from(["a/prose".to_string()]),
+                "{place}"
+            );
+        }
     }
 
     #[test]

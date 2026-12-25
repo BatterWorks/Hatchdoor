@@ -1001,3 +1001,37 @@ fn a_path_that_would_read_as_something_else_is_written_so_that_it_does_not() {
         "![[/ in/one.png]] ![](Re%3A%20x/two.png)\n"
     );
 }
+
+/// #982: a property is YAML, which a bare Markdown link breaks, so there only a
+/// whole quoted value can become one.
+#[test]
+fn a_property_naming_a_file_no_wikilink_can_reach_still_reads_as_yaml() {
+    let tmp = vault(&[
+        (
+            "Shows.md",
+            "---\ntags: [kept]\ncover: \"[[pic_1.png]]\"\nshown: '![[pic_1.png|it''s]]'\n\
+             bare: [[pic_1.png]]\n---\n![[pic_1.png]]\n",
+        ),
+        ("a/pic_1.png", "the picture"),
+    ]);
+    let root = tmp.path();
+
+    move_attachment(root, &build(root), "a/pic_1.png", "C#/it's #1.png").expect("move");
+
+    let content = read(root, "Shows.md");
+    let metadata = crate::cache::parse::parse_frontmatter_metadata(&content).expect("YAML");
+    assert_eq!(metadata.tags, ["kept"]);
+    assert_eq!(
+        metadata.properties["cover"],
+        "[pic_1.png](C%23/it%27s%20%231.png)"
+    );
+    assert_eq!(
+        metadata.properties["shown"],
+        "![its](C%23/it%27s%20%231.png)"
+    );
+    assert_eq!(
+        metadata.properties["bare"],
+        serde_json::json!([["pic_1.png"]])
+    );
+    assert!(content.ends_with("---\n![pic\\_1\\.png](C%23/it's%20%231.png)\n"));
+}

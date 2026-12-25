@@ -2,8 +2,9 @@
 //! Markdown parser reads them: a fence or an indented block counts wherever it
 //! sits, in a quote, a callout or a list item too (#970).
 //!
-//! The link graph and every rewriter of links read their lines here, so what
-//! counts as a link and what a move is willing to edit cannot drift apart. HTML
+//! The link graph, the tag reader and every rewriter of links or tags read their
+//! lines here, so what counts as a link or a tag and what a write is willing to
+//! edit cannot drift apart. HTML
 //! and math blocks are not known here: their lines count as prose.
 
 use super::parse::parse_fence_marker;
@@ -20,6 +21,8 @@ pub(crate) struct ContentLine<'a> {
     /// fences included. Text indented too far to begin a block keeps that
     /// indentation.
     pub(crate) prose: Option<usize>,
+    /// Whether the line belongs to the frontmatter block, which is YAML.
+    pub(crate) in_properties: bool,
 }
 
 /// Every line of `content`, in order. The frontmatter block counts as prose.
@@ -32,7 +35,8 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
         next_offset += raw.len();
         let text = raw.strip_suffix('\n').unwrap_or(raw);
         let text = text.strip_suffix('\r').unwrap_or(text);
-        let prose = if offset < body_at {
+        let in_properties = offset < body_at;
+        let prose = if in_properties {
             Some(0)
         } else {
             // A byte order mark is not part of the first line's text.
@@ -49,6 +53,7 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
             text,
             ending: &raw[text.len()..],
             prose,
+            in_properties,
         }
     })
 }

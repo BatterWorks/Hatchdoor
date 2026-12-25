@@ -20,6 +20,7 @@ import {
   markdownFileReadings,
   noteLinkTarget,
 } from "./markdownLinks";
+import { fitsWikilink } from "./linkStyle";
 import { missingNoteHref, type NoteLinkRef } from "./missingLinks";
 import { noteEmbedHref } from "./noteEmbeds";
 import { readNoteSpans, WIKILINK_PATTERN, type NoteSpans } from "./noteTree";
@@ -140,27 +141,44 @@ function noteRouteHref(
  * each answer to the targets as written. A link that names only a place in its
  * own note, `[[#Heading]]` or `[[#^id]]`, has no note name to look up (#727):
  * it is asked as that note's own path from the Vault root, which no other note
- * answers to. A path holding `#`, `^` or `|` would be cut short there, so such
- * a note's links go out as written and stay missing.
+ * answers to. No wikilink can hold some paths, `C# tips` among them, so such a
+ * note is asked for once as a Markdown note link, `ownNote`, whose answer is
+ * that of every target in `ownParts` (#982).
  */
 function serverTargets(
   targets: string[],
   noteRelativePath: string,
-): { sent: string[]; writtenAs: (answered: string) => string[] } {
+): {
+  sent: string[];
+  writtenAs: (answered: string) => string[];
+  ownNote: string | null;
+  ownParts: string[];
+} {
+  const ownPath = noteRelativePath.replace(/\\/g, "/");
   const written = new Map<string, string[]>();
+  const ownParts: string[] = [];
   for (const target of targets) {
-    const sent =
-      noteRelativePath &&
-      !/[#^|]/.test(noteRelativePath) &&
-      ownNoteFragment(target) !== null
-        ? `/${noteRelativePath.replace(/\\/g, "/")}${target}`
-        : target;
+    const isOwn = ownPath !== "" && ownNoteFragment(target) !== null;
+    if (isOwn && !fitsWikilink(ownPath)) {
+      ownParts.push(target);
+      continue;
+    }
+    const sent = isOwn ? `/${ownPath}${target}` : target;
     written.set(sent, [...(written.get(sent) ?? []), target]);
   }
   return {
     sent: [...written.keys()],
     writtenAs: (answered) => written.get(answered) ?? [answered],
+    ownNote: ownParts.length > 0 ? rootNoteLink(ownPath) : null,
+    ownParts,
   };
+}
+
+/** The Markdown note link from the Vault root to the note at `relativePath`,
+ * with or without its `.md`. */
+function rootNoteLink(relativePath: string): string {
+  const path = relativePath.replace(/\.md$/i, "");
+  return `/${path.split("/").map(encodeURIComponent).join("/")}.md`;
 }
 
 /**
@@ -434,10 +452,13 @@ export function useResolvedWikilinks(
       const asks = [
         ...asked.sent.map((target) => ({ kind: "targets", target })),
         ...missingAssets.map((target) => ({ kind: "asset_targets", target })),
-        ...missingNoteLinks.map((target) => ({
-          kind: "note_link_targets",
-          target,
-        })),
+        ...[
+          ...new Set(
+            asked.ownNote === null
+              ? missingNoteLinks
+              : [...missingNoteLinks, asked.ownNote],
+          ),
+        ].map((target) => ({ kind: "note_link_targets", target })),
       ];
       const ask = async (batch: typeof asks) => {
         const of = (kind: string) =>
@@ -479,6 +500,12 @@ export function useResolvedWikilinks(
                 : null;
               noteLinkMap.set(result.target, resolved);
               noteLinkResolveCache.set(pathKey(result.target), resolved);
+              if (result.target === asked.ownNote) {
+                for (const target of asked.ownParts) {
+                  map.set(target, resolved);
+                  resolveCache.set(pathKey(target), resolved);
+                }
+              }
             }
             for (const result of json.asset_results ?? []) {
               assetMap.set(result.target, result.path);
@@ -551,17 +578,30 @@ export async function resolveNoteTargets(
         body: JSON.stringify({
           targets: asked.sent,
           asset_targets: [],
+          ...(asked.ownNote !== null && {
+            note_link_targets: [asked.ownNote],
+          }),
           note_path: noteRelativePath,
         }),
       },
     );
     if (res.ok) {
       const json = (await res.json()) as VaultResolveBatchResponse;
-      for (const result of json.results) {
+      const answers = [
+        ...json.results.map((result) => ({
+          result,
+          targets: asked.writtenAs(result.target),
+        })),
+        ...(json.note_link_results ?? []).map((result) => ({
+          result,
+          targets: asked.ownParts,
+        })),
+      ];
+      for (const { result, targets: answered } of answers) {
         const resolved = result.slug
           ? { slug: result.slug, archived: result.archived }
           : null;
-        for (const target of asked.writtenAs(result.target)) {
+        for (const target of answered) {
           found.set(target, resolved);
           resolveCache.set(
             pathCacheKey(vaultId, noteRelativePath, target),
@@ -731,8 +771,11 @@ export async function findNoteAtPath(
   vaultId: VaultId,
   relativePath: string,
 ): Promise<string | null | undefined> {
-  const target = `/${relativePath.split("/").map(encodeURIComponent).join("/")}.md`;
-  const hit = await askNoteLink(vaultId, relativePath, target);
+  const hit = await askNoteLink(
+    vaultId,
+    relativePath,
+    rootNoteLink(relativePath),
+  );
   return hit ? hit.slug : hit;
 }
 

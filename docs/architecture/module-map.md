@@ -1925,6 +1925,7 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
 - `src/vault/write/tests/asset_links.rs`
 - `src/vault/write/tests/canvas.rs`
 - `src/vault/write/tests/journaled.rs`
+- `src/vault/write/tests/note_names.rs`
 - `src/vault/write/tests/undo.rs`
 
 **Public contract:** write functions and result/error types re-exported from
@@ -2181,7 +2182,15 @@ write API/types, and configuration for archive or upload limits.
   pinned to its note's full path, `/`-anchored for a root-level note. A link
   retargeted to the moved note is checked the same way and takes the first
   of its bare title, the new full path and the `/`-anchored path that reaches
-  it. A pin is a change like any other, so a non-UTF-8 note holding one
+  it, a target that holds `#`, `^`, `|`, `[`, `]` or a control character never
+  counting as one that does (`fits_a_note_wikilink`, #982). When none reaches
+  it, as for a note named `C# tips`, the wikilink becomes a Markdown link
+  (`markdown_link`, shared with the file rewriter) with the alias or the note's
+  name as its text and its heading or block kept. An embed takes the note's slug
+  instead, the one form of its name an embed can hold, and so does a link in a
+  property that is not a whole quoted value, where a Markdown link would break
+  the YAML; a file link there stays as written.
+  A pin is a change like any other, so a non-UTF-8 note holding one
   refuses the operation as #360 describes. A
   retargeted link swaps its target alone and keeps the whitespace around it
   and everything after it (#626).
@@ -2254,7 +2263,7 @@ write API/types, and configuration for archive or upload limits.
   it does not display, such as a video, also counts from the Vault root, in the
   trash too. A path no wikilink can carry, such as one with a `#`, is written as a
   Markdown link or image (`fits_a_wikilink`, #970), since a wikilink would lead
-  nowhere. A Markdown link to anything but a PDF or a canvas that reached its file from
+  nowhere; in a property only when it is a whole quoted value (#982). A Markdown link to anything but a PDF or a canvas that reached its file from
   the note's folder is held to that folder: the app does not look those up, and
   other readers take them from there (#907).
 - The attachment list (`list_note_attachments`) and the note download
@@ -3016,10 +3025,9 @@ correction lands in one place instead of three. Inline-tag recognition has
 two forms over one walk: `extract_tags` stores what the index calls a tag, and
 the crate-private `inline_tags` returns the same tags with the byte range each
 occupies in the note, for the Vault-wide tag rename (`vault/write/tags.rs`,
-#242) to edit. Both read prose through one line walker of their own
-(`for_each_prose_line`), which does not see a fence behind a quote's or a list's
-marks nor an indented block (#970 left tags as they were), so the rename cannot touch a hashtag the index would not
-store, or miss one it would. A tag split by an inline code span is recognised
+#242) to edit. Both read their lines from `content_lines`, as links do, so a
+hashtag in any code block it knows is no tag (#982), and the rename cannot
+touch a hashtag the index would not store, or miss one it would. A tag split by an inline code span is recognised
 but has no range, because no single run of text spells it.
 `ReadSnapshot` is the crate-private pinned-read seam used where participant
 metadata and cache queries must observe one published generation. Its keyword
@@ -6180,7 +6188,9 @@ editor asks when choosing a `shortest` attachment path, and
 Vault-relative path has now, for the note page's moved-slug check;
 `resolveNoteTargets` (#544) answers wikilink targets alone from the same
 cache the hook fills, one `resolve-batch` per call, for the live editor's
-links, and `cachedAssetHref` (#544) gives one embed target, in its
+links. In both, a link to a part of its own note, `[[#Heading]]`, is asked as
+that note's path, or as one Markdown note link when no wikilink can hold the
+path (#982), and `cachedAssetHref` (#544) gives one embed target, in its
 wikilink or Markdown form, the href the rendered body would draw now, the server's path once the hook's batch has
 filled the cache and the note-relative reading before, for the editor's image
 and PDF widgets. A link or an embed whose target ends in `.canvas` (#579,
@@ -6577,7 +6587,8 @@ validation, upload normalization, frontmatter editing, conflict display,
 note-link autocomplete and attachment inserts written in the Vault's link
 style (`linkStyle.ts`, ADR-33: `[[Title]]`/`![[path]]` in a wikilink Vault,
 `[Title](path.md)`/`![](path)` in a Markdown one, with paths encoded as the
-rename rewriter encodes them), the live editor (#540, #541: `live-editor/`
+rename rewriter encodes them; a title no wikilink can hold, `fitsWikilink`, gets
+the Markdown form in both, #982), the live editor (#540, #541: `live-editor/`
 holds one CodeMirror 6 view over the whole note body in the Obsidian Live
 Preview manner, built on `@atomic-editor/editor`'s inline-preview, table and
 wikilink extensions; `LiveEditor` is uncontrolled and reconciles `value` only

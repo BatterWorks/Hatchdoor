@@ -18,7 +18,10 @@ use super::paths::{
     resolve_reference_inside_root, same_existing_path, unique_trash_attachment_relative_path,
     vault_relative_dir,
 };
-use super::rewrites::{RewriteBase, non_utf8_note, planned_base, rewrite_base_or_read};
+use super::rewrites::{
+    RewriteBase, alias_from_suffix, markdown_link, non_utf8_note, planned_base,
+    rewrite_base_or_read, stands_in_quotes,
+};
 use super::types::{AssetMove, TextRewrite, UnrewritableNote, WriteError};
 
 /// Plan which assets travel with a moving note and every reference rewrite
@@ -445,7 +448,7 @@ pub(super) fn transform_asset_references(
         out.push_str(&definition.unwrap_or_else(|| {
             transform_non_inline_code_segments(line.text, |before, plain| {
                 let markdown_rewritten = transform_markdown_references(before, plain, &new_target);
-                transform_wiki_references(&markdown_rewritten, &new_target)
+                transform_wiki_references(&markdown_rewritten, line.in_properties, &new_target)
             })
         }));
         out.push_str(line.ending);
@@ -637,8 +640,11 @@ fn names_a_file(target: &str) -> bool {
     asset_path_from_target(target.strip_prefix('/').unwrap_or(target)).is_some()
 }
 
+/// In a property, `in_properties`, a wikilink stays as written where a Markdown
+/// link would break the YAML: anywhere but as a whole quoted value (#982).
 fn transform_wiki_references(
     line: &str,
+    in_properties: bool,
     new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
     let mut out = String::with_capacity(line.len());
@@ -656,20 +662,22 @@ fn transform_wiki_references(
             break;
         };
         let body = &rest[..end];
+        let quoted = stands_in_quotes(
+            out.strip_suffix('!').unwrap_or(&out),
+            &rest[end + "]]".len()..],
+        );
         let (target, after_target) = split_wikilink_asset_body(body);
         match changed_target(target, syntax, new_target) {
+            Some((NewReference::Markdown(_), _)) if in_properties && !quoted => {
+                out.push_str(&format!("[[{body}]]"));
+            }
             Some((NewReference::Path(path), suffix)) => {
                 out.push_str(&format!("[[{path}{suffix}{after_target}]]"));
             }
             // An embed's `!` is already out, so it comes out as an image.
             Some((NewReference::Markdown(path), suffix)) => {
                 let text = alias_from_suffix(after_target).unwrap_or(target);
-                out.push_str(&format!(
-                    "[{}]({}{})",
-                    escape_markdown_label(text),
-                    encode_link_path(&path, false),
-                    encode_link_suffix(suffix),
-                ));
+                out.push_str(&markdown_link(text, &path, suffix, in_properties));
             }
             // Nothing changes, so the author's spacing around it survives, as
             // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from
@@ -680,54 +688,6 @@ fn transform_wiki_references(
     }
     out.push_str(rest);
     out
-}
-
-/// The display text a wikilink suffix carries, if it carries one.
-///
-/// `suffix` is what [`split_wikilink_asset_body`] returns after the target:
-/// the alias pipe and everything past it, with the backslash that escapes the
-/// pipe inside a table cell still attached (#252).
-fn alias_from_suffix(suffix: &str) -> Option<&str> {
-    suffix
-        .strip_prefix('\\')
-        .unwrap_or(suffix)
-        .strip_prefix('|')
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
-}
-
-fn escape_markdown_label(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if matches!(
-            ch,
-            '\\' | '`'
-                | '*'
-                | '_'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '('
-                | ')'
-                | '#'
-                | '+'
-                | '.'
-                | '!'
-                | '|'
-        ) {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
-}
-
-/// A wikilink's `#page=3` as the end of a Markdown destination, which a space
-/// or a parenthesis would close.
-fn encode_link_suffix(suffix: &str) -> String {
-    let (mark, rest) = suffix.split_at(suffix.len().min(1));
-    format!("{mark}{}", encode_link_path(rest, false))
 }
 
 fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {

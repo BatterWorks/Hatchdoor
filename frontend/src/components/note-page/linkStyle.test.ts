@@ -149,6 +149,22 @@ describe("noteLinkText", () => {
     ).toBe("[[Plan]]");
   });
 
+  // A wikilink ends or breaks at each of these, so none reaches the note (#982).
+  it.each([
+    ["C# tips", "[C# tips](C%23%20tips.md)"],
+    ["a^b", "[a\\^b](a^b.md)"],
+    ["^b", "[\\^b](^b.md)"],
+    ["a|b", "[a\\|b](a%7Cb.md)"],
+    ["a [b", "[a \\[b](a%20%5Bb.md)"],
+    ["a] b", "[a\\] b](a%5D%20b.md)"],
+  ])("writes a Markdown link to %s in a wikilink Vault", (title, link) => {
+    const target = `Projects/${title}.md`;
+    const text = noteLinkText(WIKILINK_STYLE, title, target, "Home", [target]);
+    expect(text).toBe(link);
+    const [found] = findMarkdownNoteLinks(text);
+    expect(decodePercent(found.rawPath)).toBe(`${title}.md`);
+  });
+
   it("writes each Markdown path form, round-tripping awkward names", () => {
     const title = "Plan (v2) #1 [draft]";
     const target = "Projects/Plan (v2) #1 [draft].md";
