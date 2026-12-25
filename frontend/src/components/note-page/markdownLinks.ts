@@ -2,9 +2,10 @@
  * Markdown-form note links (ADR-28): `[t](p.md)`, `[t](<p.md>)` and the
  * reference definition `[r]: p.md`.
  *
- * `src/vault/markdown_links.rs` carries the same recognition for the link
- * graph and the rename rewriters. The two have to change together, or a link
- * the renderer navigates stops counting as a link, or the other way round.
+ * The links are the ones the page's parser finds (`noteTree.ts`).
+ * `src/vault/markdown_links.rs` reads the same ones for the link graph and the
+ * rename rewriters, held to it by `markdownLinks.cases.json`: a form that is
+ * new to either belongs there.
  */
 
 import { readNoteSpans, type NoteSpans } from "./noteTree";
@@ -33,31 +34,17 @@ const CONTAINER_MARKS = /^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/;
  * Every Markdown note link in `markdown` whose destination can be rewritten:
  * inline links and reference definitions (a reference use takes its
  * destination from the definition, so rewriting the definition moves every
- * use). A definition can sit in a quote, a callout or a list item. Code, images
- * and wikilinks are skipped.
+ * use). They are the ones the page's parser finds, so code, images and
+ * wikilinks are skipped, and a link can stand anywhere the page draws one.
  */
 export function findMarkdownNoteLinks(
   markdown: string,
   spans: NoteSpans = readNoteSpans(markdown),
 ): MarkdownNoteLink[] {
-  const links: MarkdownNoteLink[] = [];
-  let lineStart = 0;
-  for (const rawLine of markdown.split("\n")) {
-    const offset = lineStart;
-    lineStart += rawLine.length + 1;
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const inner = line.replace(CONTAINER_MARKS, "");
-    const innerOffset = offset + line.length - inner.length;
-    const definition = spans.beginsDefinition(innerOffset)
-      ? parseDefinition(inner)
-      : null;
-    if (definition) {
-      pushNoteLink(links, inner, innerOffset, definition);
-      continue;
-    }
-    scanInline(line, offset, links);
-  }
-  return links.filter((link) => !spans.shownAsWritten(link.start));
+  return spans.destinations.flatMap(({ start, end, angle }) => {
+    const target = noteLinkTarget(markdown.slice(start, end));
+    return target ? [{ start, end, angle, ...target }] : [];
+  });
 }
 
 /**
@@ -102,117 +89,6 @@ export function findMarkdownFilePaths(markdown: string): string[] {
 }
 
 type Destination = { start: number; end: number; angle: boolean };
-
-function pushNoteLink(
-  links: MarkdownNoteLink[],
-  line: string,
-  offset: number,
-  destination: Destination,
-) {
-  const target = noteLinkTarget(line.slice(destination.start, destination.end));
-  if (!target) {
-    return;
-  }
-  links.push({
-    start: destination.start + offset,
-    end: destination.end + offset,
-    angle: destination.angle,
-    ...target,
-  });
-}
-
-function scanInline(line: string, offset: number, links: MarkdownNoteLink[]) {
-  let idx = 0;
-  while (idx < line.length) {
-    const ch = line[idx];
-    if (ch === "\\") {
-      idx += 2;
-    } else if (ch === "`") {
-      idx = skipCodeSpan(line, idx);
-    } else if (ch === "[" && line[idx + 1] === "[") {
-      const end = line.indexOf("]]", idx + 2);
-      idx = end < 0 ? idx + 2 : end + 2;
-    } else if (ch === "[") {
-      const isImage = idx > 0 && line[idx - 1] === "!";
-      const close = matchingBracket(line, idx);
-      if (close < 0 || line[idx + 1] === "^") {
-        idx = close < 0 ? idx + 1 : close + 1;
-        continue;
-      }
-      const inline =
-        line[close + 1] === "("
-          ? parseInlineDestination(line, close + 1)
-          : null;
-      if (inline) {
-        if (!isImage) {
-          pushNoteLink(links, line, offset, inline.destination);
-        }
-        idx = inline.end;
-        continue;
-      }
-      // A full reference `[text][label]` is one construct, as the backend
-      // scanner reads it; anything else may hold a real link inside.
-      const labelClose =
-        line[close + 1] === "[" ? line.indexOf("]", close + 2) : -1;
-      idx = labelClose < 0 ? idx + 1 : labelClose + 1;
-    } else {
-      idx += 1;
-    }
-  }
-}
-
-// A backtick run nothing closes makes the rest of the line code, as the
-// backend's link reader treats it.
-function skipCodeSpan(line: string, start: number): number {
-  const run = backtickRun(line, start);
-  let idx = start + run;
-  while (idx < line.length) {
-    if (line[idx] === "`") {
-      const close = backtickRun(line, idx);
-      if (close === run) {
-        return idx + close;
-      }
-      idx += close;
-    } else {
-      idx += 1;
-    }
-  }
-  return line.length;
-}
-
-function backtickRun(line: string, start: number): number {
-  let length = 0;
-  while (line[start + length] === "`") {
-    length += 1;
-  }
-  return length;
-}
-
-function matchingBracket(line: string, open: number): number {
-  let depth = 0;
-  let idx = open;
-  while (idx < line.length) {
-    const ch = line[idx];
-    if (ch === "\\") {
-      idx += 2;
-      continue;
-    }
-    if (ch === "`") {
-      idx = skipCodeSpan(line, idx);
-      continue;
-    }
-    if (ch === "[") {
-      depth += 1;
-    } else if (ch === "]") {
-      depth -= 1;
-      if (depth === 0) {
-        return idx;
-      }
-    }
-    idx += 1;
-  }
-  return -1;
-}
 
 function parseInlineDestination(
   line: string,

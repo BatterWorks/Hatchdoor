@@ -1,7 +1,9 @@
+import type { Nodes } from "mdast";
 import { describe, expect, it } from "vitest";
 
 import { attachmentEmbedPath } from "./attachmentDrop";
 import { parseNoteEmbedHref } from "./noteEmbeds";
+import { parseNoteTree } from "./noteTree";
 import {
   markdownAssetHref,
   resolveAssetHref,
@@ -180,6 +182,55 @@ describe("rewriteWikilinks with files", () => {
     expect(files("![[a (1)/100% <x>.png]]")).toBe(
       "![a \\(1\\)/100% <x>\\.png](a%20%281%29/100%25%20%3Cx%3E.png)",
     );
+  });
+});
+
+describe("rewriteWikilinks behind a bracket (#997)", () => {
+  const resolved = new Map([["Note", { slug: "note", archived: false }]]);
+  const hrefs = (markdown: string) => {
+    const defined = new Map<string, string>();
+    const found: string[] = [];
+    const walk = (node: Nodes) => {
+      if (node.type === "definition") defined.set(node.identifier, node.url);
+      if (node.type === "link") found.push(node.url);
+      if (node.type === "linkReference") found.push(`ref ${node.identifier}`);
+      if ("children" in node) node.children.forEach(walk);
+    };
+    walk(parseNoteTree(rewriteWikilinks(VAULT_ID, markdown, resolved)));
+    return found;
+  };
+  const route = `/v/${VAULT_ID}/n/note`;
+
+  it.each([
+    ["no definition", "[1][[Note]]", [route]],
+    ["the link's text defined", "[1][[Note|x]]\n\n[x]: u.txt", [route]],
+    ["the bracket defined", "[1][[Note]]\n\n[1]: u.txt", ["ref 1", route]],
+    ["nested brackets", "[a [1]][[Note|x]]\n\n[x]: u.txt", [route]],
+    [
+      "a wikilink before it",
+      "[[Note]][[Note]]\n\n[Note]: u.txt",
+      [route, route],
+    ],
+  ])("leads to its note with %s", (_name, markdown, expected) => {
+    expect(hrefs(markdown)).toEqual(expected);
+  });
+
+  it("sets nothing between a bracket and the link without a definition", () => {
+    expect(rewriteWikilinks(VAULT_ID, "[1][[Note]]", resolved)).toBe(
+      `[1][Note](${route})`,
+    );
+  });
+
+  it("points a link behind an undefined label at its note", () => {
+    expect(
+      rewriteWikilinks(
+        VAULT_ID,
+        "[1][x](C%23%20tips.md)",
+        new Map(),
+        new Map(),
+        new Map([["C%23%20tips.md", { slug: "c-tips", archived: false }]]),
+      ),
+    ).toBe(`[1][x](/v/${VAULT_ID}/n/c-tips)`);
   });
 });
 

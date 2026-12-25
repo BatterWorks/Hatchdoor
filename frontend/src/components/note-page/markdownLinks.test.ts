@@ -1,3 +1,4 @@
+import type { Nodes } from "mdast";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -6,9 +7,18 @@ import {
   findMarkdownNoteLinks,
   noteLinkTarget,
 } from "./markdownLinks";
+import sharedCases from "./markdownLinks.cases.json";
+import { parseNoteTree } from "./noteTree";
 
 function rawPaths(markdown: string): string[] {
   return findMarkdownNoteLinks(markdown).map((link) => link.rawPath);
+}
+
+function everyNode(node: Nodes): Nodes[] {
+  return [
+    node,
+    ...("children" in node ? node.children.flatMap(everyNode) : []),
+  ];
 }
 
 describe("findMarkdownNoteLinks (ADR-28)", () => {
@@ -84,9 +94,42 @@ describe("findMarkdownNoteLinks (ADR-28)", () => {
     expect(rawPaths(markdown)).toEqual([]);
   });
 
-  it("treats the rest of a line after an unclosed backtick as code", () => {
+  // The server's scanner is held to the same cases (`markdown_links.rs`).
+  it.each(sharedCases)(
+    "finds the links the page draws: $name",
+    ({ markdown, links }) => {
+      const drawn = new Set<string>();
+      const defined = new Map<string, string>();
+      // A wikilink is a link on the page before the parser sees it.
+      const shown = markdown.replace(/(?<!!)\[\[[^\]\r\n]+\]\]/g, "[w](/w)");
+      const nodes = everyNode(parseNoteTree(shown));
+      for (const node of nodes) {
+        if (node.type === "definition" && !defined.has(node.identifier)) {
+          defined.set(node.identifier, node.url);
+        }
+      }
+      for (const node of nodes) {
+        if (node.type === "link") drawn.add(node.url);
+        if (node.type === "linkReference") {
+          drawn.add(defined.get(node.identifier) ?? "");
+        }
+      }
+      expect([...drawn].filter((url) => url.endsWith(".md")).sort()).toEqual(
+        links,
+      );
+
+      // A definition is located whether or not a link uses it.
+      const unused = [...defined.values()].filter((url) => !drawn.has(url));
+      expect(
+        new Set(rawPaths(markdown).filter((path) => !unused.includes(path))),
+      ).toEqual(new Set(links));
+    },
+  );
+
+  it("finds a link behind a lone backtick, which the page draws", () => {
     expect(rawPaths("[a](A.md) ` [b](B.md)\n[c](C.md)")).toEqual([
       "A.md",
+      "B.md",
       "C.md",
     ]);
   });
