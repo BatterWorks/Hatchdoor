@@ -2353,6 +2353,8 @@ impl VaultCollectionRuntime {
                     && runtime.snapshot().git == VaultGitStatus::Pending
             });
             if starts_git_over {
+                // Also one an earlier edit, still under way, has kept.
+                discarded.extend(self.take_discarded_work(*vault_id));
                 discarded.retain(|kind| *kind != VaultWorkKind::Recovery);
             }
             self.keep_discarded_work(*vault_id, discarded);
@@ -2388,6 +2390,7 @@ impl VaultCollectionRuntime {
                 managed_git.deactivate(*vault_id);
             }
             if starts_git_over {
+                managed_git.forget_persisted_state(*vault_id);
                 started_over.push(*vault_id);
             }
         }
@@ -2398,8 +2401,8 @@ impl VaultCollectionRuntime {
         for (vault_id, _) in &retired {
             coordinator.wait_for_vault_safe_boundary(*vault_id).await;
         }
-        // Only now, when a sync that was recording its outcome as the edit
-        // landed can no longer write the old mode's record back (#968).
+        // Again, because a sync that was recording its outcome as the edit
+        // landed may have written the old mode's record back since (#968).
         for vault_id in started_over {
             managed_git.forget_persisted_state(vault_id);
         }
@@ -2718,15 +2721,9 @@ impl VaultCollectionRuntime {
         }
         self.keep_discarded_work(vault_id, vec![kind]);
         // The Vault may have been reopened, and what was kept for it taken,
-        // between the refusal and the line above.
-        if coordinator.request(vault_id, kind) != ScheduleResult::Rejected {
-            self.take_discarded_work(vault_id)
-                .into_iter()
-                .filter(|kept| *kept != kind)
-                .for_each(|kept| {
-                    coordinator.request(vault_id, kept);
-                });
-        }
+        // between the refusal and the line above. Asking twice costs at most
+        // one extra turn at the Vault's next edit.
+        coordinator.request(vault_id, kind);
     }
 
     fn take_discarded_work(&self, vault_id: VaultId) -> Vec<VaultWorkKind> {
