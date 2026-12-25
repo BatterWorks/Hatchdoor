@@ -3424,6 +3424,7 @@ check-full` for the model-loading tests.
 **Owned paths:**
 
 - `src/git/mod.rs`
+- `src/git/changes.rs`
 - `src/git/commit_cooldown.rs`
 - `src/git/config.rs`
 - `src/git/managed_checkout.rs`
@@ -3563,15 +3564,17 @@ Pull-only never commits and leaves the ledger alone. Pull-only refuses and prese
 history, then only fast-forwards a clean checkout. Two-way commits Vault-subtree
 work before every tree-changing graph operation, refuses unrelated repository
 work, fast-forwards remote-only advancement, creates a merge commit for clean
-divergence, aborts every conflict back to the pre-merge local commit, and
-never pushes after conflict. The abort runs to completion whatever else the
-merge touched, inside the Vault subtree or outside it, leaving no MERGE_HEAD,
-no conflict entries, and no conflict markers, with one exception below
-(#890); it force-restores only the paths
-the merge wrote, so a note an external editor saved mid-turn survives for the
-next turn to commit, and falls back to a whole-tree hard reset only when that
-targeted restore fails (#323). It otherwise uses safe checkout transitions and
-rejects outside-Vault dirt rather than overwriting it. A non-fast-forward push
+divergence, and never pushes after conflict. A merge is worked out in memory
+(`merge_result_tree`) and its tree then comes to disk the way a fast-forward
+does (`move_branch`), so one that conflicts writes nothing: no conflict markers and none of the `C.md~HEAD` copies libgit2 writes beside a
+rename conflict, which a later turn could not tell from notes (#969). While a merge's files are
+written the repository holds MERGE_HEAD, so a process killed then, or a write
+that fails half way, leaves an unfinished merge for a person, and the next turn
+commits none of its half-written notes. When a folder that cannot be
+opened stops libgit2's walk of the whole tree, the checkout is tried again with
+the changed paths alone (`check_out`). It uses
+safe checkout transitions only and rejects outside-Vault dirt rather than
+overwriting it. A non-fast-forward push
 retries only through one bounded fetch-integrate-push graph replay before
 returning a redacted push-race error. A push the remote accepts but refuses to
 apply (a protected branch, a refusing hook) is read ref by ref through
@@ -3592,8 +3595,7 @@ that is mid-merge (or any other unfinished Git operation) or whose index
 holds conflict entries as `ManagedSyncError::OperationInProgress`
 (`managed_git_operation_in_progress`, conflicted paths as detail), leaving it
 untouched: committing it would publish conflict markers and drop the merge's
-second parent, and this boundary cannot tell an interrupted Hatchdoor merge
-from an operator's deliberate one (#323);
+second parent, and it may be an operator's (#323);
 `open_validated_repository` is that plus the checked-out branch and the
 uniquely selected remote, which only an operation that talks to that remote
 needs. Pull-only is refused outright, because such a Vault refuses writes and
@@ -3668,23 +3670,23 @@ the library's exact wording in `object_too_large`, and so is a refused push,
 whose commits stay local. A fast-forward or merge that would write such a file
 is refused by size in `reject_unsafe_checkout` before the checkout starts,
 because libgit2 removes old files first. A conflicting merge with such a file
-among its changes is reported as an ordinary conflict without being written
-out, because undoing it could need the file. A changed file over the limit
+among its changes is reported as an ordinary conflict. A changed file over the limit
 inside a Two-way Vault is left out of the commit, by its size on disk, while
 everything else commits and synchronizes, and the turn, a commit turn included,
 then reports it as `ManagedSyncError::LeftOutTooLarge`, under the same code
 (#890). One whose content `HEAD` already holds, renamed or with a new mode, is
 committed, since leaving it out would push a deletion. A remote change at the
 path of a left-out file stops the turn before anything is written
-(`reject_too_large_files_in_the_way`), and `abort_merge` leaves the merge open
-rather than hard-reset over a tracked one. Every status read goes through
-`read_statuses`, which settles by its size alone that a file outgrew the limit
-when its index entry records no size: libgit2 would read it in full, and fail
-the whole status from 4 GiB.
+(`reject_too_large_files_in_the_way`). Every status read of a turn goes through
+`read_changes` in `src/git/changes.rs`, which settles by its size alone that a
+file outgrew the limit when its index entry records no size, and reads a file of
+4 GiB or more itself when it looks changed: libgit2 hashes the wrong number of
+bytes of one, and fails the whole status or calls the file changed. The entry of
+one that turns out unchanged is written back, so it is read once (#969).
 `managed_git_file_too_large` is remote-only except for a left-out file, which
 the executor tells by its message (`is_left_out_too_large_message`), so that
-report clears at the next sync or commit turn that finds no such file. Both left-out errors are
-marked `VaultWorkError::after_completing_the_rest`, which the Vault work
+report clears at the next sync or commit turn that finds no such file. Every left-out error of a
+Two-way turn is marked `VaultWorkError::after_completing_the_rest`, which the Vault work
 executor reads. The files are
 affected paths when known, and absent when a download was refused. Status paths are read
 as bytes (`status_bytes_in_vault`): a changed file inside the Vault whose name
@@ -3693,7 +3695,15 @@ and synchronizes, and the turn then reports it, escaped by `escaped_path`, as
 `ManagedSyncError::UnsupportedFileNames` (`managed_git_unsupported_file_names`)
 or, for Local history, `GitError::UnsupportedFileNames`
 (`existing_git_local_history_unsupported_file_names`), both non-retryable with
-the files as affected paths (#638). Until those files are renamed every
+the files as affected paths (#638). Two more kinds are left out the same way
+(#969): a file or folder that cannot be opened (`LeftOutUnreadable`,
+`managed_git_unreadable_files`, or `existing_git_local_history_unreadable_files`),
+which `HEAD` keeps as it was, and a folder Git takes for a repository of its own
+(`LeftOutRepository`, `managed_git_nested_repository`, or
+`existing_git_local_history_nested_repository`). The second also covers an
+ordinary folder with files where `HEAD` has a submodule, which no status
+mentions (`not_seen_by_git`). A turn names one kind, in the order too large,
+unreadable, repository, undecodable. Until such files are dealt with every
 commit turn ends in that error, so the commit cooldown spaces automatic
 commits five minutes apart. It takes a `&ManagedCheckoutLease` rather than
 acquiring its own (issue #95): the process-lifetime ownership boundary the checkout
@@ -3970,7 +3980,9 @@ fast-forward or merge that would write over a file `HEAD` does not track
 libgit2's don't-overwrite-ignored flag besides (#623). A merge is checked
 against its in-memory result; the files of a submodule `HEAD` already has,
 paths reached through a symbolic link, and a name a case-insensitive disk
-only matches by case are never counted.
+only matches by case are never counted. A remote change inside a folder that
+cannot be opened, or that holds a repository of its own, stops the turn before
+anything is written, as `DirtyWorkingCopy` naming that folder (#969).
 Managed acquisition never writes credentials to URLs, Git configuration,
 reads, logs, errors, or status, and never offers them to any origin but the
 configured remote's; it never deletes, overwrites, or silently adopts a checkout destination. The
@@ -3986,14 +3998,13 @@ task's fine-grained per-phase locking (which releases across network-only
 fetch/push), a deliberate trade favoring a small, low-risk diff over matching
 that finer discipline. What an operator staged is never committed, and it
 stays staged across every turn, Two-way or Local history (issue #96's reopening
-defect 3), with one exception: a merge left open for a person to finish keeps
-its own index, without the staging. A commit takes the working tree's version,
+defect 3). A commit takes the working tree's version,
 and the staged one stays in the index on disk: `refresh_index` writes only
 the paths `HEAD` moved on from there, passes over a staged path and one that
 would take its place, and leaves every other entry as it was (#864). A
 Two-way turn that takes in the remote's changes (`integrate`) takes the staged
 paths out of the index first, since libgit2 refuses to merge over them, and puts
-them back once the changes are in or a conflict is undone. A path the remote
+them back once the changes are in or a conflict was found. A path the remote
 changed too keeps its staged version, as that one exists nowhere else and the
 merged one is in `HEAD`. Until they are back they exist in memory only, so a
 process killed in that instant loses them. What is staged is read by `staging`,
@@ -4001,16 +4012,15 @@ which compares the index with the commit entry by entry, because libgit2's diff
 leaves out a new file marked `assume-unchanged`. A path announced with `git add
 -N` has nothing staged and gives way to the committed version. An index write
 waits up to two seconds for another Git process's lock and then starts from what
-that process wrote (#894), but for the reset that undoes a conflicted merge. A
+that process wrote (#894). A
 commit is built in the repository's shared index, in memory, and no status read
 reloads it from disk meanwhile, so a path another process stages during a turn
-is not in the commit (#896). Just before a commit or a fast-forward moves
+is not in the commit (#896). Just before a commit, a fast-forward or a merge moves
 `HEAD`, the file `HATCHDOOR_INDEX_BASE` in the repository's own Git folder
 notes the tree the index is level with but for an operator's staging, and it
-goes once the index on disk has followed (a merge writes the index before it
-commits). It stays when the index could not be written, or the process died
-after `HEAD` moved. A process that dies while a fast-forward still writes files
-leaves those reading as local changes. Opening the repository for a turn then
+goes once the index on disk has followed. It stays when the index could not be written, or the process died
+after `HEAD` moved. A process that dies while a fast-forward still writes files leaves
+those reading as local changes. Opening the repository for a turn then
 brings up every path that still equals that tree (`catch_up_index`). Any other
 difference from `HEAD` is an operator's staging, so staging a path's old
 version again while the file is there is undone. `catch_up_index` does not wait
@@ -4024,28 +4034,35 @@ seconds for a lock first, and stops before it touches a file when the lock
 stays. A lock that first arrives between that and a merge stops the sync too,
 with nothing touched. Taking in remote changes first checks that the branch can
 move (`branch_can_move`), and writes nothing when it cannot. When a lock
-arrives while a fast-forward writes, which libgit2 finds out at the end, the
+arrives while either writes, which libgit2 finds out at the end, the
 branch moves all the same and the index follows later (#896). Both
 modes stage a changed path through `stage_path`, which goes by what is on disk
 at the path itself: an ordinary folder there means
-the tracked file is gone, a symbolic link is committed as a link whatever it
+the tracked file is gone unless it is the folder of a submodule, a symbolic link is committed as a link whatever it
 leads to, a named pipe counts as nothing, and a file reached only through a link
-above the path is not there, so nothing outside the Vault is read in. A merge
+above the path is not there, so nothing outside the Vault is read in. Only a
+path that is proved missing is committed as removed: libgit2 passes over a folder
+it cannot open and calls every tracked file in it deleted (#969). A merge
 that would hold a file and a folder of one name is reported as a conflict from
-memory and never written out: libgit2 would leave an extra file that
-`abort_merge` cannot tell from a note, or miss the conflict and replace one side
+memory and never written out: libgit2 would leave an extra
+file, or miss the conflict and replace one side
 (#895). Both modes'
 commits also leave out every path whose index entry carries Git's
 `skip-worktree` flag, missing from disk or edited, and every path that would
 take its place (`touches_any`): `seed_index` reads the flags before it fills
-the index from `HEAD` and carries them over, and an undone merge puts them
-back, so `HEAD` keeps those files and the flag survives the turn. A remote
-change to one stops the sync as `Conflict` naming it, as does any remote change
-while one is staged as new and in no commit, and a merge that could only be undone
-by a hard reset is left open while one is on disk (#893). A Two-way turn
+the index from `HEAD` and carries them over, so `HEAD` keeps those files and the flag survives the turn. A remote change
+to one that is on disk stops the sync as `Conflict` naming it, as does any remote
+change while one is staged as new and in no commit (#893). A remote change to one
+that is missing from disk, by fast-forward or merge, goes into `HEAD` and the
+index and leaves the file off the disk with its flag (`hidden_files_changed`,
+#969). A Two-way turn
 refuses a change outside the Vault, staged ones included, before it commits:
-what `git status` shows there, and a `skip-worktree` file missing from disk,
-which libgit2 reports as deleted.
+what `git status` shows there. A `skip-worktree` file missing from disk is no
+change in any mode, though libgit2 reports it as deleted. A `.gitignore` hidden
+that way still keeps new files out (`drop_ignored_by_hidden_files`). While a file
+with ignore rules cannot be read, no new file under it and no removal is
+committed, and the turn names it (`closed_ignore_file`). libgit2 takes both for no
+rules at all (#969).
 
 **Validation:** `cargo test git`, `cargo test managed_checkout`, and affected
 adapter/server tests. Managed graph changes additionally run `cargo test

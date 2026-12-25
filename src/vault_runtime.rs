@@ -183,7 +183,8 @@ pub enum VaultRuntimeErrorDetail {
     /// Affected repository-relative paths for the codes that name files:
     /// `managed_git_dirty_working_copy`, `managed_git_conflict`,
     /// `managed_git_operation_in_progress`, `managed_git_file_too_large` and
-    /// the two `unsupported_file_names` ones, capped at
+    /// the `unsupported_file_names`, `unreadable_files` and `nested_repository`
+    /// ones of both lanes, capped at
     /// [`MAX_REPORTED_SYNC_ERROR_PATHS`] with `total` carrying the true count.
     AffectedPaths { paths: Vec<String>, total: usize },
     /// The local-commit count behind `managed_git_pull_only_local_commits`.

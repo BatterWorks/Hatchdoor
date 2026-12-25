@@ -1,3 +1,4 @@
+mod changes;
 pub mod commit_cooldown;
 pub mod config;
 pub mod managed_checkout;
@@ -95,7 +96,7 @@ pub(crate) fn bound_network_waits() {
 /// --sparse` never downloads what its hidden files say, and libgit2 otherwise
 /// refuses every commit that lists one (#893). Process-wide, so called only
 /// once a repository with hidden files turns up. The paths and hashes of such
-/// files come from `HEAD`, and everything else a turn stages it has just stored.
+/// files come from `HEAD` or the remote's commits, and everything else a turn stages it has just stored.
 pub(crate) fn accept_missing_contents() {
     static CONFIGURED: std::sync::Once = std::sync::Once::new();
     CONFIGURED.call_once(|| git2::opts::strict_object_creation(false));
@@ -204,10 +205,28 @@ pub(crate) fn lower_object_limit() {
 
 /// The status message for files a commit left out because their names are
 /// not valid UTF-8, shared by managed sync and Local history (#638).
-pub(crate) fn left_out_message(files: &[String]) -> String {
+pub(crate) fn undecodable_message(files: &[String]) -> String {
     format!(
         "these files were left out because their names are not valid UTF-8: {}",
         files.join(", ")
+    )
+}
+
+/// The status message for files and folders a commit left as they were last
+/// committed because Hatchdoor cannot open them (#969).
+pub(crate) fn unreadable_message(files: &[String]) -> String {
+    format!(
+        "these were left as last committed because Hatchdoor cannot open them: {}",
+        files.join(", ")
+    )
+}
+
+/// The status message for folders a commit left out because Git treats each as
+/// a repository of its own (#969).
+pub(crate) fn nested_repository_message(folders: &[String]) -> String {
+    format!(
+        "these folders were left out because Git treats each as a repository of its own: {}",
+        folders.join(", ")
     )
 }
 
@@ -326,6 +345,11 @@ pub(crate) fn escaped_path(bytes: &[u8]) -> String {
         }
     }
     text
+}
+
+/// Each of `paths` through [`escaped_path`].
+pub(crate) fn escaped_paths<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<String> {
+    paths.into_iter().map(|path| escaped_path(path)).collect()
 }
 
 /// A repository-relative path as libgit2 gives it, raw bytes, as a path.
