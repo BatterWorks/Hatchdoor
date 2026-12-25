@@ -707,9 +707,10 @@ export function NotePage({
     restoredDraftRef.current = null;
     if (restored?.writer) {
       const { vaultId, relativePath, writer, content } = restored;
-      dropMovedCopy(vaultId, relativePath, writer, content, false);
+      const saved = vaultHolds(content);
+      dropMovedCopy(vaultId, relativePath, writer, content, saved);
     }
-  }, []);
+  }, [vaultHolds]);
 
   /** Remove this visit's own copy, once the page holds nothing newer than what
    * the vault has. Left behind it would be restored over that text on the
@@ -791,7 +792,7 @@ export function NotePage({
     [dropOwnDraft, dropRestoredCopy, vaultHolds],
   );
 
-  // Another tab can bring the draft this page shows back as its own and erase it.
+  // Another tab can erase the draft this page shows.
   useEffect(
     () =>
       guardDraft(
@@ -800,7 +801,18 @@ export function NotePage({
           const own = lastWrittenDraftRef.current;
           return own && !vaultHolds(own.content) ? own : null;
         },
-        () => setHeldDraftsBannerDismissed(false),
+        (became, content) => {
+          if (became === "held") {
+            setHeldDraftsBannerDismissed(false);
+          } else if (became === "refused") {
+            setDraftStorageBlocked(true);
+          } else if (savedContentRef.current) {
+            // No draft is kept of it from here on, and no notice says so. The
+            // next read says which version that is. Not while a send of this
+            // page is unanswered, which can have replaced it.
+            savedContentRef.current = { content, hash: null };
+          }
+        },
       ),
     [vaultHolds, writer],
   );

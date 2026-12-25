@@ -15,7 +15,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
 import { LeaveGuardProvider } from "../app/LeaveGuard";
-import { listHeldDrafts, loadNoteDraft, onDraftHeld } from "../lib/writeDrafts";
+import {
+  listHeldDrafts,
+  loadNoteDraft,
+  noteDraftKey,
+  onDraftHeld,
+} from "../lib/writeDrafts";
 import { NotePage } from "./NotePage";
 
 const json = (body: unknown, status = 200) =>
@@ -426,6 +431,34 @@ describe("a note deleted while Source is open (#974)", () => {
     expect(listHeldDrafts()).toMatchObject([
       { relativePath: PATH, content: "Typed in Source.\n" },
     ]);
+  });
+
+  it("promises no copy of text that another tab saved before", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    await waitFor(() => expect(loadNoteDraft("v", PATH)).not.toBeNull());
+    const key = noteDraftKey("v", PATH);
+    window.localStorage.removeItem(key);
+    act(
+      () =>
+        void window.dispatchEvent(
+          new StorageEvent("storage", {
+            key,
+            oldValue: JSON.stringify({
+              content: "Typed in Source.\n",
+              saved: true,
+            }),
+            newValue: null,
+          }),
+        ),
+    );
+    server.slug = null;
+    bump(2);
+    await screen.findByText(/This note is no longer in the Vault\./);
+    expect(screen.queryByText(/find it in Settings/)).toBeNull();
+    await act(() => router.navigate("/"));
+    expect(listHeldDrafts()).toEqual([]);
   });
 
   it("takes the text along to the note's new address", async () => {

@@ -6758,8 +6758,8 @@ caller wrote or brought back itself, whoever typed it. A moved copy with a
 writer has one entry per writer, which that writer's next draft write drops,
 and `dropMovedCopy` drops when its text is saved, changed back or thrown away.
 A write with no `writer`, as Settings' restore is, moves any different draft.
-`guardDraft` has a tab that still shows a draft keep it when another tab, which
-had restored it as its own, erased it: in the slot when that is free and the
+`guardDraft` has a tab that still shows a draft keep it when another tab erased
+it: in the slot when that is free and the
 text was typed in this tab, else in the held-draft store under the page's own
 `writer`. `clearNoteDraft` and `dropMovedCopy` first leave a `Removal` in the
 key, which tells the other tabs whether the text was saved: a saved one is not

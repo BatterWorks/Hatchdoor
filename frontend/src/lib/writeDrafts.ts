@@ -518,13 +518,14 @@ export function holdNoteDraft(vaultId: string, relativePath: string): boolean {
  * (#1006), unless it was saved: that tab typed on in it or threw it away. A
  * draft typed in this tab goes back in the note's place when that is free; any
  * other goes to Settings, under the page's `writer`, where no page brings it
- * back unasked. `own` gives the draft the page shows, whoever typed it; `onKept`
- * hears when it went to Settings. Returns the unsubscribe.
+ * back unasked. `own` gives the draft the page shows, whoever typed it; `tell`
+ * hears that the vault has it now, that it went to Settings, or that the browser
+ * would not store it. Returns the unsubscribe.
  */
 export function guardDraft(
   writer: DraftWriter,
   own: () => NoteDraft | null,
-  onKept: () => void,
+  tell: (became: "saved" | "held" | "refused", content: string) => void,
 ): () => void {
   const onStorage = (event: StorageEvent) => {
     const draft = own();
@@ -542,7 +543,8 @@ export function guardDraft(
         event.newValue ?? "null",
       ) as Partial<Removal> | null;
       // Heard of again once it is gone.
-      if (!isText(was) || was.saved || now?.saved !== undefined) return;
+      if (!isText(was) || now?.saved !== undefined) return;
+      if (was.saved) return tell("saved", content);
       // Discarded by the reader, in Settings.
       if (inSettings && was.saved === undefined) return;
       const stored = loadNoteDraft(vaultId, relativePath);
@@ -556,11 +558,12 @@ export function guardDraft(
       }
       if (!stored && draft.writer?.tab === writer.tab) {
         window.localStorage.setItem(slot, JSON.stringify(draft));
-      } else if (saveHeldDraft(movedCopy(draft, writer))) {
-        onKept();
+      } else {
+        const held = saveHeldDraft(movedCopy(draft, writer));
+        tell(held ? "held" : "refused", content);
       }
     } catch {
-      // Ignore storage failures.
+      tell("refused", content);
     }
   };
   window.addEventListener("storage", onStorage);

@@ -1538,6 +1538,54 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     expect(heldTexts()).toEqual([]);
   });
 
+  it("says so when the browser will not store it again", async () => {
+    serve().away = true;
+    otherTabTypes("Theirs.\n");
+    open();
+    await screen.findByText(/Restored an edit/);
+    await screen.findByText(/Your text is kept in this browser/);
+    const setItem = Storage.prototype.setItem;
+    const typed = theyType("Else.\n");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key.startsWith("hatchdoor:heldDraft:")) throw new Error("full");
+      setItem.call(this, key, value);
+    });
+    otherTabStores(typed);
+    expect(screen.queryByText(/Your text is kept in this browser/)).toBeNull();
+  });
+
+  it("tells the other tabs that a draft moved to Settings was saved", async () => {
+    const server = serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    const theirs = loadNoteDraft("v", "Plan")!;
+    saveNoteDraft("v", "Plan", { ...theyType("A third.\n") });
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+    const said: string[] = [];
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key.startsWith("hatchdoor:heldDraft:")) said.push(value);
+      setItem.call(this, key, value);
+    });
+    press("Save");
+    await waitFor(() => expect(server.content).toBe(theirs.content));
+    await editor();
+    expect(heldTexts()).toEqual([]);
+    expect(said).toEqual([
+      JSON.stringify({ content: "Theirs.\n", saved: true }),
+    ]);
+  });
+
   it("keeps what it brought back while it shows it, thrown away elsewhere", async () => {
     serve();
     open();
