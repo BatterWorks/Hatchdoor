@@ -287,7 +287,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             extendEmphasisPair,
             autoCloseCodeFence,
             EditorView.lineWrapping,
-            search({ top: true }),
+            search({
+              top: true,
+              scrollToMatch: (match, v) => {
+                // Once the bar has selected the match and asked for its place.
+                queueMicrotask(() => centreTableHit(v, match));
+                return EditorView.scrollIntoView(match);
+              },
+            }),
             // The find bar's own wording is lowercase jargon ("regexp",
             // "all"); these are the words a note app uses for the same things.
             EditorState.phrases.of({
