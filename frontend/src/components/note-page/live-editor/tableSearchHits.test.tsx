@@ -4,6 +4,16 @@ import { createRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  closeSearchPanel,
+  findNext,
+  findPrevious,
+  openSearchPanel,
+  replaceAll,
+  replaceNext,
+  SearchQuery,
+  setSearchQuery,
+} from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 
 import { LiveEditor, type LiveEditorHandle } from "./LiveEditor";
@@ -210,8 +220,9 @@ describe("a search match in a table cell of the live editor (#885)", () => {
   });
 
   it("marks a match in a table inside a quote", async () => {
-    await mount("> | a | b |\n> | - | - |\n> | x | quokka |\n");
+    await mount("> | a | b |\n> | - | - |\n> | x | quokka |\n> quokka | y\n");
     expect(current()).toEqual(["quokka"]);
+    expect(others()).toEqual(["quokka"]);
   });
 
   it("takes its marks along when the editor goes", async () => {
@@ -250,6 +261,9 @@ describe("stepping to a match in a table (#971)", () => {
     pane.getBoundingClientRect = () => new DOMRect(0, 0, 300, PANE_HEIGHT);
     const rectOf = (node: Node, from: number, to: number) => {
       const element = node instanceof Element ? node : node.parentElement!;
+      if (element.closest("[hidden]")) {
+        return new DOMRect();
+      }
       const tr = element.closest("tr");
       const wrap = element.closest<HTMLElement>(".cm-atomic-table");
       if (!tr || !wrap) {
@@ -300,19 +314,29 @@ describe("stepping to a match in a table (#971)", () => {
       "",
     ].join("\n");
 
-  async function step(
+  const step = (
     value: string,
     hit: number,
     then?: (pane: HTMLElement) => Promise<void>,
+  ) =>
+    inPane(value, "quokka", async (_view, pane) => {
+      await act(async () => handle.current!.scrollToHit(hit));
+      await then?.(pane);
+    });
+
+  /** Where the pane is after `steps`. */
+  async function inPane(
+    value: string,
+    searchQuery: string,
+    steps: (view: EditorView, pane: HTMLElement) => Promise<void>,
   ) {
-    const { view } = await mount(value);
+    const { view } = await mount(value, searchQuery);
     const layout = layOut();
     try {
       // Inside a pane, as the note page has it.
       view.dom.parentElement!.replaceWith(layout.pane);
       layout.pane.append(view.dom);
-      await act(async () => handle.current!.scrollToHit(hit));
-      await then?.(layout.pane);
+      await steps(view, layout.pane);
       return {
         top: layout.pane.scrollTop,
         left: view.contentDOM.querySelector(".cm-atomic-table")!.scrollLeft,
@@ -328,6 +352,14 @@ describe("stepping to a match in a table (#971)", () => {
     const value = rows({ 5: "quokka", 110: "quokka" });
     const first = await step(value, 0);
     expect(first.top).toBe(first.middleOf(5));
+  });
+
+  it("shows the row for a cell a quoted table has no column for", async () => {
+    const quoted = rows({ 50: "row | quokka" }).replace(/^\|/gm, "> |");
+    const { top, middleOf } = await step(quoted, 0, async () => {
+      await act(frames);
+    });
+    expect(top).toBe(middleOf(50));
   });
 
   it("goes on to one much further down", async () => {
@@ -390,5 +422,152 @@ describe("stepping to a match in a table (#971)", () => {
     vi.stubGlobal("CSS", {});
     const { top, middleOf } = await step(rows({ 5: "quokka" }), 0);
     expect(top).toBe(middleOf(5));
+  });
+
+  describe("with the find bar (#981)", () => {
+    const value = rows({ 5: "quokka", 60: "a quokka", 110: "quokka" });
+
+    it("brings each match to the middle, forwards and back", async () => {
+      await inPane(value, "", async (view, pane) => {
+        const at = async (command: (view: EditorView) => boolean) => {
+          await act(async () => {
+            command(view);
+          });
+          return pane.scrollTop;
+        };
+        const middle = (row: number) => 1000 + row * ROW + ROW / 2 - 300;
+        await find(view, { search: "quokka" });
+        expect(await at(findNext)).toBe(middle(5));
+        expect(current()).toEqual(["quokka"]);
+        expect(others()).toHaveLength(2);
+        expect(await at(findNext)).toBe(middle(60));
+        expect(await at(findNext)).toBe(middle(110));
+        expect(await at(findPrevious)).toBe(middle(60));
+        const [range] = CSS.highlights.get("table-search-hit-active")!;
+        expect((range as Range).startContainer.textContent).toBe("a quokka");
+      });
+    });
+
+    it("lets go of the table for a match in a paragraph", async () => {
+      const { top } = await inPane(value, "", async (view, pane) => {
+        await find(view, { search: "quokka" });
+        for (let step = 0; step < 4; step += 1) {
+          await act(async () => {
+            findNext(view);
+          });
+        }
+        expect(view.state.selection.main.from).toBe(
+          value.lastIndexOf("quokka"),
+        );
+        expect(current()).toEqual([]);
+        pane.scrollTop = 0;
+        await frames();
+      });
+      expect(top).toBe(0);
+    });
+
+    it.each([
+      ["the dashes", "| a |\n| - |\n| b |\n", "-", 0],
+      ["a list's number", "1. | a |\n   | - |\n   | b |\n", "1", 0],
+      ["a quote's mark", "> | a |\n> | - |\n> | b |\n", "> | b", 1],
+    ])("shows the row by %s", async (_name, written, search, row) => {
+      const { top, middleOf } = await inPane(written, "", async (view) => {
+        await find(view, { search, literal: true });
+        await act(async () => {
+          findNext(view);
+        });
+      });
+      expect(top).toBe(middleOf(row));
+    });
+  });
+});
+
+/** Open the find bar and look for something in it. */
+async function find(
+  view: EditorView,
+  query: ConstructorParameters<typeof SearchQuery>[0],
+) {
+  await act(async () => {
+    openSearchPanel(view);
+    view.dispatch({ effects: setSearchQuery.of(new SearchQuery(query)) });
+  });
+}
+
+describe("the find bar's matches in a table (#981)", () => {
+  it("marks them while the bar is open", async () => {
+    const { view } = await mount(TABLE, "");
+    await find(view, { search: "quokka" });
+    expect(others()).toEqual(["Quokka", "quokka", "quokka"]);
+    await find(view, { search: "quokka", caseSensitive: true });
+    expect(others()).toEqual(["quokka", "quokka"]);
+    await find(view, { search: "b\\w+|x*", regexp: true });
+    expect(others()).toEqual(["bat", "bold"]);
+    // Not a valid expression, half typed.
+    await find(view, { search: "b(", regexp: true });
+    expect([...others(), ...current()]).toEqual([]);
+    await find(view, { search: "quokka" });
+    await act(async () => {
+      closeSearchPanel(view);
+    });
+    expect([...others(), ...current()]).toEqual([]);
+  });
+
+  it("marks the match it is on with the bar closed", async () => {
+    const { view } = await mount(TABLE, "");
+    await find(view, { search: "quokka" });
+    await act(async () => {
+      closeSearchPanel(view);
+      findNext(view);
+      findNext(view);
+    });
+    expect(current()).toEqual(["Quokka"]);
+    expect(others()).toEqual([]);
+  });
+
+  it("marks a match that overlaps another", async () => {
+    const { view } = await mount("| a |\n| - |\n| xxx |\n\nEnd.", "");
+    await find(view, { search: "xx" });
+    await act(async () => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      findPrevious(view);
+    });
+    const [range] = CSS.highlights.get("table-search-hit-active")!;
+    expect([(range as Range).startOffset, range.endOffset]).toEqual([1, 3]);
+  });
+
+  it("reads around the match for a regular expression", async () => {
+    const { view } = await mount("| a |\n| - |\n| a quokka page |\n", "");
+    await find(view, { search: "quokka(?= page)", regexp: true });
+    await act(async () => {
+      findNext(view);
+    });
+    expect(current()).toEqual(["quokka"]);
+    expect(others()).toEqual([]);
+    // Still selected, and no match of what is looked for now.
+    await find(view, { search: "quokka$", regexp: true });
+    expect(current()).toEqual([]);
+  });
+
+  it("replaces only the match", async () => {
+    const { view, text } = await mount(TABLE, "");
+    await find(view, { search: "quokka", replace: "numbat" });
+    await act(async () => {
+      findNext(view);
+      findNext(view);
+      findNext(view);
+    });
+    expect(current()).toEqual(["quokka"]);
+    await act(async () => {
+      replaceNext(view);
+    });
+    const replaced = TABLE.replace("b and quokka", "b and numbat");
+    expect(text()).toBe(replaced);
+    // On to the next one.
+    expect(current()).toEqual(["quokka"]);
+    expect(others()).toEqual(["Quokka"]);
+    await act(async () => {
+      replaceAll(view);
+    });
+    expect(text()).toBe(replaced.replace(/quokka/gi, "numbat"));
   });
 });
