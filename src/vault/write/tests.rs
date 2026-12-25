@@ -145,7 +145,7 @@ fn list_note_attachments_reports_the_containing_folders_layer() {
     let index = build(root);
 
     let clip = index.find_by_slug("clip").expect("clip entry").clone();
-    let clip_assets = list_note_attachments(root, &index.layers, &clip, &note_text(&clip))
+    let clip_assets = list_note_attachments(root, &index, &clip, &note_text(&clip))
         .expect("list clip attachments");
     assert_eq!(clip_assets.len(), 1);
     assert_eq!(
@@ -155,7 +155,7 @@ fn list_note_attachments_reports_the_containing_folders_layer() {
     );
 
     let wiki = index.find_by_slug("wiki").expect("wiki entry").clone();
-    let wiki_assets = list_note_attachments(root, &index.layers, &wiki, &note_text(&wiki))
+    let wiki_assets = list_note_attachments(root, &index, &wiki, &note_text(&wiki))
         .expect("list wiki attachments");
     assert_eq!(wiki_assets.len(), 1);
     assert_eq!(
@@ -3819,8 +3819,8 @@ fn list_note_attachments_reports_every_non_markdown_reference() {
     let index = build(root);
     let entry = index.find_by_slug("analysis").expect("analysis");
 
-    let listed = list_note_attachments(root, &index.layers, entry, &note_text(entry))
-        .expect("list attachments");
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
 
     let mut paths: Vec<&str> = listed
         .iter()
@@ -3831,6 +3831,41 @@ fn list_note_attachments_reports_every_non_markdown_reference() {
         paths,
         ["demo.mp4", "rows.csv", "still.webp", "voice.m4a"],
         "a link to another note is never an attachment, with or without the .md suffix"
+    );
+}
+
+#[test]
+fn list_note_attachments_finds_a_file_as_the_app_does_and_lists_it_once() {
+    // #908: a name alone and a path from the Vault root were both missed.
+    let tmp = TempDir::new().expect("tempdir");
+    let root = &tmp.path().join("vault");
+    fs::create_dir_all(root.join("enc/sub")).expect("folders");
+    fs::write(root.join("enc/my pic.png"), BINARY_ASSET).expect("image");
+    fs::write(root.join("enc/sub/rows.csv"), "a,b\n").expect("data");
+    fs::write(root.join("enc/plan.pdf"), "pdf").expect("pdf");
+    fs::write(root.join("enc/other.png"), BINARY_ASSET).expect("image elsewhere");
+    let outside = root.parent().expect("parent").join("hatchdoor-908-out.png");
+    fs::write(&outside, BINARY_ASSET).expect("image outside the Vault");
+    fs::write(
+        root.join("enc/sub/Bare only.md"),
+        "![[my pic.png]]\n\n![[enc/my pic.png]]\n\n![](/enc/my%20pic.png)\n\n\
+         [[rows.csv]] [[plan.pdf#page=3]]\n\n\
+         [elsewhere](other.png) ![out](../../../hatchdoor-908-out.png) `![[plan.pdf]]`\n",
+    )
+    .expect("note");
+    let index = build(root);
+    let entry = index.find_by_slug("bare-only").expect("bare only");
+
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
+
+    let paths: Vec<&str> = listed
+        .iter()
+        .map(|attachment| attachment.relative_path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        ["enc/my pic.png", "enc/sub/rows.csv", "enc/plan.pdf"]
     );
 }
 
@@ -3846,8 +3881,8 @@ fn listing_passes_over_a_reference_to_a_symbolic_link() {
     let index = build(root);
     let entry = index.find_by_slug("note").expect("note");
 
-    let listed = list_note_attachments(root, &index.layers, entry, &note_text(entry))
-        .expect("list attachments");
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
 
     let paths: Vec<&str> = listed
         .iter()
@@ -3868,8 +3903,8 @@ fn an_attachment_larger_than_one_read_chunk_reports_its_whole_size_and_hash() {
     let index = build(root);
     let entry = index.find_by_slug("note").expect("note");
 
-    let listed = list_note_attachments(root, &index.layers, entry, &note_text(entry))
-        .expect("list attachments");
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
 
     let mut expected = 0xcbf29ce484222325u64;
     for byte in &bytes {
@@ -3896,7 +3931,7 @@ fn a_wikilink_to_a_note_whose_title_contains_a_dot_is_not_an_asset() {
 
     let entry = index.find_by_slug("b").expect("b");
     assert!(
-        list_note_attachments(root, &index.layers, entry, &note_text(entry))
+        list_note_attachments(root, &index, entry, &note_text(entry))
             .expect("list attachments")
             .is_empty(),
         "a dotted note title is not an attachment"

@@ -88,7 +88,7 @@ These tools act on bytes the Vault already stores, so the upload list does not a
 
 | Tool | Does | Write mode |
 | --- | --- | --- |
-| `list_note_attachments` | Every attachment one note references, without the note's content. Call it before a move or rename to see what the change touches. It lists only files named by a plain path from the note's own folder, so it misses one named by its name alone or from the top of the Vault, which still goes along when the note moves. | Not required |
+| `list_note_attachments` | Every attachment one note references, without the note's content. Call it before a move or rename to see what the change touches. It finds every picture, PDF and canvas the app shows or opens from the note, by its name alone or by a path from the top of the Vault or the note's own folder, and any other file by its path. Each file is listed once. | Not required |
 | `move_attachment` | Moves the file and rewrites every note that referenced it. | Required |
 | `rename_attachment` | Renames the file where it is and rewrites every reference. | Required |
 | `delete_attachment` | Trashes the file under `.hatchdoor-trash` and rewrites every reference, the way `delete_note` trashes a note (see [[MCP tools reference#Write content tools]]), so you can get the file back from disk. | Required |

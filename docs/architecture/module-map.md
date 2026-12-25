@@ -1946,11 +1946,14 @@ the link graph can never disagree about where a target ends (#252).
 `replace_section` takes its headings and its span from the read model's `NoteSections` (#502); which heading the caller means, and the two refusals for a heading that is missing or not unique, stay in `write/notes.rs`. A missing heading is the typed `WriteError::HeadingNotFound` (#625), translated by the mutation core to non-retryable `heading_not_found` rather than generic invalid input.
 
 **Consumers:** the Vault-qualified mutation core (`src/vault_mutation.rs`),
-which since #186 is the sole caller of every write primitive. The one
-exception is `list_note_attachments`, a read that lives here for its path
+which since #186 is the sole caller of every write primitive. Three functions are
+exceptions. The first is `list_note_attachments`, a read that lives here for its path
 handling and is called by the MCP `list_note_attachments` tool through the
 core's own `write_operation_error` translation. It takes the note's text from
-the read core, which reads it under the read model's size bound (#636). The other is
+the read core, which reads it under the read model's size bound (#636).
+The second is `relink_note_files` (#908), a read called by the note download in
+`src/handlers/downloads.rs`: it writes nothing and answers the note's text with
+its file links repointed. The third is
 `repair_interrupted_writes` (#631, ADR-51), which Vault activation in
 `src/vault_runtime.rs` calls once per Vault per process, before the Vault
 admits a write; that module also owns each Vault's `RecentDeletes` (#848). It moves and rewrites files outside the mutation core, so
@@ -2200,11 +2203,14 @@ write API/types, and configuration for archive or upload limits.
   trash too. A Markdown link to anything but a PDF that reached its file from
   the note's folder is held to that folder: the app does not look those up, and
   other readers take them from there (#907).
-- The rewrite and the travel plan read more forms than the attachment list
-  (`referenced_assets`) and the note download: those read only a path from the
-  note's folder, so both miss a bare name left as written after its file moved
-  (#908). A rewrite writes a Markdown path encoded, since a plain space or
-  parenthesis would end the link (#873).
+- The attachment list (`list_note_attachments`) and the note download
+  (`relink_note_files`) find a file through `AssetReach` too (#908): by
+  `VaultIndex::resolve_asset`, then from the note's own folder, then, for a
+  file the app does not display, from the Vault root. A Markdown link
+  to anything but a PDF, and a plain wikilink to anything but a PDF or a
+  canvas, counts from that folder alone, and the download leaves such a
+  wikilink out. A rewrite writes a Markdown path encoded, since a plain space
+  or parenthesis would end the link (#873).
 - A refused rename, move, archive or delete names paths inside the Vault.
   `without_vault_folder` takes the Vault's own folder out of the quoted paths
   the move and write primitives report, in the journal's `rollback`, so a
@@ -2474,7 +2480,7 @@ back; `VaultExplorerNote` carries no `vault_id`, because the `VaultTree` around
 it already does. Flat projections that mix Vaults in one list —
 `VaultRecentNote`, search hits — keep theirs.
 `exact_note_for_download` returns a `NoteDownload`: a Note, its containing
-directory, and the Vault's `AssetSurface`, from one Vault control-block fetch
+directory, the index it was found in, and the Vault's `AssetSurface`, from one Vault control-block fetch
 and one index build. That is required whenever a caller
 needs both, since a concurrent Vault edit reconciles a *replacement* control
 block rather than mutating the current one in place, so two independent
@@ -4187,7 +4193,9 @@ route's own wire shaping — the success response's headers and the HTTP status
 each `AssetPathError` carries — and `downloads.rs` still owns export and
 download-response building (`build_note_export`, `download_response`);
 `build_note_export` bundles only the assets its caller admits, and the
-download route admits by the read core's `AssetSurface`.
+download route admits by the read core's `AssetSurface`. It finds and repoints
+the note's file links through the write layer's `relink_note_files`, over the
+index `NoteDownload` carries (#908), and packs pictures and PDFs only.
 
 `vault_collection_reads.rs` owns one-or-all collection reads and search:
 `GET /api/v1/vaults/{scope}/tree`, `.../recent`, `.../stats`, `.../graph`, and
