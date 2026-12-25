@@ -65,12 +65,14 @@ import type {
 } from "../types";
 import {
   describeWriteOutcome,
+  isConflictError,
   isNoteMovedError,
   isNoteNotFoundError,
   isRefusedWrite,
   NOTE_NOT_FOUND_CODE,
-  updateNote,
+  saveNoteText,
   uploadAttachment,
+  vaultNoteUrl,
 } from "../api/writeApi";
 import {
   clearNoteDraft,
@@ -231,6 +233,9 @@ function isCoarsePointer(): boolean {
 // Said only while a draft is kept.
 const KEPT_HERE = " Your text is kept in this browser.";
 const KEPT_FOR_SETTINGS = `${KEPT_HERE} Once you leave this page, find it in Settings, under Unsaved drafts.`;
+
+const OLDER_EDIT_HELD =
+  "An unsaved edit to this note is being held, but the note has changed since. Use Source to review it against the current version.";
 
 const SOURCE_UNSAVED_MESSAGE =
   "This note has text in Source that is not saved yet.";
@@ -685,6 +690,10 @@ export function NotePage({
   // indistinguishable from a working store, and the editor goes on promising a
   // safety net that is not there.
   const [draftStorageBlocked, setDraftStorageBlocked] = useState(false);
+  // Another tab saved the text this page shows, or the reader discarded its
+  // copy there, so the browser holds none until the next draft is written
+  // (#1010).
+  const [copyGone, setCopyGone] = useState(false);
 
   /** Whether the vault is known to hold this text already. */
   const vaultHolds = useCallback(
@@ -786,6 +795,7 @@ export function NotePage({
         setDraftStorageBlocked(true);
       } else {
         setDraftStorageBlocked(false);
+        setCopyGone(false);
         lastWrittenDraftRef.current = draft;
         dropRestoredCopy();
       }
@@ -807,11 +817,14 @@ export function NotePage({
             setHeldDraftsBannerDismissed(false);
           } else if (became === "refused") {
             setDraftStorageBlocked(true);
-          } else if (savedContentRef.current) {
-            // No draft is kept of it from here on, and no notice says so. The
-            // next read says which version that is. Not while a send of this
-            // page is unanswered, which can have replaced it.
-            savedContentRef.current = { content, hash: null };
+          } else {
+            // No draft is kept of it from here on, and no notice says so.
+            setCopyGone(true);
+            if (became === "saved" && savedContentRef.current) {
+              // The next read says which version that is. Not while a send of
+              // this page is unanswered, which can have replaced it.
+              savedContentRef.current = { content, hash: null };
+            }
           }
         },
       ),
@@ -981,7 +994,7 @@ export function NotePage({
     [],
   );
 
-  const notePath = `/api/v1/vaults/${encodeURIComponent(vaultId)}/notes/${encodeURIComponent(slug)}`;
+  const notePath = vaultNoteUrl(vaultId, slug);
 
   const loadNote = useCallback(
     /** Resolves true when the read became this page's note. */
@@ -1099,6 +1112,53 @@ export function NotePage({
     ],
   );
 
+  /** Puts the disk's version behind Source, which alone holds the reader's
+   * text from then on. */
+  const adoptDiskVersion = useCallback((disk: Note) => {
+    sendsRef.current += 1;
+    savedContentRef.current = {
+      content: disk.content,
+      hash: disk.content_hash,
+    };
+    setNote(disk);
+    setEditBaseHash(disk.content_hash);
+    autosaveRef.current?.discard();
+    autosaveRef.current?.resume(disk.content_hash);
+    setInlineDirty(false);
+  }, []);
+
+  /** Whether the disk holds what Source shows. There is nothing to compare
+   * then: that version is taken as the one Source is an edit of (#1010). Not
+   * once Source is closed, nor over other text typed in place that waits. */
+  const tookSameText = useCallback(
+    (disk: Note): boolean => {
+      const text = sourceContentRef.current;
+      const otherTextWaits =
+        autosaveRef.current?.hasUnsaved() &&
+        !isSameText(latestContentRef.current, text);
+      if (
+        !editingRef.current ||
+        otherTextWaits ||
+        !isSameText(text, disk.content)
+      ) {
+        return false;
+      }
+      adoptDiskVersion(disk);
+      cancelDraftWrite();
+      clearNoteDraft(vaultId, disk.relative_path, text, writer);
+      dropOwnDraft(vaultId, disk.relative_path, writer);
+      setConflict(false);
+      setConflictDisk(null);
+      setNoteChangedOnDisk(false);
+      setDraftStale(false);
+      setDraftNotice(null);
+      setRecoveredDraftNotice(null);
+      setEditorError(null);
+      return true;
+    },
+    [adoptDiskVersion, cancelDraftWrite, dropOwnDraft, vaultId, writer],
+  );
+
   // Whether the note being edited, in Source or in place, differs on disk
   // from the version its save is checked against. A failed read says nothing
   // either way: the save itself is still refused when the note moved on.
@@ -1161,7 +1221,17 @@ export function NotePage({
         onDisk !== base &&
         !autosaveRef.current?.isOwnWrite(onDisk)
       ) {
-        setNoteChangedOnDisk(true);
+        const sameNote = json.note.relative_path === openPathRef.current;
+        if (
+          sameNote &&
+          !inSource &&
+          isSameText(latestContentRef.current, json.note.content)
+        ) {
+          // Sent again, it is found saved, and autosave carries on.
+          autosaveRef.current?.retry(latestContentRef.current);
+        } else if (!sameNote || !tookSameText(json.note)) {
+          setNoteChangedOnDisk(true);
+        }
       }
       // The note is back, or another took its address. Either way the text
       // that was refused can be sent again, and the server says which.
@@ -1176,7 +1246,7 @@ export function NotePage({
     } catch {
       // Unreachable for now; the next revision asks again.
     }
-  }, [flagAddressEmpty, noteKey, notePath]);
+  }, [flagAddressEmpty, noteKey, notePath, tookSameText]);
 
   // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
   // after a pause, but the habit is older than autosave, and unhandled the
@@ -1258,6 +1328,7 @@ export function NotePage({
     setInlineDirty(false);
     setRecoveredDraftNotice(null);
     setRestoredCommit(null);
+    setCopyGone(false);
     savedContentRef.current = null;
     sourceSaveRef.current = null;
     const left = lastWrittenDraftRef.current;
@@ -1381,6 +1452,7 @@ export function NotePage({
       // This visit's own from here on, as its text is.
       lastWrittenDraftRef.current = storedDraft;
       restoredDraftRef.current = storedDraft;
+      setCopyGone(false);
       const stale = storedDraft.baseContentHash !== note.content_hash;
       setDraftContent(storedDraft.content);
       // Save against the version the draft was actually based on. If the note
@@ -1730,10 +1802,16 @@ export function NotePage({
       const keepalive =
         new TextEncoder().encode(content).length < KEEPALIVE_BODY_LIMIT_BYTES;
       try {
-        const outcome = await updateNote(vaultId, slug, content, expectedHash, {
-          keepalive,
-          expectedRelativePath: openPathAtRender,
-        });
+        const outcome = await saveNoteText(
+          vaultId,
+          slug,
+          content,
+          expectedHash,
+          {
+            keepalive,
+            expectedRelativePath: openPathAtRender,
+          },
+        );
         if (sentFor === currentNoteKeyRef.current) {
           savedContentRef.current = { content, hash: outcome.content_hash };
         }
@@ -1770,7 +1848,7 @@ export function NotePage({
         forgetSavedContent(nextContent);
       }
       try {
-        const outcome = await updateNote(
+        const outcome = await saveNoteText(
           vaultId,
           slug,
           nextContent,
@@ -1816,6 +1894,10 @@ export function NotePage({
         }
         setInlineDirty(latestContentRef.current !== savedContent);
         setAddressEmpty(false);
+        if (!editingRef.current) {
+          // What changed was this text, saved by another tab (#1010).
+          setNoteChangedOnDisk(false);
+        }
       }
       // The vault holds this text now, so the local copy has nothing left to
       // rescue. A debounced write scheduled since carries newer text and
@@ -2244,9 +2326,7 @@ export function NotePage({
       return;
     }
     if (stored.baseContentHash !== note.content_hash) {
-      setRecoveredDraftNotice(
-        "An unsaved edit to this note is being held, but the note has changed since. Use Source to review it against the current version.",
-      );
+      setRecoveredDraftNotice(OLDER_EDIT_HELD);
       return;
     }
 
@@ -2275,6 +2355,22 @@ export function NotePage({
     vaultId,
     writeEnabled,
   ]);
+
+  // Said until another tab takes the last draft of the note away (#1010).
+  const olderEditHeld = recoveredDraftNotice === OLDER_EDIT_HELD;
+  useEffect(() => {
+    if (!olderEditHeld) {
+      return;
+    }
+    const onStorage = () => {
+      const path = openPathRef.current;
+      if (path !== null && !loadNoteDraft(vaultId, path)) {
+        setRecoveredDraftNotice(null);
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [olderEditHeld, vaultId]);
 
   // Finish the interrupted write once autosave is in a position to make it. A
   // restored edit that never gets this far is not lost: the draft it came from
@@ -2358,8 +2454,16 @@ export function NotePage({
         const res = await apiFetch(notePath);
         if (res.ok) {
           const json = (await res.json()) as VaultQualifiedNote;
+          // Left meanwhile: the next note's path is another, and Source closed
+          // compares nothing.
+          if (
+            reviewedKey !== currentNoteKeyRef.current ||
+            !editingRef.current
+          ) {
+            return;
+          }
           const disk = ownNoteOrMoved(json.note);
-          if (disk) {
+          if (disk && !tookSameText(disk)) {
             showConflictFor(reviewedKey, disk);
           }
         }
@@ -2793,7 +2897,12 @@ export function NotePage({
   // promise a copy exactly when there is one.
   const textKept =
     !draftStorageBlocked &&
+    !copyGone &&
     (inlineDirty || (isEditing && !vaultHolds(draftContent)));
+  // Leaving would lose Source's text, or may: nobody knows whether the vault
+  // has it.
+  const leavingLosesText =
+    draftStorageBlocked || (copyGone && !vaultHolds(draftContent));
   // The top bar's place for the save state: beside the note's name on a wide
   // screen, in the strip under the bar on a phone.
   const saveStateSlot =
@@ -2860,21 +2969,6 @@ export function NotePage({
     }
   };
 
-  /** Puts the disk's version behind Source, which alone holds the reader's
-   * text from then on. */
-  const adoptDiskVersion = (disk: Note) => {
-    sendsRef.current += 1;
-    savedContentRef.current = {
-      content: disk.content,
-      hash: disk.content_hash,
-    };
-    setNote(disk);
-    setEditBaseHash(disk.content_hash);
-    autosave.discard();
-    autosave.resume(disk.content_hash);
-    setInlineDirty(false);
-  };
-
   /** Keeps `content` as this visit's draft, now based on `disk`. */
   const saveDraftOver = (disk: Note, content: string) => {
     const draft: NoteDraft = {
@@ -2887,6 +2981,7 @@ export function NotePage({
     };
     const own = lastWrittenDraftRef.current;
     if (saveNoteDraft(vaultId, disk.relative_path, draft, { own })) {
+      setCopyGone(false);
       lastWrittenDraftRef.current = draft;
     }
   };
@@ -2911,7 +3006,8 @@ export function NotePage({
       // Text nobody changed is only the older version, not an edit to put over
       // the latest (#1000). Read now: an upload can have added its embed.
       const newest = sourceContentRef.current;
-      const untouched = vaultHolds(newest);
+      const untouched =
+        vaultHolds(newest) || isSameText(newest, json.note.content);
       adoptDiskVersion(json.note);
       if (untouched) {
         setDraftContent(json.note.content);
@@ -2963,7 +3059,7 @@ export function NotePage({
           stillHeld = savedContentRef.current;
           forgetSavedContent(draftContent);
         }
-        return updateNote(vaultId, slug, draftContent, baseHash, {
+        return saveNoteText(vaultId, slug, draftContent, baseHash, {
           expectedRelativePath: note.relative_path,
         });
       });
@@ -3014,9 +3110,7 @@ export function NotePage({
       // be one, since the save may have landed; and so is unchanged text that
       // was asked to go over someone else's.
       const wantedOverTheirs =
-        saveError instanceof Error &&
-        saveError.name === "ConflictError" &&
-        vaultHeld(stillHeld, draftContent);
+        isConflictError(saveError) && vaultHeld(stillHeld, draftContent);
       if (
         savedKey === currentNoteKeyRef.current &&
         isRefusedWrite(saveError) &&
@@ -3047,17 +3141,14 @@ export function NotePage({
         // and comes back when the note is opened at its new address (#627).
         setNoteMoved(true);
         setEditorError(
-          `This note's address now opens a different note, so nothing was saved.${draftStorageBlocked ? "" : " Your draft is kept for this note's file."}`,
+          "This note's address now opens a different note, so nothing was saved.",
         );
       } else if (isNoteNotFoundError(saveError)) {
         flagAddressEmpty();
         setEditorError(
           "There is no note at this address any more, so nothing was saved. Your text is still here.",
         );
-      } else if (
-        saveError instanceof Error &&
-        saveError.name === "ConflictError"
-      ) {
+      } else if (isConflictError(saveError)) {
         setConflict(true);
         // Set before the read below, which the user can outlast by leaving.
         setEditorError(
@@ -3067,8 +3158,9 @@ export function NotePage({
           const res = await apiFetch(notePath);
           if (res.ok) {
             const json = (await res.json()) as VaultQualifiedNote;
+            if (savedKey !== currentNoteKeyRef.current) return false;
             const disk = ownNoteOrMoved(json.note);
-            if (disk) {
+            if (disk && !tookSameText(disk)) {
               showConflictFor(savedKey, disk);
             }
           }
@@ -3224,12 +3316,10 @@ export function NotePage({
         // the way out like text typed in place, where the browser can keep it.
         when={
           sourceDirty &&
-          (emptyLookup !== "gone" ||
-            draftStorageBlocked ||
-            runningSave !== null)
+          (emptyLookup !== "gone" || leavingLosesText || runningSave !== null)
         }
         // The draft follows the note to its new address.
-        keepsWork={(next) => next.pathname === movedTo && !draftStorageBlocked}
+        keepsWork={(next) => next.pathname === movedTo && !leavingLosesText}
         message={SOURCE_UNSAVED_MESSAGE}
         runningSave={runningSave}
         onSave={handleSave}

@@ -1202,7 +1202,7 @@ describe("NotePage crash-safe inline editing (#330)", () => {
       }
       if (url.endsWith("/notes/home")) {
         reads += 1;
-        if (reads > 1)
+        if (reads === 2)
           await new Promise<void>((resolve) => {
             finishRead = resolve;
           });

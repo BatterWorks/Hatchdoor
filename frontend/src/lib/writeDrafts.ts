@@ -519,18 +519,25 @@ export function holdNoteDraft(vaultId: string, relativePath: string): boolean {
  * draft typed in this tab goes back in the note's place when that is free; any
  * other goes to Settings, under the page's `writer`, where no page brings it
  * back unasked. `own` gives the draft the page shows, whoever typed it; `tell`
- * hears that the vault has it now, that it went to Settings, or that the browser
+ * hears that the vault has it now, that the reader discarded it in Settings or
+ * cleared the browser's storage, that it went to Settings, or that the browser
  * would not store it. Returns the unsubscribe.
  */
 export function guardDraft(
   writer: DraftWriter,
   own: () => NoteDraft | null,
-  tell: (became: "saved" | "held" | "refused", content: string) => void,
+  tell: (
+    became: "saved" | "discarded" | "held" | "refused",
+    content: string,
+  ) => void,
 ): () => void {
   const onStorage = (event: StorageEvent) => {
     const draft = own();
-    if (!draft || !event.key || !event.oldValue) return;
+    if (!draft) return;
     const { vaultId, relativePath, content } = draft;
+    // No key means that everything was cleared.
+    if (event.key === null) return tell("discarded", content);
+    if (!event.oldValue) return;
     const slot = noteDraftKey(vaultId, relativePath);
     const heldHere = `note-path:${vaultId}:${relativePath}:`;
     const inSettings = event.key.startsWith(heldDraftKey(heldHere));
@@ -545,8 +552,6 @@ export function guardDraft(
       // Heard of again once it is gone.
       if (!isText(was) || now?.saved !== undefined) return;
       if (was.saved) return tell("saved", content);
-      // Discarded by the reader, in Settings.
-      if (inSettings && was.saved === undefined) return;
       const stored = loadNoteDraft(vaultId, relativePath);
       if (
         isText(stored) ||
@@ -555,6 +560,10 @@ export function guardDraft(
         )
       ) {
         return;
+      }
+      // By the reader, in Settings.
+      if (inSettings && was.saved === undefined) {
+        return tell("discarded", content);
       }
       if (!stored && draft.writer?.tab === writer.tab) {
         window.localStorage.setItem(slot, JSON.stringify(draft));
