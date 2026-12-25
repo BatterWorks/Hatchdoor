@@ -604,6 +604,14 @@ export function NotePage({
   const lastHandledRevisionRef = useRef<number | null>(null);
   const autosaveRef = useRef<ReturnType<typeof useNoteAutosave> | null>(null);
   const editVersionRef = useRef(0);
+  // How many reads of a note were asked for, and how many when a change on disk
+  // was last flagged: a read asked for before that cannot take the flag back.
+  const readsRef = useRef(0);
+  const flaggedAtReadRef = useRef(0);
+  const flagChangedOnDisk = useCallback(() => {
+    flaggedAtReadRef.current = readsRef.current;
+    setNoteChangedOnDisk(true);
+  }, []);
   const editingRef = useRef(isEditing);
   editingRef.current = isEditing;
   // The version the Source editor's save is checked against, and whether the
@@ -622,6 +630,11 @@ export function NotePage({
   const latestContentRef = useRef("");
   const sourceContentRef = useRef("");
   sourceContentRef.current = draftContent;
+  const newestText = useCallback(
+    () =>
+      editingRef.current ? sourceContentRef.current : latestContentRef.current,
+    [],
+  );
   currentNoteKeyRef.current = noteKey;
 
   // Which note `note` was read for. The route reuses this component, so on the
@@ -991,8 +1004,8 @@ export function NotePage({
     [],
   );
 
-  /** The page's note is at another path now, with text the vault does not have:
-   * its draft goes along, since no visit looks for it at the old path. */
+  /** The page's note is at another path now: a draft of its text goes along,
+   * since no visit looks for it at the old path. */
   const moveDraftTo = useCallback(
     (relativePath: string) => {
       const target = draftTargetRef.current;
@@ -1002,17 +1015,16 @@ export function NotePage({
       const own = lastWrittenDraftRef.current;
       const atOldPath = storedCopyOf(own, target.vaultId, target.relativePath);
       draftTargetRef.current = { ...target, relativePath };
-      writeDraftNow(
-        editingRef.current
-          ? sourceContentRef.current
-          : latestContentRef.current,
-      );
+      if (!atOldPath && draftPendingRef.current === null) {
+        return;
+      }
+      writeDraftNow(newestText());
       // Unless the store refused the new copy, which leaves the old as it was.
       if (atOldPath && lastWrittenDraftRef.current !== own) {
         clearNoteDraft(target.vaultId, target.relativePath);
       }
     },
-    [writeDraftNow],
+    [newestText, writeDraftNow],
   );
 
   const notePath = `/api/v1/vaults/${encodeURIComponent(vaultId)}/notes/${encodeURIComponent(slug)}`;
@@ -1022,6 +1034,7 @@ export function NotePage({
      * of a page that has text of its own by then (#1008); with `protectEditor`,
      * also of one with Source open or the caret in the note. */
     async (hardReload: boolean, protectEditor = false): Promise<boolean> => {
+      const asked = (readsRef.current += 1);
       const editVersion = editVersionRef.current;
       const sends = sendsRef.current;
       const earlierSaveOut = noteSaves.out.has(noteId);
@@ -1054,8 +1067,15 @@ export function NotePage({
         setFailure(null);
         // A reload never trades the open note for another one (#627). Only
         // the first read under a key decides which note that is.
-        if (!ownNoteOrMoved(json.note, openPath)) {
+        // A refresh asked for before that one answered is held to it too: taken
+        // for this note, another file's path would get this note's text (#1008).
+        const heldPath = openPath ?? openPathRef.current;
+        if (!ownNoteOrMoved(json.note, heldPath)) {
           return false;
+        }
+        openPathRef.current = json.note.relative_path;
+        if (heldPath !== null && heldPath !== json.note.relative_path) {
+          moveDraftTo(json.note.relative_path);
         }
         // A clean editor when the request left may no longer be clean when
         // it returns. Even an edit already saved during this read makes its
@@ -1068,17 +1088,21 @@ export function NotePage({
             autosaveRef.current?.hasUnsaved() ||
             (protectEditor && (editingRef.current || editorFocusedRef.current)))
         ) {
-          if (!autosaveRef.current?.isOwnWrite(json.note.content_hash)) {
-            setNoteChangedOnDisk(true);
-          }
-          if (openPath !== null && openPath !== json.note.relative_path) {
-            moveDraftTo(json.note.relative_path);
-          }
+          // The page's own save can be read before it is answered.
+          const out = noteSaves.out.get(noteId)?.settled;
+          void Promise.resolve(out).then(() => {
+            if (
+              noteKey === currentNoteKeyRef.current &&
+              !autosaveRef.current?.isOwnWrite(json.note.content_hash)
+            ) {
+              flagChangedOnDisk();
+            }
+          });
           setNote((prev) => prev && besideOwnText(prev, json.note));
           return true;
         }
         noteLoadedForRef.current = noteKey;
-        if (!editingRef.current) {
+        if (!editingRef.current && asked > flaggedAtReadRef.current) {
           setNoteChangedOnDisk(false);
         }
         const saved = savedContentRef.current;
@@ -1134,6 +1158,7 @@ export function NotePage({
     [
       cancelDraftWrite,
       flagAddressEmpty,
+      flagChangedOnDisk,
       moveDraftTo,
       noteId,
       noteKey,
@@ -1176,7 +1201,7 @@ export function NotePage({
         if (code === NOTE_NOT_FOUND_CODE) {
           flagAddressEmpty();
         } else {
-          setNoteChangedOnDisk(true);
+          flagChangedOnDisk();
         }
         return;
       }
@@ -1206,7 +1231,7 @@ export function NotePage({
         onDisk !== base &&
         !autosaveRef.current?.isOwnWrite(onDisk)
       ) {
-        setNoteChangedOnDisk(true);
+        flagChangedOnDisk();
       }
       // The note is back, or another took its address. Either way the text
       // that was refused can be sent again, and the server says which.
@@ -1221,7 +1246,7 @@ export function NotePage({
     } catch {
       // Unreachable for now; the next revision asks again.
     }
-  }, [flagAddressEmpty, noteKey, notePath]);
+  }, [flagAddressEmpty, flagChangedOnDisk, noteKey, notePath]);
 
   // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
   // after a pause, but the habit is older than autosave, and unhandled the
@@ -1374,9 +1399,12 @@ export function NotePage({
       // for the stream reconnecting after a network drop, which is exactly
       // when a save has just failed. So the note itself is read and compared,
       // as the Source editor does (#844). It is flagged rather than followed:
-      // refetching into the page would replace unsaved inline text with the
-      // version on disk, which is the loss #330 exists to prevent.
-      if (
+      // the caret can be in the note, and the notice says what changed.
+      // A page whose address another file took asks whether it has it back,
+      // which its unsaved text waits for (#1008).
+      if (noteMovedRef.current) {
+        void loadNote(false, true);
+      } else if (
         autosaveStatusRef.current === "error" ||
         autosaveStatusRef.current === "conflict" ||
         // Or the page says the note is gone, which this may put right.
@@ -1899,10 +1927,7 @@ export function NotePage({
             result.relative_path,
           );
           leftDraftsRef.current.delete(leftKey);
-          const newest = editingRef.current
-            ? sourceContentRef.current
-            : latestContentRef.current;
-          if (stillOpen && newest === savedContent) {
+          if (stillOpen && newestText() === savedContent) {
             dropOwnDraft(vaultId, result.relative_path, writer);
           } else if (draft?.baseContentHash === sentAgainst) {
             saveNoteDraft(vaultId, result.relative_path, {
@@ -2218,23 +2243,28 @@ export function NotePage({
   // A refused save stopped autosave. When the page has its note back under
   // this slug, saving carries on from the version the page is based on, and
   // text typed in place meanwhile is sent, once Source is out of the way.
-  const wasMovedRef = useRef(false);
+  const resumeOwedRef = useRef(false);
   useEffect(() => {
     if (noteMoved) {
-      wasMovedRef.current = true;
+      resumeOwedRef.current = true;
       return;
     }
     const unsaved = autosaveRef.current?.hasUnsaved() ?? false;
-    if (wasMovedRef.current && unsaved && isEditing) {
+    if (resumeOwedRef.current && unsaved && isEditing) {
       return;
     }
-    if (wasMovedRef.current && note) {
+    // Source's own Save has set saving going again, and says "Saved".
+    if (
+      resumeOwedRef.current &&
+      note &&
+      (unsaved || autosaveStatusRef.current !== "saved")
+    ) {
       autosaveRef.current?.resume(note.content_hash);
       if (unsaved) {
         autosaveRef.current?.commit(latestContentRef.current);
       }
     }
-    wasMovedRef.current = false;
+    resumeOwedRef.current = false;
   }, [noteMoved, note, isEditing]);
 
   // Hold off the service worker's own reload while an edit is in the air

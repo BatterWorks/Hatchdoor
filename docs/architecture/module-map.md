@@ -6513,12 +6513,15 @@ Cancel and leaving drop only a draft of this visit; another tab's stays, and
 moves to the held-draft store when a draft this page writes needs its slot
 (#1006).
 A stored draft that equals the note as read is cleared when the note lands.
-Every read of the open note goes through `loadNote`, whose answer leaves the
-body alone once the page has text of its own (#1008): an edit, a restored draft
-or a Source save since the read was asked for, or text not saved yet. Then only
-the note's path and slug are taken over, its draft goes to a new path with it, a
-version this page did not write is flagged, and text kept through `note_moved`
-is sent once the page has its note back.
+Every read that can put text in the body goes through `loadNote`. After the
+first answer for a visit, one leaves the body alone once the page has text of its
+own (#1008): an edit, a restored draft or a Source save since the read was asked
+for, or text not saved yet. A refresh also does while Source is open or the caret
+is in the note. Such an answer still gives the note's path and slug, and
+everything but the text when it is the version the page is based on, and a
+version this page did not write is flagged until a later read puts it on screen.
+A draft goes along to a new path. A page whose address another file took asks
+again with each revision, and sends its unsaved text once it has its note back.
 On leaving the page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
 another file took (`note_moved`) when no new address is known. `NotePage`'s

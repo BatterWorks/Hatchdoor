@@ -2046,4 +2046,106 @@ describe("a read answered after the page got its own text (#1008)", () => {
     await waitFor(async () => expect(await bodyText()).toBe("Theirs.\n"));
     expect(screen.queryByText(CHANGED_IN_PLACE)).not.toBeInTheDocument();
   });
+
+  it("puts no text under the path of a file that took the address", async () => {
+    const server = serve();
+    keepDraft();
+    const reads = holdReads();
+    const page = open();
+    await waitFor(() => expect(reads.held).toHaveLength(1));
+    page.bump(2);
+    await waitFor(() => expect(reads.held).toHaveLength(2));
+    server.refuse = 503;
+    await reads.answer(0);
+    server.refuse = null;
+    // The same text in another file: no hash would tell the two apart.
+    server.path = "Else/Plan";
+    await reads.answer(1);
+    await draftPause();
+    expect(server.content).toBe("As it was.\n");
+    expect(loadNoteDraft("v", "Else/Plan")).toBeNull();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Held.\n");
+    expect(
+      screen.getByText(/This address now opens a different/),
+    ).toBeInTheDocument();
+  });
+
+  it("sends it when the note is back some time after the page asked", async () => {
+    const server = serve();
+    const page = open();
+    await editor();
+    server.path = "Else/Plan";
+    await type("Mine.\n");
+    await screen.findByText(/This address now opens a different/);
+    page.bump(2);
+    await settle();
+    expect(server.content).toBe("As it was.\n");
+    server.path = "Plan";
+    page.bump(3);
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await heardOfSave();
+    expect(await bodyText()).toBe("Mine.\n");
+    expect(
+      screen.queryByText(/This address now opens a different/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not take the page's own save for a change on disk", async () => {
+    const server = serve();
+    open();
+    await editor();
+    press("Source");
+    write("Saved.\n");
+    const reads = holdReads();
+    press("Save");
+    await waitFor(() => expect(reads.held).toHaveLength(1));
+    const release = hold(server, "beforeAnswer");
+    await type("Saved, and on.\n");
+    await waitFor(() => expect(server.content).toBe("Saved, and on.\n"));
+    await reads.answer(0);
+    await release();
+    await heardOfSave();
+    expect(await bodyText()).toBe("Saved, and on.\n");
+    expect(screen.queryByText(CHANGED_IN_PLACE)).not.toBeInTheDocument();
+  });
+
+  it("keeps the word of a change when an older read answers after it", async () => {
+    const server = serve();
+    server.staleRead = true;
+    const page = open();
+    await editor();
+    const body = () => screen.getByRole("textbox", { name: "Note body" });
+    const older = hold(server, "beforeRead");
+    page.bump(2);
+    await settle();
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    server.beforeRead = undefined;
+    page.bump(3);
+    act(() => body().focus());
+    await settle();
+    expect(screen.getByText(CHANGED_IN_PLACE)).toBeInTheDocument();
+    act(() => body().blur());
+    await older();
+    expect(screen.getByText(CHANGED_IN_PLACE)).toBeInTheDocument();
+  });
+
+  it("leaves the draft where it is when the browser stores no other", async () => {
+    const server = serve();
+    await moveWithUnsavedText(server);
+    server.refuseText = "Mine.\n";
+    const { setItem } = Storage.prototype;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.endsWith("New/Plan")) throw new Error("full");
+      setItem.call(this, key, value);
+    });
+    press("Try again");
+    await settle();
+    expect(await bodyText()).toBe("Mine.\n");
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
 });
