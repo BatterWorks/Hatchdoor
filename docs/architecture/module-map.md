@@ -6518,6 +6518,16 @@ Cancel and leaving drop only a draft of this visit; another tab's stays, and
 moves to the held-draft store when a draft this page writes needs its slot
 (#1006).
 A stored draft that equals the note as read is cleared when the note lands.
+Every read that can put text in the body goes through `loadNote`. After the
+first answer for a visit, one leaves the body alone once the page has text of its
+own (#1008): an edit, a restored draft or a Source save since the read was asked
+for, or text not saved yet. A refresh also does while Source is open or the caret
+is in the note. Such an answer still gives the note's path and slug, and
+everything but the text when it is the version the page is based on, and a
+version this page did not write is flagged until a later read puts it on screen.
+An answer to a read asked for before one the page took is dropped. A draft goes
+along to a new path. A page whose address another file took asks
+again with each revision, and sends its unsaved text once it has its note back.
 On leaving the page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
 another file took (`note_moved`) when no new address is known. `NotePage`'s
@@ -6566,7 +6576,8 @@ Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 typed just before leaving, and typing in a deleted note, #974),
 `NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
 which text gets a draft, #1000, with uploads, tabs and saves that come late,
-#1006, and text another tab saved already, #1010), `App.scope-note-restore.test.tsx` (the open
+#1006, reads that do, #1008, and text another tab saved already, #1010),
+`App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
