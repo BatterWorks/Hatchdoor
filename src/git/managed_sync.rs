@@ -12,9 +12,9 @@ use super::managed_checkout::ManagedHttpsCredentials;
 use super::message::WriteLedger;
 use super::path_from_bytes;
 use super::sync::{
-    Staging, catch_up_vault_index, index_entry, is_in_place, is_index_behind, is_only_announced,
-    refresh_vault_index, restore_skip_worktree, seed_index, set_entries, skip_worktree_paths,
-    stage_path, staging, touches_any, update_index,
+    Staging, catch_up_index, index_entry, is_in_place, is_locked, is_only_announced, refresh_index,
+    restore_skip_worktree, seed_index, set_entries, skip_worktree_paths, stage_path, staging,
+    touches_any, update_index, while_locked,
 };
 use crate::vault_registry::VaultId;
 
@@ -575,6 +575,7 @@ fn open_repository(config: &ManagedSyncConfig) -> Result<Repository, ManagedSync
     }
     drop(head);
     reject_unfinished_operation(&repository)?;
+    catch_up_index(&repository).map_err(|_| ManagedSyncError::Validation)?;
     Ok(repository)
 }
 
@@ -802,7 +803,7 @@ fn prepare_two_way_worktree(
     if !outside.is_empty() {
         return Err(dirty_worktree_error(&outside));
     }
-    if files.is_empty() && !is_index_behind(repository) {
+    if files.is_empty() {
         return Ok(PreparedWorktree::default());
     }
     commit_vault_drift(repository, config, &vault_relative, ledger)
@@ -879,8 +880,7 @@ fn commit_vault_drift(
         .as_ref()
         .is_some_and(|parent_tree| parent_tree.id() == tree.id())
     {
-        catch_up_vault_index(repository, &mut index, vault_relative, &tree)
-            .map_err(|_| ManagedSyncError::Validation)?;
+        index.read(true).map_err(|_| ManagedSyncError::Validation)?;
         return Ok(PreparedWorktree {
             committed: false,
             left_out,
@@ -906,14 +906,8 @@ fn commit_vault_drift(
     })?;
 
     // `commit` advances HEAD but does not update the on-disk index.
-    refresh_vault_index(
-        repository,
-        &mut index,
-        vault_relative,
-        parent_tree.as_ref(),
-        &tree,
-    )
-    .map_err(|_| ManagedSyncError::Validation)?;
+    refresh_index(repository, &mut index, parent_tree.as_ref(), &tree)
+        .map_err(|_| ManagedSyncError::Validation)?;
     Ok(PreparedWorktree {
         committed: true,
         left_out,
@@ -1138,19 +1132,18 @@ fn fast_forward(
     remote_oid: git2::Oid,
 ) -> Result<(), ManagedSyncError> {
     let reference = format!("refs/heads/{}", config.branch);
+    let head = head_tree(repository)?;
     let remote = repository
         .find_commit(remote_oid)
+        .and_then(|remote| remote.tree())
         .map_err(|_| ManagedSyncError::Validation)?;
-    reject_unsafe_checkout(
+    reject_unsafe_checkout(repository, &remote)?;
+    let index_written = checkout_tree(
         repository,
-        &remote.tree().map_err(|_| ManagedSyncError::Validation)?,
-    )?;
-    repository
-        .checkout_tree(
-            remote.as_object(),
-            Some(&mut safe_checkout_keeping_ignored()),
-        )
-        .map_err(|_| dirty_worktree_error(&changed_paths(repository).unwrap_or_default()))?;
+        remote.as_object(),
+        &mut safe_checkout_keeping_ignored(),
+    )
+    .map_err(|_| dirty_worktree_error(&changed_paths(repository).unwrap_or_default()))?;
     repository
         .reference(
             &reference,
@@ -1161,7 +1154,28 @@ fn fast_forward(
         .map_err(|_| ManagedSyncError::Validation)?;
     repository
         .set_head(&reference)
-        .map_err(|_| ManagedSyncError::Validation)
+        .map_err(|_| ManagedSyncError::Validation)?;
+    if !index_written {
+        let refresh = || refresh_index(repository, &mut repository.index()?, Some(&head), &remote);
+        refresh().map_err(|_| ManagedSyncError::Validation)?;
+    }
+    Ok(())
+}
+
+/// Check `target` out, and return whether the index was written. libgit2 writes
+/// it last, once every file is on disk and the index in memory is right, so when
+/// another Git process holds it the checkout itself is done. Stopping there would
+/// leave files that read as local changes (#896).
+fn checkout_tree(
+    repository: &Repository,
+    target: &git2::Object<'_>,
+    options: &mut git2::build::CheckoutBuilder<'_>,
+) -> Result<bool, git2::Error> {
+    match repository.checkout_tree(target, Some(options)) {
+        Ok(()) => Ok(true),
+        Err(error) if is_locked(&error) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn merge_remote(
@@ -1180,17 +1194,18 @@ fn merge_remote(
         .map_err(|_| ManagedSyncError::Validation)?;
     let marked = marked_files(repository)?;
     reject_merge_into_marked_files(repository, &marked, &result, remote_oid)?;
-    let mut options = MergeOptions::new();
-    repository
-        .merge(
+    // libgit2 takes hold of the index before it touches a file.
+    while_locked(|| {
+        repository.merge(
             &[&remote],
-            Some(&mut options),
+            Some(&mut MergeOptions::new()),
             Some(&mut safe_checkout_keeping_ignored()),
         )
-        .map_err(|error| match error.code() {
-            git2::ErrorCode::Conflict => uncommitted_files_in_the_way(repository, &result),
-            _ => ManagedSyncError::Validation,
-        })?;
+    })
+    .map_err(|error| match error.code() {
+        git2::ErrorCode::Conflict => uncommitted_files_in_the_way(repository, &result),
+        _ => ManagedSyncError::Validation,
+    })?;
     let mut index = repository
         .index()
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -1226,8 +1241,7 @@ fn merge_remote(
     repository
         .cleanup_state()
         .map_err(|_| ManagedSyncError::Validation)?;
-    repository
-        .checkout_head(Some(&mut safe_checkout_keeping_ignored()))
+    while_locked(|| repository.checkout_head(Some(&mut safe_checkout_keeping_ignored())))
         .map_err(|_| dirty_worktree_error(&changed_paths(repository).unwrap_or_default()))
 }
 
@@ -1814,9 +1828,7 @@ fn abort_merge(
             // Checked out while the index still lists what the merge added,
             // so a file the remote introduced is removed as tracked content
             // rather than left behind as untracked.
-            repository
-                .checkout_tree(local.as_object(), Some(&mut checkout))
-                .is_ok()
+            checkout_tree(repository, local.as_object(), &mut checkout).is_ok()
         }
         Err(_) => false,
     };
@@ -1845,8 +1857,7 @@ fn abort_merge(
     } else {
         ResetType::Hard
     };
-    repository
-        .reset(local.as_object(), reset_type, None)
+    while_locked(|| repository.reset(local.as_object(), reset_type, None))
         .map_err(|_| unfinished_operation_error(repository))?;
     if !marked.is_empty() {
         let mut index = repository
@@ -4558,6 +4569,66 @@ mod tests {
             assert!(is_at_head(&remote, "vault/New.md"));
             assert!(!is_at_head(&remote, "vault/Gone.md"));
         }
+    }
+
+    /// #896: the files a fast-forward brought in are on disk before the index is
+    /// written. When that fails, they must not read as local changes, which stop
+    /// a Pull-only Vault for good, and a Two-way one when they lie outside it.
+    #[test]
+    fn a_fast_forward_that_met_a_locked_index_is_finished_by_the_next_turn() {
+        for mode in [ManagedSyncMode::PullOnly, ManagedSyncMode::TwoWay] {
+            for held_briefly in [true, false] {
+                let (root, config) = fixture(mode);
+                remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
+                remote_commit(root.path(), "outside.md", "remote\n", "outside the Vault");
+                let lock = config.repository_path.join(".git/index.lock");
+                std::fs::write(&lock, "").expect("lock the index");
+                if held_briefly {
+                    let process = std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(1000));
+                        std::fs::remove_file(lock).expect("let go of the index");
+                    });
+                    synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync");
+                    process.join().expect("the other process");
+                } else {
+                    synchronize_managed_checkout(&config, &WriteLedger::new())
+                        .expect_err("the index cannot be written");
+                    std::fs::remove_file(&lock).expect("let go of the index");
+                    synchronize_managed_checkout(&config, &WriteLedger::new())
+                        .unwrap_or_else(|error| panic!("{mode:?}: the next turn: {error}"));
+                }
+
+                assert_eq!(staged(&config), []);
+                let remote = remote_repository(&root);
+                let remote_head = remote.refname_to_id("refs/heads/master").expect("remote");
+                assert_eq!(local_head(&config), remote_head, "no commit of its own");
+                let checkout = Repository::open(&config.repository_path).expect("reopen");
+                assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
+            }
+        }
+    }
+
+    /// #896: a merge needs the index too, and waits for another Git process.
+    #[test]
+    fn a_merge_waits_for_another_git_process() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        commit(&checkout, "vault/Mine.md", "local\n", "a commit of its own");
+        remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
+        let lock = config.repository_path.join(".git/index.lock");
+        std::fs::write(&lock, "").expect("lock the index");
+        let process = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            std::fs::remove_file(lock).expect("let go of the index");
+        });
+
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync");
+
+        process.join().expect("the other process");
+        assert_eq!(staged(&config), []);
+        let remote = remote_repository(&root);
+        assert_eq!(file_at_head(&remote, "vault/Home.md"), "remote\n");
+        assert_eq!(file_at_head(&remote, "vault/Mine.md"), "local\n");
     }
 
     /// #896: a lock nobody removes stops no commit from reaching the remote.

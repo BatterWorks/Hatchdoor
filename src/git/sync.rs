@@ -538,6 +538,7 @@ fn commit_working_tree(
     message: impl FnOnce(&[PathBuf]) -> String,
 ) -> Result<CommitOutcome, GitError> {
     reject_unfinished_operation(repo)?;
+    catch_up_index(repo)?;
     let mut index = repo.index()?;
     let head_commit = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
     let vault_relative = vault_relative_path(repo, config)?;
@@ -556,7 +557,6 @@ fn commit_working_tree(
             .is_some_and(|tree| tree.id() == tree_oid)
         {
             // nothing staged differs from HEAD
-            catch_up_vault_index(repo, &mut index, &vault_relative, &tree)?;
             return Ok(CommitOutcome {
                 committed: false,
                 left_out,
@@ -576,13 +576,7 @@ fn commit_working_tree(
         repo.commit(Some("HEAD"), &sig, &sig, &message(&changed), &tree, &[])?;
     }
     // `commit` advances HEAD but does not update the index.
-    refresh_vault_index(
-        repo,
-        &mut index,
-        &vault_relative,
-        parent_tree.as_ref(),
-        &tree,
-    )?;
+    refresh_index(repo, &mut index, parent_tree.as_ref(), &tree)?;
     Ok(CommitOutcome {
         committed: true,
         left_out,
@@ -757,33 +751,47 @@ pub(super) fn set_entries<'a>(
     Ok(())
 }
 
-/// Make `change` to the index as it is on disk and write it out, waiting up to
-/// two seconds for another Git process to let go of it. An editor's `git status`
-/// locks it for an instant right after files change, and an index left unwritten
-/// loses what an operator staged (#894). It is read again before every try,
-/// since that process may have written it.
+/// Make `change` to the index as it is on disk and write it out. An index left
+/// unwritten loses what an operator staged (#894). It is read again before every
+/// try, since the process that held it may have written it.
 pub(super) fn update_index(
     index: &mut git2::Index,
     change: impl Fn(&mut git2::Index) -> Result<(), git2::Error>,
 ) -> Result<(), git2::Error> {
-    let mut waits_left = 40;
-    loop {
+    while_locked(|| {
         index.read(true)?;
         change(index)?;
-        match index.write() {
-            Err(error) if error.code() == git2::ErrorCode::Locked && waits_left > 0 => {
+        index.write()
+    })
+}
+
+/// Try `operation` again for up to two seconds while another Git process holds
+/// the index. An editor's `git status` locks it for an instant right after files
+/// change.
+pub(super) fn while_locked(
+    mut operation: impl FnMut() -> Result<(), git2::Error>,
+) -> Result<(), git2::Error> {
+    let mut waits_left = 40;
+    loop {
+        match operation() {
+            Err(error) if is_locked(&error) && waits_left > 0 => {
                 waits_left -= 1;
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            written => return written,
+            done => return done,
         }
     }
 }
 
-/// Names the tree the index on disk was last brought up to, from the moment a
-/// commit lands until the index has followed it. It stays when the index could
-/// not be written, or the process died in between, and then tells what that
-/// commit left behind from what an operator staged (#896). A reference beside
+/// Whether libgit2 stopped at an index another process holds.
+pub(super) fn is_locked(error: &git2::Error) -> bool {
+    error.code() == git2::ErrorCode::Locked && error.class() == git2::ErrorClass::Index
+}
+
+/// Names the tree the index on disk was last brought up to, from the moment
+/// `HEAD` moves until the index has followed it. It stays when the index could
+/// not be written, or the process died in between, and then tells what Hatchdoor
+/// left behind from what an operator staged (#896). A reference beside
 /// `ORIG_HEAD`, so a linked worktree has its own, as it has its own index.
 const INDEX_BASE: &str = "HATCHDOOR_INDEX_BASE";
 
@@ -791,39 +799,36 @@ fn index_base(repo: &Repository) -> Option<git2::Tree<'_>> {
     repo.find_reference(INDEX_BASE).ok()?.peel_to_tree().ok()
 }
 
-/// Whether an earlier commit is still waiting for the index to follow it.
-pub(super) fn is_index_behind(repo: &Repository) -> bool {
-    index_base(repo).is_some()
-}
-
 fn record_index_base(repo: &Repository, tree: Option<&git2::Tree<'_>>) -> Result<(), git2::Error> {
     let id = match tree {
         Some(tree) => tree.id(),
         None => repo.treebuilder(None)?.write()?,
     };
-    repo.reference(INDEX_BASE, id, true, "hatchdoor commit")?;
+    repo.reference(INDEX_BASE, id, true, "hatchdoor index")?;
     Ok(())
 }
 
-/// For a turn with nothing to commit: bring up an index that an earlier commit
-/// left behind, and leave `index` as it is on disk. Failing at it again does not
-/// fail this turn, so a lock nobody removes keeps no commit from being pushed.
-/// `index` holds what [`refresh_vault_index`] expects, and `head` is its tree.
-pub(super) fn catch_up_vault_index(
-    repo: &Repository,
-    index: &mut git2::Index,
-    vault_relative: &Path,
-    head: &git2::Tree<'_>,
-) -> Result<(), git2::Error> {
-    if is_index_behind(repo)
-        && let Err(error) = refresh_vault_index(repo, index, vault_relative, Some(head), head)
-    {
+/// Before a turn looks at a repository: bring up the index an earlier turn could
+/// not write. Failing at it again does not fail this turn, so a lock nobody
+/// removes stops no commit and no push. Not for a repository part-way through a
+/// merge, whose index holds the conflicts.
+pub(super) fn catch_up_index(repo: &Repository) -> Result<(), git2::Error> {
+    let Some(head) = repo.head().ok().and_then(|head| head.peel_to_tree().ok()) else {
+        return Ok(());
+    };
+    if index_base(repo).is_none() {
+        return Ok(());
+    }
+    let mut index = repo.index()?;
+    let caught_up = seed_index(&mut index, Some(&head))
+        .and_then(|_| refresh_index(repo, &mut index, Some(&head), &head));
+    if let Err(error) = caught_up {
         tracing::warn!(%error, "the Git index still lags behind a Vault's last commit");
     }
     index.read(true)
 }
 
-/// Bring the index on disk up to the commit just built in `index`, touching
+/// Bring the index on disk up to the commit just made from `index`, touching
 /// only the paths that differ between its parent and it, and leave `index` as
 /// it is on disk.
 ///
@@ -842,13 +847,12 @@ pub(super) fn catch_up_vault_index(
 /// later turn could tell them from real staging (#894). `git add -N` only
 /// announces a path and stages no content, so the commit replaces it.
 ///
-/// An earlier commit may have left the index behind, see [`INDEX_BASE`]. A Vault
-/// path that still is as the index was before that commit was not staged by
-/// anyone, and is brought up too (#896).
-pub(super) fn refresh_vault_index(
+/// An earlier turn may have left the index behind, see [`INDEX_BASE`]. A path
+/// that still is as the index was before that turn was not staged by anyone, and
+/// is brought up too (#896).
+pub(super) fn refresh_index(
     repo: &Repository,
     index: &mut git2::Index,
-    vault_relative: &Path,
     parent: Option<&git2::Tree<'_>>,
     committed: &git2::Tree<'_>,
 ) -> Result<(), git2::Error> {
@@ -870,12 +874,7 @@ pub(super) fn refresh_vault_index(
     };
     let mut changed = changed_since(parent)?;
     if let Some(base) = &left_behind {
-        let earlier = changed_since(Some(base))?;
-        changed.extend(
-            earlier
-                .into_iter()
-                .filter(|path| path.starts_with(vault_relative)),
-        );
+        changed.extend(changed_since(Some(base))?);
     }
     let entries = changed
         .into_iter()
@@ -889,7 +888,7 @@ pub(super) fn refresh_vault_index(
         staged.retain(|_, entry| !entry.as_ref().is_some_and(is_only_announced));
         if let Some(base) = &left_behind {
             let since = staging(index, Some(base))?;
-            staged.retain(|path, _| !path.starts_with(vault_relative) || since.contains_key(path));
+            staged.retain(|path, _| since.contains_key(path));
         }
         let entries_kept = staged
             .iter()
