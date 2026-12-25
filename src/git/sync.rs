@@ -656,7 +656,9 @@ pub(super) type Staging = BTreeMap<PathBuf, Option<git2::IndexEntry>>;
 /// Everything `index` holds otherwise than `tree`: what an operator staged, when
 /// `tree` is the commit the index was last brought up to. Compared entry by
 /// entry, because libgit2's own diff and status leave out a new file marked
-/// `assume-unchanged`, and a merge would then commit it (#894).
+/// `assume-unchanged`, and a merge would then commit it (#894). An entry that is
+/// only announced always counts: it carries the id of an empty file, which an
+/// empty note has too (#896).
 ///
 /// A file edited again in the second it was staged can look unchanged by its
 /// time and size. Git tells by the index being no newer than the file, which
@@ -680,7 +682,8 @@ pub(super) fn staging(
         .map_or(0, |metadata| metadata.mtime());
     let mut staged = Staging::new();
     for mut entry in index.iter() {
-        if committed.remove(&entry.path) != Some((entry.id, git_mode(entry.mode))) {
+        let same = committed.remove(&entry.path) == Some((entry.id, git_mode(entry.mode)));
+        if !same || is_only_announced(&entry) {
             let path = super::path_from_bytes(&entry.path).to_path_buf();
             if i64::from(entry.mtime.seconds()) >= written {
                 entry.file_size = 0;

@@ -1105,6 +1105,7 @@ fn integrate(
     config: &ManagedSyncConfig,
     relation: &BranchRelation,
 ) -> Result<(), ManagedSyncError> {
+    reject_unfinished_operation(repository)?;
     if !branch_can_move(repository, config, relation.local_oid).unwrap_or(false) {
         return Err(ManagedSyncError::Validation);
     }
@@ -4766,20 +4767,49 @@ mod tests {
     }
 
     /// #896: a note announced with `git add -N` holds no content of its own, so
-    /// it is left behind like any other when its commit meets a lock.
+    /// it is left behind like any other when its commit meets a lock, an empty
+    /// one too. Git takes an entry that is still only announced for a deletion.
     #[test]
     fn an_announced_note_committed_beside_a_lock_is_brought_up() {
-        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
-        std::fs::write(config.vault_path.join("New.md"), "new\n").expect("note");
-        git(&config.repository_path, &["add", "-N", "vault/New.md"]);
-        let lock = config.repository_path.join(".git/index.lock");
-        std::fs::write(&lock, "").expect("lock the index");
-        commit_managed_checkout(&config, &WriteLedger::new()).expect_err("locked");
-        std::fs::remove_file(&lock).expect("let go of the index");
+        for content in ["new\n", ""] {
+            let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+            std::fs::write(config.vault_path.join("New.md"), content).expect("note");
+            git(&config.repository_path, &["add", "-N", "vault/New.md"]);
+            let lock = config.repository_path.join(".git/index.lock");
+            std::fs::write(&lock, "").expect("lock the index");
+            commit_managed_checkout(&config, &WriteLedger::new()).expect_err("locked");
+            std::fs::remove_file(&lock).expect("let go of the index");
 
-        commit_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
+            commit_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
 
-        assert_eq!(staged(&config), []);
+            git(
+                &config.repository_path,
+                &["diff", "--cached", "--exit-code"],
+            );
+        }
+    }
+
+    /// #896: an operator's merge that began after the checkout was opened, as
+    /// while a commit waited for the index, is theirs to finish.
+    #[test]
+    fn an_open_merge_stops_a_sync_before_it_writes() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        commit(&checkout, "vault/Mine.md", "local\n", "a commit of its own");
+        remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
+        fetch(&checkout, &config).expect("fetch");
+        let relation = graph(&checkout, &config).expect("graph");
+        let state = config.repository_path.join(".git/MERGE_HEAD");
+        let merging = format!("{}\n", local_head(&config));
+        std::fs::write(&state, &merging).expect("an operator's merge");
+
+        let error = integrate(&checkout, &config, &relation).expect_err("a merge");
+
+        assert!(matches!(
+            error,
+            ManagedSyncError::OperationInProgress { .. }
+        ));
+        assert_eq!(std::fs::read_to_string(&state).expect("state"), merging);
     }
 
     /// #896: libgit2 writes the index last in a checkout, so a lock can arrive
