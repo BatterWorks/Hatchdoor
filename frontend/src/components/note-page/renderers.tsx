@@ -18,8 +18,8 @@ import { markAsParagraph } from "./paragraphs";
 import { OrphanedMarkerNotice, SavedQueryBlock } from "./SavedQueryBlock";
 import { ORPHANED_MARKER_ELEMENT } from "./savedQueries";
 import { flattenText } from "./text";
-import { NoteImage, PdfLink } from "./NoteFiles";
-import { isPdfHref, markdownFileReadings } from "./markdownLinks";
+import { FileLink, NoteImage } from "./NoteFiles";
+import { isCanvasHref, isPdfHref, markdownFileReadings } from "./markdownLinks";
 import type { VaultId } from "../../types";
 
 /** Maps the anchor `remarkBlockIds` gave a block (#578) to its element id;
@@ -260,11 +260,11 @@ export function createNoteMarkdownComponents(
       if (isNoteRouteHref(href)) {
         return <Link to={href}>{children}</Link>;
       }
-      if (typeof href === "string" && isPdfHref(href)) {
+      if (typeof href === "string" && (isPdfHref(href) || isCanvasHref(href))) {
         return (
-          <PdfLink vaultId={vaultId} href={href} notePath={noteRelativePath}>
+          <FileLink vaultId={vaultId} href={href} notePath={noteRelativePath}>
             {children}
-          </PdfLink>
+          </FileLink>
         );
       }
       return <a href={href}>{children}</a>;

@@ -1,15 +1,17 @@
 // The Vault files a note's Markdown names, as the note page draws them: a link
-// to a PDF, and a picture or an embedded PDF.
+// to a PDF or a canvas, and a picture or an embedded PDF.
 
 import { useContext, type ReactNode } from "react";
 
 import type { VaultId } from "../../types";
-import { isPdfHref } from "./markdownLinks";
+import { isCanvasHref, isPdfHref } from "./markdownLinks";
 import { PdfPreview } from "./PdfPreview";
 import { flattenText } from "./text";
 import { markdownAssetHref, ResolvedAssetsContext } from "./wikilinks";
 
-export function PdfLink({
+/** A link to a file the note names by its path: a PDF opens in a new tab, and a
+ * canvas is a download (ADR-53). */
+export function FileLink({
   vaultId,
   href,
   notePath,
@@ -24,6 +26,9 @@ export function PdfLink({
   const source = markdownAssetHref(vaultId, href, notePath, (path) =>
     assets.get(path),
   );
+  if (!isPdfHref(href)) {
+    return <a href={source}>{children}</a>;
+  }
   const label = flattenText(children).trim() || "PDF";
   return (
     <a
@@ -60,6 +65,13 @@ export function NoteImage({
     typeof src === "string"
       ? markdownAssetHref(vaultId, src, notePath, (path) => assets.get(path))
       : src;
+  if (typeof src === "string" && isCanvasHref(src)) {
+    return (
+      <FileLink vaultId={vaultId} href={src} notePath={notePath}>
+        {alt || "Canvas"}
+      </FileLink>
+    );
+  }
   if (typeof source === "string" && isPdfHref(source)) {
     return <PdfPreview src={source} label={alt ?? "PDF"} />;
   }

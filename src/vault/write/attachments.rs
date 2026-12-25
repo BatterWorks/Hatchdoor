@@ -20,7 +20,9 @@ use super::paths::{
     unique_trash_attachment_relative_path, vault_relative_file_path,
 };
 use super::rewrites::refuse_unrewritable;
-use super::types::{AssetMove, AttachmentInfo, AttachmentOutcome, MutationPhase, WriteError};
+use super::types::{
+    AssetMove, AttachmentInfo, AttachmentOutcome, MutationPhase, WriteError, moved_files,
+};
 
 /// The existing attachments `content`, the text of the note `entry` names,
 /// references, each once and found as the app finds it (#908). The caller reads
@@ -137,6 +139,7 @@ fn import_attachment_bytes_with_hook(
         rewritten_notes: 0,
         trashed_path: None,
         cleanup_warning: None,
+        moved_files: Vec::new(),
         affected_paths: vec![target_path],
     })
 }
@@ -344,6 +347,7 @@ fn move_attachment_by_paths_with_hook(
         rewritten_notes,
         trashed_path,
         cleanup_warning,
+        moved_files: moved_files(vault_root, &moves),
         affected_paths,
     })
 }

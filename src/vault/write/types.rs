@@ -1,6 +1,6 @@
 use schemars::JsonSchema;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteOutcome {
@@ -10,10 +10,19 @@ pub struct WriteOutcome {
     pub quality_warnings: Vec<String>,
     pub rewritten_notes: usize,
     pub moved_assets: usize,
+    /// Every file this operation moved, the note's own aside.
+    pub moved_files: Vec<MovedFile>,
     pub trashed_path: Option<String>,
     /// Absolute paths created, modified, or removed by this operation
     /// (primary file, rewritten backlink notes, moved assets, rename source).
     pub affected_paths: Vec<std::path::PathBuf>,
+}
+
+/// A file other than a note that a write moved, by its Vault-relative paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedFile {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, JsonSchema)]
@@ -32,6 +41,8 @@ pub struct AttachmentOutcome {
     pub rewritten_notes: usize,
     pub trashed_path: Option<String>,
     pub cleanup_warning: Option<String>,
+    /// The move this operation made, if it made one.
+    pub moved_files: Vec<MovedFile>,
     /// Absolute paths created, modified, or removed by this operation.
     pub affected_paths: Vec<std::path::PathBuf>,
 }
@@ -97,6 +108,22 @@ pub(super) struct TextRewrite {
 pub(super) struct AssetMove {
     pub(super) source: PathBuf,
     pub(super) destination: PathBuf,
+}
+
+pub(super) fn moved_files(vault_root: &Path, moves: &[AssetMove]) -> Vec<MovedFile> {
+    let relative = |path: &Path| {
+        path.strip_prefix(vault_root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
+    };
+    moves
+        .iter()
+        .map(|asset| MovedFile {
+            from: relative(&asset.source),
+            to: relative(&asset.destination),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

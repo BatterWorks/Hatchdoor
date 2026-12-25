@@ -22,16 +22,9 @@ import {
 } from "./markdownLinks";
 import { missingNoteHref, type NoteLinkRef } from "./missingLinks";
 import { noteEmbedHref } from "./noteEmbeds";
+import { readNoteSpans, WIKILINK_PATTERN, type NoteSpans } from "./noteTree";
 
 export type ResolvedWikilink = { slug: string; archived: boolean };
-
-// The character class must exclude newlines. Without that, an unclosed [[
-// matches forward to the next ]] anywhere in the note and the replacement
-// collapses every line between them, so the rendered body has fewer lines than
-// the source and every block below it is misaddressed. A dangling [[ is
-// exactly what the wikilink autocomplete leaves behind mid-typing. Obsidian
-// does not support multi-line wikilinks either.
-const WIKILINK_PATTERN = /(!?)\[\[([^\]\r\n]+)\]\]/g;
 
 // Resolution results are stable for the life of the page, and every content
 // change re-runs this effect, so without a cache each keystroke-driven commit
@@ -172,7 +165,13 @@ function serverTargets(
 
 /**
  * Rewrite every wikilink in `markdown` to a markdown link or image, and every
- * Markdown note link to the same in-app route a wikilink gets.
+ * Markdown note link to the same in-app route a wikilink gets. What the page
+ * shows as written, such as code, stays as it is.
+ *
+ * A file is named by its path, never by the address that serves it: that one
+ * holds the web token, and whatever surrounds a link can turn it into text
+ * (#970). {@link markdownAssetHref} finds the address once the Markdown is
+ * parsed.
  *
  * Line-count preserving by contract: the result always has exactly as many
  * lines as the input, which is what lets a rendered node's position be mapped
@@ -181,117 +180,155 @@ function serverTargets(
 export function rewriteWikilinks(
   vaultId: VaultId,
   markdown: string,
-  noteRelativePath: string,
   resolved: Map<string, ResolvedWikilink | null>,
-  resolvedAssets: Map<string, string | null> = new Map(),
+  resolvedAssets: ResolvedAssets = NO_ASSETS,
   resolvedNoteLinks: Map<string, ResolvedWikilink | null> = new Map(),
 ): string {
-  return rewriteMarkdownDestinations(
+  const spans = readNoteSpans(markdown);
+  const edits = markdownDestinationEdits(
     vaultId,
     markdown,
+    spans,
     resolvedNoteLinks,
-  ).replace(WIKILINK_PATTERN, (_whole, bang: string, body: string) => {
-    const parsed = parseWikilinkTarget(body);
-
-    if (bang === "!") {
-      // A note embed draws the note's content (#699); the renderer gets it
-      // as an `/__embed__/` link and falls back to the note link (#573) when
-      // it cannot. A name that reads as a note is tried as one first; any
-      // other name only when no file answered to it, so `![[Release 2.8]]`
-      // still finds its note.
-      const [pathPart] = splitPathSuffix(parsed.target);
-      const noteName = isNoteEmbedTarget(pathPart);
-      const filePath = resolvedAssets.get(pathPart);
-      if (noteName || !filePath) {
-        // A note embedding a part of itself is left to #699's rules, which
-        // name no such form: it draws as it did before #727.
-        const hit =
-          ownNoteFragment(parsed.target) === null
-            ? (resolved.get(parsed.target) ?? null)
-            : null;
-        if (hit) {
-          const href = noteEmbedHref({
-            slug: hit.slug,
-            archived: hit.archived,
-            anchor: wikilinkAnchor(parsed.target),
-          });
-          const label = wikilinkDisplayLabel(body, parsed.label, hit.archived);
-          return `[${escapeMarkdownLabel(label)}](${href})`;
-        }
-        if (noteName && !filePath) {
-          return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref({ form: "wikilink", target: parsed.target })})`;
-        }
-      }
-      const source = assetHref(
-        vaultId,
-        parsed.target,
-        noteRelativePath,
-        resolvedAssets,
-      );
-      if (isCanvasAssetTarget(parsed.target)) {
-        // Hatchdoor does not draw a canvas (ADR-53): its embed is a link
-        // that downloads the file, never an image that cannot load.
-        return `[${escapeMarkdownLabel(parsed.label)}](${source})`;
-      }
-      return `![${escapeMarkdownLabel(parsed.label)}](${source})`;
+  );
+  for (const match of markdown.matchAll(WIKILINK_PATTERN)) {
+    const [whole, bang, body] = match;
+    const written = spans.shownAsWritten(match.index);
+    edits.push({
+      start: match.index,
+      end: match.index + whole.length,
+      text: written
+        ? // Read as one word, a link in a cell's code did not end the cell.
+          written.cell
+          ? whole.replace(/(?<!\\)\|/g, "\\|")
+          : whole
+        : wikilinkMarkdown(
+            vaultId,
+            bang === "!",
+            body,
+            resolved,
+            resolvedAssets,
+          ),
+    });
+  }
+  edits.sort((a, b) => a.start - b.start);
+  let out = "";
+  let cursor = 0;
+  for (const edit of edits) {
+    if (edit.start < cursor) {
+      continue;
     }
+    out += markdown.slice(cursor, edit.start) + edit.text;
+    cursor = edit.end;
+  }
+  return out + markdown.slice(cursor);
+}
 
-    if (isPdfAssetTarget(parsed.target) || isCanvasAssetTarget(parsed.target)) {
-      const source = assetHref(
-        vaultId,
-        parsed.target,
-        noteRelativePath,
-        resolvedAssets,
-      );
-      return `[${escapeMarkdownLabel(parsed.label)}](${source})`;
-    }
+type TextEdit = { start: number; end: number; text: string };
 
-    const hit = resolved.get(parsed.target) ?? null;
-    if (hit) {
-      const href = noteRouteHref(vaultId, hit, wikilinkAnchor(parsed.target));
-      const label =
+/** The Markdown link or image that stands in for one wikilink. */
+function wikilinkMarkdown(
+  vaultId: VaultId,
+  embed: boolean,
+  body: string,
+  resolved: Map<string, ResolvedWikilink | null>,
+  resolvedAssets: ResolvedAssets,
+): string {
+  const parsed = parseWikilinkTarget(body);
+  const isCanvas = isCanvasAssetTarget(parsed.target);
+  if (embed) {
+    // A note embed draws the note's content (#699); the renderer gets it
+    // as an `/__embed__/` link and falls back to the note link (#573) when
+    // it cannot. A name that reads as a note is tried as one first; any
+    // other name only when no file answered to it, so `![[Release 2.8]]`
+    // still finds its note.
+    const [pathPart] = splitPathSuffix(parsed.target);
+    const noteName = isNoteEmbedTarget(pathPart);
+    const filePath = resolvedAssets.get(pathPart);
+    if (noteName || !filePath) {
+      // A note embedding a part of itself is left to #699's rules, which
+      // name no such form: it draws as it did before #727.
+      const hit =
         ownNoteFragment(parsed.target) === null
-          ? wikilinkDisplayLabel(body, parsed.label, hit.archived)
-          : parsed.label;
-      return `[${escapeMarkdownLabel(label)}](${href})`;
+          ? (resolved.get(parsed.target) ?? null)
+          : null;
+      if (hit) {
+        const href = noteEmbedHref({
+          slug: hit.slug,
+          archived: hit.archived,
+          anchor: wikilinkAnchor(parsed.target),
+        });
+        const label = wikilinkDisplayLabel(body, parsed.label, hit.archived);
+        return `[${escapeMarkdownLabel(label)}](${href})`;
+      }
+      if (noteName && !filePath) {
+        return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref({ form: "wikilink", target: parsed.target })})`;
+      }
     }
-    return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref({ form: "wikilink", target: parsed.target })})`;
-  });
+    // Hatchdoor does not draw a canvas (ADR-53): its embed is a link that
+    // downloads the file, never an image that cannot load.
+    return `${isCanvas ? "" : "!"}[${escapeMarkdownLabel(parsed.label)}](${fileDestination(parsed.target)})`;
+  }
+
+  if (isPdfAssetTarget(parsed.target) || isCanvas) {
+    return `[${escapeMarkdownLabel(parsed.label)}](${fileDestination(parsed.target)})`;
+  }
+
+  const hit = resolved.get(parsed.target) ?? null;
+  if (hit) {
+    const href = noteRouteHref(vaultId, hit, wikilinkAnchor(parsed.target));
+    const label =
+      ownNoteFragment(parsed.target) === null
+        ? wikilinkDisplayLabel(body, parsed.label, hit.archived)
+        : parsed.label;
+    return `[${escapeMarkdownLabel(label)}](${href})`;
+  }
+  return `[${escapeMarkdownLabel(parsed.label)}](${missingNoteHref({ form: "wikilink", target: parsed.target })})`;
+}
+
+/** A wikilink's file target as a Markdown destination, which the parser hands
+ * to the renderer as the same path and suffix. Nobody reads this text, so more
+ * is encoded than `encodeLinkPath` does for a note's file: a backslash and an
+ * `&` mean something to the parser too. */
+function fileDestination(target: string): string {
+  if (/^(https?:|data:|blob:)/i.test(target)) {
+    return target;
+  }
+  const [path, suffix] = splitPathSuffix(target);
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  return (encoded + suffix).replace(
+    /[\s()<>\\]/g,
+    (char) =>
+      `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`,
+  );
 }
 
 /**
- * Point each Markdown note link's destination at its note's route, or at the
- * `/__missing__/` form a missing wikilink gets, so the renderer needs no
+ * What points each Markdown note link's destination at its note's route, or at
+ * the `/__missing__/` form a missing wikilink gets, so the renderer needs no
  * branch of its own for them. Only destinations change: link text and titles
  * stay as written, and so does the line count. A path to a file stays as
  * written too: {@link markdownAssetHref} reads it once it is parsed.
  */
-function rewriteMarkdownDestinations(
+function markdownDestinationEdits(
   vaultId: VaultId,
   markdown: string,
+  spans: NoteSpans,
   resolved: Map<string, ResolvedWikilink | null>,
-): string {
-  const edits: { start: number; end: number; angle: boolean; href: string }[] =
-    [];
-  for (const link of findMarkdownNoteLinks(markdown)) {
+): TextEdit[] {
+  return findMarkdownNoteLinks(markdown, spans).map((link) => {
     const hit = resolved.get(link.rawPath) ?? null;
-    const href = hit
-      ? noteRouteHref(vaultId, hit, markdownAnchor(link.anchor))
-      : missingNoteHref({
-          form: "markdown",
-          target: markdown.slice(link.start, link.end),
-        });
-    edits.push({ ...link, href });
-  }
-  let out = "";
-  let cursor = 0;
-  for (const edit of edits) {
-    const start = edit.angle ? edit.start - 1 : edit.start;
-    const end = edit.angle ? edit.end + 1 : edit.end;
-    out += markdown.slice(cursor, start) + edit.href;
-    cursor = end;
-  }
-  return out + markdown.slice(cursor);
+    return {
+      start: link.angle ? link.start - 1 : link.start,
+      end: link.angle ? link.end + 1 : link.end,
+      text: hit
+        ? noteRouteHref(vaultId, hit, markdownAnchor(link.anchor))
+        : missingNoteHref({
+            form: "markdown",
+            target: markdown.slice(link.start, link.end),
+          }),
+    };
+  });
 }
 
 /**
@@ -461,7 +498,6 @@ export function useResolvedWikilinks(
       const rewritten = rewriteWikilinks(
         vaultId,
         markdown,
-        noteRelativePath,
         map,
         assetMap,
         noteLinkMap,

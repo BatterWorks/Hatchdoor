@@ -104,9 +104,11 @@ A note's link follows the file whichever way the path is written, and keeps that
 | A path from the note's own folder, `![](../Trips/photo.png)` | `![](../Archive/photo.png)` |
 | The name alone, `![[photo.png]]` | Unchanged, since the name still finds it |
 
-A Markdown link to a PDF, such as `[Read](report.pdf)`, and a reference-style line, such as `[photo]: /Trips/photo.png`, find their file the same way and are followed the same way. Hatchdoor does not open a Markdown link to any other type of file, such as `[See](photo.png)`. Other apps read one from the note's own folder, so when that file moves elsewhere the link gets the path from there, `[See](../Archive/photo.png)`.
+A Markdown link to a PDF or a canvas, such as `[Read](report.pdf)`, and a reference-style line, such as `[photo]: /Trips/photo.png`, also inside a quote, a callout or a list, find their file the same way and are followed the same way. Hatchdoor does not open a Markdown link to any other type of file, such as `[See](photo.png)`. Other apps read one from the note's own folder, so when that file moves elsewhere the link gets the path from there, `[See](../Archive/photo.png)`.
 
 A link that still reaches its file is never touched. A name alone changes when it stops finding the file: the file got a new name, went to the trash, or is of a type Hatchdoor does not display, such as a video, which no name finds outside the note's own folder. It also changes when another file of the same name now sits nearer the note and would show in its place. That can change a note that shows the other file, but never what the note shows. A link to a trashed picture, PDF or canvas is written from the note's own folder, because Hatchdoor does not look for trashed files by name.
+
+A `[[link]]` cannot hold every path: a `#`, for one, starts a heading. When a file's new path has such a character and the name alone does not find it, Hatchdoor writes the link in Markdown, with the character encoded: `![[pic.png]]` becomes `![pic\.png](../C%23/pic.png)`.
 
 Reference rewriting goes by the file extension, so a link to a file with no extension is left as written when that file moves. Rename the file to carry an extension if you want its links to follow it.
 
@@ -114,7 +116,7 @@ A note that is not valid UTF-8 text, such as a Latin-1 export from an older tool
 
 ### When the note moves or is deleted
 
-Moving, archiving or deleting a note, in the Web UI or through an agent, takes along the attachments it shows or links to that are kept in its own folder or a subfolder of it, in whichever form the note writes them: any form listed above, `![](<media/my photo.png>)`, a reference-style line, or one with `#page=3` at the end. A Markdown link to a PDF counts too. One to any other type of file, which Hatchdoor does not open, counts only when it is a path from the note's own folder. An attachment kept anywhere else, such as a shared `Attachments/` folder, stays where it is, and only the moved note's link to it is rewritten, when it needs to be, so it still opens. Links in other notes to an attachment that went along follow it, in any of those forms.
+Moving, archiving or deleting a note, in the Web UI or through an agent, takes along the attachments it shows or links to that are kept in its own folder or a subfolder of it, in whichever form the note writes them: any form listed above, `![](<media/my photo.png>)`, a reference-style line, or one with `#page=3` at the end. A Markdown link to a PDF or a canvas counts too. One to any other type of file, which Hatchdoor does not open, counts only when it is a path from the note's own folder. An attachment kept anywhere else, such as a shared `Attachments/` folder, stays where it is, and only the moved note's link to it is rewritten, when it needs to be, so it still opens. Links in other notes to an attachment that went along follow it, in any of those forms.
 
 A note at the top of the Vault has no folder of its own, so there the rule is different: an attachment goes with it only when no other note uses it. If any other note shows or links to that attachment, whether by its path, by name alone as in `![[image.png]]`, or with a Markdown link, the attachment stays where it is and that other note is not touched. A rename leaves the note where it is, so nothing moves.
 

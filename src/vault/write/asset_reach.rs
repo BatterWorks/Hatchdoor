@@ -2,6 +2,7 @@
 //! after them, and what to write when the two differ (#874).
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,8 +24,9 @@ use super::types::AssetMove;
 /// (`VaultIndex::resolve_asset`), then as a path from the note's folder, which
 /// is how a file the index does not list is still shown. A file no reader
 /// displays, such as a video, is also found from the Vault root. The app opens
-/// a Markdown link to a PDF alone (#907). One to any other file works only in a
-/// reader that takes it from the note's folder, and has to go on doing so.
+/// a Markdown link to a PDF (#907) or a canvas (#970) alone. One to any other
+/// file works only in a reader that takes it from the note's folder, and has to
+/// go on doing so.
 ///
 /// Built with no moves, it also answers which files a note references, for the
 /// attachment list and the note download (#908).
@@ -75,27 +77,107 @@ impl<'a> AssetReach<'a> {
                 return Some(NewReference::Keep);
             }
             let (file, form) = self.reached_now(target, folder_before)?;
-            let file_after = self
-                .moves
-                .iter()
-                .find(|asset| asset.from == file)
-                .map_or(file, |asset| asset.to.clone());
-            let from_folder_only =
-                is_markdown_link_to_a_non_pdf(reference) && form == LinkForm::NoteRelative;
-            let reached = if from_folder_only {
-                beside_note(target, folder_after).and_then(|path| self.file_at(&path, &self.moves))
-            } else {
-                self.reached_after(target, folder_after)
+            Some(self.reaching(reference, form, &self.place_after(file), folder_after))
+        })
+    }
+
+    /// Each file `content` references, for a note in `folder` before the moves,
+    /// and where the moves leave it.
+    pub(super) fn files_held_by(&self, content: &str, folder: &str) -> Vec<HeldFile> {
+        let mut held: Vec<HeldFile> = Vec::new();
+        visit_asset_references(content, |reference| {
+            if self.opens_a_note(reference, folder) {
+                return true;
+            }
+            let Some((file, form)) = self.reached_now(reference.target, folder) else {
+                return false;
             };
-            if reached.as_ref() == Some(&file_after) {
+            if held.iter().all(|known| known.target != reference.target) {
+                held.push(HeldFile {
+                    target: reference.target.to_string(),
+                    form,
+                    place: self.place_after(file),
+                });
+            }
+            true
+        });
+        held
+    }
+
+    /// `content` with every reference to one of the files in `held` reaching it
+    /// where it is once the moves are done, for a note in `folder`, and the
+    /// last known place of each file that is gone. Every other byte is kept.
+    pub(super) fn reconnect(
+        &self,
+        content: &str,
+        folder: &str,
+        held: &[HeldFile],
+    ) -> (String, BTreeSet<String>) {
+        let lost = RefCell::new(BTreeSet::new());
+        let content = transform_asset_references(content, |reference| {
+            if self.opens_a_note(reference, folder) {
                 return Some(NewReference::Keep);
             }
-            Some(NewReference::Path(if from_folder_only {
-                relative_path(folder_after, &file_after)
-            } else {
-                self.written_as(reference, form, &file_after, folder_after)
-            }))
-        })
+            let file = held.iter().find(|file| file.target == reference.target)?;
+            let place = self.place_after(file.place.clone());
+            let is_there = self.moves.iter().any(|asset| asset.to == place)
+                || self.vault_root.join(&place).is_file();
+            if is_there {
+                return Some(self.reaching(reference, file.form, &place, folder));
+            }
+            if self.reached_for(reference, file.form, folder).is_none() {
+                lost.borrow_mut().insert(place);
+            }
+            Some(NewReference::Keep)
+        });
+        (content, lost.into_inner())
+    }
+
+    /// Where the moves leave the file at `place`.
+    fn place_after(&self, place: String) -> String {
+        self.moves
+            .iter()
+            .find(|asset| asset.from == place)
+            .map_or(place, |asset| asset.to.clone())
+    }
+
+    /// What makes `reference`, whose path had `form`, lead to `file` from
+    /// `folder` once the moves are done.
+    fn reaching(
+        &self,
+        reference: &FileReference<'_>,
+        form: LinkForm,
+        file: &str,
+        folder: &str,
+    ) -> NewReference {
+        if self.reached_for(reference, form, folder).as_deref() == Some(file) {
+            return NewReference::Keep;
+        }
+        let path = if works_from_the_folder_alone(reference, form) {
+            relative_path(folder, file)
+        } else {
+            self.written_as(reference, form, file, folder)
+        };
+        if is_wikilink(reference) && !fits_a_wikilink(&path) {
+            NewReference::Markdown(path)
+        } else {
+            NewReference::Path(path)
+        }
+    }
+
+    /// The file `reference`, whose path had `form`, leads to from `folder` once
+    /// the moves are done.
+    fn reached_for(
+        &self,
+        reference: &FileReference<'_>,
+        form: LinkForm,
+        folder: &str,
+    ) -> Option<String> {
+        if works_from_the_folder_alone(reference, form) {
+            beside_note(reference.target, folder).and_then(|path| self.file_at(&path, &self.moves))
+        } else {
+            self.reached_after(reference.target, folder)
+        }
     }
 
     /// The Vault-relative path of every file the app shows or opens from
@@ -146,7 +228,7 @@ impl<'a> AssetReach<'a> {
     /// and keeps a file behind a symbolic link.
     fn file_referenced(&self, reference: &FileReference<'_>, folder: &str) -> Option<String> {
         let target = reference.target;
-        let from_folder_only = is_markdown_link_to_a_non_pdf(reference)
+        let from_folder_only = is_plain_markdown_link(reference)
             || (reference.syntax == ReferenceSyntax::Wikilink && !opens_as_a_file(target));
         if from_folder_only {
             return beside_note(target, folder).and_then(|path| self.file_at(&path, &[]));
@@ -163,7 +245,7 @@ impl<'a> AssetReach<'a> {
         let target = reference.target;
         let exists = |path: &String| self.vault_root.join(path).is_file();
         let beside = beside_note(target, folder).filter(exists);
-        if is_markdown_link_to_a_non_pdf(reference) {
+        if is_plain_markdown_link(reference) {
             return beside;
         }
         if reference.syntax == ReferenceSyntax::Wikilink && !opens_as_a_file(target) {
@@ -247,7 +329,8 @@ impl<'a> AssetReach<'a> {
     }
 
     /// The author's own form of a path to `file`, wherever that form reaches
-    /// it from `folder`, and otherwise the first one that does.
+    /// it from `folder`, and otherwise the first one that does. It is one the
+    /// link can carry, unless no such path reaches the file.
     fn written_as(
         &self,
         reference: &FileReference<'_>,
@@ -267,18 +350,9 @@ impl<'a> AssetReach<'a> {
                 [relative.clone(), anchored, file.to_string(), name]
             }
         };
-        // A reader takes `#` and `?` for the end of the path, and a wikilink
-        // ends at `|` and `]`. A Markdown path is written with all of them
-        // encoded.
-        let cut_short: &[char] = match reference.syntax {
-            ReferenceSyntax::MarkdownImage
-            | ReferenceSyntax::MarkdownLink
-            | ReferenceSyntax::Definition => &[],
-            ReferenceSyntax::Wikilink | ReferenceSyntax::Embed => &['#', '?', '|', ']'],
-        };
         candidates
             .into_iter()
-            .filter(|candidate| !candidate.contains(cut_short))
+            .filter(|candidate| !is_wikilink(reference) || fits_a_wikilink(candidate))
             .find(|candidate| self.reached_after(candidate, folder).as_deref() == Some(file))
             .unwrap_or(relative)
     }
@@ -318,6 +392,37 @@ impl<'a> AssetReach<'a> {
     }
 }
 
+/// A file a note references, remembered so that the note can go on reaching it.
+#[derive(Debug, Clone)]
+pub(super) struct HeldFile {
+    /// The path as the note names it, without a suffix such as `#page=3`.
+    target: String,
+    form: LinkForm,
+    /// Where the file is, relative to the Vault.
+    pub(super) place: String,
+}
+
+/// Whether `reference` has to work in a reader that takes it from the note's
+/// folder, since the app looks no file up for it.
+fn works_from_the_folder_alone(reference: &FileReference<'_>, form: LinkForm) -> bool {
+    is_plain_markdown_link(reference) && form == LinkForm::NoteRelative
+}
+
+fn is_wikilink(reference: &FileReference<'_>) -> bool {
+    matches!(
+        reference.syntax,
+        ReferenceSyntax::Wikilink | ReferenceSyntax::Embed
+    )
+}
+
+/// Whether a wikilink to `path` names all of it. A reader takes `#` and `?` for
+/// the end of the path, the link itself ends at `|`, `]` and the end of the
+/// line, and white space around the path is dropped.
+fn fits_a_wikilink(path: &str) -> bool {
+    !path.contains(|c: char| matches!(c, '#' | '?' | '|' | ']') || c.is_control())
+        && path.trim() == path
+}
+
 /// Every file `look_up` answers for the references in `content`, in order.
 fn files_in(content: &str, look_up: impl Fn(&FileReference<'_>) -> Option<String>) -> Vec<String> {
     let mut files = Vec::new();
@@ -331,14 +436,14 @@ fn files_in(content: &str, look_up: impl Fn(&FileReference<'_>) -> Option<String
 }
 
 /// Whether `reference` is a Markdown link the app does not look a file up for:
-/// it does so only for a PDF (`PdfLink` in the web app's `NoteFiles.tsx`).
-fn is_markdown_link_to_a_non_pdf(reference: &FileReference<'_>) -> bool {
-    reference.syntax == ReferenceSyntax::MarkdownLink
-        && !reference.target.to_ascii_lowercase().ends_with(".pdf")
+/// it does so only for a PDF or a canvas (`FileLink` in the web app's
+/// `NoteFiles.tsx`).
+fn is_plain_markdown_link(reference: &FileReference<'_>) -> bool {
+    reference.syntax == ReferenceSyntax::MarkdownLink && !opens_as_a_file(reference.target)
 }
 
-/// Whether the app opens a plain wikilink to `target` as a file: only a PDF or
-/// a canvas.
+/// Whether the app opens a plain link to `target` as a file: only a PDF or a
+/// canvas.
 fn opens_as_a_file(target: &str) -> bool {
     let name = target.to_ascii_lowercase();
     name.ends_with(".pdf") || name.ends_with(".canvas")
