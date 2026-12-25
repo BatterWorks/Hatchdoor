@@ -3923,8 +3923,8 @@ stays staged across every turn, Two-way or Local history (issue #96's reopening
 defect 3), with one exception: a merge left open for a person to finish keeps
 its own index, without the staging. A commit takes the working tree's version,
 and the staged one stays in the index on disk: `refresh_index` writes only
-the committed Vault paths there, passes over a staged path and one that would
-take its place, and leaves every entry outside the Vault as it was (#864). A
+the paths `HEAD` moved on from there, passes over a staged path and one that
+would take its place, and leaves every other entry as it was (#864). A
 Two-way turn that takes in the remote's changes (`integrate`) takes the staged
 paths out of the index first, since libgit2 refuses to merge over them, and puts
 them back once the changes are in or a conflict is undone. A path the remote
@@ -3937,17 +3937,23 @@ leaves out a new file marked `assume-unchanged`. A path announced with `git add
 waits up to two seconds for another Git process's lock and then starts from what
 that process wrote (#894). A commit is built in the repository's shared index, in
 memory, and no status read reloads it from disk meanwhile, so a path another
-process stages during a turn is not in the commit (#896). From the moment
-`HEAD` moves until the index on disk has followed it, the reference
-`HATCHDOOR_INDEX_BASE` in the repository's own Git folder names the tree the
-index was last brought up to. It stays when the index could not be written or
-the process died. The next turn starts by bringing up every path that still
-equals that tree (`catch_up_index`); any other difference from `HEAD` is an
-operator's staging. When the index is still locked the turn goes on, so commits
-are made and pushed beside a stale lock. A fast-forward has written its files by
-the time libgit2 finds the index locked, so it moves the branch all the same and
-leaves the index to that mechanism, or its files would read as local changes
-(#896). Both
+process stages during a turn is not in the commit (#896). Just before a commit
+or a fast-forward moves `HEAD`, the file `HATCHDOOR_INDEX_BASE` in the
+repository's own Git folder notes the tree the index is level with, and it goes
+once the index on disk has followed (a merge writes the index before it
+commits). It stays when the index could not be written or the process died.
+Opening the repository for a turn then brings up every path that still equals
+that tree (`catch_up_index`). Any other difference from `HEAD` is an operator's
+staging, so staging a path's old version again while the file is there is
+undone. `catch_up_index` does not wait for a lock. It brings the index up in
+memory all the same, so what was left behind never reads as a local change. A
+turn that commits beside a lock that stays reports a failure, and the next one
+pushes the commit. A turn with remote changes to take in waits up to two seconds
+for the lock (`wait_to_integrate`), opens the repository again since the other
+process may have changed anything, and stops before it touches a file when the
+lock stays. When a lock arrives while a fast-forward writes its files, which
+libgit2 finds out at the end, the branch moves all the same and the index
+follows later (#896). Both
 modes stage a changed path through `stage_path`, which goes by what is on disk at the path itself: an ordinary folder there means
 the tracked file is gone, a symbolic link is committed as a link whatever it
 leads to, a named pipe counts as nothing, and a file reached only through a link

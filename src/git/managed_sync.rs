@@ -12,9 +12,10 @@ use super::managed_checkout::ManagedHttpsCredentials;
 use super::message::WriteLedger;
 use super::path_from_bytes;
 use super::sync::{
-    Staging, catch_up_index, index_entry, is_in_place, is_locked, is_only_announced, refresh_index,
-    restore_skip_worktree, seed_index, set_entries, skip_worktree_paths, stage_path, staging,
-    touches_any, update_index, while_locked,
+    Staging, catch_up_index, forget_index_base, index_entry, is_in_place, is_locked,
+    is_only_announced, note_index_base, refresh_index, restore_skip_worktree, seed_index,
+    set_entries, skip_worktree_paths, stage_path, staging, touches_any, update_index,
+    wait_for_index, while_locked,
 };
 use crate::vault_registry::VaultId;
 
@@ -233,6 +234,7 @@ pub fn bring_back_vault_folder(config: &ManagedSyncConfig) -> Result<(), Managed
     managed_remote_name(&repository, config)?;
     changes_around_missing_folder(&repository, config)?.refuse_all()?;
     fetch(&repository, config)?;
+    let repository = wait_to_integrate(&repository, config)?.unwrap_or(repository);
     changes_around_missing_folder(&repository, config)?.refuse_all()?;
 
     let relation = graph(&repository, config)?;
@@ -423,6 +425,8 @@ fn synchronize_pull_only(
 ) -> Result<ManagedSyncOutcome, ManagedSyncError> {
     reject_dirty_worktree(repository)?;
     fetch(repository, config)?;
+    let reopened = wait_to_integrate(repository, config)?;
+    let repository = reopened.as_ref().unwrap_or(repository);
     reject_dirty_worktree(repository)?;
 
     let relation = graph(repository, config)?;
@@ -436,7 +440,7 @@ fn synchronize_pull_only(
     }
 
     reject_marked_files_in_the_way(repository, relation.remote_oid)?;
-    fast_forward(repository, config, relation.remote_oid)?;
+    fast_forward(repository, config, &relation)?;
     open_validated_repository(config)?;
     Ok(ManagedSyncOutcome::PullOnlyFastForwarded)
 }
@@ -464,6 +468,8 @@ where
 
     for attempt in 0..MAX_PUSH_RACE_ATTEMPTS {
         fetch(repository, config)?;
+        let reopened = wait_to_integrate(repository, config)?;
+        let repository = reopened.as_ref().unwrap_or(repository);
         let prepared = prepare_two_way_worktree(repository, config, ledger)?;
         committed |= prepared.committed;
         let relation = graph(repository, config)?;
@@ -546,7 +552,8 @@ fn open_commit_repository(config: &ManagedSyncConfig) -> Result<Repository, Mana
 }
 
 /// [`open_commit_repository`] without its look at the Vault folder, for a
-/// checkout whose folder is missing (#898).
+/// checkout whose folder is missing (#898). Also brings up an index an earlier
+/// turn could not write, see [`catch_up_index`].
 fn open_repository(config: &ManagedSyncConfig) -> Result<Repository, ManagedSyncError> {
     let repository_path = config
         .repository_path
@@ -574,8 +581,8 @@ fn open_repository(config: &ManagedSyncConfig) -> Result<Repository, ManagedSync
         return Err(ManagedSyncError::Validation);
     }
     drop(head);
-    reject_unfinished_operation(&repository)?;
     catch_up_index(&repository).map_err(|_| ManagedSyncError::Validation)?;
+    reject_unfinished_operation(&repository)?;
     Ok(repository)
 }
 
@@ -880,7 +887,7 @@ fn commit_vault_drift(
         .as_ref()
         .is_some_and(|parent_tree| parent_tree.id() == tree.id())
     {
-        index.read(true).map_err(|_| ManagedSyncError::Validation)?;
+        catch_up_index(repository).map_err(|_| ManagedSyncError::Validation)?;
         return Ok(PreparedWorktree {
             committed: false,
             left_out,
@@ -889,6 +896,7 @@ fn commit_vault_drift(
 
     let signature = signature(config)?;
     let parents = parent.iter().collect::<Vec<_>>();
+    note_index_base(repository, parent_tree.as_ref());
     // Reached only once this commit is certain, so a turn that found no drift
     // has already returned above with the batch untouched (issue #249).
     ledger.commit_batch(|batch| {
@@ -1023,6 +1031,7 @@ fn classify_remote_error(
 struct BranchRelation {
     ahead: usize,
     behind: usize,
+    local_oid: git2::Oid,
     remote_oid: git2::Oid,
 }
 
@@ -1052,8 +1061,26 @@ fn graph(
     Ok(BranchRelation {
         ahead,
         behind,
+        local_oid: local,
         remote_oid: remote,
     })
+}
+
+/// With changes of the remote's to take in, wait for another Git process to let
+/// go of the index, before the turn looks at anything it goes by: that process
+/// may have committed, staged, switched branches or begun a merge, so after a
+/// wait the checkout is opened and proven again, and returned. One that does not
+/// let go stops the turn here, with every file as it was (#896).
+fn wait_to_integrate(
+    repository: &Repository,
+    config: &ManagedSyncConfig,
+) -> Result<Option<Repository>, ManagedSyncError> {
+    if graph(repository, config)?.behind == 0
+        || !wait_for_index(repository).map_err(|_| ManagedSyncError::Validation)?
+    {
+        return Ok(None);
+    }
+    open_repository(config).map(Some)
 }
 
 /// Take in the remote's changes, by fast-forward or by merge, around what an
@@ -1068,7 +1095,7 @@ fn integrate(
 ) -> Result<(), ManagedSyncError> {
     let staged = take_out_staging(repository).map_err(|_| ManagedSyncError::Validation)?;
     let outcome = if relation.ahead == 0 {
-        fast_forward(repository, config, relation.remote_oid)
+        fast_forward(repository, config, relation)
     } else {
         merge_remote(repository, config, relation.remote_oid)
     };
@@ -1100,7 +1127,8 @@ fn take_out_staging(repository: &Repository) -> Result<Staging, git2::Error> {
 /// Put back on disk what [`take_out_staging`] took out. A path the remote
 /// changed too keeps its staged version: that one exists nowhere else, and the
 /// remote's is in `HEAD`. A path only announced with `git add -N` has no such
-/// version, and gives way to what the remote put there.
+/// version, and gives way to what the remote put there. So does what another
+/// process staged at the same path meanwhile, which is newer (#896).
 ///
 /// A merge left open for a person to finish keeps its own index, where a staged
 /// entry would settle a conflict.
@@ -1122,56 +1150,63 @@ fn put_back_staging(repository: &Repository, mut staged: Staging) -> Result<(), 
         if repository.state() != git2::RepositoryState::Clean || index.has_conflicts() {
             return Ok(());
         }
-        set_entries(index, staged.iter())
+        let newer = staging(index, Some(&head))?;
+        let remembered = staged.iter().filter(|(path, _)| !newer.contains_key(*path));
+        // The newer ones too, for the sizes [`staging`] took off them.
+        set_entries(index, remembered.chain(&newer))
     })
 }
 
 fn fast_forward(
     repository: &Repository,
     config: &ManagedSyncConfig,
-    remote_oid: git2::Oid,
+    relation: &BranchRelation,
 ) -> Result<(), ManagedSyncError> {
     let reference = format!("refs/heads/{}", config.branch);
-    let head = head_tree(repository)?;
-    let remote = repository
-        .find_commit(remote_oid)
-        .and_then(|remote| remote.tree())
-        .map_err(|_| ManagedSyncError::Validation)?;
+    let tree_of = |commit| {
+        repository
+            .find_commit(commit)
+            .and_then(|commit| commit.tree())
+            .map_err(|_| ManagedSyncError::Validation)
+    };
+    let local = tree_of(relation.local_oid)?;
+    let remote = tree_of(relation.remote_oid)?;
     reject_unsafe_checkout(repository, &remote)?;
-    let index_written = checkout_tree(
-        repository,
+    note_index_base(repository, Some(&local));
+    let index_written = index_written(repository.checkout_tree(
         remote.as_object(),
-        &mut safe_checkout_keeping_ignored(),
-    )
+        Some(&mut safe_checkout_keeping_ignored()),
+    ))
     .map_err(|_| dirty_worktree_error(&changed_paths(repository).unwrap_or_default()))?;
+    // Not over a commit another process made since the branch was looked at.
     repository
-        .reference(
+        .reference_matching(
             &reference,
-            remote_oid,
+            relation.remote_oid,
             true,
+            relation.local_oid,
             "hatchdoor managed fast-forward",
         )
         .map_err(|_| ManagedSyncError::Validation)?;
     repository
         .set_head(&reference)
         .map_err(|_| ManagedSyncError::Validation)?;
-    if !index_written {
-        let refresh = || refresh_index(repository, &mut repository.index()?, Some(&head), &remote);
-        refresh().map_err(|_| ManagedSyncError::Validation)?;
+    if index_written {
+        forget_index_base(repository);
+        return Ok(());
     }
-    Ok(())
+    repository
+        .index()
+        .and_then(|mut index| refresh_index(repository, &mut index, Some(&local), &remote))
+        .map_err(|_| ManagedSyncError::Validation)
 }
 
-/// Check `target` out, and return whether the index was written. libgit2 writes
-/// it last, once every file is on disk and the index in memory is right, so when
-/// another Git process holds it the checkout itself is done. Stopping there would
-/// leave files that read as local changes (#896).
-fn checkout_tree(
-    repository: &Repository,
-    target: &git2::Object<'_>,
-    options: &mut git2::build::CheckoutBuilder<'_>,
-) -> Result<bool, git2::Error> {
-    match repository.checkout_tree(target, Some(options)) {
+/// Whether a checkout that went through wrote the index. libgit2 does so last,
+/// once every file is on disk and the index in memory is right, so when another
+/// Git process holds it the checkout itself is done. Stopping there would leave
+/// files that read as local changes (#896).
+fn index_written(checkout: Result<(), git2::Error>) -> Result<bool, git2::Error> {
+    match checkout {
         Ok(()) => Ok(true),
         Err(error) if is_locked(&error) => Ok(false),
         Err(error) => Err(error),
@@ -1194,18 +1229,18 @@ fn merge_remote(
         .map_err(|_| ManagedSyncError::Validation)?;
     let marked = marked_files(repository)?;
     reject_merge_into_marked_files(repository, &marked, &result, remote_oid)?;
-    // libgit2 takes hold of the index before it touches a file.
-    while_locked(|| {
-        repository.merge(
+    // libgit2 takes hold of the index before it touches a file. Not tried again
+    // when another process holds it: all of the above was read before that.
+    repository
+        .merge(
             &[&remote],
             Some(&mut MergeOptions::new()),
             Some(&mut safe_checkout_keeping_ignored()),
         )
-    })
-    .map_err(|error| match error.code() {
-        git2::ErrorCode::Conflict => uncommitted_files_in_the_way(repository, &result),
-        _ => ManagedSyncError::Validation,
-    })?;
+        .map_err(|error| match error.code() {
+            git2::ErrorCode::Conflict => uncommitted_files_in_the_way(repository, &result),
+            _ => ManagedSyncError::Validation,
+        })?;
     let mut index = repository
         .index()
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -1241,7 +1276,9 @@ fn merge_remote(
     repository
         .cleanup_state()
         .map_err(|_| ManagedSyncError::Validation)?;
-    while_locked(|| repository.checkout_head(Some(&mut safe_checkout_keeping_ignored())))
+    // The merge wrote the index already.
+    index_written(repository.checkout_head(Some(&mut safe_checkout_keeping_ignored())))
+        .map(|_| ())
         .map_err(|_| dirty_worktree_error(&changed_paths(repository).unwrap_or_default()))
 }
 
@@ -1828,7 +1865,7 @@ fn abort_merge(
             // Checked out while the index still lists what the merge added,
             // so a file the remote introduced is removed as tracked content
             // rather than left behind as untracked.
-            checkout_tree(repository, local.as_object(), &mut checkout).is_ok()
+            index_written(repository.checkout_tree(local.as_object(), Some(&mut checkout))).is_ok()
         }
         Err(_) => false,
     };
@@ -1863,8 +1900,7 @@ fn abort_merge(
         let mut index = repository
             .index()
             .map_err(|_| ManagedSyncError::Validation)?;
-        restore_skip_worktree(&mut index, marked)
-            .and_then(|()| index.write())
+        update_index(&mut index, |index| restore_skip_worktree(index, marked))
             .map_err(|_| ManagedSyncError::Validation)?;
     }
     repository
@@ -4527,6 +4563,166 @@ mod tests {
             tracked_entry(&tree, Path::new("vault/Home.md")),
             tracked_entry(&head, Path::new("vault/Home.md"))
         );
+        empty_commit(&config.repository_path, &tree);
+        refresh_index(&checkout, &mut index, Some(&head), &tree).expect("refresh the index");
+        assert_eq!(
+            staged(&config),
+            [("outside.md".to_owned(), Some("outside\n".to_owned()))]
+        );
+    }
+
+    /// Commit `tree` on `HEAD` without a look at the index.
+    fn empty_commit(repository: &Path, tree: &git2::Tree<'_>) {
+        let repository = Repository::open(repository).expect("repository");
+        let head = repository
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .expect("head");
+        let tree = repository.find_tree(tree.id()).expect("tree");
+        let signature = git2::Signature::now("Operator", "op@example.test").expect("signature");
+        let parents = [&head];
+        repository
+            .commit(Some("HEAD"), &signature, &signature, "op", &tree, &parents)
+            .expect("commit");
+    }
+
+    /// Lock the index as another Git process does, and let go after
+    /// `milliseconds` by putting the index in place that `change` made of it.
+    fn hold_index(
+        config: &ManagedSyncConfig,
+        milliseconds: u64,
+        change: impl FnOnce(&Repository, &mut git2::Index) + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let root = config.repository_path.clone();
+        let lock = root.join(".git/index.lock");
+        std::fs::write(&lock, "").expect("lock the index");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+            let other = root.join(".git/other");
+            std::fs::copy(root.join(".git/index"), &other).expect("copy the index");
+            let mut index = git2::Index::open(&other).expect("the other index");
+            change(&Repository::open(&root).expect("repository"), &mut index);
+            index.write().expect("write the other index");
+            std::fs::rename(&other, &lock).expect("write the lock file");
+            std::fs::rename(&lock, root.join(".git/index")).expect("let go");
+        })
+    }
+
+    /// What an operator's own merge leaves behind when it stops on a conflict.
+    fn leave_a_conflict(repository: &Repository, index: &mut git2::Index) {
+        let workdir = repository.workdir().expect("workdir");
+        std::fs::write(workdir.join("vault/Home.md"), "<<<<<<< ours\n").expect("markers");
+        let ours = index
+            .get_path(Path::new("vault/Home.md"), 0)
+            .expect("entry");
+        index
+            .remove_path(Path::new("vault/Home.md"))
+            .expect("remove");
+        for stage in 1..=3u16 {
+            let entry = git2::IndexEntry {
+                flags: stage << 12,
+                path: ours.path.clone(),
+                ..ours
+            };
+            index.add(&entry).expect("conflict entry");
+        }
+        let head = repository.refname_to_id("HEAD").expect("head");
+        std::fs::write(repository.path().join("MERGE_HEAD"), format!("{head}\n"))
+            .expect("merge state");
+    }
+
+    /// #896: the process a sync waited for may have been an operator's merge. A
+    /// conflict it ended in is theirs, before a merge and after a commit alike.
+    #[test]
+    fn a_merge_an_operator_began_during_a_turn_is_left_to_them() {
+        for remote_moves in [true, false] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            if remote_moves {
+                remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+            } else {
+                std::fs::write(config.vault_path.join("Mine.md"), "mine\n").expect("note");
+            }
+            let process = hold_index(&config, 700, leave_a_conflict);
+
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect_err("a merge");
+            process.join().expect("the other process");
+            let error = synchronize_managed_checkout(&config, &WriteLedger::new())
+                .expect_err("still a merge");
+
+            assert!(matches!(
+                error,
+                ManagedSyncError::OperationInProgress { .. }
+            ));
+            assert!(config.repository_path.join(".git/MERGE_HEAD").exists());
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            assert!(checkout.index().expect("index").has_conflicts());
+            assert_ne!(file_at_head(&checkout, "vault/Home.md"), "<<<<<<< ours\n");
+        }
+    }
+
+    /// #896: libgit2 writes the index last in a checkout, so a lock can arrive
+    /// once the remote's files are on disk, and stay. They are not changes made
+    /// by hand, and the turns that follow go on beside the lock.
+    #[test]
+    fn a_fast_forward_that_ends_at_a_lock_reads_as_no_change() {
+        for mode in [ManagedSyncMode::PullOnly, ManagedSyncMode::TwoWay] {
+            let (root, config) = fixture(mode);
+            remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
+            remote_commit(root.path(), "outside.md", "remote\n", "outside the Vault");
+            let checkout = open_validated_repository(&config).expect("checkout");
+            fetch(&checkout, &config).expect("fetch");
+            let relation = graph(&checkout, &config).expect("graph");
+            let lock = config.repository_path.join(".git/index.lock");
+            std::fs::write(&lock, "").expect("lock the index");
+            integrate(&checkout, &config, &relation).expect_err("the index cannot be written");
+
+            for _ in 0..2 {
+                let outcome = synchronize_managed_checkout(&config, &WriteLedger::new());
+                assert_eq!(outcome, Ok(ManagedSyncOutcome::UpToDate), "{mode:?}");
+            }
+            std::fs::remove_file(&lock).expect("let go of the index");
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
+
+            assert_eq!(staged(&config), []);
+            let remote = remote_repository(&root);
+            let remote_head = remote.refname_to_id("refs/heads/master").expect("remote");
+            assert_eq!(local_head(&config), remote_head, "no commit of its own");
+        }
+    }
+
+    /// #896: an index left behind is not an operator's staging, and what another
+    /// process staged while a turn waited is newer than what the turn remembers.
+    #[test]
+    fn a_fast_forward_that_waits_tells_leftovers_from_staging() {
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        let checkout = Repository::open(&config.repository_path).expect("checkout");
+        commit(&checkout, "vault/Staged.md", "committed\n", "a note");
+        synchronize_managed_checkout(&config, &WriteLedger::new()).expect("push the note");
+        std::fs::write(config.vault_path.join("Staged.md"), "first\n").expect("content");
+        stage(&checkout, "vault/Staged.md");
+        std::fs::write(config.vault_path.join("Staged.md"), "committed\n").expect("content");
+        for (path, held) in [("vault/New.md", true), ("vault/Later.md", false)] {
+            remote_commit(root.path(), path, "remote\n", path);
+            let lock = config.repository_path.join(".git/index.lock");
+            std::fs::write(&lock, "").expect("lock the index");
+            let checkout = open_validated_repository(&config).expect("checkout");
+            fetch(&checkout, &config).expect("fetch");
+            let relation = graph(&checkout, &config).expect("graph");
+            if held {
+                integrate(&checkout, &config, &relation).expect_err("still locked");
+            } else {
+                let process = hold_index(&config, 700, |repository, index| {
+                    put(repository, index, "vault/Staged.md", b"second\n");
+                });
+                integrate(&checkout, &config, &relation).expect("fast-forward");
+                process.join().expect("the other process");
+            }
+        }
+
+        assert_eq!(
+            staged(&config),
+            [("vault/Staged.md".to_owned(), Some("second\n".to_owned()))]
+        );
     }
 
     /// #896: a commit made while the index is locked leaves the index behind.
@@ -4571,9 +4767,9 @@ mod tests {
         }
     }
 
-    /// #896: the files a fast-forward brought in are on disk before the index is
-    /// written. When that fails, they must not read as local changes, which stop
-    /// a Pull-only Vault for good, and a Two-way one when they lie outside it.
+    /// #896: a fast-forward waits for another Git process. When that one does not
+    /// let go, the checkout stays as it was: files written beside an index that
+    /// is not would read as local changes.
     #[test]
     fn a_fast_forward_that_met_a_locked_index_is_finished_by_the_next_turn() {
         for mode in [ManagedSyncMode::PullOnly, ManagedSyncMode::TwoWay] {
@@ -4581,18 +4777,19 @@ mod tests {
                 let (root, config) = fixture(mode);
                 remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
                 remote_commit(root.path(), "outside.md", "remote\n", "outside the Vault");
-                let lock = config.repository_path.join(".git/index.lock");
-                std::fs::write(&lock, "").expect("lock the index");
                 if held_briefly {
-                    let process = std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(1000));
-                        std::fs::remove_file(lock).expect("let go of the index");
-                    });
+                    let process = hold_index(&config, 700, |_, _| {});
                     synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync");
                     process.join().expect("the other process");
                 } else {
+                    let lock = config.repository_path.join(".git/index.lock");
+                    std::fs::write(&lock, "").expect("lock the index");
+                    let before = local_head(&config);
                     synchronize_managed_checkout(&config, &WriteLedger::new())
                         .expect_err("the index cannot be written");
+                    let checkout = Repository::open(&config.repository_path).expect("reopen");
+                    assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
+                    assert_eq!(local_head(&config), before, "nothing was touched");
                     std::fs::remove_file(&lock).expect("let go of the index");
                     synchronize_managed_checkout(&config, &WriteLedger::new())
                         .unwrap_or_else(|error| panic!("{mode:?}: the next turn: {error}"));
@@ -4608,24 +4805,27 @@ mod tests {
         }
     }
 
-    /// #896: a merge needs the index too, and waits for another Git process.
+    /// #896: a merge waits for another Git process too, and then goes by what
+    /// that one left: here a commit and something staged.
     #[test]
     fn a_merge_waits_for_another_git_process() {
         let (root, config) = fixture(ManagedSyncMode::TwoWay);
         let checkout = Repository::open(&config.repository_path).expect("checkout");
         commit(&checkout, "vault/Mine.md", "local\n", "a commit of its own");
         remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
-        let lock = config.repository_path.join(".git/index.lock");
-        std::fs::write(&lock, "").expect("lock the index");
-        let process = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(1000));
-            std::fs::remove_file(lock).expect("let go of the index");
+        let process = hold_index(&config, 700, |repository, index| {
+            put(repository, index, "vault/Staged.md", b"staged\n");
+            let head = head_tree(repository).expect("head tree");
+            empty_commit(repository.workdir().expect("workdir"), &head);
         });
 
         synchronize_managed_checkout(&config, &WriteLedger::new()).expect("sync");
 
         process.join().expect("the other process");
-        assert_eq!(staged(&config), []);
+        assert_eq!(
+            staged(&config),
+            [("vault/Staged.md".to_owned(), Some("staged\n".to_owned()))]
+        );
         let remote = remote_repository(&root);
         assert_eq!(file_at_head(&remote, "vault/Home.md"), "remote\n");
         assert_eq!(file_at_head(&remote, "vault/Mine.md"), "local\n");

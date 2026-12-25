@@ -537,8 +537,8 @@ fn commit_working_tree(
     config: &GitConfig,
     message: impl FnOnce(&[PathBuf]) -> String,
 ) -> Result<CommitOutcome, GitError> {
-    reject_unfinished_operation(repo)?;
     catch_up_index(repo)?;
+    reject_unfinished_operation(repo)?;
     let mut index = repo.index()?;
     let head_commit = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
     let vault_relative = vault_relative_path(repo, config)?;
@@ -551,17 +551,18 @@ fn commit_working_tree(
     let tree_oid = index.write_tree_to(repo)?;
     let tree = repo.find_tree(tree_oid)?;
 
+    if parent_tree
+        .as_ref()
+        .is_some_and(|tree| tree.id() == tree_oid)
+    {
+        // nothing staged differs from HEAD
+        return Ok(CommitOutcome {
+            committed: false,
+            left_out,
+        });
+    }
+    note_index_base(repo, parent_tree.as_ref());
     if let Some(parent) = head_commit {
-        if parent_tree
-            .as_ref()
-            .is_some_and(|tree| tree.id() == tree_oid)
-        {
-            // nothing staged differs from HEAD
-            return Ok(CommitOutcome {
-                committed: false,
-                left_out,
-            });
-        }
         let sig = signature(config)?;
         repo.commit(
             Some("HEAD"),
@@ -767,7 +768,8 @@ pub(super) fn update_index(
 
 /// Try `operation` again for up to two seconds while another Git process holds
 /// the index. An editor's `git status` locks it for an instant right after files
-/// change.
+/// change. That process may have changed anything meanwhile, so `operation` must
+/// not go by what was read before.
 pub(super) fn while_locked(
     mut operation: impl FnMut() -> Result<(), git2::Error>,
 ) -> Result<(), git2::Error> {
@@ -783,59 +785,136 @@ pub(super) fn while_locked(
     }
 }
 
+/// Wait up to two seconds for another Git process to let go of the index, and
+/// return whether there was one. An error when it still holds it.
+pub(super) fn wait_for_index(repo: &Repository) -> Result<bool, git2::Error> {
+    let lock = repo.path().join("index.lock");
+    let mut waited = false;
+    while_locked(|| {
+        if !lock.exists() {
+            return Ok(());
+        }
+        waited = true;
+        Err(git2::Error::new(
+            git2::ErrorCode::Locked,
+            git2::ErrorClass::Index,
+            "another Git process holds the index",
+        ))
+    })?;
+    Ok(waited)
+}
+
 /// Whether libgit2 stopped at an index another process holds.
 pub(super) fn is_locked(error: &git2::Error) -> bool {
     error.code() == git2::ErrorCode::Locked && error.class() == git2::ErrorClass::Index
 }
 
-/// Names the tree the index on disk was last brought up to, from the moment
-/// `HEAD` moves until the index has followed it. It stays when the index could
+/// Names the tree the index on disk was last brought up to, from just before a
+/// turn moves `HEAD` until the index has followed. It stays when the index could
 /// not be written, or the process died in between, and then tells what Hatchdoor
-/// left behind from what an operator staged (#896). A reference beside
-/// `ORIG_HEAD`, so a linked worktree has its own, as it has its own index.
+/// left behind from what an operator staged (#896). A file beside the index, in
+/// the Git folder a linked worktree has of its own. Not a reference: libgit2
+/// cannot delete one there.
 const INDEX_BASE: &str = "HATCHDOOR_INDEX_BASE";
 
 fn index_base(repo: &Repository) -> Option<git2::Tree<'_>> {
-    repo.find_reference(INDEX_BASE).ok()?.peel_to_tree().ok()
+    let id = std::fs::read_to_string(repo.path().join(INDEX_BASE)).ok()?;
+    repo.find_tree(git2::Oid::from_str(id.trim()).ok()?).ok()
 }
 
-fn record_index_base(repo: &Repository, tree: Option<&git2::Tree<'_>>) -> Result<(), git2::Error> {
+/// Note that the index on disk is level with `tree`, before `HEAD` moves on from
+/// it, unless it was left behind an earlier tree still. Not worth failing a turn
+/// for: it is needed only if the index cannot be written either.
+pub(super) fn note_index_base(repo: &Repository, tree: Option<&git2::Tree<'_>>) {
+    if index_base(repo).is_some() {
+        return;
+    }
     let id = match tree {
-        Some(tree) => tree.id(),
-        None => repo.treebuilder(None)?.write()?,
+        Some(tree) => Ok(tree.id()),
+        None => repo.treebuilder(None).and_then(|empty| empty.write()),
     };
-    repo.reference(INDEX_BASE, id, true, "hatchdoor index")?;
+    let noted = id.map_err(std::io::Error::other).and_then(|id| {
+        let written = repo.path().join(format!("{INDEX_BASE}.new"));
+        std::fs::write(&written, format!("{id}\n"))?;
+        std::fs::rename(written, repo.path().join(INDEX_BASE))
+    });
+    if let Err(error) = noted {
+        tracing::warn!(%error, "could not note which commit the Git index is at");
+    }
+}
+
+/// The index on disk has followed `HEAD`.
+pub(super) fn forget_index_base(repo: &Repository) {
+    match std::fs::remove_file(repo.path().join(INDEX_BASE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(%error, "could not remove the note on where the Git index is at");
+        }
+        _ => {}
+    }
+}
+
+/// Read the index from disk, and bring up what an earlier turn left behind in it.
+/// A lock is not waited for: the index in memory is brought up all the same, so
+/// what was left behind never reads as a change, and a later turn writes it. An
+/// index that holds conflicts, or belongs to an unfinished operation, is left as
+/// it is.
+pub(super) fn catch_up_index(repo: &Repository) -> Result<(), git2::Error> {
+    let mut index = repo.index()?;
+    index.read(true)?;
+    if repo.state() != git2::RepositoryState::Clean || index.has_conflicts() {
+        return Ok(());
+    }
+    let Some(base) = index_base(repo) else {
+        return Ok(());
+    };
+    let head = match repo.head() {
+        Ok(head) => head.peel_to_tree()?,
+        // A new branch with no commit yet, which nothing can lag behind.
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => {
+            forget_index_base(repo);
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    if head.id() == base.id() {
+        forget_index_base(repo);
+        return Ok(());
+    }
+    seed_index(&mut index, Some(&head))?;
+    let bring_up = bring_up(repo, &index, Some(&head), &head)?;
+    index.read(true)?;
+    bring_up(&mut index)?;
+    match index.write() {
+        Ok(()) => forget_index_base(repo),
+        Err(error) => {
+            tracing::warn!(%error, "the Git index still lags behind a Vault's last commit");
+        }
+    }
     Ok(())
 }
 
-/// Before a turn looks at a repository: bring up the index an earlier turn could
-/// not write. Failing at it again does not fail this turn, so a lock nobody
-/// removes stops no commit and no push. Not for a repository part-way through a
-/// merge, whose index holds the conflicts.
-pub(super) fn catch_up_index(repo: &Repository) -> Result<(), git2::Error> {
-    let Some(head) = repo.head().ok().and_then(|head| head.peel_to_tree().ok()) else {
-        return Ok(());
-    };
-    if index_base(repo).is_none() {
-        return Ok(());
-    }
-    let mut index = repo.index()?;
-    let caught_up = seed_index(&mut index, Some(&head))
-        .and_then(|_| refresh_index(repo, &mut index, Some(&head), &head));
-    if let Err(error) = caught_up {
-        tracing::warn!(%error, "the Git index still lags behind a Vault's last commit");
-    }
-    index.read(true)
+/// Bring the index on disk up to `committed`, the tree `HEAD` has just moved to
+/// from `parent` and which `index` holds in memory, and leave `index` as it then
+/// is on disk. Waits for another Git process that holds the index.
+pub(super) fn refresh_index(
+    repo: &Repository,
+    index: &mut git2::Index,
+    parent: Option<&git2::Tree<'_>>,
+    committed: &git2::Tree<'_>,
+) -> Result<(), git2::Error> {
+    let bring_up = bring_up(repo, index, parent, committed)?;
+    update_index(index, bring_up)?;
+    forget_index_base(repo);
+    Ok(())
 }
 
-/// Bring the index on disk up to the commit just made from `index`, touching
-/// only the paths that differ between its parent and it, and leave `index` as
-/// it is on disk.
+/// What brings an index read from disk up to `committed`, touching only the
+/// paths that differ between it and `parent`, the tree staging is told by.
 ///
 /// A repository hands out one shared index, so the HEAD-seeded one a commit
 /// was built in is not the operator's: writing it back would drop whatever
-/// they staged outside the Vault. This keeps the committed entries, reloads
-/// the file, and puts only those entries into it (#864). It never reads the
+/// they staged outside the Vault. This keeps the committed entries of `index`,
+/// and puts only those into the one from disk (#864). It never reads the
 /// working tree again, so a note that changed or went since the commit shows
 /// as an ordinary unstaged change. The paths come from the two trees, which
 /// name them as the index does even when the Vault folder is a submodule and
@@ -850,40 +929,30 @@ pub(super) fn catch_up_index(repo: &Repository) -> Result<(), git2::Error> {
 /// An earlier turn may have left the index behind, see [`INDEX_BASE`]. A path
 /// that still is as the index was before that turn was not staged by anyone, and
 /// is brought up too (#896).
-pub(super) fn refresh_index(
-    repo: &Repository,
-    index: &mut git2::Index,
-    parent: Option<&git2::Tree<'_>>,
+///
+/// Conflicts are an operator's own merge, begun meanwhile, and stop this.
+fn bring_up<'a>(
+    repo: &'a Repository,
+    index: &git2::Index,
+    parent: Option<&'a git2::Tree<'a>>,
     committed: &git2::Tree<'_>,
-) -> Result<(), git2::Error> {
-    let left_behind = index_base(repo);
-    if left_behind.is_none()
-        && let Err(error) = record_index_base(repo, parent)
-    {
-        // Needed only if the index cannot be written either.
-        tracing::warn!(%error, "could not note which commit the Git index is at");
+) -> Result<impl Fn(&mut git2::Index) -> Result<(), git2::Error> + use<'a>, git2::Error> {
+    let left_behind =
+        index_base(repo).filter(|base| parent.is_none_or(|parent| parent.id() != base.id()));
+    let mut entries = Staging::new();
+    for tree in std::iter::once(parent).chain(left_behind.iter().map(Some)) {
+        let diff = repo.diff_tree_to_tree(tree, Some(committed), None)?;
+        for delta in diff.deltas() {
+            for path in [delta.old_file().path(), delta.new_file().path()] {
+                let Some(path) = path else { continue };
+                entries.insert(path.to_path_buf(), index.get_path(path, 0));
+            }
+        }
     }
-    let changed_since = |tree: Option<&git2::Tree<'_>>| -> Result<Vec<PathBuf>, git2::Error> {
-        Ok(repo
-            .diff_tree_to_tree(tree, Some(committed), None)?
-            .deltas()
-            .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
-            .flatten()
-            .map(Path::to_path_buf)
-            .collect())
-    };
-    let mut changed = changed_since(parent)?;
-    if let Some(base) = &left_behind {
-        changed.extend(changed_since(Some(base))?);
-    }
-    let entries = changed
-        .into_iter()
-        .map(|path| {
-            let entry = index.get_path(&path, 0);
-            (path, entry)
-        })
-        .collect::<Staging>();
-    update_index(index, |index| {
+    Ok(move |index: &mut git2::Index| {
+        if index.has_conflicts() {
+            return Err(git2::Error::from_str("another Git process began a merge"));
+        }
         let mut staged = staging(index, parent)?;
         staged.retain(|_, entry| !entry.as_ref().is_some_and(is_only_announced));
         if let Some(base) = &left_behind {
@@ -900,12 +969,7 @@ pub(super) fn refresh_index(
             .filter(|(path, _)| !staged.contains_key(*path) && !touches_any(&entries_kept, path));
         // The staged ones too, for the sizes [`staging`] took off them.
         set_entries(index, committed.chain(&staged))
-    })?;
-    match repo.find_reference(INDEX_BASE) {
-        Ok(mut base) => base.delete(),
-        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+    })
 }
 
 /// Refuse to commit a checkout that is part-way through a merge, rebase,
@@ -1777,6 +1841,74 @@ mod tests {
         assert!(tree.get_path(Path::new("outside.md")).is_err());
         let note = tree.get_path(Path::new("notes/note.md")).expect("note");
         assert_eq!(repo.find_blob(note.id()).expect("blob").content(), b"two");
+        let config = base_config(root.path());
+        let signature = signature(&config).expect("signature");
+        let parent = repo.head().expect("head").peel_to_commit().expect("commit");
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "turn",
+            &tree,
+            &[&parent],
+        )
+        .expect("commit");
+        refresh_index(&repo, &mut index, Some(&head), &tree).expect("refresh the index");
+        assert_eq!(left_staged(root.path()), [PathBuf::from("outside.md")]);
+    }
+
+    /// #896: a linked worktree has a Git folder and an index of its own.
+    #[test]
+    fn a_vault_in_a_linked_worktree_commits_and_keeps_its_index_level() {
+        let root = tempfile::tempdir().expect("root");
+        let main = root.path().join("main");
+        fs::create_dir(&main).expect("main folder");
+        let repo = Repository::init(&main).expect("init repository");
+        fs::write(main.join("note.md"), "one").expect("note");
+        commit_all(&repo, "initial commit");
+        let linked = root.path().join("linked");
+        repo.worktree("linked", &linked, None)
+            .expect("linked worktree");
+        let mut config = base_config(&linked);
+        config.repository_path = linked.clone();
+        config.mode = GitMode::Local;
+        let turn = |text: &str| {
+            fs::write(linked.join("note.md"), text).expect("edit");
+            commit_local(&config, &[], |_| "local Vault history".to_string())
+        };
+
+        assert!(turn("two").expect("a commit in the worktree").committed);
+        let git_dir = Repository::open(&linked)
+            .expect("worktree")
+            .path()
+            .to_path_buf();
+        fs::write(git_dir.join("index.lock"), "").expect("lock the index");
+        turn("three").expect_err("the index cannot be written");
+        fs::remove_file(git_dir.join("index.lock")).expect("let go of the index");
+        assert!(turn("four").expect("the next turn").committed);
+
+        assert_eq!(left_staged(&linked), [PathBuf::new(); 0]);
+        assert!(!git_dir.join(INDEX_BASE).exists());
+    }
+
+    /// #896: a power loss can cut the file short that says where the index is.
+    #[test]
+    fn a_damaged_index_base_fails_no_turn() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        fs::write(root.path().join("note.md"), "one").expect("note");
+        commit_all(&repo, "initial commit");
+        fs::write(repo.path().join(INDEX_BASE), "").expect("damage it");
+        let mut config = base_config(root.path());
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+        fs::write(root.path().join("note.md"), "two").expect("edit");
+
+        let outcome = commit_local(&config, &[], |_| "local Vault history".to_string());
+
+        assert!(outcome.expect("a turn").committed);
+        assert_eq!(left_staged(root.path()), [PathBuf::new(); 0]);
+        assert!(!repo.path().join(INDEX_BASE).exists());
     }
 
     /// Every path the index on disk holds otherwise than `HEAD`.
@@ -1836,6 +1968,10 @@ mod tests {
             fs::write(notes.join("edited.md"), "last").expect("edit");
             turn().expect("a turn after that");
             assert_eq!(left_staged(root.path()), staged);
+            let reopened = Repository::open(root.path()).expect("reopen");
+            let entry = reopened.index().expect("index").get_path(&staged[0], 0);
+            let blob = repo.find_blob(entry.expect("staged note").id);
+            assert_eq!(blob.expect("blob").content(), b"staged");
         }
     }
 
