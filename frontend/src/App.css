@@ -522,6 +522,11 @@ textarea.field-input {
   z-index: 1000;
 }
 
+/* The panel itself has the focus only while its buttons wait for a save. */
+.leave-dialog .modal-panel:focus {
+  outline: none;
+}
+
 .leave-dialog-message {
   margin: 0 0 0.9rem;
   font-size: 0.9rem;

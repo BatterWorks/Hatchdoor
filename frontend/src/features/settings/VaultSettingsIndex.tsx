@@ -16,6 +16,7 @@ import {
   gitConsoleHelp,
   vaultConditionHelp,
 } from "../help";
+import { useRunningSave } from "../../hooks/useRunningSave";
 import { copyText } from "../../lib/clipboard";
 import type { VaultId, VaultSource, VaultSummary } from "../../types";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
@@ -392,7 +393,8 @@ const LOCAL_HISTORY_CONSEQUENCE =
 type OtherUnsavedSettings = {
   count: number;
   message: string;
-  saving: boolean;
+  /** A save of theirs, while it runs. */
+  runningSave: Promise<LeaveSaveAnswer> | null;
   /** Saves them. Without `opensSection` a refusal leaves this page open. */
   save: (opensSection: boolean) => Promise<LeaveSaveAnswer>;
 };
@@ -400,7 +402,7 @@ type OtherUnsavedSettings = {
 const NOTHING_ELSE_UNSAVED: OtherUnsavedSettings = {
   count: 0,
   message: "",
-  saving: false,
+  runningSave: null,
   save: async () => true,
 };
 
@@ -422,13 +424,13 @@ function VaultLeaveGuard({
   own?: {
     name: string;
     unsaved: boolean;
-    saving: boolean;
+    runningSave: Promise<LeaveSaveAnswer> | null;
     /** The save is waiting on its own confirmation. */
     confirming: boolean;
     save: () => Promise<boolean>;
   };
 }) {
-  const holds = own !== undefined && (own.unsaved || own.saving);
+  const holds = own !== undefined && (own.unsaved || own.runningSave !== null);
   const othersLeftBehind = (next: Location, current: Location) =>
     next.pathname === current.pathname ? 0 : otherUnsaved.count;
   return (
@@ -440,7 +442,7 @@ function VaultLeaveGuard({
       }
       message={(next, current) => {
         const others = othersLeftBehind(next, current);
-        if (own?.saving)
+        if (own?.runningSave)
           return `Your changes to ${own.name} are still being saved.`;
         if (own?.unsaved)
           return `Your changes to ${own.name}${
@@ -450,13 +452,10 @@ function VaultLeaveGuard({
                 ? " and one other setting"
                 : ` and ${others} other settings`
           } are not saved yet.`;
-        // The Vault was disconnected elsewhere while the question was open.
-        return others > 0
-          ? otherUnsaved.message
-          : "Nothing on this page is left to save.";
+        return otherUnsaved.message;
       }}
       aside={own?.confirming}
-      saveRunning={own?.saving}
+      runningSave={own?.runningSave ?? otherUnsaved.runningSave}
       onSave={async (next, current) => {
         if (holds && !(await own.save())) return false;
         if (othersLeftBehind(next, current) === 0) return true;
@@ -522,9 +521,9 @@ export function VaultSettingsDetail({
     answer: (goAheadFrom: number | null) => void;
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [runningSave, trackSave] = useRunningSave();
+  const saving = runningSave !== null;
   const [othersNotSaved, setOthersNotSaved] = useState(false);
-  const lastSave = useRef<{ answer: Promise<boolean>; running: boolean }>(null);
   const [syncing, setSyncing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [recoveryPending, setRecoveryPending] = useState(false);
@@ -663,7 +662,7 @@ export function VaultSettingsDetail({
 
   // A refusal of the other sections' save may open one of them, so nothing can
   // be typed here while it runs either (#881).
-  const fieldsHeld = saving || otherUnsaved.saving;
+  const fieldsHeld = saving || otherUnsaved.runningSave !== null;
 
   // With no fields on screen, only the other sections can hold a leave.
   const idleGuard = (
@@ -940,18 +939,20 @@ export function VaultSettingsDetail({
   /** Runs a save's requests. It ends on a fresh collection read, because one
    * sent before the save, or between its steps, would put the old values back
    * into the fields. */
-  const send = async (requests: () => Promise<boolean>) => {
-    setSaving(true);
-    try {
-      return await requests();
-    } finally {
-      await refreshCollection();
-      setBusy(false);
-      setSaving(false);
-    }
+  const send = (requests: () => Promise<boolean>) => {
+    const run = async () => {
+      try {
+        return await requests();
+      } finally {
+        await refreshCollection();
+        setBusy(false);
+      }
+    };
+    return trackSave(run());
   };
 
-  const startSave = async () => {
+  /** Save Vault and "Save and leave" are the same save. */
+  const save = async () => {
     if (!draftSource) return send(() => plainSave(undefined));
     if (missingRequiredRepositoryUrl(draftSource)) {
       setFailure(REPOSITORY_URL_REQUIRED_MESSAGE);
@@ -970,23 +971,6 @@ export function VaultSettingsDetail({
       return send(() => runIdentityChange(draftSource, goAheadFrom));
     }
     return send(() => plainSave(draftSource));
-  };
-
-  /** Save Vault and "Save and leave" are the same save: a second ask while one
-   * runs gets that one's answer. So does an ask from a page still drawn as
-   * saving after the save has ended, which would otherwise send it again
-   * (#886). */
-  const save = () => {
-    const last = lastSave.current;
-    if (last && (last.running || saving)) return last.answer;
-    const next = {
-      running: true,
-      answer: startSave().finally(() => {
-        next.running = false;
-      }),
-    };
-    lastSave.current = next;
-    return next.answer;
   };
 
   const answerConfirmation = (goAhead: boolean) => {
@@ -1114,7 +1098,7 @@ export function VaultSettingsDetail({
         own={{
           name: vault.name,
           unsaved,
-          saving,
+          runningSave,
           confirming: confirmation !== null,
           save,
         }}

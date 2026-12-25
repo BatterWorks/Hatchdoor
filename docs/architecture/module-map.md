@@ -4925,6 +4925,7 @@ boundaries are currently documentation-enforced.
 - `frontend/src/app/demoAnalytics.ts`
 - `frontend/src/hooks/useChangedRows.ts`
 - `frontend/src/hooks/useIsMobile.ts`
+- `frontend/src/hooks/useRunningSave.ts`
 - `frontend/src/hooks/useTheme.ts`
 - `frontend/src/hooks/useVaultScope.ts`
 - `frontend/src/lib/storage.ts`
@@ -4941,16 +4942,20 @@ without saving / Stay" dialog on any way out, the browser's Back included.
 Under a router without that ability, as in the unit tests, `LeaveGuard` renders
 nothing. Its `message` and `onSave` are told where the reader is going, for a
 page that keeps part of its work on some moves. `aside` hides the dialog while
-the page asks its own question about the save, and `saveRunning` lets a move
-wait for a save already under way and go with it (#854). `onSave` can then be
-called after that save has ended, and must answer with its result rather than
-save again. When the work is saved before the question about a held move can
-be drawn, no question opens and the move goes with that save (#886). `onSave` answers
-whether the save went through; one that did not may answer with a function
-instead, what the page does about it, which the guard runs once the question
-is closed and only if the move was still held. `LeaveDialog` is the same
-question for a page's own way out, and takes neither Escape nor Tab while its
-save runs. When the question goes, the focus returns to what had it before,
+the page asks its own question about the save. A held move goes through by
+itself once the page has nothing left to save. `runningSave` is the answer of a
+save the page started itself, kept by `hooks/useRunningSave.ts` while it runs:
+the move waits for it, its buttons disabled, and `onSave` is called for "Save
+and leave" only (#973). A refused one keeps the page; after one that went
+through, the question is about what is still unsaved. When the work is saved
+before the question about a held move can be drawn, no question opens and the
+move goes with that save (#886). The newest move is the one that goes. Both
+saves answer whether they went through; one that did not may answer with a
+function instead, what the page does about it, which the guard runs once the
+question is closed and only if the move was still held. `LeaveDialog` is the
+same question for a page's own way out, and takes neither Escape nor Tab while
+its save runs. While it is open the app's shortcuts and a box behind it hear no
+key, and of two open questions the one in front has the keyboard (#973). When the question goes, the focus returns to what had it before,
 unless something else on the page has taken it (#881). `app/demoAnalytics.ts`
 (ADR-55, #823) is the one place the app loads an outside script: `App.tsx`
 calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
@@ -6458,7 +6463,8 @@ libraries, shared types/UI, note editing (including its held-draft recovery
 model, #151), and `app/vaultSlotLogic.ts`'s `noteInSyncConflict` (Application
 shell and navigation, ADR-30), `readFailureSentence` (#845),
 `failedOnMissingFolder`, `folderMayHaveGone` and `vaultBehindFailure`, and the Vault collection
-client's `recheckVault` (#867). Undo is the live editor's own (CodeMirror
+client's `recheckVault` (#867), and `app/LeaveGuard.tsx` with
+`hooks/useRunningSave.ts` for Source's unsaved text (#844, #973). Undo is the live editor's own (CodeMirror
 history), so the page keeps no document history and no undo listener.
 
 **Coordination paths:** `App.tsx`, `types.ts`, `app/vaultSlotLogic.ts`,
@@ -7034,7 +7040,9 @@ after the page's own confirmation, Settings opens the first section with a
 refused setting, or with a changed one when the refusal names none and the page
 on screen cannot show it. A section that shows the reason already stays, and so
 does a Vault's page that had unsaved fields of its own, or a reader who has
-opened another page meanwhile (#881). Sign-in is one no-sign-in/access-
+opened another page meanwhile (#881). Leaving Settings while a section's own
+Save runs waits for it (`runningSave`), and a refusal then opens the section the
+same way; a section's rows take no typing meanwhile (#973). Sign-in is one no-sign-in/access-
 token control with no separate Remove; the token field is always empty and
 its state reads `saved`, `none`, or (the instant an identity field changes)
 `will be cleared`. The sync schedule is a 1–1440-minute field (client-side
@@ -7203,8 +7211,8 @@ here.
 **Consumed dependencies:** authenticated `apiFetch` and `readJson`, the settings HTTP
 contract, the folder listing `GET /api/v1/folders` (for `FolderPicker.tsx`,
 #430), (for `UnsavedDrafts.tsx`) `lib/writeDrafts.ts`'s held-draft
-functions, `app/LeaveGuard.tsx` (for `SettingsPage.tsx` and
-`VaultSettingsIndex.tsx`), and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
+functions, `app/LeaveGuard.tsx` and `hooks/useRunningSave.ts` (for
+`SettingsPage.tsx` and `VaultSettingsIndex.tsx`), and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
 `vaultConditionHelp` and `gitConsoleHelp` (#423).
 
 **Coordination paths:** `frontend/src/App.tsx` (route; also supplies
