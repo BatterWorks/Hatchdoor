@@ -107,6 +107,40 @@ function rangesDrawnFor(
   });
 }
 
+type DrawnRow = DrawnTable["rows"][number];
+
+/** The row drawn for a match in a table. The match may be in what no row
+ * draws: the mark in front of one, or the dashes, which stand between the
+ * header and the first row. */
+function rowDrawnFor(view: EditorView, hit: SearchHit): DrawnRow | undefined {
+  const { doc } = view.state;
+  return drawnTables(view)
+    .find(({ table }) => {
+      const from = doc.lineAt(table.from).from;
+      return hit.from >= from && hit.from < table.to;
+    })
+    ?.rows.findLast(({ from }) => hit.from >= doc.lineAt(from).from);
+}
+
+/** Where a match shows in the row drawn for it. One that does not show, such
+ * as a picture's path, has no size: its cell stands in for it, and the row for
+ * a cell the header has no column for. */
+function rectIn({ from, text, tr }: DrawnRow, hit: SearchHit): DOMRect {
+  const [cell] = rangesDrawnFor(text, tr, hit.from - from, hit.to - from);
+  return (
+    cell?.ranges
+      .map((range) => range.getBoundingClientRect())
+      .find(({ width }) => width > 0) ??
+    (cell?.source.parentElement ?? tr).getBoundingClientRect()
+  );
+}
+
+/** Where a match in a drawn table shows, or `null` for one elsewhere. */
+export function drawnRectOf(view: EditorView, hit: SearchHit): DOMRect | null {
+  const row = rowDrawnFor(view, hit);
+  return row ? rectIn(row, hit) : null;
+}
+
 /**
  * Bring a match in a drawn table to the middle of the pane (#971). The editor
  * takes a whole table for one place, so its own scrolling ends at the table's
@@ -120,31 +154,15 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
   view.coordsAtPos(hit.from);
   holds.get(view)?.();
   const pane = paneOf(view);
-  const { doc } = view.state;
-  // A match may be in what no row draws: the mark in front of one, or the
-  // dashes, which stand between the header and the first row.
-  const row = drawnTables(view)
-    .find(({ table }) => {
-      const from = doc.lineAt(table.from).from;
-      return hit.from >= from && hit.from < table.to;
-    })
-    ?.rows.findLast(({ from }) => hit.from >= doc.lineAt(from).from);
+  const row = rowDrawnFor(view, hit);
   if (!pane || !row) {
     return;
   }
-  const { from, text, tr } = row;
+  const { tr } = row;
   const wrap = tr.closest(".cm-atomic-table")!;
   const centre = () => {
     // Asked again each time: a link is drawn a moment after its table.
-    const [cell] = rangesDrawnFor(text, tr, hit.from - from, hit.to - from);
-    // A match that does not show, such as a picture's path, has no size. Its
-    // cell stands in for it, and the row for a cell the header has no column
-    // for.
-    const rect =
-      cell?.ranges
-        .map((range) => range.getBoundingClientRect())
-        .find(({ width }) => width > 0) ??
-      (cell?.source.parentElement ?? tr).getBoundingClientRect();
+    const rect = rectIn(row, hit);
     const paneRect = pane.getBoundingClientRect();
     const drift =
       rect.top + rect.height / 2 - (paneRect.top + paneRect.height / 2);
