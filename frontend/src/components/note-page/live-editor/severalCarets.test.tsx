@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { completionStatus, startCompletion } from "@codemirror/autocomplete";
-import { addCursorBelow, undo } from "@codemirror/commands";
+import { addCursorBelow, isolateHistory, undo } from "@codemirror/commands";
 import {
   findNext,
   openSearchPanel,
@@ -76,17 +76,21 @@ async function mount(value: string, noteCandidates: ExplorerNote[] = []) {
       ),
     /** One key at a time, as the browser says it before it types. */
     type: (keys: string) => {
+      // Whether the browser is left to type any of them.
+      let left = false;
       for (const data of keys) {
-        fireEvent(
-          content,
-          new InputEvent("beforeinput", {
-            inputType: "insertText",
-            data,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+        left =
+          fireEvent(
+            content,
+            new InputEvent("beforeinput", {
+              inputType: "insertText",
+              data,
+              bubbles: true,
+              cancelable: true,
+            }),
+          ) || left;
       }
+      return left;
     },
     press: (key: string, held: KeyboardEventInit = {}) =>
       act(() => {
@@ -330,6 +334,46 @@ describe("the keys at a match in a table (#985)", () => {
     expect(editor.row()).toBe("|||");
   });
 
+  it.each(ways)(
+    "hold after the caret moves in the row, after %s",
+    async (way) => {
+      const editor = await at(way, "|quokka|b|");
+      editor.press("ArrowRight");
+      expect(editor.type("s|")).toBe(false);
+      expect(editor.row()).toBe("|quokkas\\||b|");
+      editor.press("Home");
+      editor.press("Backspace");
+      editor.press("Enter");
+      expect(editor.row()).toBe("|quokkas\\||b|");
+    },
+  );
+
+  it("hold after undo brings the caret back", async () => {
+    const editor = await at("Next", "|quokka|b|");
+    editor.type("emu");
+    act(() =>
+      editor.view.dispatch({
+        changes: { from: 0, insert: "x" },
+        annotations: isolateHistory.of("full"),
+        userEvent: "input",
+      }),
+    );
+    act(() => editor.view.dispatch({ selection: { anchor: 0 } }));
+    act(() => void undo(editor.view));
+    editor.press("Enter");
+    expect(editor.type("s")).toBe(false);
+    expect(editor.row()).toBe("|emus|b|");
+  });
+
+  it("let go of the table once the caret is out of it", async () => {
+    const editor = await at("Next", "|quokka|b|");
+    editor.type("emu");
+    act(() => editor.view.dispatch({ selection: { anchor: 0 } }));
+    const end = editor.text().indexOf("\n\nBelow");
+    act(() => editor.view.dispatch({ selection: { anchor: end - 1 } }));
+    expect(editor.type("|")).toBe(true);
+  });
+
   it("hold in a row with more cells than columns", async () => {
     const editor = await at("Next", "| [[Home|x]] | quokka |");
     editor.type("emu");
@@ -341,10 +385,8 @@ describe("the keys at a match in a table (#985)", () => {
     for (const note of ["| A | B |\n| - | -", "A | B\n- | -\n1 | 2"]) {
       const editor = await mount(note);
       act(() => editor.view.dispatch({ selection: { anchor: note.length } }));
-      editor.type(" |");
-      editor.paste("x");
-      // Nothing here takes them, so they are the browser's to write.
-      expect(editor.text()).not.toContain("\\");
+      expect(editor.type(" |")).toBe(true);
+      expect(editor.text()).toBe(note);
       editor.press("Enter");
       expect(editor.view.state.doc.lines).toBe(note.split("\n").length + 1);
       editor.view.destroy();

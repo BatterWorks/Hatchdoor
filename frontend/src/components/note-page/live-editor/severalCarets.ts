@@ -13,6 +13,7 @@ import {
 import {
   deleteCharBackward,
   insertNewlineAndIndent,
+  invertedEffects,
 } from "@codemirror/commands";
 import {
   deleteMarkupBackward,
@@ -22,6 +23,7 @@ import {
   EditorSelection,
   EditorState,
   Prec,
+  StateEffect,
   StateField,
   Transaction,
   type ChangeSpec,
@@ -64,29 +66,38 @@ function tableAt(state: EditorState, { from, empty }: SelectionRange) {
   return node;
 }
 
-/** Whether the caret stands where a selection in a table's row was typed over
- * or deleted. A caret that came there in another way is one that writes the
- * table by hand, and its pipes and new lines are the table's own. */
+/** Undo came back to where `overSelection` held. */
+const overAgain = StateEffect.define<void>();
+
+/** Whether the one caret came into a table's row by typing over or deleting a
+ * selection there, and has not left the table since. A caret that came there
+ * in another way is one that writes the table by hand, and its pipes and new
+ * lines are the table's own. */
 const overSelection = StateField.define<boolean>({
   create: () => false,
   update: (value, tr) => {
-    if (!tr.docChanged) {
-      return value && !tr.selection;
+    if (tr.effects.some((effect) => effect.is(overAgain))) {
+      return true;
     }
-    const { startState: state } = tr;
+    if (!tr.docChanged && !tr.selection) {
+      return value;
+    }
     return (
-      value ||
-      state.selection.ranges.some(
-        (range) => !range.empty && inRow(state, range),
-      )
+      anyInRow(tr.startState) &&
+      (tr.docChanged || tableAt(tr.startState, tr.newSelection.main) !== null)
     );
   },
+  provide: (field) =>
+    invertedEffects.of((tr) =>
+      tr.docChanged && tr.startState.field(field) ? [overAgain.of()] : [],
+    ),
 });
 
-/** Whether a selection is in one row of a table, or a caret in what was one. */
+/** Whether a selection is in one row of a table, or a caret in what was one.
+ * Nobody writes a table with several carets. */
 function inRow(state: EditorState, range: SelectionRange): boolean {
   return (
-    (!range.empty || state.field(overSelection)) &&
+    (!range.empty || hasSeveral(state) || state.field(overSelection)) &&
     range.to <= state.doc.lineAt(range.from).to &&
     tableAt(state, range) !== null
   );
