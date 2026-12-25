@@ -147,8 +147,9 @@ describe("LeaveGuard (#844)", () => {
     expect(link).not.toHaveFocus();
 
     stay();
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(link).toHaveFocus();
+    // React gives the focus back a moment after the dialog has gone.
+    await waitFor(() => expect(link).toHaveFocus());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("lets the page act on a refused save once the question is closed (#881)", async () => {
@@ -392,7 +393,8 @@ describe("LeaveGuard (#844)", () => {
       void router.navigate("/elsewhere");
       const dialog = await screen.findByRole("dialog");
       expect(screen.getByRole("button", { name: "Stay" })).toBeDisabled();
-      expect(dialog).toHaveFocus();
+      // React moves the focus a moment after it has drawn the dialog.
+      await waitFor(() => expect(dialog).toHaveFocus());
       // The work can go a moment before the save answers.
       act(() => setWork(null));
       expect(dialog).toHaveTextContent("One thing is not saved yet.");
@@ -414,7 +416,7 @@ describe("LeaveGuard (#844)", () => {
       const stay = screen.getByRole("button", { name: "Stay" });
       await waitFor(() => expect(stay).toBeEnabled());
       expect(dialog).toHaveTextContent("Another thing is not saved yet.");
-      expect(stay).toHaveFocus();
+      await waitFor(() => expect(stay).toHaveFocus());
       expect(router.state.location.pathname).toBe("/work");
       expect(onSave).not.toHaveBeenCalled();
       click("Save and leave");

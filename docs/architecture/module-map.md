@@ -3488,11 +3488,13 @@ them (only when those paths live inside the vault), appending to an existing
 
 `ManagedCheckoutLease`, `ManagedCheckoutRequest`, `ManagedHttpsCredentials`,
 and `acquire_or_reuse` form the shared-core managed-HTTPS acquisition boundary.
-It holds a per-Vault process ownership lease, clones only into an
-application-owned temporary sibling, validates origin, branch, repository
-shape, and canonical Vault containment, writes an application-owned receipt
-that retains a once-resolved default branch, and only then installs
-atomically, so an installed checkout never lacks its receipt (#322).
+It holds a per-Vault process ownership lease, whose lock goes the moment the
+lease is dropped even while a process being started still has a copy of the
+open file (#975), clones only into an application-owned temporary sibling,
+validates origin, branch, repository shape, and canonical Vault containment,
+writes an application-owned receipt that retains a once-resolved default
+branch, and only then installs atomically, so an installed checkout never lacks
+its receipt (#322).
 Reuse accepts only a receipt-backed matching checkout; unknown, damaged,
 mismatched, credential-bearing, or out-of-containment destinations remain
 untouched and are rejected. An interrupted acquisition is not unknown: a failed

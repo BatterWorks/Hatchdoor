@@ -3,7 +3,7 @@
 // own variables point them at a scratch directory and at free ports.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -39,17 +39,23 @@ async function standIn(folder, name, port, { stubborn = false } = {}) {
   return { pid: child.pid, childPid: Number(line.split(" ")[1]), exited };
 }
 
+// Whether the process still runs. One that has ended stays in the process
+// table until its parent collects it, and still takes a signal there. A killed
+// child whose parent died with it waits for the machine's first process, which
+// in a cloud session takes nearly two seconds (#975).
 function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  const { status, stdout, stderr, error } = spawnSync(
+    "ps",
+    ["-o", "stat=", "-p", String(pid)],
+    { encoding: "utf8" },
+  );
+  if (error) throw error;
+  // Without the process, `ps` says nothing and exits 1.
+  assert.ok(status === 0 || (status === 1 && !stderr), `ps failed: ${stderr}`);
+  return status === 0 && !stdout.trim().startsWith("Z");
 }
 
-// A killed child whose parent died with it stays in the process table until
-// init collects it, which some containers' init takes a moment to do.
+// The kill is sent, not awaited, so the process may need a moment to end.
 async function gone(pid) {
   for (let attempt = 0; attempt < 100 && alive(pid); attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
