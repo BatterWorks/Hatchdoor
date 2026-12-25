@@ -15,7 +15,6 @@ pub(crate) struct ContentLine<'a> {
     pub(crate) offset: usize,
     /// The line without its ending.
     pub(crate) text: &'a str,
-    pub(crate) ending: &'a str,
     /// Where the line's own text begins, past the marks of the quotes, callouts
     /// and list items it sits in, or `None` for a line of a code block, its
     /// fences included. Text indented too far to begin a block keeps that
@@ -54,7 +53,6 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
             carries_on: !in_properties && blocks.carried_on,
             offset,
             text,
-            ending: &raw[text.len()..],
             prose,
             in_properties,
         }
@@ -495,11 +493,11 @@ mod tests {
     }
 
     #[test]
-    fn a_line_keeps_its_offset_and_its_ending() {
+    fn a_line_keeps_its_offset() {
         let content = "a\r\n> b\nc";
         let lines: Vec<_> = content_lines(content)
-            .map(|line| (line.offset, line.text, line.ending))
+            .map(|line| (line.offset, line.text))
             .collect();
-        assert_eq!(lines, [(0, "a", "\r\n"), (3, "> b", "\n"), (7, "c", "")]);
+        assert_eq!(lines, [(0, "a"), (3, "> b"), (7, "c")]);
     }
 }

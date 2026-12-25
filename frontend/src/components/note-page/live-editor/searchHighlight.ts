@@ -27,7 +27,8 @@ import {
   treeSoFar,
 } from "./focusState";
 import { isImageTarget } from "./imageWidgets";
-import { inCode, labelEnd } from "./missingNoteLinks";
+import { inCode } from "./missingNoteLinks";
+import { labelEnd } from "./referenceLinks";
 import { isPdfTarget } from "./renderedBlocks";
 
 export type SearchHit = { from: number; to: number };
@@ -63,7 +64,7 @@ type HiddenIn = {
   raw: boolean;
 };
 
-const WIKILINK = /\[\[([^\]\r\n|]+)(?:\|([^\]\r\n]*))?\]\]/g;
+const WIKILINK = /\[\[((?:(?!\[\[)[^\]\r\n|])+)(?:\|([^\]\r\n]*))?\]\]/g;
 
 /**
  * The link whose drawing leaves `hit` out: a match in the target of a link,
@@ -76,7 +77,10 @@ function linkHiding(state: EditorState, hit: SearchHit): HiddenIn | null {
     return null;
   }
   for (let node: SyntaxNode | null = at; node; node = node.parent) {
-    if (node.name === "Link" && node.getChild("URL")) {
+    if (
+      node.name === "Link" &&
+      (node.getChild("URL") || node.getChild("LinkLabel"))
+    ) {
       const { from, to } = node;
       const label = labelEnd(state, node);
       return label !== null && hit.from >= label

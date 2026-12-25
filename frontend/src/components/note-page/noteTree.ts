@@ -105,9 +105,10 @@ export function parseNoteTree(markdown: string): Root {
  * collapses every line between them, so the rendered body has fewer lines than
  * the source and every block below it is misaddressed. A dangling [[ is
  * exactly what the wikilink autocomplete leaves behind mid-typing. Obsidian
- * does not support multi-line wikilinks either.
+ * does not support multi-line wikilinks either. It takes in no second [[, or
+ * the two brackets of `[[` in code would reach to the next wikilink (#1004).
  */
-export const WIKILINK_PATTERN = /(!?)\[\[([^\]\r\n]+)\]\]/g;
+export const WIKILINK_PATTERN = /(!?)\[\[((?:(?!\[\[)[^\]\r\n])+)\]\]/g;
 
 /** A stretch of a note, by offset. */
 type Span = { start: number; end: number };

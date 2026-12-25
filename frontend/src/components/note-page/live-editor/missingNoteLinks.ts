@@ -29,20 +29,12 @@ import { linkDestination, noteLinkTarget } from "../markdownLinks";
 import { isFileTarget, type NoteLinkRef } from "../missingLinks";
 import { caretAwareField, treeSoFar } from "./focusState";
 import { assetsResolved } from "./imageWidgets";
+import { linkTarget } from "./referenceLinks";
 
 type FoundLink = { from: number; to: number; mark: Decoration };
 
-const ALIASED_WIKILINK = /\[\[([^\]\r\n|]+\|[^\]\r\n]+)\]\]/g;
+const ALIASED_WIKILINK = /\[\[((?:(?!\[\[)[^\]\r\n|])+\|[^\]\r\n]+)\]\]/g;
 const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
-
-/** Where a Markdown link's label ends. What follows is its destination, and a
- * label can hold an address of its own. */
-export function labelEnd(state: EditorState, link: SyntaxNode): number | null {
-  const bracket = link
-    .getChildren("LinkMark")
-    .find((mark) => state.sliceDoc(mark.from, mark.to) === "]");
-  return bracket?.to ?? null;
-}
 
 const MISSING_CLASS = "live-editor-missing-link";
 const NOTE_CLASS = "live-editor-note-link";
@@ -66,14 +58,10 @@ function vaultLinksIn(
       if (node.name !== "Link") {
         return;
       }
-      const label = labelEnd(state, node.node);
-      const url = node.node
-        .getChildren("URL")
-        .find((child) => label !== null && child.from >= label);
-      if (!url) {
+      const target = linkTarget(state, node.node);
+      if (target === null) {
         return;
       }
-      const target = linkDestination(state.sliceDoc(url.from, url.to));
       if (noteLinkTarget(target)) {
         const missing = isMissing({ form: "markdown", target });
         const mark = missing ? MISSING : NOTE;

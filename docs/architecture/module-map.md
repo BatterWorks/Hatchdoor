@@ -1810,6 +1810,7 @@ synchronized; no automated cross-language schema check currently exists.
 - `src/vault/paths.rs`
 - `src/vault/sections.rs`
 - `src/vault/types.rs`
+- `src/vault/wikilinks.rs`
 - `src/vault/tests.rs`
 
 **Public contract:** the intentional re-exports from `src/vault.rs`, notably
@@ -1837,11 +1838,15 @@ layer (#874). `VaultIndex::link_resolution_catalog` builds only resolver lookups
 `markdown_links.rs` is the one scanner for Markdown links to notes: the link
 graph reads it, and so does the write layer's rename and move
 rewriting, through `rewrite_note_links`. The write layer's rewriting of links
-to files scans on its own and takes only the destination parser from here
-(`inline_destination`, `definition_destination`, `decode_destination`, #874).
+to files takes the addresses to look at from `file_destinations`, a looser scan
+of the same paragraphs (#1004), and reads one with `decode_destination` (#874).
+`wikilinks.rs` is the one scanner for wikilinks and `![[...]]` embeds (#1004):
+`wikilinks` gives each one outside code, over the code spans that
+`markdown_links::code_spans` reads a paragraph at a time. The link graph, both
+rewriters of the write layer, the note download and the Bundled manual read it.
 Both ask `DefinedLabels` whether the note defines a label before they write a
 Markdown link behind a bracket (#997).
-Both, and the wikilink rewriter, read their lines from `cache::prose` (#970).
+Both, and `wikilinks`, read their lines from `cache::prose` (#970).
 `link_style.rs` answers a Vault's link style (ADR-33) through
 `vault_link_style`: `.obsidian/app.json` decides when it exists, read and
 never written, and otherwise the Vault's existing links vote. The vote is
@@ -1858,9 +1863,8 @@ inline images as `MarkdownLink::Image` for that count only, and
 **Consumed dependencies:** filesystem traversal and parsing; `cache::parse`
 currently supplies content hashing to the index, the frontmatter parser
 `parse_frontmatter_metadata` that `read_note_by_slug` fills `Note.metadata`
-with (#521) and, since #248, the shared
-Markdown code-region scanner (`for_non_code_line`, and `cache::prose::content_lines`
-under it, #970) the link readers use to skip code blocks and inline code spans.
+with (#521), and `cache::prose::content_lines` (#970) the lines the link readers
+work on, with the ones that are code.
 
 **Consumers:** cache population, handlers, MCP reads, write coordination,
 watching, application startup, and chunking (`NoteSections` for heading paths, #635).
@@ -1902,8 +1906,9 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
   from the page's parser (`noteTree.ts`); `markdownLinks.cases.json` beside it
   holds the cases both sides are tested against. The page leaves alone what it
   draws as text and the server still follows: a definition's line right under a
-  paragraph, and a link in math, in HTML or over two table cells. A lone backtick
-  still hides the wikilinks behind it on its line from the server.
+  paragraph, and a link in math or in HTML. `wikilinks.cases.json` holds both to
+  the same wikilinks: code is what closes in the same paragraph or table cell, so
+  a lone backtick hides nothing, and a `[[` begins a wikilink of its own (#1004).
 
 **Validation:** `cargo test vault` and the full backend checks.
 
@@ -1982,8 +1987,7 @@ a commit can use `renameat2`'s flags here, the read model's bounded reader
 a note's bytes (#670, #672), and `read_bounded` for the Vault-wide rewrite
 planners, which skip a note over the bound as the link graph does (#670), and
 `cache::parse` for content hashing, frontmatter span parsing, and the shared
-Markdown code-region scanner (`cache::prose::content_lines`, and
-`for_non_code_line` over it) that
+Markdown code-region scanner (`cache::prose::content_lines`) that
 keeps every link rewriter's idea of a code block identical to the indexer's. The
 tag rename consumes `cache::parse::inline_tags`, the positional form of the
 indexer's own inline-tag recognition, and `extract_tags` to read each rewritten
@@ -3024,12 +3028,11 @@ strips each page's frontmatter. It is also the single home of the Markdown
 code-region scanner. `prose.rs` (`content_lines`, #970) reads which lines are
 code as the web app's parser does, a fence or an indented block inside a quote, a
 callout, a list item or a footnote included, where a line's own text begins
-past those marks, and whether it carries on the paragraph above it (#997). The crate-private `for_non_code_line` walks the
-lines Markdown renders as prose over it, and `parse_fence_marker` recognizes a
+past those marks, and whether it carries on the paragraph above it (#997).
+`parse_fence_marker` recognizes a
 fence delimiter. The Vault link readers and every rewriter of links read their
-lines from `content_lines`, directly or through `for_non_code_line`. The Bundled
-manual's wikilink rewrite consumes `parse_fence_marker` for its own loop, and so
-do the saved-query reader, the Section rule and chunking's
+lines from `content_lines`. `parse_fence_marker` serves
+the saved-query reader, the Section rule and chunking's
 `fence_marker`, of which the last two also refuse a marker indented four spaces or by a tab (#635). It lives here
 because what indexes a thing and what rewrites it have to agree on what
 counts as code: an indexer that reads a hashtag inside a fenced block as a tag
@@ -6560,7 +6563,8 @@ note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
 (read by `markdownLinks.test.ts` and by `cargo test markdown_links`, so a change
-to it runs both, #997), `NotePage.comments.test.tsx` and
+to it runs both, #997), `wikilinks.cases.json` (the same with `wikilinks.test.ts`
+and `cargo test wikilinks`, #1004), `NotePage.comments.test.tsx` and
 `noteComments.test.ts` (comment hiding and note embeds, #573),
 `NotePage.highlight.test.tsx` and `markdownSyntax.test.tsx` (highlights and the
 editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
@@ -6596,11 +6600,13 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/highlightColours.ts`
 - `frontend/src/components/note-page/live-editor/imageWidgets.ts`
 - `frontend/src/components/note-page/live-editor/indentedCode.ts`
+- `frontend/src/components/note-page/live-editor/linkBrackets.ts`
 - `frontend/src/components/note-page/live-editor/menus.ts`
 - `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
 - `frontend/src/components/note-page/live-editor/place.ts`
 - `frontend/src/components/note-page/live-editor/readingLook.ts`
+- `frontend/src/components/note-page/live-editor/referenceLinks.ts`
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
 - `frontend/src/components/note-page/live-editor/severalCarets.ts`
@@ -6608,6 +6614,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/tableCells.ts`
 - `frontend/src/components/note-page/live-editor/tableLinks.ts`
 - `frontend/src/components/note-page/live-editor/tablePictures.ts`
+- `frontend/src/components/note-page/live-editor/tableReferences.ts`
 - `frontend/src/components/note-page/live-editor/tableSearchHits.ts`
 - `frontend/src/components/note-page/live-editor/widgetPortals.ts`
 - `frontend/src/components/note-page/live-editor/wikilinkSyntax.ts`
@@ -6668,7 +6675,12 @@ rules in `note-content.css` have `.live-editor` twins there and
 `readingLook.ts` puts the reading view's space, indents and list markers on
 the lines in view, leaving callouts, fences, pictures and embeds as they
 were; `wikilinkSyntax.ts` parses `[[Note|text]]` as a wikilink and not as a
-link; `tableLinks.ts` draws the wikilinks in table cells in the DOM and opens
+link; #1004: `linkBrackets.ts` (`noteMarkdown`) is the editor's Markdown, whose
+parser draws brackets as a link only where Reading does, so it reads the note's
+definitions before each parse and drops the last tree when they are others;
+`referenceLinks.ts` says where a link leads (`readLink`, `linkTarget`), hides the
+label of `[text][label]` and opens it from its arrow, and `tableReferences.ts`
+draws such links in table cells; `tableLinks.ts` draws the wikilinks in table cells in the DOM and opens
 them through `onOpenNote`; `tableCells.ts` drops the table widget's rewrites of
 the whole table with a transaction filter and writes the one cell typed in,
 keeps a space typed at a cell's end, draws a cell again once the note has
@@ -6956,7 +6968,9 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 `live-editor/noteLinks`, `live-editor/place` (#855),
 `live-editor/readingLook`, `live-editor/tableCells`,
 `live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971, #981),
-`live-editor/tableSearchHits` (#885), `live-editor/lineBlocks` and
+`live-editor/tableSearchHits` (#885), `live-editor/linkBrackets`,
+`live-editor/referenceLinks` and `live-editor/tableReferences` (#1004),
+`live-editor/lineBlocks` and
 `live-editor/severalCarets` (#985), `live-editor/tableCaret` and
 `live-editor/composeAside` (#996), and
 `properties` tests;

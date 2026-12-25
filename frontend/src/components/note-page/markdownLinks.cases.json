@@ -388,5 +388,15 @@
     "name": "a second definition indented far",
     "markdown": "[1][x](N.md)\n\n[a]: A.md\n      [x]: U.md",
     "links": ["U.md"]
+  },
+  {
+    "name": "a link over two table cells",
+    "markdown": "| a | b |\n|---|---|\n| [x | y](N.md) |",
+    "links": []
+  },
+  {
+    "name": "a link behind backticks in two rows",
+    "markdown": "| a | b |\n|---|---|\n| ` | x |\n| [x](N.md) | ` |",
+    "links": ["N.md"]
   }
 ]

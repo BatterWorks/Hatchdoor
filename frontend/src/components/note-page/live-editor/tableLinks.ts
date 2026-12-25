@@ -19,7 +19,7 @@ import { CELL_SOURCE, escapedAt } from "./tableCells";
 export const LINK_CLASS = "live-editor-cell-link";
 /** The part of a drawn link that shows. */
 export const LINK_TEXT_CLASS = `${LINK_CLASS}-text`;
-const WIKILINK = /(?<!!)\[\[([^\]\r\n]+)\]\]/g;
+const WIKILINK = /(?<!!)\[\[((?:(?!\[\[)[^\]\r\n])+)\]\]/g;
 const CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
 
 type CellLink = {

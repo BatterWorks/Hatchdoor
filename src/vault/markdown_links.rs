@@ -3,16 +3,16 @@
 //!
 //! One scanner serves the link graph and every rewriter of note links in the
 //! write layer, so what counts as a note link and what a rename is willing to
-//! edit cannot drift apart. The rewriter of links to files has a looser scan of
-//! its own and shares the destination parser (`inline_destination`,
-//! `definition_destination`). The web app takes its links from the parser it
+//! edit cannot drift apart. References to files have a looser scan over the same
+//! paragraphs ([`file_destinations`]). The web app takes its links from the parser it
 //! draws the page with (`frontend/src/components/note-page/noteTree.ts`), and
 //! both sides are held to one list of cases, `markdownLinks.cases.json` beside it.
 //!
 //! They still differ in a few places. A definition's line right under a
-//! paragraph, and a link in math, in HTML or over two table cells, are text on the
-//! page and are followed here.
+//! paragraph, and a link in math or in HTML, are text on the page and are
+//! followed here.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -96,11 +96,36 @@ fn read_paragraphs(content: &str) -> (Vec<Paragraph>, Defined) {
             paragraph.push_line(line.offset + inner, text);
         }
     }
-    paragraphs.retain(|paragraph| paragraph.text.contains(']'));
-    for paragraph in &mut paragraphs {
-        paragraph.take_definitions(&mut defined);
+    let mut parts = Vec::with_capacity(paragraphs.len());
+    for mut paragraph in paragraphs {
+        if paragraph.text.contains(']') {
+            paragraph.take_definitions(&mut defined);
+            paragraph.split_table(&mut parts);
+        }
     }
-    (paragraphs, defined)
+    (parts, defined)
+}
+
+/// The code spans of `content` that can hold a link, in order, backticks
+/// included. One can run over a line end, and none leaves its paragraph or its
+/// table cell. Code blocks are not among them.
+pub(crate) fn code_spans(content: &str) -> Vec<Range<usize>> {
+    if !content.contains('`') {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
+    for paragraph in read_paragraphs(content).0 {
+        let body = paragraph.body_at..paragraph.text.len();
+        spans.extend(
+            CodeSpans::of(&paragraph.text, body)
+                .0
+                .into_iter()
+                .map(|span| {
+                    paragraph.offset_in_note(span.start)..paragraph.offset_in_note(span.end)
+                }),
+        );
+    }
+    spans
 }
 
 /// The labels that make `[text][label]` a link and `[^label]` a footnote. The
@@ -130,6 +155,8 @@ struct Paragraph {
     /// Where each line begins, in `text` and in the note.
     lines: Vec<(usize, usize)>,
     in_properties: bool,
+    /// Whether it is a cell of a table, where no definition stands.
+    is_cell: bool,
     /// The definitions it opens with, and where its text begins behind them.
     definitions: Vec<MarkdownLink>,
     body_at: usize,
@@ -144,16 +171,77 @@ impl Paragraph {
         self.text.push_str(line);
     }
 
+    /// Where the byte at `at` in `text` lies in the note.
+    fn offset_in_note(&self, at: usize) -> usize {
+        let after = self.lines.partition_point(|&(line, _)| line <= at);
+        let (line, offset) = self.lines[after - 1];
+        at - line + offset
+    }
+
     /// `destination`, found in `text`, as it lies in the note. No destination
     /// runs over a line end.
     fn in_note(&self, destination: LinkDestination) -> LinkDestination {
         let LinkDestination { span, angle } = destination;
-        let after = self.lines.partition_point(|&(at, _)| at <= span.start);
-        let (at, offset) = self.lines[after - 1];
+        let start = self.offset_in_note(span.start);
         LinkDestination {
-            span: span.start - at + offset..span.end - at + offset,
+            span: start..start + span.len(),
             angle,
         }
+    }
+
+    /// Where the line `index` lies in `text`, without its end.
+    fn line(&self, index: usize) -> Range<usize> {
+        let end = self
+            .lines
+            .get(index + 1)
+            .map_or(self.text.len(), |&(next, _)| next - 1);
+        self.lines[index].0..end
+    }
+
+    /// Add this paragraph to `parts`, with each cell of a table in it on its own:
+    /// neither a link nor code runs from one cell into another.
+    fn split_table(mut self, parts: &mut Vec<Self>) {
+        let Some(head) = self.table_head() else {
+            parts.push(self);
+            return;
+        };
+        let rows = (head..self.lines.len()).filter(|&row| row != head + 1);
+        let mut cells = Vec::new();
+        for row in rows {
+            let line = self.line(row);
+            let offset = self.lines[row].1;
+            for cell in cells_of(&self.text[line.clone()]) {
+                let text = &self.text[line.clone()][cell.clone()];
+                if text.contains(']') {
+                    cells.push(Self {
+                        text: text.to_string(),
+                        lines: vec![(0, offset + cell.start)],
+                        is_cell: true,
+                        ..Self::default()
+                    });
+                }
+            }
+        }
+        if head > 0 {
+            self.text.truncate(self.lines[head].0 - 1);
+            self.lines.truncate(head);
+            self.body_at = self.body_at.min(self.text.len());
+            parts.push(self);
+        }
+        parts.append(&mut cells);
+    }
+
+    /// The line that is the head of a table: the one under it draws as many
+    /// columns as it has cells.
+    fn table_head(&self) -> Option<usize> {
+        if self.in_properties {
+            return None;
+        }
+        let body = self.lines.partition_point(|&(at, _)| at < self.body_at);
+        (body..self.lines.len().saturating_sub(1)).find(|&index| {
+            delimiter_columns(&self.text[self.line(index + 1)])
+                .is_some_and(|columns| columns == cells_of(&self.text[self.line(index)]).len())
+        })
     }
 
     /// A definition cannot stand under other text, so those of the page are the
@@ -178,14 +266,11 @@ impl Paragraph {
         // The line of a definition further down is text on the page, but its link
         // is still followed where nothing else defines the label.
         let mut from = self.body_at;
-        for (index, &(at, _)) in self.lines.iter().enumerate() {
-            if at < self.body_at {
+        for index in 0..self.lines.len() {
+            let Range { start: at, end } = self.line(index);
+            if self.is_cell || at < self.body_at {
                 continue;
             }
-            let end = self
-                .lines
-                .get(index + 1)
-                .map_or(self.text.len(), |&(next, _)| next - 1);
             let line = &self.text.as_bytes()[at..end];
             let Some((label, LinkDestination { span, angle }, _)) = parse_definition(line, 0)
                 .filter(|(label, destination, end)| {
@@ -207,6 +292,72 @@ impl Paragraph {
         self.scan_inline(from..self.text.len(), defined, links);
     }
 
+    /// What [`file_destinations`] finds in this paragraph.
+    fn file_destinations(&self, found: &mut Vec<FileDestination>) {
+        let mut add = |destination, syntax| {
+            found.push(FileDestination {
+                destination,
+                syntax,
+                in_properties: self.in_properties,
+            });
+        };
+        for definition in &self.definitions {
+            if let MarkdownLink::Definition { destination, .. } = definition {
+                add(destination.clone(), DestinationSyntax::Definition);
+            }
+        }
+        for index in 0..self.lines.len() {
+            let line = self.line(index);
+            if self.is_cell || line.start < self.body_at {
+                continue;
+            }
+            // Text on the page when it stands under other text, and followed.
+            if let Some((_, LinkDestination { span, angle }, _)) =
+                parse_definition(&self.text.as_bytes()[line.clone()], 0)
+            {
+                let span = span.start + line.start..span.end + line.start;
+                let destination = self.in_note(LinkDestination { span, angle });
+                add(destination, DestinationSyntax::Definition);
+            }
+        }
+
+        let bytes = self.text.as_bytes();
+        let code_spans = CodeSpans::of(&self.text, self.body_at..bytes.len());
+        let Some(last_close) = self.text.rfind(')') else {
+            return;
+        };
+        // Whether each `[` that nothing has closed yet opens a picture.
+        let mut openers = Vec::new();
+        let mut idx = self.body_at;
+        while idx < last_close {
+            match bytes[idx] {
+                b'\\' => idx += 2,
+                b'`' => idx = code_spans.end(bytes, idx),
+                b'!' if bytes.get(idx + 1) == Some(&b'[') => {
+                    openers.push(DestinationSyntax::Image);
+                    idx += 2;
+                }
+                b'[' => {
+                    openers.push(DestinationSyntax::Link);
+                    idx += 1;
+                }
+                b']' => {
+                    idx += 1;
+                    let syntax = openers.pop().unwrap_or(DestinationSyntax::Link);
+                    if bytes.get(idx) == Some(&b'(')
+                        && let Some((destination, after)) =
+                            parse_destination(bytes, skip_white(bytes, idx + 1))
+                        && after <= last_close
+                    {
+                        idx = destination.span.end;
+                        add(self.in_note(destination), syntax);
+                    }
+                }
+                _ => idx += 1,
+            }
+        }
+    }
+
     /// The links in `range`, read as CommonMark reads brackets: a `]` closes the
     /// nearest `[`, and what follows it decides whether the two are a link. The
     /// text of a link can hold no other link, so the inner one is the link.
@@ -216,9 +367,7 @@ impl Paragraph {
         let mut openers: Vec<Opener> = Vec::new();
         // How many of the openers a link has been found in.
         let mut spent = 0usize;
-        // The first `]` or line end past the last `[[` looked at.
-        let mut stop = 0usize;
-        let code_spans = CodeSpans::of(&bytes[range.clone()], range.start);
+        let code_spans = CodeSpans::of(&self.text, range.clone());
         let mut idx = range.start;
         while idx < bytes.len() {
             match bytes[idx] {
@@ -227,7 +376,7 @@ impl Paragraph {
                 // A wikilink has its own reader; nothing inside it is a Markdown
                 // link, and it is the link where it stands in another's text.
                 b'[' => {
-                    if let Some(end) = wikilink_end(bytes, idx, &mut stop) {
+                    if let Some(end) = wikilink_end(bytes, idx) {
                         spent = openers.len();
                         idx = end;
                     } else {
@@ -236,7 +385,7 @@ impl Paragraph {
                     }
                 }
                 b'!' if bytes.get(idx + 1) == Some(&b'[') => {
-                    idx = wikilink_end(bytes, idx + 1, &mut stop).unwrap_or_else(|| {
+                    idx = wikilink_end(bytes, idx + 1).unwrap_or_else(|| {
                         openers.push(Opener::new(idx + 1, true, links));
                         idx + 2
                     });
@@ -276,7 +425,7 @@ impl Paragraph {
                             // Right before a `[` that opens no label, the page
                             // reads `[x]` as text.
                             None if bytes.get(idx) == Some(&b'[')
-                                && wikilink_end(bytes, idx, &mut stop).is_none() =>
+                                && wikilink_end(bytes, idx).is_none() =>
                             {
                                 continue;
                             }
@@ -319,21 +468,16 @@ fn names_a_note(destination: &str) -> bool {
     !destination.contains("](") && note_link_target(destination).is_some()
 }
 
-/// Past the wikilink that opens at `open`, if one does. As on the page, its name
-/// holds no `]`, so `[[1](Note.md)]` is a link between brackets (#997). `stop`
-/// remembers the first `]` or line end past the last place asked about.
-fn wikilink_end(bytes: &[u8], open: usize, stop: &mut usize) -> Option<usize> {
-    let name = open + 2;
-    if !bytes[open..].starts_with(b"[[") {
-        return None;
-    }
-    if *stop < name {
-        *stop = bytes[name..]
-            .iter()
-            .position(|byte| matches!(byte, b']' | b'\n'))
-            .map_or(bytes.len(), |at| name + at);
-    }
-    (*stop > name && bytes[*stop..].starts_with(b"]]")).then_some(*stop + 2)
+/// Past the wikilink that opens at `open`, if one does. As on the page, what
+/// stands between the brackets holds no `]` and no line end, so `[[1](Note.md)]`
+/// is a link between brackets (#997), and no `[[` either, so one that nothing
+/// closes, as in code, takes in no wikilink behind it (#1004).
+pub(super) fn wikilink_end(bytes: &[u8], open: usize) -> Option<usize> {
+    let body = bytes.get(open..)?.strip_prefix(b"[[")?;
+    let length = body.iter().enumerate().position(|(at, byte)| {
+        matches!(byte, b']' | b'\r' | b'\n') || body[at..].starts_with(b"[[")
+    })?;
+    (length > 0 && body[length..].starts_with(b"]]")).then_some(open + length + 4)
 }
 
 /// A `[` that nothing has closed yet.
@@ -378,44 +522,120 @@ fn label_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-/// Where the code spans of a stretch of text end.
-struct CodeSpans {
-    /// Where the last run of backticks of each length begins.
-    last_runs: HashMap<usize, usize>,
+/// `text` with an `x` for each byte of a wikilink. The page has replaced those
+/// before it looks for code and for table cells, so a backtick or a `|` in one
+/// counts for neither.
+fn without_wikilinks(text: &str) -> Cow<'_, [u8]> {
+    let bytes = text.as_bytes();
+    let mut masked = Cow::Borrowed(bytes);
+    let mut idx = 0usize;
+    while let Some(open) = text[idx..].find("[[").map(|found| idx + found) {
+        idx = match wikilink_end(bytes, open) {
+            Some(end) => {
+                masked.to_mut()[open..end].fill(b'x');
+                end
+            }
+            None => open + 1,
+        };
+    }
+    masked
 }
 
+/// The cells of a table's row, or of a line that may be one. What stands before
+/// the first `|` and behind the last is a cell only when it is not blank.
+fn cells_of(line: &str) -> Vec<Range<usize>> {
+    let bytes = without_wikilinks(line);
+    let mut cells = Vec::new();
+    let mut start = 0usize;
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'\\' if matches!(bytes.get(idx + 1), Some(b'\\' | b'|')) => idx += 2,
+            b'|' => {
+                if start > 0 || !line[..idx].trim().is_empty() {
+                    cells.push(start..idx);
+                }
+                idx += 1;
+                start = idx;
+            }
+            _ => idx += 1,
+        }
+    }
+    if !line[start..].trim().is_empty() {
+        cells.push(start..line.len());
+    }
+    cells
+}
+
+/// How many columns `line` draws under the head of a table, as `|---|:-:|` does.
+fn delimiter_columns(line: &str) -> Option<usize> {
+    let line = line.trim();
+    if !line.contains(['|', ':']) || !line.bytes().all(|byte| b"|:- \t".contains(&byte)) {
+        return None;
+    }
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.split('|').try_fold(0usize, |columns, cell| {
+        let cell = cell.trim();
+        let cell = cell.strip_prefix(':').unwrap_or(cell);
+        let dashes = cell.strip_suffix(':').unwrap_or(cell);
+        (!dashes.is_empty() && dashes.bytes().all(|byte| byte == b'-')).then_some(columns + 1)
+    })
+}
+
+/// The code spans of a stretch of text, in order. One can run over a line end.
+struct CodeSpans(Vec<Range<usize>>);
+
 impl CodeSpans {
-    /// `text` begins at `offset` of what [`Self::end`] is asked about.
-    fn of(text: &[u8], offset: usize) -> Self {
+    /// The code spans in the part `range` of `text`, by their place in `text`.
+    fn of(text: &str, range: Range<usize>) -> Self {
+        let mut spans = Vec::new();
+        if !text[range.clone()].contains('`') {
+            return Self(spans);
+        }
+        let bytes = without_wikilinks(&text[range.clone()]);
+        // Where the last run of backticks of each length begins.
         let mut last_runs = HashMap::new();
         let mut idx = 0usize;
-        while idx < text.len() {
-            let run = backtick_run(text, idx);
+        while idx < bytes.len() {
+            let run = backtick_run(&bytes, idx);
             if run > 0 {
-                last_runs.insert(run, idx + offset);
+                last_runs.insert(run, idx);
             }
             idx += run.max(1);
         }
-        Self { last_runs }
+        let mut idx = 0usize;
+        while idx < bytes.len() {
+            if bytes[idx] == b'\\' {
+                idx += 2;
+                continue;
+            }
+            let start = idx;
+            let run = backtick_run(&bytes, idx);
+            idx += run.max(1);
+            // Backticks that nothing closes are text.
+            if run == 0 || last_runs.get(&run).is_none_or(|&last| last < idx) {
+                continue;
+            }
+            loop {
+                let close = backtick_run(&bytes, idx);
+                idx += close.max(1);
+                if close == run {
+                    break;
+                }
+            }
+            spans.push(start + range.start..idx + range.start);
+        }
+        Self(spans)
     }
 
-    /// Past the code span opening at `start`, which can run over a line end, or
-    /// past the backticks there when nothing closes them and they are text.
+    /// Past the code span that opens at `start`, or past the backticks there when
+    /// they are text.
     fn end(&self, bytes: &[u8], start: usize) -> usize {
-        let run = backtick_run(bytes, start);
-        let text = start + run;
-        if self.last_runs.get(&run).is_none_or(|&last| last < text) {
-            return text;
+        match self.0.binary_search_by_key(&start, |span| span.start) {
+            Ok(found) => self.0[found].end,
+            Err(_) => start + backtick_run(bytes, start),
         }
-        let mut idx = text;
-        while idx < bytes.len() {
-            let close = backtick_run(bytes, idx);
-            idx += close.max(1);
-            if close == run {
-                break;
-            }
-        }
-        idx
     }
 }
 
@@ -976,19 +1196,38 @@ pub(crate) fn rewrite_note_links(
     out
 }
 
-/// The destination of the inline link whose `(` ends just before `start` in
-/// `line`, wherever a `)` closes it. What stands between the two is not
-/// checked, so a title in a form only some renderers know does no harm.
-pub(crate) fn inline_destination(line: &str, start: usize) -> Option<LinkDestination> {
-    let bytes = line.as_bytes();
-    let (destination, after) = parse_destination(bytes, skip_spaces(bytes, start))?;
-    bytes[after..].contains(&b')').then_some(destination)
+/// What names the file in a [`FileDestination`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DestinationSyntax {
+    /// `[text](file.pdf)`.
+    Link,
+    /// `![](file.png)`.
+    Image,
+    /// `[label]: file.png`.
+    Definition,
 }
 
-/// The destination of `line` when it is a link definition. `line` begins past
-/// the marks of the quote or list item it sits in.
-pub(crate) fn definition_destination(line: &str) -> Option<LinkDestination> {
-    parse_definition(line.as_bytes(), 0).map(|(_, destination, _)| destination)
+/// A Markdown destination that may name a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileDestination {
+    pub(crate) destination: LinkDestination,
+    pub(crate) syntax: DestinationSyntax,
+    pub(crate) in_properties: bool,
+}
+
+/// Every destination in `content` that may name a file, in order: those of links,
+/// pictures and definitions, outside code. Two can overlap.
+///
+/// It is looser than [`scan_markdown_links`]. What stands behind a destination
+/// need only hold a `)`, so a title in a form only some renderers know does no
+/// harm, and a link in the text of another or of a picture counts.
+pub(crate) fn file_destinations(content: &str) -> Vec<FileDestination> {
+    let mut found = Vec::new();
+    for paragraph in read_paragraphs(content).0 {
+        paragraph.file_destinations(&mut found);
+    }
+    found.sort_by_key(|file| file.destination.span.start);
+    found
 }
 
 /// The path a destination, or the part of it before its suffix, stands for:

@@ -20,11 +20,7 @@ import {
 
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import {
-  markdown,
-  markdownKeymap,
-  markdownLanguage,
-} from "@codemirror/lang-markdown";
+import { markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
 import { indentOnInput } from "@codemirror/language";
 import { search, searchKeymap } from "@codemirror/search";
 import {
@@ -73,18 +69,21 @@ import {
 import { indentedCode } from "./indentedCode";
 import { KeyboardBar } from "./KeyboardBar";
 import { linkDestination, noteLinkTarget } from "../markdownLinks";
+import { noteMarkdown } from "./linkBrackets";
 import type { NoteLinkRef } from "../missingLinks";
 import { missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
 import { paneOf, readPlace, returnToPlace, type EditorPlace } from "./place";
 import { readingLook } from "./readingLook";
+import { referenceLinks } from "./referenceLinks";
 import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
 import { severalCarets } from "./severalCarets";
 import { tables } from "./tableCaret";
 import { tableCells } from "./tableCells";
 import { tableLinks } from "./tableLinks";
 import { tablePictures } from "./tablePictures";
+import { tableReferences } from "./tableReferences";
 import { centreTableHit, tableSearchHits } from "./tableSearchHits";
 import { WidgetPortals } from "./WidgetPortals";
 import { createPortalRegistry } from "./widgetPortals";
@@ -251,18 +250,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
       if (!host) {
         return;
       }
-      const openLink = (written: string) => {
-        const url = linkDestination(written);
-        // A bare `www.example.md` or `name@example.md` in the text is an
-        // address, `.md` being a country's ending too, and comes here looking
-        // just like the destination of `[x](name@example.md)`, which is a note.
-        const bareAddress =
-          /^(?:www\.|[^\s/@]+@)/i.test(url) &&
-          !viewRef.current?.state.doc.toString().includes(`](${written}`);
-        if (noteLinkTarget(url) && !bareAddress) {
-          propsRef.current.onOpenNote({ form: "markdown", target: url });
-          return;
-        }
+      const openAddress = (url: string) => {
         try {
           const target = new URL(url);
           if (["http:", "https:", "mailto:"].includes(target.protocol)) {
@@ -271,6 +259,27 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
         } catch {
           // Note content is untrusted: a relative target that names no note,
           // or a malformed one, opens nothing.
+        }
+      };
+      const openTarget = (url: string) => {
+        if (noteLinkTarget(url)) {
+          propsRef.current.onOpenNote({ form: "markdown", target: url });
+        } else {
+          openAddress(url);
+        }
+      };
+      const openLink = (written: string) => {
+        const url = linkDestination(written);
+        // A bare `www.example.md` or `name@example.md` in the text is an
+        // address, `.md` being a country's ending too, and comes here looking
+        // just like the destination of `[x](name@example.md)`, which is a note.
+        const bareAddress =
+          /^(?:www\.|[^\s/@]+@)/i.test(url) &&
+          !viewRef.current?.state.doc.toString().includes(`](${written}`);
+        if (bareAddress) {
+          openAddress(url);
+        } else {
+          openTarget(url);
         }
       };
       const view = new EditorView({
@@ -311,11 +320,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               "replace all": "Replace all",
               close: "Close",
             }),
-            // GitHub-flavored, to match the reading view's remark-gfm.
-            markdown({
-              base: markdownLanguage,
-              extensions: [highlightMarkdown, wikilinkSyntax],
-            }),
+            noteMarkdown([highlightMarkdown, wikilinkSyntax]),
             markdownLanguage.data.of({
               closeBrackets: {
                 brackets: ["(", "[", "{", "'", '"', "*", "_", "`"],
@@ -353,6 +358,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             ),
             tables({ onLinkClick: openLink }),
             tableCells,
+            tableReferences,
             tableLinks({
               resolveNote: (target) => propsRef.current.resolveNote(target),
               onOpen: (target) =>
@@ -362,6 +368,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               propsRef.current.resolveAssetSrc(raw, form),
             ),
             inlinePreview({ onLinkClick: openLink }),
+            referenceLinks(openTarget),
             readingLook,
             indentedCode,
             wikilinksRef.current.of(noteWikilinks(propsRef)),

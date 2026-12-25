@@ -36,6 +36,7 @@ import {
 } from "../markdownLinks";
 import type { NoteLinkRef } from "../missingLinks";
 import { shownAsWritten, treeGrew, treeSoFar } from "./focusState";
+import { flatLabel } from "./linkBrackets";
 
 /** Turns an attachment path as written into something the browser can load.
  * How it is written decides whether `%20` in it is a space. */
@@ -60,11 +61,6 @@ export function isImageTarget(target: string): boolean {
 }
 const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
 
-/** Labels are the same whatever their case and the white space in them. Both
- * cases, as the parser of Reading does: some letters differ in one alone. */
-const flatLabel = (label: string) =>
-  label.trim().replace(/\s+/g, " ").toLowerCase().toUpperCase();
-
 /** Where each link label of the note leads, by the label. */
 export type References = { get: (label: string) => string | undefined };
 
@@ -83,8 +79,8 @@ export function referencesIn(state: EditorState): References {
           const url = node.getChild("URL");
           const key =
             label && flatLabel(state.sliceDoc(label.from + 1, label.to - 1));
-          // The first one of a label counts.
-          if (key && url && !paths.has(key)) {
+          // The first one of a label counts, and `[^1]:` is a footnote's.
+          if (key && !key.startsWith("^") && url && !paths.has(key)) {
             paths.set(key, linkDestination(state.sliceDoc(url.from, url.to)));
           }
         }

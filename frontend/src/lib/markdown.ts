@@ -39,7 +39,7 @@ function stripNoteWikilinks(markdown: string): string {
   // line between them, which shifts the source mapping for every block below.
   // Obsidian does not support multi-line wikilinks either.
   return markdown.replace(
-    /(?<!!)\[\[([^\]\r\n]+)\]\]/g,
+    /(?<!!)\[\[((?:(?!\[\[)[^\]\r\n])+)\]\]/g,
     (_whole, body: string) => {
       const parsed = parseWikilinkTarget(body);
       if (body.includes("|")) {

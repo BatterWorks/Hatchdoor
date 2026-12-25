@@ -10,11 +10,14 @@ mod sections;
 #[cfg(test)]
 mod tests;
 mod types;
+mod wikilinks;
 mod write;
 
 pub use exclude::{DEFAULT_EXCLUDE_PATTERNS, ExcludeMatcher};
 pub use layers::{LayerDecl, LayerMap, MARKER_FILE_NAME};
 pub use link_style::{LinkPathForm, LinkStyle, VaultLinkStyle, count_link_forms, vault_link_style};
+#[cfg(test)]
+pub(crate) use markdown_links::file_destinations;
 #[cfg(test)]
 pub(crate) use note_file::grow_past_note_bound;
 #[cfg(all(test, unix))]
@@ -29,12 +32,13 @@ pub use paths::{
     content_snippet, is_servable_asset, normalize_link_target, normalize_title, slugify,
     split_wikilink_asset_body,
 };
-pub(crate) use paths::{is_note_path, split_wikilink, walk_error_costs_only_itself};
+pub(crate) use paths::{is_note_path, walk_error_costs_only_itself};
 pub(crate) use sections::{NoteSections, body_start};
 pub use types::{
     ExplorerFolder, ExplorerNote, ModifiedNote, Note, NoteEntry, NoteLink, NoteLinks, NoteMetadata,
     NoteSummary, SearchHit, VaultIndex, VaultScanConfig,
 };
+pub(crate) use wikilinks::wikilinks;
 pub use write::{
     AttachmentInfo, AttachmentOutcome, DeleteUndo, IntentLog, MovedFile, NestedTag, NoteTarget,
     RecentDeletes, SectionMode, TagDelete, TagDeleteError, TagDeleteNote, TagRename,

@@ -8,8 +8,10 @@
 
 import type { MarkdownConfig } from "@lezer/markdown";
 
+import { endLinksAround } from "./linkBrackets";
+
 const BRACKET = "[".charCodeAt(0);
-const WIKILINK = /^\[\[[^\]\r\n]+\]\]/;
+const WIKILINK = /^\[\[(?:(?!\[\[)[^\]\r\n])+\]\]/;
 
 export const wikilinkSyntax: MarkdownConfig = {
   defineNodes: ["Wikilink"],
@@ -22,9 +24,11 @@ export const wikilinkSyntax: MarkdownConfig = {
           return -1;
         }
         const match = WIKILINK.exec(cx.slice(pos, cx.end));
-        return match
-          ? cx.addElement(cx.elt("Wikilink", pos, pos + match[0].length))
-          : -1;
+        if (!match) {
+          return -1;
+        }
+        endLinksAround(cx);
+        return cx.addElement(cx.elt("Wikilink", pos, pos + match[0].length));
       },
     },
   ],

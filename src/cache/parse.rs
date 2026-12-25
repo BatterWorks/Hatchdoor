@@ -291,24 +291,6 @@ fn extract_inline_tags(content: &str, tags: &mut HashSet<String>) {
     }
 }
 
-/// Visit every line of `content` that Markdown renders as prose: code blocks
-/// are skipped whole and inline code spans are blanked out of the lines that
-/// survive.
-///
-/// Shared with the Vault link reader and the asset-reference rewriter so that
-/// what the link graph reads as prose and what a rewrite is willing to edit cannot
-/// drift apart. [`inline_tags`] reads the same lines, and needs their offsets too.
-pub(crate) fn for_non_code_line<F>(content: &str, mut visit: F)
-where
-    F: FnMut(&str),
-{
-    for line in content_lines(content) {
-        if line.prose.is_some() {
-            visit(&strip_inline_code_segments(line.text, line.offset).text);
-        }
-    }
-}
-
 /// One prose line with its inline code spans removed, and, for every byte of
 /// `text`, the offset in the scanned content that byte was copied from.
 struct ProseLine {
