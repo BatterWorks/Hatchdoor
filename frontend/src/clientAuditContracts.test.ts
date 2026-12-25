@@ -9,6 +9,7 @@ import noteEditorSource from "./components/NoteEditor.tsx?raw";
 import tokenPromptSource from "./components/TokenPrompt.tsx?raw";
 import wikilinksSource from "./components/note-page/wikilinks.ts?raw";
 import mainSource from "./main.tsx?raw";
+import helpCss from "./features/help/help.css?raw";
 import graphCss from "./styles/graph.css?raw";
 import explorerCss from "./styles/layout-explorer.css?raw";
 import responsiveCss from "./styles/responsive.css?raw";
@@ -164,15 +165,73 @@ describe("client audit launch contracts", () => {
     );
   });
 
-  // CodeMirror gives its find bar 300 and its tooltips 500, over the sheets,
-  // so a tap beside an open sheet pressed "Replace all" (#888). A top bar
-  // raised over them covered Search and the dialogs instead. The stacking
-  // itself shows only in a browser; this holds the one rule that sets it.
-  it("contains the live editor's layers while a sheet, Search or a dialog is open", () => {
-    expect(topbarCss).toMatch(
-      /body:has\(\.scope-sheet-backdrop, \.search-overlay, \.modal-backdrop\)\s+\.live-editor\s*{[^}]*isolation:\s*isolate/s,
+  // CodeMirror gives its find bar 300 and its tooltips 500, over whatever
+  // opened over the note, so a press there reached "Replace all" (#888, #972).
+  // A top bar raised over them covered Search and the dialogs instead. The
+  // stacking itself shows only in a browser; this holds the rules that set it.
+  it("contains the live editor's layers while anything is open over it, at every width", () => {
+    const editor = topbarCss.match(
+      /^body:has\(([^{]*)\)\s+\.live-editor\s*{[^}]*isolation:\s*isolate/ms,
     );
+    // The table menu hangs outside the editor and needs the same list.
+    const tableMenu = topbarCss.match(
+      /^body:has\(([^{]*)\)\s+> \.cm-atomic-table-menu\s*{[^}]*z-index:\s*19;/ms,
+    );
+    for (const open of [
+      ".scope-sheet-backdrop",
+      ".drawer-backdrop",
+      ".search-overlay",
+      ".modal-backdrop",
+      '.topbar-menu[data-open="true"]',
+    ]) {
+      expect(editor?.[1]).toContain(open);
+      expect(tableMenu?.[1]).toContain(open);
+    }
     expect(topbarCss).not.toMatch(/\.app-topbar:has\([^)]*\)\s*{[^}]*z-index/s);
+  });
+
+  it("stacks what opens over the note over the editor's parts, Search over the sheets", () => {
+    const order = (css: string, selector: string) =>
+      Number(
+        new RegExp(
+          `(?:^|})[^{}]*${selector.replace(/[.>]/g, "\\$&")}\\s*{[^}]*z-index:\\s*(\\d+)`,
+        ).exec(css.replace(/\/\*.*?\*\//gs, ""))?.[1],
+      );
+    expect(order(topbarCss, "\\) > .cm-atomic-table-menu")).toBe(39);
+    const layers = [
+      19, // the table menu, held above
+      order(uiCss, ".drawer-backdrop"),
+      order(responsiveCss, ".explorer-pane"),
+      order(topbarCss, ".app-topbar"),
+      order(helpCss, ".help-panel"),
+      order(topbarCss, ".scope-sheet"),
+      order(searchCss, ".search-overlay"),
+      order(appCss, ".modal-backdrop"),
+    ];
+    expect(layers).not.toContain(NaN);
+    expect(new Set(layers).size).toBe(layers.length);
+    expect(layers).toEqual([...layers].sort((a, b) => a - b));
+  });
+
+  // In the light theme the note's ink is the colour of the code slab (#972).
+  it("draws code in the live editor in its own colour on its own slab wherever it stands", () => {
+    const rule = noteContentCss.match(
+      /\.live-editor \.atomic-cm-editor \.cm-line\.cm-atomic-fenced-code\s*{([^}]*)}/,
+    )?.[1];
+    for (const declaration of [
+      "--atomic-editor-fg: var(--hot);",
+      "--atomic-editor-fg-muted: var(--hot);",
+      "background-color: var(--code-surface);",
+      "color: var(--hot);",
+    ]) {
+      expect(rule).toContain(declaration);
+    }
+  });
+
+  it("draws the reading view's divider as the editor's thin rule", () => {
+    expect(noteContentCss).toMatch(
+      /\.note-body hr\s*{[^}]*border:\s*0;\s*border-top:\s*1px solid var\(--rule\)/,
+    );
   });
 
   it("uses the hotbar as the sole top safe-area spacer on mobile", () => {

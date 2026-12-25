@@ -41,7 +41,7 @@ const frames = (count: number) =>
     }
   });
 
-async function scrolledThenLeft(from = address("long")) {
+async function openApp(from: string[]) {
   const router = createMemoryRouter(
     [
       {
@@ -54,7 +54,7 @@ async function scrolledThenLeft(from = address("long")) {
         ),
       },
     ],
-    { initialEntries: [from] },
+    { initialEntries: from },
   );
   const { container } = render(<RouterProvider router={router} />);
   const pane = await waitFor(() => {
@@ -62,6 +62,11 @@ async function scrolledThenLeft(from = address("long")) {
     expect(found?.textContent).toContain("note");
     return found!;
   });
+  return { router, pane };
+}
+
+async function scrolledThenLeft(from = address("long")) {
+  const { router, pane } = await openApp([from]);
   // jsdom has no layout: a pane too short for the old pixel position.
   pane.scrollTop = 900;
   pane.dispatchEvent(new Event("scroll"));
@@ -96,6 +101,47 @@ describe("Back to a note in the live editor (#855)", () => {
     await frames(2);
     expect(page.returnTo).toHaveBeenCalledWith(PLACE);
     expect(pane.scrollTop).toBe(0);
+  });
+
+  // A search result picked again opens the same note where it stands (#972).
+  it("returns to a second entry of the note that never scrolled", async () => {
+    const { router, pane } = await scrolledThenLeft();
+    await act(() => router.navigate(-1));
+    await frames(2);
+    pane.dispatchEvent(new Event("wheel"));
+    await act(() => router.navigate(`${address("long")}?q=again`));
+    await act(() => router.navigate(address("third")));
+    page.returnTo.mockClear();
+    await act(() => router.navigate(-1));
+    await frames(2);
+    expect(page.returnTo).toHaveBeenCalledWith(PLACE);
+  });
+
+  it("returns to the top of the note from a result further down it", async () => {
+    const { router, pane } = await openApp([address("long")]);
+    await act(() => router.navigate(`${address("long")}?q=far`));
+    pane.scrollTop = 900;
+    pane.dispatchEvent(new Event("scroll"));
+    await frames(2);
+    await act(() => router.navigate(-1));
+    await frames(2);
+    expect(pane.scrollTop).toBe(0);
+    expect(page.returnTo).not.toHaveBeenCalled();
+  });
+
+  // As after a reload, which forgets the places: the page lands there itself.
+  it("gives an entry it has no place for none from the entry just left", async () => {
+    const { router, pane } = await openApp([
+      `${address("long")}?q=near`,
+      `${address("long")}?q=far`,
+    ]);
+    pane.scrollTop = 900;
+    pane.dispatchEvent(new Event("scroll"));
+    await frames(2);
+    await act(() => router.navigate(-1));
+    await frames(2);
+    expect(page.returnTo).not.toHaveBeenCalled();
+    expect(pane.scrollTop).toBe(900);
   });
 
   it("waits for a note that takes longer than two seconds to load", async () => {

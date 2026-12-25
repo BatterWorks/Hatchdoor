@@ -27,7 +27,7 @@ On a Mac, press `Cmd` wherever this page says `Ctrl`.
 | `Ctrl+F` | Opens the find bar above the note |
 | `Escape` | Leaves the editor, which saves what you typed |
 
-Select a word or a phrase and a small toolbar appears over it with bold, italic, strikethrough, code, highlight and link. Three more buttons at its end turn the line you are on into a heading, a bullet or a to-do, and back again on a second press. A selection that runs over more than one line shows no toolbar; the keys above still work on it.
+Select a word or a phrase and a small toolbar appears over it, or under it at the top of the page, with bold, italic, strikethrough, code, highlight and link. Three more buttons at its end turn the line you are on into a heading, a bullet or a to-do, and back again on a second press. A selection that runs over more than one line shows no toolbar; the keys above still work on it.
 
 The highlight button writes a plain highlight. To colour one, type one of Obsidian's colour emoji, such as 🔴, straight after the opening `==`: the highlight takes that colour and the emoji shows only while your caret is on its line. [[Supported Markdown reference#Inline formatting]] lists the six.
 

@@ -1174,6 +1174,7 @@
   .note-body mark.note-highlight-blue { background: var(--highlight-blue); }
   .note-body mark.note-highlight-purple { background: var(--highlight-purple); }
   .note-body code { font-family: var(--font-mono); font-size: 0.86em; background: var(--paper-2); padding: 0.05rem 0.35rem; color: var(--ink); }
+  .note-body hr { margin: 0.5em 0; border: 0; border-top: 1px solid var(--rule); }
   .note-body ul, .note-body ol {
     padding-left: 0;
     list-style: none;
@@ -2359,6 +2360,17 @@
       <p class="blurb"><b>A link shaped like a button must pay off the prose link rule.</b> <span class="key">.note-body a</span> outweighs a bare component class, so a button inside the body &mdash; the PDF preview&rsquo;s <span class="key">Open PDF</span> &mdash; inherits the 2px hot rail (wanted: it is still a link) along with a <span class="key">1px</span> bottom padding and the body&rsquo;s <span class="key">1.45</span> line-height (not wanted: together they set the label high in a box 5px taller than it should be). Any such button restores its own <span class="key">padding-block</span> and <span class="key">line-height: 1</span> under a type-qualified selector, less <span class="key">1px</span> off the bottom for the rail it is standing on.</p>
       <div class="tag-row"><span class="key">.note-body p</span><span class="key">a</span><span class="key">a:hover</span><span class="key">.note-body a.ui-button</span><span class="key">em</span><span class="key">strong</span><span class="key">code (inline)</span><span class="key">.ty-broken</span><span class="key">.broken-link.can-create</span><span class="key">mark.note-highlight</span><span class="key">.search-hit</span><span class="key">.search-hit.active</span></div>
 
+      <h3 class="doc-sub" id="divider">Divider</h3>
+      <p class="blurb"><code>---</code> draws one line of <span class="key">--rule</span>, 1px high, with half an em above and below it. Reading and the live editor draw the same line (#972).</p>
+      <div class="stage stage-note paper">
+        <div class="note-body">
+          <p>The south wall is done for this year.</p>
+          <hr>
+          <p>The north one waits for March.</p>
+        </div>
+      </div>
+      <div class="tag-row"><span class="key">.note-body hr</span><span class="key">.cm-atomic-hr</span></div>
+
       <h3 class="doc-sub" id="highlight-colours">Highlight colours</h3>
       <div class="stage stage-note paper">
         <div class="note-body">
@@ -2381,7 +2393,7 @@
     <section class="doc-section" id="body-lists">
       <div class="doc-section-num">§11</div>
       <h2>Lists</h2>
-      <p class="blurb">Unordered: Inter Tight sans at 1.02rem with a 1px hot tick as bullet. Ordered: same body, but the number renders in mono hot. The live editor draws lists with the same rules (<a href="#editing">§20</a>).</p>
+      <p class="blurb">Unordered: Inter Tight sans at 1.02rem with a 1px hot tick as bullet. Ordered: same body, but the number renders in mono hot, counted from the one the list is written from (#972). The live editor draws lists with the same rules (<a href="#editing">§20</a>).</p>
       <div>
         <div class="stage paper stage-note">
           <div class="note-body">
@@ -2806,8 +2818,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="doc-section-num">§20</div>
       <h2>Live editor</h2>
       <p class="blurb">On a writable Vault the note body <b>is</b> one CodeMirror editor, Obsidian Live Preview style (#540). Markdown syntax shows on the caret line and renders everywhere else; the document is the file&rsquo;s text and nothing re-serializes it. The editor carries no chrome of its own: no border, no fill, no gutter, so a note in the editor and a note in Reading view sit on the same paper at the same measure.</p>
-      <p class="blurb">The library exposes its typography and palette as custom properties. They are <b>mapped onto Forge tokens</b> in <span class="key">note-content.css</span> and never set to a literal: prose is <span class="key">--font-serif</span> at the paragraph&rsquo;s own 1.18rem / 1.62, the caret is <span class="key">--hot</span>, links are <span class="key">--ink</span> over a <span class="key">--hot</span> underline, selection and search hits are <span class="key">--highlight</span>, a fenced code block is the dark <span class="key">--code-surface</span> slab. </p>
-      <p class="blurb"><b>The editor draws a note as Reading does (#852)</b>: headings, lists, quotes, tables, links and the space between blocks, so a change to a <span class="key">.note-body</span> rule needs its <span class="key">.live-editor</span> twin. Type and colour are in <span class="key">note-content.css</span>; the space and the indents, which depend on what stands next to what, are in <span class="key">readingLook.ts</span>. An empty line between two blocks is as tall as the margin Reading puts there. A heading drops its capitals on the caret&rsquo;s line, so the typist sees the string being written, and a nested <code>a.</code> shows the number that is typed. What stays apart: a line break inside a paragraph, which Reading joins; the first heading that repeats the title, which Reading hides; the icons after links, below; a divider, which Reading leaves to the browser; the first number of a list, which Reading always draws as 1; a second empty line; the dashes under an underlined heading; a table inside a quote, which the library draws without the quote; and callouts, code, math, HTML and embeds, with the space around them.</p>
+      <p class="blurb">The library exposes its typography and palette as custom properties. They are <b>mapped onto Forge tokens</b> in <span class="key">note-content.css</span> and never set to a literal: prose is <span class="key">--font-serif</span> at the paragraph&rsquo;s own 1.18rem / 1.62, the caret is <span class="key">--hot</span>, links are <span class="key">--ink</span> over a <span class="key">--hot</span> underline, selection and search hits are <span class="key">--highlight</span>, a fenced code block is the dark <span class="key">--code-surface</span> slab with its text in <span class="key">--hot</span>, in a list, a quote or a callout as anywhere else (#972). </p>
+      <p class="blurb"><b>The editor draws a note as Reading does (#852)</b>: headings, lists, quotes, tables, links and the space between blocks, so a change to a <span class="key">.note-body</span> rule needs its <span class="key">.live-editor</span> twin. Type and colour are in <span class="key">note-content.css</span>; the space and the indents, which depend on what stands next to what, are in <span class="key">readingLook.ts</span>. An empty line between two blocks is as tall as the margin Reading puts there. A heading drops its capitals on the caret&rsquo;s line, so the typist sees the string being written, and a nested <code>a.</code> shows the number that is typed. What stays apart: a line break inside a paragraph, which Reading joins; the first heading that repeats the title, which Reading hides; the icons after links, below; a second empty line; the dashes under an underlined heading; a table inside a quote, which the library draws without the quote; and callouts, code, math, HTML and embeds, with the space around them.</p>
       <p class="blurb"><b>A Markdown link carries the icon that opens it</b>, since a click on its text puts the caret there. To an address outside the Vault: the library&rsquo;s &ldquo;external link&rdquo; box in <span class="key">--hot</span>. To a note: the Sharp <code>arrow_forward</code> in <span class="key">--ink</span>, or <span class="key">--err-fg</span> when the note is missing. To a file or a heading, which the editor does not open: none. A wikilink opens from its text and has none.</p>
       <div class="tag-row"><span class="key">.live-editor</span><span class="key">.atomic-cm-editor</span><span class="key">--atomic-editor-*</span><span class="key">caret-color: --hot</span></div>
 
@@ -2819,7 +2831,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb">The editor&rsquo;s scroller is <code>overflow: visible</code> and its height is auto, so it grows with the text and the note pane remains the one scroll container. A jump from the table of contents or a search hit is a CodeMirror scroll-into-view, which scrolls the pane.</p>
 
       <h3 class="doc-sub">Floating toolbar (desktop)</h3>
-      <p class="blurb">A selection on one line raises a toolbar over it: bold, italic, strikethrough, code, highlight, link, then after a hairline of <span class="key">--ink-soft</span> the three things the line itself can become, heading, bullet and to-do. They are the same Sharp icons the keyboard bar uses. Indent, outdent, undo and redo stay on the keyboard, where a desktop already has them. Ink on paper inverted, like the topbar menu, so it reads as a control over the text rather than part of it. No arrow, no radius. It rides 10px above the selected line, so it does not sit on the words it formats. A selection across lines is a cut or a move, not a format, and raises nothing.</p>
+      <p class="blurb">A selection on one line raises a toolbar over it: bold, italic, strikethrough, code, highlight, link, then after a hairline of <span class="key">--ink-soft</span> the three things the line itself can become, heading, bullet and to-do. They are the same Sharp icons the keyboard bar uses. Indent, outdent, undo and redo stay on the keyboard, where a desktop already has them. Ink on paper inverted, like the topbar menu, so it reads as a control over the text rather than part of it. No arrow, no radius. It rides 10px above the selected line, so it does not sit on the words it formats. On the pane&rsquo;s first line it goes under the line instead, clear of the top bar (#972). A selection across lines is a cut or a move, not a format, and raises nothing.</p>
       <div class="tag-row"><span class="key">.live-editor-toolbar</span><span class="key">background: --ink</span><span class="key">--shadow-float</span></div>
 
       <h3 class="doc-sub">Menus</h3>
@@ -3479,7 +3491,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <code>.scope-row</code>/<code>.scope-row-label</code>/<code>.is-selected</code> grammar (§27)
       row for row. Picking one sets scope and dismisses the sheet in the same tap; tapping the
       backdrop or anywhere outside the sheet dismisses without changing scope. The backdrop covers the
-      editor whole, its find bar and selection toolbar included, so that tap presses nothing (#888).
+      editor whole, its find bar and selection toolbar included, so that tap presses nothing (#888). The same holds at every width under Search, a dialog, the phone&rsquo;s drawer and the
+      top bar&rsquo;s menus. Help at desktop size leaves the note in use beside it, and only what lies
+      under the panel is out of reach. Search opened over a sheet covers it (#972).
       The drawer holds notes
       and nothing else below 920px: the sidebar's Scope zone is not rendered there at all (§05), so
       this sheet is the only narrowing control on a phone.</p>

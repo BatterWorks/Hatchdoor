@@ -65,15 +65,20 @@ function serve(gate?: Promise<void>, status = 200, content = BODY) {
   });
 }
 
-function open(address = "home") {
+function open(
+  address = "home",
+  landedEntries = new Set<string>(),
+  writable = true,
+) {
   const placeRef = createRef<NotePlaceHandle>();
   let setWriteEnabled: (enabled: boolean) => void = () => {};
   function Page() {
-    const [writeEnabled, setEnabled] = useState(true);
+    const [writeEnabled, setEnabled] = useState(writable);
     setWriteEnabled = setEnabled;
     return (
       <NotePage
         placeRef={placeRef}
+        landedEntriesRef={{ current: landedEntries }}
         onActiveNoteChange={vi.fn()}
         onTagSelect={vi.fn()}
         propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
@@ -329,5 +334,188 @@ describe("the match bar in Reading (#884)", () => {
     await screen.findByText("Match 1 of 1");
     expect(active()).toEqual(["a far quokka"]);
     expect(scrolledTo).toEqual(["a far quokka"]);
+  });
+});
+
+describe("the landing in Editing (#972)", () => {
+  /** The text of each line the editor was asked to scroll to. */
+  let scrolledTo: string[] = [];
+  beforeEach(() => {
+    scrolledTo = [];
+    const dispatch = EditorView.prototype.dispatch;
+    vi.spyOn(EditorView.prototype, "dispatch").mockImplementation(function (
+      this: EditorView,
+      ...specs: unknown[]
+    ) {
+      for (const spec of specs as { effects?: unknown }[]) {
+        for (const effect of [spec.effects ?? []].flat() as {
+          value?: { range?: { head: number } };
+        }[]) {
+          const at = effect.value?.range?.head;
+          if (at !== undefined) {
+            scrolledTo.push(this.state.doc.lineAt(at).text);
+          }
+        }
+      }
+      return (dispatch as (...args: unknown[]) => void).apply(this, specs);
+    });
+  });
+  const settled = () =>
+    act(() => new Promise((resolve) => setTimeout(resolve, 80)));
+  const view = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+
+  it("goes to the first match on a first load, without the focus", async () => {
+    serve();
+    open("home?q=quokka");
+    const content = await editor();
+    await waitFor(() => expect(scrolledTo).toEqual(["quokka one"]));
+    expect(content).not.toHaveFocus();
+  });
+
+  it("does so in the next note, and for another search of the same one", async () => {
+    serve();
+    const { router } = open();
+    await editor();
+    await settled();
+    expect(scrolledTo).toEqual([]);
+
+    await act(() => router.navigate(`/v/${VAULT}/n/other?q=quokka`));
+    await waitFor(() => expect(scrolledTo).toEqual(["quokka one"]));
+    await act(() => router.navigate(`/v/${VAULT}/n/other?q=three`));
+    await waitFor(() =>
+      expect(scrolledTo).toEqual(["quokka one", "quokka three"]),
+    );
+  });
+
+  it("lands though Reading showed the note until it proved writable", async () => {
+    serve();
+    const { setWriteEnabled } = open("home?q=quokka", undefined, false);
+    await waitFor(() =>
+      expect(document.querySelector("mark.search-hit")).not.toBeNull(),
+    );
+    setWriteEnabled(true);
+    await editor();
+    await waitFor(() => expect(scrolledTo).toEqual(["quokka one"]));
+  });
+
+  it("leaves a reader who had moved on in Reading before it proved writable", async () => {
+    serve();
+    const { setWriteEnabled } = open("home?q=quokka", undefined, false);
+    await screen.findByText("Match 1 of 3");
+    fireEvent.wheel(document.querySelector(".note-body")!);
+    setWriteEnabled(true);
+    await editor();
+    await settled();
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it("lands when Editing is chosen before Reading could", async () => {
+    window.localStorage.setItem("hatchdoor.noteReadingView", "1");
+    serve(undefined, 200, `[[Other]]\n\n${BODY}`);
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let resolveLinks = () => {};
+    const held = new Promise<void>((resolve) => (resolveLinks = resolve));
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes("/resolve-batch")) {
+        await held;
+      }
+      return answer(input, init);
+    });
+    open("home?q=quokka");
+    fireEvent.click(await screen.findByRole("button", { name: "Editing" }));
+    await editor();
+    resolveLinks();
+    await waitFor(() => expect(scrolledTo).toEqual(["quokka one"]));
+  });
+
+  it("does not land on the way from Reading to Editing", async () => {
+    window.localStorage.setItem("hatchdoor.noteReadingView", "1");
+    serve();
+    open("home?q=quokka");
+    await screen.findByText("Match 1 of 3");
+    view("Editing");
+    await editor();
+    await settled();
+    expect(scrolledTo).not.toContain("quokka one");
+  });
+
+  it("knows a return to a result that was picked twice", async () => {
+    serve();
+    const { router } = open("home?q=quokka");
+    await waitFor(() => expect(scrolledTo).toHaveLength(1));
+    await act(() => router.navigate(`/v/${VAULT}/n/home?q=quokka`));
+    await act(() => router.navigate(`/v/${VAULT}/n/other`));
+    await editor();
+    await settled();
+    await act(() => router.navigate(-1));
+    await screen.findByText("Match 1 of 3");
+    await settled();
+    expect(scrolledTo).toEqual(["quokka one"]);
+  });
+
+  it("goes to the heading a result names when nothing matches", async () => {
+    serve();
+    open("home?q=nowhere&m=Home+%3E+Last");
+    await waitFor(() => expect(scrolledTo).toEqual(["## Last"]));
+  });
+
+  it("leaves an address with a heading to its own jump", async () => {
+    serve();
+    open("home?q=quokka#last");
+    await waitFor(() => expect(scrolledTo).toEqual(["## Last"]));
+    await settled();
+    expect(scrolledTo).toEqual(["## Last"]);
+  });
+
+  it("does not come back on an edit, a save or a change of view", async () => {
+    serve();
+    open("home?q=quokka");
+    const content = await editor();
+    await waitFor(() => expect(scrolledTo).toHaveLength(1));
+
+    fireEvent.focus(content);
+    const live = EditorView.findFromDOM(content)!;
+    act(() =>
+      live.dispatch({
+        changes: { from: live.state.doc.length, insert: "quokka four" },
+      }),
+    );
+    fireEvent.blur(content);
+    await screen.findByText("Match 1 of 4");
+    await settled();
+    expect(scrolledTo).toEqual(["quokka one"]);
+
+    view("Reading");
+    view("Editing");
+    await editor();
+    await settled();
+    expect(scrolledTo.filter((line) => line === "quokka one")).toHaveLength(1);
+  });
+
+  it("leaves a return to the shell, which has the reader's place", async () => {
+    serve();
+    const { router } = open("home?q=quokka");
+    await waitFor(() => expect(scrolledTo).toEqual(["quokka one"]));
+    await act(() => router.navigate(`/v/${VAULT}/n/other`));
+    await editor();
+    await settled();
+    await act(() => router.navigate(-1));
+    await screen.findByText("Match 1 of 3");
+    await settled();
+    expect(scrolledTo).toEqual(["quokka one"]);
+  });
+
+  it("knows a return after the page itself went away", async () => {
+    serve();
+    const landed = new Set<string>();
+    open("home?q=quokka", landed);
+    await waitFor(() => expect(scrolledTo).toEqual(["quokka one"]));
+    // A test router's first entry always has the same key.
+    cleanup();
+    open("home?q=quokka", landed);
+    await screen.findByText("Match 1 of 3");
+    await settled();
+    expect(scrolledTo).toEqual(["quokka one"]);
   });
 });

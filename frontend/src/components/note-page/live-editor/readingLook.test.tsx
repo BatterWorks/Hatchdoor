@@ -166,3 +166,13 @@ describe("wikilinks in the live editor (#852)", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 });
+
+describe("code in a quote (#972)", () => {
+  it("keeps the code block's ground under the quote's bars", () => {
+    const code = mount("> ```sh\n> echo hi\n> ```\n").line(2);
+    expect(code).toHaveClass("live-editor-quote", "cm-atomic-fenced-code");
+    // The `background` shorthand would clear the stylesheet's colour.
+    expect(code.style.cssText).not.toMatch(/background(-color)?:/);
+    expect(code.style.backgroundImage).toContain("var(--hot)");
+  });
+});
