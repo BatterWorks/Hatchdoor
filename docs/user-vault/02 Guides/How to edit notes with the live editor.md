@@ -33,6 +33,8 @@ The highlight button writes a plain highlight. To colour one, type one of Obsidi
 
 The find bar has a field for what to find, with **Next**, **Previous** and **Select all**, and a field for what to put in its place, with **Replace** and **Replace all**. `Enter` in the find field goes to the next match and `Shift+Enter` to the one before. Three options narrow the search: **Match case**, **Regex** for a regular expression, and **Whole word**. The bar stays at the top of the note while you step through matches, and `Escape` closes it.
 
+**Select all** selects every match, in tables too, and what you type next replaces each one. The toolbar's keys, such as `Ctrl+B`, work on all of them, and one undo brings them all back. Click anywhere to go back to a single caret. It takes up to 1,000 matches: with more, nothing is selected, and **Replace all** still changes every one.
+
 Type `/` at the start of a line for a menu of what a line can be: a heading, a bulleted or numbered list, a to-do, a quote, a callout, a code block, a divider or a table, or plain text again. Keep typing to narrow it, and `Enter` picks.
 
 Type `[[` and part of a note's title to link to it. Pick one with the arrow keys and `Enter`, and Hatchdoor writes the link in the Vault's link style: `[[Note Title]]` in a wikilink Vault, `[Note Title](path/to/Note%20Title.md)` in a Markdown-link Vault. Only notes in the same Vault are offered. A wikilink in the editor is looked up the way the Reading view looks it up, by title, alias or path, so it reads as resolved or missing the same in both, and clicking it opens that note, at the heading when the link names one. That works in a table cell too: click beside the link to edit the cell, and it shows as written until you leave the cell. A Markdown link to a note opens from the arrow at its end, since a click on its text puts the caret there. [[Supported Markdown reference#Which link style Hatchdoor writes]] explains how the style is worked out.
@@ -43,7 +45,7 @@ The icon at the end of a link to a website opens web addresses (`http` or `https
 
 In a table, click a cell to type in it. `Tab` or `Enter` goes to the next cell, and in the last cell adds a row. Right-click a cell for a menu that adds or removes a row or a column. The columns keep the alignment they are written with, and the rows you do not touch stay as they are. A picture in a cell shows under the cell's text, and its Markdown shows while you type in the cell.
 
-Paste or drop an image or another attachment into the editor and Hatchdoor uploads it and writes the embed on a line of its own, beside your caret or where you dropped it. Images show under the line that embeds them. [[How to import and work with attachments]] covers where files land.
+Paste or drop an image or another attachment into the editor and Hatchdoor uploads it and writes the embed on a line of its own, beside your caret or where you dropped it. Images show under the line that embeds them, also when the line names the image by reference, as in `![alt][label]`. [[How to import and work with attachments]] covers where files land.
 
 ## On a phone
 

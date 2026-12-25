@@ -285,4 +285,19 @@ describe("a picture in a table cell of the live editor (#971)", () => {
       ]);
     },
   );
+
+  it("draws one by reference, as the note defines it (#985)", async () => {
+    const { source, pictures, view } = await mount(
+      "quokka ![alt][r] ![r] ![no][where]",
+      "\n[r]: pic.png\n",
+    );
+    expect(pictures()).toEqual(["/assets/pic.png", "/assets/pic.png"]);
+    expect(shown(source())).toMatch(/^quokka\s+!\[no\]\[where\]$/);
+
+    const from = view.state.doc.toString().indexOf("pic.png");
+    await act(async () =>
+      view.dispatch({ changes: { from, to: from + 3, insert: "new" } }),
+    );
+    expect(pictures()).toEqual(["/assets/new.png", "/assets/new.png"]);
+  });
 });

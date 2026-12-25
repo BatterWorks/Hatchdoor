@@ -6550,6 +6550,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/focusState.ts`
 - `frontend/src/components/note-page/live-editor/highlightColours.ts`
 - `frontend/src/components/note-page/live-editor/imageWidgets.ts`
+- `frontend/src/components/note-page/live-editor/indentedCode.ts`
 - `frontend/src/components/note-page/live-editor/menus.ts`
 - `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
@@ -6557,6 +6558,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/readingLook.ts`
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
+- `frontend/src/components/note-page/live-editor/severalCarets.ts`
 - `frontend/src/components/note-page/live-editor/tableCells.ts`
 - `frontend/src/components/note-page/live-editor/tableLinks.ts`
 - `frontend/src/components/note-page/live-editor/tablePictures.ts`
@@ -6635,7 +6637,13 @@ gives a new row the mark of the line above it;
 shows, and replaces the pictures the widget draws there by the ones the Markdown
 parser finds, `![[picture]]` included (#981), each at its address from
 `resolveAssetSrc`, again on `assetsResolved`; `imageWidgets.ts` draws none for a
-line of a table;
+line of a table; #985: both read a Markdown picture through its
+`readMarkdownImage`, by reference too (`referencesIn`), and `shownAsWritten` in
+`focusState.ts` says where an embed or a formula is code, HTML or escaped;
+`indentedCode.ts` gives code written with four spaces the class of a fenced
+block; `severalCarets.ts` allows several selections, which the find bar's
+Select all makes, and types into each of them, and into a match in a table,
+before the browser does, so `commands.ts` works on every selection;
 `scrollToHit` centres a match in a table by the row drawn for it
 (`centreTableHit` in `tableSearchHits.ts`), and so does the find bar, through
 the `scrollToMatch` of CodeMirror's `search`, whose matches in cells
@@ -6881,7 +6889,8 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 `live-editor/noteLinks`, `live-editor/place` (#855),
 `live-editor/readingLook`, `live-editor/tableCells`,
 `live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971, #981),
-`live-editor/tableSearchHits` (#885), and
+`live-editor/tableSearchHits` (#885), `live-editor/lineBlocks` and
+`live-editor/severalCarets` (#985), and
 `properties` tests;
 `useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.
