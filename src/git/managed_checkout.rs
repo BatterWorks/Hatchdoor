@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -65,6 +65,12 @@ pub struct ManagedCheckout {
     pub vault_path: PathBuf,
     pub resolved_branch: String,
     pub reused: bool,
+    /// Nothing is at `vault_path`, although everything else about this reused
+    /// checkout is as it should be: a commit on the remote removed the Vault's
+    /// subfolder, and a later one may put it back (#898). `vault_path` then
+    /// names where the folder would be, inside the repository. Never set on a
+    /// fresh clone, which is refused without its subfolder.
+    pub vault_folder_missing: bool,
 }
 
 /// Safe, credential-free checkout acquisition and reuse failures.
@@ -165,6 +171,8 @@ impl ManagedCheckoutLease {
     }
 }
 
+/// Acquire this Vault's managed checkout, or reuse the one on disk. A reused
+/// checkout can come back with [`ManagedCheckout::vault_folder_missing`] set.
 pub fn acquire_or_reuse(
     lease: &ManagedCheckoutLease,
     request: &ManagedCheckoutRequest,
@@ -200,7 +208,9 @@ pub fn acquire_or_reuse(
 /// This is [`acquire_or_reuse`] with the acquisition half removed, and that
 /// removal is the point. Cloning talks to the remote; a commit turn must not
 /// (issue #267). Everything it does keep, the ownership check, the receipt
-/// comparison and `validate_checkout`, is local filesystem work.
+/// comparison and `validate_checkout`, is local filesystem work. It also
+/// refuses a checkout whose Vault folder is missing, since only a sync can
+/// bring that folder back and there is nothing in it to commit (#898).
 pub fn reuse_existing_checkout(
     lease: &ManagedCheckoutLease,
     request: &ManagedCheckoutRequest,
@@ -219,7 +229,12 @@ pub fn reuse_existing_checkout(
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             Err(ManagedCheckoutError::DestinationInvalid)
         }
-        Ok(_) => reuse_checkout(&destination, &lease.vault_directory, request).map(Some),
+        Ok(_) => match reuse_checkout(&destination, &lease.vault_directory, request)? {
+            checkout if checkout.vault_folder_missing => {
+                Err(ManagedCheckoutError::ValidationFailed)
+            }
+            checkout => Ok(Some(checkout)),
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(ManagedCheckoutError::DestinationInvalid),
     }
@@ -232,7 +247,9 @@ pub fn reuse_existing_checkout(
 /// older change may have left the two apart.
 ///
 /// `Ok(None)` means there is no checkout on disk. A checkout that is there
-/// but does not validate against its receipt is `ValidationFailed`.
+/// but does not validate against its receipt is `ValidationFailed`. A missing
+/// Vault folder is not that: it comes back as
+/// [`ManagedCheckout::vault_folder_missing`] (#898).
 pub fn reuse_recorded_checkout(
     lease: &ManagedCheckoutLease,
     state_directory: &Path,
@@ -519,12 +536,21 @@ fn validate_checkout(
     if expected_branch.is_some_and(|branch| branch != resolved_branch) {
         return Err(ManagedCheckoutError::ValidationFailed);
     }
-    let vault_path = contained_vault_path(&repository_path, request.vault_subdirectory.as_deref())?;
+    let vault_subdirectory = request.vault_subdirectory.as_deref();
+    let missing = vault_subdirectory
+        .filter(|_| reused)
+        .and_then(|subdirectory| missing_vault_path(&repository_path, subdirectory));
+    let vault_folder_missing = missing.is_some();
+    let vault_path = match missing {
+        Some(vault_path) => vault_path,
+        None => contained_vault_path(&repository_path, vault_subdirectory)?,
+    };
     Ok(ManagedCheckout {
         repository_path,
         vault_path,
         resolved_branch,
         reused,
+        vault_folder_missing,
     })
 }
 
@@ -644,6 +670,44 @@ fn contained_vault_path(
         return Err(ManagedCheckoutError::ValidationFailed);
     }
     Ok(vault_path)
+}
+
+/// Where the Vault's subfolder would be, when nothing is there and the part of
+/// its path that does exist stays inside the repository. `None` in every other
+/// case, a symbolic link that leads nowhere included: where that one points
+/// cannot be shown to be inside the repository.
+fn missing_vault_path(repository_path: &Path, vault_subdirectory: &Path) -> Option<PathBuf> {
+    let mut existing = repository_path.to_path_buf();
+    let mut components = vault_subdirectory.components();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        let next = existing.join(name);
+        match fs::symlink_metadata(&next) {
+            Ok(_) => {
+                existing = next.canonicalize().ok()?;
+                if !existing.starts_with(repository_path) {
+                    return None;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let rest = components.as_path();
+                let only_names = rest
+                    .components()
+                    .all(|component| matches!(component, Component::Normal(_)));
+                return only_names.then(|| {
+                    if rest.as_os_str().is_empty() {
+                        next
+                    } else {
+                        next.join(rest)
+                    }
+                });
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn prepare_vault_directory(

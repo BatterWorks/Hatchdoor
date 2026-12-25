@@ -2901,7 +2901,7 @@ fn retained_snapshot_search_status(
 
 /// Stat `vault_path` and derive its current local-content availability. The
 /// single source of truth for that derivation: `activation_snapshot` uses it
-/// at `reconcile()` time, and `publish_local_content_after_git_success` uses
+/// at `reconcile()` time, and `publish_local_content_after_git_turn` uses
 /// it again after a managed-Git checkout materializes, so the two call sites
 /// can never drift on what "unavailable" means for a Vault path.
 pub(crate) fn stat_local_content(

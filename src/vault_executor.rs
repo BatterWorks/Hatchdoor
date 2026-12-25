@@ -1918,10 +1918,11 @@ fn finish_git_turn(
 /// Publish one Git turn's result: Git status always, and — since
 /// `activation_snapshot` only stats `vault_path` once, at `reconcile()`
 /// time, before any managed checkout exists — authoritative local-content
-/// availability whenever a turn completes successfully. A Git failure never
-/// touches local-content status, so a Vault that already has a usable
-/// checkout stays browsable through a later sync failure. Also feeds the
-/// outcome back to the scheduler so it can arm the next attempt.
+/// availability whenever a turn completes successfully. A failed turn changes
+/// it only as [`publish_managed_folder_after_git_failure`] describes, so a
+/// Vault that already has a usable checkout stays browsable through a later
+/// sync failure. Also feeds the outcome back to the scheduler so it can arm
+/// the next attempt.
 ///
 /// Separated from [`dispatch_git_turn`] so this — the interesting
 /// behavior — is testable against a fabricated result, without needing a
@@ -1948,7 +1949,7 @@ fn publish_managed_git_turn_outcome(
             // was published for is resolved. The branch stays on the remote
             // (ADR-30); only this Vault's report of it is done.
             let _ = control_block.set_recovery_branch(None);
-            publish_local_content_after_git_success(control_block);
+            publish_local_content_after_git_turn(control_block);
             if control_block.is_accepting_operations()
                 && matches!(
                     control_block.snapshot().local_content,
@@ -1973,16 +1974,48 @@ fn publish_managed_git_turn_outcome(
                     detail: error.detail().map(VaultRuntimeErrorDetail::from),
                 }),
             );
+            if publish_managed_folder_after_git_failure(control_block, error) {
+                coordinator.request(vault_id, VaultWorkKind::Index);
+            }
         }
     }
     managed_git.record_outcome(vault_id, result);
 }
 
-/// Re-derive and publish local-content availability after a successful Git
+/// Publish what a failed sync did to a managed Vault's own folder (#898). A
+/// pulled commit can remove the folder, which fails the turn: the Vault is then
+/// unavailable, as it would be after a restart. And a turn can bring the
+/// folder back and fail later, at a refused push for one: the Vault is then
+/// served again, and `true` tells the caller to ask for its Index turn.
+///
+/// A folder there after a failed validation proves nothing, since it may be a
+/// symbolic link out of the repository, so that never makes a Vault available.
+fn publish_managed_folder_after_git_failure(
+    control_block: &VaultControlBlock,
+    error: &VaultWorkError,
+) -> bool {
+    if !matches!(
+        control_block.definition().source(),
+        RegistryVaultSource::ManagedGit { .. }
+    ) {
+        return false;
+    }
+    let was_active = control_block.snapshot().activation == VaultActivationStatus::Active;
+    let folder_is_there = control_block.vault_path().exists();
+    if was_active == folder_is_there
+        || (folder_is_there && error.code() == "managed_git_validation_failed")
+    {
+        return false;
+    }
+    publish_local_content_after_git_turn(control_block);
+    control_block.snapshot().activation == VaultActivationStatus::Active
+}
+
+/// Re-derive and publish local-content availability after a Git
 /// turn, using the same directory check `activation_snapshot` uses at
 /// `reconcile()` time (via `vault_runtime::stat_local_content`). A managed
 /// Vault's checkout may not have existed the last time that ran.
-fn publish_local_content_after_git_success(control_block: &VaultControlBlock) {
+fn publish_local_content_after_git_turn(control_block: &VaultControlBlock) {
     let (status, error) = stat_local_content(control_block.vault_path());
     let _ = control_block.set_local_content_status(status, error);
 }

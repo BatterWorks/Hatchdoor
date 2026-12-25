@@ -877,9 +877,13 @@ whichever lane the turn ran in.
   turn exit reaches: Git status always, plus authoritative local-content
   availability on success (`activation_snapshot` only stats `vault_path` once,
   at `reconcile()` time, before a managed checkout exists), plus
-  `ManagedGitScheduler::record_outcome` so the next attempt is armed. A Git
-  failure never touches local-content status, so a Vault that already has a
-  usable checkout stays browsable through a later sync failure. A successful
+  `ManagedGitScheduler::record_outcome` so the next attempt is armed. A Vault
+  that already has a usable checkout stays browsable through a later sync
+  failure. A failed managed turn changes local-content status in two cases
+  (#898): its folder is gone, which makes the Vault unavailable, or an
+  unavailable Vault's folder is back and the failure is not
+  `managed_git_validation_failed`, which serves it again and requests its
+  Index turn. A successful
   turn with usable local Markdown requests that Vault's Index turn through the
   same coordinator.
 
@@ -3419,7 +3423,11 @@ untouched and are rejected. An interrupted acquisition is not unknown: a failed
 clone removes its own temporary, and while no `repository` is installed the
 next acquisition, under the lease, deletes only the leftover temporaries whose
 names this module generates (`repository.acquiring-<id>`, the receipt's
-`.acquiring-<id>`; symlinks as links) and clones again (#322). This boundary
+`.acquiring-<id>`; symlinks as links) and clones again (#322). A reused
+checkout whose only fault is that nothing is at its Vault subfolder comes back
+with `ManagedCheckout::vault_folder_missing` set instead of being refused
+(#898); a fresh clone without the subfolder, and a symbolic link that cannot
+be shown to stay inside the repository, are still refused. This boundary
 neither fetches nor resets, checks out, polls, or pushes.
 `NoteHistory` (`note_history.rs`, #300, ADR-29) dates each note in a
 Git-backed Vault by the author date of the commit that first added it, following
@@ -3443,7 +3451,8 @@ projection (`vault_read.rs`'s `statistics_detail`) is its only consumer.
 `reuse_existing_checkout` is `acquire_or_reuse` with the acquisition half
 removed and `Ok(None)` in its place (#267): a commit turn must open no network
 connection, and cloning is one, so it reuses the checkout a Vault already has
-and reports "nothing here yet" rather than creating one.
+and reports "nothing here yet" rather than creating one. It refuses a checkout
+whose Vault folder is missing as `managed_git_validation_failed`.
 
 `retire_managed_checkout` (#639) sets a managed checkout aside before its
 Vault's source identity changes: under a freshly acquired lease (refused as
@@ -3455,7 +3464,10 @@ branch lacks, and `set_aside_checkout` moves the checkout and its receipt
 into `vaults/<id>/retired-checkouts/<UTC timestamp>/`. A commit failure moves
 nothing, and so does a checkout that no longer validates, which cannot be
 committed in: it is refused as `managed_git_validation_failed` (#802), and
-moving it by hand is the documented way out. Nothing deletes from `retired-checkouts/`, and
+moving it by hand is the documented way out. A checkout whose Vault folder is
+missing has nothing to commit and moves without a commit, once
+`check_checkout_without_vault_folder` finds no unfinished Git operation and no
+change outside the folder (#898). Nothing deletes from `retired-checkouts/`, and
 `discard_interrupted_acquisition` never touches it. It returns
 `RetiredCheckout`, or `None` when no checkout exists yet. A move that fails is
 the non-retryable `ManagedCheckoutError::SetAsideFailed`
@@ -3477,7 +3489,12 @@ history, then only fast-forwards a clean checkout. Two-way commits Vault-subtree
 work before every tree-changing graph operation, refuses unrelated repository
 work, fast-forwards remote-only advancement, creates a merge commit for clean
 divergence, aborts every conflict back to the pre-merge local commit, and
-never pushes after conflict. The abort runs to completion whatever else the
+never pushes after conflict. `bring_back_vault_folder` runs first when a
+managed checkout's Vault folder is missing (#898): it fetches and integrates,
+never commits drift or pushes, and succeeds only once the folder is there and
+validates, so the graph above never sees a checkout without one. A folder that
+`HEAD` still holds, deleted on this disk alone, is refused before the fetch.
+The abort runs to completion whatever else the
 merge touched, inside the Vault subtree or outside it, leaving no MERGE_HEAD,
 no conflict entries, and no conflict markers, with one exception below
 (#890); it force-restores only the paths

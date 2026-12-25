@@ -218,6 +218,80 @@ pub fn synchronize_managed_checkout(
     }
 }
 
+/// Take in the remote's commits for a checkout whose Vault folder is missing,
+/// so that a commit which puts the folder back is seen (#898). Succeeds only
+/// once the folder is there again, and leaves the rest of the turn, pushing
+/// included, to [`synchronize_managed_checkout`].
+///
+/// Never commits. A folder missing from the disk alone, which the checked-out
+/// commit still holds, is refused as [`ManagedSyncError::Validation`] before
+/// anything is fetched: a remote commit that adds one file to it would bring
+/// back a folder with that file only, and the next Two-way commit would then
+/// record all the others as deleted.
+pub fn bring_back_vault_folder(config: &ManagedSyncConfig) -> Result<(), ManagedSyncError> {
+    let repository = open_repository(config)?;
+    managed_remote_name(&repository, config)?;
+    reject_changes_beside_missing_folder(&repository, config)?;
+    fetch(&repository, config)?;
+    reject_changes_beside_missing_folder(&repository, config)?;
+
+    let relation = graph(&repository, config)?;
+    if config.mode == ManagedSyncMode::PullOnly && relation.ahead > 0 {
+        return Err(ManagedSyncError::LocalCommits {
+            ahead: relation.ahead,
+        });
+    }
+    if relation.behind > 0 {
+        reject_marked_files_in_the_way(&repository, relation.remote_oid)?;
+        integrate(&repository, config, &relation)?;
+    }
+    open_validated_repository(config).map(|_| ())
+}
+
+/// Refuse a checkout whose Vault folder is missing when a commit there would
+/// be refused too: an unfinished Git operation, or changes outside the Vault
+/// folder. There is nothing to commit in the folder itself (#898).
+pub fn check_checkout_without_vault_folder(
+    config: &ManagedSyncConfig,
+) -> Result<(), ManagedSyncError> {
+    let repository = open_repository(config)?;
+    changes_in_missing_folder(&repository, config).map(|_| ())
+}
+
+fn reject_changes_beside_missing_folder(
+    repository: &Repository,
+    config: &ManagedSyncConfig,
+) -> Result<(), ManagedSyncError> {
+    if changes_in_missing_folder(repository, config)? {
+        Err(ManagedSyncError::Validation)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether Git reports changes in the missing Vault folder, which is to say
+/// that the checked-out commit or the index still holds it. Changes anywhere
+/// else are refused by name.
+fn changes_in_missing_folder(
+    repository: &Repository,
+    config: &ManagedSyncConfig,
+) -> Result<bool, ManagedSyncError> {
+    // The folder cannot be resolved while it is missing. The checkout boundary
+    // already gave it as a path under the resolved repository.
+    let vault_relative = config
+        .vault_path
+        .strip_prefix(&config.repository_path)
+        .map_err(|_| ManagedSyncError::Validation)?;
+    let (inside, outside): (Vec<_>, Vec<_>) = changed_paths(repository)?
+        .into_iter()
+        .partition(|path| super::status_bytes_in_vault(path, vault_relative));
+    if outside.is_empty() {
+        Ok(!inside.is_empty())
+    } else {
+        Err(dirty_worktree_error(&outside))
+    }
+}
+
 /// Commit whatever has changed in one previously validated checkout's Vault
 /// subtree, and stop there. No fetch, no merge, no push, no remote of any
 /// kind. See [`VaultWorkKind::Commit`](crate::vault_work::VaultWorkKind).
@@ -438,6 +512,23 @@ fn open_commit_repository(config: &ManagedSyncConfig) -> Result<Repository, Mana
         .vault_path
         .canonicalize()
         .map_err(|_| ManagedSyncError::Validation)?;
+    if !vault_path.starts_with(&repository_path)
+        || !std::fs::metadata(&vault_path)
+            .map_err(|_| ManagedSyncError::Validation)?
+            .is_dir()
+    {
+        return Err(ManagedSyncError::Validation);
+    }
+    open_repository(config)
+}
+
+/// [`open_commit_repository`] without its look at the Vault folder, for a
+/// checkout whose folder is missing (#898).
+fn open_repository(config: &ManagedSyncConfig) -> Result<Repository, ManagedSyncError> {
+    let repository_path = config
+        .repository_path
+        .canonicalize()
+        .map_err(|_| ManagedSyncError::Validation)?;
     let repository =
         Repository::open(&repository_path).map_err(|_| ManagedSyncError::Validation)?;
     let workdir = repository
@@ -445,12 +536,7 @@ fn open_commit_repository(config: &ManagedSyncConfig) -> Result<Repository, Mana
         .ok_or(ManagedSyncError::Validation)?
         .canonicalize()
         .map_err(|_| ManagedSyncError::Validation)?;
-    if workdir != repository_path
-        || !vault_path.starts_with(&repository_path)
-        || !std::fs::metadata(&vault_path)
-            .map_err(|_| ManagedSyncError::Validation)?
-            .is_dir()
-    {
+    if workdir != repository_path {
         return Err(ManagedSyncError::Validation);
     }
     let head = repository
