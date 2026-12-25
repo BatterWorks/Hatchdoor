@@ -1,5 +1,6 @@
 // `just dev-stop-backend` and the stop half of `just dev-restart-backend`
-// (#616), run as the real recipes against stand-in processes: the justfile's
+// (#616), and what `just dev-vaults` and `just dev-vaults-reset` do to a
+// running backend (#976), run as the real recipes against stand-in processes: the justfile's
 // own variables point them at a scratch directory and at free ports.
 
 import assert from "node:assert/strict";
@@ -23,13 +24,13 @@ if (stubborn) process.on("SIGTERM", () => {});
 http.createServer((_, response) => response.end("ok")).listen(Number(port), "127.0.0.1", () => console.log("up " + child.pid));
 `;
 
-async function standIn(folder, name, port, { stubborn = false } = {}) {
+async function standIn(folder, name, port, { stubborn = false, cwd } = {}) {
   const script = path.join(folder, "stand-in.cjs");
   fs.writeFileSync(script, STAND_IN);
   const child = spawn(
     process.execPath,
     [script, String(port), ...(stubborn ? ["stubborn"] : [])],
-    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+    { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   const exited = new Promise((resolve) => child.on("exit", resolve));
   const line = await new Promise((resolve) =>
@@ -106,6 +107,9 @@ async function scene(t) {
         "--set",
         "frontend_port",
         String(ports.frontend),
+        "--set",
+        "backend_command",
+        `${process.execPath} ${path.join(folder, "backend.cjs")}`,
         // Nothing to measure, so `dev-status` prints the two halves alone.
         "--set",
         "cargo_target_dir",
@@ -180,4 +184,123 @@ test("dev-restart-backend refuses without dev Vaults, before it stops or starts 
   assert.equal(alive(backend.pid), true);
   assert.equal(await answers(ports.backend), true);
   assert.equal(fs.existsSync(path.join(folder, "backend.pid")), true);
+});
+
+// What `_start-backend` runs in place of `cargo run`. It answers with the
+// places it was given, and on TERM notes whether the fixtures were still
+// there, which is what a real backend would have seen last.
+const STARTED_BACKEND = `
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const { PORT, VAULT_PATH, HATCHDOOR_CACHE_DB, HATCHDOOR_SETTINGS_FILE } = process.env;
+const note = path.join(VAULT_PATH, "healthy", "README.md");
+process.on("SIGTERM", () => {
+  fs.writeFileSync(path.join(__dirname, "stopped"), String(fs.existsSync(note)));
+  process.exit(0);
+});
+http.createServer((_, response) => response.end(JSON.stringify({
+  pid: process.pid, index: HATCHDOOR_CACHE_DB, settings: HATCHDOOR_SETTINGS_FILE,
+}))).listen(Number(PORT), "127.0.0.1");
+`;
+
+async function fixtureScene(t) {
+  const { folder, ports, just } = await scene(t);
+  fs.writeFileSync(path.join(folder, "backend.cjs"), STARTED_BACKEND);
+  t.after(() => just("dev-stop-backend"));
+  const backend = async () => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (await answers(ports.backend)) {
+        return (await fetch(`http://127.0.0.1:${ports.backend}/`)).json();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("the backend did not come back");
+  };
+  const ok = async (...recipe) => {
+    const result = await just(...recipe);
+    assert.equal(result.status, 0, result.stderr);
+  };
+  return { folder, ports, just, ok, backend };
+}
+
+test("a reset takes a running backend away from the fixtures and brings it back", async (t) => {
+  const { folder, ok, backend } = await fixtureScene(t);
+  await ok("dev-vaults", "clean");
+  await ok("_start-backend");
+  const before = await backend();
+  const note = path.join(folder, "vaults", "healthy", "README.md");
+  const original = fs.readFileSync(note, "utf8");
+  fs.writeFileSync(note, "edited by hand");
+
+  await ok("dev-vaults-reset");
+  assert.equal(
+    fs.readFileSync(path.join(folder, "stopped"), "utf8"),
+    "true",
+    "it was gone before the fixtures were",
+  );
+  const after = await backend();
+  assert.notEqual(after.pid, before.pid);
+  assert.equal(after.index, before.index);
+  assert.equal(fs.readFileSync(note, "utf8"), original);
+});
+
+test("each profile has its own index, and they share the settings file", async (t) => {
+  const { folder, ok, backend } = await fixtureScene(t);
+  await ok("dev-vaults", "clean");
+  await ok("_start-backend");
+  const clean = await backend();
+  assert.equal(clean.index, path.join(folder, "cache", "clean", "hatchdoor-cache.sqlite3"));
+
+  await ok("dev-vaults", "broken");
+  const broken = await backend();
+  assert.equal(broken.index, path.join(folder, "cache", "broken", "hatchdoor-cache.sqlite3"));
+  assert.equal(broken.settings, clean.settings);
+
+  await ok("dev-vaults", "clean");
+  assert.equal((await backend()).index, clean.index);
+});
+
+test("a backend that was stopped stays stopped through a reset", async (t) => {
+  const { folder, ports, ok } = await fixtureScene(t);
+  await ok("dev-vaults", "clean");
+  await ok("dev-vaults-reset");
+  assert.equal(await answers(ports.backend), false);
+  assert.equal(fs.existsSync(path.join(folder, "backend.pid")), false);
+});
+
+test("a reset refuses while an untracked backend of this checkout serves the fixtures", async (t) => {
+  const { folder, start, just } = await scene(t);
+  assert.equal((await just("dev-vaults", "clean")).status, 0);
+  const note = path.join(folder, "vaults", "healthy", "README.md");
+  fs.writeFileSync(note, "still there");
+  const byHand = await start("backend", { cwd: ROOT });
+  fs.rmSync(path.join(folder, "backend.pid"));
+  const reset = await just("dev-vaults-reset");
+  assert.equal(reset.status, 1);
+  assert.match(reset.stderr, /stop it first/);
+  assert.equal(alive(byHand.pid), true);
+  assert.equal(fs.readFileSync(note, "utf8"), "still there");
+});
+
+test("a reset leaves another worktree's backend alone", async (t) => {
+  const { folder, ports, start, just } = await scene(t);
+  const other = await start("backend", { cwd: folder });
+  fs.rmSync(path.join(folder, "backend.pid"));
+  assert.equal((await just("dev-vaults", "clean")).status, 0);
+  assert.equal(alive(other.pid), true);
+  assert.equal(await answers(ports.backend), true);
+  assert.equal(fs.existsSync(path.join(folder, "backend.pid")), false);
+});
+
+test("a refused profile fails, and the backend still comes back", async (t) => {
+  const { folder, ok, just, backend } = await fixtureScene(t);
+  await ok("dev-vaults", "clean");
+  await ok("_start-backend");
+  await backend();
+  const refused = await just("dev-vaults", "mesy");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /unknown profile 'mesy'/);
+  assert.match((await backend()).index, /cache\/clean\//);
+  assert.ok(fs.existsSync(path.join(folder, "vaults", "healthy", "README.md")));
 });

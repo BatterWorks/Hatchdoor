@@ -38,7 +38,8 @@ import { ROOT, ToolError } from "./proto-common.mjs";
 // The pin is required: the unpinned package resolves to 0.1.16, which has no
 // `--requirements` option (mcp-conformance-run.md, "Runner").
 export const RUNNER = "@modelcontextprotocol/conformance@0.2.0-alpha.11";
-export const PROXY_PORT = 42999;
+// Below 32768, as every dev port is (`justfile`).
+export const PROXY_PORT = 24999;
 export const BASELINE = "docs/maintenance/conformance-baseline.yml";
 export const EVIDENCE_DIR = "docs/maintenance/conformance-evidence";
 const PROTOCOL_CONFIG = "src/mcp/config.rs";
