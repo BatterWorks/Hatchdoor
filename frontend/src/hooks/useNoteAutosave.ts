@@ -52,6 +52,14 @@ export const createNoteSaves = (): NoteSaves => ({
   left: new Map(),
 });
 
+/** The hash the vault holds after a save loop that wrote over `hash`, or null
+ * when nothing landed or the loop never wrote over that version. Whether a
+ * visit may move on to it is for the caller to decide. */
+const hashOver = (ended: SaveOutcome | null, hash: string): string | null =>
+  ended?.ok && ended.wroteOver.includes(hash)
+    ? (ended.result?.content_hash ?? null)
+    : null;
+
 const isConflict = (error: unknown) =>
   error instanceof Error && error.name === "ConflictError";
 
@@ -119,7 +127,9 @@ export function useNoteAutosave({
   flushSave?: Sender;
   /** `sentAgainst` is the hash the save was written against, which a reply
    * for the note just left needs to tell its own held edit from another
-   * (#695). */
+   * (#695). For a save taken over from an earlier visit it is the version this
+   * visit held, which that save's loop may have replaced some writes ago
+   * (#990). */
   onSaved?: (result: SaveResult, content: string, sentAgainst: string) => void;
   /** Where saves still out are kept between visits (#807). Defaults to a
    * record of this hook's own, which ends with it. */
@@ -238,17 +248,14 @@ export function useNoteAutosave({
         return next;
       }
       if (ended?.ok) {
-        const hash = ended.result?.content_hash;
-        if (!hash || !ended.wroteOver.includes(hashRef.current)) {
+        const hash = hashOver(ended, hashRef.current);
+        if (!hash) {
           return next;
         }
+        const heldBefore = hashRef.current;
         hashRef.current = hash;
         ownHashesRef.current.add(hash);
-        callbacksRef.current.onSaved?.(
-          ended.result,
-          ended.content,
-          ended.sentAgainst,
-        );
+        callbacksRef.current.onSaved?.(ended.result, ended.content, heldBefore);
         if (next !== ended.content) {
           return next;
         }
@@ -479,6 +486,26 @@ export function useNoteAutosave({
     unsavedRef.current = false;
   }, []);
 
+  /** Wait for this note's save still out, queue included, and return the hash
+   * a write based on `hash` goes against then (#990). It follows a save only
+   * by `carryOn`'s rule: this visit sent it, or restored the text it wrote.
+   * Over any other save the hash stays, so the write is refused rather than
+   * erasing an edit this visit does not show. */
+  const hashAfterSaves = useCallback(async (hash: string): Promise<string> => {
+    const id = noteIdRef.current;
+    const visit = visitRef.current;
+    for (;;) {
+      const out = savesRef.current.out.get(id);
+      if (!out) {
+        return hash;
+      }
+      const ended = await out.settled;
+      if (out.visit === visit || restoredRef.current === visit) {
+        hash = hashOver(ended, hash) ?? hash;
+      }
+    }
+  }, []);
+
   const hasUnsaved = useCallback(() => unsavedRef.current, []);
 
   useEffect(() => {
@@ -597,5 +624,6 @@ export function useNoteAutosave({
     resume,
     discard,
     hasUnsaved,
+    hashAfterSaves,
   };
 }

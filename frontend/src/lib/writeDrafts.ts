@@ -166,8 +166,9 @@ export function saveNoteDraft(
   }
 }
 
-/** Omit savedContent only for an explicit discard or transfer. An ordinary
- * save may remove only the copy of the text it actually wrote. */
+/** Omit savedContent for an explicit discard or transfer, or for a copy the
+ * caller knows it wrote itself and has saved newer text than (#990). An
+ * ordinary save may otherwise remove only the copy of the text it wrote. */
 export function clearNoteDraft(
   vaultId: string,
   relativePath: string,

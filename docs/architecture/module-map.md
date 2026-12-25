@@ -6404,7 +6404,8 @@ this note's own Vault id so a tag tap pre-selects it in the dialog's filter
 param (#151): held-draft recovery in Settings seeds this note's ordinary
 `lib/writeDrafts.ts` draft slot, navigates here with the marker, and
 `NotePage` opens the editor the same way its own Edit button would (calling
-the same `startEditing`, which reads that draft), then strips the marker via
+the same `startEditing`, which reads that draft unless text typed in place is
+not saved yet), then strips the marker via
 a `replace` navigation so a refresh does not reopen it. Independently, a
 dismissible (per view, not persisted — it returns on every load until the
 last held draft is dealt with) notice above the note body names any drafts
@@ -6484,7 +6485,12 @@ When the slug names no note, by a save or a read refused with `note_not_found`,
 stops the clock's retries, and no answer keeps the generic notice, where Source
 says so and offers another look. The next revision that finds a note at the
 address sends text typed in place again, or clears Source's notice. Closing
-Source without saving leaves unsaved text typed in place, and its draft, alone. On leaving the
+Source without saving leaves unsaved text typed in place, and its draft, alone. Source
+beside the page's own saves (#990): it opens on unsaved text typed in place
+rather than on a stored draft, its base hash follows a save only over the hash
+that save replaced, its Save and its look at the disk wait for a save still
+out, and a draft this visit wrote or restored goes once the page holds nothing
+newer than the Vault. On leaving the
 page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
 another file took (`note_moved`) when no new address is known. `NotePage`'s
@@ -6530,7 +6536,8 @@ opened, overall and per Vault.
 Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 `NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901),
 `NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
-typed just before leaving, and typing in a deleted note, #974), `App.scope-note-restore.test.tsx` (the open
+typed just before leaving, and typing in a deleted note, #974),
+`NotePage.source-base.test.tsx` (Source beside the page's own saves, #990), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
@@ -6715,7 +6722,8 @@ copy fails. Its optional `onHeld` callback tells the note page to show the
 Settings notice after both writes succeed, without duplicating the storage
 policy in the page. `clearNoteDraft` takes optional `savedContent`: ordinary save
 callers supply the confirmed text so another tab's or an older refused draft
-is not removed; only explicit discard/transfer omits it. `NotePage` surfaces a
+is not removed; explicit discard/transfer omits it, and so does `NotePage` for
+the copy its own visit wrote, once the page's newest text is saved (#990). `NotePage` surfaces a
 newly held draft through the Settings notice. The live editor's external-link
 opener allows only HTTP, HTTPS and mailto, including table links. The
 revision refresh rechecks focus, source editing, pending edits and an edit
@@ -6778,7 +6786,11 @@ address afresh. The hook tells visits apart by a token of its own, since
 both kept at module level. After an unmount the save loop already running
 finishes its queue and starts nothing new, and a return through Settings or
 search carries on from how it ended, from any version that loop wrote over
-(#807).
+(#807). `onSaved` then names the version the return held as `sentAgainst`.
+`hashAfterSaves(hash)` (#990) is for a write or a comparison made beside
+autosave, as Source's are: it waits for the note's save still out, queue
+included, and returns the hash to go against, moved on only over a save this
+visit sent or whose text it restored.
 `lib/reloadGuard.ts` is the seam that keeps the
 service worker from reloading over all of this: `NotePage` holds it while an
 edit is unsaved, a block is open, the source editor is open (#332), or a save

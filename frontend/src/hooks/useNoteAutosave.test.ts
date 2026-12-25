@@ -604,6 +604,49 @@ describe("a return to the note whose save is still out (#803)", () => {
     return visited;
   }
 
+  // `hashAfterSaves` (#990): what a write made outside autosave goes against.
+  it("names the hash a write goes against once every save out is answered", async () => {
+    const { save, replies } = held();
+    const { hook } = visits(save);
+    await expect(hook.result.current.hashAfterSaves("a-1")).resolves.toBe(
+      "a-1",
+    );
+    await act(async () => hook.result.current.commit("one"));
+    await act(async () => hook.result.current.commit("two"));
+    const answers = Promise.all(
+      ["a-1", "other"].map(hook.result.current.hashAfterSaves),
+    );
+    await act(async () => replies[0]({ content_hash: "a-2" }));
+    expect(save).toHaveBeenLastCalledWith("two", "a-2");
+    await act(async () => replies[1]({ content_hash: "a-3" }));
+    await expect(answers).resolves.toEqual(["a-3", "other"]);
+  });
+
+  it("names the same hash when the save out is refused", async () => {
+    const { save, replies } = held();
+    const { hook } = visits(save);
+    await act(async () => hook.result.current.commit("one"));
+    const answer = hook.result.current.hashAfterSaves("a-1");
+    await act(async () => replies[0](conflict()));
+    await expect(answer).resolves.toBe("a-1");
+  });
+
+  it("follows an earlier visit's save only where its text was restored", async () => {
+    for (const restored of [true, false]) {
+      const { save, replies } = held();
+      const { hook } = await returnMidSave(save);
+      if (restored) {
+        await act(async () => hook.result.current.commitRestored("a newer"));
+      }
+      const answer = hook.result.current.hashAfterSaves("a-1");
+      await act(async () => replies[0]({ content_hash: "a-2" }));
+      if (restored) {
+        await act(async () => replies[1]({ content_hash: "a-3" }));
+      }
+      await expect(answer).resolves.toBe(restored ? "a-3" : "a-1");
+    }
+  });
+
   it("does not send the same text again, and takes over the save's hash", async () => {
     const { save, replies } = held();
     const { hook, saved } = await returnMidSave(save);
@@ -846,6 +889,8 @@ describe("a return after the page itself was left (#807)", () => {
     await act(async () => replies[1]({ content_hash: "a-3" }));
     expect(save).toHaveBeenCalledTimes(2);
     expect(back.hook.result.current.status).toBe("saved");
+    // Named by the version this visit read, which is what the page holds.
+    expect(back.saved).toHaveBeenCalledWith("a queued", "a-1");
     await act(async () => back.hook.result.current.commit("a newer"));
     expect(save).toHaveBeenLastCalledWith("a newer", "a-3");
   });
