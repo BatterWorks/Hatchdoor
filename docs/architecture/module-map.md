@@ -7524,7 +7524,10 @@ packet scope:
   `scripts/dev-index.mjs` (#976) picks the dev backend's `HATCHDOOR_CACHE_DB`,
   one per fixture profile, and `HATCHDOOR_SETTINGS_FILE`, one for all. It copies
   the backend's defaults from `src/config.rs` and `settings_file_path` in
-  `src/runtime_config.rs`. `scripts/dev-vaults.sh` writes the same bytes on every
+  `src/runtime_config.rs`, and counts rows of `vault_chunks` and
+  `vault_embedding_progress` and reads `embedder_id` from `metadata`, as
+  `src/cache/schema.rs` names them, to pick the index a new profile copies; a
+  renamed table means no copy, never a failure. `scripts/dev-vaults.sh` writes the same bytes on every
   run, which is what lets a reset keep its embeddings. Validate both with
   `node --test scripts/dev-vaults.test.mjs scripts/dev-backend.test.mjs`.
   `scripts/dev-clean.mjs` (`just dev-clean`, and the size warning of

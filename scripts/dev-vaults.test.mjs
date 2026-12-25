@@ -117,20 +117,28 @@ test("a profile's first index is a copy of the one that holds most of its Vaults
   const indexOf = (profile) =>
     path.join(devDir, "cache", profile, "hatchdoor-cache.sqlite3");
   const shared = path.join(root, "data", "cache", "hatchdoor-cache.sqlite3");
-  // As a backend that was killed leaves it: its rows still in the log.
-  const write = (file, pieces, secondsAgo) => {
+  // With `open`, as a backend that was killed leaves it: rows still in the log.
+  const write = (file, pieces, secondsAgo, { model = "now", open = false } = {}) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const db = new DatabaseSync(file);
-    t.after(() => db.close());
-    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE vault_chunks (vault_id TEXT)");
+    db.exec(`PRAGMA journal_mode = WAL;
+      CREATE TABLE vault_chunks (vault_id TEXT);
+      CREATE TABLE vault_embedding_progress (vault_id TEXT);
+      CREATE TABLE metadata (key TEXT, value TEXT);
+      INSERT INTO metadata VALUES ('embedder_id', '${model}')`);
     const add = db.prepare("INSERT INTO vault_chunks VALUES (?)");
     for (const [vault, count] of Object.entries(pieces)) {
       for (let i = 0; i < count; i += 1) {
         add.run(vault);
       }
     }
+    if (open) {
+      t.after(() => db.close());
+    } else {
+      db.close();
+    }
     const then = new Date(Date.now() - secondsAgo * 1000);
-    for (const part of [file, `${file}-wal`]) {
+    for (const part of open ? [file, `${file}-wal`] : [file]) {
       fs.utimesSync(part, then, then);
     }
   };
@@ -150,12 +158,28 @@ test("a profile's first index is a copy of the one that holds most of its Vaults
   assert.equal(fs.existsSync(indexOf("clean")), false);
 
   // The index from before profiles held every Vault; a newer one does not.
-  write(shared, { healthy: 4, pathological: 9 }, 60);
+  write(shared, { healthy: 4, pathological: 9 }, 60, { open: true });
   write(indexOf("broken"), { readonly: 3 }, 0);
   assert.equal(await seed("messy", ["healthy", "pathological", "readonly"]), shared);
   assert.equal(held(indexOf("messy")), 13);
 
-  // Of two that hold as much, the newest.
+  // Of two that hold as much, the newest, whichever is looked at last.
+  write(indexOf("a"), { one: 2 }, 10);
+  write(indexOf("b"), { one: 2 }, 20);
+  assert.equal(await seed("c", ["one"]), indexOf("a"));
+
+  // One from a model no longer in use loses to a smaller one.
+  write(indexOf("old"), { two: 9 }, 60, { model: "before" });
+  write(indexOf("new"), { two: 1 }, 10);
+  assert.equal(await seed("d", ["two"]), indexOf("new"));
+
+  // An interrupted first turn counts too.
+  write(indexOf("cut"), {}, 5);
+  const cut = new DatabaseSync(indexOf("cut"));
+  cut.exec("INSERT INTO vault_embedding_progress VALUES ('three')");
+  cut.close();
+  assert.equal(await seed("e", ["three"]), indexOf("cut"));
+
   assert.equal(await seed("clean", ["healthy"]), indexOf("messy"));
 
   // One that is there is never replaced.

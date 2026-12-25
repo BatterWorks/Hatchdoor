@@ -24,13 +24,13 @@ if (stubborn) process.on("SIGTERM", () => {});
 http.createServer((_, response) => response.end("ok")).listen(Number(port), "127.0.0.1", () => console.log("up " + child.pid));
 `;
 
-async function standIn(folder, name, port, { stubborn = false } = {}) {
+async function standIn(folder, name, port, { stubborn = false, cwd } = {}) {
   const script = path.join(folder, "stand-in.cjs");
   fs.writeFileSync(script, STAND_IN);
   const child = spawn(
     process.execPath,
     [script, String(port), ...(stubborn ? ["stubborn"] : [])],
-    { detached: true, stdio: ["ignore", "pipe", "ignore"] },
+    { cwd, detached: true, stdio: ["ignore", "pipe", "ignore"] },
   );
   const exited = new Promise((resolve) => child.on("exit", resolve));
   const line = await new Promise((resolve) =>
@@ -263,9 +263,23 @@ test("a backend that was stopped stays stopped through a reset", async (t) => {
   assert.equal(fs.existsSync(path.join(folder, "backend.pid")), false);
 });
 
-test("a reset leaves a server alone that this checkout did not start", async (t) => {
+test("a reset refuses while an untracked backend of this checkout serves the fixtures", async (t) => {
+  const { folder, start, just } = await scene(t);
+  assert.equal((await just("dev-vaults", "clean")).status, 0);
+  const note = path.join(folder, "vaults", "healthy", "README.md");
+  fs.writeFileSync(note, "still there");
+  const byHand = await start("backend", { cwd: ROOT });
+  fs.rmSync(path.join(folder, "backend.pid"));
+  const reset = await just("dev-vaults-reset");
+  assert.equal(reset.status, 1);
+  assert.match(reset.stderr, /stop it first/);
+  assert.equal(alive(byHand.pid), true);
+  assert.equal(fs.readFileSync(note, "utf8"), "still there");
+});
+
+test("a reset leaves another worktree's backend alone", async (t) => {
   const { folder, ports, start, just } = await scene(t);
-  const other = await start("backend");
+  const other = await start("backend", { cwd: folder });
   fs.rmSync(path.join(folder, "backend.pid"));
   assert.equal((await just("dev-vaults", "clean")).status, 0);
   assert.equal(alive(other.pid), true);

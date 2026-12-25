@@ -36,18 +36,30 @@ export function settingFrom(name, environment, envFileText) {
     if (key.trim() === name) {
       const value = rest.join("=").trim();
       const quoted = /^(["'])(.*?)\1/.exec(value);
-      return quoted ? quoted[2] : value.replace(/\s+#.*$/, "");
+      const text = quoted ? quoted[2] : value.replace(/(^|\s+)#.*$/, "");
+      return quoted?.[1] === "'"
+        ? text
+        : text.replace(
+            /\$(?:\{(\w+)\}|(\w+))/g,
+            (_, braced, bare) => environment[braced ?? bare] ?? "",
+          );
     }
   }
   return "";
 }
 
-// The same, read from this process and the checkout's `.env`.
+// The same, read from this process and the checkout's `.env`, or the nearest
+// one above it, where the backend looks when a worktree inside another checkout
+// has none.
 export function devSetting(name, root = ROOT, file = ".env") {
   let envFile = "";
   try {
     envFile = fs.readFileSync(path.join(root, file), "utf8");
   } catch {
+    const above = path.dirname(root);
+    if (file === ".env" && above !== root) {
+      return devSetting(name, above, file);
+    }
     // The environment may carry the setting alone.
   }
   return settingFrom(name, process.env, envFile);

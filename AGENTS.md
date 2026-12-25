@@ -59,7 +59,7 @@ A reset or a switch keeps:
 
 - the embeddings of every note whose text is the same afterwards. Each profile has its own search index, `.dev/cache/<profile>/`, and the first index of a profile starts as a copy of the one that holds most of its Vaults. A new or changed note is embedded as usual, and your edits to the fixtures are gone.
 - what you saved in Settings, which all profiles share: it stays in `data/cache/settings.json`, or where `.env` puts it. The chosen search model stays too, in `models/`.
-- the backend's state. If this checkout's was running, it is stopped while the files change and started again: `just dev-wait` returns once it answers. If it was stopped, it stays stopped.
+- the backend's state. If this checkout's was running, it is stopped while the files change and started again: `just dev-wait` returns once it answers. If it was stopped, it stays stopped. Under `just prod-check` both recipes refuse until you stop it.
 
 ### Live acceptance helpers
 

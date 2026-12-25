@@ -63,26 +63,34 @@ function registeredVaults(devDir) {
   }
 }
 
-// How many pieces of those Vaults' notes an index holds (`vault_chunks`, the
-// table of `src/cache/`). None when the file is no index, or one from before
-// that table.
-function piecesHeld({ DatabaseSync }, index, vaults) {
+// How many pieces of those Vaults' notes an index holds, published or saved by
+// a turn that was interrupted, and the search model they were embedded with.
+// The names are those of `src/cache/schema.rs`. No pieces when the file is no
+// index, or one from before those tables.
+function contentsOf({ DatabaseSync }, index, vaults) {
   let db;
   try {
     db = new DatabaseSync(index, { readOnly: true });
     const count = db.prepare(
-      "SELECT count(*) AS pieces FROM vault_chunks WHERE vault_id = ?",
+      "SELECT (SELECT count(*) FROM vault_chunks WHERE vault_id = :vault)" +
+        " + (SELECT count(*) FROM vault_embedding_progress WHERE vault_id = :vault) AS pieces",
     );
-    return vaults.reduce((sum, vault) => sum + count.get(vault).pieces, 0);
+    return {
+      pieces: vaults.reduce((sum, vault) => sum + count.get({ vault }).pieces, 0),
+      model: db
+        .prepare("SELECT value FROM metadata WHERE key = 'embedder_id'")
+        .get()?.value,
+    };
   } catch {
-    return 0;
+    return { pieces: 0 };
   } finally {
     db?.close();
   }
 }
 
 // Give a profile with no index a copy of the one that holds most of its
-// Vaults, the newest of several. Resolves with the index copied, or
+// Vaults, the newest of several. Only the model of the newest index counts: the
+// backend empties an index another model built. Resolves with the index copied, or
 // undefined. A failure costs embedding time, nothing more: the backend builds
 // the index from nothing, as it always could.
 export async function seedIndex({ index, shared }, vaults) {
@@ -95,18 +103,23 @@ export async function seedIndex({ index, shared }, vaults) {
   let source;
   try {
     const sqlite = await import("node:sqlite");
-    const [best] = [
+    const candidates = [
       shared,
       ...fs.readdirSync(profiles).map((name) => path.join(profiles, name, INDEX)),
     ]
       .filter((file) => fs.existsSync(file))
       .map((file) => ({
         file,
-        pieces: piecesHeld(sqlite, file, vaults),
+        // First, because opening an index can touch its log.
         written: writtenAt(file),
+        ...contentsOf(sqlite, file, vaults),
       }))
       .filter(({ pieces }) => pieces > 0)
-      .sort((a, b) => b.pieces - a.pieces || b.written - a.written);
+      .sort((a, b) => b.written - a.written);
+    // A stable sort, so the newest stays ahead of its equals.
+    const [best] = candidates
+      .filter(({ model }) => model === candidates[0].model)
+      .sort((a, b) => b.pieces - a.pieces);
     if (!best) {
       return undefined;
     }

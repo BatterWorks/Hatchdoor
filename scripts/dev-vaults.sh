@@ -10,7 +10,7 @@
 #
 # Usage: scripts/dev-vaults.sh <clean|messy|broken|demo> [dev folder]
 #
-# The dev folder is .dev in this checkout unless the tests name another. Every
+# The dev folder is .dev in this checkout when none is named. Every
 # file is the same on each run, so a reset changes no text the dev backend has
 # already embedded (#976).
 #

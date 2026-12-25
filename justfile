@@ -104,13 +104,22 @@ dev-vaults-reset: (_provision "")
 _provision profile: _prepare-cargo
     #!/usr/bin/env bash
     set -uo pipefail
-    # By the pid file alone: what else holds the port may be another
-    # worktree's backend, which reads other fixtures.
+    # What else holds the port is another worktree's backend, which reads other
+    # fixtures and is left alone, or one of this checkout that `dev-start` does
+    # not track, such as `prod-check`. That one would see the fixtures go, and
+    # is not this recipe's to stop.
     pid=$(cat "{{dev_dir}}/backend.pid" 2>/dev/null)
     running=false
     if [ -n "$pid" ] && { kill -0 -- "-$pid" || kill -0 "$pid"; } 2>/dev/null; then
         running=true
         {{this_just}} _stop-tracked backend {{backend_port}}
+    else
+        for holder in $(fuser {{backend_port}}/tcp 2>/dev/null); do
+            if [ "$(readlink "/proc/$holder/cwd")" = "{{justfile_directory()}}" ]; then
+                echo "error: a backend of this checkout that 'just dev-start' did not start is on port {{backend_port}} ('just prod-check'?); stop it first, so that it does not see the fixtures go" >&2
+                exit 1
+            fi
+        done
     fi
     profile="{{profile}}"
     if [ -z "$profile" ]; then
@@ -160,7 +169,7 @@ dev-restart-backend: _require-dev-vaults _prepare-cargo (_stop-tracked "backend"
 # Place a test note in a dev fixture Vault: <vault> <file or -> [path in the Vault].
 [positional-arguments]
 dev-note *args:
-    @node scripts/dev-note.mjs --backend-port {{backend_port}} --frontend-port {{frontend_port}} --dev-dir "{{justfile_directory()}}/{{dev_dir}}" --registry "$HATCHDOOR_VAULT_REGISTRY_PATH" "$@"
+    @node scripts/dev-note.mjs --backend-port {{backend_port}} --frontend-port {{frontend_port}} --dev-dir "{{dev_root}}" --registry "$HATCHDOOR_VAULT_REGISTRY_PATH" "$@"
 
 # Does the whole handshake and never prints the token. `just mcp-call -`
 # reads one `<tool> <json arguments>` a line and makes them all in one

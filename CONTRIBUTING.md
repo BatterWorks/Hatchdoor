@@ -271,7 +271,7 @@ When changing `just proto-new` or `just proto-serve`, run:
 node --test scripts/proto.test.mjs
 ```
 
-When changing a live-acceptance helper (`just mcp-call`, `just dev-note`, `just dev-wait`, `just dev-stop-backend`, `just dev-restart-backend`, `scripts/dev-browser.mjs`) or the `justfile` recipes that stop and start the dev server, run:
+When changing a live-acceptance helper (`just mcp-call`, `just dev-note`, `just dev-wait`, `just dev-stop-backend`, `just dev-restart-backend`, `scripts/dev-browser.mjs`), the dev fixtures or their indexes (`scripts/dev-vaults.sh`, `scripts/dev-index.mjs`), `scripts/dev-clean.mjs`, or the `justfile` recipes that stop and start the dev server, run:
 
 ```bash
 node --test scripts/dev-*.test.mjs scripts/mcp-call.test.mjs scripts/proto.test.mjs
