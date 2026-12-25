@@ -707,7 +707,7 @@ export function NotePage({
     restoredDraftRef.current = null;
     if (restored?.writer) {
       const { vaultId, relativePath, writer, content } = restored;
-      dropMovedCopy(vaultId, relativePath, writer, content);
+      dropMovedCopy(vaultId, relativePath, writer, content, false);
     }
   }, []);
 
@@ -752,8 +752,8 @@ export function NotePage({
         return;
       }
       // The draft brought back, with nothing typed in it: it stays its writer's,
-      // who can still be typing in another tab, or have saved it or thrown it
-      // away since. `guardDraft` keeps it when a third one erases it.
+      // who can still be typing in another tab or have saved it since.
+      // `guardDraft` keeps it when another tab erases it unsaved.
       const restored = restoredDraftRef.current;
       if (
         restored?.writer &&

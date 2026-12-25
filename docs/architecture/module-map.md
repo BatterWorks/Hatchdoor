@@ -6761,11 +6761,9 @@ A write with no `writer`, as Settings' restore is, moves any different draft.
 `guardDraft` has a tab that still shows a draft keep it when another tab, which
 had restored it as its own, erased it: in the slot when that is free and the
 text was typed in this tab, else in the held-draft store under the page's own
-`writer`. A removal first leaves a `Removal` in the key, which tells the other
-tabs who removed the draft and whether it was saved: a saved one is not kept,
-nor one its own tab replaced or dropped. A tab keeps its id over a reload,
-through `sessionStorage` while the page is away, and a duplicated tab gets its
-own. A page that restored a draft drops the moved copy of it once, with its own
+`writer`. `clearNoteDraft` and `dropMovedCopy` first leave a `Removal` in the
+key, which tells the other tabs whether the text was saved: a saved one is not
+kept, nor one discarded in Settings. A page that restored a draft drops the moved copy of it once, with its own
 first write.
 The `onHeld` option tells the note page to show the
 Settings notice after both writes succeed, without duplicating the storage

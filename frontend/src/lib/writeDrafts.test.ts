@@ -513,7 +513,7 @@ describe("two tabs with a draft of the same note (#1006)", () => {
     expect(held()).toEqual([]);
   });
 
-  it("says who removed a draft, and whether it was saved", () => {
+  it("says whether a draft it removes was saved", () => {
     const told: unknown[] = [];
     const setItem = Storage.prototype.setItem;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
@@ -521,7 +521,7 @@ describe("two tabs with a draft of the same note (#1006)", () => {
       key,
       value,
     ) {
-      if (value.includes("goneBy")) told.push(JSON.parse(value));
+      if (value.includes('"saved":')) told.push(JSON.parse(value));
       setItem.call(this, key, value);
     });
     try {
@@ -529,35 +529,18 @@ describe("two tabs with a draft of the same note (#1006)", () => {
       clearNoteDraft("v", "Plan", "Mine.", here);
       saveNoteDraft("v", "Plan", draft("Mine.", here));
       saveNoteDraft("v", "Plan", draft("Theirs.", there));
-      dropMovedCopy("v", "Plan", here);
+      dropMovedCopy("v", "Plan", here, "Mine.", false);
       clearNoteDraft("v", "Plan");
     } finally {
       vi.restoreAllMocks();
     }
     expect(told).toEqual([
-      { goneBy: here.tab, saved: true },
-      { goneBy: here.tab, saved: false },
-      { goneBy: here.tab, saved: false },
+      { content: "Mine.", saved: true },
+      { content: "Mine.", saved: false },
+      { content: "Theirs.", saved: false },
     ]);
     expect(kept()).toBeUndefined();
     expect(held()).toEqual([]);
-  });
-
-  it("keeps a tab's name over a reload, and gives a duplicate its own", async () => {
-    const load = async () => {
-      vi.resetModules();
-      return (await import("./writeDrafts")).newDraftWriter();
-    };
-    const first = await load();
-    expect((await load()).tab).not.toBe(first.tab);
-    window.sessionStorage.clear();
-    const second = await load();
-    window.dispatchEvent(new Event("pagehide"));
-    // Every module loaded here so far has left its name; the last one wins.
-    const reloaded = await load();
-    expect(reloaded.tab).toBe(second.tab);
-    expect(reloaded.visit).toBeGreaterThanOrEqual(second.visit);
-    expect((await load()).tab).not.toBe(second.tab);
   });
 
   it("puts back an emptied note's draft beside other empty ones", () => {
@@ -582,7 +565,7 @@ describe("two tabs with a draft of the same note (#1006)", () => {
       new StorageEvent("storage", {
         key: noteDraftKey("v", "Plan"),
         oldValue: JSON.stringify(mine),
-        newValue: JSON.stringify({ goneBy: there.tab, saved: false }),
+        newValue: null,
       }),
     );
     stop();

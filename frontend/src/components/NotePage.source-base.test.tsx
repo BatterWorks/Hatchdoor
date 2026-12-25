@@ -1423,23 +1423,29 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
   });
 
   const KEY = "hatchdoor:draft:note-path:v:Plan";
-  /** What this tab hears when another one stores a draft of the note, or does
-   * away with it: the removal says by whom, and whether it was saved. */
-  const otherTabStores = (
-    next: NoteDraft | { goneBy: string; saved: boolean },
-  ) => {
-    const oldValue = window.localStorage.getItem(KEY);
-    const newValue = JSON.stringify(next);
-    if ("goneBy" in next) window.localStorage.removeItem(KEY);
-    else window.localStorage.setItem(KEY, newValue);
-    act(
-      () =>
+  /** What this tab hears when another one stores a draft of the note, or
+   * removes one: first what the removal says, then that it is gone. */
+  const hear = (key: string, next: NoteDraft | { saved: boolean } | null) =>
+    act(() => {
+      const tell = (oldValue: string | null, newValue: string | null) =>
         void window.dispatchEvent(
-          new StorageEvent("storage", { key: KEY, oldValue, newValue }),
-        ),
-    );
-  };
-  const theyDrop = { goneBy: "a third tab", saved: false };
+          new StorageEvent("storage", { key, oldValue, newValue }),
+        );
+      const was = window.localStorage.getItem(key)!;
+      if (next === null || "saved" in next) {
+        window.localStorage.removeItem(key);
+        if (next === null) return tell(was, null);
+        const { content } = JSON.parse(was) as NoteDraft;
+        const removal = JSON.stringify({ content, ...next });
+        tell(was, removal);
+        tell(removal, null);
+      } else {
+        window.localStorage.setItem(key, JSON.stringify(next));
+        tell(was, JSON.stringify(next));
+      }
+    });
+  const otherTabStores = (next: Parameters<typeof hear>[1]) => hear(KEY, next);
+  const theyDrop = { saved: false };
   const theyType = (content: string, tab = "a third tab"): NoteDraft => ({
     ...loadNoteDraft("v", "Plan")!,
     content,
@@ -1473,7 +1479,7 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     press("Source");
     write("Mine.\n");
     await draftPause();
-    otherTabStores({ ...theyDrop, saved: true });
+    otherTabStores({ saved: true });
     expect(loadNoteDraft("v", "Plan")).toBeNull();
     expect(heldTexts()).toEqual([]);
   });
@@ -1497,17 +1503,13 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
   it.each([
     ["another tab throws it away", () => theyDrop, true],
     ["another tab types on in it", () => theyType("Else.\n"), true],
-    ["it is saved", () => ({ ...theyDrop, saved: true }), false],
-    [
-      "its own tab throws it away",
-      () => ({ goneBy: theirWriter.tab, saved: false }),
-      false,
-    ],
+    ["it is saved", () => ({ saved: true }), false],
     [
       "its own tab types on in it",
-      () => theyType("Else.\n", theirWriter.tab),
-      false,
+      () => theyType("Else.\n", "another tab"),
+      true,
     ],
+    ["it is pruned", () => null, true],
   ])(
     "keeps in Settings what it brought back when %s: %#",
     async (_, happens, kept) => {
@@ -1521,23 +1523,39 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     },
   );
 
-  it.each(["saved it", "threw it away"])(
-    "does not write a draft it brought back again once its tab %s",
-    async (did) => {
-      serve();
-      const { router } = open();
-      await editor();
-      otherTabTypes("Theirs.\n");
-      press("Source");
-      expect(source().value).toBe("Theirs.\n");
-      otherTabStores({ goneBy: theirWriter.tab, saved: did === "saved it" });
-      await draftPause();
-      expect(loadNoteDraft("v", "Plan")).toBeNull();
-      await act(() => router.navigate("/"));
-      expect(loadNoteDraft("v", "Plan")).toBeNull();
-      expect(heldTexts()).toEqual([]);
-    },
-  );
+  it("does not write a draft it brought back again once it was saved", async () => {
+    serve();
+    const { router } = open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    expect(source().value).toBe("Theirs.\n");
+    otherTabStores({ saved: true });
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    await act(() => router.navigate("/"));
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual([]);
+  });
+
+  it("keeps what it brought back while it shows it, thrown away elsewhere", async () => {
+    serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    otherTabStores(theyDrop);
+    await draftPause();
+    // Where no page puts it back in the note unasked.
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+    press("Cancel");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await editor();
+    expect(heldTexts()).toEqual([]);
+  });
 
   it("keeps its text when another tab drops the copy in Settings", async () => {
     serve();
@@ -1549,19 +1567,12 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     otherTabTypes("Theirs.\n");
     const [entry] = listHeldDrafts();
     const key = `hatchdoor:heldDraft:${entry.id}`;
-    const oldValue = window.localStorage.getItem(key);
-    window.localStorage.removeItem(key);
-    const hear = (newValue: string | null) =>
-      act(
-        () =>
-          void window.dispatchEvent(
-            new StorageEvent("storage", { key, oldValue, newValue }),
-          ),
-      );
+    const copy = window.localStorage.getItem(key)!;
     // Discarded by the reader, in Settings.
-    hear(null);
+    hear(key, null);
     expect(heldTexts()).toEqual([]);
-    hear(JSON.stringify(theyDrop));
+    window.localStorage.setItem(key, copy);
+    hear(key, theyDrop);
     expect(heldTexts()).toEqual(["Mine.\n"]);
   });
 
