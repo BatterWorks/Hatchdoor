@@ -6509,6 +6509,11 @@ after one failed without a refusal (`writeApi.ts`'s `isRefusedWrite`, any 4xx);
 a refused Source save puts it back, except after a conflict over the same text
 (#1000).
 Text no different from it gets no draft, and Source's Reload latest replaces it.
+A change on disk or a review that finds the text Source shows takes that version
+over in silence (`tookSameText`), unless other text typed in place still waits
+(#1010). `copyGone` is set when `guardDraft` tells that another tab saved the text
+or that the reader discarded the copy or cleared the browser's storage, until a
+draft is written or restored, so a notice promises a copy only while there is one.
 Cancel and leaving drop only a draft of this visit; another tab's stays, and
 moves to the held-draft store when a draft this page writes needs its slot
 (#1006).
@@ -6571,7 +6576,8 @@ Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 typed just before leaving, and typing in a deleted note, #974),
 `NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
 which text gets a draft, #1000, with uploads, tabs and saves that come late,
-#1006, and reads that do, #1008), `App.scope-note-restore.test.tsx` (the open
+#1006, reads that do, #1008, and text another tab saved already, #1010),
+`App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
@@ -6771,7 +6777,9 @@ note at the heading), autosave
 scheduling and save state (#628: the two-second deadline survives callback
 rerenders, pending text retains its base hash, `hasUnsaved()` reports pending
 or refused text synchronously, and `onSaved(result, content, sentAgainst)`
-names the exact text confirmed and the hash it was written against (#695); Saved is withheld while newer typing is pending, and unsaved
+names the exact text confirmed and the hash it was written against (#695);
+the note page sends by `writeApi.ts`'s `saveNoteText`, which reads the note after
+a conflict and counts the save as landed when the note holds that very text, #1010; Saved is withheld while newer typing is pending, and unsaved
 text holds a browser `beforeunload` warning), and attachment acceptance and insertion (#558: `attachmentRejection` takes the upload limit, `null` for unknown, and both editors call `attachmentRejectionAtCurrentLimit`, which checks the extension first and then holds the file to the limit `writeApi.ts`'s `fetchAttachmentMaxBytes` reads). `lib/writeDrafts.ts`'s `HeldDraft`/`listHeldDrafts`/
 `discardHeldDraft`/`collectLegacyHeldDrafts` (#151), with `onDraftHeld` (#974) for a page that must hear of the list changing while it is open, by another tab too (#1006), are the recovery model
 for drafts that predate Vault qualification, consumed by Settings'
@@ -6789,7 +6797,8 @@ it: in the slot when that is free and the
 text was typed in this tab, else in the held-draft store under the page's own
 `writer`. `clearNoteDraft` and `dropMovedCopy` first leave a `Removal` in the
 key, which tells the other tabs whether the text was saved: a saved one is not
-kept, nor one discarded in Settings. A page that restored a draft drops the moved copy of it once, with its own
+kept, nor one discarded in Settings or by clearing the browser's storage, and
+`guardDraft` tells its page of each ("saved", "discarded", #1010). A page that restored a draft drops the moved copy of it once, with its own
 first write.
 The `onHeld` option tells the note page to show the
 Settings notice after both writes succeed, without duplicating the storage

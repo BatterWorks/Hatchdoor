@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 
-import { isRefusedWrite } from "../api/writeApi";
+import { isConflictError, isRefusedWrite } from "../api/writeApi";
 
 /** How long typing inside one unit may pause before the document is flushed. */
 const IDLE_FLUSH_MS = 2000;
@@ -64,9 +64,6 @@ const hashOver = (ended: SaveOutcome | null, hash: string): string | null =>
   ended?.ok && ended.wroteOver.includes(hash)
     ? (ended.result?.content_hash ?? null)
     : null;
-
-const isConflict = (error: unknown) =>
-  error instanceof Error && error.name === "ConflictError";
 
 /** One attempt to put the whole document, against the hash it is an edit of. */
 export type Sender = (
@@ -271,7 +268,7 @@ export function useNoteAutosave({
       }
       if (
         ended &&
-        isConflict(ended.error) &&
+        isConflictError(ended.error) &&
         hashRef.current === ended.sentAgainst &&
         next === ended.content
       ) {
@@ -381,7 +378,7 @@ export function useNoteAutosave({
             // on from that one rather than from a hash the vault has moved
             // past. Had the failed one landed after all, the hash check
             // refuses the next send rather than overwrite it (#807).
-            if (!landed?.ok || isConflict(error)) {
+            if (!landed?.ok || isConflictError(error)) {
               landed = {
                 ok: false,
                 error,
@@ -399,7 +396,7 @@ export function useNoteAutosave({
             }
             stoppedRef.current = true;
             queuedRef.current = null;
-            setStatus(isConflict(error) ? "conflict" : "error");
+            setStatus(isConflictError(error) ? "conflict" : "error");
             return;
           }
 

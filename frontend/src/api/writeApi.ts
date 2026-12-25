@@ -1,7 +1,10 @@
+import { isSameText } from "../lib/writeDrafts";
 import { apiFetch } from "./api";
+import { readJson } from "./apiError";
 import type {
   AttachmentOutcome,
   VaultId,
+  VaultQualifiedNote,
   WriteCapabilities,
   WriteOutcome,
 } from "../types";
@@ -120,6 +123,11 @@ export function isNoteNotFoundError(error: unknown): boolean {
   );
 }
 
+/** The note changed since the version the write was made against. */
+export function isConflictError(error: unknown): boolean {
+  return error instanceof Error && error.name === "ConflictError";
+}
+
 /** The server answered that it would not make this write, so nothing was
  * written. A failure on its side, or no answer at all, leaves that open. */
 export function isRefusedWrite(error: unknown): boolean {
@@ -197,7 +205,7 @@ function vaultNotesUrl(vaultId: VaultId): string {
   return `/api/v1/vaults/${encodeURIComponent(vaultId)}/notes`;
 }
 
-function vaultNoteUrl(vaultId: VaultId, slug: string): string {
+export function vaultNoteUrl(vaultId: VaultId, slug: string): string {
   return `${vaultNotesUrl(vaultId)}/${encodeURIComponent(slug)}`;
 }
 
@@ -315,6 +323,58 @@ export function updateNote(
         : { expected_relative_path: options.expectedRelativePath }),
     }),
   });
+}
+
+/** `updateNote`, where a refusal because the note changed counts as saved when
+ * the note now holds this very text: another tab saved it, or an earlier send
+ * landed with its answer lost (#1010). The outcome names that version, which
+ * the next save goes against. */
+export async function saveNoteText(
+  vaultId: VaultId,
+  slug: string,
+  content: string,
+  expectedContentHash: string,
+  options: UpdateNoteOptions & { expectedRelativePath: string | undefined },
+): Promise<WriteOutcome> {
+  try {
+    return await updateNote(
+      vaultId,
+      slug,
+      content,
+      expectedContentHash,
+      options,
+    );
+  } catch (error) {
+    if (!isConflictError(error)) {
+      throw error;
+    }
+    const disk = await readJson<VaultQualifiedNote>(
+      vaultNoteUrl(vaultId, slug),
+      "Failed loading note",
+    ).then(
+      (read) => read.note,
+      () => null,
+    );
+    if (
+      !disk ||
+      disk.relative_path !== options.expectedRelativePath ||
+      !isSameText(content, disk.content)
+    ) {
+      throw error;
+    }
+    return {
+      vault_id: vaultId,
+      ok: true,
+      slug: disk.slug,
+      relative_path: disk.relative_path,
+      content_hash: disk.content_hash,
+      quality_warnings: [],
+      rewritten_notes: 0,
+      moved_assets: 0,
+      trashed_path: null,
+      layer: disk.layer,
+    };
+  }
 }
 
 export function renameNote(
