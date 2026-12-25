@@ -3935,26 +3935,32 @@ which compares the index with the commit entry by entry, because libgit2's diff
 leaves out a new file marked `assume-unchanged`. A path announced with `git add
 -N` has nothing staged and gives way to the committed version. An index write
 waits up to two seconds for another Git process's lock and then starts from what
-that process wrote (#894). A commit is built in the repository's shared index, in
-memory, and no status read reloads it from disk meanwhile, so a path another
-process stages during a turn is not in the commit (#896). Just before a commit
-or a fast-forward moves `HEAD`, the file `HATCHDOOR_INDEX_BASE` in the
-repository's own Git folder notes the tree the index is level with, and it goes
-once the index on disk has followed (a merge writes the index before it
-commits). It stays when the index could not be written or the process died.
-Opening the repository for a turn then brings up every path that still equals
-that tree (`catch_up_index`). Any other difference from `HEAD` is an operator's
-staging, so staging a path's old version again while the file is there is
-undone. `catch_up_index` does not wait for a lock. It brings the index up in
-memory all the same, so what was left behind never reads as a local change. A
-turn that commits beside a lock that stays reports a failure, and the next one
-pushes the commit. A turn with remote changes to take in waits up to two seconds
-for the lock (`wait_to_integrate`), opens the repository again since the other
-process may have changed anything, and stops before it touches a file when the
-lock stays. When a lock arrives while a fast-forward writes its files, which
-libgit2 finds out at the end, the branch moves all the same and the index
-follows later (#896). Both
-modes stage a changed path through `stage_path`, which goes by what is on disk at the path itself: an ordinary folder there means
+that process wrote (#894), but for the reset that undoes a conflicted merge. A
+commit is built in the repository's shared index, in memory, and no status read
+reloads it from disk meanwhile, so a path another process stages during a turn
+is not in the commit (#896). Just before a commit or a fast-forward moves
+`HEAD`, the file `HATCHDOOR_INDEX_BASE` in the repository's own Git folder
+notes the tree the index is level with, and it goes once the index on disk has
+followed (a merge writes the index before it commits). It stays when the index
+could not be written, or the process died after `HEAD` moved. A process that
+dies while a fast-forward still writes files leaves those reading as local
+changes. Opening the repository for a turn then brings up every path that still
+equals that tree (`catch_up_index`). Any other difference from `HEAD` is an
+operator's staging, so staging a path's old version again while the file is
+there is undone. `catch_up_index` does not wait for a lock. It brings the index
+up in memory all the same, so what was left behind never reads as a local
+change. A turn that commits beside a lock that stays reports a failure, and the
+next one with nothing to commit or take in pushes the commit. After a download
+the repository is opened and checked again (`reopen_after_fetch`), since an
+operator may have changed anything meanwhile, their own merge included. With
+remote changes to take in, that waits up to two seconds for a lock first, and
+stops before it touches a file when the lock stays. A lock that first arrives
+between that and a merge stops the sync too, with nothing touched. A
+fast-forward checks that the branch can move before it writes a file. When a
+lock arrives while it writes, which libgit2 finds out at the end, the branch
+moves all the same and the index follows later (#896). Both
+modes stage a changed path through `stage_path`, which goes by what is on disk
+at the path itself: an ordinary folder there means
 the tracked file is gone, a symbolic link is committed as a link whatever it
 leads to, a named pipe counts as nothing, and a file reached only through a link
 above the path is not there, so nothing outside the Vault is read in. A merge

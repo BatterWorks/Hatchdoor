@@ -234,7 +234,7 @@ pub fn bring_back_vault_folder(config: &ManagedSyncConfig) -> Result<(), Managed
     managed_remote_name(&repository, config)?;
     changes_around_missing_folder(&repository, config)?.refuse_all()?;
     fetch(&repository, config)?;
-    let repository = wait_to_integrate(&repository, config)?.unwrap_or(repository);
+    let repository = reopen_after_fetch(&repository, config)?;
     changes_around_missing_folder(&repository, config)?.refuse_all()?;
 
     let relation = graph(&repository, config)?;
@@ -425,8 +425,7 @@ fn synchronize_pull_only(
 ) -> Result<ManagedSyncOutcome, ManagedSyncError> {
     reject_dirty_worktree(repository)?;
     fetch(repository, config)?;
-    let reopened = wait_to_integrate(repository, config)?;
-    let repository = reopened.as_ref().unwrap_or(repository);
+    let repository = &reopen_after_fetch(repository, config)?;
     reject_dirty_worktree(repository)?;
 
     let relation = graph(repository, config)?;
@@ -468,8 +467,7 @@ where
 
     for attempt in 0..MAX_PUSH_RACE_ATTEMPTS {
         fetch(repository, config)?;
-        let reopened = wait_to_integrate(repository, config)?;
-        let repository = reopened.as_ref().unwrap_or(repository);
+        let repository = &reopen_after_fetch(repository, config)?;
         let prepared = prepare_two_way_worktree(repository, config, ledger)?;
         committed |= prepared.committed;
         let relation = graph(repository, config)?;
@@ -1066,21 +1064,34 @@ fn graph(
     })
 }
 
-/// With changes of the remote's to take in, wait for another Git process to let
-/// go of the index, before the turn looks at anything it goes by: that process
-/// may have committed, staged, switched branches or begun a merge, so after a
-/// wait the checkout is opened and proven again, and returned. One that does not
-/// let go stops the turn here, with every file as it was (#896).
-fn wait_to_integrate(
+/// Open the checkout and prove it again. The download is the longest part of a
+/// turn, and an operator may have committed, staged, switched branches or begun
+/// a merge meanwhile. With changes of the remote's to take in, this first waits
+/// for another Git process to let go of the index. One that does not let go stops
+/// the turn here, with every file as it was (#896).
+fn reopen_after_fetch(
     repository: &Repository,
     config: &ManagedSyncConfig,
-) -> Result<Option<Repository>, ManagedSyncError> {
-    if graph(repository, config)?.behind == 0
-        || !wait_for_index(repository).map_err(|_| ManagedSyncError::Validation)?
-    {
-        return Ok(None);
+) -> Result<Repository, ManagedSyncError> {
+    if graph(repository, config)?.behind > 0 {
+        wait_for_index(repository).map_err(|_| ManagedSyncError::Validation)?;
     }
-    open_repository(config).map(Some)
+    open_repository(config)
+}
+
+/// Whether nothing stops the branch from moving on from `expected`: no other
+/// process holds it, and it is checked out and still there. Asked before a
+/// checkout, since a branch that cannot follow leaves the files it wrote behind
+/// as local changes (#896).
+fn branch_can_move(
+    repository: &Repository,
+    reference: &str,
+    expected: git2::Oid,
+) -> Result<bool, git2::Error> {
+    let mut branch = repository.transaction()?;
+    branch.lock_ref(reference)?;
+    let head = repository.head()?;
+    Ok(head.name_bytes() == reference.as_bytes() && head.target() == Some(expected))
 }
 
 /// Take in the remote's changes, by fast-forward or by merge, around what an
@@ -1127,8 +1138,8 @@ fn take_out_staging(repository: &Repository) -> Result<Staging, git2::Error> {
 /// Put back on disk what [`take_out_staging`] took out. A path the remote
 /// changed too keeps its staged version: that one exists nowhere else, and the
 /// remote's is in `HEAD`. A path only announced with `git add -N` has no such
-/// version, and gives way to what the remote put there. So does what another
-/// process staged at the same path meanwhile, which is newer (#896).
+/// version, and gives way to what the remote put there. What another process
+/// staged at a path meanwhile is newer, and is kept instead (#896).
 ///
 /// A merge left open for a person to finish keeps its own index, where a staged
 /// entry would settle a conflict.
@@ -1172,6 +1183,9 @@ fn fast_forward(
     let local = tree_of(relation.local_oid)?;
     let remote = tree_of(relation.remote_oid)?;
     reject_unsafe_checkout(repository, &remote)?;
+    if !branch_can_move(repository, &reference, relation.local_oid).unwrap_or(false) {
+        return Err(ManagedSyncError::Validation);
+    }
     note_index_base(repository, Some(&local));
     let index_written = index_written(repository.checkout_tree(
         remote.as_object(),
@@ -1894,6 +1908,8 @@ fn abort_merge(
     } else {
         ResetType::Hard
     };
+    // Worth the wait although the checks above came before it: a merge left open
+    // stops every later turn.
     while_locked(|| repository.reset(local.as_object(), reset_type, None))
         .map_err(|_| unfinished_operation_error(repository))?;
     if !marked.is_empty() {
@@ -4658,6 +4674,61 @@ mod tests {
             assert!(checkout.index().expect("index").has_conflicts());
             assert_ne!(file_at_head(&checkout, "vault/Home.md"), "<<<<<<< ours\n");
         }
+    }
+
+    /// #896: an operator's merge can begin and stop while the turn downloads, and
+    /// hold the index at no moment the turn looks.
+    #[test]
+    fn a_merge_an_operator_began_during_the_download_is_left_to_them() {
+        for remote_moves in [true, false] {
+            let (root, config) = fixture(ManagedSyncMode::TwoWay);
+            if remote_moves {
+                remote_commit(root.path(), "vault/Other.md", "remote\n", "remote note");
+            }
+            let checkout = open_validated_repository(&config).expect("checkout");
+            prepare_two_way_worktree(&checkout, &config, &WriteLedger::new()).expect("clean");
+            fetch(&checkout, &config).expect("fetch");
+            hold_index(&config, 0, leave_a_conflict)
+                .join()
+                .expect("the operator's merge");
+
+            let error = reopen_after_fetch(&checkout, &config).map(|_| ());
+
+            assert!(matches!(
+                error,
+                Err(ManagedSyncError::OperationInProgress { .. })
+            ));
+        }
+    }
+
+    /// #896: a fast-forward that could not move the branch would leave the
+    /// remote's files behind as changes made by hand, and one that starts from a
+    /// commit the branch has left would put old text back over a newer commit.
+    #[test]
+    fn a_fast_forward_writes_nothing_when_the_branch_is_held_or_moved() {
+        for mode in [ManagedSyncMode::PullOnly, ManagedSyncMode::TwoWay] {
+            let (root, config) = fixture(mode);
+            remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
+            let held = config.repository_path.join(".git/refs/heads/master.lock");
+            std::fs::write(&held, "").expect("hold the branch");
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect_err("held");
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
+            std::fs::remove_file(&held).expect("let go of the branch");
+            synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
+            assert_eq!(file_at_head(&checkout, "vault/Home.md"), "remote\n");
+        }
+
+        let (root, config) = fixture(ManagedSyncMode::TwoWay);
+        remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
+        let checkout = open_validated_repository(&config).expect("checkout");
+        fetch(&checkout, &config).expect("fetch");
+        let relation = graph(&checkout, &config).expect("graph");
+        commit(&checkout, "vault/Mine.md", "mine\n", "an operator's commit");
+        let head = local_head(&config);
+        integrate(&checkout, &config, &relation).expect_err("the branch moved");
+        assert_eq!(local_head(&config), head);
+        assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
     }
 
     /// #896: libgit2 writes the index last in a checkout, so a lock can arrive

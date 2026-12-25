@@ -768,8 +768,8 @@ pub(super) fn update_index(
 
 /// Try `operation` again for up to two seconds while another Git process holds
 /// the index. An editor's `git status` locks it for an instant right after files
-/// change. That process may have changed anything meanwhile, so `operation` must
-/// not go by what was read before.
+/// change. That process may have changed anything meanwhile, so `operation` reads
+/// again whatever it goes by.
 pub(super) fn while_locked(
     mut operation: impl FnMut() -> Result<(), git2::Error>,
 ) -> Result<(), git2::Error> {
@@ -785,23 +785,20 @@ pub(super) fn while_locked(
     }
 }
 
-/// Wait up to two seconds for another Git process to let go of the index, and
-/// return whether there was one. An error when it still holds it.
-pub(super) fn wait_for_index(repo: &Repository) -> Result<bool, git2::Error> {
+/// Wait up to two seconds for another Git process to let go of the index. An
+/// error when it still holds it.
+pub(super) fn wait_for_index(repo: &Repository) -> Result<(), git2::Error> {
     let lock = repo.path().join("index.lock");
-    let mut waited = false;
     while_locked(|| {
         if !lock.exists() {
             return Ok(());
         }
-        waited = true;
         Err(git2::Error::new(
             git2::ErrorCode::Locked,
             git2::ErrorClass::Index,
             "another Git process holds the index",
         ))
-    })?;
-    Ok(waited)
+    })
 }
 
 /// Whether libgit2 stopped at an index another process holds.
@@ -811,8 +808,8 @@ pub(super) fn is_locked(error: &git2::Error) -> bool {
 
 /// Names the tree the index on disk was last brought up to, from just before a
 /// turn moves `HEAD` until the index has followed. It stays when the index could
-/// not be written, or the process died in between, and then tells what Hatchdoor
-/// left behind from what an operator staged (#896). A file beside the index, in
+/// not be written, or the process died after `HEAD` moved, and then tells what
+/// Hatchdoor left behind from what an operator staged (#896). A file beside the index, in
 /// the Git folder a linked worktree has of its own. Not a reference: libgit2
 /// cannot delete one there.
 const INDEX_BASE: &str = "HATCHDOOR_INDEX_BASE";
@@ -876,7 +873,14 @@ pub(super) fn catch_up_index(repo: &Repository) -> Result<(), git2::Error> {
         }
         Err(error) => return Err(error),
     };
-    if head.id() == base.id() {
+    let since = staging(&index, Some(&base))?;
+    if staging(&index, Some(&head))?
+        .keys()
+        .all(|path| since.contains_key(path))
+    {
+        // Level by now, as after an operator's own `git reset`: nothing in it is
+        // still as it was before that turn. What a turn leaves behind from here
+        // on is behind `HEAD`.
         forget_index_base(repo);
         return Ok(());
     }
@@ -1887,8 +1891,45 @@ mod tests {
         fs::remove_file(git_dir.join("index.lock")).expect("let go of the index");
         assert!(turn("four").expect("the next turn").committed);
 
-        assert_eq!(left_staged(&linked), [PathBuf::new(); 0]);
+        assert_eq!(left_staged(&linked), Vec::<PathBuf>::new());
         assert!(!git_dir.join(INDEX_BASE).exists());
+    }
+
+    /// #896: an operator's `git reset` brings the index level too. What a later
+    /// turn leaves behind is then behind that, not behind the turn before.
+    #[test]
+    fn a_second_lock_after_an_operators_reset_leaves_nothing_staged() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        fs::write(root.path().join("note.md"), "zero").expect("note");
+        commit_all(&repo, "initial commit");
+        let mut config = base_config(root.path());
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+        let lock = repo.path().join("index.lock");
+        let turn = |text: &str| {
+            fs::write(root.path().join("note.md"), text).expect("edit");
+            commit_local(&config, &[], |_| "local Vault history".to_string())
+        };
+        for text in ["one", "two"] {
+            fs::write(&lock, "").expect("lock the index");
+            turn(text).expect_err("the index cannot be written");
+            fs::remove_file(&lock).expect("let go of the index");
+            if text == "one" {
+                let operator = Repository::open(root.path()).expect("another process");
+                let head = operator
+                    .head()
+                    .expect("head")
+                    .peel(git2::ObjectType::Commit);
+                operator
+                    .reset(&head.expect("commit"), git2::ResetType::Mixed, None)
+                    .expect("git reset");
+            }
+        }
+
+        turn("three").expect("the next turn");
+
+        assert_eq!(left_staged(root.path()), Vec::<PathBuf>::new());
     }
 
     /// #896: a power loss can cut the file short that says where the index is.
@@ -1907,7 +1948,7 @@ mod tests {
         let outcome = commit_local(&config, &[], |_| "local Vault history".to_string());
 
         assert!(outcome.expect("a turn").committed);
-        assert_eq!(left_staged(root.path()), [PathBuf::new(); 0]);
+        assert_eq!(left_staged(root.path()), Vec::<PathBuf>::new());
         assert!(!repo.path().join(INDEX_BASE).exists());
     }
 
