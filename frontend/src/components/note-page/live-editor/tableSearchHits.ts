@@ -83,7 +83,10 @@ function rangesDrawnFor(
   to: number,
 ): Array<{ source: HTMLElement; ranges: Range[] }> {
   return cellsIn(row).flatMap(({ textFrom, text }, column) => {
-    const source = tr.children[column]?.querySelector<HTMLElement>(CELL_SOURCE);
+    // A cell the header has no column for is not there, or hidden.
+    const source = tr.children[column]?.querySelector<HTMLElement>(
+      `:not([hidden]) > ${CELL_SOURCE}`,
+    );
     if (!source || from >= textFrom + text.length || to <= textFrom) {
       return [];
     }
@@ -182,50 +185,55 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
 
 type MarkedHit = SearchHit & { name: HitName };
 
-/** The find bar's matches in a stretch of the note, while it is open. The one
- * it is on is the one it has selected, as in CodeMirror's own marks. */
-function findBarHits(
-  state: EditorState,
-  from: number,
-  to: number,
-): MarkedHit[] {
+/** The find bar's matches in a stretch of the note: the selected ones, one of
+ * which it is on, and the others while it is open. Closed, it still steps with
+ * `F3`. */
+function findBarHits(state: EditorState, from: number, to: number) {
   const query = getSearchQuery(state);
-  if (!searchPanelOpen(state) || !query.valid) {
-    return [];
+  if (!query.valid) {
+    return { selected: [], others: [] };
   }
-  const hits: MarkedHit[] = [];
-  const cursor = query.getCursor(state, from, to);
-  for (let next = cursor.next(); !next.done; next = cursor.next()) {
-    const hit = next.value;
-    // A regular expression can match nothing at all.
-    if (hit.to > hit.from) {
-      const isSelected = state.selection.ranges.some(
-        (range) => range.from === hit.from && range.to === hit.to,
-      );
-      hits.push({
-        from: hit.from,
-        to: hit.to,
-        name: isSelected ? ACTIVE_HIT : HIT,
-      });
+  const matchesIn = (from: number, to: number) => {
+    const matches: SearchHit[] = [];
+    const cursor = query.getCursor(state, from, to);
+    for (let next = cursor.next(); !next.done; next = cursor.next()) {
+      const { from, to } = next.value;
+      // A regular expression can match nothing at all.
+      if (to > from) {
+        matches.push({ from, to });
+      }
     }
-  }
-  return hits;
+    return matches;
+  };
+  const isSame = (a: SearchHit, b: SearchHit) =>
+    a.from === b.from && a.to === b.to;
+  // Asked of each by itself: going back, the bar may be on a match that
+  // overlaps the one found from the start.
+  const selected = state.selection.ranges.filter(
+    (range) =>
+      range.from < to &&
+      range.to > from &&
+      matchesIn(range.from, range.to).some((match) => isSame(match, range)),
+  );
+  const others = searchPanelOpen(state)
+    ? matchesIn(from, to).filter(
+        (match) => !selected.some((range) => isSame(match, range)),
+      )
+    : [];
+  const named = (hits: readonly SearchHit[], name: HitName) =>
+    hits.map<MarkedHit>(({ from, to }) => ({ from, to, name }));
+  return { selected: named(selected, ACTIVE_HIT), others: named(others, HIT) };
 }
 
 /** Whether the find bar may have other matches after an update. */
-function findBarChanged({
-  startState,
-  state,
-  docChanged,
-  selectionSet,
-}: ViewUpdate): boolean {
-  const isOpen = searchPanelOpen(state);
+function findBarChanged(update: ViewUpdate): boolean {
+  const { startState, state } = update;
+  const query = getSearchQuery(state);
+  const before = getSearchQuery(startState);
   return (
-    isOpen !== searchPanelOpen(startState) ||
-    (isOpen &&
-      (docChanged ||
-        selectionSet ||
-        !getSearchQuery(state).eq(getSearchQuery(startState))))
+    !query.eq(before) ||
+    searchPanelOpen(state) !== searchPanelOpen(startState) ||
+    (query.valid && (update.docChanged || update.selectionSet))
   );
 }
 
@@ -290,21 +298,24 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
         return;
       }
       const { hits, current } = currentSearch(state);
-      const searched = hits.map<MarkedHit>(({ from, to }, index) => ({
+      const searchHits = hits.map<MarkedHit>(({ from, to }, index) => ({
         from,
         to,
         name: index === current ? ACTIVE_HIT : HIT,
       }));
-      if (searched.length === 0 && !searchPanelOpen(state)) {
+      const isFinding = getSearchQuery(state).valid;
+      if (searchHits.length === 0 && !isFinding) {
         return;
       }
       for (const { table, rows } of drawnTables(this.view)) {
-        this.paintRows(rows, searched);
-        this.paintRows(rows, findBarHits(state, table.from, table.to));
+        const { selected, others } = findBarHits(state, table.from, table.to);
+        [searchHits, others, selected].forEach((marked) =>
+          this.paintRows(rows, marked),
+        );
       }
     };
 
-    /** Mark what a table's rows draw for `hits`. Both are in the note's order. */
+    /** Mark what a table's rows draw for `hits`. They are in the note's order. */
     paintRows(rows: DrawnTable["rows"], hits: MarkedHit[]) {
       let next = 0;
       for (const { from, text, tr } of rows) {

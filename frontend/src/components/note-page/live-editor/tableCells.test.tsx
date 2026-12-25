@@ -587,6 +587,40 @@ describe("a table in a quote, a list or after spaces (#981)", () => {
     });
   });
 
+  it.each([
+    ["", "> |  | r |", "", 0],
+    ["- ", "> | - | r |", "- ", 2],
+    ["> 5", "> | > 5 | r |", "> 5", 3],
+  ])(
+    "keeps the caret when %j needs a pipe in front of the header",
+    async (typed, header, shown, at) => {
+      const { cell, text } = await mount("> q | r\n> ---|---\n> s | t\n");
+      const old = cell(0);
+      // jsdom gives focus to an editable element only with a tab index, and the
+      // cell drawn in its place has none.
+      const { focus } = HTMLElement.prototype;
+      const focusing = vi
+        .spyOn(HTMLElement.prototype, "focus")
+        .mockImplementation(function (this: HTMLElement) {
+          this.tabIndex = 0;
+          focus.call(this);
+        });
+      await act(async () => {
+        old.focus();
+        old.textContent = typed;
+        window.getSelection()!.selectAllChildren(old);
+        window.getSelection()!.collapseToEnd();
+        fireEvent.input(old);
+      });
+      expect(text()).toBe(`${header}\n> ---|---\n> s | t\n`);
+      expect(old.isConnected).toBe(false);
+      expect(cell(0).textContent).toBe(shown);
+      expect(document.activeElement).toBe(cell(0));
+      expect(caretIn(cell(0))).toBe(at);
+      focusing.mockRestore();
+    },
+  );
+
   it("goes from cell to cell and back", async () => {
     const { cell } = await mount(marked("- ", "  ", PLAIN));
     // jsdom gives focus to an editable element only with a tab index.

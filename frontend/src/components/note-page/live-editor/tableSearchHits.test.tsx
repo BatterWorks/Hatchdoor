@@ -261,6 +261,9 @@ describe("stepping to a match in a table (#971)", () => {
     pane.getBoundingClientRect = () => new DOMRect(0, 0, 300, PANE_HEIGHT);
     const rectOf = (node: Node, from: number, to: number) => {
       const element = node instanceof Element ? node : node.parentElement!;
+      if (element.closest("[hidden]")) {
+        return new DOMRect();
+      }
       const tr = element.closest("tr");
       const wrap = element.closest<HTMLElement>(".cm-atomic-table");
       if (!tr || !wrap) {
@@ -349,6 +352,14 @@ describe("stepping to a match in a table (#971)", () => {
     const value = rows({ 5: "quokka", 110: "quokka" });
     const first = await step(value, 0);
     expect(first.top).toBe(first.middleOf(5));
+  });
+
+  it("shows the row for a cell a quoted table has no column for", async () => {
+    const quoted = rows({ 50: "row | quokka" }).replace(/^\|/gm, "> |");
+    const { top, middleOf } = await step(quoted, 0, async () => {
+      await act(frames);
+    });
+    expect(top).toBe(middleOf(50));
   });
 
   it("goes on to one much further down", async () => {
@@ -458,7 +469,7 @@ describe("stepping to a match in a table (#971)", () => {
     it.each([
       ["the dashes", "| a |\n| - |\n| b |\n", "-", 0],
       ["a list's number", "1. | a |\n   | - |\n   | b |\n", "1", 0],
-      ["a quote's mark", "> | a |\n> | - |\n> | b |\n", "\n> | b", 0],
+      ["a quote's mark", "> | a |\n> | - |\n> | b |\n", "> | b", 1],
     ])("shows the row by %s", async (_name, written, search, row) => {
       const { top, middleOf } = await inPane(written, "", async (view) => {
         await find(view, { search, literal: true });
@@ -499,6 +510,29 @@ describe("the find bar's matches in a table (#981)", () => {
       closeSearchPanel(view);
     });
     expect([...others(), ...current()]).toEqual([]);
+  });
+
+  it("marks the match it is on with the bar closed", async () => {
+    const { view } = await mount(TABLE, "");
+    await find(view, { search: "quokka" });
+    await act(async () => {
+      closeSearchPanel(view);
+      findNext(view);
+      findNext(view);
+    });
+    expect(current()).toEqual(["Quokka"]);
+    expect(others()).toEqual([]);
+  });
+
+  it("marks a match that overlaps another", async () => {
+    const { view } = await mount("| a |\n| - |\n| xxx |\n\nEnd.", "");
+    await find(view, { search: "xx" });
+    await act(async () => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+      findPrevious(view);
+    });
+    const [range] = CSS.highlights.get("table-search-hit-active")!;
+    expect([(range as Range).startOffset, range.endOffset]).toEqual([1, 3]);
   });
 
   it("replaces only the match", async () => {

@@ -18,7 +18,7 @@
 // Its menu writes the whole table too, for a row or a column that comes in or
 // goes, and so do Tab and Enter in the last cell. Both are answered here
 // first, with the change to the lines they are about (`menuChange`,
-// `addedRow`, #971).
+// `rowInsertion`, #971).
 //
 // In a quote or a list, or after a few spaces, the widget does not find the
 // table to change, and takes the mark in front of a row for a cell of its own.
@@ -481,17 +481,24 @@ type MenuAction = {
   at: number;
 };
 
+/** Where a cell is: its table in the note, and its row, the header being 0,
+ * and column there. */
+type Place = { table: SyntaxNode; rows: Row[]; row: number; column: number };
+
 /** An empty row put in as row `at`, the header being 0. It starts as the line
  * above it does, which is never the header's: that one has the list's mark. */
-function addedRow(doc: Text, table: SyntaxNode, at: number): ChangeSpec | null {
-  const rows = rowsOf(doc, table);
+function rowInsertion(
+  doc: Text,
+  { table, rows }: Place,
+  at: number,
+): ChangeSpec | null {
   // Below the header comes the delimiter row, which is no row of the table.
   const above = at === 1 ? delimiterOf(doc, table) : rows[at - 1];
-  const cells = "  |".repeat(cellsIn(rows[0].text).length);
+  const blanks = "  |".repeat(cellsIn(rows[0].text).length);
   return (
     above && {
       from: above.from + above.text.length,
-      insert: `\n${above.mark}|${cells}`,
+      insert: `\n${above.mark}|${blanks}`,
     }
   );
 }
@@ -500,13 +507,13 @@ function addedRow(doc: Text, table: SyntaxNode, at: number): ChangeSpec | null {
  * none that leaves the other cells as they were. */
 function menuChange(
   doc: Text,
-  table: SyntaxNode,
+  place: Place,
   { of, adds, at }: MenuAction,
 ): ChangeSpec | null {
-  const rows = rowsOf(doc, table);
+  const { table, rows } = place;
   if (of === "row") {
     if (adds) {
-      return addedRow(doc, table, at);
+      return rowInsertion(doc, place, at);
     }
     const line = doc.lineAt(rows[at].from);
     return { from: line.from - 1, to: line.to };
@@ -727,7 +734,7 @@ class CellWriter {
     const { of, adds, after } = action;
     const at = (of === "column" ? place.column : place.row) + after;
     const { doc } = this.view.state;
-    const changes = menuChange(doc, place.table, { of, adds, at });
+    const changes = menuChange(doc, place, { of, adds, at });
     if (!changes) {
       // Left to the widget, which keeps the last column, and has a way of its
       // own to write what cannot be written here.
@@ -771,22 +778,26 @@ class CellWriter {
   /** Add a row under the last one, and go to its first cell. */
   addRow(source: HTMLElement) {
     const place = this.placeOf(source.parentElement);
-    const { doc } = this.view.state;
     const changes =
-      place && addedRow(doc, place.table, rowsOf(doc, place.table).length);
+      place && rowInsertion(this.view.state.doc, place, place.rows.length);
     if (!changes) {
       return;
     }
     this.view.dispatch({ changes, userEvent: "input" });
-    this.catchUp();
-    const drawn = drawnTables(this.view).find(
-      ({ table }) => table.from === place.table.from,
-    );
-    const cell =
-      drawn?.rows[drawn.rows.length - 1].tr.querySelector(CELL_SOURCE);
-    if (cell instanceof HTMLElement) {
+    const cell = this.redrawn({ ...place, row: place.rows.length, column: 0 });
+    if (cell) {
       enterCell(cell);
     }
+  }
+
+  /** The cell at a place, once the widget has built its table anew. */
+  redrawn({ table: { from }, row, column }: Place): HTMLElement | null {
+    this.catchUp();
+    const drawn = drawnTables(this.view).find(
+      ({ table }) => table.from === from,
+    );
+    const cell = drawn?.rows[row]?.tr.children[column];
+    return cell?.querySelector<HTMLElement>(CELL_SOURCE) ?? null;
   }
 
   /** Write what a cell shows into the note, and draw it from there. */
@@ -797,7 +808,7 @@ class CellWriter {
       return;
     }
     const { column } = place;
-    const row = rowsOf(this.view.state.doc, place.table)[place.row];
+    const row = place.rows[place.row];
     const old = textsIn(row.text)[column] ?? "";
     if (cell.dataset.raw !== old) {
       // The note changed under a word being composed. It is not the cell the
@@ -834,6 +845,7 @@ class CellWriter {
     // An insertion at the very start of the table falls outside its widget,
     // which is then built anew without the caret. A replacement does not.
     const tail = head === 0 ? Math.min(same, row.text.length - 1) : same;
+    const caret = source === document.activeElement ? caretIn(source) : null;
     this.view.dispatch({
       changes: {
         from: row.from + head,
@@ -843,13 +855,22 @@ class CellWriter {
       userEvent: "input.type",
       annotations: cellWrite.of(true),
     });
+    // A pipe put in after a quote's or a list's mark is one more cell to the
+    // widget, which then builds the table anew, without the caret.
+    if (caret !== null && !source.isConnected) {
+      const again = this.redrawn(place);
+      if (again) {
+        if (this.loose.has(source)) {
+          again.textContent = source.textContent;
+          this.loose.add(again);
+        }
+        again.focus();
+        putCaret(again, caret);
+      }
+    }
   }
 
-  /** Where a cell is: its table in the note, and its row, the header being 0,
-   * and column there. */
-  placeOf(
-    cell: HTMLElement | null,
-  ): { table: SyntaxNode; row: number; column: number } | null {
+  placeOf(cell: HTMLElement | null): Place | null {
     const wrap = cell?.closest<HTMLElement>(".cm-atomic-table");
     const tr = cell?.closest("tr");
     if (!cell || !wrap || !tr || !this.view.contentDOM.contains(wrap)) {
@@ -861,8 +882,9 @@ class CellWriter {
     const tree = ensureSyntaxTree(state, state.doc.lineAt(pos).to, 1000);
     const table = tableAt(state, pos, tree ?? undefined);
     const row = [...wrap.querySelectorAll("tr")].indexOf(tr);
-    return table && row < rowsOf(state.doc, table).length
-      ? { table, row, column: [...tr.children].indexOf(cell) }
+    const rows = table ? rowsOf(state.doc, table) : [];
+    return table && row < rows.length
+      ? { table, rows, row, column: [...tr.children].indexOf(cell) }
       : null;
   }
 

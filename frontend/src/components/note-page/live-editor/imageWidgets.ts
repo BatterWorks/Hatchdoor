@@ -25,6 +25,8 @@ import {
   type DecorationSet,
 } from "@codemirror/view";
 
+import type { SyntaxNode } from "@lezer/common";
+
 import type { NoteLinkRef } from "../missingLinks";
 import { treeGrew, treeSoFar } from "./focusState";
 
@@ -49,7 +51,26 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#].*)?$/i;
 export function isImageTarget(target: string): boolean {
   return IMAGE_FILE.test(target);
 }
-export const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+
+/** What an `Image` of the Markdown parser names, read with `written`. `null`
+ * for one by reference, and for brackets that are no picture. */
+export function readMarkdownImage(
+  image: SyntaxNode,
+  written: (from: number, to: number) => string,
+): { path: string; alt: string } | null {
+  // The parser's own idea of the destination, so `<my photo.png>` and
+  // `photo (1).png` are read whole. An address in the alt text is a `URL`
+  // too, and comes first.
+  const url = image.getChildren("URL").pop();
+  const [open, close] = image.getChildren("LinkMark");
+  return url && open && close && url.from > close.from
+    ? {
+        path: written(url.from, url.to).replace(/^<(.*)>$/, "$1"),
+        alt: written(open.to, close.from),
+      }
+    : null;
+}
 
 class ImageWidget extends WidgetType {
   readonly src: string;
@@ -94,17 +115,14 @@ function imagesIn(state: EditorState, resolve: ResolveAssetSrc): DecorationSet {
       if (node.name !== "Image") {
         return;
       }
-      // The parser's own idea of the destination, so `<my photo.png>` and
-      // `photo (1).png` are read whole. An address in the alt text is a `URL`
-      // too, and comes first.
-      const url = node.node.getChildren("URL").pop();
-      const [open, close] = node.node.getChildren("LinkMark");
-      if (url && open && close && url.from > close.from) {
-        const raw = state.sliceDoc(url.from, url.to);
+      const image = readMarkdownImage(node.node, (from, to) =>
+        state.sliceDoc(from, to),
+      );
+      if (image) {
         found.push({
           at: state.doc.lineAt(node.to).to,
-          src: resolve(raw.replace(/^<(.*)>$/, "$1"), "markdown"),
-          alt: state.sliceDoc(open.to, close.from),
+          src: resolve(image.path, "markdown"),
+          alt: image.alt,
         });
       }
     },

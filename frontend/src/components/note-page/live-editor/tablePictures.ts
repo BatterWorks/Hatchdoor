@@ -6,7 +6,7 @@
 // Markdown of each picture in spans that CSS hides, so the cell's text, the
 // source the widget reads back, is unchanged. A cell being typed in is left
 // alone and shows its pictures as written. A cell with nothing but pictures
-// stays as the widget draws it.
+// keeps its source hidden.
 //
 // The widget finds pictures with a pattern: it knows no `![[picture]]`, takes
 // one written as code for a picture, and asks for each by its path as written,
@@ -17,14 +17,18 @@ import { markdownLanguage } from "@codemirror/lang-markdown";
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
+import type { MarkdownConfig, MarkdownParser } from "@lezer/markdown";
+
+import { parseWikilinkTarget } from "../../../lib/markdown";
+import { noteLinkTarget } from "../markdownLinks";
 
 import {
   assetsResolved,
   isImageTarget,
-  WIKI_EMBED,
+  readMarkdownImage,
   type ResolveAssetSrc,
 } from "./imageWidgets";
-import { linkDestination } from "./missingNoteLinks";
+import { isPdfTarget } from "./renderedBlocks";
 import { CELL_SOURCE, drawnParts } from "./tableCells";
 import { isTypedIn, rangeIn } from "./tableLinks";
 
@@ -95,37 +99,44 @@ type Picture = {
   parts: Array<{ from: number; to: number }>;
 };
 
-/** What a picture's Markdown names, and how much of the source is that
- * Markdown. `null` when it is no picture: one by reference, or an embed of a
- * note or a PDF. */
+const BANG = "!".charCodeAt(0);
+const EMBED = /^!\[\[([^\]\r\n]+)\]\]/;
+
+/** `![[file]]` as a syntax of its own. To Markdown its inside is a link, and a
+ * link around the embed is then none. */
+const embedSyntax: MarkdownConfig = {
+  defineNodes: ["Embed"],
+  parseInline: [
+    {
+      name: "Embed",
+      before: "Link",
+      parse(cx, next, pos) {
+        const match = next === BANG ? EMBED.exec(cx.slice(pos, cx.end)) : null;
+        return match
+          ? cx.addElement(cx.elt("Embed", pos, pos + match[0].length))
+          : -1;
+      },
+    },
+  ],
+};
+const cellParser = (markdownLanguage.parser as MarkdownParser).configure(
+  embedSyntax,
+);
+
+/** What the Markdown of a picture names. `null` when it is no picture: one by
+ * reference, or an embed of a note or a PDF. */
 function readPicture(
-  image: SyntaxNode,
-  written: (part: { from: number; to: number }) => string,
-): (Omit<Picture, "parts"> & { length: number }) | null {
-  const source = written(image);
-  const [embed] = source.matchAll(WIKI_EMBED);
-  if (embed?.index === 0) {
-    // The pipe before a width or a text is escaped in a table.
-    const target = embed[1].replace(/\\$/, "").trim();
-    return isImageTarget(target)
-      ? {
-          path: target,
-          form: "wikilink",
-          alt: target,
-          length: embed[0].length,
-        }
-      : null;
+  node: SyntaxNode,
+  written: (from: number, to: number) => string,
+): Omit<Picture, "parts"> | null {
+  if (node.name === "Embed") {
+    const [, body] = EMBED.exec(written(node.from, node.to))!;
+    const path = parseWikilinkTarget(body).target.split("#")[0].trim();
+    return isImageTarget(path) ? { path, form: "wikilink", alt: path } : null;
   }
-  const [open, close] = image.getChildren("LinkMark");
-  // An address in the alt text is a `URL` too, and comes first.
-  const url = image.getChildren("URL").pop();
-  return url && open && close && url.from > close.from
-    ? {
-        path: linkDestination(written(url)),
-        form: "markdown",
-        alt: written({ from: open.to, to: close.from }),
-        length: source.length,
-      }
+  const image = readMarkdownImage(node, written);
+  return image && !isPdfTarget(image.path) && !noteLinkTarget(image.path)
+    ? { ...image, form: "markdown" }
     : null;
 }
 
@@ -141,16 +152,15 @@ function picturesIn(
   // A word in front, so that a tag or a mark the cell starts with does not
   // begin a block, which it cannot in a table.
   const front = "x ";
-  const written = (part: { from: number; to: number }) =>
-    raw.slice(part.from - front.length, part.to - front.length);
+  const written = (from: number, to: number) =>
+    raw.slice(from - front.length, to - front.length);
   const pictures: Picture[] = [];
-  const add = (node: SyntaxNode) => {
-    const read = readPicture(node, written);
-    if (!read) {
-      return;
+  const add = (node: SyntaxNode): boolean => {
+    const picture = readPicture(node, written);
+    if (!picture) {
+      return false;
     }
-    const { length, ...picture } = read;
-    const parts = [{ from: node.from, to: node.from + length }];
+    const parts = [{ from: node.from, to: node.to }];
     for (let link = node.parent; link; link = link.parent) {
       const label = link.getChild("LinkLabel");
       const close = link.getChildren("LinkMark")[1];
@@ -158,7 +168,7 @@ function picturesIn(
         link.name === "Link" &&
         close &&
         (link.getChildren("URL").some(({ from }) => from > close.from) ||
-          (label && isReference(written(label).slice(1, -1))))
+          (label && isReference(written(label.from, label.to).slice(1, -1))))
       ) {
         parts.push(
           { from: link.from, to: link.from + 1 },
@@ -173,15 +183,12 @@ function picturesIn(
         to: to - front.length,
       })),
     });
+    return true;
   };
-  markdownLanguage.parser.parse(front + raw).iterate({
-    enter: (node) => {
-      if (node.name === "Image") {
-        add(node.node);
-        // A picture in another's alt text is not drawn.
-        return false;
-      }
-    },
+  cellParser.parse(front + raw).iterate({
+    // A picture in another's alt text is not drawn.
+    enter: (node) =>
+      !((node.name === "Image" || node.name === "Embed") && add(node.node)),
   });
   return pictures;
 }

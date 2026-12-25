@@ -114,6 +114,7 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     "![[pic.png]]",
     "![[Files/my pic.png\\|200]]",
     "**![[_pic_.png]]** ![](b.png)",
+    "[![[pic.png]]](https://a.example)",
   ])("shows no Markdown for %s", async (written) => {
     const { source } = await mount(written);
     expect(hasText(source())).toBe(false);
@@ -211,6 +212,8 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     ["![[pic.png#left\\|a\\|b]]", ["pic.png"]],
     ["![](a.png) ![[b.png]] ![](c.png)", ["a.png", "b.png", "c.png"]],
     ["![](<my pic.png>)", ["my pic.png"]],
+    ["![see ![](pic.png)]", ["pic.png"]],
+    ["![](https://a.example/pic?size=2)", ["https://a.example/pic?size=2"]],
     ["`![](code.png)` ![](pic.png)", ["pic.png"]],
     ["\\![](no.png) ![[pic.png]]", ["pic.png"]],
   ])("draws the pictures of %s (#981)", async (written, expected) => {
@@ -225,6 +228,8 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     "\\![[pic.png]]",
     "![[Some note]]",
     "![[paper.pdf]]",
+    "![](paper.pdf)",
+    "![](Note.md)",
     "[[pic.png]]",
   ])("draws none for %s, and shows it as text (#981)", async (written) => {
     const { source, pictures } = await mount(written);
