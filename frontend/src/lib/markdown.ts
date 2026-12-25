@@ -29,31 +29,42 @@ export function escapeMarkdownLabel(input: string): string {
   return input.replace(/[\\`*_[\]{}()#+.!|]/g, "\\$&");
 }
 
-export function stripVaultNoteLinks(markdown: string): string {
-  return stripInternalMarkdownLinks(stripNoteWikilinks(markdown));
-}
+/**
+ * The `[[` of a wikilink or an embed, for a pattern that goes on with what
+ * stands between the brackets. The character class must exclude newlines.
+ * Without that, an unclosed [[ matches forward to the next ]] anywhere in the
+ * note. A dangling [[ is exactly what the wikilink autocomplete leaves behind
+ * mid-typing. Obsidian does not support multi-line wikilinks either. No second
+ * [[ is taken in, or the two brackets of `[[` in code would reach to the next
+ * wikilink (#1004).
+ */
+export const WIKILINK_OPEN = String.raw`\[\[(?=(?:(?!\[\[)[^\]\r\n])+\]\])`;
 
-function stripNoteWikilinks(markdown: string): string {
-  // The character class must exclude newlines. Without that, an unclosed [[
-  // matches forward to the next ]] anywhere in the note and collapses every
-  // line between them, which shifts the source mapping for every block below.
-  // Obsidian does not support multi-line wikilinks either.
+const VAULT_LINK = new RegExp(
+  String.raw`(?<!!)(?:${WIKILINK_OPEN}([^\]]+)\]\]|\[([^\]]+)\]\((?:\/n\/[^)]+|\/__missing__\/[^)]+)\))`,
+  "g",
+);
+
+/** `markdown` with the text of each link into the Vault in its place. What
+ * `shownAsWritten` says is code, by its offset, stays. */
+export function stripVaultNoteLinks(
+  markdown: string,
+  shownAsWritten: (offset: number) => unknown,
+): string {
   return markdown.replace(
-    /(?<!!)\[\[((?:(?!\[\[)[^\]\r\n])+)\]\]/g,
-    (_whole, body: string) => {
-      const parsed = parseWikilinkTarget(body);
-      if (body.includes("|")) {
-        return parsed.label;
+    VAULT_LINK,
+    (whole, body: string | undefined, label: string, offset: number) => {
+      if (shownAsWritten(offset)) {
+        return whole;
       }
-      return parsed.target.split(/[#^]/, 1)[0].trim();
+      if (body === undefined) {
+        return label;
+      }
+      const parsed = parseWikilinkTarget(body);
+      return body.includes("|")
+        ? parsed.label
+        : parsed.target.split(/[#^]/, 1)[0].trim();
     },
-  );
-}
-
-function stripInternalMarkdownLinks(markdown: string): string {
-  return markdown.replace(
-    /(?<!!)\[([^\]]+)\]\((\/n\/[^)]+|\/__missing__\/[^)]+)\)/g,
-    (_whole, label: string) => label,
   );
 }
 

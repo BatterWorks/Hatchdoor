@@ -73,8 +73,17 @@ export function findMarkdownFilePaths(markdown: string): string[] {
       }
     }
   };
-  for (const rawLine of markdown.split("\n")) {
-    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+  const lines = markdown.split(/\r?\n/);
+  for (const [index, written] of lines.entries()) {
+    // The address can stand on the next line, and a title on the one after.
+    const line = /\](?:\(|:)\s*$/.test(written)
+      ? [
+          written,
+          ...lines
+            .slice(index + 1, index + 3)
+            .map((next) => next.replace(CONTAINER_MARKS, "")),
+        ].join(" ")
+      : written;
     // A definition can sit in a quote, a callout or a list item.
     const inner = line.replace(CONTAINER_MARKS, "");
     add(inner, parseDefinition(inner));

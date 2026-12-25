@@ -8,10 +8,11 @@
 
 import type { MarkdownConfig } from "@lezer/markdown";
 
+import { WIKILINK_OPEN } from "../../../lib/markdown";
 import { endLinksAround } from "./linkBrackets";
 
 const BRACKET = "[".charCodeAt(0);
-const WIKILINK = /^\[\[(?:(?!\[\[)[^\]\r\n])+\]\]/;
+const WIKILINK = new RegExp(String.raw`^${WIKILINK_OPEN}[^\]]+\]\]`);
 
 export const wikilinkSyntax: MarkdownConfig = {
   defineNodes: ["Wikilink"],

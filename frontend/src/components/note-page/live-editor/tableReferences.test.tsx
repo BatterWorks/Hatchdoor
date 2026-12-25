@@ -62,6 +62,13 @@ describe("a reference link in a table cell of the live editor (#1004)", () => {
     ["[a\\|b][p]", [["a|b", "Plan.md"]]],
     ["`[a][p]` and \\[p]", []],
     ["[q] and [^1]", []],
+    [
+      "[][p] [b][p]",
+      [
+        ["", "Plan.md"],
+        ["b", "Plan.md"],
+      ],
+    ],
   ])("draws the links Reading has in %s", async (cell, expected) => {
     const { source, links } = await mount(
       cell,
@@ -85,6 +92,15 @@ describe("a reference link in a table cell of the live editor (#1004)", () => {
     expect(onOpenNote).toHaveBeenCalledExactlyOnceWith({
       form: "markdown",
       target: "Plan.md",
+    });
+  });
+
+  it("opens a note whose name looks like an address", async () => {
+    const { onOpenNote, source } = await mount("[a][w]", "[w]: www.notes.md");
+    fireEvent.click(source.querySelector(".cm-atomic-link-icon")!);
+    expect(onOpenNote).toHaveBeenCalledExactlyOnceWith({
+      form: "markdown",
+      target: "www.notes.md",
     });
   });
 

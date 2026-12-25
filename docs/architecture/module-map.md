@@ -1683,7 +1683,8 @@ one, or the first code line when only code does (#522).
 `src/handlers/whats_new.rs`, which reads the private What's new page's
 releases.
 
-**Consumed dependencies:** `vault::slugify` for page names and anchors, and
+**Consumed dependencies:** `vault::slugify` for page names and anchors,
+`vault::wikilinks` for the links to rewrite, none of them in code (#1004), and
 `cache::parse::{frontmatter_span, parse_fence_marker,
 parse_frontmatter_metadata}` to strip frontmatter, read the `private` flag and
 leave code blocks alone.
@@ -1841,12 +1842,12 @@ rewriting, through `rewrite_note_links`. The write layer's rewriting of links
 to files takes the addresses to look at from `file_destinations`, a looser scan
 of the same paragraphs (#1004), and reads one with `decode_destination` (#874).
 `wikilinks.rs` is the one scanner for wikilinks and `![[...]]` embeds (#1004):
-`wikilinks` gives each one outside code, over the code spans that
-`markdown_links::code_spans` reads a paragraph at a time. The link graph, both
+`wikilinks` gives each one outside code, which `markdown_links::code_in` finds,
+spans a paragraph at a time. The link graph, both
 rewriters of the write layer, the note download and the Bundled manual read it.
-Both ask `DefinedLabels` whether the note defines a label before they write a
+`rewrite_note_links` and the rewriting of links to files ask `DefinedLabels` whether the note defines a label before they write a
 Markdown link behind a bracket (#997).
-Both, and `wikilinks`, read their lines from `cache::prose` (#970).
+All of them read their lines from `cache::prose` (#970).
 `link_style.rs` answers a Vault's link style (ADR-33) through
 `vault_link_style`: `.obsidian/app.json` decides when it exists, read and
 never written, and otherwise the Vault's existing links vote. The vote is
@@ -6604,6 +6605,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/menus.ts`
 - `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
+- `frontend/src/components/note-page/live-editor/noteWikilinks.ts`
 - `frontend/src/components/note-page/live-editor/place.ts`
 - `frontend/src/components/note-page/live-editor/readingLook.ts`
 - `frontend/src/components/note-page/live-editor/referenceLinks.ts`
@@ -6680,7 +6682,9 @@ parser draws brackets as a link only where Reading does, so it reads the note's
 definitions before each parse and drops the last tree when they are others;
 `referenceLinks.ts` says where a link leads (`readLink`, `linkTarget`), hides the
 label of `[text][label]` and opens it from its arrow, and `tableReferences.ts`
-draws such links in table cells; `tableLinks.ts` draws the wikilinks in table cells in the DOM and opens
+draws such links in table cells; `noteWikilinks.ts` draws and opens the
+wikilinks of the text in the library's place, the ones Reading has
+(`wikilinksIn`); `tableLinks.ts` draws the wikilinks in table cells in the DOM and opens
 them through `onOpenNote`; `tableCells.ts` drops the table widget's rewrites of
 the whole table with a transaction filter and writes the one cell typed in,
 keeps a space typed at a cell's end, draws a cell again once the note has
@@ -6969,6 +6973,7 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 `live-editor/readingLook`, `live-editor/tableCells`,
 `live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971, #981),
 `live-editor/tableSearchHits` (#885), `live-editor/linkBrackets`,
+`live-editor/noteWikilinks` (held to `wikilinks.cases.json`),
 `live-editor/referenceLinks` and `live-editor/tableReferences` (#1004),
 `live-editor/lineBlocks` and
 `live-editor/severalCarets` (#985), `live-editor/tableCaret` and

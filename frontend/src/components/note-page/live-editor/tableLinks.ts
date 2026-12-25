@@ -10,7 +10,7 @@
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 
-import { parseWikilinkTarget } from "../../../lib/markdown";
+import { parseWikilinkTarget, WIKILINK_OPEN } from "../../../lib/markdown";
 import { assetsResolved, isImageTarget } from "./imageWidgets";
 import { wikilinkLabel } from "./noteLinks";
 import { isPdfTarget } from "./renderedBlocks";
@@ -19,7 +19,10 @@ import { CELL_SOURCE, escapedAt } from "./tableCells";
 export const LINK_CLASS = "live-editor-cell-link";
 /** The part of a drawn link that shows. */
 export const LINK_TEXT_CLASS = `${LINK_CLASS}-text`;
-const WIKILINK = /(?<!!)\[\[((?:(?!\[\[)[^\]\r\n])+)\]\]/g;
+const WIKILINK = new RegExp(
+  String.raw`(?<!!)${WIKILINK_OPEN}([^\]]+)\]\]`,
+  "g",
+);
 const CODE_SPAN = /(`+)(?!`).*?(?<!`)\1(?!`)/g;
 
 type CellLink = {

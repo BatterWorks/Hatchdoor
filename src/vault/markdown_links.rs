@@ -106,13 +106,31 @@ fn read_paragraphs(content: &str) -> (Vec<Paragraph>, Defined) {
     (parts, defined)
 }
 
-/// The code spans of `content` that can hold a link, in order, backticks
-/// included. One can run over a line end, and none leaves its paragraph or its
-/// table cell. Code blocks are not among them.
-pub(crate) fn code_spans(content: &str) -> Vec<Range<usize>> {
-    if !content.contains('`') {
-        return Vec::new();
+/// The code of a note, blocks and spans.
+pub(crate) struct Code(Vec<Range<usize>>);
+
+impl Code {
+    pub(crate) fn holds(&self, offset: usize) -> bool {
+        let before = self.0.partition_point(|code| code.start <= offset);
+        before > 0 && offset < self.0[before - 1].end
     }
+}
+
+/// The code of `content`, backticks included. A span can run over a line end,
+/// and none leaves its paragraph or its table cell.
+pub(crate) fn code_in(content: &str) -> Code {
+    let mut code: Vec<_> = content_lines(content)
+        .filter(|line| line.prose.is_none())
+        .map(|line| line.offset..line.offset + line.text.len())
+        .collect();
+    if content.contains('`') {
+        code.extend(code_spans(content));
+        code.sort_by_key(|range| range.start);
+    }
+    Code(code)
+}
+
+fn code_spans(content: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     for paragraph in read_paragraphs(content).0 {
         let body = paragraph.body_at..paragraph.text.len();
@@ -281,6 +299,9 @@ impl Paragraph {
             else {
                 continue;
             };
+            if CodeSpans::of(&self.text, from..self.text.len()).holds(at) {
+                continue;
+            }
             self.scan_inline(from..at, defined, links);
             let destination = self.in_note(LinkDestination {
                 span: span.start + at..span.end + at,
@@ -306,14 +327,16 @@ impl Paragraph {
                 add(destination.clone(), DestinationSyntax::Definition);
             }
         }
+        let bytes = self.text.as_bytes();
+        let code_spans = CodeSpans::of(&self.text, self.body_at..bytes.len());
         for index in 0..self.lines.len() {
             let line = self.line(index);
-            if self.is_cell || line.start < self.body_at {
+            if self.is_cell || line.start < self.body_at || code_spans.holds(line.start) {
                 continue;
             }
             // Text on the page when it stands under other text, and followed.
             if let Some((_, LinkDestination { span, angle }, _)) =
-                parse_definition(&self.text.as_bytes()[line.clone()], 0)
+                parse_definition(&bytes[line.clone()], 0)
             {
                 let span = span.start + line.start..span.end + line.start;
                 let destination = self.in_note(LinkDestination { span, angle });
@@ -321,8 +344,6 @@ impl Paragraph {
             }
         }
 
-        let bytes = self.text.as_bytes();
-        let code_spans = CodeSpans::of(&self.text, self.body_at..bytes.len());
         let Some(last_close) = self.text.rfind(')') else {
             return;
         };
@@ -627,6 +648,10 @@ impl CodeSpans {
             spans.push(start + range.start..idx + range.start);
         }
         Self(spans)
+    }
+
+    fn holds(&self, at: usize) -> bool {
+        self.0.iter().any(|span| span.contains(&at))
     }
 
     /// Past the code span that opens at `start`, or past the backticks there when

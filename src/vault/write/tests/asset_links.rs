@@ -1114,7 +1114,12 @@ fn a_file_named_on_the_line_after_its_link_opens_travels_with_its_note() {
 fn a_file_named_in_code_over_two_lines_is_left_alone() {
     let shows = "A `code\n![](pic.png) ![[pic.png]]` ![](pic.png)\n\n\
                  A ` lone ![[pic.png]]\n\n| ` | ![](pic.png) |\n|---|---|\n| ` | ![[pic.png]] |\n";
-    let tmp = vault(&[("pic.png", "the picture"), ("Note.md", shows)]);
+    let definition = "A `code\n[d]: pic.png\nand` more\n";
+    let tmp = vault(&[
+        ("pic.png", "the picture"),
+        ("Note.md", shows),
+        ("Definition.md", definition),
+    ]);
     let root = tmp.path();
 
     rename_attachment(root, &build(root), "pic.png", "photo.png").expect("rename");
@@ -1124,4 +1129,5 @@ fn a_file_named_in_code_over_two_lines_is_left_alone() {
         read(root, "Note.md"),
         format!("{code}{}", rest.replace("pic.png", "photo.png"))
     );
+    assert_eq!(read(root, "Definition.md"), definition);
 }

@@ -3,15 +3,15 @@
 //!
 //! The link graph and every rewriter of wikilinks read them here, so what counts
 //! as one and what a rename is willing to edit cannot drift apart. The web app's
-//! own reader (`frontend/src/components/note-page/wikilinks.ts`) is held to the
-//! same cases, `wikilinks.cases.json` beside it. Math and HTML are not known
+//! own reader (`frontend/src/components/note-page/noteTree.ts`) is held to the
+//! same cases, `wikilinks.cases.json` beside it, and so is its editor. Math and HTML are not known
 //! here: a wikilink in them counts.
 
 use std::ops::Range;
 
 use crate::cache::prose::content_lines;
 
-use super::markdown_links::{code_spans, wikilink_end};
+use super::markdown_links::{code_in, wikilink_end};
 
 /// One wikilink or embed as it is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,11 +35,8 @@ pub(crate) fn wikilinks(content: &str) -> Vec<WrittenWikilink<'_>> {
     if !content.contains("[[") {
         return found;
     }
-    let code = code_spans(content);
+    let code = code_in(content);
     for line in content_lines(content) {
-        if line.prose.is_none() {
-            continue;
-        }
         let end = line.offset + line.text.len();
         let mut from = line.offset;
         while let Some(at) = content[from..end].find("[[") {
@@ -49,8 +46,7 @@ pub(crate) fn wikilinks(content: &str) -> Vec<WrittenWikilink<'_>> {
                 continue;
             };
             from = past;
-            let before = code.partition_point(|span| span.start <= start);
-            if before == 0 || code[before - 1].end <= start {
+            if !code.holds(start) {
                 found.push(WrittenWikilink {
                     body: &content[start + 2..past - 2],
                     span: start..past,

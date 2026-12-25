@@ -6,6 +6,7 @@ import {
   parseWikilinkTarget,
   stripVaultNoteLinks,
 } from "./markdown";
+import { readNoteSpans } from "../components/note-page/noteTree";
 
 describe("parseFrontmatter", () => {
   it("extracts inline-array frontmatter and strips it from body", () => {
@@ -79,11 +80,23 @@ describe("normalizeTags", () => {
   });
 });
 
+const NO_CODE = () => false;
+
 describe("stripVaultNoteLinks", () => {
+  it("leaves code as written (#1004)", () => {
+    const code =
+      "Write `[[Note]]` or `[x](/n/x)`, over\n`two [[Lines]]\nof` it.\n\n```\n[[Note]]\n```";
+    const markdown = `${code}\n\nA ` + "` then [[Plan|the plan]].";
+    expect(
+      stripVaultNoteLinks(markdown, readNoteSpans(markdown).shownAsWritten),
+    ).toBe(`${code}\n\nA ` + "` then the plan.");
+  });
+
   it("strips vault-only note links to readable labels", () => {
     expect(
       stripVaultNoteLinks(
         "See [[Projects/Plan|Plan Home]], [[Topic#Part]], [Internal](/n/topic), [Missing](/__missing__/Topic), and [External](https://example.com).",
+        NO_CODE,
       ),
     ).toBe(
       "See Plan Home, Topic, Internal, Missing, and [External](https://example.com).",
@@ -100,13 +113,16 @@ describe("stripVaultNoteLinks line counts", () => {
     const input =
       "TODO link to [[\n\nAnother paragraph with [[Real Note]] here.";
 
-    const output = stripVaultNoteLinks(input);
+    const output = stripVaultNoteLinks(input, NO_CODE);
 
     expect(output.split("\n")).toHaveLength(input.split("\n").length);
   });
 
   it("does not treat a dangling open bracket as a link", () => {
-    const output = stripVaultNoteLinks("TODO link to [[\n\nSee [[Real Note]].");
+    const output = stripVaultNoteLinks(
+      "TODO link to [[\n\nSee [[Real Note]].",
+      NO_CODE,
+    );
 
     expect(output).toBe("TODO link to [[\n\nSee Real Note.");
   });
@@ -114,7 +130,7 @@ describe("stripVaultNoteLinks line counts", () => {
   it("leaves a wikilink split across lines as literal text", () => {
     const input = "See [[Real\nNote]] there.";
 
-    expect(stripVaultNoteLinks(input)).toBe(input);
+    expect(stripVaultNoteLinks(input, NO_CODE)).toBe(input);
   });
 });
 

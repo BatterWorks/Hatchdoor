@@ -24,10 +24,11 @@ import {
   focusChanged,
   focusField,
   treeGrew,
+  inCode,
   treeSoFar,
 } from "./focusState";
+import { WIKILINK_OPEN } from "../../../lib/markdown";
 import { isImageTarget } from "./imageWidgets";
-import { inCode } from "./missingNoteLinks";
 import { labelEnd } from "./referenceLinks";
 import { isPdfTarget } from "./renderedBlocks";
 
@@ -64,7 +65,10 @@ type HiddenIn = {
   raw: boolean;
 };
 
-const WIKILINK = /\[\[((?:(?!\[\[)[^\]\r\n|])+)(?:\|([^\]\r\n]*))?\]\]/g;
+const WIKILINK = new RegExp(
+  String.raw`${WIKILINK_OPEN}([^\]|]+)(?:\|([^\]]*))?\]\]`,
+  "g",
+);
 
 /**
  * The link whose drawing leaves `hit` out: a match in the target of a link,

@@ -144,10 +144,17 @@ function drawCell(source: HTMLElement, raw: string, links: CellLink[]): void {
     );
     return { from: own[0].drawnFrom, to: own[own.length - 1].drawnTo };
   };
-  const wanted = links.map(({ text, target, ...whole }) => ({
-    whole: drawn(whole),
-    text: drawn(text),
-    target,
+  const textOf = ({ text, from }: CellLink): Part => {
+    if (text.from < text.to) {
+      return drawn(text);
+    }
+    const bracket = drawn({ from, to: from + 1 }).to;
+    return { from: bracket, to: bracket };
+  };
+  const wanted = links.map((link) => ({
+    whole: drawn(link),
+    text: textOf(link),
+    target: link.target,
   }));
   const present = new Set<(typeof wanted)[number]>();
   for (const link of source.querySelectorAll<HTMLElement>(`.${LINK_CLASS}`)) {

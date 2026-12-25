@@ -16,6 +16,7 @@ mod write;
 pub use exclude::{DEFAULT_EXCLUDE_PATTERNS, ExcludeMatcher};
 pub use layers::{LayerDecl, LayerMap, MARKER_FILE_NAME};
 pub use link_style::{LinkPathForm, LinkStyle, VaultLinkStyle, count_link_forms, vault_link_style};
+pub(crate) use markdown_links::code_in;
 #[cfg(test)]
 pub(crate) use markdown_links::file_destinations;
 #[cfg(test)]

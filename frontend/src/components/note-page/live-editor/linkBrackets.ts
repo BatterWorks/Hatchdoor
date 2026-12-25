@@ -19,6 +19,8 @@ import type {
   MarkdownParser,
 } from "@lezer/markdown";
 
+import { WIKILINK_OPEN } from "../../../lib/markdown";
+
 /** Labels are the same whatever their case and the white space in them. Both
  * cases, as the parser of Reading does: some letters differ in one alone. */
 export const flatLabel = (label: string) =>
@@ -125,13 +127,15 @@ export function endLinksAround(cx: InlineContext): void {
 }
 
 const LABEL = /^\[((?:\\[^]|[^\\[\]])*)\]/;
-const WIKILINK = /^\[\[(?:(?!\[\[)[^\]\r\n])+\]\]/;
+const WIKILINK = new RegExp(`^${WIKILINK_OPEN}`);
 /** What the brackets of `![[file]]` hold. */
 const EMBEDDED = /^\[[^\]\r\n]+\]$/;
 const ANGLE = /^<(?:\\[^\n]|[^\\<>\n])*>/;
 const TITLE =
   /^(?:"(?:\\[^]|[^\\"])*"|'(?:\\[^]|[^\\'])*'|\((?:\\[^]|[^\\()])*\))/;
+/** The parser's own idea of a space: a file name can hold the others. */
 const SPACE = /^[ \t\r\n]*/;
+const IS_SPACE = /[ \t\r\n]/;
 
 /** Whether `text` begins with `(address "title")`. */
 function opensWithAddress(text: string): boolean {
@@ -149,7 +153,7 @@ function opensWithAddress(text: string): boolean {
     }
   } else {
     let depth = 0;
-    for (; at < text.length && !/\s/.test(text[at]); at += 1) {
+    for (; at < text.length && !IS_SPACE.test(text[at]); at += 1) {
       if (text[at] === "\\") {
         at += 1;
       } else if (text[at] === "(") {
@@ -250,8 +254,11 @@ export function noteMarkdown(syntax: MarkdownConfig[]): LanguageSupport {
       last = { text, defined: definedIn(text) };
     }
     const { defined } = last;
-    if (fragments.some(({ tree }) => readWith.get(tree) !== defined.key)) {
-      return support.language.parser.startParse(input, [], ranges);
+    const usable = fragments.filter(
+      ({ tree }) => readWith.get(tree) === defined.key,
+    );
+    if (usable.length < fragments.length) {
+      return support.language.parser.startParse(input, usable, ranges);
     }
     return {
       advance: () => {

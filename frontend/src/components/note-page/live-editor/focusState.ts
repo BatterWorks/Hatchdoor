@@ -89,6 +89,10 @@ const SHOWN_AS_WRITTEN = new Set([
   "Escape",
 ]);
 
+const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
+
+export const inCode = (at: SyntaxNode): boolean => isWithin(at, CODE);
+
 /** Whether what begins at `pos` is code, HTML or a character with a backslash
  * before it, in which nothing is an embed or a formula. */
 export function shownAsWritten(tree: Tree, pos: number): boolean {

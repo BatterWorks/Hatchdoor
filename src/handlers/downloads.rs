@@ -6,7 +6,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use zip::write::SimpleFileOptions;
 
-use crate::vault::{Note, VaultIndex, relink_note_files, wikilinks};
+use crate::vault::{Note, VaultIndex, code_in, relink_note_files, wikilinks};
 
 /// Note downloads are assembled in memory so Markdown links can be rewritten
 /// into a self-contained archive. Bound every intermediate buffer rather than
@@ -336,6 +336,7 @@ fn wikilink_label(body: &str) -> &str {
 }
 
 fn strip_internal_markdown_links(markdown: &str) -> String {
+    let code = code_in(markdown);
     let mut out = String::with_capacity(markdown.len());
     let mut rest = markdown;
     while let Some(start) = rest.find("](") {
@@ -344,7 +345,8 @@ fn strip_internal_markdown_links(markdown: &str) -> String {
             rest = &rest[start + 2..];
             continue;
         };
-        if label_start > 0 && rest.as_bytes()[label_start - 1] == b'!' {
+        let in_code = code.holds(markdown.len() - rest.len() + label_start);
+        if in_code || label_start > 0 && rest.as_bytes()[label_start - 1] == b'!' {
             out.push_str(&rest[..start + 2]);
             rest = &rest[start + 2..];
             continue;
@@ -719,8 +721,10 @@ mod tests {
     #[test]
     fn strip_vault_note_links_leaves_code_as_written() {
         assert_eq!(
-            strip_vault_note_links("`[[A]]` ` [[B|b]]\n\n```\n[[C]]\n```\n\n`x\n[[D]]` ![[e.pdf]]"),
-            "`[[A]]` ` b\n\n```\n[[C]]\n```\n\n`x\n[[D]]` ![[e.pdf]]"
+            strip_vault_note_links(
+                "`[[A]]` ` [[B|b]]\n\n```\n[[C]]\n[c](/n/c)\n```\n\n`x\n[[D]] [d](/n/d)` ![[e.pdf]] [f](/n/f)"
+            ),
+            "`[[A]]` ` b\n\n```\n[[C]]\n[c](/n/c)\n```\n\n`x\n[[D]] [d](/n/d)` ![[e.pdf]] f"
         );
     }
 

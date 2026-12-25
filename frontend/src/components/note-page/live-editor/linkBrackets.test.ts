@@ -59,6 +59,7 @@ describe("which brackets are a link in the editor (#1004)", () => {
     ["(a\\)(b).md (t))", "a\\)(b).md"],
     ['(\nN.md\n"t")', "N.md"],
     ["()", null],
+    ["(a%20b\u202fc.md)", "a%20b\u202fc.md"],
   ])("draws a link for [x]%s", (address, target) => {
     expect(linksIn(open(`[x]${address}`))).toEqual([[`[x]${address}`, target]]);
   });

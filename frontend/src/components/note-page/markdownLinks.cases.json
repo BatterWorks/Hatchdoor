@@ -398,5 +398,10 @@
     "name": "a link behind backticks in two rows",
     "markdown": "| a | b |\n|---|---|\n| ` | x |\n| [x](N.md) | ` |",
     "links": ["N.md"]
+  },
+  {
+    "name": "a definition in code over three lines",
+    "markdown": "A `code\n[x]: N.md\nand` more [x]",
+    "links": []
   }
 ]

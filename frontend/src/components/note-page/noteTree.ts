@@ -13,6 +13,7 @@ import type {
 } from "micromark-util-types";
 import { unified, type Processor } from "unified";
 
+import { WIKILINK_OPEN } from "../../lib/markdown";
 import { NOTE_SYNTAX_PLUGINS } from "../../lib/markdownSyntax";
 
 /** remark-parse, built on the parser the syntax plugins already extend, so a
@@ -97,18 +98,13 @@ export function parseNoteTree(markdown: string): Root {
   return processor.runSync(processor.parse(markdown)) as Root;
 }
 
-/**
- * Every wikilink and embed: the `!`, then what stands between the brackets.
- *
- * The character class must exclude newlines. Without that, an unclosed [[
- * matches forward to the next ]] anywhere in the note and the replacement
- * collapses every line between them, so the rendered body has fewer lines than
- * the source and every block below it is misaddressed. A dangling [[ is
- * exactly what the wikilink autocomplete leaves behind mid-typing. Obsidian
- * does not support multi-line wikilinks either. It takes in no second [[, or
- * the two brackets of `[[` in code would reach to the next wikilink (#1004).
- */
-export const WIKILINK_PATTERN = /(!?)\[\[((?:(?!\[\[)[^\]\r\n])+)\]\]/g;
+/** Every wikilink and embed: the `!`, then what stands between the brackets.
+ * It never runs over a line end, so the rendered body keeps the lines of the
+ * source and every block keeps its address. */
+export const WIKILINK_PATTERN = new RegExp(
+  String.raw`(!?)${WIKILINK_OPEN}([^\]]+)\]\]`,
+  "g",
+);
 
 /** A stretch of a note, by offset. */
 type Span = { start: number; end: number };

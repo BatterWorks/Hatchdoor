@@ -34,6 +34,7 @@ import {
   linkDestination,
   noteLinkTarget,
 } from "../markdownLinks";
+import { WIKILINK_OPEN } from "../../../lib/markdown";
 import type { NoteLinkRef } from "../missingLinks";
 import { shownAsWritten, treeGrew, treeSoFar } from "./focusState";
 import { flatLabel } from "./linkBrackets";
@@ -59,7 +60,10 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|avif|bmp)(?:[?#].*)?$/i;
 export function isImageTarget(target: string): boolean {
   return IMAGE_FILE.test(target);
 }
-const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+const WIKI_EMBED = new RegExp(
+  String.raw`!${WIKILINK_OPEN}([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]`,
+  "g",
+);
 
 /** Where each link label of the note leads, by the label. */
 export type References = { get: (label: string) => string | undefined };

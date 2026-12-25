@@ -48,7 +48,6 @@ import {
   highlightMarkdown,
   inlinePreview,
   startAsteriskList,
-  wikiLinks,
 } from "@atomic-editor/editor";
 import "@atomic-editor/editor/styles.css";
 
@@ -71,6 +70,7 @@ import { KeyboardBar } from "./KeyboardBar";
 import { linkDestination, noteLinkTarget } from "../markdownLinks";
 import { noteMarkdown } from "./linkBrackets";
 import type { NoteLinkRef } from "../missingLinks";
+import { noteWikilinks } from "./noteWikilinks";
 import { missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
@@ -159,24 +159,15 @@ export type LiveEditorProps = {
   onUploadError?: (error: unknown) => void;
 };
 
-/** The wikilink extension, asking the page for each link's note. */
-function noteWikilinks(propsRef: RefObject<LiveEditorProps>) {
-  return wikiLinks({
+/** The wikilinks, asking the page for each link's note. */
+function wikilinksOf(propsRef: RefObject<LiveEditorProps>) {
+  return noteWikilinks({
     onOpen: (target) =>
       propsRef.current.onOpenNote({ form: "wikilink", target }),
     // An attachment embed is drawn by its own widget under the line; its
     // target is a file, not a note to resolve or open.
-    shouldResolve: (target) => !isImageTarget(target) && !isPdfTarget(target),
-    resolve: async (target) => {
-      const resolved = await propsRef.current.resolveNote(target);
-      return resolved
-        ? {
-            target,
-            label: resolved.label,
-            status: resolved.missing ? "missing" : "resolved",
-          }
-        : null;
-    },
+    isNote: (target) => !isImageTarget(target) && !isPdfTarget(target),
+    resolve: (target) => propsRef.current.resolveNote(target),
   });
 }
 
@@ -250,7 +241,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
       if (!host) {
         return;
       }
-      const openAddress = (url: string) => {
+      const openWebAddress = (url: string) => {
         try {
           const target = new URL(url);
           if (["http:", "https:", "mailto:"].includes(target.protocol)) {
@@ -261,14 +252,14 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
           // or a malformed one, opens nothing.
         }
       };
-      const openTarget = (url: string) => {
+      const openDestination = (url: string) => {
         if (noteLinkTarget(url)) {
           propsRef.current.onOpenNote({ form: "markdown", target: url });
         } else {
-          openAddress(url);
+          openWebAddress(url);
         }
       };
-      const openLink = (written: string) => {
+      const openWritten = (written: string) => {
         const url = linkDestination(written);
         // A bare `www.example.md` or `name@example.md` in the text is an
         // address, `.md` being a country's ending too, and comes here looking
@@ -277,9 +268,9 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
           /^(?:www\.|[^\s/@]+@)/i.test(url) &&
           !viewRef.current?.state.doc.toString().includes(`](${written}`);
         if (bareAddress) {
-          openAddress(url);
+          openWebAddress(url);
         } else {
-          openTarget(url);
+          openDestination(url);
         }
       };
       const view = new EditorView({
@@ -356,7 +347,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
               () => propsRef.current.noteCandidates,
               (note) => propsRef.current.formatNoteLink(note),
             ),
-            tables({ onLinkClick: openLink }),
+            // Every link a cell draws was written as one.
+            tables({
+              onLinkClick: (written) =>
+                openDestination(linkDestination(written)),
+            }),
             tableCells,
             tableReferences,
             tableLinks({
@@ -367,11 +362,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             tablePictures((raw, form) =>
               propsRef.current.resolveAssetSrc(raw, form),
             ),
-            inlinePreview({ onLinkClick: openLink }),
-            referenceLinks(openTarget),
+            inlinePreview({ onLinkClick: openWritten }),
+            referenceLinks(openDestination),
             readingLook,
             indentedCode,
-            wikilinksRef.current.of(noteWikilinks(propsRef)),
+            wikilinksRef.current.of(wikilinksOf(propsRef)),
             missingNoteLinks(
               (link) => propsRef.current.isMissingNote?.(link) ?? false,
             ),
@@ -516,7 +511,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
         viewRef.current?.dispatch({
           // The extension remembers each answer for as long as it stays
           // configured, so a new one takes its place.
-          effects: wikilinksRef.current.reconfigure(noteWikilinks(propsRef)),
+          effects: wikilinksRef.current.reconfigure(wikilinksOf(propsRef)),
         });
       }
     }, [props.linksRevision]);
