@@ -82,7 +82,7 @@ These appear when the behaviour you chose talks to a remote, which is **Pull-onl
 - **Sign-in**: **No sign-in** for a public repository, or **Access token** for a private one. The token works over HTTPS only, is never shown again once saved, and is stored apart from every other secret Hatchdoor holds. Hatchdoor sends it only to the host and port in the **Repository URL**, so a remote that redirects elsewhere never receives it.
 - **Sync schedule**: how often Hatchdoor checks the remote when you don't sync by hand. Hatchdoor cannot be told when something is pushed, so it has to ask. It can be anything from 1 minute to 1440 minutes (24 hours). The default is the slowest, once a day, so set a shorter interval for a Vault you want kept current. An agent or a script can set a longer one, which stays as it is until you change this field.
 
-The schedule is measured from the Vault's last completed check and survives a restart: Hatchdoor remembers when each Vault last checked, so a restart or a redeploy resumes the countdown and does not start a new one. A Vault already past its interval when Hatchdoor starts syncs straight away, and one still inside its interval waits out the rest.
+The schedule is measured from the Vault's last completed check and survives a restart: Hatchdoor remembers when each Vault last checked, so a restart or a redeploy resumes the countdown and does not start a new one. A Vault already past its interval when Hatchdoor starts syncs straight away, and one still inside its interval waits out the rest, unless its last check failed for a passing reason, such as an unreachable remote: that one is tried again straight away.
 
 A shorter schedule also applies to the check the Vault is already waiting on. Change a Vault from daily to hourly and its next check moves to an hour after its last one, which may be now. A longer schedule leaves the pending check where it is and applies after it, so a check the Vault was about to make is never pushed back.
 
@@ -94,7 +94,7 @@ Open the Vault from **Settings**. Its page has a **Save Vault** button in the he
 
 Two kinds of edit behave differently:
 
-- **Ordinary edits** save at once with **Save Vault**: the name, ignored patterns, archive folder, commit identity, sync schedule, or a switch between Pull-only and Two-way on the same repository.
+- **Ordinary edits** save at once with **Save Vault**: the name, ignored patterns, archive folder, commit identity, sync schedule, or a switch between Pull-only and Two-way on the same repository. If the last sync failed, that switch syncs again at once, because a failure in one of them may not be one in the other.
 - **Identity changes** point the Vault at different content: a different repository URL, branch or folder within the repository, or turning Git on or off. The three fields are there with **Pull-only** or **Two-way** chosen. On a Vault that comes from Git they are read-only until you select **Edit**. With **Local history** they cannot be edited, and the page shows as text the ones the Vault already has. Saving an identity change shows a confirmation first:
 
 > [!note]
@@ -106,7 +106,7 @@ If the last step, starting the Vault again, fails, the Vault stays paused and hi
 
 ## If a commit or a sync fails
 
-Every Git-backed Vault has a console on its Settings page. On a Vault with a remote it is headed **Sync** and its button reads **Sync now**; on a Local history Vault it is headed **History** and reads **Commit now**, because there is nothing to sync with. Either way it reports what happened in words and not as a code: a rejected sign-in, an unreachable remote, local edits Hatchdoor cannot reconcile, or commits on a Pull-only Vault that it is not allowed to push. Each failure message says what happened, says nothing was lost, names what clears it, and ends in **Try again**. While a new Vault downloads its repository for the first time, the console reads **Downloading**.
+Every Git-backed Vault has a console on its Settings page. On a Vault with a remote it is headed **Sync** and its button reads **Sync now**; on a Local history Vault it is headed **History** and reads **Commit now**, because there is nothing to sync with. Either way it reports what happened in words and not as a code: a rejected sign-in, an unreachable remote, local edits Hatchdoor cannot reconcile, or commits on a Pull-only Vault that it is not allowed to push. Each failure message says what happened, says nothing was lost, names what clears it, and ends in **Try again**. While a new Vault downloads its repository for the first time, the console reads **Downloading**. When a sync is on its way and none has reported yet, as after a switch between Pull-only and Two-way that followed a failure, it reads **Syncing**.
 
 One failure happens while setting a Vault up: a managed checkout that cloned without error but could not be moved into place. The message gives the underlying error. A common cause is the filesystem, since installing the checkout needs the same single-step file swap a note save needs (see [[Install Hatchdoor with Docker Compose#If your filesystem cannot swap two files in one step]]). If a restart or a dropped connection interrupts a clone, the next attempt removes what it left behind and clones again. You have nothing to clean up. See [[How to troubleshoot common problems]].
 

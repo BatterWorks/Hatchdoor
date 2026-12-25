@@ -4818,3 +4818,388 @@ async fn reprobe_follows_a_local_folders_permissions() {
     assert_eq!(writable.local_content, LocalContentStatus::ReadWrite);
     assert!(writable.capabilities.mutate);
 }
+
+/// One Vault on an existing checkout, activated through the full
+/// reconstruction path, whose Git mode the tests below switch while it stays
+/// enabled (#968).
+struct ModeSwitch {
+    _directory: tempfile::TempDir,
+    registry: VaultRegistryStore,
+    collection: VaultCollectionRuntime,
+    coordinator: VaultWorkCoordinator,
+    _worker: crate::vault_work::VaultWorkWorker,
+    managed_git: Arc<ManagedGitScheduler>,
+    vault_id: VaultId,
+    repository_path: PathBuf,
+}
+
+impl ModeSwitch {
+    fn source(repository_path: &Path, mode: VaultGitMode) -> RegistryVaultSource {
+        RegistryVaultSource::ExistingGit {
+            repository_path: repository_path.to_path_buf(),
+            repository_url: Some("https://example.test/vault.git".to_string()),
+            branch: Some("main".to_string()),
+            vault_subdirectory: None,
+            mode,
+            poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
+        }
+    }
+
+    async fn new(mode: VaultGitMode) -> Self {
+        let directory = tempdir().expect("temporary state directory");
+        let repository_path = directory.path().join("vault");
+        git2::Repository::init(&repository_path).expect("the operator's repository");
+        let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
+        let empty = match registry.load().expect("load empty registry") {
+            crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
+            crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+        };
+        let committed = registry
+            .add(
+                empty.revision(),
+                NewVaultDefinition {
+                    name: "Notes".to_string(),
+                    enabled: true,
+                    source: Self::source(&repository_path, mode),
+                    exclude_patterns: Vec::new(),
+                    https_credentials: None,
+                    archive_folder: None,
+                    commit_identity: None,
+                },
+            )
+            .expect("add the Vault");
+        let vault_id = vault_id_named(&committed, "Notes");
+        let store = Arc::new(
+            crate::vault_runtime_state::VaultRuntimeStateStore::beside_registry(registry.path()),
+        );
+        let collection = VaultCollectionRuntime::new();
+        let (coordinator, worker) = VaultWorkCoordinator::new();
+        let managed_git = Arc::new(ManagedGitScheduler::with_state_store(
+            coordinator.clone(),
+            store,
+        ));
+        collection
+            .reconcile_and_reconstruct(&registry, &committed, &coordinator, &managed_git)
+            .await;
+        coordinator.drain_vault(vault_id);
+        coordinator.activate_vault(vault_id);
+        Self {
+            _directory: directory,
+            registry,
+            collection,
+            coordinator,
+            _worker: worker,
+            managed_git,
+            vault_id,
+            repository_path,
+        }
+    }
+
+    /// End the Vault's last turn the way the executor does: publish its
+    /// status and, for a sync, tell the scheduler.
+    fn last_turn(&self, result: Result<(), (&str, bool)>, was_sync: bool) {
+        let runtime = self.collection.runtime(self.vault_id).expect("runtime");
+        match result {
+            Ok(()) => runtime.set_git_status(VaultGitStatus::Ready, None),
+            Err((code, retryable)) => runtime.set_git_status(
+                VaultGitStatus::Unavailable,
+                Some(VaultRuntimeError {
+                    code: code.to_string(),
+                    message: "failed".to_string(),
+                    retryable,
+                    detail: None,
+                }),
+            ),
+        }
+        .expect("publish the turn's outcome");
+        if was_sync {
+            self.managed_git.record_outcome(
+                self.vault_id,
+                &result
+                    .map(|()| crate::git::ManagedGitOutcome::UpToDate)
+                    .map_err(|(code, retryable)| VaultWorkError::new(code, "failed", retryable)),
+            );
+        }
+    }
+
+    async fn switch_to(&self, mode: VaultGitMode) -> CollectionVaultSnapshot {
+        self.edit("Notes", mode).await
+    }
+
+    async fn edit(&self, name: &str, mode: VaultGitMode) -> CollectionVaultSnapshot {
+        let revision = match self.registry.load().expect("load registry") {
+            crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot.revision(),
+            crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+        };
+        let edited = self
+            .registry
+            .edit(
+                revision,
+                self.vault_id,
+                VaultDefinitionEdit {
+                    name: name.to_string(),
+                    source: Self::source(&self.repository_path, mode),
+                    exclude_patterns: Vec::new(),
+                    https_credentials: HttpsCredentialUpdate::Keep,
+                    confirm_identity_change: false,
+                    archive_folder: None,
+                    commit_identity: None,
+                },
+            )
+            .expect("switch the mode without a pause");
+        self.collection
+            .reconcile_and_reconstruct(
+                &self.registry,
+                &edited,
+                &self.coordinator,
+                &self.managed_git,
+            )
+            .await;
+        self.collection
+            .runtime(self.vault_id)
+            .expect("still enabled")
+            .snapshot()
+    }
+
+    fn has_work(&self, kind: VaultWorkKind) -> bool {
+        self.coordinator.has_work(self.vault_id, kind)
+    }
+}
+
+/// #968: Local history has no remote, so a sync that failed before the switch
+/// says nothing about the Vault any more. Its first commit turn reports how
+/// its own history is.
+#[tokio::test]
+async fn switching_to_local_history_drops_the_failure_and_recovery_report_of_the_remote() {
+    for mode in [VaultGitMode::PullOnly, VaultGitMode::TwoWay] {
+        for (code, retryable) in [
+            ("managed_git_validation_failed", false),
+            ("managed_git_authentication_failed", false),
+            ("managed_git_remote_unreachable", true),
+            ("managed_git_conflict", false),
+        ] {
+            let vault = ModeSwitch::new(mode).await;
+            vault.last_turn(Err((code, retryable)), true);
+            vault
+                .collection
+                .runtime(vault.vault_id)
+                .expect("runtime")
+                .set_recovery_branch(Some(RecoveryBranchStatus::default()))
+                .expect("a recovery report");
+            vault
+                .coordinator
+                .request(vault.vault_id, VaultWorkKind::Recovery);
+
+            let switched = vault.switch_to(VaultGitMode::LocalHistory).await;
+
+            assert_eq!(switched.git_error, None, "{mode:?}: {code}");
+            assert_eq!(switched.git, VaultGitStatus::Pending, "{mode:?}: {code}");
+            assert_eq!(switched.recovery_branch, None, "{mode:?}: {code}");
+            assert!(vault.has_work(VaultWorkKind::Commit), "{mode:?}: {code}");
+            assert!(!vault.has_work(VaultWorkKind::Recovery), "{mode:?}: {code}");
+        }
+    }
+}
+
+/// #968: a commit in Local history says nothing about the remote, so neither
+/// its success nor its failure is the state of the sync just switched on. The
+/// sync remembered from before Local history does not hold it back either.
+#[tokio::test]
+async fn switching_from_local_history_to_a_remote_syncs_at_once() {
+    for mode in [VaultGitMode::PullOnly, VaultGitMode::TwoWay] {
+        for commit in [
+            Ok(()),
+            Err(("existing_git_local_history_repository_missing", false)),
+        ] {
+            let vault = ModeSwitch::new(mode).await;
+            vault.last_turn(Err(("managed_git_validation_failed", false)), true);
+            vault.switch_to(VaultGitMode::LocalHistory).await;
+            vault.last_turn(commit, false);
+
+            let switched = vault.switch_to(mode).await;
+
+            assert_eq!(switched.git, VaultGitStatus::Pending, "{mode:?}");
+            assert_eq!(switched.git_error, None, "{mode:?}");
+            assert!(vault.has_work(VaultWorkKind::Git), "{mode:?}");
+        }
+    }
+}
+
+/// #968: Pull-only refuses commits that Two-way pushes, and only Two-way can
+/// be refused a push or offer a recovery branch, so a failure met in one mode
+/// is not the other's. The next sync says which failure the new mode has.
+#[tokio::test]
+async fn switching_between_pull_only_and_two_way_syncs_again_after_a_failure() {
+    for (before, after, code) in [
+        (
+            VaultGitMode::PullOnly,
+            VaultGitMode::TwoWay,
+            "managed_git_pull_only_local_commits",
+        ),
+        (
+            VaultGitMode::PullOnly,
+            VaultGitMode::TwoWay,
+            "managed_git_dirty_working_copy",
+        ),
+        (
+            VaultGitMode::TwoWay,
+            VaultGitMode::PullOnly,
+            "managed_git_push_rejected",
+        ),
+        (
+            VaultGitMode::TwoWay,
+            VaultGitMode::PullOnly,
+            "managed_git_conflict",
+        ),
+    ] {
+        let vault = ModeSwitch::new(before).await;
+        vault.last_turn(Err((code, false)), true);
+
+        let switched = vault.switch_to(after).await;
+
+        assert_eq!(switched.git, VaultGitStatus::Pending, "{code}");
+        assert_eq!(switched.git_error, None, "{code}");
+        assert!(vault.has_work(VaultWorkKind::Git), "{code}");
+    }
+}
+
+/// The other side of the rule above: a healthy sync is healthy in both
+/// remote modes, so switching between them neither blanks it nor syncs.
+#[tokio::test]
+async fn switching_between_pull_only_and_two_way_keeps_a_healthy_status_and_schedule() {
+    for (before, after) in [
+        (VaultGitMode::PullOnly, VaultGitMode::TwoWay),
+        (VaultGitMode::TwoWay, VaultGitMode::PullOnly),
+    ] {
+        let vault = ModeSwitch::new(before).await;
+        vault.last_turn(Ok(()), true);
+
+        let switched = vault.switch_to(after).await;
+
+        assert_eq!(switched.git, VaultGitStatus::Ready, "{after:?}");
+        assert!(!vault.has_work(VaultWorkKind::Git), "{after:?}");
+    }
+}
+
+/// #968: building a replacement block can take seconds on a large Vault. A
+/// sync that reports to the old block meanwhile is not lost with it.
+#[tokio::test]
+async fn a_status_published_while_an_edit_is_being_applied_reaches_the_edited_vault() {
+    for (after, expected) in [
+        (VaultGitMode::TwoWay, VaultGitStatus::Unavailable),
+        (VaultGitMode::PullOnly, VaultGitStatus::Pending),
+        (VaultGitMode::LocalHistory, VaultGitStatus::Pending),
+    ] {
+        let vault = ModeSwitch::new(VaultGitMode::TwoWay).await;
+        vault.last_turn(Ok(()), true);
+        let old = vault.collection.runtime(vault.vault_id).expect("runtime");
+        ACTIVATION_OBSERVER.with(|observer| {
+            *observer.borrow_mut() = Some(Box::new(move || {
+                let _ = old.set_git_status(
+                    VaultGitStatus::Unavailable,
+                    Some(VaultRuntimeError {
+                        code: "managed_git_push_rejected".to_string(),
+                        message: "failed".to_string(),
+                        retryable: false,
+                        detail: None,
+                    }),
+                );
+            }));
+        });
+
+        let edited = vault.edit("Renamed", after).await;
+
+        ACTIVATION_OBSERVER.with(|observer| *observer.borrow_mut() = None);
+        assert_eq!(edited.git, expected, "{after:?}");
+        assert_eq!(
+            edited.git_error.is_some(),
+            expected == VaultGitStatus::Unavailable,
+            "{after:?}"
+        );
+    }
+}
+
+/// #968: a managed Vault's folder is missing for two different reasons, and
+/// `not_in_checkout` tells them apart: its repository is on disk without the
+/// folder, or nothing was downloaded yet.
+#[test]
+fn a_missing_managed_folder_says_whether_its_repository_was_downloaded() {
+    let directory = tempdir().expect("temporary state directory");
+    let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
+    let empty = match registry.load().expect("load empty registry") {
+        crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
+        crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+    };
+    let committed = registry
+        .add(
+            empty.revision(),
+            NewVaultDefinition {
+                name: "Managed".to_string(),
+                enabled: true,
+                source: RegistryVaultSource::ManagedGit {
+                    repository_url: "https://example.test/vault.git".to_string(),
+                    branch: None,
+                    vault_subdirectory: Some(PathBuf::from("team/notes")),
+                    mode: VaultGitMode::PullOnly,
+                    poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
+                },
+                exclude_patterns: Vec::new(),
+                https_credentials: None,
+                archive_folder: None,
+                commit_identity: None,
+            },
+        )
+        .expect("add managed Vault");
+    let vault_id = vault_id_named(&committed, "Managed");
+    let activation_error = || {
+        let collection = VaultCollectionRuntime::new();
+        collection.reconcile(&registry, &committed);
+        collection
+            .runtime(vault_id)
+            .expect("enabled runtime")
+            .snapshot()
+            .activation_error
+            .expect("the folder is missing")
+    };
+
+    let nothing_downloaded = activation_error();
+    assert_eq!(nothing_downloaded.code, "vault_path_unavailable");
+    assert_eq!(nothing_downloaded.detail, None);
+
+    // What a clone cut short leaves is not a download.
+    let vault_directory = directory
+        .path()
+        .join("state/vaults")
+        .join(vault_id.to_string());
+    std::fs::create_dir_all(vault_directory.join("repository.acquiring-1")).expect("leftover");
+    assert_eq!(activation_error().detail, None);
+
+    std::fs::create_dir_all(vault_directory.join("repository")).expect("the checkout");
+    let folder_gone = activation_error();
+    assert_eq!(folder_gone.code, "vault_path_unavailable");
+    assert_eq!(
+        folder_gone.detail,
+        Some(VaultRuntimeErrorDetail::NotInCheckout)
+    );
+    assert_eq!(
+        serde_json::to_value(&folder_gone).expect("serialize")["detail"],
+        serde_json::json!({ "kind": "not_in_checkout" })
+    );
+
+    // An error that does not say the folder is missing, here a loop of links.
+    #[cfg(unix)]
+    {
+        let checkout = vault_directory.join("repository");
+        std::os::unix::fs::symlink("team", checkout.join("team")).expect("a loop");
+        let unreadable = activation_error();
+        assert_eq!(unreadable.code, "vault_path_unreadable");
+        assert_eq!(unreadable.detail, None);
+
+        // Nor is a link by the checkout's name a download: a sync refuses it.
+        let elsewhere = directory.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("another folder");
+        std::fs::remove_dir_all(&checkout).expect("move the checkout away");
+        std::os::unix::fs::symlink(&elsewhere, &checkout).expect("a link");
+        assert_eq!(activation_error().detail, None);
+    }
+}

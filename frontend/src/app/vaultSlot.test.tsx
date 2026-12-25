@@ -366,6 +366,72 @@ describe("deriveVaultSlot", () => {
       });
     });
 
+    it("does not call a folder it cannot open never downloaded (#968)", () => {
+      const message = "Vault directory is not readable: Permission denied";
+      for (const git of ["pending", "unavailable"] as const) {
+        const vault = {
+          ...managed({ git }, "notes"),
+          activation_error: {
+            code: "vault_path_unreadable",
+            message,
+            retryable: true,
+          },
+        };
+        expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+          sentence: message,
+        });
+      }
+    });
+
+    describe("with its repository downloaded and its subfolder gone (#968)", () => {
+      const gone = (overrides: Partial<VaultSummary>) => {
+        const vault = managed(overrides, "notes");
+        return {
+          ...vault,
+          activation_error: {
+            ...vault.activation_error!,
+            detail: { kind: "not_in_checkout" as const },
+          },
+        };
+      };
+
+      it.each([
+        "managed_git_remote_unreachable",
+        "managed_git_authentication_failed",
+        "managed_git_branch_not_found",
+        "managed_git_checkout_busy",
+        "managed_git_validation_failed",
+      ])("says so whatever stopped the last sync: %s", (code) => {
+        const git_error = { code, message: "sync failed", retryable: true };
+        expect(
+          deriveVaultSlot(gone({ git: "unavailable", git_error }), undefined),
+        ).toMatchObject({ word: "unavailable", sentence: NOT_IN_REPOSITORY });
+      });
+
+      it("does not call the next sync a first download", () => {
+        expect(
+          deriveVaultSlot(gone({ git: "pending" }), undefined),
+        ).toMatchObject({ sentence: NOT_IN_REPOSITORY });
+      });
+
+      it("still says a Vault with a subfolder was never downloaded when it was not", () => {
+        for (const code of [
+          "managed_git_remote_unreachable",
+          "managed_git_authentication_failed",
+        ]) {
+          const git_error = { code, message: "sync failed", retryable: true };
+          expect(
+            deriveVaultSlot(
+              managed({ git: "unavailable", git_error }, "notes"),
+              undefined,
+            ),
+          ).toMatchObject({
+            sentence: expect.stringContaining("haven't been downloaded"),
+          });
+        }
+      });
+    });
+
     it("keeps the server's message for a downloaded Git Vault with no subfolder", () => {
       const vault = managed({ git: "ready" });
       expect(deriveVaultSlot(vault, undefined)).toMatchObject({

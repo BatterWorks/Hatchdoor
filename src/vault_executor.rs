@@ -39,12 +39,12 @@ use crate::runtime_config::RuntimeConfig;
 use crate::startup::{IndexingParticipant, IndexingProgressSnapshot, StartupTracker};
 use crate::vault_registry::{
     VaultGitMode, VaultId, VaultRegistryState, VaultRegistryStore,
-    VaultSource as RegistryVaultSource,
+    VaultSource as RegistryVaultSource, same_source_identity,
 };
 use crate::vault_runtime::{
     CollectionVaultSnapshot, LocalContentStatus, RecoveryBranchStatus, VaultActivationStatus,
     VaultCollectionRuntime, VaultControlBlock, VaultGitStatus, VaultIndexTurn, VaultRuntimeError,
-    VaultRuntimeErrorDetail, VaultSearchStatus, stat_local_content,
+    VaultRuntimeErrorDetail, VaultSearchStatus, managed_checkout_suffix, stat_local_content,
 };
 use crate::vault_runtime_state::format_timestamp;
 use crate::vault_work::{
@@ -238,6 +238,7 @@ impl VaultWorkExecutor {
                 dispatch_commit_turn(
                     &self.vaults,
                     &self.registry,
+                    &self.work,
                     &self.managed_git,
                     &self.commit_cooldown,
                     &author_name,
@@ -253,6 +254,7 @@ impl VaultWorkExecutor {
                 dispatch_recovery_turn(
                     &self.vaults,
                     &self.registry,
+                    &self.work,
                     &self.managed_git,
                     &author_name,
                     &author_email,
@@ -1049,19 +1051,6 @@ fn vault_index_error(error: VaultRuntimeError) -> VaultWorkError {
     VaultWorkError::new("vault_index_failed", error.message, error.retryable)
 }
 
-/// Convert a [`VaultRuntimeError`] from [`VaultControlBlock::acquire_mutation`]
-/// into the [`VaultWorkError`] a Git turn's dispatch returns. Distinct from
-/// [`vault_index_error`] (Index-turn errors use `"vault_index_failed"`) so a
-/// failure to acquire the mutation lock ahead of a Git turn is never
-/// misreported as an indexing failure.
-fn managed_git_mutation_error(error: VaultRuntimeError) -> VaultWorkError {
-    VaultWorkError::new(
-        "managed_git_mutation_unavailable",
-        error.message,
-        error.retryable,
-    )
-}
-
 /// One Git turn's source-specific parts, resolved from a Vault's definition
 /// before the shared turn shell below runs it.
 ///
@@ -1197,20 +1186,88 @@ where
         Ok(Some(plan)) => plan,
         Err(error) => {
             return finish_git_turn(
+                collection,
                 &control_block,
                 coordinator,
                 managed_git,
-                vault_id,
                 Err(error),
             );
         }
     };
 
-    let result = run_planned_turn(&control_block, managed_git, vault_id, plan, |result| {
+    let Some(result) = run_planned_turn(&control_block, managed_git, vault_id, plan, |result| {
         sync_rewrote_markdown(coordinator, vault_id, result)
     })
-    .await;
-    finish_git_turn(&control_block, coordinator, managed_git, vault_id, result)
+    .await
+    else {
+        run_again_for_edited_vault(collection, coordinator, &control_block, request.kind());
+        return Ok(());
+    };
+    finish_git_turn(collection, &control_block, coordinator, managed_git, result)
+}
+
+/// The live control block of the Vault `started_with` belongs to, when that
+/// Vault is still enabled with the same source and Git mode. What a turn did
+/// is then still about it, though an edit made meanwhile has replaced the
+/// block the turn started with (#968). After a change of source or mode the
+/// outcome is about something the Vault no longer does.
+fn still_the_same_vault(
+    collection: &VaultCollectionRuntime,
+    started_with: &VaultControlBlock,
+) -> Option<VaultControlBlock> {
+    let source = started_with.definition().source();
+    collection
+        .runtime(started_with.definition().vault_id())
+        .filter(|live| {
+            same_source_identity(live.definition().source(), source)
+                && live.definition().source().git_mode() == source.git_mode()
+        })
+}
+
+/// Report how a turn ended to the Vault as it is now, through `publish`, and
+/// answer whether there was one to tell. An edit can still replace the block
+/// between finding it and publishing to it, and may then have copied the
+/// status before `publish` wrote it, so the report is made again on the
+/// replacement (#968).
+fn report_turn(
+    collection: &VaultCollectionRuntime,
+    started_with: &VaultControlBlock,
+    mut publish: impl FnMut(&VaultControlBlock),
+) -> bool {
+    let mut refused_by: Option<VaultControlBlock> = None;
+    while let Some(live) = still_the_same_vault(collection, started_with) {
+        // Revoked with nothing in its place: the server is shutting down.
+        if refused_by.is_some_and(|refused| refused.is_same_block(&live)) {
+            return true;
+        }
+        publish(&live);
+        if live.is_accepting_operations() {
+            return true;
+        }
+        refused_by = Some(live);
+    }
+    false
+}
+
+/// Queue a turn's work again for the edited Vault it could not serve, because
+/// an edit replaced its block before the turn had the mutation lock, or gave
+/// the Vault the other remote mode while a sync ran (#968). Not when the Vault
+/// no longer does this work.
+fn run_again_for_edited_vault(
+    collection: &VaultCollectionRuntime,
+    coordinator: &VaultWorkCoordinator,
+    started_with: &VaultControlBlock,
+    kind: VaultWorkKind,
+) {
+    let vault_id = started_with.definition().vault_id();
+    let owed = still_the_same_vault(collection, started_with).is_some()
+        || (kind == VaultWorkKind::Git
+            && collection
+                .runtime(vault_id)
+                .is_some_and(|live| crate::git::source_syncs_remote(live.definition().source())));
+    if owed {
+        collection.request_or_keep(vault_id, kind, coordinator);
+    }
 }
 
 /// Whether a finished sync counts as having rewritten the Vault's Markdown
@@ -1247,6 +1304,11 @@ fn sync_rewrote_markdown(
 /// back. Publication is the caller's, because a Git turn and a commit turn
 /// conclude different things from the same result.
 ///
+/// `None` when the turn never ran, because `control_block` was retired before
+/// the turn had the mutation lock. Nothing happened, so there is no outcome to
+/// publish: the caller queues the work again for the block that replaced it
+/// (#968).
+///
 /// `rewrote_markdown` reads the finished work's result, still under the
 /// mutation lock, and answers whether it rewrote the Vault's working-tree
 /// Markdown. Only then does the turn advance the mutation generation an
@@ -1258,7 +1320,7 @@ async fn run_planned_turn<T: Send + 'static>(
     vault_id: VaultId,
     plan: GitTurnPlan<T>,
     rewrote_markdown: impl FnOnce(&Result<T, VaultWorkError>) -> bool,
-) -> Result<T, VaultWorkError> {
+) -> Option<Result<T, VaultWorkError>> {
     // Obtain this Vault's checkout lease — reused from a previous turn if
     // `ManagedGitScheduler` is already holding one, or freshly acquired
     // otherwise (only the first turn since activation pays that one-time,
@@ -1276,7 +1338,9 @@ async fn run_planned_turn<T: Send + 'static>(
         } => match managed_git.take_or_acquire_checkout_lease(state_directory, vault_id) {
             Ok(lease) => PreparedGitTurn::Leased { lease, run },
             Err(error) => {
-                return Err(crate::git::managed_task::classify_checkout_error(error));
+                return Some(Err(crate::git::managed_task::classify_checkout_error(
+                    error,
+                )));
             }
         },
     };
@@ -1302,10 +1366,8 @@ async fn run_planned_turn<T: Send + 'static>(
     // substantially larger change than issue #96's fix warranted on its own.
     let mut mutation_guard = None;
     if plan.holds_mutation_lock {
-        match control_block.acquire_mutation_for_git_turn().await {
-            Ok(guard) => mutation_guard = Some(guard),
-            Err(error) => return Err(managed_git_mutation_error(error)),
-        }
+        // Refused only to a retired block.
+        mutation_guard = Some(control_block.acquire_mutation_for_git_turn().await.ok()?);
     }
 
     // The lease travels into the blocking task and back out again — it is
@@ -1344,7 +1406,7 @@ async fn run_planned_turn<T: Send + 'static>(
     if let Some(lease) = lease {
         managed_git.keep_checkout_lease(vault_id, lease);
     }
-    result
+    Some(result)
 }
 
 /// Execute one `VaultWorkKind::Commit` turn for `request`: commit whatever
@@ -1357,9 +1419,11 @@ async fn run_planned_turn<T: Send + 'static>(
 ///
 /// A no-op returning `Ok(())` when the Vault has since been retired or its
 /// mode makes no local commits.
+#[allow(clippy::too_many_arguments)] // One dispatch loop's collaborators, like `dispatch_git_turn`'s.
 pub(crate) async fn dispatch_commit_turn(
     collection: &VaultCollectionRuntime,
     registry: &VaultRegistryStore,
+    coordinator: &VaultWorkCoordinator,
     managed_git: &ManagedGitScheduler,
     commit_cooldown: &CommitCooldown,
     author_name: &str,
@@ -1386,8 +1450,16 @@ pub(crate) async fn dispatch_commit_turn(
     };
     // A commit stages and commits what is already on disk. It moves `HEAD`
     // and never writes the working tree, so no Index turn is behind it.
-    let result = run_planned_turn(&control_block, managed_git, vault_id, plan, |_| false).await;
-    finish_commit_turn(&control_block, commit_cooldown, vault_id, result)
+    let Some(result) =
+        run_planned_turn(&control_block, managed_git, vault_id, plan, |_| false).await
+    else {
+        run_again_for_edited_vault(collection, coordinator, &control_block, request.kind());
+        return Ok(());
+    };
+    report_turn(collection, &control_block, |live| {
+        let _ = finish_commit_turn(live, commit_cooldown, vault_id, result.clone());
+    });
+    result.map(|_| ())
 }
 
 /// Execute one `VaultWorkKind::Recovery` turn: publish this Vault's side of
@@ -1405,6 +1477,7 @@ pub(crate) async fn dispatch_commit_turn(
 pub(crate) async fn dispatch_recovery_turn(
     collection: &VaultCollectionRuntime,
     registry: &VaultRegistryStore,
+    coordinator: &VaultWorkCoordinator,
     managed_git: &ManagedGitScheduler,
     author_name: &str,
     author_email: &str,
@@ -1417,9 +1490,9 @@ pub(crate) async fn dispatch_recovery_turn(
     // Admission checked this too, but a sync that ran while the request
     // waited may have resolved the conflict or changed it.
     if !control_block.snapshot().capabilities.publish_recovery {
-        return finish_recovery_turn(
+        return report_recovery_turn(
+            collection,
             &control_block,
-            vault_id,
             Err(VaultWorkError::new(
                 "capability_unavailable",
                 "This Vault's sync is no longer stopped on a conflict, so there is nothing to \
@@ -1443,14 +1516,33 @@ pub(crate) async fn dispatch_recovery_turn(
     ) {
         Ok(Some(plan)) => plan,
         Ok(None) => return Ok(()),
-        Err(error) => return finish_recovery_turn(&control_block, vault_id, Err(error.into())),
+        Err(error) => {
+            return report_recovery_turn(collection, &control_block, Err(error.into()));
+        }
     };
     // Publishing commits pending drift and pushes one branch. Like a commit
     // turn it leaves the working tree as it found it.
-    let result = run_planned_turn(&control_block, managed_git, vault_id, plan, |_| false)
-        .await
-        .unwrap_or_else(|error| Err(error.into()));
-    finish_recovery_turn(&control_block, vault_id, result)
+    let Some(result) =
+        run_planned_turn(&control_block, managed_git, vault_id, plan, |_| false).await
+    else {
+        run_again_for_edited_vault(collection, coordinator, &control_block, request.kind());
+        return Ok(());
+    };
+    let result = result.unwrap_or_else(|error| Err(error.into()));
+    report_recovery_turn(collection, &control_block, result)
+}
+
+/// [`finish_recovery_turn`] on the Vault as it is now (see [`report_turn`]).
+fn report_recovery_turn(
+    collection: &VaultCollectionRuntime,
+    started_with: &VaultControlBlock,
+    result: RecoveryResult,
+) -> Result<(), VaultWorkError> {
+    let vault_id = started_with.definition().vault_id();
+    report_turn(collection, started_with, |live| {
+        let _ = finish_recovery_turn(live, vault_id, result.clone());
+    });
+    result.map(|_| ()).map_err(|failure| failure.error)
 }
 
 /// Resolve the source-specific parts of one recovery turn, or `Ok(None)` for
@@ -1905,13 +1997,24 @@ fn git_credentials(
 /// has a result to report goes through here, so no source kind can publish
 /// differently from another.
 fn finish_git_turn(
-    control_block: &VaultControlBlock,
+    collection: &VaultCollectionRuntime,
+    started_with: &VaultControlBlock,
     coordinator: &VaultWorkCoordinator,
     managed_git: &ManagedGitScheduler,
-    vault_id: VaultId,
     result: Result<ManagedGitOutcome, VaultWorkError>,
 ) -> Result<(), VaultWorkError> {
-    publish_managed_git_turn_outcome(control_block, coordinator, managed_git, vault_id, &result);
+    let vault_id = started_with.definition().vault_id();
+    let reported = report_turn(collection, started_with, |live| {
+        publish_managed_git_turn_outcome(live, coordinator, vault_id, &result);
+    });
+    // The schedule and the remembered sync follow what the Vault was told. A
+    // sync in the mode the Vault has left must not hold the new mode's first
+    // one back, nor come back as its status after a restart (#968).
+    if reported {
+        managed_git.record_outcome(vault_id, &result);
+    } else {
+        run_again_for_edited_vault(collection, coordinator, started_with, VaultWorkKind::Git);
+    }
     result.map(|_| ())
 }
 
@@ -1921,8 +2024,7 @@ fn finish_git_turn(
 /// availability whenever a turn completes successfully. A failed turn changes
 /// it only as [`publish_managed_folder_after_git_failure`] describes, so a
 /// Vault that already has a usable checkout stays browsable through a later
-/// sync failure. Also feeds the outcome back to the scheduler so it can arm
-/// the next attempt.
+/// sync failure. [`finish_git_turn`] feeds the outcome back to the scheduler.
 ///
 /// Separated from [`dispatch_git_turn`] so this — the interesting
 /// behavior — is testable against a fabricated result, without needing a
@@ -1930,7 +2032,6 @@ fn finish_git_turn(
 fn publish_managed_git_turn_outcome(
     control_block: &VaultControlBlock,
     coordinator: &VaultWorkCoordinator,
-    managed_git: &ManagedGitScheduler,
     vault_id: VaultId,
     result: &Result<ManagedGitOutcome, VaultWorkError>,
 ) {
@@ -1979,7 +2080,6 @@ fn publish_managed_git_turn_outcome(
             }
         }
     }
-    managed_git.record_outcome(vault_id, result);
 }
 
 /// Publish what a failed sync did to a managed Vault's own folder (#898). A
@@ -1998,9 +2098,12 @@ fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -
         return false;
     }
     let was_active = control_block.snapshot().activation == VaultActivationStatus::Active;
-    let (status, error) = stat_local_content(control_block.vault_path());
+    let (status, error) =
+        stat_local_content(control_block.definition(), control_block.vault_path());
     let readable = status != LocalContentStatus::Unavailable;
-    if was_active == readable
+    // One that stays unavailable is published again: a checkout may have
+    // landed without the folder, or gone, which its error says (#968).
+    if (was_active && readable)
         || (readable && !is_in_own_checkout(control_block))
         || control_block
             .set_local_content_status(status, error)
@@ -2014,9 +2117,7 @@ fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -
 /// Whether a managed Vault's folder, symbolic links followed, is inside the
 /// checkout Hatchdoor keeps for it, `vaults/<Vault ID>/repository`.
 fn is_in_own_checkout(control_block: &VaultControlBlock) -> bool {
-    let checkout = Path::new("vaults")
-        .join(control_block.definition().vault_id().to_string())
-        .join("repository");
+    let checkout = managed_checkout_suffix(control_block.definition().vault_id());
     control_block
         .vault_path()
         .canonicalize()
@@ -2028,7 +2129,8 @@ fn is_in_own_checkout(control_block: &VaultControlBlock) -> bool {
 /// `reconcile()` time (via `vault_runtime::stat_local_content`). A managed
 /// Vault's checkout may not have existed the last time that ran.
 fn publish_local_content_after_git_success(control_block: &VaultControlBlock) {
-    let (status, error) = stat_local_content(control_block.vault_path());
+    let (status, error) =
+        stat_local_content(control_block.definition(), control_block.vault_path());
     let _ = control_block.set_local_content_status(status, error);
 }
 

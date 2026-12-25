@@ -50,7 +50,10 @@ export type VaultReadProjection<T> = {
 
 export type VaultRuntimeErrorDetail =
   | { kind: "affected_paths"; paths: string[]; total: number }
-  | { kind: "local_commits_ahead"; ahead: number };
+  | { kind: "local_commits_ahead"; ahead: number }
+  /** With `vault_path_unavailable`: a managed Git Vault's repository is
+   * downloaded, and the folder it is kept in is not there. */
+  | { kind: "not_in_checkout" };
 
 export type VaultRuntimeError = {
   code: string;
