@@ -22,6 +22,7 @@ import {
   EditorSelection,
   EditorState,
   Prec,
+  StateField,
   Transaction,
   type ChangeSpec,
   type Extension,
@@ -63,30 +64,41 @@ function tableAt(state: EditorState, { from, empty }: SelectionRange) {
   return node;
 }
 
-/** The marks of quotes and lists, and the pipe a row may open with. */
-const ROW_START = /^(?:[\s>]|[-*+]\s|\d+[.)]\s)*\|/;
+/** Whether the caret stands where a selection in a table's row was typed over
+ * or deleted. A caret that came there in another way is one that writes the
+ * table by hand, and its pipes and new lines are the table's own. */
+const overSelection = StateField.define<boolean>({
+  create: () => false,
+  update: (value, tr) => {
+    if (!tr.docChanged) {
+      return value && !tr.selection;
+    }
+    const { startState: state } = tr;
+    return (
+      value ||
+      state.selection.ranges.some(
+        (range) => !range.empty && inRow(state, range),
+      )
+    );
+  },
+});
 
-/** Whether a selection is in one row of a table. A caret is when it is in one
- * of its cells: after the last pipe comes no cell, unless one is missing. */
+/** Whether a selection is in one row of a table, or a caret in what was one. */
 function inRow(state: EditorState, range: SelectionRange): boolean {
-  const table = tableAt(state, range);
-  const line = state.doc.lineAt(range.from);
-  if (!table || range.to > line.to) {
-    return false;
-  }
-  if (!range.empty) {
-    return true;
-  }
-  const before = state.sliceDoc(line.from, range.from);
-  const pipes = before.replace(/\\[\s\S]/g, "").split("|").length - 1;
-  const cell = pipes - (ROW_START.test(before) ? 1 : 0);
-  // The row of dashes has a run of them for each column.
-  const dashes = state.doc.line(state.doc.lineAt(table.from).number + 1).text;
-  return cell < (dashes.match(/:?-+:?(?=\s*(?:\||$))/g)?.length ?? 0);
+  return (
+    (!range.empty || state.field(overSelection)) &&
+    range.to <= state.doc.lineAt(range.from).to &&
+    tableAt(state, range) !== null
+  );
 }
 
 const anyInRow = (state: EditorState) =>
   state.selection.ranges.some((range) => inRow(state, range));
+
+/** Whether a pipe comes next, or backslashes and then a pipe. A backslash put
+ * before them or taken away changes whether that pipe ends the cell. */
+const beforePipe = (state: EditorState, pos: number) =>
+  /^\\*\|/.test(state.sliceDoc(pos, state.doc.lineAt(pos).to));
 
 /** `text` as it can stand in a table's cell at `range`: on one line, and with
  * no pipe that ends the cell. */
@@ -97,11 +109,11 @@ function forCell(
 ): { text: string; gap: string } {
   const before = escapedAt(state, from) ? "\\" : "";
   const cell = escapePipes(before + text.replace(/\s*[\r\n]+\s*/g, " "));
-  return {
-    text: cell.slice(before.length),
-    // A backslash right before the cell's own pipe would take it.
-    gap: endsEscaping(cell) && state.sliceDoc(to, to + 1) === "|" ? " " : "",
-  };
+  let gap = "";
+  if (beforePipe(state, to) && escapedAt(state, to) !== endsEscaping(cell)) {
+    gap = endsEscaping(cell) ? " " : "\\";
+  }
+  return { text: cell.slice(before.length), gap };
 }
 
 /** Puts a text in the place of every selection: the same one, or of several
@@ -127,16 +139,8 @@ function replaceEach(view: EditorView, texts: string[], userEvent: string) {
   );
 }
 
-/** Whether a new line would break a row. One at the end of the last row does
- * not, and a note that ends there goes on that way. */
-const newLineBreaksRow = (state: EditorState) =>
-  state.selection.ranges.some(
-    (range) =>
-      inRow(state, range) &&
-      !(range.empty && range.from === tableAt(state, range)?.to),
-  );
-
-const keepRow: Command = ({ state }) => newLineBreaksRow(state);
+/** A row is one line, so no key breaks it. */
+const keepRow: Command = ({ state }) => anyInRow(state);
 
 /** Continues a list at every caret. Not a numbered one: each caret would
  * number the items below it again, on top of what the others wrote. */
@@ -164,6 +168,24 @@ const onlySelectAll = EditorState.transactionFilter.of((tr) =>
     : tr,
 );
 
+/** The parts of `[from, to]` that a caret touches without a cell's pipe or the
+ * end of a line in between. */
+function withinCells(state: EditorState, from: number, to: number) {
+  const parts: { from: number; to: number }[] = [];
+  let start = from;
+  for (let at = from; at <= to; at += 1) {
+    const char = state.sliceDoc(at, at + 1);
+    if (at < to && char !== "\n" && (char !== "|" || escapedAt(state, at))) {
+      continue;
+    }
+    if (state.selection.ranges.some((r) => r.from >= start && r.to <= at)) {
+      parts.push({ from: start, to: at });
+    }
+    start = at + 1;
+  }
+  return parts.filter((part) => part.from < part.to);
+}
+
 /** Deleting in a cell stays in the cell, takes a pipe together with the
  * backslash before it, and leaves no backslash to escape the cell's own. */
 const deleteInCell = EditorState.transactionFilter.of((tr) => {
@@ -173,38 +195,38 @@ const deleteInCell = EditorState.transactionFilter.of((tr) => {
   }
   const kept: ChangeSpec[] = [];
   const more: ChangeSpec[] = [];
-  let leavesCell = false;
+  let shorter = false;
   tr.changes.iterChanges((from, to, _fromNew, _toNew, insert) => {
-    const range = state.selection.ranges.find(
-      (one) => one.from >= from && one.to <= to,
+    const ranges = state.selection.ranges.filter(
+      (range) => range.from >= from && range.to <= to && inRow(state, range),
     );
-    if (range && inRow(state, range)) {
-      const line = state.doc.lineAt(range.from);
-      let bare = from < line.from || to > line.to;
-      for (let at = from; !bare && at < to; at += 1) {
-        bare = state.sliceDoc(at, at + 1) === "|" && !escapedAt(state, at);
-      }
-      if (bare && range.empty) {
-        leavesCell = true;
-        return;
-      }
-      let start = from;
-      if (state.sliceDoc(from, from + 1) === "|" && escapedAt(state, from)) {
+    if (ranges.length === 0) {
+      kept.push({ from, to, insert });
+      return;
+    }
+    let parts = [{ from, to }];
+    if (ranges.every((range) => range.empty)) {
+      parts = withinCells(state, from, to);
+      shorter ||= !(parts[0]?.from === from && parts[0].to === to);
+    }
+    for (const part of parts) {
+      kept.push(part);
+      let start = part.from;
+      if (state.sliceDoc(start, start + 1) === "|" && escapedAt(state, start)) {
         start -= 1;
-        more.push({ from: start, to: from });
+        more.push({ from: start, to: part.from });
       }
-      if (state.sliceDoc(to, to + 1) === "|") {
-        const escapes = escapedAt(state, start);
-        if (escapedAt(state, to) && !escapes) {
-          more.push({ from: to, to: to + 1 });
-        } else if (!escapedAt(state, to) && escapes) {
-          more.push({ from: to, insert: " " });
-        }
+      const escapes = escapedAt(state, start);
+      if (beforePipe(state, part.to) && escapedAt(state, part.to) !== escapes) {
+        more.push(
+          escapes
+            ? { from: part.to, insert: " " }
+            : { from: part.to, to: part.to + 1 },
+        );
       }
     }
-    kept.push({ from, to, insert });
   });
-  if (!leavesCell) {
+  if (!shorter) {
     return [tr, { changes: more }];
   }
   return kept.length === 0
@@ -221,6 +243,7 @@ const deleteInCell = EditorState.transactionFilter.of((tr) => {
 
 export const severalCarets: Extension = [
   EditorState.allowMultipleSelections.of(true),
+  overSelection,
   onlySelectAll,
   deleteInCell,
   // `Ctrl` with a click goes on putting the one caret there.
@@ -288,7 +311,7 @@ export const severalCarets: Extension = [
           !text ||
           data?.files.length ||
           (target as Element).closest(CELL_SOURCE) ||
-          !newLineBreaksRow(view.state)
+          !anyInRow(view.state)
         ) {
           return false;
         }

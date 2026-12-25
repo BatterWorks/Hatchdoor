@@ -295,8 +295,11 @@ describe("the keys at a match in a table (#985)", () => {
   });
 
   it.each([
+    ["|a\\|b|quokka|", ["x"], "", "|a\\|b|x|"],
     ["|quokka|b|", ["a", "\\"], "Delete", "|a\\ |b|"],
     ["|C:\\quokka|b|", [], "Backspace", "|C:\\ |b|"],
+    ["|quokka\\|b|c|", ["a", "\\"], "", "|a\\ \\|b|c|"],
+    ["|C:\\quokka\\|b|c|", [], "Backspace", "|C:\\ \\|b|c|"],
   ])(
     "leave no backslash to take a pipe of %s",
     async (row, typed, key, left) => {
@@ -319,13 +322,34 @@ describe("the keys at a match in a table (#985)", () => {
     expect(editor.selected()).toHaveLength(2);
   });
 
-  it("start a line under a table that ends the note", async () => {
-    const note = "A | B\n- | -\n1 | 2";
-    const editor = await mount(note);
-    act(() => editor.view.dispatch({ selection: { anchor: note.length } }));
+  it("delete in a cell beside one that has no more", async () => {
+    const editor = await at("Select all", "|aquokka|quokka|");
+    editor.press("Backspace");
+    expect(editor.row()).toBe("|a||");
+    editor.press("Backspace");
+    expect(editor.row()).toBe("|||");
+  });
+
+  it("hold in a row with more cells than columns", async () => {
+    const editor = await at("Next", "| [[Home|x]] | quokka |");
+    editor.type("emu");
     editor.press("Enter");
-    expect(editor.text().trimEnd()).toBe(note);
-    expect(editor.view.state.doc.lines).toBe(4);
+    expect(editor.row()).toBe("| [[Home|x]] | emu |");
+  });
+
+  it("leave a table that is written by hand to the editor", async () => {
+    for (const note of ["| A | B |\n| - | -", "A | B\n- | -\n1 | 2"]) {
+      const editor = await mount(note);
+      act(() => editor.view.dispatch({ selection: { anchor: note.length } }));
+      editor.type(" |");
+      editor.paste("x");
+      // Nothing here takes them, so they are the browser's to write.
+      expect(editor.text()).not.toContain("\\");
+      editor.press("Enter");
+      expect(editor.view.state.doc.lines).toBe(note.split("\n").length + 1);
+      editor.view.destroy();
+      document.body.replaceChildren();
+    }
   });
 
   it("replace a selection of more than a row as anywhere else", async () => {
