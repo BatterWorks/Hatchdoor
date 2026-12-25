@@ -2166,6 +2166,12 @@ write API/types, and configuration for archive or upload limits.
   archive, delete (for an asset reference) or attachment move is refused before anything is written,
   folders included, naming every such note under `link_rewrite_unsupported`.
   The tag rename and delete skip an unopenable note the same way.
+- Which files a note names is read as the app shows them (#905):
+  `AssetReach::files_named_in` takes a file beside the note on disk, then
+  `VaultIndex::resolve_asset`, then, for a file the app does not display, a
+  path from the Vault root. The form a note writes never decides whether a file
+  travels; the next rule does. A reference out of the Vault refuses the move
+  only when it is written plainly, as `referenced_assets` reads it.
 - An asset travels with its note only from inside the note's own folder (#225);
   for a note at the Vault root, whose folder is the whole Vault, only when no
   other note references it in any link form (#701). An occupied destination
@@ -2190,12 +2196,11 @@ write API/types, and configuration for archive or upload limits.
   it does not display, such as a video, also counts from the Vault root, in the
   trash too. A Markdown link or definition that reached its file from the
   note's folder is held to that folder: the app opens those from nowhere else.
-- The rewrite reads more forms than the planner that decides which assets
-  travel (`referenced_assets`), the attachment list and the note download: those
-  read only a path from the note's folder. A bare name left as written after
-  its file moved is therefore missed by all three (#905, #908). A rewrite
-  writes a Markdown path encoded, since a plain space or parenthesis would end
-  the link (#873).
+- The rewrite and the travel plan read more forms than the attachment list
+  (`referenced_assets`) and the note download: those read only a path from the
+  note's folder, so both miss a bare name left as written after its file moved
+  (#908). A rewrite writes a Markdown path encoded, since a plain space or
+  parenthesis would end the link (#873).
 - A refused rename, move, archive or delete names paths inside the Vault.
   `without_vault_folder` takes the Vault's own folder out of the quoted paths
   the move and write primitives report, in the journal's `rollback`, so a

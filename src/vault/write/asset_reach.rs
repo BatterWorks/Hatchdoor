@@ -8,7 +8,9 @@ use crate::vault::markdown_links::relative_path;
 use crate::vault::paths::{LinkForm, is_servable_asset, join_vault_path};
 use crate::vault::types::{AssetRelocation, VaultIndex};
 
-use super::assets::{FileReference, ReferenceSyntax, transform_asset_references};
+use super::assets::{
+    FileReference, ReferenceSyntax, transform_asset_references, visit_asset_references,
+};
 use super::paths::in_trash;
 use super::types::AssetMove;
 
@@ -88,6 +90,41 @@ impl<'a> AssetReach<'a> {
             }
             Some(self.written_as(reference, form, &file_after, folder_after))
         })
+    }
+
+    /// The Vault-relative path of every file `content` names in any form the
+    /// app shows one in, for a note in `folder` before the moves. A file named
+    /// twice can be listed twice.
+    pub(super) fn files_named_in(&self, content: &str, folder: &str) -> Vec<String> {
+        let mut files = Vec::new();
+        visit_asset_references(content, |reference| {
+            if self.opens_a_note(reference, folder) {
+                return true;
+            }
+            let file = self.file_named(reference.target, folder);
+            let known = file.is_some();
+            files.extend(file);
+            known
+        });
+        files
+    }
+
+    /// The file `target` names from `folder`, by the path that leads to it. A
+    /// linked folder on the way is kept as written, since whether a file lies
+    /// in the note's own folder is asked of that path.
+    ///
+    /// The note's folder is asked on disk first: the index can miss a file
+    /// written a moment ago and answer with a namesake.
+    fn file_named(&self, target: &str, folder: &str) -> Option<String> {
+        let exists = |path: &String| self.vault_root.join(path).is_file();
+        beside_note(target, folder)
+            .filter(exists)
+            .or_else(|| self.index.resolve_asset(target, folder).map(str::to_string))
+            .or_else(|| {
+                from_root(target)
+                    .map(|(path, _)| path)
+                    .filter(|path| !is_servable_asset(Path::new(path)) && exists(path))
+            })
     }
 
     /// Whether a plain wikilink opens a note rather than the file of that

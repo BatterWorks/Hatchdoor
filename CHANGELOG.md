@@ -52,6 +52,7 @@
 - A Git Vault kept in a subfolder of its repository comes back when that subfolder does. Once a commit on the remote had removed the subfolder, every later sync failed before it looked at the remote, so a commit that put the folder back was never pulled, and saving another folder name was refused until you moved the checkout by hand. The next sync now pulls it and the notes show again, and another folder can be saved meanwhile. While the folder is missing the Vault's page says so at once, where it waited for a restart, and a Two-way Vault pushes nothing. [#898]
 - Picking a Vault as the scope no longer takes you away from a note of that Vault that is still loading or could not be read, where you landed on the home page or on an older note. It no longer opens a note you deleted in the app either, which showed "Note not found". [#902]
 - A note that shows a picture already in the trash, because the note it belonged to was deleted, keeps showing it when you move or archive that note into another folder. Its link was left as written and led nowhere from there. Undoing the delete now points the moved note at the picture put back, too. [#904]
+- A picture or other file kept in a note's folder goes with the note however the note writes its path. When you moved, archived or deleted a note that names a file by its name alone, from the top of the Vault, as `![](<media/my photo.png>)`, on a reference-style line, with a `#page=3` at the end or with parentheses in its name, the file stayed behind in the old folder. A note at the top of the Vault still leaves a file that another note uses, and now sees that use when the other note writes it on a reference-style line or with parentheses in the name. [#905]
 
 [#904]: https://github.com/BatterWorks/Hatchdoor/issues/904
 [#902]: https://github.com/BatterWorks/Hatchdoor/issues/902
@@ -67,6 +68,7 @@
 [#881]: https://github.com/BatterWorks/Hatchdoor/issues/881
 [#880]: https://github.com/BatterWorks/Hatchdoor/issues/880
 [#878]: https://github.com/BatterWorks/Hatchdoor/issues/878
+[#905]: https://github.com/BatterWorks/Hatchdoor/issues/905
 [#874]: https://github.com/BatterWorks/Hatchdoor/issues/874
 [#873]: https://github.com/BatterWorks/Hatchdoor/issues/873
 [#871]: https://github.com/BatterWorks/Hatchdoor/issues/871
