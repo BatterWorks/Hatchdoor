@@ -2,11 +2,12 @@
 //! (#874).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
 use super::super::types::{WriteError, WriteOutcome};
+use super::super::undo::DeleteUndo;
 use super::undo::{delete, files, read, undo, write};
 use super::{
     archive_note, build, delete_attachment, move_attachment, move_or_rename_note, rename_attachment,
@@ -332,6 +333,76 @@ fn a_moved_note_still_shows_a_picture_that_is_in_the_trash() {
     assert_eq!(outcome.quality_warnings, Vec::<String>::new());
     assert_eq!(shown(root, "x/y/z/Second.md"), ["the picture"]);
     assert!(!read(root, "x/y/z/Second.md").contains("trash"));
+}
+
+/// A picture in the trash with the note it belonged to, and the note at
+/// `second` still showing it: five embeds and a plain link, which is followed
+/// by rules of its own.
+fn picture_trashed_with_its_owner(second: &str) -> (TempDir, DeleteUndo) {
+    let beside = if second.contains('/') { "" } else { "a/" };
+    let shows = format!(
+        "![]({beside}my%20root.png) ![](<./{beside}my root.png>) ![[my root.png|200]] \
+         ![[a/my root.png]] ![](/a/my%20root.png)\n[Read]({beside}my%20root.png)\n"
+    );
+    let tmp = vault(&[
+        ("a/Owner.md", "![[my root.png]]\n"),
+        ("a/my root.png", "the picture"),
+        (second, &shows),
+    ]);
+    let record = delete(tmp.path(), "Owner");
+    assert_eq!(shown(tmp.path(), second), ["the picture"; 5]);
+    (tmp, record)
+}
+
+/// A note at the top of the Vault has the trash inside its own folder, so
+/// only there would the picture travel along.
+const SECOND_NOTES: [&str; 2] = ["a/Second.md", "Second.md"];
+
+#[test]
+fn an_archived_note_still_shows_a_picture_that_is_in_the_trash() {
+    for second in SECOND_NOTES {
+        let (tmp, record) = picture_trashed_with_its_owner(second);
+        let root = tmp.path();
+        let index = build(root);
+        let entry = index.find_by_slug("second").expect("second");
+        let hash = content_hash(&read(root, second));
+
+        let outcome = archive_note(root, &index, entry, "old/90-archive", &hash).expect("archive");
+
+        assert_eq!(outcome.moved_assets, 0, "{second}: the picture stays");
+        let archived = "old/90-archive/Second.md";
+        assert_eq!(shown(root, archived), ["the picture"; 5], "{second}");
+        assert!(
+            read(root, archived).ends_with("\n[Read](../../.hatchdoor-trash/a/my%20root.png)\n")
+        );
+
+        let undone = undo(root, &record).expect("undo");
+        assert_eq!(undone.quality_warnings, Vec::<String>::new());
+        assert_eq!(shown(root, archived), ["the picture"; 5], "{second}");
+        assert!(read(root, archived).ends_with("\n[Read](../../a/my%20root.png)\n"));
+        assert!(!read(root, archived).contains("trash"));
+    }
+}
+
+#[test]
+fn deleting_a_note_that_shows_a_trashed_picture_leaves_the_picture_where_it_is() {
+    for second in SECOND_NOTES {
+        let (tmp, _) = picture_trashed_with_its_owner(second);
+        let root = tmp.path();
+
+        delete(root, "Second");
+
+        let trashed = format!(".hatchdoor-trash/{second}");
+        let mut expected = [
+            ".hatchdoor-trash/a/Owner.md",
+            ".hatchdoor-trash/a/my root.png",
+            &trashed,
+        ]
+        .map(PathBuf::from);
+        expected.sort();
+        assert_eq!(files(root).into_keys().collect::<Vec<_>>(), expected);
+        assert_eq!(shown(root, &trashed), ["the picture"; 5], "{second}");
+    }
 }
 
 #[test]
