@@ -58,6 +58,9 @@ describe("applyWikilinkSelection", () => {
       text: "a [C# tips](C%23%20tips.md)",
       caret: 27,
     });
+    expect(
+      applyWikilinkSelection("\\![[C", 5, 2, "C#", "[C#](a.md)").text,
+    ).toBe("\\![C#](a.md)");
   });
 });
 

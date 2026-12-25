@@ -2192,9 +2192,10 @@ write API/types, and configuration for archive or upload limits.
 - A rewrite leaves the frontmatter block parsing (#982). `LinkPlace` says where a
   link stands. A whole quoted value takes a Markdown link, written so that YAML
   reads it back whole, also in place of a wikilink whose new path holds that
-  value's quote. Anywhere else in a property a Markdown link would break the
-  YAML: a note link takes the slug, or stays as written when the slug does not
-  reach the note, and a file link stays as written. A Markdown path in a property
+  value's quote. Anywhere else in a property the kind of value is not known, so a
+  link there takes only a wikilink that every kind can hold: a note link falls
+  back to the slug, and stays as written when the slug does not reach the note,
+  as a file link does. A Markdown path in a property
   has its quotes and backslashes encoded (`encode_property_link_path`).
 - A pin is a change like any other, so a non-UTF-8 note holding one
   refuses the operation as #360 describes. A

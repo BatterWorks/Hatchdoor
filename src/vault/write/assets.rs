@@ -686,7 +686,7 @@ fn transform_wiki_references(
                 if place.takes_markdown() =>
             {
                 let text = alias_from_suffix(after_target).unwrap_or(target);
-                out.push_str(&markdown_link(text, &path, suffix, place));
+                out.push_str(&markdown_link(&place.read(text), &path, suffix, place));
             }
             // Nothing changes, so the author's spacing around it survives, as
             // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from

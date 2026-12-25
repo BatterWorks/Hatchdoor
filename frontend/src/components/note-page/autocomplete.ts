@@ -35,14 +35,14 @@ export function getWikilinkTrigger(
 /**
  * Where the link picked for the `[[` at `start` begins: at a `!` before it when
  * the link is a Markdown one, `inserted`, since `![text](Note.md)` is a picture
- * and leads to no note (#982).
+ * and leads to no note (#982). An escaped `\\!` is text and stays.
  */
 export function noteLinkStart(
   text: string,
   start: number,
   inserted: string,
 ): number {
-  return text[start - 1] === "!" && !inserted.startsWith("[[")
+  return /(^|[^\\])!$/.test(text.slice(0, start)) && !inserted.startsWith("[[")
     ? start - 1
     : start;
 }

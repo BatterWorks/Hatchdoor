@@ -232,3 +232,45 @@ fn an_archived_note_keeps_its_backlink_in_a_folder_no_wikilink_can_carry() {
     assert_eq!(backlinks.len(), 1);
     assert_eq!(backlinks[0].relative_path, "Ref");
 }
+
+/// Whether a link's own quotes close the value it stands in cannot always be
+/// told from its line, so there it only takes what every value can hold.
+#[test]
+fn a_link_inside_a_longer_property_leaves_the_block_readable() {
+    let content = "---\ntags: [kept]\nsingle: 'see [[Named]] now'\n\
+                   double: \"[[Named]], [[a/pic.png]]\"\n\
+                   nested: 'Blocked by: \"[[Named]]\", then more'\nplain: see [[Named]] now\n\
+                   escaped: \"[[Named#Caf\\u00e9|Caf\\xE9]]\"\n\"[[Named]]\": key\n---\n";
+    for (name, slug) in [
+        ("it's \"x\"", "its-x"),
+        ("it's #1", "its-1"),
+        ("Re: trip", "re-trip"),
+    ] {
+        let tmp = vault(&[("Named.md", "x\n"), ("a/pic.png", "x"), ("Ref.md", content)]);
+        let root = tmp.path();
+        relocate(root, "Named.md", &format!("{name}.md"));
+        move_attachment(root, &build(root), "a/pic.png", &format!("{name}/pic.png")).expect("move");
+        let read = read(root, "Ref.md");
+        let now = crate::cache::parse::parse_frontmatter_metadata(&read).expect(&read);
+        assert_eq!(now.tags, ["kept"]);
+        assert_eq!(now.properties["single"], format!("see [[{slug}]] now"));
+        assert_eq!(
+            now.properties["nested"],
+            format!("Blocked by: \"[[{slug}]]\", then more")
+        );
+        assert_eq!(now.properties["plain"], format!("see [[{slug}]] now"));
+        assert_eq!(linked_from(root, "Ref.md"), [name]);
+        let escaped = now.properties["escaped"].as_str().expect("text");
+        assert!(escaped.contains("Café") && escaped.contains("Caf\u{e9}"));
+    }
+
+    // Two notes with the slug: the link stays as it is rather than break.
+    let tmp = vault(&[
+        ("It's.md", "x\n"),
+        ("Named.md", "x\n"),
+        ("Ref.md", "---\nup: '[[Named]]'\nin: 'see [[Named]]'\n---\n"),
+    ]);
+    let root = tmp.path();
+    relocate(root, "Named.md", "it's.md");
+    crate::cache::parse::parse_frontmatter_metadata(&read(root, "Ref.md")).expect("YAML");
+}

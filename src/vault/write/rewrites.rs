@@ -379,7 +379,7 @@ impl AfterMove<'_> {
     /// `note`'s name as a slug, with what a wikilink can hold of its folder
     /// when the slug alone reaches another note. No wikilink holds the name
     /// itself, but resolution's last tier takes its slug.
-    fn slug_target(&self, note: &NoteAfter<'_>) -> Option<String> {
+    fn slug_target(&self, note: &NoteAfter<'_>, place: LinkPlace) -> Option<String> {
         let slug = note_slug_base(note_name(note.path));
         let folder = note_dir(note.path);
         let held = folder.rfind(breaks_a_note_wikilink).map_or(folder, |at| {
@@ -390,6 +390,7 @@ impl AfterMove<'_> {
             self.titles
                 .resolve_wikilink_match(target, self.folder)
                 .is_some_and(|found| found.unique && found.entry.slug == note.slug)
+                && place.holds_wikilink_to(target)
         })
     }
 }
@@ -426,7 +427,7 @@ fn retarget_wikilink(
         return NewWikilink::Target(target.to_string());
     }
     if (link.embed || !link.place.takes_markdown())
-        && let Some(target) = after.slug_target(note)
+        && let Some(target) = after.slug_target(note, link.place)
     {
         return NewWikilink::Target(target);
     }
@@ -447,7 +448,8 @@ fn retarget_wikilink(
         },
         // No path leads to the note, as when another one has the same path in
         // other capitals, so the link at least says which one it meant.
-        None => NewWikilink::Target(anchored),
+        None if link.place == LinkPlace::Body => NewWikilink::Target(anchored),
+        None => NewWikilink::Keep,
     }
 }
 
@@ -564,12 +566,8 @@ fn transform_wikilinks_in_line(
                 } else {
                     anchor.to_string()
                 };
-                markdown_link(
-                    alias_from_suffix(alias).unwrap_or(&name),
-                    &path,
-                    &anchor,
-                    place,
-                )
+                let text = alias_from_suffix(alias).map_or(name, |alias| place.read(alias));
+                markdown_link(&text, &path, &anchor, place)
             }
         };
         out.push_str(&line[done..start]);
@@ -588,7 +586,7 @@ pub(super) enum LinkPlace {
     /// A whole property value between two of these quotes, as in
     /// `up: "[[Note]]"`.
     QuotedValue(char),
-    /// Anywhere else in the frontmatter block.
+    /// Anywhere else in the frontmatter block, in a value of any kind.
     Property,
 }
 
@@ -601,11 +599,17 @@ impl LinkPlace {
         ['"', '\'']
             .into_iter()
             .find(|&quote| {
-                before.strip_suffix(quote).is_some_and(ends_before_a_value)
-                    && after.strip_prefix(quote).is_some_and(|rest| {
-                        let rest = rest.trim_start();
-                        rest.is_empty() || rest.starts_with([',', ']', '}', '#'])
-                    })
+                before.strip_suffix(quote).is_some_and(|before| {
+                    // An odd quote before it may still be open, which makes
+                    // this one part of that value's text.
+                    ['"', '\'']
+                        .iter()
+                        .all(|&q| before.matches(q).count() % 2 == 0)
+                        && ends_before_a_value(before)
+                }) && after.strip_prefix(quote).is_some_and(|rest| {
+                    let rest = rest.trim_start();
+                    rest.is_empty() || rest.starts_with([',', ']', '}', '#'])
+                })
             })
             .map_or(Self::Property, Self::QuotedValue)
     }
@@ -616,13 +620,28 @@ impl LinkPlace {
         self != Self::Property
     }
 
-    /// Whether the YAML survives `target` written here as it is.
+    /// Whether the YAML survives `target` written here as it is, which in
+    /// [`Self::Property`] means in a value of any kind.
     pub(super) fn holds_wikilink_to(self, target: &str) -> bool {
         match self {
+            Self::Body => true,
             Self::QuotedValue('"') => !target.contains(['"', '\\']),
             Self::QuotedValue(quote) => !target.contains(quote),
-            Self::Body | Self::Property => true,
+            Self::Property => {
+                !target.contains(['"', '\'', '\\', '{', '}'])
+                    && !target.contains(": ")
+                    && !target.contains(" #")
+            }
         }
+    }
+
+    /// `written`, a part of the link that stands here, as YAML reads it.
+    pub(super) fn read(self, written: &str) -> String {
+        let Self::QuotedValue(quote) = self else {
+            return written.to_string();
+        };
+        serde_yaml_ng::from_str(&format!("{quote}{written}{quote}"))
+            .unwrap_or_else(|_| written.to_string())
     }
 }
 
@@ -644,9 +663,9 @@ fn ends_before_a_value(before: &str) -> bool {
 /// A Markdown link that stands in for a wikilink. `suffix` is the wikilink's
 /// `#Heading`, or empty.
 ///
-/// In a quoted value, `text` and `suffix` are read as YAML and written as YAML.
-/// A backslash would be YAML's there, so the text goes without the characters
-/// that need one.
+/// `suffix` is as written, and `text` as YAML reads it ([`LinkPlace::read`]). In
+/// a quoted value a backslash would be YAML's, so the text goes without the
+/// characters that need one.
 pub(super) fn markdown_link(text: &str, path: &str, suffix: &str, place: LinkPlace) -> String {
     let LinkPlace::QuotedValue(quote) = place else {
         return format!(
@@ -656,14 +675,9 @@ pub(super) fn markdown_link(text: &str, path: &str, suffix: &str, place: LinkPla
             encode_link_suffix(suffix, encode_link_path)
         );
     };
-    let (escaped_quote, read) = if quote == '"' {
-        ("\\\"", ["\\\"", "\""])
-    } else {
-        ("''", ["''", "'"])
-    };
-    let read = |yaml: &str| yaml.replace(read[0], read[1]).replace('\\', "");
-    let text = read(text)
-        .replace(['`', '[', ']'], "")
+    let escaped_quote = if quote == '"' { "\\\"" } else { "''" };
+    let text = text
+        .replace(['\\', '`', '[', ']'], "")
         .replace(|c: char| c.is_control(), " ")
         .replace(quote, escaped_quote);
     format!(
@@ -671,7 +685,7 @@ pub(super) fn markdown_link(text: &str, path: &str, suffix: &str, place: LinkPla
         // A leading `^` would make it a footnote.
         text.trim_start_matches('^'),
         encode_property_link_path(path, false),
-        encode_link_suffix(&read(suffix), encode_property_link_path)
+        encode_link_suffix(&place.read(suffix), encode_property_link_path)
     )
 }
 
