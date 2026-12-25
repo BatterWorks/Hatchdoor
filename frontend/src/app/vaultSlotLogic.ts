@@ -92,6 +92,20 @@ function refusedWithSubfolder(vault: VaultSummary): boolean {
   );
 }
 
+/** Whether a Git Vault without its folder is waiting for its very first
+ * download. A Vault whose repository is there without the folder, or whose
+ * folder is there but cannot be opened, is not, whatever its Git status says
+ * (#968). */
+export function firstDownloadRunning(vault: VaultSummary): boolean {
+  return (
+    vault.source?.type === "managed_git" &&
+    vault.git === "pending" &&
+    vault.activation === "unavailable" &&
+    vault.activation_error?.code !== "vault_path_unreadable" &&
+    vault.activation_error?.detail?.kind !== "not_in_checkout"
+  );
+}
+
 /** Why a Vault is not answering, in words that say what to do (#845), or the
  * server's own message where there are none for its code. The server sends
  * `vault_path_unavailable` as not retryable for one case only, a path holding
@@ -103,13 +117,16 @@ function activationSentence(vault: VaultSummary): string | undefined {
   }
   // A managed Git Vault's folder is Hatchdoor's own, made by the first clone:
   // its path means nothing to the reader, and its absence means no clone yet.
-  // Unless what is missing is the subfolder this Vault is kept in: Git is
-  // healthy, so the repository did download, or its checkout was refused.
+  // Unless what is missing is the subfolder this Vault is kept in: the server
+  // says the repository is there without it, whatever stopped the last sync
+  // (#968), Git is healthy, so the repository did download, or a first
+  // download was refused for it.
   if (vault.source?.type === "managed_git") {
-    if (vault.git === "pending") {
+    if (firstDownloadRunning(vault)) {
       return "This Vault's notes are being downloaded from Git for the first time.";
     }
     if (
+      error.detail?.kind === "not_in_checkout" ||
       refusedWithSubfolder(vault) ||
       (vault.git === "ready" && keptInSubfolder(vault))
     ) {

@@ -5,6 +5,7 @@ import { apiFetch } from "../../api/api";
 import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 import { UnknownCount, VaultSlot } from "../../app/vaultSlot";
 import {
+  firstDownloadRunning,
   readFailureSentence,
   type VaultSlotState,
 } from "../../app/vaultSlotLogic";
@@ -1092,15 +1093,17 @@ export function VaultSettingsDetail({
       : "Commit now";
   const conditionHelp = vaultConditionHelp(vault, paused);
   const folderRetry = !paused && !consoleVisible && vault.capabilities.retry;
-  const firstDownload =
-    vault.source?.type === "managed_git" &&
-    vault.git === "pending" &&
-    vault.activation === "unavailable";
+  const firstDownload = firstDownloadRunning(vault);
+  // No sync has said how this Vault is yet, and one is on its way: after a
+  // switch of Git behavior that dropped a failure, say (#968).
+  const syncPending = remoteBacked && !firstDownload && vault.git === "pending";
   const healthySentence = firstDownload
     ? "Sync starts once the first download is done."
-    : remoteBacked
-      ? "This Vault's Git sync is healthy."
-      : "This Vault's Git history is up to date.";
+    : syncPending
+      ? "Hatchdoor is syncing this Vault. The result shows here when it is done."
+      : remoteBacked
+        ? "This Vault's Git sync is healthy."
+        : "This Vault's Git history is up to date.";
 
   return (
     <div className="settings-main settings-vault-detail">
@@ -1165,7 +1168,9 @@ export function VaultSettingsDetail({
                 ? gitFailure.label
                 : firstDownload
                   ? "Downloading"
-                  : "Healthy"}
+                  : syncPending
+                    ? "Syncing"
+                    : "Healthy"}
             </span>
           </div>
           <div

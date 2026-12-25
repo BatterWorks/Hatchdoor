@@ -503,7 +503,21 @@ that production inventory are still checked for stale paths and duplicates.
   through to the replacement (issue #97's reopening findings 1/2 follow-up)
   — otherwise every edit, not just an identity change, would force `Pending`
   and trigger an unwanted immediate real Git turn, bypassing an armed
-  backoff or any other real status.
+  backoff or any other real status. A changed Git mode is the exception
+  (#968, `git_status_outlives_edit`): from or to Local history, and between
+  Pull-only and Two-way while failing, the replacement starts at `Pending`
+  without the recovery-branch report, a queued recovery request is dropped,
+  and the Vault's schedule and remembered turn are forgotten, so the new mode
+  syncs (or commits) at once. `catch_up_git_status` reads the retiring block's
+  status once more at install, for a turn that reported while the replacement
+  was being built, and `start_replacement_block` looks at a managed Vault's
+  folder once more for the same reason.
+  `stat_local_content` takes the Vault's definition: for a managed Git Vault
+  whose folder is missing while its checkout is on disk,
+  `vault_path_unavailable` carries `VaultRuntimeErrorDetail::NotInCheckout`
+  (`{"kind": "not_in_checkout"}`), which HTTP and `list_vaults` pass on. An
+  error that does not say the folder is missing, such as a refused permission,
+  reads `vault_path_unreadable` for a managed Git Vault.
 - Disabled runtime state becomes externally nonparticipating immediately;
   reconciliation retires the corresponding disposable snapshot after admitted
   work reaches its safe boundary and before its mutation response completes:
@@ -876,13 +890,22 @@ whichever lane the turn ran in.
 - `publish_managed_git_turn_outcome` is the single publication path every Git
   turn exit reaches: Git status always, plus authoritative local-content
   availability on success (`activation_snapshot` only stats `vault_path` once,
-  at `reconcile()` time, before a managed checkout exists), plus
-  `ManagedGitScheduler::record_outcome` so the next attempt is armed. A Vault
+  at `reconcile()` time, before a managed checkout exists). `finish_git_turn`
+  then calls `ManagedGitScheduler::record_outcome`, so the next attempt is
+  armed, but only for an outcome a Vault was told (#968). A Vault
   that already has a usable checkout stays browsable through a later sync
   failure. A failed managed turn changes local-content status in two cases
   (#898): its folder is gone, which makes the Vault unavailable, or an
   unavailable Vault's folder is back inside its own checkout, which serves it
-  again and requests its Index turn. A successful
+  again and requests its Index turn. One that stays unavailable has its
+  `activation_error` published again, since the turn may have changed whether
+  the checkout is on disk (#968). `report_turn` reports a finished turn of any
+  kind to the Vault's live control block, also when an edit replaced the block
+  the turn started with, and again when one replaces it during the report. An
+  edit that changed the source or the Git mode leaves nobody to tell. A sync
+  dropped that way, and any turn an edit overtook before it had the mutation
+  lock, runs again for the edited Vault (`run_again_for_edited_vault`, through
+  the runtime's `request_or_keep`). A successful
   turn with usable local Markdown requests that Vault's Index turn through the
   same coordinator.
 
@@ -1055,7 +1078,10 @@ same `REGISTRY_SCHEMA_VERSION`, and `add`/`edit` reject a value below 60s,
 mirroring `git::managed_task::BACKOFF_MAX`). Issue #132 gives `ExistingGit`
 the same field (also `#[serde(default)]`, also floor-checked in
 `PullOnly`/`TwoWay` — unchecked and unused in `LocalHistory`, which has no
-remote), alongside `ManagedGit`'s. `VaultSource::managed_git_poll_interval`,
+remote), alongside `ManagedGit`'s. `VaultSource::git_mode` (`None` for a local
+folder) and the crate-private `same_source_identity` answer whether an edit
+changed what a Vault's Git status is about, for the collection runtime, the
+work executor and Vault management (#968). `VaultSource::managed_git_poll_interval`,
 the read accessor `ManagedGitScheduler`/`handlers/vaults.rs` use to consume it,
 the crate-private `is_safe_https_repository_url` validator shared with the
 managed-checkout boundary, the crate-private `https_credentials` accessor
@@ -2814,7 +2840,8 @@ clones the new identity. A failure refuses the edit with
 `checkout_set_aside_failed` (HTTP `409`), its retryability taken from the Git
 error, and nothing is saved or moved; an old checkout that no longer
 validates is refused this way too, with a message naming the folder to move
-by hand (#802). Once any identity change is saved, the Vault's remembered
+by hand (#802). Once an identity change, or a change of Git mode that the
+remembered turn does not survive (`git_status_outlives_edit`, #968), is saved, the Vault's remembered
 Git turn is forgotten (`ManagedGitScheduler::forget_persisted_state`), so resuming the
 Vault clones at once and shows `pending` rather than the old remote's status;
 a refused or failed save keeps it. When the registry save itself fails
@@ -3730,11 +3757,16 @@ derive that first deadline; the countdown itself is held as an `Instant`, so a
 host clock moving mid-process cannot disturb it, and a stored stamp in the
 future is treated as unknown rather than delaying a Vault by the skew. A
 store failure is logged and dropped — the turn already happened, and
-forgetting it costs one extra turn after the next restart.
+forgetting it costs one extra turn after the next restart. A transient failure
+is not recorded and drops the record before it, so a restart or a resume
+retries at once instead of reporting an older healthy sync (#968).
 `forget_persisted_state` prunes a Vault that has left the collection, called
 by the collection lifecycle for a disconnect (never for a disable, which
 keeps its schedule), and by Vault collection management once a Vault's
-identity change is saved (#802). `polling_clock(vault_id)` returns the
+identity change (#802), or a change of Git mode the remembered turn does not
+survive (#968, `remembers_a_failure`), is saved. The lifecycle also
+calls it for an enabled Vault whose mode change starts its Git status over.
+`polling_clock(vault_id)` returns the
 `GitPollingClock { last_checked_at, next_attempt_at }` a status read
 renders, and `remembered_turn(vault_id)` returns the whole remembered record;
 both come from memory, so listing the collection never touches the file.
@@ -5017,7 +5049,10 @@ error and keeps its count, so a routine reindex changes nothing on screen
 retryable `vault_path_unavailable` that is this app's wording, one for a folder
 that is missing, one for a managed Git Vault never cloned, one while its first clone
 runs (`git: "pending"`) and one for a managed Git Vault kept in a subfolder its
-repository does not have (#867). Any other activation error, and a managed Git
+repository does not have (#867), which the server's `not_in_checkout` detail
+settles whatever the Git status says (#968). `firstDownloadRunning` is the one
+answer to whether a first clone is what the Vault waits for; the Vault settings
+page's console asks it too. Any other activation error, and a managed Git
 Vault kept in no subfolder whose Git is `ready`, gets the server's message
 (#845). `readFailureSentence` gives a
 failed read of such a Vault the same sentence, for Statistics, the note page and

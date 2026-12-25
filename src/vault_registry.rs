@@ -297,6 +297,14 @@ impl VaultSource {
             } => None,
         }
     }
+
+    /// How this source uses Git, or `None` for a plain folder.
+    pub fn git_mode(&self) -> Option<VaultGitMode> {
+        match self {
+            Self::Local { .. } => None,
+            Self::ExistingGit { mode, .. } | Self::ManagedGit { mode, .. } => Some(*mode),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1570,7 +1578,7 @@ fn normalize_optional_branch(branch: Option<String>) -> Result<Option<String>, V
     Ok(branch)
 }
 
-fn same_source_identity(first: &VaultSource, second: &VaultSource) -> bool {
+pub(crate) fn same_source_identity(first: &VaultSource, second: &VaultSource) -> bool {
     match (first, second) {
         (VaultSource::Local { path: first }, VaultSource::Local { path: second }) => {
             first == second
