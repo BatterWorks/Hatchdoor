@@ -131,6 +131,9 @@ export function loadNoteDraft(
   }
 }
 
+const isSameWriter = (one: DraftWriter | undefined, other: DraftWriter) =>
+  one?.tab === other.tab && one.visit === other.visit;
+
 /** Text as the server stores a whole note it is sent: line endings as LF, and
  * one at the end when there is none. */
 const asStored = (text: string) => {
@@ -492,10 +495,12 @@ export function holdNoteDraft(vaultId: string, relativePath: string): boolean {
 }
 
 /**
- * Put a draft back that another tab erased while its writer still shows the
- * text (#1006): that tab had brought it back as its own, and then typed on in
- * it or threw it away. `own` gives the draft to guard, or null when there is
- * none; `onKept` hears when it went to Settings. Returns the unsubscribe.
+ * Keep a draft that another tab erased while this page still shows the text
+ * (#1006): that tab had brought it back as its own, and then typed on in it or
+ * threw it away. It goes back in the note's place when that is free, and to
+ * Settings when it is not. `own` gives the draft to guard, whoever typed it, or
+ * null when there is none; `onKept` hears when it went to Settings. Returns the
+ * unsubscribe.
  */
 export function guardDraft(
   own: () => NoteDraft | null,
@@ -504,7 +509,7 @@ export function guardDraft(
   const onStorage = (event: StorageEvent) => {
     const draft = own();
     if (
-      !draft?.writer ||
+      !draft ||
       event.key !== noteDraftKey(draft.vaultId, draft.relativePath) ||
       event.oldValue === null
     ) {
@@ -516,10 +521,22 @@ export function guardDraft(
     try {
       if (!isText(JSON.parse(event.oldValue) as Partial<NoteDraft>)) return;
       const stored = loadNoteDraft(vaultId, relativePath);
-      if (isText(stored) || listHeldDrafts().some(isText)) return;
+      // Its writer typed on in it, so the newer text stands for it.
+      if (writer && stored && isSameWriter(stored.writer, writer)) return;
+      const heldHere = `note-path:${vaultId}:${relativePath}:`;
+      if (
+        isText(stored) ||
+        listHeldDrafts().some(
+          (held) => held.id.startsWith(heldHere) && isText(held),
+        )
+      ) {
+        return;
+      }
       if (!stored) {
         window.localStorage.setItem(event.key, JSON.stringify(draft));
-      } else if (saveHeldDraft(movedCopy(draft, writer))) {
+      } else if (
+        saveHeldDraft(writer ? movedCopy(draft, writer) : heldFromDraft(draft))
+      ) {
         onKept();
       }
     } catch {

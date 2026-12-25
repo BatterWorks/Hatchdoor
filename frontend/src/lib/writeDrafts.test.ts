@@ -7,6 +7,7 @@ import {
   discardHeldDraft,
   listHeldDrafts,
   dropMovedCopy,
+  guardDraft,
   loadNoteDraft,
   newDraftWriter,
   noteDraftKey,
@@ -510,6 +511,34 @@ describe("two tabs with a draft of the same note (#1006)", () => {
     expect(held()).toEqual(["Mine."]);
     dropMovedCopy("v", "Plan", here, "Mine.");
     expect(held()).toEqual([]);
+  });
+
+  it("puts back an emptied note's draft beside other empty ones", () => {
+    window.localStorage.setItem(
+      "hatchdoor:heldDraft:create",
+      JSON.stringify({
+        id: "create",
+        kind: "create",
+        folder: "",
+        name: "New",
+        content: "",
+        savedAt: 1,
+      }),
+    );
+    const mine = draft("", here);
+    const stop = guardDraft(
+      () => mine,
+      () => {},
+    );
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: noteDraftKey("v", "Plan"),
+        oldValue: JSON.stringify(mine),
+        newValue: null,
+      }),
+    );
+    stop();
+    expect(loadNoteDraft("v", "Plan")).toEqual(mine);
   });
 
   it("gives a newer moved copy an id of its own", () => {

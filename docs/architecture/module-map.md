@@ -6758,8 +6758,10 @@ caller wrote or brought back itself, whoever typed it. A moved copy with a
 writer has one entry per writer, which that writer's next draft write drops,
 and `dropMovedCopy` drops when its text is saved, changed back or thrown away.
 A write with no `writer`, as Settings' restore is, moves any different draft.
-`guardDraft` has the tab that typed a draft put it back when another tab, which
-had restored it as its own, erased it.
+`guardDraft` has a tab that still shows a draft keep it when another tab, which
+had restored it as its own, erased it: back in the slot when that is free, in
+the held-draft store when it is not. A page that restored a draft drops the
+moved copy of it once, with its own first write.
 The `onHeld` option tells the note page to show the
 Settings notice after both writes succeed, without duplicating the storage
 policy in the page. `isSameText` there says whether two texts are the same on
@@ -7405,7 +7407,8 @@ environment-managed and permanently unavailable values are records rather than
 disabled form controls; secret values are never rendered from the settings
 document; a held draft is deleted only through an explicit Restore or
 Discard, never aged out, except that a copy moved here by another tab goes when
-its own writer types on, saves it or throws it away (#1006).
+its own writer, or a page that had restored it by then, types on, saves it or
+throws it away (#1006).
 
 **Validation:** `SettingsPage.test.tsx`, `VaultSettingsIndex.test.tsx`,
 `VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`,

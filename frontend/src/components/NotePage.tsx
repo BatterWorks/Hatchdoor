@@ -655,7 +655,8 @@ export function NotePage({
   // Matching the timestamp and text leaves another tab's held edit alone.
   const lastWrittenDraftRef = useRef<NoteDraft | null>(null);
   // The draft this visit brought back, by an earlier visit, a page load before
-  // this one, or another tab.
+  // this one, or another tab. Null again once this visit has written or dropped
+  // a draft of its own.
   const restoredDraftRef = useRef<NoteDraft | null>(null);
   // The last copy each visit wrote, kept past leaving its note: that note's
   // save can come back after the page moved on, and its newer held edit is
@@ -699,9 +700,11 @@ export function NotePage({
   }, []);
 
   /** Forget in Settings the draft this visit brought back, if another tab moved
-   * it there: this page holds that text and what was typed on in it. */
+   * it there: this page holds that text and what was typed on in it. Only once:
+   * a copy that comes there later is of a tab that still shows it. */
   const dropRestoredCopy = useCallback(() => {
     const restored = restoredDraftRef.current;
+    restoredDraftRef.current = null;
     if (restored?.writer) {
       const { vaultId, relativePath, writer, content } = restored;
       dropMovedCopy(vaultId, relativePath, writer, content);
@@ -789,21 +792,17 @@ export function NotePage({
     [dropOwnDraft, dropRestoredCopy, vaultHolds],
   );
 
-  // Another tab can bring this visit's draft back as its own and erase it.
+  // Another tab can bring the draft this page shows back as its own and erase it.
   useEffect(
     () =>
       guardDraft(
         () => {
           const own = lastWrittenDraftRef.current;
-          return own?.writer?.visit === writer.visit &&
-            own.writer.tab === writer.tab &&
-            !vaultHolds(own.content)
-            ? own
-            : null;
+          return own && !vaultHolds(own.content) ? own : null;
         },
         () => setHeldDraftsBannerDismissed(false),
       ),
-    [vaultHolds, writer],
+    [vaultHolds],
   );
 
   const scheduleDraftWrite = useCallback(
@@ -1052,6 +1051,12 @@ export function NotePage({
           void stillOut.settled.then((ended) => {
             const held = heldAfterSave(ended, json.note);
             if (noteKey === currentNoteKeyRef.current) learn(held);
+            if (held && sends === sendsRef.current) {
+              // Written of that very text while nobody knew it was saved, and
+              // perhaps moved to Settings by another tab since.
+              const path = json.note.relative_path;
+              clearNoteDraft(vaultId, path, held.content, writer);
+            }
           });
         }
         setNote((prev) => (isNoteEqual(prev, json.note) ? prev : json.note));
@@ -1076,6 +1081,8 @@ export function NotePage({
       noteKey,
       notePath,
       ownNoteOrMoved,
+      vaultId,
+      writer,
     ],
   );
 
@@ -3272,7 +3279,7 @@ export function NotePage({
               This address now opens a different file than {note.relative_path}.
               Hatchdoor cannot tell whether this note was moved or another file
               took its address, so it stopped saving here.
-              {draftStorageBlocked
+              {!textKept
                 ? null
                 : " Opening what is here now keeps your unsaved edit in Settings, under Unsaved drafts."}
             </div>
@@ -3290,7 +3297,7 @@ export function NotePage({
                 ? "This note has a new address"
                 : "This address now opens a different note"}
               , so Hatchdoor stopped saving here.
-              {draftStorageBlocked
+              {!textKept
                 ? null
                 : ` Your edits are kept for ${note.relative_path}.`}
             </div>

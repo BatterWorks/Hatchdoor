@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
 import { LeaveGuardProvider } from "../app/LeaveGuard";
 import {
+  guardDraft,
   listHeldDrafts,
   loadNoteDraft,
   saveNoteDraft,
@@ -38,6 +39,8 @@ function serve() {
     loseAnswer: null as string | null,
     /** The status every write is refused with. */
     refuse: null as number | null,
+    /** The text whose write alone is refused. */
+    refuseText: null as string | null,
     writes: [] as string[],
     uploads: 0,
     /** Awaited before an upload is answered. */
@@ -94,6 +97,9 @@ function serve() {
       await server.beforeWrite;
       if (server.refuse) {
         return json({ message: "refused" }, server.refuse);
+      }
+      if (sent.content === server.refuseText) {
+        return json({ message: "refused" }, 413);
       }
       if (sent.expected_content_hash !== server.hash) {
         return json(
@@ -1335,6 +1341,17 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     },
   );
 
+  it("drops that draft from Settings too, where another tab moved it", async () => {
+    const server = serve();
+    const { release } = await returnBeforeTheAnswer(server, "Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    await release();
+    expect(heldTexts()).toEqual([]);
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+  });
+
   it("keeps text typed in that Source", async () => {
     const server = serve();
     const { release } = await returnBeforeTheAnswer(server, "Mine.\n");
@@ -1384,6 +1401,26 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
   });
 
+  it("trusts a save after which a newer one was refused", async () => {
+    const server = serve();
+    const { router } = open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await type("Mine, twice.\n");
+    server.refuseText = "Mine, twice.\n";
+    await act(() => router.navigate("/"));
+    window.localStorage.clear();
+    await act(() => router.navigate("/v/v/n/plan"));
+    await editor();
+    press("Source");
+    write("Else.\n");
+    await release();
+    expect(server.content).toBe("Mine.\n");
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
   const KEY = "hatchdoor:draft:note-path:v:Plan";
   /** What this tab hears when another one stores a draft of the note. */
   const otherTabStores = (next: string | null) => {
@@ -1408,11 +1445,88 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     otherTabStores(null);
     expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
     // Not once the text is no edit any more.
+    const mine = window.localStorage.getItem(KEY)!;
     write("As it was.\n");
     await draftPause();
-    otherTabTypes("Theirs.\n");
+    window.localStorage.setItem(KEY, mine);
     otherTabStores(null);
     expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it.each(["throws it away", "types on in it"])(
+    "keeps a draft it brought back when another tab %s",
+    async (does) => {
+      serve().away = true;
+      otherTabTypes("From before the reload.\n");
+      open();
+      await screen.findByText(/Restored an edit/);
+      const draft = loadNoteDraft("v", "Plan")!;
+      otherTabStores(
+        does === "throws it away"
+          ? null
+          : JSON.stringify({
+              ...draft,
+              content: "Theirs.\n",
+              savedAt: 99,
+              writer: { tab: "a third", visit: 1 },
+            }),
+      );
+      const kept = [loadNoteDraft("v", "Plan")!.content, ...heldTexts()];
+      expect(kept).toEqual(
+        does === "throws it away"
+          ? ["From before the reload.\n"]
+          : ["Theirs.\n", "From before the reload.\n"],
+      );
+    },
+  );
+
+  it("lists no older text of a draft its own writer typed on in", async () => {
+    serve().away = true;
+    otherTabTypes("Theirs.\n");
+    open();
+    await screen.findByText(/Restored an edit/);
+    const draft = loadNoteDraft("v", "Plan")!;
+    otherTabStores(JSON.stringify({ ...draft, content: "Theirs, and on.\n" }));
+    expect(heldTexts()).toEqual([]);
+  });
+
+  it("leaves in Settings what the other tab keeps of a draft it took over", async () => {
+    serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    const theirs = loadNoteDraft("v", "Plan")!;
+    press("Source");
+    expect(source().value).toBe("Theirs.\n");
+    // The other tab still shows its text.
+    const stop = guardDraft(
+      () => theirs,
+      () => {},
+    );
+    try {
+      write("Mine.\n");
+      await draftPause();
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: KEY,
+          oldValue: JSON.stringify(theirs),
+          newValue: window.localStorage.getItem(KEY),
+        }),
+      );
+      expect(heldTexts()).toEqual(["Theirs.\n"]);
+      write("Mine, and on.\n");
+      await draftPause();
+      expect(heldTexts()).toEqual(["Theirs.\n"]);
+      press("Cancel");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Leave without saving" }),
+      );
+      await editor();
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+      expect(heldTexts()).toEqual(["Theirs.\n"]);
+    } finally {
+      stop();
+    }
   });
 
   it("keeps its text in Settings when another tab typed on in its draft", async () => {

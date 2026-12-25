@@ -6,6 +6,8 @@ import {
   useState,
 } from "react";
 
+import { isRefusedWrite } from "../api/writeApi";
+
 /** How long typing inside one unit may pause before the document is flushed. */
 const IDLE_FLUSH_MS = 2000;
 
@@ -387,7 +389,7 @@ export function useNoteAutosave({
                 sentAgainst,
                 wroteOver: [...wroteOver],
               };
-            } else {
+            } else if (!isRefusedWrite(error)) {
               landed = { ...landed, newerUnanswered: true };
             }
             if (visitRef.current !== visit) {
