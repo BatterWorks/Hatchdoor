@@ -412,18 +412,77 @@ describe("links into their own note (#727)", () => {
     expect(caret).toContain("/__missing__/");
   });
 
-  it("asks as written from a note whose path the server would cut short", async () => {
-    const bodies: unknown[] = [];
-    answerByPath("vault-self-hash", bodies);
+  // A wikilink to `C# basics` would be cut short at the `#`, so the note is
+  // asked for as a Markdown link asks, by its path (#982).
+  describe("from a note no wikilink can name", () => {
+    const path = "C# basics";
 
-    renderHook(() =>
-      useResolvedWikilinks("vault-self-hash", "[[#Setup]]", "C# basics.md"),
-    );
+    function answerByNoteLink(bodies: unknown[]) {
+      vi.spyOn(globalThis, "fetch").mockImplementation(
+        async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body)) as {
+            targets: string[];
+            note_link_targets?: string[];
+          };
+          bodies.push(body);
+          return jsonResponse({
+            vault_id: "any",
+            results: body.targets.map((target) => ({
+              target,
+              slug: null,
+              archived: false,
+            })),
+            asset_results: [],
+            note_link_results: (body.note_link_targets ?? []).map((target) => ({
+              target,
+              slug: target === "/C%23%20basics.md" ? "c-basics" : null,
+              archived: false,
+            })),
+          });
+        },
+      );
+    }
 
-    await waitFor(() => {
+    it("shows each link to a part of it", async () => {
+      const bodies: unknown[] = [];
+      answerByNoteLink(bodies);
+
+      const { result } = renderHook(() =>
+        useResolvedWikilinks(
+          `vault-hash-${path}`,
+          "[[#Setup]] [[#^id|b]] [x](/C%23%20basics.md)",
+          path,
+        ),
+      );
+
+      await waitFor(() => {
+        expect(result.current.resolved).toContain("c-basics");
+      });
+      const route = `/v/${encodeURIComponent(`vault-hash-${path}`)}/n/c-basics`;
+      expect(result.current.resolved).toBe(
+        `[Setup](${route}#setup) [b](${route}#^id) [x](${route})`,
+      );
       expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatchObject({
+        targets: [],
+        note_link_targets: ["/C%23%20basics.md"],
+      });
     });
-    expect(bodies[0]).toMatchObject({ targets: ["#Setup"] });
+
+    it("answers the editor", async () => {
+      answerByNoteLink([]);
+      const answers = await resolveNoteTargets(`vault-hash-ed-${path}`, path, [
+        "#Setup",
+        "#^id",
+        "Other",
+      ]);
+      expect(answers.get("#^id")).toEqual(answers.get("#Setup"));
+      expect(answers.get("#Setup")).toEqual({
+        slug: "c-basics",
+        archived: false,
+      });
+      expect(answers.get("Other")).toBeNull();
+    });
   });
 
   it("answers the editor under the target as written", async () => {

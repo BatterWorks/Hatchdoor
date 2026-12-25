@@ -37,6 +37,7 @@ import {
   LINK_PATH,
   createIconElement,
 } from "../../iconPaths";
+import { noteLinkStart } from "../autocomplete";
 import { insertLink, setLinePrefix, wrapSelection } from "./commands";
 
 /* ── `/` menu ─────────────────────────────────────────────────────────── */
@@ -131,9 +132,13 @@ function wikiSource(
           const closing = view.state.sliceDoc(context.pos, context.pos + 2);
           const to = closing === "]]" ? context.pos + 2 : context.pos;
           const insert = formatNoteLink(note);
+          const line = view.state.doc.lineAt(match.from);
+          const from =
+            line.from +
+            noteLinkStart(line.text, match.from - line.from, insert);
           view.dispatch({
-            changes: { from: match.from, to, insert },
-            selection: { anchor: match.from + insert.length },
+            changes: { from, to, insert },
+            selection: { anchor: from + insert.length },
             userEvent: "input",
           });
         },

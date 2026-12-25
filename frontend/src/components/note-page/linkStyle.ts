@@ -45,9 +45,17 @@ export function encodeLinkPath(path: string): string {
   return out;
 }
 
-/** Link text that cannot end the link early or open a code span. */
+/** Link text that cannot end the link or its table cell early, open a code
+ * span or make the link a footnote. */
 export function escapeLinkText(text: string): string {
-  return text.replace(/[\\[\]`]/g, "\\$&");
+  return text.replace(/[\\[\]`|^]/g, "\\$&");
+}
+
+/** Whether a wikilink can hold `name`: none of the characters that end or break
+ * one (#982). Mirrors `breaks_a_note_wikilink` in
+ * `src/vault/write/rewrites.rs`. */
+export function fitsWikilink(name: string): boolean {
+  return !/[#^|[\]\p{Cc}]/u.test(name);
 }
 
 function folderOf(path: string): string[] {
@@ -143,7 +151,8 @@ export function noteCandidateResolves(
 /**
  * The text autocomplete inserts for the note titled `title` at `targetPath`
  * (Vault-relative, `.md` included), linked from the note at `fromNotePath`.
- * `vaultNotePaths` is every note in the Vault, for the `shortest` path form.
+ * `vaultNotePaths` is every note in the Vault, for the `shortest` path form. A
+ * title no wikilink can hold gets a Markdown link in a wikilink Vault too.
  */
 export function noteLinkText(
   linkStyle: VaultLinkStyle,
@@ -152,7 +161,7 @@ export function noteLinkText(
   fromNotePath: string,
   vaultNotePaths: string[],
 ): string {
-  if (linkStyle.style === "wikilink") {
+  if (linkStyle.style === "wikilink" && fitsWikilink(title)) {
     return `[[${title}]]`;
   }
   const path = markdownLinkPath(
