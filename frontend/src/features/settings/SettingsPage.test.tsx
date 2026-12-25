@@ -1196,6 +1196,8 @@ describe("a refused Save and leave shows why (#881)", () => {
     );
     render(<RouterProvider router={router} />);
     await screen.findByText(/editable here/);
+    // The Vault list comes from a request of its own.
+    await screen.findAllByText("Field notes");
     return { router, sent };
   }
 
@@ -1542,7 +1544,8 @@ describe("a refused Save and leave shows why (#881)", () => {
     const tab = (shiftKey = false) =>
       fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey });
     const stay = screen.getByRole("button", { name: "Stay" });
-    expect(stay).toHaveFocus();
+    // React moves the focus a moment after it has drawn the question.
+    await waitFor(() => expect(stay).toHaveFocus());
     tab();
     const first = screen.getByRole("button", { name: "Save and leave" });
     expect(first).toHaveFocus();
@@ -1554,7 +1557,7 @@ describe("a refused Save and leave shows why (#881)", () => {
 
     click("Stay");
     await questionGone();
-    expect(cancel).toHaveFocus();
+    await waitFor(() => expect(cancel).toHaveFocus());
     expect(at(router)).toBe("/settings?page=notes");
   });
 
@@ -1659,6 +1662,14 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     });
   const click = (name: string | RegExp) =>
     fireEvent.click(screen.getByRole("button", { name }));
+
+  /** Confirms the save and waits until it runs and the router knows of it. The
+   * router is told in an effect, and `act` ends once React has run those. */
+  const goAhead = (running: () => Promise<void>) =>
+    act(async () => {
+      click("Go ahead");
+      await running();
+    });
 
   const saved = (changes: Record<string, unknown>, revision = 4) =>
     json({
@@ -1982,8 +1993,7 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     click("Local history");
     click("Save Vault");
     await screen.findByText("Before this is saved");
-    click("Go ahead");
-    await waitFor(() => expect(answer).toBeDefined());
+    await goAhead(() => waitFor(() => expect(answer).toBeDefined()));
     // Held while the save runs, and first drawn once it has ended.
     await act(async () => {
       void router.navigate("/");
@@ -2092,8 +2102,7 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
       click("Local history");
       click("Save Vault");
       await screen.findByText("Before this is saved");
-      click("Go ahead");
-      await page.running();
+      await goAhead(page.running);
       await act(async () => {
         void page.router.navigate("/");
         page.answer(new Response("{}", { status: 500 }));

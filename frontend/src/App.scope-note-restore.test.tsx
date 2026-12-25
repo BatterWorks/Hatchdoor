@@ -201,7 +201,9 @@ describe("switching the browsing scope restores that Vault's own note", () => {
     expect(
       screen.queryByRole("heading", { level: 2, name: "Beta Home" }),
     ).not.toBeInTheDocument();
-    expect(screen.getAllByText("Stats Unavailable").length).toBeGreaterThan(0);
+    expect(
+      (await screen.findAllByText("Stats Unavailable")).length,
+    ).toBeGreaterThan(0);
   });
 
   it("records the open note against its own Vault as it is read", async () => {
