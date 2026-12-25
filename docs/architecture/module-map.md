@@ -3948,25 +3948,26 @@ commit is built in the repository's shared index, in memory, and no status read
 reloads it from disk meanwhile, so a path another process stages during a turn
 is not in the commit (#896). Just before a commit or a fast-forward moves
 `HEAD`, the file `HATCHDOOR_INDEX_BASE` in the repository's own Git folder
-notes the tree the index is level with, and it goes once the index on disk has
-followed (a merge writes the index before it commits). It stays when the index
-could not be written, or the process died after `HEAD` moved. A process that
-dies while a fast-forward still writes files leaves those reading as local
-changes. Opening the repository for a turn then brings up every path that still
-equals that tree (`catch_up_index`). Any other difference from `HEAD` is an
-operator's staging, so staging a path's old version again while the file is
-there is undone. `catch_up_index` does not wait for a lock. It brings the index
-up in memory all the same, so what was left behind never reads as a local
-change. A turn that commits beside a lock that stays reports a failure, and the
-next one with nothing to commit or take in pushes the commit. After a download
-the repository is opened and checked again (`reopen_after_fetch`), since an
-operator may have changed anything meanwhile, their own merge included. With
-remote changes to take in, that waits up to two seconds for a lock first, and
-stops before it touches a file when the lock stays. A lock that first arrives
-between that and a merge stops the sync too, with nothing touched. A
-fast-forward checks that the branch can move before it writes a file. When a
-lock arrives while it writes, which libgit2 finds out at the end, the branch
-moves all the same and the index follows later (#896). Both
+notes the tree the index is level with but for an operator's staging, and it
+goes once the index on disk has followed (a merge writes the index before it
+commits). It stays when the index could not be written, or the process died
+after `HEAD` moved. A process that dies while a fast-forward still writes files
+leaves those reading as local changes. Opening the repository for a turn then
+brings up every path that still equals that tree (`catch_up_index`). Any other
+difference from `HEAD` is an operator's staging, so staging a path's old
+version again while the file is there is undone. `catch_up_index` does not wait
+for a lock. It brings the index up in memory all the same, so what was left
+behind never reads as a local change. A turn that commits beside a lock that
+stays reports a failure, and the next one with nothing to commit or take in
+pushes the commit. After a download the repository is opened and checked again
+(`reopen_after_fetch`), since an operator may have changed anything meanwhile,
+their own merge included. With remote changes to take in, that waits up to two
+seconds for a lock first, and stops before it touches a file when the lock
+stays. A lock that first arrives between that and a merge stops the sync too,
+with nothing touched. Taking in remote changes first checks that the branch can
+move (`branch_can_move`), and writes nothing when it cannot. When a lock
+arrives while a fast-forward writes, which libgit2 finds out at the end, the
+branch moves all the same and the index follows later (#896). Both
 modes stage a changed path through `stage_path`, which goes by what is on disk
 at the path itself: an ordinary folder there means
 the tracked file is gone, a symbolic link is committed as a link whatever it

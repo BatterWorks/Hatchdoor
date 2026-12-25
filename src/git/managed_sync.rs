@@ -439,7 +439,7 @@ fn synchronize_pull_only(
     }
 
     reject_marked_files_in_the_way(repository, relation.remote_oid)?;
-    fast_forward(repository, config, &relation)?;
+    integrate(repository, config, &relation)?;
     open_validated_repository(config)?;
     Ok(ManagedSyncOutcome::PullOnlyFastForwarded)
 }
@@ -1080,16 +1080,17 @@ fn reopen_after_fetch(
 }
 
 /// Whether nothing stops the branch from moving on from `expected`: no other
-/// process holds it, and it is checked out and still there. Asked before a
-/// checkout, since a branch that cannot follow leaves the files it wrote behind
-/// as local changes (#896).
+/// process holds it, and it is checked out and still there. Asked before anything
+/// is written, since a branch that cannot follow leaves a fast-forward's files
+/// behind as local changes, or a merge half done (#896).
 fn branch_can_move(
     repository: &Repository,
-    reference: &str,
+    config: &ManagedSyncConfig,
     expected: git2::Oid,
 ) -> Result<bool, git2::Error> {
+    let reference = format!("refs/heads/{}", config.branch);
     let mut branch = repository.transaction()?;
-    branch.lock_ref(reference)?;
+    branch.lock_ref(&reference)?;
     let head = repository.head()?;
     Ok(head.name_bytes() == reference.as_bytes() && head.target() == Some(expected))
 }
@@ -1104,6 +1105,9 @@ fn integrate(
     config: &ManagedSyncConfig,
     relation: &BranchRelation,
 ) -> Result<(), ManagedSyncError> {
+    if !branch_can_move(repository, config, relation.local_oid).unwrap_or(false) {
+        return Err(ManagedSyncError::Validation);
+    }
     let staged = take_out_staging(repository).map_err(|_| ManagedSyncError::Validation)?;
     let outcome = if relation.ahead == 0 {
         fast_forward(repository, config, relation)
@@ -1115,8 +1119,10 @@ fn integrate(
 }
 
 /// Set every staged path back to what `HEAD` holds, in memory only, and return
-/// what was staged there. Every other entry stays as it is.
+/// what was staged there. Every other entry stays as it is. The index is read
+/// afresh, or an operator's commit since would read as staging of its reverse.
 fn take_out_staging(repository: &Repository) -> Result<Staging, git2::Error> {
+    catch_up_index(repository)?;
     let head = repository.head()?.peel_to_tree()?;
     let mut index = repository.index()?;
     let marked = skip_worktree_paths(&index);
@@ -1183,9 +1189,6 @@ fn fast_forward(
     let local = tree_of(relation.local_oid)?;
     let remote = tree_of(relation.remote_oid)?;
     reject_unsafe_checkout(repository, &remote)?;
-    if !branch_can_move(repository, &reference, relation.local_oid).unwrap_or(false) {
-        return Err(ManagedSyncError::Validation);
-    }
     note_index_base(repository, Some(&local));
     let index_written = index_written(repository.checkout_tree(
         remote.as_object(),
@@ -4701,34 +4704,82 @@ mod tests {
         }
     }
 
-    /// #896: a fast-forward that could not move the branch would leave the
-    /// remote's files behind as changes made by hand, and one that starts from a
-    /// commit the branch has left would put old text back over a newer commit.
+    /// #896: a turn that could not move the branch would leave the remote's files
+    /// behind as changes made by hand, or a merge half done.
     #[test]
-    fn a_fast_forward_writes_nothing_when_the_branch_is_held_or_moved() {
-        for mode in [ManagedSyncMode::PullOnly, ManagedSyncMode::TwoWay] {
+    fn a_sync_writes_nothing_while_another_process_holds_the_branch() {
+        for (mode, local_commit) in [
+            (ManagedSyncMode::PullOnly, false),
+            (ManagedSyncMode::TwoWay, false),
+            (ManagedSyncMode::TwoWay, true),
+        ] {
             let (root, config) = fixture(mode);
+            let checkout = Repository::open(&config.repository_path).expect("checkout");
+            if local_commit {
+                commit(&checkout, "vault/Mine.md", "local\n", "a commit of its own");
+            }
             remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
             let held = config.repository_path.join(".git/refs/heads/master.lock");
             std::fs::write(&held, "").expect("hold the branch");
+
             synchronize_managed_checkout(&config, &WriteLedger::new()).expect_err("held");
-            let checkout = Repository::open(&config.repository_path).expect("checkout");
-            assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
+
+            let reopened = Repository::open(&config.repository_path).expect("checkout");
+            assert_eq!(reopened.state(), git2::RepositoryState::Clean);
+            assert_eq!(reopened.statuses(None).expect("statuses").len(), 0);
             std::fs::remove_file(&held).expect("let go of the branch");
             synchronize_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
             assert_eq!(file_at_head(&checkout, "vault/Home.md"), "remote\n");
         }
+    }
 
+    /// #896: an operator may commit after a turn compared the branches. Going on
+    /// would write old text over that commit, or stage its reverse.
+    #[test]
+    fn an_operators_commit_stops_a_fast_forward_before_it_writes() {
         let (root, config) = fixture(ManagedSyncMode::TwoWay);
         remote_commit(root.path(), "vault/Home.md", "remote\n", "remote edit");
         let checkout = open_validated_repository(&config).expect("checkout");
         fetch(&checkout, &config).expect("fetch");
         let relation = graph(&checkout, &config).expect("graph");
-        commit(&checkout, "vault/Mine.md", "mine\n", "an operator's commit");
+        let operator = Repository::open(&config.repository_path).expect("another process");
+        commit(&operator, "vault/Mine.md", "mine\n", "an operator's commit");
         let head = local_head(&config);
+
         integrate(&checkout, &config, &relation).expect_err("the branch moved");
+
         assert_eq!(local_head(&config), head);
-        assert_eq!(checkout.statuses(None).expect("statuses").len(), 0);
+        assert_eq!(staged(&config), []);
+        assert_eq!(operator.statuses(None).expect("statuses").len(), 0);
+
+        // Committed just before the branches were compared, and staged since the
+        // turn last read the index.
+        commit(&operator, "vault/More.md", "more\n", "another one");
+        std::fs::write(config.vault_path.join("Staged.md"), "staged\n").expect("content");
+        stage(&operator, "vault/Staged.md");
+        let relation = graph(&checkout, &config).expect("graph");
+        integrate(&checkout, &config, &relation).expect("merge");
+        assert_eq!(
+            staged(&config),
+            [("vault/Staged.md".to_owned(), Some("staged\n".to_owned()))]
+        );
+    }
+
+    /// #896: a note announced with `git add -N` holds no content of its own, so
+    /// it is left behind like any other when its commit meets a lock.
+    #[test]
+    fn an_announced_note_committed_beside_a_lock_is_brought_up() {
+        let (_root, config) = fixture(ManagedSyncMode::TwoWay);
+        std::fs::write(config.vault_path.join("New.md"), "new\n").expect("note");
+        git(&config.repository_path, &["add", "-N", "vault/New.md"]);
+        let lock = config.repository_path.join(".git/index.lock");
+        std::fs::write(&lock, "").expect("lock the index");
+        commit_managed_checkout(&config, &WriteLedger::new()).expect_err("locked");
+        std::fs::remove_file(&lock).expect("let go of the index");
+
+        commit_managed_checkout(&config, &WriteLedger::new()).expect("the next turn");
+
+        assert_eq!(staged(&config), []);
     }
 
     /// #896: libgit2 writes the index last in a checkout, so a lock can arrive
