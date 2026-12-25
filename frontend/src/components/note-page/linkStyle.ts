@@ -52,7 +52,7 @@ export function escapeLinkText(text: string): string {
 }
 
 /** Whether a wikilink can hold `name`: none of the characters that end or break
- * one (#982). Mirrors `fits_a_note_wikilink` in
+ * one (#982). Mirrors `breaks_a_note_wikilink` in
  * `src/vault/write/rewrites.rs`. */
 export function fitsWikilink(name: string): boolean {
   return !/[#^|[\]\p{Cc}]/u.test(name);

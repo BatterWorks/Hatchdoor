@@ -142,8 +142,8 @@ function noteRouteHref(
  * own note, `[[#Heading]]` or `[[#^id]]`, has no note name to look up (#727):
  * it is asked as that note's own path from the Vault root, which no other note
  * answers to. No wikilink can hold some paths, `C# tips` among them, so such a
- * note is asked for once as a Markdown note link, `ownNote`, whose answer is
- * that of every target in `ownParts` (#982).
+ * note is asked for once as a Markdown note link, `own.link`, whose answer is
+ * that of every target in `own.parts` (#982).
  */
 function serverTargets(
   targets: string[],
@@ -151,8 +151,7 @@ function serverTargets(
 ): {
   sent: string[];
   writtenAs: (answered: string) => string[];
-  ownNote: string | null;
-  ownParts: string[];
+  own: { link: string; parts: string[] } | null;
 } {
   const ownPath = noteRelativePath.replace(/\\/g, "/");
   const written = new Map<string, string[]>();
@@ -169,16 +168,17 @@ function serverTargets(
   return {
     sent: [...written.keys()],
     writtenAs: (answered) => written.get(answered) ?? [answered],
-    ownNote: ownParts.length > 0 ? rootNoteLink(ownPath) : null,
-    ownParts,
+    own:
+      ownParts.length > 0
+        ? { link: rootNoteLink(ownPath), parts: ownParts }
+        : null,
   };
 }
 
 /** The Markdown note link from the Vault root to the note at `relativePath`,
- * with or without its `.md`. */
+ * which has no extension: `README.md` there is the file `README.md.md`. */
 function rootNoteLink(relativePath: string): string {
-  const path = relativePath.replace(/\.md$/i, "");
-  return `/${path.split("/").map(encodeURIComponent).join("/")}.md`;
+  return `/${relativePath.split("/").map(encodeURIComponent).join("/")}.md`;
 }
 
 /**
@@ -454,9 +454,9 @@ export function useResolvedWikilinks(
         ...missingAssets.map((target) => ({ kind: "asset_targets", target })),
         ...[
           ...new Set(
-            asked.ownNote === null
+            asked.own === null
               ? missingNoteLinks
-              : [...missingNoteLinks, asked.ownNote],
+              : [...missingNoteLinks, asked.own.link],
           ),
         ].map((target) => ({ kind: "note_link_targets", target })),
       ];
@@ -500,8 +500,8 @@ export function useResolvedWikilinks(
                 : null;
               noteLinkMap.set(result.target, resolved);
               noteLinkResolveCache.set(pathKey(result.target), resolved);
-              if (result.target === asked.ownNote) {
-                for (const target of asked.ownParts) {
+              if (asked.own !== null && result.target === asked.own.link) {
+                for (const target of asked.own.parts) {
                   map.set(target, resolved);
                   resolveCache.set(pathKey(target), resolved);
                 }
@@ -578,8 +578,8 @@ export async function resolveNoteTargets(
         body: JSON.stringify({
           targets: asked.sent,
           asset_targets: [],
-          ...(asked.ownNote !== null && {
-            note_link_targets: [asked.ownNote],
+          ...(asked.own !== null && {
+            note_link_targets: [asked.own.link],
           }),
           note_path: noteRelativePath,
         }),
@@ -594,7 +594,7 @@ export async function resolveNoteTargets(
         })),
         ...(json.note_link_results ?? []).map((result) => ({
           result,
-          targets: asked.ownParts,
+          targets: result.target === asked.own?.link ? asked.own.parts : [],
         })),
       ];
       for (const { result, targets: answered } of answers) {

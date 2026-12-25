@@ -62,7 +62,7 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
 /// `---` lines included. A note can open with a `---` that is only a rule, so
 /// what stands under it has to read as properties, to the web app
 /// (`parseFrontmatter`) or as YAML.
-fn frontmatter_length(content: &str) -> usize {
+pub(crate) fn frontmatter_length(content: &str) -> usize {
     let mut lines = content.split_inclusive('\n');
     let Some(opening) = lines.next() else {
         return 0;

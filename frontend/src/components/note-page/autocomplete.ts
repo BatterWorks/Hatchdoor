@@ -33,6 +33,21 @@ export function getWikilinkTrigger(
 }
 
 /**
+ * Where the link picked for the `[[` at `start` begins: at a `!` before it when
+ * the link is a Markdown one, `inserted`, since `![text](Note.md)` is a picture
+ * and leads to no note (#982).
+ */
+export function noteLinkStart(
+  text: string,
+  start: number,
+  inserted: string,
+): number {
+  return text[start - 1] === "!" && !inserted.startsWith("[[")
+    ? start - 1
+    : start;
+}
+
+/**
  * Replace the open wikilink token with the link to the chosen note and report
  * the new caret position (just after the inserted link). `inserted` is the
  * link in the Vault's link style; it defaults to `[[title]]`.
@@ -44,9 +59,10 @@ export function applyWikilinkSelection(
   title: string,
   inserted = `[[${title}]]`,
 ): { text: string; caret: number } {
+  const from = noteLinkStart(text, start, inserted);
   return {
-    text: text.slice(0, start) + inserted + text.slice(caret),
-    caret: start + inserted.length,
+    text: text.slice(0, from) + inserted + text.slice(caret),
+    caret: from + inserted.length,
   };
 }
 

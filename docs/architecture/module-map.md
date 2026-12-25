@@ -2183,14 +2183,20 @@ write API/types, and configuration for archive or upload limits.
   retargeted to the moved note is checked the same way and takes the first
   of its bare title, the new full path and the `/`-anchored path that reaches
   it, a target that holds `#`, `^`, `|`, `[`, `]` or a control character never
-  counting as one that does (`fits_a_note_wikilink`, #982). When none reaches
+  counting as one that does (`breaks_a_note_wikilink`, #982). When none reaches
   it, as for a note named `C# tips`, the wikilink becomes a Markdown link
   (`markdown_link`, shared with the file rewriter) with the alias or the note's
   name as its text and its heading or block kept. An embed takes the note's slug
-  instead, the one form of its name an embed can hold, and so does a link in a
-  property that is not a whole quoted value, where a Markdown link would break
-  the YAML; a file link there stays as written.
-  A pin is a change like any other, so a non-UTF-8 note holding one
+  instead, with a folder when the slug alone is not enough, and becomes a
+  Markdown link only when neither reaches the note.
+- A rewrite leaves the frontmatter block parsing (#982). `LinkPlace` says where a
+  link stands. A whole quoted value takes a Markdown link, written so that YAML
+  reads it back whole, also in place of a wikilink whose new path holds that
+  value's quote. Anywhere else in a property a Markdown link would break the
+  YAML: a note link takes the slug, or stays as written when the slug does not
+  reach the note, and a file link stays as written. A Markdown path in a property
+  has its quotes and backslashes encoded (`encode_property_link_path`).
+- A pin is a change like any other, so a non-UTF-8 note holding one
   refuses the operation as #360 describes. A
   retargeted link swaps its target alone and keeps the whitespace around it
   and everything after it (#626).
@@ -2263,7 +2269,7 @@ write API/types, and configuration for archive or upload limits.
   it does not display, such as a video, also counts from the Vault root, in the
   trash too. A path no wikilink can carry, such as one with a `#`, is written as a
   Markdown link or image (`fits_a_wikilink`, #970), since a wikilink would lead
-  nowhere; in a property only when it is a whole quoted value (#982). A Markdown link to anything but a PDF or a canvas that reached its file from
+  nowhere. A Markdown link to anything but a PDF or a canvas that reached its file from
   the note's folder is held to that folder: the app does not look those up, and
   other readers take them from there (#907).
 - The attachment list (`list_note_attachments`) and the note download
@@ -6588,7 +6594,8 @@ note-link autocomplete and attachment inserts written in the Vault's link
 style (`linkStyle.ts`, ADR-33: `[[Title]]`/`![[path]]` in a wikilink Vault,
 `[Title](path.md)`/`![](path)` in a Markdown one, with paths encoded as the
 rename rewriter encodes them; a title no wikilink can hold, `fitsWikilink`, gets
-the Markdown form in both, #982), the live editor (#540, #541: `live-editor/`
+the Markdown form in both, which also takes the place of a `!` typed before the
+`[[`, `noteLinkStart`, #982), the live editor (#540, #541: `live-editor/`
 holds one CodeMirror 6 view over the whole note body in the Obsidian Live
 Preview manner, built on `@atomic-editor/editor`'s inline-preview, table and
 wikilink extensions; `LiveEditor` is uncontrolled and reconciles `value` only

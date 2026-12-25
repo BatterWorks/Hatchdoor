@@ -6,7 +6,7 @@ use crate::cache::parse::{content_hash, for_non_code_line};
 use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
     LinkDestination, decode_destination, definition_destination, encode_link_path,
-    inline_destination, note_dir, percent_decode,
+    encode_property_link_path, inline_destination, note_dir, percent_decode,
 };
 use crate::vault::paths::split_wikilink_asset_body;
 use crate::vault::types::{NoteEntry, VaultIndex};
@@ -19,8 +19,8 @@ use super::paths::{
     vault_relative_dir,
 };
 use super::rewrites::{
-    RewriteBase, alias_from_suffix, markdown_link, non_utf8_note, planned_base,
-    rewrite_base_or_read, stands_in_quotes,
+    LinkPlace, RewriteBase, alias_from_suffix, markdown_link, non_utf8_note, planned_base,
+    rewrite_base_or_read,
 };
 use super::types::{AssetMove, TextRewrite, UnrewritableNote, WriteError};
 
@@ -447,7 +447,8 @@ pub(super) fn transform_asset_references(
             .map(|definition| format!("{marks}{definition}"));
         out.push_str(&definition.unwrap_or_else(|| {
             transform_non_inline_code_segments(line.text, |before, plain| {
-                let markdown_rewritten = transform_markdown_references(before, plain, &new_target);
+                let markdown_rewritten =
+                    transform_markdown_references(before, plain, line.in_properties, &new_target);
                 transform_wiki_references(&markdown_rewritten, line.in_properties, &new_target)
             })
         }));
@@ -520,6 +521,7 @@ fn closing_run_end(line: &str, from: usize, run: usize) -> Option<usize> {
 fn transform_markdown_references(
     before: &str,
     line: &str,
+    in_properties: bool,
     new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
     let mut out = String::with_capacity(line.len());
@@ -536,7 +538,14 @@ fn transform_markdown_references(
         } else {
             ReferenceSyntax::MarkdownLink
         };
-        if let Some(path) = new_destination(&line[span.clone()], angle, syntax, new_target) {
+        let encode = if in_properties {
+            encode_property_link_path
+        } else {
+            encode_link_path
+        };
+        let written = &line[span.clone()];
+        if let Some(path) = new_destination(written, syntax, new_target, |path| encode(path, angle))
+        {
             out.push_str(&line[done..span.start]);
             out.push_str(&path);
             done = span.end;
@@ -574,9 +583,9 @@ fn with_new_destination(
     let LinkDestination { span, angle } = destination;
     let path = new_destination(
         &line[span.clone()],
-        *angle,
         ReferenceSyntax::Definition,
         new_target,
+        |path| encode_link_path(path, *angle),
     )?;
     Some(format!(
         "{}{path}{}",
@@ -588,16 +597,16 @@ fn with_new_destination(
 /// What to write in place of the Markdown destination `raw`, suffix included.
 fn new_destination(
     raw: &str,
-    angle: bool,
     syntax: ReferenceSyntax,
     new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+    encode: impl Fn(&str) -> String,
 ) -> Option<String> {
     let (NewReference::Path(path) | NewReference::Markdown(path), suffix) =
         changed_target(raw, syntax, new_target)?
     else {
         return None;
     };
-    Some(format!("{}{suffix}", encode_link_path(&path, angle)))
+    Some(format!("{}{suffix}", encode(&path)))
 }
 
 /// What `new_target` makes of the reference `raw`, and the suffix of `raw` to
@@ -640,8 +649,8 @@ fn names_a_file(target: &str) -> bool {
     asset_path_from_target(target.strip_prefix('/').unwrap_or(target)).is_some()
 }
 
-/// In a property, `in_properties`, a wikilink stays as written where a Markdown
-/// link would break the YAML: anywhere but as a whole quoted value (#982).
+/// A wikilink stays as written where only a Markdown link would reach the file
+/// and that would break the YAML of a property (#982): see [`LinkPlace`].
 fn transform_wiki_references(
     line: &str,
     in_properties: bool,
@@ -662,27 +671,27 @@ fn transform_wiki_references(
             break;
         };
         let body = &rest[..end];
-        let quoted = stands_in_quotes(
+        let place = LinkPlace::of(
+            in_properties,
             out.strip_suffix('!').unwrap_or(&out),
             &rest[end + "]]".len()..],
         );
         let (target, after_target) = split_wikilink_asset_body(body);
         match changed_target(target, syntax, new_target) {
-            Some((NewReference::Markdown(_), _)) if in_properties && !quoted => {
-                out.push_str(&format!("[[{body}]]"));
-            }
-            Some((NewReference::Path(path), suffix)) => {
+            Some((NewReference::Path(path), suffix)) if place.holds_wikilink_to(&path) => {
                 out.push_str(&format!("[[{path}{suffix}{after_target}]]"));
             }
             // An embed's `!` is already out, so it comes out as an image.
-            Some((NewReference::Markdown(path), suffix)) => {
+            Some((NewReference::Path(path) | NewReference::Markdown(path), suffix))
+                if place.takes_markdown() =>
+            {
                 let text = alias_from_suffix(after_target).unwrap_or(target);
-                out.push_str(&markdown_link(text, &path, suffix, in_properties));
+                out.push_str(&markdown_link(text, &path, suffix, place));
             }
             // Nothing changes, so the author's spacing around it survives, as
             // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from
             // here.
-            Some((NewReference::Keep, _)) | None => out.push_str(&format!("[[{body}]]")),
+            _ => out.push_str(&format!("[[{body}]]")),
         }
         rest = &rest[end + 2..];
     }

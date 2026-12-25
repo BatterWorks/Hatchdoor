@@ -326,6 +326,17 @@ describe("LiveEditor", () => {
       expect(view.state.doc.toString()).toBe(`${before}[[Home]]`);
     });
 
+    it("writes a link in place of an embed when no wikilink fits (#982)", async () => {
+      const { view, content } = mount({
+        value: "",
+        formatNoteLink: () => "[C# tips](C%23%20tips.md)",
+      });
+      type(view, "![[Hom");
+      await listOpen();
+      press(content);
+      expect(view.state.doc.toString()).toBe("[C# tips](C%23%20tips.md)");
+    });
+
     it("takes a command of the slash menu", async () => {
       const { view, content } = mountAtEnd("- item\n");
       type(view, "/quo");

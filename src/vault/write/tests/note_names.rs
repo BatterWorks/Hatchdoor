@@ -1,5 +1,6 @@
 //! Links to a note whose name or folder a wikilink cannot carry (#982).
 
+use super::asset_links::vault;
 use super::*;
 
 /// Moves the note at `from` to `to` (both with `.md`) as a rename or a move
@@ -13,16 +14,6 @@ fn relocate(root: &Path, from: &str, to: &str) {
         .expect("the note to move");
     let hash = content_hash(&read(root, from));
     move_or_rename_note(root, &index, &entry, to, &hash).expect("move");
-}
-
-fn vault(notes: &[(&str, &str)]) -> TempDir {
-    let dir = TempDir::new().expect("tempdir");
-    for (path, content) in notes {
-        let path = dir.path().join(path);
-        fs::create_dir_all(path.parent().expect("folder")).expect("folder");
-        fs::write(path, content).expect("note");
-    }
-    dir
 }
 
 /// The paths, without `.md`, of the notes the note at `path` links to.
@@ -176,7 +167,7 @@ fn a_link_in_a_property_still_reads_as_yaml() {
     let metadata = crate::cache::parse::parse_frontmatter_metadata(&content).expect("YAML");
     assert_eq!(
         metadata.properties["up"],
-        "[C# its](%22C%23%22%20%5Bit%27s%5D.md)"
+        "[\"C#\" it's](%22C%23%22%20%5Bit%27s%5D.md)"
     );
     assert_eq!(metadata.properties["text"], "see [[c-its]] now");
     assert_eq!(
@@ -184,4 +175,60 @@ fn a_link_in_a_property_still_reads_as_yaml() {
         serde_json::json!([[["c-its"]]])
     );
     assert_eq!(linked_from(root, "Ref.md"), ["\"C#\" [it's]"]);
+}
+
+/// Every form a property can hold survives the renames that follow, and a name
+/// with a quote in it.
+#[test]
+fn a_property_reads_as_yaml_after_every_rename() {
+    let tmp = vault(&[
+        ("Named.md", "x\n"),
+        ("a/pic.png", "x"),
+        (
+            "Ref.md",
+            "---\ntags: [kept]\nsingle: '[[Named]]'\ndouble: \"[[Named#The \\\"big\\\" one]]\"\n\
+             inside: say \"[[Named]]\" now\ncover: '[[a/pic.png]]'\n---\n",
+        ),
+    ]);
+    let root = tmp.path();
+    let properties = |path: &str| {
+        crate::cache::parse::parse_frontmatter_metadata(&read(root, path))
+            .expect("YAML")
+            .properties
+    };
+
+    relocate(root, "Named.md", "Issue #1.md");
+    let now = properties("Ref.md");
+    assert_eq!(now["single"], "[Issue #1](Issue%20%231.md)");
+    assert_eq!(
+        now["double"],
+        "[Issue #1](Issue%20%231.md#The%20%22big%22%20one)"
+    );
+    assert_eq!(now["inside"], "say \"[[issue-1]]\" now");
+
+    relocate(root, "Issue #1.md", "x/it's \"2\".md");
+    move_attachment(root, &build(root), "a/pic.png", "it's/pic.png").expect("move");
+    relocate(root, "Ref.md", "y/Ref.md");
+    let now = properties("y/Ref.md");
+    assert_eq!(now["single"], "[Issue #1](it%27s%20%222%22.md)");
+    assert_eq!(now["cover"], "[a/pic.png](it%27s/pic.png)");
+    move_attachment(root, &build(root), "y/it's/pic.png", "y/it's/2.png").expect("move");
+    assert_eq!(properties("y/Ref.md")["cover"], "[a/pic.png](it%27s/2.png)");
+    assert_eq!(linked_from(root, "y/Ref.md"), ["x/it's \"2\""]);
+}
+
+/// The link counts from both sides, and archiving moves a note as a rename does.
+#[test]
+fn an_archived_note_keeps_its_backlink_in_a_folder_no_wikilink_can_carry() {
+    let tmp = vault(&[("a/Named.md", "x\n"), ("Ref.md", "[[a/Named|n]]\n")]);
+    let root = tmp.path();
+    let index = build(root);
+    let entry = index.find_by_slug("named").expect("note");
+    archive_note(root, &index, entry, "Old #1/", &content_hash("x\n")).expect("archive");
+
+    assert_eq!(read(root, "Ref.md"), "[n](Old%20%231/Named.md)\n");
+    let index = build(root);
+    let backlinks = &index.note_links("named").expect("links").backlinks;
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0].relative_path, "Ref");
 }

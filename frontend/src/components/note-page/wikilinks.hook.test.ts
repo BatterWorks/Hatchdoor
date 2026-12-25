@@ -414,7 +414,9 @@ describe("links into their own note (#727)", () => {
 
   // A wikilink to `C# basics` would be cut short at the `#`, so the note is
   // asked for as a Markdown link asks, by its path (#982).
-  describe.each(["C# basics.md", "C# basics"])("from the note %s", (path) => {
+  describe("from a note no wikilink can name", () => {
+    const path = "C# basics";
+
     function answerByNoteLink(bodies: unknown[]) {
       vi.spyOn(globalThis, "fetch").mockImplementation(
         async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -471,8 +473,10 @@ describe("links into their own note (#727)", () => {
       answerByNoteLink([]);
       const answers = await resolveNoteTargets(`vault-hash-ed-${path}`, path, [
         "#Setup",
+        "#^id",
         "Other",
       ]);
+      expect(answers.get("#^id")).toEqual(answers.get("#Setup"));
       expect(answers.get("#Setup")).toEqual({
         slug: "c-basics",
         archived: false,

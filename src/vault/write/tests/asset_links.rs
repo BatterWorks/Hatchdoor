@@ -16,7 +16,7 @@ use crate::cache::parse::content_hash;
 use crate::vault::markdown_links::percent_decode;
 
 /// A Vault holding `files`. A picture's content is the name a test knows it by.
-fn vault(files: &[(&str, &str)]) -> TempDir {
+pub(super) fn vault(files: &[(&str, &str)]) -> TempDir {
     let tmp = TempDir::new().expect("tempdir");
     for (path, content) in files {
         write(tmp.path(), path, content);
@@ -1027,7 +1027,7 @@ fn a_property_naming_a_file_no_wikilink_can_reach_still_reads_as_yaml() {
     );
     assert_eq!(
         metadata.properties["shown"],
-        "![its](C%23/it%27s%20%231.png)"
+        "![it's](C%23/it%27s%20%231.png)"
     );
     assert_eq!(
         metadata.properties["bare"],
