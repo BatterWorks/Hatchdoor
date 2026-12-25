@@ -1071,10 +1071,10 @@ export function NotePage({
         // The path is the one held now, not when the read was asked for: with
         // no note open yet, any file would have done (#1008).
         const heldPath = openPathRef.current;
+        takenReadRef.current = asked;
         if (!ownNoteOrMoved(json.note)) {
           return false;
         }
-        takenReadRef.current = asked;
         openPathRef.current = json.note.relative_path;
         if (heldPath !== null && heldPath !== json.note.relative_path) {
           moveDraftTo(json.note.relative_path);
@@ -1153,6 +1153,7 @@ export function NotePage({
           return false;
         }
         if (openPath !== null && isNoteNotFoundError(err)) {
+          takenReadRef.current = asked;
           flagAddressEmpty();
         }
         setFailure({
@@ -1187,6 +1188,7 @@ export function NotePage({
       // and until then its text looks like someone else's (#990).
       base = await autosaveRef.current.hashAfterSaves(base);
     }
+    const asked = (readsRef.current += 1);
     try {
       const res = await apiFetch(notePath);
       if (
@@ -1226,13 +1228,18 @@ export function NotePage({
       ) {
         return;
       }
-      const wasMoved = noteMovedRef.current;
-      if (!ownNoteOrMoved(json.note)) {
-        // Another file: its text says nothing about this note's.
+      if (asked < takenReadRef.current) {
         return;
       }
-      if (wasMoved && inSource) {
-        setEditorError(null);
+      if (noteMovedRef.current) {
+        if (json.note.relative_path !== openPathRef.current) {
+          // Still another file: its text says nothing about this note's.
+          return;
+        }
+        setNoteMoved(false);
+        if (inSource) {
+          setEditorError(null);
+        }
       }
       const onDisk = json.note.content_hash;
       // With nothing refused there is no edit to compare with the disk, and a
@@ -1247,7 +1254,7 @@ export function NotePage({
         !autosaveRef.current?.isOwnWrite(onDisk)
       ) {
         // A read still out from before this look cannot take the word back.
-        takenReadRef.current = readsRef.current += 1;
+        takenReadRef.current = asked;
         setNoteChangedOnDisk(true);
       }
       // The note is back, or another took its address. Either way the text
@@ -1263,7 +1270,7 @@ export function NotePage({
     } catch {
       // Unreachable for now; the next revision asks again.
     }
-  }, [flagAddressEmpty, noteKey, notePath, ownNoteOrMoved]);
+  }, [flagAddressEmpty, noteKey, notePath]);
 
   // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
   // after a pause, but the habit is older than autosave, and unhandled the

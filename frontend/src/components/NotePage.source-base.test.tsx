@@ -2226,4 +2226,57 @@ describe("a read answered after the page got its own text (#1008)", () => {
     await waitFor(() => expect(server.content).toBe("Mine.\n"));
     expect(await bodyText()).toBe("Mine.\n");
   });
+
+  it("still knows of the other file when an older read answers", async () => {
+    const server = serve();
+    const reads = holdReads();
+    const page = open();
+    await waitFor(() => expect(reads.held).toHaveLength(1));
+    await reads.answer(0);
+    await editor();
+    page.bump(2);
+    page.bump(3);
+    await waitFor(() => expect(reads.held).toHaveLength(3));
+    server.path = "Else/Plan";
+    await reads.answer(2);
+    // Served before the other file took the address.
+    server.path = "Plan";
+    await reads.answer(1);
+    expect(
+      screen.getByText(/This address now opens a different/),
+    ).toBeInTheDocument();
+  });
+
+  it("does not let an older look at the disk judge a followed Move", async () => {
+    const server = serve();
+    const page = open();
+    await editor();
+    server.away = true;
+    await type("Mine.\n");
+    await settle();
+    const reads = holdReads();
+    // Not saving, so the revision only has the page look.
+    page.bump(2);
+    await waitFor(() => expect(reads.held).toHaveLength(1));
+    server.away = false;
+    server.path = "New/Plan";
+    await act(() =>
+      page.router.navigate("/v/v/n/plan", {
+        replace: true,
+        state: { movedFrom: "Plan", movedTo: "New/Plan" },
+      }),
+    );
+    press("Try again");
+    await waitFor(() => expect(reads.held).toHaveLength(2));
+    await reads.answer(1);
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    server.path = "Plan";
+    server.content = "As it was.\n";
+    server.hash = "older";
+    await reads.answer(0);
+    expect(screen.queryByText(CHANGED_IN_PLACE)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/This address now opens a different/),
+    ).not.toBeInTheDocument();
+  });
 });
