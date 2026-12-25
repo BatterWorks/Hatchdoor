@@ -1,11 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::cache::parse::for_non_code_line;
-
 use super::link_style::LinkFormCounts;
 use super::markdown_links::{local_image_count, note_dir, note_link_destinations};
-use super::paths::{split_wikilink, split_wikilink_note_body};
+use super::paths::split_wikilink_note_body;
 use super::types::{NoteEntry, VaultIndex};
+use super::wikilinks::wikilinks;
 
 pub fn build_link_graph(
     index: &VaultIndex,
@@ -153,29 +152,13 @@ fn reads_as_note(target: &str) -> bool {
 fn extract_wikilink_targets(content: &str) -> (Vec<String>, Vec<String>) {
     let mut targets = Vec::new();
     let mut embeds = Vec::new();
-    for_non_code_line(content, |line| {
-        extract_line_wikilink_targets(line, &mut targets, &mut embeds);
-    });
-    (targets, embeds)
-}
-
-fn extract_line_wikilink_targets(line: &str, targets: &mut Vec<String>, embeds: &mut Vec<String>) {
-    let mut rest = line;
-    while let Some(start) = rest.find("[[") {
-        let is_embed = rest[..start].ends_with('!');
-        let (body, after) = match split_wikilink(&rest[start + 2..]) {
-            Ok(split) => split,
-            Err(after) => {
-                rest = after;
-                continue;
-            }
-        };
-        rest = after;
-        let (target, _) = split_wikilink_note_body(body);
-        if is_embed {
+    for link in wikilinks(content) {
+        let (target, _) = split_wikilink_note_body(link.body);
+        if link.embed {
             embeds.push(target.to_string());
         } else if !target.is_empty() {
             targets.push(target.to_string());
         }
     }
+    (targets, embeds)
 }

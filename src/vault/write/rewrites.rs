@@ -1,16 +1,16 @@
 use std::path::Path;
 
 use crate::cache::parse::content_hash;
-use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
     DefinedLabels, NoteLinkEdit, NotePaths, encode_link_path, encode_property_link_path, note_dir,
     relative_note_path, rewrite_note_links,
 };
 use crate::vault::paths::{
-    LinkForm, normalize_link_target, normalize_title, note_slug_base, split_wikilink,
-    split_wikilink_asset_body, split_wikilink_note_body,
+    LinkForm, normalize_link_target, normalize_title, note_slug_base, split_wikilink_asset_body,
+    split_wikilink_note_body,
 };
 use crate::vault::types::{NoteEntry, VaultIndex};
+use crate::vault::wikilinks::wikilinks;
 
 use super::types::{TextRewrite, UnrewritableNote, WriteError};
 
@@ -485,62 +485,20 @@ enum NewWikilink {
 fn transform_wikilinks(content: &str, new_link: impl Fn(&Wikilink<'_>) -> NewWikilink) -> String {
     let labels = DefinedLabels::of(content);
     let mut out = String::with_capacity(content.len());
-    for line in content_lines(content) {
-        if line.prose.is_some() {
-            transform_wikilinks_in_line(
-                line.text,
-                line.in_properties,
-                &new_link,
-                &labels,
-                &mut out,
-            );
-        } else {
-            out.push_str(line.text);
-        }
-        out.push_str(line.ending);
-    }
-    out
-}
-
-fn transform_wikilinks_in_line(
-    line: &str,
-    in_properties: bool,
-    new_link: &impl Fn(&Wikilink<'_>) -> NewWikilink,
-    labels: &DefinedLabels<'_>,
-    out: &mut String,
-) {
     let mut done = 0usize;
-    let mut idx = 0usize;
-    let mut inline_marker_len = 0usize;
     let mut last_link_end = None;
-    while let Some(found) = line[idx..].find(['`', '[']) {
-        idx += found;
-        let rest = &line[idx..];
-        if rest.starts_with('`') {
-            let marker_len = rest.bytes().take_while(|&byte| byte == b'`').count();
-            if inline_marker_len == 0 {
-                inline_marker_len = marker_len;
-            } else if marker_len == inline_marker_len {
-                inline_marker_len = 0;
-            }
-            idx += marker_len;
-            continue;
-        }
-        let body = rest
-            .strip_prefix("[[")
-            .filter(|_| inline_marker_len == 0)
-            .and_then(|rest| split_wikilink(rest).ok())
-            .map(|(body, _)| body);
-        let Some(body) = body else {
-            idx += 1;
-            continue;
-        };
-        let embed = line[done..idx].ends_with('!');
-        let start = idx - usize::from(embed);
-        idx += body.len() + "[[]]".len();
+    for written in wikilinks(content) {
+        let (body, embed) = (written.body, written.embed);
+        let start = written.span.start - usize::from(embed);
+        let end = written.span.end;
+        let before = &content[written.line.start..start];
         let behind_a_link = last_link_end == Some(start);
-        last_link_end = Some(idx);
-        let place = LinkPlace::of(in_properties, &line[..start], &line[idx..]);
+        last_link_end = Some(end);
+        let place = LinkPlace::of(
+            written.in_properties,
+            before,
+            &content[end..written.line.end],
+        );
         let (target, suffix) = split_wikilink_note_body(body);
         if target.is_empty() {
             continue;
@@ -579,18 +537,19 @@ fn transform_wikilinks_in_line(
                 };
                 let text = alias_from_suffix(alias).map_or(name, |alias| place.read(alias));
                 let written = markdown_link(&text, &path, &anchor, place);
-                if !behind_a_link && needs_space_before(&line[..start], &written, place, labels) {
+                if !behind_a_link && needs_space_before(before, &written, place, &labels) {
                     format!(" {written}")
                 } else {
                     written
                 }
             }
         };
-        out.push_str(&line[done..start]);
+        out.push_str(&content[done..start]);
         out.push_str(&replacement);
-        done = idx;
+        done = end;
     }
-    out.push_str(&line[done..]);
+    out.push_str(&content[done..]);
+    out
 }
 
 /// Where a link stands, which decides how it can be written: the frontmatter

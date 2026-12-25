@@ -1288,3 +1288,29 @@ fn extension_case_twins_keep_the_lower_case_note() {
     assert_eq!(note_file_name(dir.path(), "Solo"), "Solo.MD");
     assert_eq!(note_file_name(dir.path(), "Gone"), "Gone.md");
 }
+
+/// #1004: a backtick that nothing closes is text, and so is the link behind it.
+#[test]
+fn note_links_list_a_wikilink_behind_a_lone_backtick() {
+    let dir = tempdir().expect("temp dir");
+    for (name, content) in [
+        ("Target.md", "Target body"),
+        ("Other.md", "Other body"),
+        ("Lone.md", "A ` then [[Target]] here."),
+        ("Code.md", "A `code\n[[Target]] more` and [[Other]]"),
+    ] {
+        fs::write(dir.path().join(name), content).expect("write note");
+    }
+    let vault = VaultIndex::build(dir.path()).expect("build vault");
+
+    let outgoing = |slug: &str| {
+        let links = vault.note_links(slug).expect("links");
+        links
+            .outgoing
+            .into_iter()
+            .map(|link| link.slug)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outgoing("lone"), ["target"]);
+    assert_eq!(outgoing("code"), ["other"]);
+}

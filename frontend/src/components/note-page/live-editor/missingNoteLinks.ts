@@ -22,27 +22,15 @@ import {
   type EditorView,
   type ViewUpdate,
 } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
 
-import { parseWikilinkTarget } from "../../../lib/markdown";
 import { linkDestination, noteLinkTarget } from "../markdownLinks";
 import { isFileTarget, type NoteLinkRef } from "../missingLinks";
 import { caretAwareField, treeSoFar } from "./focusState";
 import { assetsResolved } from "./imageWidgets";
+import { wikilinksIn } from "./noteWikilinks";
+import { linkTarget } from "./referenceLinks";
 
 type FoundLink = { from: number; to: number; mark: Decoration };
-
-const ALIASED_WIKILINK = /\[\[([^\]\r\n|]+\|[^\]\r\n]+)\]\]/g;
-const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
-
-/** Where a Markdown link's label ends. What follows is its destination, and a
- * label can hold an address of its own. */
-export function labelEnd(state: EditorState, link: SyntaxNode): number | null {
-  const bracket = link
-    .getChildren("LinkMark")
-    .find((mark) => state.sliceDoc(mark.from, mark.to) === "]");
-  return bracket?.to ?? null;
-}
 
 const MISSING_CLASS = "live-editor-missing-link";
 const NOTE_CLASS = "live-editor-note-link";
@@ -60,20 +48,15 @@ function vaultLinksIn(
   isMissing: (link: NoteLinkRef) => boolean,
 ): FoundLink[] {
   const found: FoundLink[] = [];
-  const tree = treeSoFar(state);
-  tree.iterate({
+  treeSoFar(state).iterate({
     enter: (node) => {
       if (node.name !== "Link") {
         return;
       }
-      const label = labelEnd(state, node.node);
-      const url = node.node
-        .getChildren("URL")
-        .find((child) => label !== null && child.from >= label);
-      if (!url) {
+      const target = linkTarget(state, node.node);
+      if (target === null) {
         return;
       }
-      const target = linkDestination(state.sliceDoc(url.from, url.to));
       if (noteLinkTarget(target)) {
         const missing = isMissing({ form: "markdown", target });
         const mark = missing ? MISSING : NOTE;
@@ -83,27 +66,17 @@ function vaultLinksIn(
       }
     },
   });
-  for (const match of state.doc.toString().matchAll(ALIASED_WIKILINK)) {
-    const { target } = parseWikilinkTarget(match[1]);
-    const from = match.index;
+  // The others show whether their note is there by themselves.
+  for (const { from, to, target, text } of wikilinksIn(state)) {
     if (
+      text &&
       !isFileTarget(target) &&
-      isMissing({ form: "wikilink", target }) &&
-      !inCode(tree.resolveInner(from, 1))
+      isMissing({ form: "wikilink", target })
     ) {
-      found.push({ from, to: from + match[0].length, mark: MISSING });
+      found.push({ from, to, mark: MISSING });
     }
   }
   return found;
-}
-
-export function inCode(at: SyntaxNode): boolean {
-  for (let node: SyntaxNode | null = at; node; node = node.parent) {
-    if (CODE.has(node.name)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function markTableCells(

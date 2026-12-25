@@ -31,6 +31,7 @@ import {
   shownAsWritten,
   treeSoFar,
 } from "./focusState";
+import { WIKILINK_OPEN } from "../../../lib/markdown";
 import { assetsResolved, type ResolveAssetSrc } from "./imageWidgets";
 import type { PortalRegistry } from "./widgetPortals";
 
@@ -50,7 +51,10 @@ const MATH_CLOSE = /^(.*?)\$\$\s*$/;
 // straight after the closing one.
 const MATH_INLINE =
   /(?<![\\$\w])\$(?![\s$])((?:\\.|[^$\\\n])*?)(?<!\s)\$(?![\w$])/g;
-const PDF_EMBED = /!\[\[([^\]|#]+\.pdf)(#[^\]|]*)?(?:\|([^\]]*))?\]\]/gi;
+const PDF_EMBED = new RegExp(
+  String.raw`!${WIKILINK_OPEN}([^\]|#]+\.pdf)(#[^\]|]*)?(?:\|([^\]]*))?\]\]`,
+  "gi",
+);
 
 /** Whether an embed target names a PDF; a `?`/`#` suffix addresses the viewer. */
 export function isPdfTarget(target: string): boolean {

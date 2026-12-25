@@ -140,6 +140,7 @@ import {
   ResolvedAssetsContext,
   useResolvedWikilinks,
 } from "./note-page/wikilinks";
+import { readNoteSpans } from "./note-page/noteTree";
 
 /** The browser remembers whether notes open rendered or in the editor. */
 const READING_VIEW_KEY = "hatchdoor.noteReadingView";
@@ -1521,7 +1522,10 @@ export function NotePage({
       title: note.title,
       slug: note.slug,
       relativePath: note.relative_path,
-      exportContent: stripVaultNoteLinks(parsed.body),
+      exportContent: stripVaultNoteLinks(
+        parsed.body,
+        readNoteSpans(parsed.body).shownAsWritten,
+      ),
       contentHash: note.content_hash,
     });
   }, [note, noteKey, onActiveNoteChange, parsed.body, vaultId]);

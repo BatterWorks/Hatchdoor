@@ -87,21 +87,6 @@ pub fn normalize_link_target(input: &str) -> String {
     strip_md_extension(input.trim()).replace('\\', "/")
 }
 
-/// Split what stands behind a `[[` into the wikilink's body and what follows the
-/// link, or answer where to look for the next `[[` when it opens none.
-///
-/// As on the page, a body holds no `]` and no line end, so `[[1](Note.md)]` is a
-/// Markdown link between brackets (#997).
-pub(crate) fn split_wikilink(text: &str) -> Result<(&str, &str), &str> {
-    let Some(end) = text.find([']', '\r', '\n']) else {
-        return Err("");
-    };
-    match text[end..].strip_prefix("]]") {
-        Some(after) if end > 0 => Ok((&text[..end], after)),
-        _ => Err(&text[end + 1..]),
-    }
-}
-
 /// Split a note wikilink body into its target and everything after it.
 ///
 /// The target runs to the first `|`, `#` or `^`; the suffix keeps the

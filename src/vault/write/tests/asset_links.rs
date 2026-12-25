@@ -1056,3 +1056,78 @@ fn a_property_naming_a_file_no_wikilink_can_reach_still_reads_as_yaml() {
     );
     assert!(content.ends_with("---\n![pic\\_1\\.png](C%23/it's%20%231.png)\n"));
 }
+
+/// Each form that names a file on another line than the one its link opens on
+/// (#1004).
+const WRAPPED: [&str; 6] = [
+    "![p][d]\n\n[d]:\npic.png\n",
+    "![p](\npic.png)\n",
+    "![p](\r\n  pic.png \"t\"\r\n) end\r\n",
+    "> ![p\n> q](\n> <pic.png>)\n>\n> [d]:\n>   pic.png 'ti\n> tle'\n",
+    "- ![p][d] ` lone\n  ![q](\n  pic.png#x)\n\n  [d]:\n  pic.png\n",
+    "[r]:\npic.png\n[s]:\npic.png\nand ![p][r]\n",
+];
+
+#[test]
+fn a_file_named_on_the_line_after_its_link_opens_is_followed() {
+    let names: Vec<String> = (0..WRAPPED.len()).map(|n| format!("b/{n}.md")).collect();
+    let mut notes = vec![("b/pic.png", "the picture")];
+    notes.extend(names.iter().map(String::as_str).zip(WRAPPED));
+    let tmp = vault(&notes);
+    let root = tmp.path();
+    let expect = |path: &str| {
+        for (name, content) in names.iter().zip(WRAPPED) {
+            assert_eq!(read(root, name), content.replace("pic.png", path));
+        }
+    };
+
+    let renamed = rename_attachment(root, &build(root), "b/pic.png", "photo.png").expect("rename");
+    assert_eq!(renamed.rewritten_notes, WRAPPED.len());
+    expect("photo.png");
+
+    write(root, "a/photo.png", "a namesake");
+    let moved = move_attachment(root, &build(root), "b/photo.png", "c/d/photo.png").expect("move");
+    assert_eq!(moved.rewritten_notes, WRAPPED.len());
+    expect("../c/d/photo.png");
+
+    let deleted = delete_attachment(root, &build(root), "c/d/photo.png").expect("delete");
+    assert_eq!(deleted.rewritten_notes, WRAPPED.len());
+    expect("../.hatchdoor-trash/c/d/photo.png");
+}
+
+#[test]
+fn a_file_named_on_the_line_after_its_link_opens_travels_with_its_note() {
+    for content in WRAPPED {
+        let tmp = vault(&[("b/pic.png", "the picture"), ("b/Note.md", content)]);
+        let root = tmp.path();
+
+        let outcome = move_note(root, "note", "c/Note.md").expect("move");
+
+        assert_eq!(outcome.moved_assets, 1, "{content:?}");
+        assert_eq!(read(root, "c/pic.png"), "the picture");
+        assert_eq!(read(root, "c/Note.md"), content);
+    }
+}
+
+/// #1004: code can run over a line end, and what stands in it stays as written.
+#[test]
+fn a_file_named_in_code_over_two_lines_is_left_alone() {
+    let shows = "A `code\n![](pic.png) ![[pic.png]]` ![](pic.png)\n\n\
+                 A ` lone ![[pic.png]]\n\n| ` | ![](pic.png) |\n|---|---|\n| ` | ![[pic.png]] |\n";
+    let definition = "A `code\n[d]: pic.png\nand` more\n";
+    let tmp = vault(&[
+        ("pic.png", "the picture"),
+        ("Note.md", shows),
+        ("Definition.md", definition),
+    ]);
+    let root = tmp.path();
+
+    rename_attachment(root, &build(root), "pic.png", "photo.png").expect("rename");
+
+    let (code, rest) = shows.split_at(shows.find("` ![](").expect("code"));
+    assert_eq!(
+        read(root, "Note.md"),
+        format!("{code}{}", rest.replace("pic.png", "photo.png"))
+    );
+    assert_eq!(read(root, "Definition.md"), definition);
+}

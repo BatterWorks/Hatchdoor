@@ -1,0 +1,157 @@
+[
+  {
+    "name": "behind a lone backtick",
+    "markdown": "A ` then [[T]] here.",
+    "links": ["T"]
+  },
+  {
+    "name": "before a lone backtick",
+    "markdown": "[[T]] and ` then [[U]]",
+    "links": ["T", "U"]
+  },
+  {
+    "name": "in code",
+    "markdown": "A `[[T]]` and [[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "between two runs of other lengths",
+    "markdown": "A ` then [[T]] and `` here.",
+    "links": ["T"]
+  },
+  {
+    "name": "in code that holds a backtick",
+    "markdown": "A ``x ` [[T]]`` and [[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "behind a run that is longer than the code it stands before",
+    "markdown": "``` [[T]] `code` [[U]]",
+    "links": ["T", "U"]
+  },
+  {
+    "name": "in code over two lines",
+    "markdown": "A `code\n[[T]] more` and [[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "in code over two lines of a quote",
+    "markdown": "> A `code\n> [[T]] more` and [[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "in code over two lines of a list item",
+    "markdown": "- A `code\n  [[T]] more` and [[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "between backticks of two paragraphs",
+    "markdown": "A ` one\n\n[[T]]\n\nand ` two",
+    "links": ["T"]
+  },
+  {
+    "name": "between backticks of a heading and its text",
+    "markdown": "# A ` one\n[[T]] and ` two",
+    "links": ["T"]
+  },
+  {
+    "name": "between backticks of two list items",
+    "markdown": "- A ` one\n- [[T]] and ` two",
+    "links": ["T"]
+  },
+  {
+    "name": "behind a backslash and a backtick",
+    "markdown": "A \\`[[T]]` here",
+    "links": ["T"]
+  },
+  {
+    "name": "in code behind two backslashes",
+    "markdown": "A \\\\`[[T]]` here",
+    "links": []
+  },
+  {
+    "name": "in code that ends with a backslash",
+    "markdown": "A `[[T]]\\` and [[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "a backtick in a name closes no code",
+    "markdown": "A ` then [[T`x]] and [[U]]",
+    "links": ["T`x", "U"]
+  },
+  {
+    "name": "a name with a backtick in it, in code",
+    "markdown": "A `b [[T`x]] c` and [[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "between backticks of two cells",
+    "markdown": "| a | b | c |\n|---|---|---|\n| ` | [[T]] | ` |",
+    "links": ["T"]
+  },
+  {
+    "name": "between backticks of two rows",
+    "markdown": "| a | b |\n|---|---|\n| ` | [[T]] |\n| ` | [[U|u]] |",
+    "links": ["T", "U|u"]
+  },
+  {
+    "name": "between backticks of the head of a table and its rows",
+    "markdown": "a ` | b\n--- | :-:\n[[T]] | ` x",
+    "links": ["T"]
+  },
+  {
+    "name": "in code in a cell",
+    "markdown": "| a | b |\n|---|---|\n| `[[T]]` | [[U]] |",
+    "links": ["U"]
+  },
+  {
+    "name": "in code in a cell that holds an escaped bar",
+    "markdown": "| a | b |\n|---|---|\n| `x \\| [[T]]` | [[U]] |",
+    "links": ["U"]
+  },
+  {
+    "name": "between backticks of a text and the table under it",
+    "markdown": "A ` one\n| a | b |\n|---|---|\n| ` | [[T]] |",
+    "links": ["T"]
+  },
+  {
+    "name": "between backticks of a table in a quote",
+    "markdown": "> | a | b |\n> |---|---|\n> | ` | [[T]] |\n> | ` | x |",
+    "links": ["T"]
+  },
+  {
+    "name": "between backticks of rows that make no table",
+    "markdown": "| a | b |\n|---|\n| ` | [[T]] |\n| ` | [[U]] |",
+    "links": ["U"]
+  },
+  {
+    "name": "between backticks of bars with no line under the head",
+    "markdown": "| ` | [[T]] |\n| ` | [[U]] |",
+    "links": ["U"]
+  },
+  {
+    "name": "in a code block",
+    "markdown": "```\n[[T]]\n```\n\n[[U]]",
+    "links": ["U"]
+  },
+  {
+    "name": "behind two brackets in code",
+    "markdown": "Type `[[` to link, as in [[T]].",
+    "links": ["T"]
+  },
+  {
+    "name": "behind two brackets that nothing closes",
+    "markdown": "[[a and [[T]]",
+    "links": ["T"]
+  },
+  {
+    "name": "between brackets in code",
+    "markdown": "From `[[` to `]]`, as in [[T]].",
+    "links": ["T"]
+  },
+  {
+    "name": "in code over three lines, up to a backtick behind a backslash",
+    "markdown": "The 5` mark\n[[T]]\n\\` [[U]]",
+    "links": ["U"]
+  }
+]

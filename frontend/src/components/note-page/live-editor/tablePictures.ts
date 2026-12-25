@@ -19,7 +19,7 @@ import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import type { MarkdownConfig, MarkdownParser } from "@lezer/markdown";
 
-import { parseWikilinkTarget } from "../../../lib/markdown";
+import { parseWikilinkTarget, WIKILINK_OPEN } from "../../../lib/markdown";
 
 import { treeGrew } from "./focusState";
 import {
@@ -101,7 +101,7 @@ type Picture = {
 };
 
 const BANG = "!".charCodeAt(0);
-const EMBED = /^!\[\[([^\]\r\n]+)\]\]/;
+const EMBED = new RegExp(String.raw`^!${WIKILINK_OPEN}([^\]]+)\]\]`);
 
 /** `![[file]]` as a syntax of its own. To Markdown its inside is a link, and a
  * link around the embed is then none. */

@@ -6,7 +6,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use zip::write::SimpleFileOptions;
 
-use crate::vault::{Note, VaultIndex, relink_note_files, split_wikilink};
+use crate::vault::{Note, VaultIndex, code_in, relink_note_files, wikilinks};
 
 /// Note downloads are assembled in memory so Markdown links can be rewritten
 /// into a self-contained archive. Bound every intermediate buffer rather than
@@ -312,30 +312,19 @@ fn strip_vault_note_links(markdown: &str) -> String {
     strip_internal_markdown_links(&without_wikilinks)
 }
 
+/// `markdown` with the text of each wikilink in its place. An embed stays, and so
+/// does what stands in code.
 fn strip_note_wikilinks(markdown: &str) -> String {
     let mut out = String::with_capacity(markdown.len());
-    let mut rest = markdown;
-    while let Some(start) = rest.find("[[") {
-        out.push_str(&rest[..start]);
-        let is_embed = start > 0 && rest.as_bytes()[start - 1] == b'!';
-        let (body, after) = match split_wikilink(&rest[start + 2..]) {
-            Ok(split) => split,
-            Err(after) => {
-                out.push_str(&rest[start..rest.len() - after.len()]);
-                rest = after;
-                continue;
-            }
-        };
-        if is_embed {
-            out.push_str("[[");
-            out.push_str(body);
-            out.push_str("]]");
-        } else {
-            out.push_str(wikilink_label(body));
+    let mut done = 0;
+    for link in wikilinks(markdown) {
+        if !link.embed {
+            out.push_str(&markdown[done..link.span.start]);
+            out.push_str(wikilink_label(link.body));
+            done = link.span.end;
         }
-        rest = after;
     }
-    out.push_str(rest);
+    out.push_str(&markdown[done..]);
     out
 }
 
@@ -347,6 +336,7 @@ fn wikilink_label(body: &str) -> &str {
 }
 
 fn strip_internal_markdown_links(markdown: &str) -> String {
+    let code = code_in(markdown);
     let mut out = String::with_capacity(markdown.len());
     let mut rest = markdown;
     while let Some(start) = rest.find("](") {
@@ -355,7 +345,8 @@ fn strip_internal_markdown_links(markdown: &str) -> String {
             rest = &rest[start + 2..];
             continue;
         };
-        if label_start > 0 && rest.as_bytes()[label_start - 1] == b'!' {
+        let in_code = code.holds(markdown.len() - rest.len() + label_start);
+        if in_code || label_start > 0 && rest.as_bytes()[label_start - 1] == b'!' {
             out.push_str(&rest[..start + 2]);
             rest = &rest[start + 2..];
             continue;
@@ -726,6 +717,17 @@ mod tests {
         );
     }
 
+    /// #1004: what stands in code is no link, and a lone backtick is no code.
+    #[test]
+    fn strip_vault_note_links_leaves_code_as_written() {
+        assert_eq!(
+            strip_vault_note_links(
+                "`[[A]]` ` [[B|b]]\n\n```\n[[C]]\n[c](/n/c)\n```\n\n`x\n[[D]] [d](/n/d)` ![[e.pdf]] [f](/n/f)"
+            ),
+            "`[[A]]` ` b\n\n```\n[[C]]\n[c](/n/c)\n```\n\n`x\n[[D]] [d](/n/d)` ![[e.pdf]] f"
+        );
+    }
+
     #[test]
     fn build_note_export_bundles_local_assets_and_rewrites_links() {
         let dir = tempdir().expect("temp dir");
@@ -934,7 +936,7 @@ mod tests {
         }
         let note = note_at(
             "Home",
-            "The 5` mark ![](a.png)\n```x``` text\n![[b.png]]\n\\` ![](c.png) `code`\n\
+            "The 5` mark ![](a.png)\n```x``` text\n![[b.png]]\n\n\\` ![](c.png) `code`\n\
              ![the `x` pin](/enc/d.png)\n> 1. [e]: /enc/e.png\n```\n![](a.png)\n```",
         );
 
@@ -944,7 +946,7 @@ mod tests {
         assert_eq!(packed.len(), 5, "{packed:?}");
         assert_eq!(
             markdown,
-            "The 5` mark ![](Home-assets/a.png)\n```x``` text\n![b\\.png](Home-assets/b.png)\n\
+            "The 5` mark ![](Home-assets/a.png)\n```x``` text\n![b\\.png](Home-assets/b.png)\n\n\
              \\` ![](Home-assets/c.png) `code`\n![the `x` pin](Home-assets/d.png)\n\
              > 1. [e]: Home-assets/e.png\n```\n![](a.png)\n```"
         );
