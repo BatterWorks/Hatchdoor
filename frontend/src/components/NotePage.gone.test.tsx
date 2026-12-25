@@ -1,0 +1,437 @@
+// Typing in a note that was deleted while it was open (#974).
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { useState } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
+import { LeaveGuardProvider } from "../app/LeaveGuard";
+import { listHeldDrafts, loadNoteDraft, onDraftHeld } from "../lib/writeDrafts";
+import { NotePage } from "./NotePage";
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+const GONE = /Edits aren't saving\. This note is no longer in the Vault\./;
+const AWAY =
+  "Edits aren't saving. Hatchdoor could not reach the vault. Your text is kept in this browser.";
+const NEW_ADDRESS = /This note has a new address/;
+const PATH = "Folder/Plan";
+
+/** One note at `Folder/Plan`, at the address `slug`, or nowhere. */
+function serve() {
+  const server = {
+    slug: "plan" as string | null,
+    away: false,
+    lookupFails: false,
+    /** Another note answers at the address, as a namesake does. */
+    taken: false,
+    content: "As it was.\n",
+    hash: "h0",
+    writes: 0,
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (server.away) {
+      throw new TypeError("Failed to fetch");
+    }
+    if (url.includes("/resolve-batch")) {
+      const { note_link_targets = [] } = JSON.parse(String(init?.body));
+      if (server.lookupFails && note_link_targets.length > 0) {
+        return json({ code: "vault_read_unavailable", message: "Busy" }, 503);
+      }
+      return json({
+        results: [],
+        note_link_results: note_link_targets.map((target: string) => ({
+          target,
+          slug: target === `/${PATH}.md` ? server.slug : null,
+          archived: false,
+        })),
+      });
+    }
+    if (url.endsWith("/links")) {
+      return json({ vault_id: "v", outgoing: [], backlinks: [] });
+    }
+    const asked = /\/vaults\/v\/notes\/([^/?]+)$/.exec(url)?.[1];
+    if (init?.method === "PUT") {
+      server.writes += 1;
+    }
+    if (asked === "other") {
+      return json({
+        vault_id: "v",
+        note: {
+          title: "Other",
+          slug: "other",
+          relative_path: "Other",
+          content: "Another note.\n",
+          content_hash: "o",
+          layer: null,
+        },
+      });
+    }
+    if (server.taken && init?.method === "PUT") {
+      return json(
+        { code: "note_moved", message: "moved", retryable: false },
+        409,
+      );
+    }
+    if (!asked || asked !== server.slug) {
+      return json(
+        {
+          code: "note_not_found",
+          message: `Note not found: ${asked}`,
+          retryable: false,
+        },
+        404,
+      );
+    }
+    if (init?.method === "PUT") {
+      server.content = JSON.parse(String(init.body)).content;
+      server.hash += "+";
+      return json({
+        vault_id: "v",
+        ok: true,
+        slug: asked,
+        relative_path: PATH,
+        content_hash: server.hash,
+      });
+    }
+    return json({
+      vault_id: "v",
+      note: {
+        title: "Plan",
+        slug: asked,
+        relative_path: PATH,
+        content: server.content,
+        content_hash: server.hash,
+        layer: null,
+      },
+    });
+  });
+  return server;
+}
+
+function open() {
+  let setRevision: (revision: number) => void = () => {};
+  function Page() {
+    const [revision, set] = useState(1);
+    setRevision = set;
+    return (
+      <NotePage
+        onActiveNoteChange={vi.fn()}
+        onTagSelect={vi.fn()}
+        propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+        vaultRevision={revision}
+        writeEnabled={true}
+        editRequestId={0}
+        vaults={[]}
+      />
+    );
+  }
+  const router = createMemoryRouter(
+    [
+      { path: "/v/:vaultId/n/:slug", element: <Page /> },
+      { path: "/", element: <p>home</p> },
+    ],
+    { initialEntries: ["/v/v/n/plan"] },
+  );
+  render(
+    <LeaveGuardProvider>
+      <RouterProvider router={router} />
+    </LeaveGuardProvider>,
+  );
+  return {
+    router,
+    bump: (revision: number) => act(() => setRevision(revision)),
+  };
+}
+
+const editor = () => screen.findByRole("textbox", { name: "Note body" });
+
+async function type(text: string) {
+  const content = await editor();
+  const view = EditorView.findFromDOM(content)!;
+  act(() => content.focus());
+  act(() =>
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+    }),
+  );
+  act(() => content.blur());
+}
+
+const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe("typing in a note that was deleted (#974)", () => {
+  it("says the note is gone, offers no Try again, and keeps the text", async () => {
+    const server = serve();
+    const { bump } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+
+    expect(await screen.findByText(GONE)).toBeInTheDocument();
+    expect(screen.queryByText(/could not reach/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Try again" }),
+    ).not.toBeInTheDocument();
+    act(() => void window.dispatchEvent(new Event("online")));
+    // The Vault reporting a change is not a change to compare with.
+    bump(2);
+    await settle();
+    expect(server.writes).toBe(1);
+    expect(
+      screen.queryByText(/changed on disk while your edit/),
+    ).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(loadNoteDraft("v", PATH)?.content).toBe("Typed after.\n"),
+    );
+  });
+
+  it("keeps the sentence and the button when the server is away", async () => {
+    const server = serve();
+    open();
+    await editor();
+    server.away = true;
+    await type("Typed after.\n");
+
+    expect(await screen.findByText(AWAY)).toBeInTheDocument();
+    server.away = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    expect(screen.queryByText(AWAY)).not.toBeInTheDocument();
+  });
+
+  it("offers Try again when it cannot ask where the note went", async () => {
+    const server = serve();
+    open();
+    await editor();
+    server.slug = null;
+    server.lookupFails = true;
+    await type("Typed after.\n");
+
+    expect(await screen.findByText(AWAY)).toBeInTheDocument();
+    server.lookupFails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(GONE)).toBeInTheDocument();
+  });
+
+  it("leads to the note when it only has another address", async () => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.slug = "plan-2";
+    await type("Typed after.\n");
+
+    expect(await screen.findByText(NEW_ADDRESS)).toBeInTheDocument();
+    expect(screen.queryByText(GONE)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Open it" }));
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    expect(router.state.location.pathname).toBe("/v/v/n/plan-2");
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  it("saves by itself once the note is back", async () => {
+    const server = serve();
+    const { bump } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await screen.findByText(GONE);
+
+    server.slug = "plan";
+    bump(2);
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    expect(screen.queryByText(GONE)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["another note", "/v/v/n/other"],
+    ["Home", "/"],
+  ])("lists the text in Settings on leaving for %s", async (_, to) => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await screen.findByText(GONE);
+    await act(() => router.navigate(to));
+
+    expect(listHeldDrafts()).toMatchObject([
+      { relativePath: PATH, content: "Typed after.\n" },
+    ]);
+    expect(loadNoteDraft("v", PATH)).toBeNull();
+  });
+
+  it("lists it too when the refusal comes after leaving", async () => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await act(() => router.navigate("/"));
+
+    await waitFor(() =>
+      expect(listHeldDrafts()).toMatchObject([{ content: "Typed after.\n" }]),
+    );
+  });
+
+  it.each(["lookupFails", "taken"] as const)(
+    "lists it too when leaving with the note's address: %s",
+    async (state) => {
+      const server = serve();
+      const { router } = open();
+      await editor();
+      server.slug = null;
+      server[state] = true;
+      await type("Typed after.\n");
+      await screen.findByText(
+        state === "taken" ? /opens a different file than/ : AWAY,
+      );
+      await act(() => router.navigate("/"));
+      expect(listHeldDrafts()).toMatchObject([{ content: "Typed after.\n" }]);
+    },
+  );
+
+  it("tells the page opened next, which has read the list by then", async () => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await screen.findByText(GONE);
+    const heard = vi.fn();
+    const stop = onDraftHeld(heard);
+    await act(() => router.navigate("/"));
+    stop();
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the draft where it is when the browser will not store another", async () => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await screen.findByText(GONE);
+    await waitFor(() => expect(loadNoteDraft("v", PATH)).not.toBeNull());
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    await act(() => router.navigate("/"));
+    expect(loadNoteDraft("v", PATH)?.content).toBe("Typed after.\n");
+  });
+
+  it("keeps the text through Source and its Cancel", async () => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await screen.findByText(GONE);
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText(GONE)).toBeInTheDocument();
+    await act(() => router.navigate("/"));
+    expect(listHeldDrafts()).toMatchObject([{ content: "Typed after.\n" }]);
+  });
+
+  it("lists it when the tab is closed on the notice", async () => {
+    const server = serve();
+    open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await screen.findByText(GONE);
+    act(() => void window.dispatchEvent(new Event("pagehide")));
+    expect(listHeldDrafts()).toMatchObject([{ content: "Typed after.\n" }]);
+  });
+});
+
+describe("a note deleted while Source is open (#974)", () => {
+  async function openSource() {
+    await editor();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByLabelText("Markdown content"), {
+      target: { value: "Typed in Source.\n" },
+    });
+  }
+
+  it("says so, and offers no reload that can only fail", async () => {
+    const server = serve();
+    const { bump } = open();
+    await openSource();
+    server.slug = null;
+    bump(2);
+
+    expect(
+      await screen.findByText(/This note is no longer in the Vault\./),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /Reload/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("keeps the text without a question no save can answer", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    server.slug = null;
+    bump(2);
+    await screen.findByText(/This note is no longer in the Vault\./);
+    await act(() => router.navigate("/"));
+    expect(screen.getByText("home")).toBeInTheDocument();
+    expect(listHeldDrafts()).toMatchObject([
+      { relativePath: PATH, content: "Typed in Source.\n" },
+    ]);
+  });
+
+  it("lists nothing when nothing was typed", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await editor();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    await screen.findByLabelText("Markdown content");
+    server.slug = null;
+    bump(2);
+    await screen.findByText(/This note is no longer in the Vault\./);
+    await act(() => router.navigate("/"));
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  it("does not blame the connection for a Save or a Reload it refuses", async () => {
+    const server = serve();
+    const { bump } = open();
+    await openSource();
+    server.hash = "h9";
+    bump(2);
+    const reload = await screen.findByRole("button", { name: /Reload/ });
+    server.slug = null;
+    fireEvent.click(reload);
+    expect(
+      await screen.findByText(/there is no latest version to load/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Check your connection/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    expect(
+      await screen.findByText(/so nothing was saved\. Your text is still here/),
+    ).toBeInTheDocument();
+  });
+});

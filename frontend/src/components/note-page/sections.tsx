@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link } from "react-router-dom";
 
 import { normalizeTags, type FrontmatterValue } from "../../lib/markdown";
@@ -34,15 +40,18 @@ export function NoteProperties({
   collapsed: boolean;
   onToggleCollapsed: () => void;
   onTagSelect: (tag: string) => void;
-  onChange?: (next: string) => void;
+  /** `fieldOpen`: the value is handed over because the page may be closing,
+   * and the reader has not left the field. */
+  onChange?: (next: string, fieldOpen: boolean) => void;
   /** The page's own controls (save state, Edit), shown at the end of this
    * section's heading line. */
   actions?: ReactNode;
 }) {
   const [editingKey, setEditingKey] = useState<string | null>(null);
 
-  const commitProperty = (key: string, value: string) => {
-    setEditingKey(null);
+  // A value handed over is in `content` already but may not have been sent.
+  const handedOverRef = useRef(false);
+  const writeProperty = (key: string, value: string, fieldOpen: boolean) => {
     if (!content || !onChange) {
       return;
     }
@@ -69,8 +78,9 @@ export function NoteProperties({
       ending === "\n" ? rebuilt : rebuilt.split("\n").join("\r\n");
     // Opening a value and leaving it is not an edit: writing it anyway would
     // save, and commit, a note nobody changed (#817).
-    if (nextContent !== content) {
-      onChange(nextContent);
+    if (nextContent !== content || (handedOverRef.current && !fieldOpen)) {
+      handedOverRef.current = fieldOpen;
+      onChange(nextContent, fieldOpen);
     }
   };
 
@@ -145,7 +155,11 @@ export function NoteProperties({
                     Array.isArray(value) ? value.join(", ") : String(value)
                   }
                   propertyName={key}
-                  onCommit={(next) => commitProperty(key, next)}
+                  onCommit={(next) => {
+                    setEditingKey(null);
+                    writeProperty(key, next, false);
+                  }}
+                  onHandOver={(next) => writeProperty(key, next, true)}
                 />
               ) : (
                 <span
@@ -175,18 +189,72 @@ export function NoteProperties({
 /**
  * Frontmatter values edit in place for the same reason blocks do: changing a
  * tag should not require dropping the whole note into source mode.
+ *
+ * The typed value lives here alone, so it is handed over whenever this field
+ * can go away without the reader leaving it (#974): React reports no blur for
+ * a field it removes, as it does on Back, and none comes when the tab closes.
  */
 function PropertyInput({
   initialValue,
   propertyName,
   onCommit,
+  onHandOver,
 }: {
   initialValue: string;
   propertyName: string;
+  /** The reader is done with the field. */
   onCommit: (value: string) => void;
+  /** The page may be closing with the field still open. */
+  onHandOver: (value: string) => void;
 }) {
   const [value, setValue] = useState(initialValue);
   const ref = useRef<HTMLInputElement | null>(null);
+  // The last value the page was given for good, and in passing.
+  const committedRef = useRef(initialValue);
+  const handedRef = useRef(initialValue);
+  const latestRef = useRef({ value, onCommit, onHandOver });
+  latestRef.current = { value, onCommit, onHandOver };
+  const commit = () => {
+    committedRef.current = value;
+    onCommit(value);
+  };
+
+  // A layout effect, so that it runs in the commit that removes the field,
+  // while the page still saves for the note being left.
+  useLayoutEffect(
+    () => () => {
+      const { value, onCommit } = latestRef.current;
+      if (value !== committedRef.current) {
+        onCommit(value);
+      }
+    },
+    [],
+  );
+
+  // Capture, so the page has the value before its own listeners for these
+  // events write the draft, send what is unsaved and ask before closing.
+  useEffect(() => {
+    const handOver = () => {
+      const { value, onHandOver } = latestRef.current;
+      if (value !== handedRef.current) {
+        handedRef.current = value;
+        onHandOver(value);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        handOver();
+      }
+    };
+    window.addEventListener("beforeunload", handOver, true);
+    window.addEventListener("pagehide", handOver, true);
+    document.addEventListener("visibilitychange", onVisibility, true);
+    return () => {
+      window.removeEventListener("beforeunload", handOver, true);
+      window.removeEventListener("pagehide", handOver, true);
+      document.removeEventListener("visibilitychange", onVisibility, true);
+    };
+  }, []);
 
   useLayoutEffect(() => {
     ref.current?.focus();
@@ -200,14 +268,14 @@ function PropertyInput({
       aria-label={`Editing ${propertyName}`}
       value={value}
       onChange={(event) => setValue(event.target.value)}
-      onBlur={() => onCommit(value)}
+      onBlur={commit}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) {
           return;
         }
         if (event.key === "Enter" || event.key === "Escape") {
           event.preventDefault();
-          onCommit(value);
+          commit();
         }
       }}
     />
