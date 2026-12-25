@@ -2149,5 +2149,81 @@ describe("a read answered after the page got its own text (#1008)", () => {
     await release();
     expect(await bodyText()).toBe("Mine.\n");
     expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+    expect(screen.getByText(/storing drafts/)).toBeInTheDocument();
+  });
+
+  it("stays at the new path when a read from before the Move answers", async () => {
+    const server = serve();
+    const reads = holdReads();
+    const page = open();
+    await waitFor(() => expect(reads.held).toHaveLength(1));
+    await reads.answer(0);
+    await editor();
+    page.bump(2);
+    await waitFor(() => expect(reads.held).toHaveLength(2));
+    server.path = "New/Plan";
+    await act(() =>
+      page.router.navigate("/v/v/n/plan", {
+        replace: true,
+        state: { movedFrom: "Plan", movedTo: "New/Plan" },
+      }),
+    );
+    server.away = true;
+    await type("Mine.\n");
+    await settle();
+    server.away = false;
+    press("Try again");
+    await waitFor(() => expect(reads.held).toHaveLength(3));
+    server.refuse = 503;
+    await reads.answer(2);
+    // Served before the Move.
+    server.path = "Plan";
+    await reads.answer(1);
+    server.path = "New/Plan";
+    server.refuse = null;
+    press("Try again");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    expect(await bodyText()).toBe("Mine.\n");
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("puts no older answer over a newer one", async () => {
+    const server = serve();
+    server.staleRead = true;
+    const page = open();
+    await editor();
+    const older = hold(server, "beforeRead");
+    page.bump(2);
+    await settle();
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    server.beforeRead = undefined;
+    page.bump(3);
+    await waitFor(async () => expect(await bodyText()).toBe("Theirs.\n"));
+    await older();
+    expect(await bodyText()).toBe("Theirs.\n");
+  });
+
+  it("sends it after Source when the note came back meanwhile", async () => {
+    const server = serve();
+    const page = open();
+    await editor();
+    server.path = "Else/Plan";
+    await type("Mine.\n");
+    await screen.findByText(/This address now opens a different/);
+    press("Source");
+    server.content = "Another file.\n";
+    server.hash = "else";
+    page.bump(2);
+    await settle();
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+    server.path = "Plan";
+    server.content = "As it was.\n";
+    server.hash = "h0";
+    page.bump(3);
+    await settle();
+    press("Cancel");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    expect(await bodyText()).toBe("Mine.\n");
   });
 });

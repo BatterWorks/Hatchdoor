@@ -604,14 +604,10 @@ export function NotePage({
   const lastHandledRevisionRef = useRef<number | null>(null);
   const autosaveRef = useRef<ReturnType<typeof useNoteAutosave> | null>(null);
   const editVersionRef = useRef(0);
-  // How many reads of a note were asked for, and how many when a change on disk
-  // was last flagged: a read asked for before that cannot take the flag back.
+  // How many reads of a note were asked for, and which of them the page took
+  // last. One asked for before that says less than the page knows (#1008).
   const readsRef = useRef(0);
-  const flaggedAtReadRef = useRef(0);
-  const flagChangedOnDisk = useCallback(() => {
-    flaggedAtReadRef.current = readsRef.current;
-    setNoteChangedOnDisk(true);
-  }, []);
+  const takenReadRef = useRef(0);
   const editingRef = useRef(isEditing);
   editingRef.current = isEditing;
   // The version the Source editor's save is checked against, and whether the
@@ -1063,16 +1059,22 @@ export function NotePage({
           // That save landed during the read, which shows the text before it.
           json = await read();
         }
-        if (noteKey !== currentNoteKeyRef.current) return false;
+        if (
+          noteKey !== currentNoteKeyRef.current ||
+          asked < takenReadRef.current
+        ) {
+          return false;
+        }
         setFailure(null);
         // A reload never trades the open note for another one (#627). Only
         // the first read under a key decides which note that is.
-        // A refresh asked for before that one answered is held to it too: taken
-        // for this note, another file's path would get this note's text (#1008).
-        const heldPath = openPath ?? openPathRef.current;
-        if (!ownNoteOrMoved(json.note, heldPath)) {
+        // The path is the one held now, not when the read was asked for: with
+        // no note open yet, any file would have done (#1008).
+        const heldPath = openPathRef.current;
+        if (!ownNoteOrMoved(json.note)) {
           return false;
         }
+        takenReadRef.current = asked;
         openPathRef.current = json.note.relative_path;
         if (heldPath !== null && heldPath !== json.note.relative_path) {
           moveDraftTo(json.note.relative_path);
@@ -1093,16 +1095,17 @@ export function NotePage({
           void Promise.resolve(out).then(() => {
             if (
               noteKey === currentNoteKeyRef.current &&
+              asked === takenReadRef.current &&
               !autosaveRef.current?.isOwnWrite(json.note.content_hash)
             ) {
-              flagChangedOnDisk();
+              setNoteChangedOnDisk(true);
             }
           });
           setNote((prev) => prev && besideOwnText(prev, json.note));
           return true;
         }
         noteLoadedForRef.current = noteKey;
-        if (!editingRef.current && asked > flaggedAtReadRef.current) {
+        if (!editingRef.current) {
           setNoteChangedOnDisk(false);
         }
         const saved = savedContentRef.current;
@@ -1143,7 +1146,12 @@ export function NotePage({
         setNote((prev) => (isNoteEqual(prev, json.note) ? prev : json.note));
         return true;
       } catch (err) {
-        if (noteKey !== currentNoteKeyRef.current) return false;
+        if (
+          noteKey !== currentNoteKeyRef.current ||
+          asked < takenReadRef.current
+        ) {
+          return false;
+        }
         if (openPath !== null && isNoteNotFoundError(err)) {
           flagAddressEmpty();
         }
@@ -1158,7 +1166,6 @@ export function NotePage({
     [
       cancelDraftWrite,
       flagAddressEmpty,
-      flagChangedOnDisk,
       moveDraftTo,
       noteId,
       noteKey,
@@ -1201,7 +1208,7 @@ export function NotePage({
         if (code === NOTE_NOT_FOUND_CODE) {
           flagAddressEmpty();
         } else {
-          flagChangedOnDisk();
+          setNoteChangedOnDisk(true);
         }
         return;
       }
@@ -1219,6 +1226,14 @@ export function NotePage({
       ) {
         return;
       }
+      const wasMoved = noteMovedRef.current;
+      if (!ownNoteOrMoved(json.note)) {
+        // Another file: its text says nothing about this note's.
+        return;
+      }
+      if (wasMoved && inSource) {
+        setEditorError(null);
+      }
       const onDisk = json.note.content_hash;
       // With nothing refused there is no edit to compare with the disk, and a
       // save still out can be what changed it.
@@ -1231,7 +1246,9 @@ export function NotePage({
         onDisk !== base &&
         !autosaveRef.current?.isOwnWrite(onDisk)
       ) {
-        flagChangedOnDisk();
+        // A read still out from before this look cannot take the word back.
+        takenReadRef.current = readsRef.current += 1;
+        setNoteChangedOnDisk(true);
       }
       // The note is back, or another took its address. Either way the text
       // that was refused can be sent again, and the server says which.
@@ -1246,7 +1263,7 @@ export function NotePage({
     } catch {
       // Unreachable for now; the next revision asks again.
     }
-  }, [flagAddressEmpty, flagChangedOnDisk, noteKey, notePath]);
+  }, [flagAddressEmpty, noteKey, notePath, ownNoteOrMoved]);
 
   // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
   // after a pause, but the habit is older than autosave, and unhandled the
@@ -2242,7 +2259,7 @@ export function NotePage({
 
   // A refused save stopped autosave. When the page has its note back under
   // this slug, saving carries on from the version the page is based on, and
-  // text typed in place meanwhile is sent, once Source is out of the way.
+  // text typed in place meanwhile is sent, once the page can write in place.
   const resumeOwedRef = useRef(false);
   useEffect(() => {
     if (noteMoved) {
@@ -2250,7 +2267,7 @@ export function NotePage({
       return;
     }
     const unsaved = autosaveRef.current?.hasUnsaved() ?? false;
-    if (resumeOwedRef.current && unsaved && isEditing) {
+    if (resumeOwedRef.current && unsaved && !inlineEditingEnabled) {
       return;
     }
     // Source's own Save has set saving going again, and says "Saved".
@@ -2265,7 +2282,7 @@ export function NotePage({
       }
     }
     resumeOwedRef.current = false;
-  }, [noteMoved, note, isEditing]);
+  }, [noteMoved, note, inlineEditingEnabled]);
 
   // Hold off the service worker's own reload while an edit is in the air
   // (#330). A nightly build activates and reloads the page with no prompt, and

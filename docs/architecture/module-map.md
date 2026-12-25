@@ -6520,7 +6520,8 @@ for, or text not saved yet. A refresh also does while Source is open or the care
 is in the note. Such an answer still gives the note's path and slug, and
 everything but the text when it is the version the page is based on, and a
 version this page did not write is flagged until a later read puts it on screen.
-A draft goes along to a new path. A page whose address another file took asks
+An answer to a read asked for before one the page took is dropped. A draft goes
+along to a new path. A page whose address another file took asks
 again with each revision, and sends its unsaved text once it has its note back.
 On leaving the page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
