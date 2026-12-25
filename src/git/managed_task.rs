@@ -1117,6 +1117,16 @@ impl ManagedGitScheduler {
             .and_then(|entry| entry.last_completed.clone())
     }
 
+    /// Whether the turn a restart or a resume would republish for this Vault
+    /// is a failure. Read from the durable record, which a disabled Vault has
+    /// too.
+    pub(crate) fn remembers_a_failure(&self, vault_id: VaultId) -> bool {
+        self.state
+            .as_ref()
+            .and_then(|state| state.last_git_turn(vault_id))
+            .is_some_and(|record| matches!(record.outcome, GitTurnOutcome::Failed { .. }))
+    }
+
     /// This Vault's polling clock, or `None` when it is not tracked (a
     /// `Local` Vault, or one that is disabled or disconnected).
     pub fn polling_clock(&self, vault_id: VaultId) -> Option<GitPollingClock> {
@@ -1156,8 +1166,10 @@ impl ManagedGitScheduler {
 
     /// Drop this Vault's durable record, for a Vault leaving the collection
     /// (see [`VaultRuntimeStateStore::forget`]) or one whose repository,
-    /// branch or folder changed, whose next turn is then due at once (#802). Distinct from [`Self::deactivate`], which also
-    /// runs when a Vault is merely disabled and must keep its schedule.
+    /// branch or folder changed (#802), or whose Git mode changed so that its
+    /// last sync says nothing about the new one (#968). The next turn is then
+    /// due at once. Distinct from [`Self::deactivate`], which also runs when a
+    /// Vault is merely disabled and must keep its schedule.
     ///
     /// A failure is logged rather than propagated: pruning is housekeeping,
     /// and a disconnect that already succeeded must not be reported as failed

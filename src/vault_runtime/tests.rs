@@ -5185,4 +5185,21 @@ fn a_missing_managed_folder_says_whether_its_repository_was_downloaded() {
         serde_json::to_value(&folder_gone).expect("serialize")["detail"],
         serde_json::json!({ "kind": "not_in_checkout" })
     );
+
+    // An error that does not say the folder is missing, here a loop of links.
+    #[cfg(unix)]
+    {
+        let checkout = vault_directory.join("repository");
+        std::os::unix::fs::symlink("team", checkout.join("team")).expect("a loop");
+        let unreadable = activation_error();
+        assert_eq!(unreadable.code, "vault_path_unavailable");
+        assert_eq!(unreadable.detail, None);
+
+        // Nor is a link by the checkout's name a download: a sync refuses it.
+        let elsewhere = directory.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("another folder");
+        std::fs::remove_dir_all(&checkout).expect("move the checkout away");
+        std::os::unix::fs::symlink(&elsewhere, &checkout).expect("a link");
+        assert_eq!(activation_error().detail, None);
+    }
 }

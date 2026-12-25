@@ -1154,6 +1154,47 @@ describe("VaultSettingsDetail — sync console", () => {
     ).toBeVisible();
   });
 
+  it("does not call a sync still to come healthy (#968)", async () => {
+    mockDetail(
+      baseVault(
+        {
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+          vault_subdirectory: "notes",
+          mode: "two_way",
+          poll_interval_secs: 300,
+        },
+        {
+          git: "pending",
+          activation: "unavailable",
+          local_content: "unavailable",
+          activation_error: {
+            code: "vault_path_unavailable",
+            message: "No such file or directory (os error 2)",
+            retryable: true,
+            detail: { kind: "not_in_checkout" },
+          },
+        },
+      ),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Field notes" });
+    expect(screen.getByText("Syncing")).toBeVisible();
+    expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Downloading")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /^This Vault's folder is not in the downloaded Git repository\./,
+      ),
+    ).toBeVisible();
+  });
+
   it("does not call a first download healthy (#867)", async () => {
     mockDetail(
       baseVault(

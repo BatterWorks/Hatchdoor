@@ -17,7 +17,9 @@ use crate::vault_registry::{
     VaultSource as RegistryVaultSource, paths_overlap,
 };
 use crate::vault_watcher::{VaultWatcherHandle, spawn_vault_change_watcher};
-use crate::vault_work::{VaultWorkCoordinator, VaultWorkErrorDetail, VaultWorkKind};
+use crate::vault_work::{
+    ScheduleResult, VaultWorkCoordinator, VaultWorkErrorDetail, VaultWorkKind,
+};
 
 /// The server's own startup source. A Git-backed Vault is a registry Vault
 /// (`vault_registry::VaultSource`), acquired and synchronized per Vault; the
@@ -1441,6 +1443,12 @@ impl VaultControlBlock {
         self.accepting_operations.load(Ordering::SeqCst)
     }
 
+    /// Whether `other` is this same activation of the Vault, not one an edit
+    /// put in its place.
+    pub(crate) fn is_same_block(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.snapshot, &other.snapshot)
+    }
+
     pub(crate) fn ensure_accepting_operations(&self) -> Result<(), VaultRuntimeError> {
         if self.is_accepting_operations() {
             return Ok(());
@@ -2163,8 +2171,9 @@ impl VaultCollectionRuntime {
                         // status (e.g. `Unavailable` mid-backoff from a real
                         // transient failure) the retiring control block
                         // actually had. See `activation_snapshot`'s doc
-                        // comment. A changed Git mode is the exception
-                        // `git_status_outlives_edit` describes.
+                        // comment. `catch_up_git_status` starts it over at
+                        // install when the edit changed the Git mode in a way
+                        // it does not survive.
                         //
                         // The retiring block's pending write records move
                         // across for the same reason: they describe writes
@@ -2203,23 +2212,12 @@ impl VaultCollectionRuntime {
                         let carried_over = match previous_entry {
                             Some(VaultCollectionEntry::Active(runtime)) => {
                                 let prior_snapshot = runtime.snapshot();
-                                // A change of Git mode the status does not
-                                // survive starts it over, and with it the
-                                // report on a branch published over a
-                                // conflict that is dropped here too (#968).
-                                let keeps_git = git_status_outlives_edit(
-                                    runtime.definition().source(),
-                                    definition.source(),
-                                    prior_snapshot.git_error.is_some(),
-                                );
                                 CarriedOverState {
-                                    git: keeps_git.then(|| {
-                                        (prior_snapshot.git, prior_snapshot.git_error.clone())
-                                    }),
-                                    recovery: prior_snapshot
-                                        .recovery_branch
-                                        .clone()
-                                        .filter(|_| keeps_git),
+                                    git: Some((
+                                        prior_snapshot.git,
+                                        prior_snapshot.git_error.clone(),
+                                    )),
+                                    recovery: prior_snapshot.recovery_branch.clone(),
                                     writes: Some(runtime.write_ledger()),
                                     deletes: Some(runtime.recent_deletes()),
                                     exclusion: Some(runtime.write_exclusion()),
@@ -2369,7 +2367,8 @@ impl VaultCollectionRuntime {
             // requires disabling the Vault for first — so it would not be
             // simultaneously present in both `previously_active` and
             // `active` here) but wrong for a benign edit (interval, name,
-            // exclude patterns, mode, credentials) to a Vault that remains
+            // exclude patterns, credentials, a mode change its status
+            // survives) to a Vault that remains
             // enabled with the same managed-Git identity: skipping it here
             // lets the active loop below's `managed_git.activate` see the
             // still-tracked entry and update it in place — issue #97's
@@ -2699,6 +2698,20 @@ impl VaultCollectionRuntime {
         }
     }
 
+    /// Request `kind` for a Vault whose edit may still be under way: the
+    /// coordinator refuses work for a drained Vault, and the lifecycle that
+    /// drained it requests what is kept here once the edited Vault is active.
+    pub(crate) fn request_or_keep(
+        &self,
+        vault_id: VaultId,
+        kind: VaultWorkKind,
+        coordinator: &VaultWorkCoordinator,
+    ) {
+        if coordinator.request(vault_id, kind) == ScheduleResult::Rejected {
+            self.keep_discarded_work(vault_id, vec![kind]);
+        }
+    }
+
     fn take_discarded_work(&self, vault_id: VaultId) -> Vec<VaultWorkKind> {
         self.state
             .write()
@@ -2890,7 +2903,7 @@ fn collection_snapshots(
 /// about a sync. Pull-only and Two-way share a remote, and a healthy sync is
 /// healthy in both. A failure is not carried between them: one mode refuses
 /// commits the other pushes, and only one can be refused a push (#968).
-fn git_status_outlives_edit(
+pub(crate) fn git_status_outlives_edit(
     before: &RegistryVaultSource,
     after: &RegistryVaultSource,
     failing: bool,
@@ -3035,8 +3048,13 @@ pub(crate) fn stat_local_content(
                     vault_path.display()
                 ),
                 retryable: true,
-                detail: is_managed_checkout_downloaded(definition, vault_path)
-                    .then_some(VaultRuntimeErrorDetail::NotInCheckout),
+                // Any other error, such as a refused permission, does not say
+                // that the folder is missing.
+                detail: (matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) && is_managed_checkout_downloaded(definition, vault_path))
+                .then_some(VaultRuntimeErrorDetail::NotInCheckout),
             }),
         ),
     }
@@ -3045,7 +3063,8 @@ pub(crate) fn stat_local_content(
 /// Whether `vault_path` leads into the checkout Hatchdoor keeps for this
 /// managed Git Vault, `vaults/<Vault ID>/repository`, and that checkout is on
 /// disk. A clone gets that name only once it is complete, so its presence is
-/// what "downloaded" means.
+/// what "downloaded" means. A symbolic link by that name is not one: a sync
+/// refuses it.
 fn is_managed_checkout_downloaded(definition: &VaultDefinition, vault_path: &Path) -> bool {
     if !matches!(definition.source(), RegistryVaultSource::ManagedGit { .. }) {
         return false;
@@ -3054,7 +3073,8 @@ fn is_managed_checkout_downloaded(definition: &VaultDefinition, vault_path: &Pat
     vault_path
         .ancestors()
         .find(|path| path.ends_with(&checkout))
-        .is_some_and(Path::is_dir)
+        .and_then(|checkout| std::fs::symlink_metadata(checkout).ok())
+        .is_some_and(|checkout| checkout.is_dir())
 }
 
 /// The end of the path of the checkout Hatchdoor keeps for a managed Vault.
