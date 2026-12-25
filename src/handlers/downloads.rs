@@ -1,12 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Component, Path as FsPath, PathBuf};
+use std::path::{Path as FsPath, PathBuf};
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use zip::write::SimpleFileOptions;
 
-use crate::vault::{Note, split_wikilink_asset_body};
+use crate::vault::{Note, VaultIndex, relink_note_files};
 
 /// Note downloads are assembled in memory so Markdown links can be rewritten
 /// into a self-contained archive. Bound every intermediate buffer rather than
@@ -64,24 +64,29 @@ fn download_filename_for_note(note: &Note) -> String {
 
 /// `admit_asset` decides, per contained Vault-relative asset path, whether the
 /// export may carry it. A refused asset is treated exactly like a missing one:
-/// left out of the archive, its link left as written.
+/// left out of the archive, its link left as written, or reduced to its text
+/// like a link to a note when it is a plain wikilink.
 pub(crate) fn build_note_export(
     vault_root: &FsPath,
+    index: &VaultIndex,
     note: &Note,
     admit_asset: impl Fn(&str) -> bool,
 ) -> Result<NoteExport, ExportError> {
     let markdown_filename = download_filename_for_note(note);
-    let markdown = clean_markdown_export(&note.content);
-    if markdown.len() > MAX_NOTE_EXPORT_BYTES {
-        return Err(ExportError::TooLarge);
-    }
-    let assets = export_assets(
+    // The files go first: a wikilink to one is a link to keep, and the clean-up
+    // reduces every wikilink it finds to its text.
+    let (markdown, assets) = pack_assets(
         vault_root,
+        index,
         note,
-        &markdown,
+        &strip_frontmatter(&note.content),
         &markdown_filename,
         &admit_asset,
     );
+    let markdown = strip_vault_note_links(&markdown);
+    if markdown.len() > MAX_NOTE_EXPORT_BYTES {
+        return Err(ExportError::TooLarge);
+    }
     if assets.is_empty() {
         return Ok(NoteExport {
             filename: markdown_filename,
@@ -94,7 +99,6 @@ pub(crate) fn build_note_export(
         .strip_suffix(".md")
         .map(|base| format!("{base}.zip"))
         .unwrap_or_else(|| format!("{markdown_filename}.zip"));
-    let markdown = rewrite_export_asset_links(&markdown, &assets);
     let bytes = build_zip_export(
         &markdown_filename,
         &markdown,
@@ -110,12 +114,12 @@ pub(crate) fn build_note_export(
 }
 
 /// A note or asset name made safe to hand a browser or an unzip tool, and to
-/// write unescaped into the archive's own Markdown links. The name keeps its
+/// read in the archive's own Markdown links. The name keeps its
 /// own script (#647), up to 200 bytes; control and invisible characters are
 /// dropped, and any ASCII
 /// character other than letters, digits and ` -_.()` becomes `-`, as it always
-/// has: `#` or `%` would turn a link inside the zip into an anchor or an
-/// escape. Reducing to ASCII is [`build_download_content_disposition`]'s job,
+/// has: a reader that does not decode a link inside the zip would take `#` or
+/// `%` for an anchor or an escape. Reducing to ASCII is [`build_download_content_disposition`]'s job,
 /// for its fallback alone.
 const MAX_DOWNLOAD_NAME_BYTES: usize = 200;
 
@@ -184,11 +188,6 @@ pub(crate) fn build_download_content_disposition(filename: &str) -> String {
     )
 }
 
-fn clean_markdown_export(input: &str) -> String {
-    let without_frontmatter = strip_frontmatter(input);
-    strip_vault_note_links(&without_frontmatter)
-}
-
 fn strip_frontmatter(input: &str) -> String {
     let lines = input.lines().collect::<Vec<_>>();
     if lines.len() < 3 || lines.first().is_none_or(|line| line.trim() != "---") {
@@ -214,64 +213,50 @@ fn strip_frontmatter(input: &str) -> String {
 
 #[derive(Debug, Clone)]
 struct ExportAsset {
-    original_target: String,
     zip_path: String,
     source_path: PathBuf,
 }
 
-fn export_assets(
+/// `markdown`, the note's text, with every link to a file the export carries
+/// pointing at the packed copy, and those files, each once. A file is found the
+/// way the app finds it for the note (#908).
+fn pack_assets(
     vault_root: &FsPath,
+    index: &VaultIndex,
     note: &Note,
     markdown: &str,
     markdown_filename: &str,
     admit_asset: &impl Fn(&str) -> bool,
-) -> Vec<ExportAsset> {
-    let note_dir = note
-        .relative_path
-        .rsplit_once('/')
-        .map(|(dir, _)| dir)
-        .unwrap_or("");
+) -> (String, Vec<ExportAsset>) {
+    let Ok(root) = std::fs::canonicalize(vault_root) else {
+        return (markdown.to_string(), Vec::new());
+    };
     let asset_folder = export_asset_folder(markdown_filename);
-    let mut seen_sources = HashSet::new();
     let mut used_names = HashSet::new();
-    let mut assets = Vec::new();
-
-    for target in referenced_asset_targets(markdown) {
-        let Some(relative_target) = normalize_export_asset_target(&target) else {
-            continue;
-        };
-        let resolved_relative = normalize_relative_path(note_dir, &relative_target);
-        if resolved_relative.as_os_str().is_empty() {
-            continue;
-        }
-        let source = vault_root.join(&resolved_relative);
-        let Ok(source) = std::fs::canonicalize(&source) else {
-            continue;
-        };
-        let Ok(root) = std::fs::canonicalize(vault_root) else {
-            continue;
-        };
+    let mut assets: Vec<ExportAsset> = Vec::new();
+    let markdown = relink_note_files(vault_root, index, &note.relative_path, markdown, |file| {
         // Contained, and named the way the asset route names a contained
         // file: its canonical path under the canonical root.
-        let Ok(contained) = source.strip_prefix(&root) else {
-            continue;
-        };
-        if !source.is_file() || !admit_asset(&contained.to_string_lossy().replace('\\', "/")) {
-            continue;
+        let source = std::fs::canonicalize(root.join(file)).ok()?;
+        let contained = source.strip_prefix(&root).ok()?;
+        if !is_export_asset(FsPath::new(file))
+            || !source.is_file()
+            || !admit_asset(&contained.to_string_lossy().replace('\\', "/"))
+        {
+            return None;
         }
-        if !seen_sources.insert(source.clone()) {
-            continue;
+        if let Some(packed) = assets.iter().find(|asset| asset.source_path == source) {
+            return Some(packed.zip_path.clone());
         }
         let zip_filename = unique_asset_filename(&source, &mut used_names);
         let zip_path = format!("{asset_folder}/{zip_filename}");
         assets.push(ExportAsset {
-            original_target: target,
-            zip_path,
+            zip_path: zip_path.clone(),
             source_path: source,
         });
-    }
-
-    assets
+        Some(zip_path)
+    });
+    (markdown, assets)
 }
 
 fn export_asset_folder(markdown_filename: &str) -> String {
@@ -283,99 +268,16 @@ fn export_asset_folder(markdown_filename: &str) -> String {
         + "-assets"
 }
 
-fn referenced_asset_targets(markdown: &str) -> Vec<String> {
-    let mut targets = Vec::new();
-    for line in markdown.lines() {
-        extract_markdown_asset_targets(line, &mut targets);
-        extract_wiki_asset_targets(line, &mut targets);
-    }
-    targets
-}
-
-fn extract_markdown_asset_targets(line: &str, targets: &mut Vec<String>) {
-    let mut rest = line;
-    while let Some(start) = rest.find("](") {
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find(')') else {
-            break;
-        };
-        let target = rest[..end].split_whitespace().next().unwrap_or("").trim();
-        if is_export_asset_target(target) {
-            targets.push(target.to_string());
-        }
-        rest = &rest[end + 1..];
-    }
-}
-
-fn extract_wiki_asset_targets(line: &str, targets: &mut Vec<String>) {
-    let mut rest = line;
-    while let Some(start) = rest.find("![[") {
-        rest = &rest[start + 3..];
-        let Some(end) = rest.find("]]") else {
-            break;
-        };
-        let (target, _) = split_wikilink_asset_body(&rest[..end]);
-        if is_export_asset_target(target) {
-            targets.push(target.to_string());
-        }
-        rest = &rest[end + 2..];
-    }
-}
-
-fn is_export_asset_target(target: &str) -> bool {
-    let target = target.trim();
-    if target.is_empty()
-        || target.starts_with("http://")
-        || target.starts_with("https://")
-        || target.starts_with("data:")
-        || target.starts_with("blob:")
-        || target.starts_with("/n/")
-        || target.starts_with("/__missing__/")
-        || target.starts_with('#')
-        || FsPath::new(target).is_absolute()
-    {
-        return false;
-    }
-    let path = FsPath::new(target);
-    let Some(ext) = path
-        .extension()
+/// Whether a download carries this kind of file: a picture or a PDF.
+fn is_export_asset(path: &FsPath) -> bool {
+    path.extension()
         .and_then(|extension| extension.to_str())
-        .map(|extension| extension.to_ascii_lowercase())
-    else {
-        return false;
-    };
-    matches!(
-        ext.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "pdf"
-    )
-}
-
-fn normalize_export_asset_target(target: &str) -> Option<PathBuf> {
-    let target = target.split(['?', '#']).next().unwrap_or("").trim();
-    if !is_export_asset_target(target) {
-        return None;
-    }
-    Some(FsPath::new(target).to_path_buf())
-}
-
-fn normalize_relative_path(base_dir: &str, target: &FsPath) -> PathBuf {
-    let mut stack = PathBuf::new();
-    for component in FsPath::new(base_dir).components() {
-        if let Component::Normal(segment) = component {
-            stack.push(segment);
-        }
-    }
-    for component in target.components() {
-        match component {
-            Component::Normal(segment) => stack.push(segment),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                stack.pop();
-            }
-            _ => {}
-        }
-    }
-    stack
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "avif" | "bmp" | "pdf"
+            )
+        })
 }
 
 fn unique_asset_filename(source: &FsPath, used: &mut HashSet<String>) -> String {
@@ -403,74 +305,6 @@ fn unique_asset_filename(source: &FsPath, used: &mut HashSet<String>) -> String 
         }
         suffix += 1;
     }
-}
-
-fn rewrite_export_asset_links(markdown: &str, assets: &[ExportAsset]) -> String {
-    let target_map = assets
-        .iter()
-        .map(|asset| (asset.original_target.as_str(), asset.zip_path.as_str()))
-        .collect::<HashMap<_, _>>();
-    let mut rewritten = rewrite_markdown_asset_links(markdown, &target_map);
-    rewritten = rewrite_wiki_asset_links(&rewritten, &target_map);
-    rewritten
-}
-
-fn rewrite_markdown_asset_links(markdown: &str, target_map: &HashMap<&str, &str>) -> String {
-    let mut out = String::with_capacity(markdown.len());
-    let mut rest = markdown;
-    while let Some(start) = rest.find("](") {
-        out.push_str(&rest[..start + 2]);
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find(')') else {
-            out.push_str(rest);
-            return out;
-        };
-        let body = &rest[..end];
-        let target = body.split_whitespace().next().unwrap_or("").trim();
-        if let Some(zip_path) = target_map.get(target) {
-            out.push_str(zip_path);
-            out.push_str(&body[target.len()..]);
-        } else {
-            out.push_str(body);
-        }
-        out.push(')');
-        rest = &rest[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn rewrite_wiki_asset_links(markdown: &str, target_map: &HashMap<&str, &str>) -> String {
-    let mut out = String::with_capacity(markdown.len());
-    let mut rest = markdown;
-    while let Some(start) = rest.find("![[") {
-        out.push_str(&rest[..start]);
-        rest = &rest[start + 3..];
-        let Some(end) = rest.find("]]") else {
-            out.push_str("![[");
-            out.push_str(rest);
-            return out;
-        };
-        let body = &rest[..end];
-        let (target, suffix) = split_wikilink_asset_body(body);
-        // The label comes out of the same split as the target, so the two can
-        // never disagree about where the alias pipe is - escaped or not.
-        let label = alias_from_suffix(suffix).unwrap_or(target);
-        if let Some(zip_path) = target_map.get(target) {
-            out.push_str(&format!(
-                "![{}]({})",
-                escape_markdown_label(label),
-                zip_path
-            ));
-        } else {
-            out.push_str("![[");
-            out.push_str(body);
-            out.push_str("]]");
-        }
-        rest = &rest[end + 2..];
-    }
-    out.push_str(rest);
-    out
 }
 
 fn strip_vault_note_links(markdown: &str) -> String {
@@ -502,20 +336,6 @@ fn strip_note_wikilinks(markdown: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// The display text a wikilink suffix carries, if it carries one.
-///
-/// `suffix` is what [`split_wikilink_asset_body`] returns after the target:
-/// the alias pipe and everything past it, with the backslash that escapes the
-/// pipe inside a table cell still attached (#252).
-fn alias_from_suffix(suffix: &str) -> Option<&str> {
-    suffix
-        .strip_prefix('\\')
-        .unwrap_or(suffix)
-        .strip_prefix('|')
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
 }
 
 fn wikilink_label(body: &str) -> &str {
@@ -715,33 +535,6 @@ impl Seek for LimitedExportWriter {
     }
 }
 
-fn escape_markdown_label(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if matches!(
-            ch,
-            '\\' | '`'
-                | '*'
-                | '_'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '('
-                | ')'
-                | '#'
-                | '+'
-                | '.'
-                | '!'
-                | '|'
-        ) {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
-}
-
 fn looks_like_frontmatter_header(lines: &[&str]) -> bool {
     if lines.is_empty() {
         return false;
@@ -900,25 +693,25 @@ mod tests {
     }
 
     #[test]
-    fn clean_markdown_export_strips_leading_frontmatter() {
+    fn strip_frontmatter_removes_a_leading_header() {
         let content = "---\ntags: [vault/sort, status/active]\narea: Home\n---\n# Home\n\nBody";
 
-        assert_eq!(clean_markdown_export(content), "# Home\n\nBody");
+        assert_eq!(strip_frontmatter(content), "# Home\n\nBody");
     }
 
     #[test]
-    fn clean_markdown_export_keeps_markdown_horizontal_rules() {
+    fn strip_frontmatter_keeps_markdown_horizontal_rules() {
         let content = "---\nplain markdown\n---\n# Home";
 
-        assert_eq!(clean_markdown_export(content), content);
+        assert_eq!(strip_frontmatter(content), content);
     }
 
     #[test]
-    fn clean_markdown_export_strips_vault_only_note_links() {
+    fn strip_vault_note_links_leaves_their_text() {
         let content = "See [[Projects/Plan|Plan Home]], [[Topic#Part]], [Internal](/n/topic), [Missing](/__missing__/Topic), and [External](https://example.com).";
 
         assert_eq!(
-            clean_markdown_export(content),
+            strip_vault_note_links(content),
             "See Plan Home, Topic, Internal, Missing, and [External](https://example.com)."
         );
     }
@@ -940,7 +733,7 @@ mod tests {
             metadata: Default::default(),
         };
 
-        let export = build_note_export(vault, &note, |_| true).expect("export");
+        let export = build_note_export(vault, &index_of(vault), &note, |_| true).expect("export");
 
         assert_eq!(export.filename, "Home.zip");
         assert_eq!(export.content_type, "application/zip");
@@ -987,7 +780,7 @@ mod tests {
         };
 
         let asked = std::cell::RefCell::new(Vec::new());
-        let export = build_note_export(vault, &note, |path| {
+        let export = build_note_export(vault, &index_of(vault), &note, |path| {
             asked.borrow_mut().push(path.to_string());
             false
         })
@@ -1021,7 +814,7 @@ mod tests {
             metadata: Default::default(),
         };
 
-        let export = build_note_export(vault, &note, |_| true).expect("export");
+        let export = build_note_export(vault, &index_of(vault), &note, |_| true).expect("export");
 
         let reader = Cursor::new(export.bytes);
         let mut archive = zip::ZipArchive::new(reader).expect("zip archive");
@@ -1045,6 +838,122 @@ mod tests {
         assert_eq!(asset, b"png-bytes");
     }
 
+    fn index_of(vault: &FsPath) -> VaultIndex {
+        VaultIndex::build(vault).expect("index")
+    }
+
+    /// The archive's Markdown, and the names of the files packed beside it.
+    fn unzipped(export: NoteExport, markdown_name: &str) -> (String, Vec<String>) {
+        assert_eq!(export.content_type, "application/zip");
+        let mut archive = zip::ZipArchive::new(Cursor::new(export.bytes)).expect("zip archive");
+        let mut markdown = String::new();
+        archive
+            .by_name(markdown_name)
+            .expect("markdown file")
+            .read_to_string(&mut markdown)
+            .expect("markdown text");
+        let mut packed = archive
+            .file_names()
+            .map(|name| name.expect("entry name").into_owned())
+            .filter(|name| name != markdown_name)
+            .collect::<Vec<_>>();
+        packed.sort();
+        (markdown, packed)
+    }
+
+    #[test]
+    fn build_note_export_packs_a_file_once_however_the_note_names_it() {
+        // #908: only a path from the note's own folder was read, and only the
+        // first spelling of a file was relinked.
+        let dir = tempdir().expect("temp dir");
+        let vault = dir.path();
+        std::fs::create_dir_all(vault.join("enc/sub")).expect("folders");
+        std::fs::write(vault.join("enc/my pic.png"), b"png-bytes").expect("asset");
+        let note = note_at(
+            "enc/sub/Bare only",
+            "![[my pic.png]]\n\n![[enc/my pic.png|Big]]\n\n![](/enc/my%20pic.png)\n\n\
+             ![a](<../my pic.png> \"Title\") ![b][pic]\n\n[pic]: ../my%20pic.png",
+        );
+
+        let export = build_note_export(vault, &index_of(vault), &note, |_| true).expect("export");
+
+        let (markdown, packed) = unzipped(export, "Bare only.md");
+        assert_eq!(packed, ["Bare only-assets/my pic.png"]);
+        let copy = "Bare%20only-assets/my%20pic.png";
+        assert_eq!(
+            markdown,
+            format!(
+                "![my pic\\.png]({copy})\n\n![Big]({copy})\n\n![]({copy})\n\n\
+                 ![a](<Bare only-assets/my pic.png> \"Title\") ![b][pic]\n\n[pic]: {copy}"
+            )
+        );
+    }
+
+    #[test]
+    fn build_note_export_packs_a_pdf_a_wikilink_opens_and_keeps_its_page() {
+        let dir = tempdir().expect("temp dir");
+        let vault = dir.path();
+        std::fs::create_dir_all(vault.join("files")).expect("folder");
+        std::fs::write(vault.join("files/plan.pdf"), b"pdf").expect("asset");
+        std::fs::write(vault.join("files/pic.png"), b"png").expect("asset");
+        let note = note_at(
+            "Home",
+            "[[plan.pdf#page=3|the plan]] [p](files/plan.pdf#page=2) [[pic.png]] `![[plan.pdf]]`",
+        );
+
+        let export = build_note_export(vault, &index_of(vault), &note, |_| true).expect("export");
+
+        let (markdown, packed) = unzipped(export, "Home.md");
+        assert_eq!(packed, ["Home-assets/plan.pdf"]);
+        // A plain wikilink to a picture opens nothing in the app, so it is
+        // reduced to its text like any other, and code is not a link.
+        assert_eq!(
+            markdown,
+            "[the plan](Home-assets/plan.pdf#page=3) [p](Home-assets/plan.pdf#page=2) pic.png \
+             `![[plan.pdf]]`"
+        );
+    }
+
+    #[test]
+    fn build_note_export_packs_a_picture_beside_loose_backticks_and_in_containers() {
+        let dir = tempdir().expect("temp dir");
+        let vault = dir.path();
+        std::fs::create_dir_all(vault.join("enc")).expect("folder");
+        for name in ["a", "b", "c", "d", "e"] {
+            std::fs::write(vault.join(format!("enc/{name}.png")), b"png").expect("asset");
+        }
+        let note = note_at(
+            "Home",
+            "The 5` mark ![](a.png)\n```x``` text\n![[b.png]]\n\\` ![](c.png) `code`\n\
+             ![the `x` pin](/enc/d.png)\n> 1. [e]: /enc/e.png\n```\n![](a.png)\n```",
+        );
+
+        let export = build_note_export(vault, &index_of(vault), &note, |_| true).expect("export");
+
+        let (markdown, packed) = unzipped(export, "Home.md");
+        assert_eq!(packed.len(), 5, "{packed:?}");
+        assert_eq!(
+            markdown,
+            "The 5` mark ![](Home-assets/a.png)\n```x``` text\n![b\\.png](Home-assets/b.png)\n\
+             \\` ![](Home-assets/c.png) `code`\n![the `x` pin](Home-assets/d.png)\n\
+             > 1. [e]: Home-assets/e.png\n```\n![](a.png)\n```"
+        );
+    }
+
+    #[test]
+    fn build_note_export_relinks_a_wikilink_already_written_as_the_packed_path() {
+        let dir = tempdir().expect("temp dir");
+        let vault = dir.path();
+        std::fs::create_dir_all(vault.join("Home-assets")).expect("folder");
+        std::fs::write(vault.join("Home-assets/pic.png"), b"png").expect("asset");
+        let note = note_at("Home", "![[Home-assets/pic.png|Pic]]");
+
+        let export = build_note_export(vault, &index_of(vault), &note, |_| true).expect("export");
+
+        let (markdown, _) = unzipped(export, "Home.md");
+        assert_eq!(markdown, "![Pic](Home-assets/pic.png)");
+    }
+
     fn note_at(relative_path: &str, content: &str) -> Note {
         Note {
             title: relative_path.to_string(),
@@ -1064,7 +973,7 @@ mod tests {
         std::fs::write(vault.join("σχέδιο.png"), b"png-bytes").expect("asset");
         let note = note_at("Ελληνική σημείωση.md", "![[σχέδιο.png]]");
 
-        let export = build_note_export(vault, &note, |_| true).expect("export");
+        let export = build_note_export(vault, &index_of(vault), &note, |_| true).expect("export");
 
         assert_eq!(export.filename, "Ελληνική σημείωση.zip");
         let mut archive = zip::ZipArchive::new(Cursor::new(export.bytes)).expect("zip archive");
@@ -1110,7 +1019,14 @@ mod tests {
         std::fs::write(vault.join("two.bmp"), two).expect("asset");
         let markdown = "![](one.bmp) ![](two.bmp)";
         let note = note_at("big.md", markdown);
-        let assets = export_assets(vault, &note, markdown, "big.md", &|_: &str| true);
+        let (_, assets) = pack_assets(
+            vault,
+            &index_of(vault),
+            &note,
+            markdown,
+            "big.md",
+            &|_: &str| true,
+        );
         assert_eq!(assets.len(), 2);
         build_zip_export("big.md", markdown, &assets, maximum)
     }
