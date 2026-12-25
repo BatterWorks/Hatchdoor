@@ -183,6 +183,8 @@ A Vault on such a filesystem writes with slightly weaker protection, and Hatchdo
 - The server log carries one line per Vault at startup, naming the Vault and what the weaker protection costs.
 - `GET /api/v1/vaults/{vault_id}/write-capabilities` reports `atomic_compare_and_swap: false` and adds a matching sentence to its `warnings`, which is also what the Web UI shows above the note. Closing the warning hides it for that Vault in that browser.
 
+On a FAT32 disk, such as a USB stick, with Linux 6.0 or later, only renaming, moving, archiving and deleting are affected. The log line says so, and the route still reports `true`, because it answers for saves.
+
 [[Install Hatchdoor with Docker Compose]] has the full explanation of what that weaker protection means in practice.
 
 > [!note]

@@ -9,6 +9,10 @@ with external repositories, issue trackers, deployment systems, or credentials.
 It contains machine-local operator context, must remain untracked, and must
 never be staged or committed.
 
+## Cloud machines
+
+`.claude/cloud-prepare.sh` downloads the dependencies and compiles as many of the outside Rust libraries as fit in 200 seconds, once, when a Claude Code cloud machine for this repository is set up. Update it when the test line of `just check` changes its Cargo flags, or when dependencies are installed another way or in another folder.
+
 ## Running dev servers
 
 Use `just dev-start` / `just dev-stop` (see `justfile`) instead of backgrounding
