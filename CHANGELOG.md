@@ -88,8 +88,11 @@
 - When a note turns out to be editable, or stops being so, while you are reading it, you keep your place. The other view used to open at the top of the note. With a search open it goes to the match the bar names, and otherwise it stays by the heading you were at. [#985]
 - In Editing, the picture under a line is drawn for what Reading draws as a picture. A picture by reference, `![alt][label]`, now shows, in a table cell too. An image path to a PDF, a canvas or a note, which showed a broken picture, no longer draws one, and an embed or a formula in code, in HTML or after a backslash stays as written. [#985]
 - **Select all** in the editor's find bar selects every match, up to 1,000 of them, where it kept one, and typing replaces them all, in tables too. One undo brings them back. The formatting keys work on every selection. Typing over a single match that **Next** found in a table replaces it, where the text landed under the table. [#985]
+- In Editing, a table you type by hand holds what you typed. It was drawn at the first dashes of its second line, and the keys after that landed around it. It now stays as written until the caret leaves it, `Backspace` takes one character of it, where it selected the whole table, and a row typed right under a table joins it. [#996]
+- In Editing, an accented letter or a text from an input method, such as Chinese or Japanese, replaces a match the find bar found in a table, and every match after **Select all**, on Android too. It landed under the table, went in twice, or left matches out. Cancelling it leaves the note as it was. [#996]
 
 [#997]: https://github.com/BatterWorks/Hatchdoor/issues/997
+[#996]: https://github.com/BatterWorks/Hatchdoor/issues/996
 [#990]: https://github.com/BatterWorks/Hatchdoor/issues/990
 [#985]: https://github.com/BatterWorks/Hatchdoor/issues/985
 [#982]: https://github.com/BatterWorks/Hatchdoor/issues/982

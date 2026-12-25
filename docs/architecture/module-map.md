@@ -6582,6 +6582,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/WidgetPortals.tsx`
 - `frontend/src/components/note-page/live-editor/callouts.ts`
 - `frontend/src/components/note-page/live-editor/commands.ts`
+- `frontend/src/components/note-page/live-editor/composeAside.ts`
 - `frontend/src/components/note-page/live-editor/focusState.ts`
 - `frontend/src/components/note-page/live-editor/highlightColours.ts`
 - `frontend/src/components/note-page/live-editor/imageWidgets.ts`
@@ -6594,6 +6595,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
 - `frontend/src/components/note-page/live-editor/severalCarets.ts`
+- `frontend/src/components/note-page/live-editor/tableCaret.ts`
 - `frontend/src/components/note-page/live-editor/tableCells.ts`
 - `frontend/src/components/note-page/live-editor/tableLinks.ts`
 - `frontend/src/components/note-page/live-editor/tablePictures.ts`
@@ -6683,7 +6685,16 @@ line of a table; #985: both read a Markdown picture through its
 block; `severalCarets.ts` allows several selections, which the find bar's
 Select all and `Ctrl+Shift+L` make and no other key, and types into each of them, and into a
 match in a table, before the browser does, keeping each table row one row;
-`commands.ts` changes every selection;
+`commands.ts` changes every selection; #996: `tableCaret.ts` wraps the
+library's `tables` and leaves out the table the caret writes by hand, which
+shows as written until the caret has left it, tells that caret from one that
+types in a cell (`inRow`), and says where a table is drawn in place of its text
+(`isDrawnAt`), where `severalCarets.ts` types instead of the browser;
+`composeAside.ts` has the browser compose a text from an input method outside
+the note's own text at such a selection, or at several, and writes it to each
+once it is finished; the first reads the definition CodeMirror keeps on the
+library's field and the second CodeMirror's DOM observer, neither of which is
+documented, so an update of either package is checked against their tests;
 `scrollToHit` centres a match in a table by the row drawn for it
 (`centreTableHit` in `tableSearchHits.ts`), and so does the find bar, through
 the `scrollToMatch` of CodeMirror's `search`, whose matches in cells
@@ -6935,7 +6946,8 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 `live-editor/readingLook`, `live-editor/tableCells`,
 `live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971, #981),
 `live-editor/tableSearchHits` (#885), `live-editor/lineBlocks` and
-`live-editor/severalCarets` (#985), and
+`live-editor/severalCarets` (#985), `live-editor/tableCaret` and
+`live-editor/composeAside` (#996), and
 `properties` tests;
 `useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.

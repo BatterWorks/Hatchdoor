@@ -52,7 +52,6 @@ import {
   highlightMarkdown,
   inlinePreview,
   startAsteriskList,
-  tables,
   wikiLinks,
 } from "@atomic-editor/editor";
 import "@atomic-editor/editor/styles.css";
@@ -82,6 +81,7 @@ import { paneOf, readPlace, returnToPlace, type EditorPlace } from "./place";
 import { readingLook } from "./readingLook";
 import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
 import { severalCarets } from "./severalCarets";
+import { tables } from "./tableCaret";
 import { tableCells } from "./tableCells";
 import { tableLinks } from "./tableLinks";
 import { tablePictures } from "./tablePictures";

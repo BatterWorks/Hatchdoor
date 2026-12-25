@@ -13,7 +13,6 @@ import {
 import {
   deleteCharBackward,
   insertNewlineAndIndent,
-  invertedEffects,
 } from "@codemirror/commands";
 import {
   deleteMarkupBackward,
@@ -23,21 +22,18 @@ import {
   EditorSelection,
   EditorState,
   Prec,
-  StateEffect,
-  StateField,
   Transaction,
   type ChangeSpec,
   type Extension,
   type SelectionRange,
+  type TransactionSpec,
 } from "@codemirror/state";
 import { EditorView, keymap, ViewPlugin, type Command } from "@codemirror/view";
-import type { SyntaxNode } from "@lezer/common";
 
+import { composeAside } from "./composeAside";
 import { isWithin, treeSoFar } from "./focusState";
+import { anyInRow, hasSeveral, inRow, isByHand, isDrawnAt } from "./tableCaret";
 import { CELL_SOURCE, escapePipes } from "./tableCells";
-
-export const hasSeveral = (state: EditorState) =>
-  state.selection.ranges.length > 1;
 
 const forSeveral =
   (...commands: Command[]) =>
@@ -52,59 +48,6 @@ const endsEscaping = (text: string) =>
 
 const escapedAt = (state: EditorState, pos: number) =>
   endsEscaping(state.sliceDoc(state.doc.lineAt(pos).from, pos));
-
-/** The table a selection begins in, which is drawn in place of its text. A
- * caret right before it is outside. */
-function tableAt(state: EditorState, { from, empty }: SelectionRange) {
-  let node: SyntaxNode | null = treeSoFar(state).resolveInner(
-    from,
-    empty ? -1 : 1,
-  );
-  while (node && node.name !== "Table") {
-    node = node.parent;
-  }
-  return node;
-}
-
-/** Undo came back to where `overSelection` held. */
-const overAgain = StateEffect.define<void>();
-
-/** Whether the one caret came into a table's row by typing over or deleting a
- * selection there, and has not left the table since. A caret that came there
- * in another way is one that writes the table by hand, and its pipes and new
- * lines are the table's own. */
-const overSelection = StateField.define<boolean>({
-  create: () => false,
-  update: (value, tr) => {
-    if (tr.effects.some((effect) => effect.is(overAgain))) {
-      return true;
-    }
-    if (!tr.docChanged && !tr.selection) {
-      return value;
-    }
-    return (
-      anyInRow(tr.startState) &&
-      (tr.docChanged || tableAt(tr.startState, tr.newSelection.main) !== null)
-    );
-  },
-  provide: (field) =>
-    invertedEffects.of((tr) =>
-      tr.docChanged && tr.startState.field(field) ? [overAgain.of()] : [],
-    ),
-});
-
-/** Whether a selection is in one row of a table, or a caret in what was one.
- * Nobody writes a table with several carets. */
-function inRow(state: EditorState, range: SelectionRange): boolean {
-  return (
-    (!range.empty || hasSeveral(state) || state.field(overSelection)) &&
-    range.to <= state.doc.lineAt(range.from).to &&
-    tableAt(state, range) !== null
-  );
-}
-
-const anyInRow = (state: EditorState) =>
-  state.selection.ranges.some((range) => inRow(state, range));
 
 /** Whether a pipe comes next, or backslashes and then a pipe. A backslash put
  * before them or taken away changes whether that pipe ends the cell. */
@@ -128,27 +71,46 @@ function forCell(
 }
 
 /** Puts a text in the place of every selection: the same one, or of several
- * the one whose turn it is. */
-function replaceEach(view: EditorView, texts: string[], userEvent: string) {
+ * the one whose turn it is. The caret goes after it, unless it `hasLeft`: that
+ * is, unless the editor's selection is another one. */
+function replaceEach(
+  view: EditorView,
+  texts: string[],
+  spec: TransactionSpec,
+  selection = view.state.selection,
+  hasLeft = !selection.eq(view.state.selection),
+) {
   const { state } = view;
+  const at = selection.eq(state.selection)
+    ? state
+    : // Unfiltered, or `onlySelectAll` would leave one of them.
+      state.update({ selection, filter: false }).state;
   let turn = 0;
-  view.dispatch(
-    state.changeByRange((range) => {
-      const text = texts[turn++ % texts.length];
-      const typed = inRow(state, range)
-        ? forCell(state, range, text)
-        : { text, gap: "" };
-      const insert = state.toText(typed.text + typed.gap);
-      return {
-        changes: { from: range.from, to: range.to, insert },
-        range: EditorSelection.cursor(
-          range.from + insert.length - typed.gap.length,
-        ),
-      };
-    }),
-    { userEvent, scrollIntoView: true },
-  );
+  const written = at.changeByRange((range) => {
+    const text = texts[turn++ % texts.length];
+    const typed = inRow(at, range)
+      ? forCell(at, range, text)
+      : { text, gap: "" };
+    const insert = at.toText(typed.text + typed.gap);
+    return {
+      changes: { from: range.from, to: range.to, insert },
+      range: EditorSelection.cursor(
+        range.from + insert.length - typed.gap.length,
+      ),
+    };
+  });
+  view.dispatch(written, {
+    // Which the changes move with them.
+    ...(hasLeft && { selection: state.selection }),
+    scrollIntoView: !hasLeft,
+    ...spec,
+  });
 }
+
+/** Whether the browser cannot be left to type at the selection: there are
+ * several, or a table is drawn in the text's place. */
+const cannotType = (state: EditorState) =>
+  hasSeveral(state) || isDrawnAt(state, state.selection.main);
 
 /** A row is one line, so no key breaks it. */
 const keepRow: Command = ({ state }) => anyInRow(state);
@@ -254,7 +216,6 @@ const deleteInCell = EditorState.transactionFilter.of((tr) => {
 
 export const severalCarets: Extension = [
   EditorState.allowMultipleSelections.of(true),
-  overSelection,
   onlySelectAll,
   deleteInCell,
   // `Ctrl` with a click goes on putting the one caret there.
@@ -262,12 +223,6 @@ export const severalCarets: Extension = [
   EditorView.updateListener.of(({ transactions, view }) => {
     if (!transactions.some((tr) => tr.isUserEvent("select.search.matches"))) {
       return;
-    }
-    // An input method has nothing to compose in where a table is drawn.
-    const { ranges } = view.state.selection;
-    const outside = ranges.findIndex((range) => !tableAt(view.state, range));
-    if (outside !== -1 && tableAt(view.state, view.state.selection.main)) {
-      view.dispatch({ selection: EditorSelection.create(ranges, outside) });
     }
     // The button has the focus, and typing would go nowhere.
     view.focus();
@@ -286,19 +241,15 @@ export const severalCarets: Extension = [
       destroy: () => view.contentDOM.removeEventListener("focusin", onFocusIn),
     };
   }),
+  composeAside({ needed: cannotType, write: replaceEach }),
   Prec.highest([
-    // Before the browser types. With the find bar's match in a table, it would
-    // write beside the table or into what is drawn there, for one match too.
+    // Before the browser types. Where a table is drawn, it would write beside
+    // the table or into what is drawn there, for one selection too.
     EditorView.domEventHandlers({
       beforeinput: (event, view) => {
         const { state } = view;
-        const { main } = state.selection;
         if (
-          !(
-            hasSeveral(state) ||
-            anyInRow(state) ||
-            (!main.empty && tableAt(state, main))
-          ) ||
+          !(cannotType(state) || anyInRow(state)) ||
           // A cell with the caret in it takes its own text.
           event.target !== view.contentDOM ||
           event.inputType !== "insertText" ||
@@ -311,7 +262,7 @@ export const severalCarets: Extension = [
         if (pair) {
           view.dispatch(pair);
         } else {
-          replaceEach(view, [event.data], "input.type");
+          replaceEach(view, [event.data], { userEvent: "input.type" });
         }
         return true;
       },
@@ -329,7 +280,7 @@ export const severalCarets: Extension = [
         // A line for each, as CodeMirror does with what was cut from them.
         const lines = text.split(/\r\n?|\n/);
         const each = lines.length === view.state.selection.ranges.length;
-        replaceEach(view, each ? lines : [text], "input.paste");
+        replaceEach(view, each ? lines : [text], { userEvent: "input.paste" });
         return true;
       },
     }),
@@ -346,11 +297,11 @@ export const severalCarets: Extension = [
       {
         key: "Backspace",
         run: (view) =>
-          forSeveral(
-            deleteBracketPair,
-            deleteMarkupBackward,
-            deleteCharBackward,
-          )(view) ||
+          // The library would select the whole of a table that is being typed.
+          ((hasSeveral(view.state) || isByHand(view.state)) &&
+            (deleteBracketPair(view) ||
+              deleteMarkupBackward(view) ||
+              deleteCharBackward(view))) ||
           // The library selects the whole table from the end of its text.
           (view.state.selection.main.empty &&
             anyInRow(view.state) &&
