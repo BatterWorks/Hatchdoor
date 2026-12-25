@@ -39,8 +39,13 @@ function serve() {
     /** The status every write is refused with. */
     refuse: null as number | null,
     writes: [] as string[],
+    uploads: 0,
+    /** Awaited before an upload is answered. */
+    beforeUpload: undefined as Promise<void> | undefined,
     /** Awaited before a read of the note is answered. */
     beforeRead: undefined as Promise<void> | undefined,
+    /** A read answers with the note as it was when it was asked for. */
+    staleRead: false,
     /** Awaited before a write is applied. */
     beforeWrite: undefined as Promise<void> | undefined,
     /** Awaited after a write is applied, before it is answered. */
@@ -53,6 +58,28 @@ function serve() {
     }
     if (url.endsWith("/links")) {
       return json({ vault_id: "v", outgoing: [], backlinks: [] });
+    }
+    if (url.endsWith("/attachments")) {
+      server.uploads += 1;
+      await server.beforeUpload;
+      return json({
+        vault_id: "v",
+        ok: true,
+        attachment: { relative_path: "photo.png" },
+      });
+    }
+    if (url.endsWith("/vaults/v/notes/other")) {
+      return json({
+        vault_id: "v",
+        note: {
+          title: "Other",
+          slug: "other",
+          relative_path: "Other",
+          content: "Another note.\n",
+          content_hash: "o",
+          layer: null,
+        },
+      });
     }
     if (!url.endsWith("/vaults/v/notes/plan")) {
       return json({ error: "not found" }, 404);
@@ -90,6 +117,7 @@ function serve() {
         content_hash,
       });
     }
+    const { staleRead, content, hash } = server;
     await server.beforeRead;
     return json({
       vault_id: "v",
@@ -97,8 +125,8 @@ function serve() {
         title: "Plan",
         slug: "plan",
         relative_path: "Plan",
-        content: server.content,
-        content_hash: server.hash,
+        content: staleRead ? content : server.content,
+        content_hash: staleRead ? hash : server.hash,
         layer: null,
       },
     });
@@ -106,11 +134,15 @@ function serve() {
   return server;
 }
 
-/** Holds back the next write, before it is applied or before its answer, or the
- * next read. */
+/** Holds back the next write, before it is applied or before its answer, the
+ * next read, or the next upload. */
 function hold(
   server: ReturnType<typeof serve>,
-  at: "beforeWrite" | "beforeAnswer" | "beforeRead" = "beforeWrite",
+  at:
+    | "beforeWrite"
+    | "beforeAnswer"
+    | "beforeRead"
+    | "beforeUpload" = "beforeWrite",
 ) {
   let release = () => {};
   server[at] = new Promise((resolve) => (release = resolve));
@@ -123,6 +155,7 @@ function hold(
 
 function open(entry = "/v/v/n/plan") {
   let setRevision: (revision: number) => void = () => {};
+  const onWriteNotice = vi.fn();
   function Page() {
     const [revision, set] = useState(1);
     setRevision = set;
@@ -133,6 +166,7 @@ function open(entry = "/v/v/n/plan") {
         propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
         vaultRevision={revision}
         writeEnabled={true}
+        onWriteNotice={onWriteNotice}
         editRequestId={0}
         vaults={[]}
       />
@@ -152,6 +186,7 @@ function open(entry = "/v/v/n/plan") {
   );
   return {
     router,
+    onWriteNotice,
     bump: (revision: number) => act(() => setRevision(revision)),
   };
 }
@@ -1070,6 +1105,259 @@ describe("a draft only of text that differs from the note (#1000)", () => {
     await draftPause();
     await release();
     await screen.findByText("refused");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+});
+
+describe("text that arrives late or from elsewhere (#1006)", () => {
+  const drop = () =>
+    fireEvent.drop(source(), {
+      dataTransfer: {
+        files: [new File(["png"], "photo.png", { type: "image/png" })],
+      },
+    });
+  const INSERTED = /Inserted attachment/;
+  const NOT_INSERTED = expect.stringMatching(/photo\.png was uploaded, but/);
+
+  it("puts no late upload into the note opened meanwhile", async () => {
+    const server = serve();
+    const { router, onWriteNotice } = open();
+    await editor();
+    press("Source");
+    const release = hold(server, "beforeUpload");
+    drop();
+    await waitFor(() => expect(server.uploads).toBe(1));
+    await act(() => router.navigate("/v/v/n/other"));
+    await screen.findByText("Another note.");
+    press("Source");
+    await release();
+    await draftPause();
+    expect(source().value).toBe("Another note.\n");
+    expect(loadNoteDraft("v", "Other")).toBeNull();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(screen.queryByText(INSERTED)).toBeNull();
+    expect(onWriteNotice).toHaveBeenCalledWith(NOT_INSERTED);
+  });
+
+  it("claims no embed for a Source its Save closed", async () => {
+    const server = serve();
+    const { onWriteNotice } = open();
+    await editor();
+    press("Source");
+    const releaseUpload = hold(server, "beforeUpload");
+    drop();
+    await waitFor(() => expect(server.uploads).toBe(1));
+    write("More.\n");
+    const releaseSave = hold(server);
+    press("Save");
+    await settle();
+    await releaseUpload();
+    expect(screen.queryByText(INSERTED)).toBeNull();
+    await releaseSave();
+    await editor();
+    expect(server.content).toBe("More.\n");
+    expect(onWriteNotice).toHaveBeenCalledWith(NOT_INSERTED);
+  });
+
+  it("adds the embed once a Save that was out is refused", async () => {
+    const server = serve();
+    open();
+    await editor();
+    press("Source");
+    const releaseUpload = hold(server, "beforeUpload");
+    drop();
+    await waitFor(() => expect(server.uploads).toBe(1));
+    write("More.\n");
+    server.refuse = 413;
+    const releaseSave = hold(server);
+    press("Save");
+    await settle();
+    await releaseUpload();
+    expect(source().value).toBe("More.\n");
+    await releaseSave();
+    await screen.findByText("refused");
+    expect(source().value).toContain("photo.png");
+    expect(source().value).toContain("More.\n");
+  });
+
+  const theirWriter = { tab: "another tab", visit: 1 };
+  let clock = 1;
+  const otherTabTypes = (content: string) =>
+    saveNoteDraft("v", "Plan", {
+      vaultId: "v",
+      relativePath: "Plan",
+      content,
+      baseContentHash: "h0",
+      savedAt: (clock += 1),
+      writer: theirWriter,
+    });
+  const heldTexts = () => listHeldDrafts().map((draft) => draft.content);
+
+  it("keeps what two tabs type in Source, one copy of each", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    otherTabTypes("Theirs.\n");
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+    expect(
+      screen.getByText(/Unsaved drafts are being held/),
+    ).toBeInTheDocument();
+
+    otherTabTypes("Theirs, and on.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    write("Mine, and on.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine, and on.\n");
+    expect(heldTexts()).toEqual(["Theirs, and on.\n"]);
+  });
+
+  it.each(["Source", "Editing"])(
+    "lists nothing of its own once %s has saved it",
+    async (view) => {
+      const server = serve();
+      open();
+      await editor();
+      if (view === "Source") {
+        press("Source");
+        write("Mine.\n");
+      } else {
+        await type("Mine.\n", false);
+      }
+      await draftPause();
+      otherTabTypes("Theirs.\n");
+      expect(heldTexts()).toEqual(["Mine.\n"]);
+      if (view === "Source") {
+        press("Save");
+      }
+      await waitFor(() => expect(server.content).toBe("Mine.\n"), {
+        timeout: 4000,
+      });
+      await editor();
+      await settle();
+      expect(heldTexts()).toEqual([]);
+      expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+      expect(screen.queryByText(/Unsaved drafts are being held/)).toBeNull();
+    },
+  );
+
+  it("lists nothing of its own once its text is changed back or dropped", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs.\n");
+    write("As it was.\n");
+    await draftPause();
+    expect(heldTexts()).toEqual([]);
+    write("Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs, and on.\n");
+    press("Cancel");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await editor();
+    expect(heldTexts()).toEqual([]);
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs, and on.\n");
+  });
+
+  it("lists nothing of a visit whose save is answered after it was left", async () => {
+    const server = serve();
+    const { router } = open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await act(() => router.navigate("/"));
+    otherTabTypes("Theirs.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    await release();
+    expect(server.content).toBe("Mine.\n");
+    expect(heldTexts()).toEqual([]);
+  });
+
+  /** Typed in place and left; the save is written, its answer is slow. */
+  async function returnBeforeTheAnswer(
+    server: ReturnType<typeof serve>,
+    text: string,
+  ) {
+    const { router } = open();
+    const release = hold(server, "beforeAnswer");
+    await type(text);
+    await act(() => router.navigate("/"));
+    expect(server.content).toBe(text.replace(/\n?$/, "\n"));
+    await act(() => router.navigate("/v/v/n/plan"));
+    await editor();
+    press("Source");
+    return { router, release };
+  }
+
+  it.each(["Mine.\n", "Mine."])(
+    "keeps no draft of unchanged text whose save is answered in Source: %j",
+    async (text) => {
+      const server = serve();
+      const { router, release } = await returnBeforeTheAnswer(server, text);
+      await release();
+      await draftPause();
+      await act(() => router.navigate("/"));
+      await screen.findByText("home");
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["in Source", "Mine.\n"],
+    ["in Source", "Mine."],
+    ["once it is left", "Mine.\n"],
+    ["once it is left", "Mine."],
+  ])(
+    "drops the draft it wrote before that answer came %s: %j",
+    async (when, text) => {
+      const server = serve();
+      const { router, release } = await returnBeforeTheAnswer(server, text);
+      await draftPause();
+      if (when === "in Source") {
+        await release();
+      }
+      await act(() => router.navigate("/"));
+      await screen.findByText("home");
+      if (when !== "in Source") {
+        await release();
+      }
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+    },
+  );
+
+  it("keeps text typed in that Source", async () => {
+    const server = serve();
+    const { release } = await returnBeforeTheAnswer(server, "Mine.\n");
+    write("More.\n");
+    await draftPause();
+    await release();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("More.\n");
+  });
+
+  it("reads the note again when a save landed during the read", async () => {
+    const server = serve();
+    const { router } = open();
+    const releaseWrite = hold(server);
+    await type("Mine.\n");
+    await act(() => router.navigate("/"));
+    server.staleRead = true;
+    const releaseRead = hold(server, "beforeRead");
+    await act(() => router.navigate("/v/v/n/plan"));
+    await settle();
+    await releaseWrite();
+    server.staleRead = false;
+    await releaseRead();
+    await editor();
+    press("Source");
+    expect(source().value).toBe("Mine.\n");
     await draftPause();
     expect(loadNoteDraft("v", "Plan")).toBeNull();
   });

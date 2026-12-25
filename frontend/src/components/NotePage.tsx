@@ -39,7 +39,11 @@ import { detectLineEnding, frontmatterLineOffset } from "../lib/sourceMap";
 import { LINK_CHECK_FAILED } from "../hooks/useCreateFromLink";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { NoteMovedHere } from "../hooks/useNoteActions";
-import { createNoteSaves, useNoteAutosave } from "../hooks/useNoteAutosave";
+import {
+  createNoteSaves,
+  useNoteAutosave,
+  type SaveOutcome,
+} from "../hooks/useNoteAutosave";
 import { useRunningSave } from "../hooks/useRunningSave";
 import { holdAppReload } from "../lib/reloadGuard";
 import { safeGetItem, safeSetItem } from "../lib/storage";
@@ -70,11 +74,17 @@ import {
 } from "../api/writeApi";
 import {
   clearNoteDraft,
+  dropMovedCopy,
   holdNoteDraft,
+  isSameCopy,
+  isSameText,
   listHeldDrafts,
   loadNoteDraft,
+  newDraftWriter,
   noteDraftKey,
+  onDraftHeld,
   saveNoteDraft,
+  type DraftWriter,
   type NoteDraft,
 } from "../lib/writeDrafts";
 import { NoteEditor, type UploadedAttachment } from "./NoteEditor";
@@ -142,18 +152,6 @@ const READING_VIEW_KEY = "hatchdoor.noteReadingView";
  */
 const DRAFT_WRITE_DEBOUNCE_MS = 700;
 
-/** Text as the server stores a whole note it is sent: line endings as LF, and
- * one at the end when there is none. */
-const asStored = (text: string) => {
-  const lf = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
-  return lf === "" || lf.endsWith("\n") ? lf : `${lf}\n`;
-};
-
-/** Whether a draft holds what a note holds, so that saving it would change
- * nothing but line endings. A textarea turns them all into LF by itself. */
-const isSameText = (draft: string, note: string) =>
-  draft === note || asStored(draft) === asStored(note);
-
 /** A note's text at one version. The hash is missing when a save's answer
  * named none. */
 type HeldText = { content: string; hash: string | null | undefined };
@@ -162,22 +160,31 @@ type HeldText = { content: string; hash: string | null | undefined };
 const vaultHeld = (known: HeldText | null, text: string) =>
   known !== null && isSameText(text, known.content);
 
-/** The stored draft at a path, if it still is the copy `own`. The time and the
- * text together tell it from one another tab wrote. */
+/** What the vault holds once an earlier visit's save is answered, given what
+ * this visit read before that: the text saved, or the read when it shows a
+ * version that came after it. Null when nobody can say (#1006). */
+function heldAfterSave(
+  ended: SaveOutcome | null | undefined,
+  read: Note,
+): HeldText | null {
+  if (!ended?.ok) {
+    return null;
+  }
+  const hash = ended.result.content_hash;
+  return read.content_hash === hash ||
+    !ended.wroteOver.includes(read.content_hash)
+    ? { content: read.content, hash: read.content_hash }
+    : { content: ended.content, hash };
+}
+
+/** The stored draft at a path, if it still is the copy `own`. */
 function storedCopyOf(
   own: NoteDraft | null | undefined,
   vaultId: string,
   relativePath: string,
 ): NoteDraft | null {
   const stored = loadNoteDraft(vaultId, relativePath);
-  return stored &&
-    own &&
-    stored.vaultId === own.vaultId &&
-    stored.relativePath === own.relativePath &&
-    stored.savedAt === own.savedAt &&
-    stored.content === own.content
-    ? stored
-    : null;
+  return isSameCopy(stored, own) ? stored : null;
 }
 
 /**
@@ -206,6 +213,8 @@ type DraftTarget = {
    * to a same-named note while it is open. */
   relativePath: string;
   baseContentHash: string;
+  /** The visit that typed it. */
+  writer: DraftWriter;
 };
 
 /**
@@ -525,6 +534,11 @@ export function NotePage({
   const [heldDraftsPresent, setHeldDraftsPresent] = useState(
     () => listHeldDrafts().length > 0,
   );
+  // Another tab takes its own back when it types on or saves (#1006).
+  useEffect(
+    () => onDraftHeld(() => setHeldDraftsPresent(listHeldDrafts().length > 0)),
+    [],
+  );
   const [heldDraftsBannerDismissed, setHeldDraftsBannerDismissed] =
     useState(false);
   // Reading's body and the matches marked in it. The body is state, not a
@@ -553,6 +567,9 @@ export function NotePage({
   // another file by then (#627).
   const noteId = `${address}~${freshOpensByAddress.get(address) ?? 0}`;
   const currentNoteKeyRef = useRef(noteKey);
+  // Who types this visit's drafts, for telling them from another tab's.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const writer = useMemo(() => newDraftWriter(), [noteKey]);
   // Only ever the open note's own disk version, whatever is left in state.
   const conflictNote =
     conflictDisk && conflictDisk.noteKey === noteKey ? conflictDisk.note : null;
@@ -618,6 +635,7 @@ export function NotePage({
       baseContentHash: isEditing
         ? editBaseHash || note.content_hash
         : note.content_hash,
+      writer,
     };
   }
   // Where a scheduled write is going is captured when it is scheduled, not read
@@ -674,12 +692,17 @@ export function NotePage({
 
   /** Remove this visit's own copy, once the page holds nothing newer than what
    * the vault has. Left behind it would be restored over that text on the
-   * next visit (#990). Another tab's copy stays. */
-  const dropOwnDraft = useCallback((forVault: string, relativePath: string) => {
-    if (storedCopyOf(lastWrittenDraftRef.current, forVault, relativePath)) {
-      clearNoteDraft(forVault, relativePath);
-    }
-  }, []);
+   * next visit (#990). It is in Settings when another tab's took its place,
+   * and that one stays (#1006). */
+  const dropOwnDraft = useCallback(
+    (forVault: string, relativePath: string, by: DraftWriter) => {
+      if (storedCopyOf(lastWrittenDraftRef.current, forVault, relativePath)) {
+        clearNoteDraft(forVault, relativePath);
+      }
+      dropMovedCopy(forVault, relativePath, by);
+    },
+    [],
+  );
 
   /** Write the draft immediately, optionally for content the debounce has not
    * seen yet (the unload flush knows the newest document before this does). */
@@ -702,7 +725,7 @@ export function NotePage({
       // Nothing to rescue: this is the document on disk. A copy written before
       // the text was changed back to it is no longer wanted either.
       if (vaultHolds(content)) {
-        dropOwnDraft(target.vaultId, target.relativePath);
+        dropOwnDraft(target.vaultId, target.relativePath, target.writer);
         return;
       }
       const draft: NoteDraft = {
@@ -711,17 +734,16 @@ export function NotePage({
         content,
         baseContentHash: target.baseContentHash,
         savedAt: Date.now(),
+        writer: target.writer,
       };
-      const stored = saveNoteDraft(
-        target.vaultId,
-        target.relativePath,
-        draft,
-        () => {
+      const stored = saveNoteDraft(target.vaultId, target.relativePath, draft, {
+        own: lastWrittenDraftRef.current,
+        onHeld: () => {
           setHeldDraftsPresent(true);
           setHeldDraftsBannerDismissed(false);
           setRecoveredDraftNotice(null);
         },
-      );
+      });
       if (!stored) {
         setDraftStorageBlocked(true);
       } else {
@@ -916,10 +938,17 @@ export function NotePage({
       }
 
       try {
-        const json = await readJson<VaultQualifiedNote>(
-          notePath,
-          "Failed loading note",
-        );
+        const read = () =>
+          readJson<VaultQualifiedNote>(notePath, "Failed loading note");
+        let json = await read();
+        const earlier = earlierSaveOut ? noteSaves.left.get(noteId) : undefined;
+        if (
+          earlier?.ok &&
+          heldAfterSave(earlier, json.note)?.hash !== json.note.content_hash
+        ) {
+          // That save landed during the read, which shows the text before it.
+          json = await read();
+        }
         if (noteKey !== currentNoteKeyRef.current) return false;
         setFailure(null);
         // A reload never trades the open note for another one (#627). Only
@@ -954,18 +983,28 @@ export function NotePage({
           savedContentRef.current = null;
         }
         // A save sent meanwhile, or one an earlier visit left out, can still
-        // replace what was read, unless the read already shows it.
-        const earlier = noteSaves.left.get(noteId);
-        if (
-          sends === sendsRef.current &&
-          (!earlierSaveOut ||
-            (earlier?.ok &&
-              earlier.result.content_hash === json.note.content_hash))
-        ) {
-          savedContentRef.current = {
-            content: json.note.content,
-            hash: json.note.content_hash,
-          };
+        // replace what was read. The answer to that one says what became of
+        // it, after the read or before.
+        const learn = (held: HeldText | null) => {
+          if (held && sends === sendsRef.current) {
+            savedContentRef.current = held;
+          }
+        };
+        const stillOut = noteSaves.out.get(noteId);
+        if (!earlierSaveOut) {
+          learn({ content: json.note.content, hash: json.note.content_hash });
+        } else if (!stillOut) {
+          learn(heldAfterSave(earlier, json.note));
+        } else {
+          void stillOut.settled.then((ended) => {
+            const held = heldAfterSave(ended, json.note);
+            if (!held) return;
+            if (noteKey === currentNoteKeyRef.current) learn(held);
+            // Written of that very text while nobody knew it was saved.
+            const path = json.note.relative_path;
+            clearNoteDraft(vaultId, path, held.content);
+            dropMovedCopy(vaultId, path, writer, held.content);
+          });
         }
         setNote((prev) => (isNoteEqual(prev, json.note) ? prev : json.note));
         return true;
@@ -989,6 +1028,8 @@ export function NotePage({
       noteKey,
       notePath,
       ownNoteOrMoved,
+      vaultId,
+      writer,
     ],
   );
 
@@ -1714,6 +1755,7 @@ export function NotePage({
       // navigation still names correctly (#627).
       if (result.relative_path) {
         clearNoteDraft(vaultId, result.relative_path, savedContent);
+        dropMovedCopy(vaultId, result.relative_path, writer, savedContent);
         // Typing that continued during this save is based on our own write,
         // not a displaced edit from another visit. Advance that local copy's
         // base too, without archiving an ordinary intermediate keystroke.
@@ -1746,7 +1788,7 @@ export function NotePage({
             ? sourceContentRef.current
             : latestContentRef.current;
           if (stillOpen && newest === savedContent) {
-            dropOwnDraft(vaultId, result.relative_path);
+            dropOwnDraft(vaultId, result.relative_path, writer);
           } else if (draft?.baseContentHash === sentAgainst) {
             saveNoteDraft(vaultId, result.relative_path, {
               ...draft,
@@ -1945,19 +1987,21 @@ export function NotePage({
     vaultId: string;
     relativePath: string;
     slug: string;
+    /** What Source holds, or null when text typed in place waits too. */
+    sourceText: string | null;
     /** The server has not said yet whether it has a new address. */
     asking: boolean;
   } | null>(null);
   if (openPathAtRender !== undefined) {
-    const unsaved =
-      inlineDirty ||
-      (isEditing && !isSameText(draftContent, note?.content ?? ""));
     strandedRef.current =
-      unsaved && (noteMoved || addressEmpty) && movedLookup.kind !== "taken"
+      (inlineDirty || isEditing) &&
+      (noteMoved || addressEmpty) &&
+      movedLookup.kind !== "taken"
         ? {
             vaultId,
             relativePath: openPathAtRender,
             slug,
+            sourceText: inlineDirty ? null : draftContent,
             asking: movedLookup.kind === "pending",
           }
         : null;
@@ -1965,7 +2009,12 @@ export function NotePage({
   useEffect(() => {
     const leave = (closing: boolean) => {
       const stranded = strandedRef.current;
-      if (!stranded) {
+      // By the rule the draft is written by: text put back after a save nobody
+      // answered has one too (#1006).
+      if (
+        !stranded ||
+        (stranded.sourceText !== null && vaultHolds(stranded.sourceText))
+      ) {
         return;
       }
       writeDraftNow();
@@ -1983,7 +2032,7 @@ export function NotePage({
       window.removeEventListener("pagehide", onPageHide);
       leave(false);
     };
-  }, [noteKey, holdDraft, holdDraftIfGone, writeDraftNow]);
+  }, [noteKey, holdDraft, holdDraftIfGone, vaultHolds, writeDraftNow]);
 
   // The hand-off is spent once the page holds the note it names, and stale
   // once the page holds a note it does not mention; either way it leaves the
@@ -2669,8 +2718,11 @@ export function NotePage({
   }
 
   const sourceDirty = isEditing && !isSameText(draftContent, note.content);
-  // What leaving keeps, so the notices promise no copy of unchanged text.
-  const textKept = inlineDirty || sourceDirty;
+  // What leaving keeps, by the rule the draft is written by, so the notices
+  // promise a copy exactly when there is one.
+  const textKept =
+    !draftStorageBlocked &&
+    (inlineDirty || (isEditing && !vaultHolds(draftContent)));
   // The top bar's place for the save state: beside the note's name on a wide
   // screen, in the strip under the bar on a phone.
   const saveStateSlot =
@@ -2693,21 +2745,12 @@ export function NotePage({
   /** Drops what Source holds for this note, so it cannot come back later as
    * a restored draft and be saved on its own. Text typed in place that no
    * save has taken is not Source's to drop: it shows again behind it, and the
-   * draft is its only copy (#974). Nor is another tab's draft (#1000). */
+   * draft is its only copy (#974). Nor is another tab's draft (#1000), which
+   * writing that copy moves to Settings when it is in the way. */
   const dropSourceDraft = () => {
     cancelDraftWrite();
-    dropOwnDraft(vaultId, note.relative_path);
+    dropOwnDraft(vaultId, note.relative_path, writer);
     if (inlineDirty) {
-      // The slot holds one draft, so another tab's moves to Settings first.
-      const theirs = loadNoteDraft(vaultId, note.relative_path);
-      if (theirs && theirs.content !== note.content) {
-        if (!holdNoteDraft(vaultId, note.relative_path)) {
-          setDraftStorageBlocked(true);
-          return;
-        }
-        setHeldDraftsPresent(true);
-        setHeldDraftsBannerDismissed(false);
-      }
       writeDraftNow(note.content);
     }
   };
@@ -2764,8 +2807,10 @@ export function NotePage({
       content,
       baseContentHash: disk.content_hash,
       savedAt: Date.now(),
+      writer,
     };
-    if (saveNoteDraft(vaultId, disk.relative_path, draft)) {
+    const own = lastWrittenDraftRef.current;
+    if (saveNoteDraft(vaultId, disk.relative_path, draft, { own })) {
       lastWrittenDraftRef.current = draft;
     }
   };
@@ -2849,6 +2894,7 @@ export function NotePage({
       sourceSaveRef.current = sending;
       const outcome = await sending;
       clearNoteDraft(vaultId, note.relative_path, draftContent);
+      dropMovedCopy(vaultId, note.relative_path, writer, draftContent);
       if (savedKey !== currentNoteKeyRef.current) {
         return true;
       }
@@ -2858,7 +2904,7 @@ export function NotePage({
       };
       cancelDraftWrite();
       // Written before the last keystrokes, it was not the text just saved.
-      dropOwnDraft(vaultId, note.relative_path);
+      dropOwnDraft(vaultId, note.relative_path, writer);
       autosave.discard();
       autosave.resume(outcome.content_hash ?? note.content_hash, true);
       setConflict(false);
@@ -2905,7 +2951,7 @@ export function NotePage({
         // Unchanged text can have got one while the answer was out.
         if (vaultHolds(draftContent)) {
           cancelDraftWrite();
-          dropOwnDraft(vaultId, note.relative_path);
+          dropOwnDraft(vaultId, note.relative_path, writer);
         }
       }
       if (onDemoRefusal?.(saveError)) {
@@ -3214,9 +3260,9 @@ export function NotePage({
         (autosave.status === "conflict" || autosave.status === "error") ? (
           <div className="write-notice" role="status">
             <div className="write-notice-messages">
-              {
-                "Edits aren't saving. This note is no longer in the Vault. Your text is kept in this browser. Once you leave this page, find it in Settings, under Unsaved drafts."
-              }
+              {textKept
+                ? "Edits aren't saving. This note is no longer in the Vault. Your text is kept in this browser. Once you leave this page, find it in Settings, under Unsaved drafts."
+                : "Edits aren't saving. This note is no longer in the Vault."}
             </div>
           </div>
         ) : null}
@@ -3228,7 +3274,9 @@ export function NotePage({
             <div className="write-notice-messages">
               {autosave.status === "conflict"
                 ? "Edits aren't saving. This note changed somewhere else."
-                : "Edits aren't saving. Hatchdoor could not reach the vault. Your text is kept in this browser."}
+                : textKept
+                  ? "Edits aren't saving. Hatchdoor could not reach the vault. Your text is kept in this browser."
+                  : "Edits aren't saving. Hatchdoor could not reach the vault."}
             </div>
             {/* A save that simply failed is sent again; Review, the way into
                 the comparison, was the only button, and it opened a conflict
@@ -3471,6 +3519,7 @@ export function NotePage({
             onCancel={handleCancelEditing}
             onUploadAttachment={handleUploadAttachment}
             onDemoRefusal={onDemoRefusal}
+            onUploadNotice={(message) => onWriteNotice?.(message)}
             renderPreview={(value) => (
               <NotePreview
                 vaultId={vaultId}

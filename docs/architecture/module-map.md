@@ -6555,7 +6555,8 @@ Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 `NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
 typed just before leaving, and typing in a deleted note, #974),
 `NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
-which text gets a draft, #1000), `App.scope-note-restore.test.tsx` (the open
+which text gets a draft, #1000, with uploads, tabs and saves that come late,
+#1006), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
@@ -6745,13 +6746,21 @@ rerenders, pending text retains its base hash, `hasUnsaved()` reports pending
 or refused text synchronously, and `onSaved(result, content, sentAgainst)`
 names the exact text confirmed and the hash it was written against (#695); Saved is withheld while newer typing is pending, and unsaved
 text holds a browser `beforeunload` warning), and attachment acceptance and insertion (#558: `attachmentRejection` takes the upload limit, `null` for unknown, and both editors call `attachmentRejectionAtCurrentLimit`, which checks the extension first and then holds the file to the limit `writeApi.ts`'s `fetchAttachmentMaxBytes` reads). `lib/writeDrafts.ts`'s `HeldDraft`/`listHeldDrafts`/
-`discardHeldDraft`/`collectLegacyHeldDrafts` (#151), with `onDraftHeld` (#974) for a page that must hear of one held while it is open, are the recovery model
+`discardHeldDraft`/`collectLegacyHeldDrafts` (#151), with `onDraftHeld` (#974) for a page that must hear of the list changing while it is open, by another tab too (#1006), are the recovery model
 for drafts that predate Vault qualification, consumed by Settings'
 `UnsavedDrafts.tsx`; `saveNoteDraft` also copies a displaced draft based on another hash into the
 held store before replacing it (#628), refusing the new draft write if the
-copy fails. Its optional `onHeld` callback tells the note page to show the
+copy fails, and so it does with one another tab typed, on the same hash too
+(#1006). A draft's `writer` (`newDraftWriter()`, one per visit of a page, with
+the tab it runs in) tells them apart, and the `own` option names the copy the
+caller wrote or brought back itself, whoever typed it. A moved copy with a
+writer has one entry per writer, which that writer's next draft write drops,
+and `dropMovedCopy` drops when its text is saved, changed back or thrown away.
+A write with no `writer`, as Settings' restore is, moves any different draft.
+The `onHeld` option tells the note page to show the
 Settings notice after both writes succeed, without duplicating the storage
-policy in the page. `clearNoteDraft` takes optional `savedContent`: ordinary save
+policy in the page. `isSameText` there says whether two texts are the same on
+disk; `clearNoteDraft` and `dropMovedCopy` compare by it. `clearNoteDraft` takes optional `savedContent`: ordinary save
 callers supply the confirmed text so another tab's or an older refused draft
 is not removed; explicit discard/transfer omits it, and so does `NotePage` for
 the copy its own visit wrote, once the page's newest text is saved (#990). `NotePage` surfaces a
@@ -6818,6 +6827,9 @@ both kept at module level. After an unmount the save loop already running
 finishes its queue and starts nothing new, and a return through Settings or
 search carries on from how it ended, from any version that loop wrote over
 (#807). `onSaved` then names the version the return held as `sentAgainst`.
+`NotePage`'s `loadNote` also reads `saves` to learn what the Vault holds when
+an earlier visit's save is answered after its read, or during it, when it
+reads again (#1006).
 `hashAfterSaves(hash)` (#990) is for a write or a comparison made beside
 autosave, as Source's are: it waits for the note's save still out, queue
 included, and returns the hash to go against, moved on only over a save this

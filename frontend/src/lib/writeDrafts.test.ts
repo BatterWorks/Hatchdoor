@@ -6,10 +6,14 @@ import {
   createDraftKey,
   discardHeldDraft,
   listHeldDrafts,
+  dropMovedCopy,
   loadNoteDraft,
+  newDraftWriter,
   noteDraftKey,
+  onDraftHeld,
   pruneNoteDrafts,
   saveNoteDraft,
+  type DraftWriter,
 } from "./writeDrafts";
 
 afterEach(() => {
@@ -427,5 +431,95 @@ describe("collectLegacyHeldDrafts migrates completely (#330)", () => {
         window.localStorage.getItem(`hatchdoor:draft:note:${slug}`),
       ).toBeNull();
     }
+  });
+});
+
+describe("two tabs with a draft of the same note (#1006)", () => {
+  const here = newDraftWriter();
+  const there: DraftWriter = { tab: "another tab", visit: 1 };
+  let clock = 0;
+  const draft = (content: string, writer?: DraftWriter, base = "h0") => ({
+    vaultId: "v",
+    relativePath: "Plan",
+    content,
+    baseContentHash: base,
+    savedAt: (clock += 1),
+    writer,
+  });
+  const held = () => listHeldDrafts().map((entry) => entry.content);
+  const kept = () => loadNoteDraft("v", "Plan")?.content;
+
+  it("moves another tab's draft to Settings before taking its place", () => {
+    const onHeld = vi.fn();
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    saveNoteDraft("v", "Plan", draft("Mine.", here), { onHeld });
+    expect(kept()).toBe("Mine.");
+    expect(held()).toEqual(["Theirs."]);
+    expect(onHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["h0", "h1"])(
+    "keeps one copy of each while both type, theirs based on %s",
+    (theirBase) => {
+      for (const n of [1, 2, 3]) {
+        saveNoteDraft("v", "Plan", draft(`Theirs ${n}.`, there, theirBase));
+        saveNoteDraft("v", "Plan", draft(`Mine ${n}.`, here));
+      }
+      expect(kept()).toBe("Mine 3.");
+      expect(held()).toEqual(["Theirs 3."]);
+      saveNoteDraft("v", "Plan", draft("Theirs 4.", there, theirBase));
+      expect(kept()).toBe("Theirs 4.");
+      expect(held()).toEqual(["Mine 3."]);
+    },
+  );
+
+  it("moves nothing for a tab that types alone, over several visits", () => {
+    saveNoteDraft("v", "Plan", draft("One.", here));
+    saveNoteDraft("v", "Plan", draft("Two.", here));
+    saveNoteDraft("v", "Plan", draft("Three.", newDraftWriter()));
+    expect(held()).toEqual([]);
+  });
+
+  it("moves nothing when typing on in a draft it brought back", () => {
+    const left = draft("Left by a closed tab.", there);
+    saveNoteDraft("v", "Plan", left);
+    saveNoteDraft("v", "Plan", draft("Typed on.", here), { own: left });
+    expect(kept()).toBe("Typed on.");
+    expect(held()).toEqual([]);
+  });
+
+  it("keeps theirs in place when the browser stores no second copy", () => {
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(() => {
+        throw new Error("full");
+      });
+    expect(saveNoteDraft("v", "Plan", draft("Mine.", here))).toBe(false);
+    full.mockRestore();
+    expect(kept()).toBe("Theirs.");
+  });
+
+  it("drops a moved copy once its text is saved, and no other", () => {
+    saveNoteDraft("v", "Plan", draft("Mine.", here));
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    dropMovedCopy("v", "Plan", here, "Other text.");
+    dropMovedCopy("v", "Plan", there);
+    expect(held()).toEqual(["Mine."]);
+    dropMovedCopy("v", "Plan", here, "Mine.");
+    expect(held()).toEqual([]);
+  });
+
+  it("hears of a copy another tab moved or took back", () => {
+    const heard = vi.fn();
+    const stop = onDraftHeld(heard);
+    const fire = (key: string | null) =>
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    fire("hatchdoor:heldDraft:x");
+    fire("something else");
+    expect(heard).toHaveBeenCalledTimes(1);
+    stop();
+    fire("hatchdoor:heldDraft:x");
+    expect(heard).toHaveBeenCalledTimes(1);
   });
 });

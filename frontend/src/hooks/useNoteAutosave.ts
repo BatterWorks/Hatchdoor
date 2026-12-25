@@ -21,7 +21,7 @@ export type SaveResult = {
  * to carry on from (#803). `wroteOver` holds every hash the loop wrote
  * against, oldest first: a loop left running by an unmounted page drains
  * its queue, so a return may have read the note at any of them (#807). */
-type SaveOutcome = {
+export type SaveOutcome = {
   content: string;
   sentAgainst: string;
   wroteOver: string[];

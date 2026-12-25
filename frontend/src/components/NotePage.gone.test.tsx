@@ -40,6 +40,8 @@ function serve() {
     content: "As it was.\n",
     hash: "h0",
     writes: 0,
+    /** Writes land, but their answer is lost on the way. */
+    loseAnswer: false,
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -109,6 +111,9 @@ function serve() {
     if (init?.method === "PUT") {
       server.content = JSON.parse(String(init.body)).content;
       server.hash += "+";
+      if (server.loseAnswer) {
+        throw new TypeError("Failed to fetch");
+      }
       return json({
         vault_id: "v",
         ok: true,
@@ -673,6 +678,53 @@ describe("a note deleted while Source is open (#974)", () => {
       expect(/Settings/.test(gone.textContent!)).toBe(kept);
       await act(() => router.navigate("/"));
       expect(listHeldDrafts()).toHaveLength(kept ? 1 : 0);
+    },
+  );
+
+  it("lists text put back after a Save nobody answered (#1006)", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    server.loseAnswer = true;
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(/Could not reach the Hatchdoor server/);
+    fireEvent.change(screen.getByLabelText("Markdown content"), {
+      target: { value: "As it was.\n" },
+    });
+    server.slug = null;
+    bump(2);
+    expect(
+      await screen.findByText(
+        /This note is no longer in the Vault\..*find it in Settings/,
+      ),
+    ).toBeInTheDocument();
+    await act(() => router.navigate("/"));
+    expect(await screen.findByText("home")).toBeInTheDocument();
+    expect(listHeldDrafts()).toMatchObject([
+      { relativePath: PATH, content: "As it was.\n" },
+    ]);
+  });
+
+  it.each(["Source", "Editing"])(
+    "promises no copy when the browser keeps none: %s (#1006)",
+    async (view) => {
+      const server = serve();
+      const { bump } = open();
+      await editor();
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("full");
+      });
+      server.slug = null;
+      if (view === "Source") {
+        await openSource();
+      } else {
+        await type("Typed after.\n");
+      }
+      await screen.findByText(/isn.t storing drafts/);
+      bump(2);
+      expect(
+        await screen.findByText(/This note is no longer in the Vault\./),
+      ).not.toHaveTextContent(/kept in this browser/);
     },
   );
 });
