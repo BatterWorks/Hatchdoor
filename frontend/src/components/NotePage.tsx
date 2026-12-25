@@ -752,14 +752,13 @@ export function NotePage({
         return;
       }
       // The draft brought back, with nothing typed in it: it stays its writer's,
-      // who can still be typing in another tab.
-      const restored = storedCopyOf(
-        restoredDraftRef.current,
-        target.vaultId,
-        target.relativePath,
-      );
+      // who can still be typing in another tab, or have saved it or thrown it
+      // away since. `guardDraft` keeps it when a third one erases it.
+      const restored = restoredDraftRef.current;
       if (
         restored?.writer &&
+        restored.vaultId === target.vaultId &&
+        restored.relativePath === target.relativePath &&
         restored.content === content &&
         restored.baseContentHash === target.baseContentHash
       ) {
@@ -796,13 +795,14 @@ export function NotePage({
   useEffect(
     () =>
       guardDraft(
+        writer,
         () => {
           const own = lastWrittenDraftRef.current;
           return own && !vaultHolds(own.content) ? own : null;
         },
         () => setHeldDraftsBannerDismissed(false),
       ),
-    [vaultHolds],
+    [vaultHolds, writer],
   );
 
   const scheduleDraftWrite = useCallback(

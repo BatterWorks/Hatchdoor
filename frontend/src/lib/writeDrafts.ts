@@ -21,14 +21,42 @@ export type NoteDraft = {
  * place a note's draft has, and this tells their drafts apart (#1006). */
 export type DraftWriter = { tab: string; visit: number };
 
-// Made anew by every page load, so a duplicated tab gets its own. Not
-// `crypto.randomUUID`, which a page served over plain HTTP does not have.
-const TAB = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-let visits = 0;
+const TAB_KEY = "hatchdoor:draftTab";
+
+/** The id a reload of this tab left, or a new one. It is stored only while the
+ * page is away: a duplicated tab starts with a copy of what its original has
+ * stored, and must not pass for it. */
+function takeTabId(): string {
+  try {
+    const left = window.sessionStorage.getItem(TAB_KEY);
+    window.sessionStorage.removeItem(TAB_KEY);
+    if (left) return left;
+  } catch {
+    // With site data blocked every page load is a tab of its own.
+  }
+  // Not `crypto.randomUUID`, which a page served over plain HTTP does not have.
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
+const thisTab = takeTabId();
+window.addEventListener("pagehide", () => {
+  try {
+    window.sessionStorage.setItem(TAB_KEY, thisTab);
+  } catch {
+    // As above.
+  }
+});
+// Back from the browser's page cache, with no new load.
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) takeTabId();
+});
+
+// Never the number of a visit before a reload, which the tab's id outlives.
+let visits = Date.now();
 
 export function newDraftWriter(): DraftWriter {
   visits += 1;
-  return { tab: TAB, visit: visits };
+  return { tab: thisTab, visit: visits };
 }
 
 /** Keyed by Vault and Vault-relative path (#627). A slug is not a note's
@@ -131,9 +159,6 @@ export function loadNoteDraft(
   }
 }
 
-const isSameWriter = (one: DraftWriter | undefined, other: DraftWriter) =>
-  one?.tab === other.tab && one.visit === other.visit;
-
 /** Text as the server stores a whole note it is sent: line endings as LF, and
  * one at the end when there is none. */
 const asStored = (text: string) => {
@@ -221,6 +246,20 @@ export function saveNoteDraft(
   }
 }
 
+/** What a key holds for a moment before its draft is removed, so that the other
+ * tabs hear who removed it, and whether the vault has the text (#1006). */
+type Removal = { goneBy: string; saved: boolean };
+
+const removeSaying = (key: string, saved: boolean) => {
+  if (window.localStorage.getItem(key) === null) return;
+  const removal: Removal = { goneBy: thisTab, saved };
+  try {
+    window.localStorage.setItem(key, JSON.stringify(removal));
+  } finally {
+    window.localStorage.removeItem(key);
+  }
+};
+
 /** Omit savedContent for an explicit discard or transfer, or for a copy the
  * caller knows it wrote itself and has saved newer text than (#990). An
  * ordinary save may otherwise remove only the copy of the text it wrote. With
@@ -232,12 +271,13 @@ export function clearNoteDraft(
   writer?: DraftWriter,
 ): void {
   if (writer) dropMovedCopy(vaultId, relativePath, writer, savedContent);
+  const saved = savedContent !== undefined;
   try {
-    if (savedContent !== undefined) {
+    if (saved) {
       const stored = loadNoteDraft(vaultId, relativePath);
       if (!stored || !isSameText(stored.content, savedContent)) return;
     }
-    window.localStorage.removeItem(noteDraftKey(vaultId, relativePath));
+    removeSaying(noteDraftKey(vaultId, relativePath), saved);
   } catch {
     // Ignore storage failures.
   }
@@ -395,7 +435,13 @@ export function dropMovedCopy(
       held.id.startsWith(prefix) &&
       (savedContent === undefined || isSameText(held.content, savedContent)),
   );
-  for (const { id } of done) discardHeldDraft(id);
+  try {
+    for (const { id } of done) {
+      removeSaying(heldDraftKey(id), savedContent !== undefined);
+    }
+  } catch {
+    // Ignore storage failures.
+  }
   if (done.length > 0) tellHeldListeners();
 }
 
@@ -497,33 +543,35 @@ export function holdNoteDraft(vaultId: string, relativePath: string): boolean {
 /**
  * Keep a draft that another tab erased while this page still shows the text
  * (#1006): that tab had brought it back as its own, and then typed on in it or
- * threw it away. It goes back in the note's place when that is free, and to
- * Settings when it is not. `own` gives the draft to guard, whoever typed it, or
- * null when there is none; `onKept` hears when it went to Settings. Returns the
- * unsubscribe.
+ * threw it away. A draft typed in this tab goes back in the note's place when
+ * that is free; any other goes to Settings, under the page's `writer`, where no
+ * page brings it back unasked. Nothing is kept of a draft that was saved, or
+ * that the tab it was typed in replaced or threw away itself. `own` gives the
+ * draft the page shows, whoever typed it; `onKept` hears when it went to
+ * Settings. Returns the unsubscribe.
  */
 export function guardDraft(
+  writer: DraftWriter,
   own: () => NoteDraft | null,
   onKept: () => void,
 ): () => void {
   const onStorage = (event: StorageEvent) => {
     const draft = own();
-    if (
-      !draft ||
-      event.key !== noteDraftKey(draft.vaultId, draft.relativePath) ||
-      event.oldValue === null
-    ) {
+    if (!draft || !event.key || !event.oldValue || !event.newValue) return;
+    const { vaultId, relativePath, content } = draft;
+    const slot = noteDraftKey(vaultId, relativePath);
+    const heldHere = `note-path:${vaultId}:${relativePath}:`;
+    if (event.key !== slot && !event.key.startsWith(heldDraftKey(heldHere))) {
       return;
     }
-    const { vaultId, relativePath, writer, content } = draft;
     const isText = (other: { content?: string } | null) =>
       typeof other?.content === "string" && isSameText(other.content, content);
     try {
       if (!isText(JSON.parse(event.oldValue) as Partial<NoteDraft>)) return;
+      const now = JSON.parse(event.newValue) as Partial<NoteDraft & Removal>;
+      const by = now.goneBy ?? now.writer?.tab;
+      if (now.saved || (by !== undefined && by === draft.writer?.tab)) return;
       const stored = loadNoteDraft(vaultId, relativePath);
-      // Its writer typed on in it, so the newer text stands for it.
-      if (writer && stored && isSameWriter(stored.writer, writer)) return;
-      const heldHere = `note-path:${vaultId}:${relativePath}:`;
       if (
         isText(stored) ||
         listHeldDrafts().some(
@@ -532,11 +580,9 @@ export function guardDraft(
       ) {
         return;
       }
-      if (!stored) {
-        window.localStorage.setItem(event.key, JSON.stringify(draft));
-      } else if (
-        saveHeldDraft(writer ? movedCopy(draft, writer) : heldFromDraft(draft))
-      ) {
+      if (!stored && draft.writer?.tab === writer.tab) {
+        window.localStorage.setItem(slot, JSON.stringify(draft));
+      } else if (saveHeldDraft(movedCopy(draft, writer))) {
         onKept();
       }
     } catch {

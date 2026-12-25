@@ -20,6 +20,7 @@ import {
   listHeldDrafts,
   loadNoteDraft,
   saveNoteDraft,
+  type NoteDraft,
 } from "../lib/writeDrafts";
 import { NotePage } from "./NotePage";
 
@@ -1422,18 +1423,29 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
   });
 
   const KEY = "hatchdoor:draft:note-path:v:Plan";
-  /** What this tab hears when another one stores a draft of the note. */
-  const otherTabStores = (next: string | null) => {
+  /** What this tab hears when another one stores a draft of the note, or does
+   * away with it: the removal says by whom, and whether it was saved. */
+  const otherTabStores = (
+    next: NoteDraft | { goneBy: string; saved: boolean },
+  ) => {
     const oldValue = window.localStorage.getItem(KEY);
-    if (next === null) window.localStorage.removeItem(KEY);
-    else window.localStorage.setItem(KEY, next);
+    const newValue = JSON.stringify(next);
+    if ("goneBy" in next) window.localStorage.removeItem(KEY);
+    else window.localStorage.setItem(KEY, newValue);
     act(
       () =>
         void window.dispatchEvent(
-          new StorageEvent("storage", { key: KEY, oldValue, newValue: next }),
+          new StorageEvent("storage", { key: KEY, oldValue, newValue }),
         ),
     );
   };
+  const theyDrop = { goneBy: "a third tab", saved: false };
+  const theyType = (content: string, tab = "a third tab"): NoteDraft => ({
+    ...loadNoteDraft("v", "Plan")!,
+    content,
+    savedAt: 99,
+    writer: { tab, visit: 1 },
+  });
 
   it("puts its draft back when another tab threw it away", async () => {
     serve();
@@ -1442,52 +1454,115 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     press("Source");
     write("Mine.\n");
     await draftPause();
-    otherTabStores(null);
+    otherTabStores(theyDrop);
     expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
     // Not once the text is no edit any more.
     const mine = window.localStorage.getItem(KEY)!;
     write("As it was.\n");
     await draftPause();
     window.localStorage.setItem(KEY, mine);
-    otherTabStores(null);
+    otherTabStores(theyDrop);
     expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual([]);
   });
 
-  it.each(["throws it away", "types on in it"])(
-    "keeps a draft it brought back when another tab %s",
-    async (does) => {
+  it("lets its draft go when another tab saved it", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabStores({ ...theyDrop, saved: true });
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual([]);
+  });
+
+  it("keeps its text in Settings when another tab typed on in its draft", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabStores(theyType("Theirs.\n"));
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    // Until it types on itself.
+    write("Mine, and on.\n");
+    await draftPause();
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+  });
+
+  it.each([
+    ["another tab throws it away", () => theyDrop, true],
+    ["another tab types on in it", () => theyType("Else.\n"), true],
+    ["it is saved", () => ({ ...theyDrop, saved: true }), false],
+    [
+      "its own tab throws it away",
+      () => ({ goneBy: theirWriter.tab, saved: false }),
+      false,
+    ],
+    [
+      "its own tab types on in it",
+      () => theyType("Else.\n", theirWriter.tab),
+      false,
+    ],
+  ])(
+    "keeps in Settings what it brought back when %s: %#",
+    async (_, happens, kept) => {
       serve().away = true;
-      otherTabTypes("From before the reload.\n");
+      otherTabTypes("Theirs.\n");
       open();
       await screen.findByText(/Restored an edit/);
-      const draft = loadNoteDraft("v", "Plan")!;
-      otherTabStores(
-        does === "throws it away"
-          ? null
-          : JSON.stringify({
-              ...draft,
-              content: "Theirs.\n",
-              savedAt: 99,
-              writer: { tab: "a third", visit: 1 },
-            }),
-      );
-      const kept = [loadNoteDraft("v", "Plan")!.content, ...heldTexts()];
-      expect(kept).toEqual(
-        does === "throws it away"
-          ? ["From before the reload.\n"]
-          : ["Theirs.\n", "From before the reload.\n"],
-      );
+      otherTabStores(happens());
+      expect(heldTexts()).toEqual(kept ? ["Theirs.\n"] : []);
+      expect(loadNoteDraft("v", "Plan")?.content).not.toBe("Theirs.\n");
     },
   );
 
-  it("lists no older text of a draft its own writer typed on in", async () => {
-    serve().away = true;
-    otherTabTypes("Theirs.\n");
+  it.each(["saved it", "threw it away"])(
+    "does not write a draft it brought back again once its tab %s",
+    async (did) => {
+      serve();
+      const { router } = open();
+      await editor();
+      otherTabTypes("Theirs.\n");
+      press("Source");
+      expect(source().value).toBe("Theirs.\n");
+      otherTabStores({ goneBy: theirWriter.tab, saved: did === "saved it" });
+      await draftPause();
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+      await act(() => router.navigate("/"));
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+      expect(heldTexts()).toEqual([]);
+    },
+  );
+
+  it("keeps its text when another tab drops the copy in Settings", async () => {
+    serve();
     open();
-    await screen.findByText(/Restored an edit/);
-    const draft = loadNoteDraft("v", "Plan")!;
-    otherTabStores(JSON.stringify({ ...draft, content: "Theirs, and on.\n" }));
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs.\n");
+    const [entry] = listHeldDrafts();
+    const key = `hatchdoor:heldDraft:${entry.id}`;
+    const oldValue = window.localStorage.getItem(key);
+    window.localStorage.removeItem(key);
+    const hear = (newValue: string | null) =>
+      act(
+        () =>
+          void window.dispatchEvent(
+            new StorageEvent("storage", { key, oldValue, newValue }),
+          ),
+      );
+    // Discarded by the reader, in Settings.
+    hear(null);
     expect(heldTexts()).toEqual([]);
+    hear(JSON.stringify(theyDrop));
+    expect(heldTexts()).toEqual(["Mine.\n"]);
   });
 
   it("leaves in Settings what the other tab keeps of a draft it took over", async () => {
@@ -1500,6 +1575,7 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     expect(source().value).toBe("Theirs.\n");
     // The other tab still shows its text.
     const stop = guardDraft(
+      theirWriter,
       () => theirs,
       () => {},
     );
@@ -1527,25 +1603,6 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     } finally {
       stop();
     }
-  });
-
-  it("keeps its text in Settings when another tab typed on in its draft", async () => {
-    serve();
-    open();
-    await editor();
-    press("Source");
-    write("Mine.\n");
-    await draftPause();
-    otherTabStores(
-      JSON.stringify({
-        ...loadNoteDraft("v", "Plan"),
-        content: "Theirs.\n",
-        savedAt: 1,
-        writer: theirWriter,
-      }),
-    );
-    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
-    expect(heldTexts()).toEqual(["Mine.\n"]);
   });
 
   it.each(["another visit", "a reload"])(
