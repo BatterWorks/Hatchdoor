@@ -71,15 +71,17 @@ import {
   isImageTarget,
   type ResolveAssetSrc,
 } from "./imageWidgets";
+import { indentedCode } from "./indentedCode";
 import { KeyboardBar } from "./KeyboardBar";
-import { noteLinkTarget } from "../markdownLinks";
+import { linkDestination, noteLinkTarget } from "../markdownLinks";
 import type { NoteLinkRef } from "../missingLinks";
-import { linkDestination, missingNoteLinks } from "./missingNoteLinks";
+import { missingNoteLinks } from "./missingNoteLinks";
 import { completionMenus, selectionToolbar } from "./menus";
 import { isPdfTarget, renderedBlocks } from "./renderedBlocks";
 import { paneOf, readPlace, returnToPlace, type EditorPlace } from "./place";
 import { readingLook } from "./readingLook";
 import { searchHighlight, searchHits, showSearch } from "./searchHighlight";
+import { severalCarets } from "./severalCarets";
 import { tableCells } from "./tableCells";
 import { tableLinks } from "./tableLinks";
 import { tablePictures } from "./tablePictures";
@@ -283,6 +285,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             indentOnInput(),
             highlightActiveLine(),
             closeBrackets(),
+            severalCarets,
             startAsteriskList,
             extendEmphasisPair,
             autoCloseCodeFence,
@@ -360,6 +363,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             ),
             inlinePreview({ onLinkClick: openLink }),
             readingLook,
+            indentedCode,
             wikilinksRef.current.of(noteWikilinks(propsRef)),
             missingNoteLinks(
               (link) => propsRef.current.isMissingNote?.(link) ?? false,

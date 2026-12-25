@@ -6533,7 +6533,7 @@ the Vault and the note in one `ActiveNoteMeta` always come from the same read
 opened, overall and per Vault.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884),
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
 `NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901),
 `NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
 typed just before leaving, and typing in a deleted note, #974),
@@ -6574,6 +6574,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/focusState.ts`
 - `frontend/src/components/note-page/live-editor/highlightColours.ts`
 - `frontend/src/components/note-page/live-editor/imageWidgets.ts`
+- `frontend/src/components/note-page/live-editor/indentedCode.ts`
 - `frontend/src/components/note-page/live-editor/menus.ts`
 - `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
@@ -6581,6 +6582,7 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/readingLook.ts`
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
+- `frontend/src/components/note-page/live-editor/severalCarets.ts`
 - `frontend/src/components/note-page/live-editor/tableCells.ts`
 - `frontend/src/components/note-page/live-editor/tableLinks.ts`
 - `frontend/src/components/note-page/live-editor/tablePictures.ts`
@@ -6616,7 +6618,9 @@ the `currentHit` prop marks the current match with `.active-hit`, and
 `searchHighlight.ts` marks a whole link, once, when a match is in a part of it
 that is not drawn, #855), gives its place as a line, its text and its distance from
 the pane's top (`place`, `returnTo`, in `place.ts`, #855), which `NotePage`
-hands the shell through `placeRef`, and owns the `[[` completion in the Vault's link style, the `/` menu,
+hands the shell through `placeRef` (when write access comes or goes, `NotePage`
+itself takes the place of the view that leaves to the other one, by the bar's
+match or the heading, #985), and owns the `[[` completion in the Vault's link style, the `/` menu,
 both from one completion source listed ahead of the inline preview, so that
 Enter reaches an open list first (#855),
 the desktop-only selection toolbar (marks, then heading, bullet and to-do for
@@ -6661,7 +6665,14 @@ gives a new row the mark of the line above it;
 shows, and replaces the pictures the widget draws there by the ones the Markdown
 parser finds, `![[picture]]` included (#981), each at its address from
 `resolveAssetSrc`, again on `assetsResolved`; `imageWidgets.ts` draws none for a
-line of a table;
+line of a table; #985: both read a Markdown picture through its
+`readMarkdownImage`, by reference too (`referencesIn`), and `shownAsWritten` in
+`focusState.ts` says where an embed or a formula is code, HTML or escaped;
+`indentedCode.ts` gives code written with four spaces the class of a fenced
+block; `severalCarets.ts` allows several selections, which the find bar's
+Select all and `Ctrl+Shift+L` make and no other key, and types into each of them, and into a
+match in a table, before the browser does, keeping each table row one row;
+`commands.ts` changes every selection;
 `scrollToHit` centres a match in a table by the row drawn for it
 (`centreTableHit` in `tableSearchHits.ts`), and so does the find bar, through
 the `scrollToMatch` of CodeMirror's `search`, whose matches in cells
@@ -6912,7 +6923,8 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 `live-editor/noteLinks`, `live-editor/place` (#855),
 `live-editor/readingLook`, `live-editor/tableCells`,
 `live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971, #981),
-`live-editor/tableSearchHits` (#885), and
+`live-editor/tableSearchHits` (#885), `live-editor/lineBlocks` and
+`live-editor/severalCarets` (#985), and
 `properties` tests;
 `useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.

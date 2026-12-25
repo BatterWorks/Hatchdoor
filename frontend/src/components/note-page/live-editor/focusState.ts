@@ -15,7 +15,7 @@ import {
   type Transaction,
 } from "@codemirror/state";
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import type { Tree } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 import { EditorView, type DecorationSet } from "@codemirror/view";
 
 export const focusChanged = StateEffect.define<boolean>();
@@ -61,6 +61,38 @@ export function treeSoFar(state: EditorState): Tree {
 /** Whether the background parser extended the tree in this transaction. */
 export function treeGrew(tr: Transaction): boolean {
   return syntaxTree(tr.state) !== syntaxTree(tr.startState);
+}
+
+/** Whether `node` is, or is in, a node of one of these names. */
+export function isWithin(
+  node: SyntaxNode | null,
+  names: ReadonlySet<string>,
+): boolean {
+  for (; node; node = node.parent) {
+    if (names.has(node.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const SHOWN_AS_WRITTEN = new Set([
+  "InlineCode",
+  "FencedCode",
+  "CodeBlock",
+  "HTMLBlock",
+  "HTMLTag",
+  "CommentBlock",
+  "Comment",
+  "ProcessingInstructionBlock",
+  "ProcessingInstruction",
+  "Escape",
+]);
+
+/** Whether what begins at `pos` is code, HTML or a character with a backslash
+ * before it, in which nothing is an embed or a formula. */
+export function shownAsWritten(tree: Tree, pos: number): boolean {
+  return isWithin(tree.resolveInner(pos, 1), SHOWN_AS_WRITTEN);
 }
 
 /** Whether a selection range sits on `[from, to]`, boundaries included. */

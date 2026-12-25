@@ -39,6 +39,7 @@ import {
 } from "../../iconPaths";
 import { noteLinkStart } from "../autocomplete";
 import { insertLink, setLinePrefix, wrapSelection } from "./commands";
+import { hasSeveral } from "./severalCarets";
 
 /* ── `/` menu ─────────────────────────────────────────────────────────── */
 
@@ -174,7 +175,13 @@ export function completionMenus(
       defaultKeymap: false,
       // One source for both menus. With two, each key puts the idle one back
       // to waiting, and an open list takes no Enter while any source waits.
-      override: [(context) => slashSource(context) ?? links(context)],
+      // Neither writes at more than one caret.
+      override: [
+        (context) =>
+          hasSeveral(context.state)
+            ? null
+            : (slashSource(context) ?? links(context)),
+      ],
     }),
     Prec.highest(keymap.of(completionKeymap)),
   ];

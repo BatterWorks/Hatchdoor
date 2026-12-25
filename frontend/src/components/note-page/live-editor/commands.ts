@@ -3,59 +3,99 @@
 // whether it came from a key, a button above the keyboard, or the floating
 // toolbar.
 
-import { Prec } from "@codemirror/state";
+import {
+  EditorSelection,
+  Prec,
+  type EditorState,
+  type Line,
+  type SelectionRange,
+} from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 
 /**
  * Wrap the selection in `left`…`right`, or unwrap it when it already is. With
  * nothing selected the markers go in around the caret, so typing continues
- * inside them.
+ * inside them. Of several selections, each is wrapped, and they are unwrapped
+ * once all of them are.
  */
 export function wrapSelection(
   view: EditorView,
   left: string,
   right = left,
 ): boolean {
-  const { from, to } = view.state.selection.main;
-  const selected = view.state.sliceDoc(from, to);
-  const before = view.state.sliceDoc(Math.max(0, from - left.length), from);
-  const after = view.state.sliceDoc(to, to + right.length);
-  if (before === left && after === right) {
-    view.dispatch({
-      changes: [
-        { from: from - left.length, to: from, insert: "" },
-        { from: to, to: to + right.length, insert: "" },
-      ],
-      selection: { anchor: from - left.length, head: to - left.length },
-      userEvent: "input",
-    });
-  } else {
-    view.dispatch({
-      changes: { from, to, insert: `${left}${selected}${right}` },
-      selection: {
-        anchor: from + left.length,
-        head: from + left.length + selected.length,
-      },
-      userEvent: "input",
-    });
-  }
+  const { state } = view;
+  const isWrapped = ({ from, to }: SelectionRange) =>
+    state.sliceDoc(Math.max(0, from - left.length), from) === left &&
+    state.sliceDoc(to, to + right.length) === right;
+  const unwrap = state.selection.ranges.every(isWrapped);
+  view.dispatch(
+    state.changeByRange((range) => {
+      const { from, to } = range;
+      if (unwrap) {
+        return {
+          changes: [
+            { from: from - left.length, to: from },
+            { from: to, to: to + right.length },
+          ],
+          range: EditorSelection.range(from - left.length, to - left.length),
+        };
+      }
+      if (isWrapped(range)) {
+        return { range };
+      }
+      return {
+        changes: [
+          { from, insert: left },
+          { from: to, insert: right },
+        ],
+        range: EditorSelection.range(from + left.length, to + left.length),
+      };
+    }),
+    { userEvent: "input" },
+  );
   view.focus();
   return true;
 }
 
 /** `[text](url)` around the selection, with `url` selected for typing over. */
 export function insertLink(view: EditorView): boolean {
-  const { from, to } = view.state.selection.main;
-  const text = view.state.sliceDoc(from, to) || "link text";
-  const urlStart = from + text.length + 3;
-  view.dispatch({
-    changes: { from, to, insert: `[${text}](url)` },
-    selection: { anchor: urlStart, head: urlStart + 3 },
-    userEvent: "input",
-  });
+  const { state } = view;
+  view.dispatch(
+    state.changeByRange(({ from, to }) => {
+      const text = state.sliceDoc(from, to) || "link text";
+      const urlStart = from + text.length + 3;
+      return {
+        changes: { from, to, insert: `[${text}](url)` },
+        range: EditorSelection.range(urlStart, urlStart + 3),
+      };
+    }),
+    { userEvent: "input" },
+  );
   view.focus();
   return true;
 }
+
+/** The lines `ranges` stand on, each once. */
+function linesOf(
+  state: EditorState,
+  ranges: readonly SelectionRange[],
+): Line[] {
+  const lines = new Map<number, Line>();
+  for (const { from, to } of ranges) {
+    const last = state.doc.lineAt(to).number;
+    for (let n = state.doc.lineAt(from).number; n <= last; n += 1) {
+      lines.set(n, state.doc.line(n));
+    }
+  }
+  return [...lines.values()];
+}
+
+/** The line of each caret. */
+const caretLines = ({ state }: EditorView) =>
+  linesOf(
+    state,
+    state.selection.ranges.map(({ head }) => EditorSelection.cursor(head)),
+  );
 
 const LINE_PREFIX =
   /^(\s*)((?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?|#{1,6}\s+|>\s*(?:\[![a-z]+\]\s*)?)?/;
@@ -66,17 +106,18 @@ const LINE_PREFIX =
  * a bullet button toggles.
  */
 export function setLinePrefix(view: EditorView, prefix: string): boolean {
-  const line = view.state.doc.lineAt(view.state.selection.main.head);
-  const match = LINE_PREFIX.exec(line.text);
-  const indent = match?.[1] ?? "";
-  const existing = (match?.[0] ?? "").length;
-  const next = (match?.[2] ?? "") === prefix ? "" : prefix;
+  const lines = caretLines(view).map((line) => {
+    const [whole = "", indent = "", existing = ""] =
+      LINE_PREFIX.exec(line.text) ?? [];
+    return { from: line.from, to: line.from + whole.length, indent, existing };
+  });
+  const next = lines.every(({ existing }) => existing === prefix) ? "" : prefix;
   view.dispatch({
-    changes: {
-      from: line.from,
-      to: line.from + existing,
+    changes: lines.map(({ from, to, indent }) => ({
+      from,
+      to,
       insert: indent + next,
-    },
+    })),
     userEvent: "input",
   });
   view.focus();
@@ -85,12 +126,8 @@ export function setLinePrefix(view: EditorView, prefix: string): boolean {
 
 /** Two spaces in or out at the start of every line the selection touches. */
 export function indentLines(view: EditorView, deeper: boolean): boolean {
-  const { from, to } = view.state.selection.main;
-  const first = view.state.doc.lineAt(from).number;
-  const last = view.state.doc.lineAt(to).number;
   const changes = [];
-  for (let n = first; n <= last; n += 1) {
-    const line = view.state.doc.line(n);
+  for (const line of linesOf(view.state, view.state.selection.ranges)) {
     if (deeper) {
       changes.push({ from: line.from, insert: "  " });
     } else {
@@ -108,10 +145,11 @@ export function indentLines(view: EditorView, deeper: boolean): boolean {
   return true;
 }
 
-/** Whether the caret's line is a list item, where Tab means indentation. */
+/** Whether every caret's line is a list item, where Tab means indentation. */
 function inListItem(view: EditorView): boolean {
-  const line = view.state.doc.lineAt(view.state.selection.main.head);
-  return /^\s*(?:[-*+]|\d+\.)\s/.test(line.text);
+  return caretLines(view).every(({ text }) =>
+    /^\s*(?:[-*+]|\d+\.)\s/.test(text),
+  );
 }
 
 /**

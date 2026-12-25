@@ -330,7 +330,7 @@ export function escapedAt(
 }
 
 /** `text` with a backslash before each pipe that would end the cell. */
-function escapePipes(text: string): string {
+export function escapePipes(text: string): string {
   return text.replace(/\\[\s\S]|\|/g, (part) => (part === "|" ? "\\|" : part));
 }
 

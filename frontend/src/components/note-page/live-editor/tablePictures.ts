@@ -20,12 +20,14 @@ import type { SyntaxNode } from "@lezer/common";
 import type { MarkdownConfig, MarkdownParser } from "@lezer/markdown";
 
 import { parseWikilinkTarget } from "../../../lib/markdown";
-import { isCanvasHref, isPdfHref, noteLinkTarget } from "../markdownLinks";
 
+import { treeGrew } from "./focusState";
 import {
   assetsResolved,
   isImageTarget,
   readMarkdownImage,
+  referencesIn,
+  type References,
   type ResolveAssetSrc,
 } from "./imageWidgets";
 import { CELL_SOURCE, drawnParts } from "./tableCells";
@@ -122,31 +124,25 @@ const cellParser = (markdownLanguage.parser as MarkdownParser).configure(
   embedSyntax,
 );
 
-/** Whether a Markdown path names what Reading draws as something else. */
-const isFile = (path: string) =>
-  isPdfHref(path) || isCanvasHref(path) || noteLinkTarget(path) !== null;
-
-/** What the Markdown of a picture names. `null` when it is no picture: one by
- * reference, or an embed of a note, a PDF or a canvas. */
+/** What the Markdown of a picture names. `null` when it is no picture, such as
+ * an embed of a note, a PDF or a canvas. */
 function readPicture(
   node: SyntaxNode,
   written: (from: number, to: number) => string,
+  references: References,
 ): Omit<Picture, "parts"> | null {
   if (node.name === "Embed") {
     const [, body] = EMBED.exec(written(node.from, node.to))!;
     const path = parseWikilinkTarget(body).target.split("#")[0].trim();
     return isImageTarget(path) ? { path, form: "wikilink", alt: path } : null;
   }
-  const image = readMarkdownImage(node, written);
-  return image && !isFile(image.path) ? { ...image, form: "markdown" } : null;
+  const image = readMarkdownImage(node, written, references);
+  return image && { ...image, form: "markdown" };
 }
 
 /** The pictures in a cell's source, as the Markdown parser reads it: none in
  * code or after a backslash. */
-function picturesIn(
-  raw: string,
-  isReference: (label: string) => boolean,
-): Picture[] {
+function picturesIn(raw: string, references: () => References): Picture[] {
   if (!raw.includes("![")) {
     return [];
   }
@@ -157,7 +153,7 @@ function picturesIn(
     raw.slice(from - front.length, to - front.length);
   const pictures: Picture[] = [];
   const add = (node: SyntaxNode): boolean => {
-    const picture = readPicture(node, written);
+    const picture = readPicture(node, written, references());
     if (!picture) {
       return false;
     }
@@ -169,7 +165,9 @@ function picturesIn(
         link.name === "Link" &&
         close &&
         (link.getChildren("URL").some(({ from }) => from > close.from) ||
-          (label && isReference(written(label.from, label.to).slice(1, -1))))
+          (label &&
+            references().get(written(label.from + 1, label.to - 1)) !==
+              undefined))
       ) {
         parts.push(
           { from: link.from, to: link.from + 1 },
@@ -192,14 +190,6 @@ function picturesIn(
       !((node.name === "Image" || node.name === "Embed") && add(node.node)),
   });
   return pictures;
-}
-
-/** Whether the note says where the link label `label` leads. */
-function hasReference(note: string, label: string): boolean {
-  const flat = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
-  return [...note.matchAll(/^[ >]*\[([^\]\n]+)\]:/gm)].some(
-    ([, defined]) => flat(defined) === flat(label),
-  );
 }
 
 /** Take the spans of `hide` out again. */
@@ -272,9 +262,7 @@ export function tablePictures(resolve: ResolveAssetSrc): Extension {
         )) {
           const cell = source.parentElement!;
           const raw = cell.dataset.raw ?? "";
-          const pictures = picturesIn(raw, (label) =>
-            hasReference(this.view.state.doc.toString(), label),
-          );
+          const pictures = picturesIn(raw, () => referencesIn(this.view.state));
           this.drawPictures(cell, pictures);
           if (pictures.length === 0) {
             if (source.querySelector(`.${PICTURE_CLASS}`)) {
@@ -348,6 +336,10 @@ export function tablePictures(resolve: ResolveAssetSrc): Extension {
           this.view.contentDOM
             .querySelectorAll<HTMLImageElement>(`.${IMAGE_CLASS}`)
             .forEach((img) => this.address(img));
+        }
+        // Of a long note, a definition far below is parsed later.
+        if (update.transactions.some(treeGrew)) {
+          queueMicrotask(this.draw);
         }
       }
 

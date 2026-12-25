@@ -2,9 +2,10 @@
 // written, so a Vault-relative path keeps pointing at the file; the widget is
 // where the path is turned into the asset route the browser can load.
 //
-// Covers `![alt](path)` and Obsidian's `![[path]]`. Other embeds (PDFs,
-// notes) stay as source here and render in the reading view. A picture in a
-// table is drawn in its cell (`tablePictures.ts`, #981).
+// Covers `![alt](path)`, `![alt][label]` and Obsidian's `![[path]]`, where the
+// Markdown parser finds them: none in code or after a backslash. Other embeds
+// (PDFs, notes) stay as source here and render in the reading view. A picture
+// in a table is drawn in its cell (`tablePictures.ts`, #981).
 //
 // A state field rather than a view plugin: CodeMirror only accepts block
 // widgets from a field, so the whole document is scanned on each change
@@ -25,10 +26,16 @@ import {
   type DecorationSet,
 } from "@codemirror/view";
 
-import type { SyntaxNode } from "@lezer/common";
+import type { SyntaxNode, Tree } from "@lezer/common";
 
+import {
+  isCanvasHref,
+  isPdfHref,
+  linkDestination,
+  noteLinkTarget,
+} from "../markdownLinks";
 import type { NoteLinkRef } from "../missingLinks";
-import { treeGrew, treeSoFar } from "./focusState";
+import { shownAsWritten, treeGrew, treeSoFar } from "./focusState";
 
 /** Turns an attachment path as written into something the browser can load.
  * How it is written decides whether `%20` in it is a space. */
@@ -53,23 +60,82 @@ export function isImageTarget(target: string): boolean {
 }
 const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
 
+/** Labels are the same whatever their case and the white space in them. Both
+ * cases, as the parser of Reading does: some letters differ in one alone. */
+const flatLabel = (label: string) =>
+  label.trim().replace(/\s+/g, " ").toLowerCase().toUpperCase();
+
+/** Where each link label of the note leads, by the label. */
+export type References = { get: (label: string) => string | undefined };
+
+const referencesByTree = new WeakMap<Tree, References>();
+
+/** The note's link definitions, `[label]: path`, as far as it is parsed. */
+export function referencesIn(state: EditorState): References {
+  const tree = treeSoFar(state);
+  let references = referencesByTree.get(tree);
+  if (!references) {
+    const paths = new Map<string, string>();
+    tree.iterate({
+      enter: ({ name, node }) => {
+        if (name === "LinkReference") {
+          const label = node.getChild("LinkLabel");
+          const url = node.getChild("URL");
+          const key =
+            label && flatLabel(state.sliceDoc(label.from + 1, label.to - 1));
+          // The first one of a label counts.
+          if (key && url && !paths.has(key)) {
+            paths.set(key, linkDestination(state.sliceDoc(url.from, url.to)));
+          }
+        }
+        // Definitions stand between paragraphs, never in one.
+        return !/^(?:LinkReference|Paragraph|Table|.*Heading\d|.*Code)$/.test(
+          name,
+        );
+      },
+    });
+    references = { get: (label) => paths.get(flatLabel(label)) };
+    referencesByTree.set(tree, references);
+  }
+  return references;
+}
+
+/** Whether a Markdown path names what Reading draws as something else. */
+const isFile = (path: string) =>
+  isPdfHref(path) || isCanvasHref(path) || noteLinkTarget(path) !== null;
+
 /** What an `Image` of the Markdown parser names, read with `written`. `null`
- * for one by reference, and for brackets that are no picture. */
+ * for brackets that are no picture, a label nothing defines, and a path to a
+ * PDF, a canvas or a note. */
 export function readMarkdownImage(
   image: SyntaxNode,
   written: (from: number, to: number) => string,
+  references: References,
 ): { path: string; alt: string } | null {
   // The parser's own idea of the destination, so `<my photo.png>` and
   // `photo (1).png` are read whole. An address in the alt text is a `URL`
   // too, and comes first.
   const url = image.getChildren("URL").pop();
-  const [open, close] = image.getChildren("LinkMark");
-  return url && open && close && url.from > close.from
-    ? {
-        path: written(url.from, url.to).replace(/^<(.*)>$/, "$1"),
-        alt: written(open.to, close.from),
-      }
-    : null;
+  const [open, close, paren] = image.getChildren("LinkMark");
+  if (!open || !close) {
+    return null;
+  }
+  const alt = written(open.to, close.from);
+  // `![^1]` is an exclamation mark and a footnote, which this parser lacks.
+  if (alt.startsWith("^")) {
+    return null;
+  }
+  let path: string | undefined;
+  if (url && url.from > close.from) {
+    path = linkDestination(written(url.from, url.to));
+  } else if (!paren) {
+    // `![alt][label]`, `![label][]` and `![label]`.
+    const label = image.getChild("LinkLabel");
+    path = references.get(
+      (label && written(label.from + 1, label.to - 1)) || alt,
+    );
+  }
+  return path && !isFile(path) ? { path, alt } : null;
 }
 
 class ImageWidget extends WidgetType {
@@ -115,8 +181,10 @@ function imagesIn(state: EditorState, resolve: ResolveAssetSrc): DecorationSet {
       if (node.name !== "Image") {
         return;
       }
-      const image = readMarkdownImage(node.node, (from, to) =>
-        state.sliceDoc(from, to),
+      const image = readMarkdownImage(
+        node.node,
+        (from, to) => state.sliceDoc(from, to),
+        referencesIn(state),
       );
       if (image) {
         found.push({
@@ -124,6 +192,8 @@ function imagesIn(state: EditorState, resolve: ResolveAssetSrc): DecorationSet {
           src: resolve(image.path, "markdown"),
           alt: image.alt,
         });
+        // A picture in another's alt text is not drawn.
+        return false;
       }
     },
   });
@@ -134,7 +204,10 @@ function imagesIn(state: EditorState, resolve: ResolveAssetSrc): DecorationSet {
     }
     for (const match of line.text.matchAll(WIKI_EMBED)) {
       const target = match[1].trim();
-      if (IMAGE_FILE.test(target)) {
+      if (
+        IMAGE_FILE.test(target) &&
+        !shownAsWritten(tree, line.from + match.index)
+      ) {
         found.push({
           at: line.to,
           src: resolve(target, "wikilink"),
