@@ -49,6 +49,19 @@ describe("applyWikilinkSelection", () => {
     const result = applyWikilinkSelection(text, 6, 2, "Project");
     expect(result.text).toBe("a [[Project]] tail");
   });
+
+  it("keeps the ! of an embed before a wikilink alone", () => {
+    const pick = (link: string) =>
+      applyWikilinkSelection("a ![[C", 6, 3, "C# tips", link);
+    expect(pick("[[C]]").text).toBe("a ![[C]]");
+    expect(pick("[C# tips](C%23%20tips.md)")).toEqual({
+      text: "a [C# tips](C%23%20tips.md)",
+      caret: 27,
+    });
+    expect(
+      applyWikilinkSelection("\\![[C", 5, 2, "C#", "[C#](a.md)").text,
+    ).toBe("\\![C#](a.md)");
+  });
 });
 
 describe("matchNoteCandidates", () => {

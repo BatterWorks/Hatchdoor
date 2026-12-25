@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::cache::prose::content_lines;
+use crate::cache::prose::{content_lines, frontmatter_length};
 
 use super::paths::{
     LinkForm, folder_distance, normalize_title, resolve_path_ladder, strip_md_extension,
@@ -466,6 +466,16 @@ pub(crate) fn encode_link_path(path: &str, angle: bool) -> String {
     out
 }
 
+/// [`encode_link_path`] for a link in a property. YAML reads a quote and a
+/// backslash as its own where the value stands in quotes, so they are escaped
+/// too, and the block still parses (#982).
+pub(crate) fn encode_property_link_path(path: &str, angle: bool) -> String {
+    encode_link_path(path, angle)
+        .replace('\\', "%5C")
+        .replace('"', "%22")
+        .replace('\'', "%27")
+}
+
 /// Notes addressed by path and by filename, for resolving Markdown note links
 /// through [`resolve_path_ladder`]. Keys are folded by `normalize_title`, as
 /// wikilink titles are, and the first note to claim a path keeps it, in the
@@ -652,6 +662,7 @@ pub(crate) fn rewrite_note_links(
     mut decide: impl FnMut(&NoteLinkTarget) -> NoteLinkEdit,
 ) -> String {
     let links = scan_markdown_links(content);
+    let body_at = frontmatter_length(content);
     let mut edits: Vec<(Range<usize>, String)> = Vec::new();
     for link in &links {
         let destination = match link {
@@ -667,9 +678,14 @@ pub(crate) fn rewrite_note_links(
             NoteLinkEdit::Keep => {}
             NoteLinkEdit::Retarget(path) => {
                 let start = destination.span.start;
+                let encode = if start < body_at {
+                    encode_property_link_path
+                } else {
+                    encode_link_path
+                };
                 edits.push((
                     start..start + target.raw_path_len,
-                    encode_link_path(&path, destination.angle),
+                    encode(&path, destination.angle),
                 ));
             }
         }

@@ -10,6 +10,7 @@ use crate::vault::types::{VaultIndex, VaultScanConfig};
 mod asset_links;
 mod canvas;
 mod journaled;
+mod note_names;
 mod undo;
 
 // The multi-note writes take the Vault's intent log as their last argument
@@ -4619,6 +4620,45 @@ fn rename_tag_leaves_hashtags_in_code_alone() {
         content
             .replace("Prose #a/b.", "Prose #x/y.")
             .replace("code and #a/b again", "code and #x/y again")
+    );
+}
+
+#[test]
+fn rename_tag_leaves_hashtags_in_a_block_of_code_inside_another_alone() {
+    let content = concat!(
+        "> Prose #a/b.\r\n",
+        "> ```\r\n",
+        "> #a/b\r\n",
+        "> ```\r\n",
+        "\r\n",
+        "- #a/b\r\n",
+        "\r\n",
+        "      #a/b\r\n",
+    );
+    let dir = tag_vault(&[("A.md", content), ("Code.md", "> ```\n> #a/b\n> ```\n")]);
+    let root = dir.path();
+    apply_tag(root, "a/b", "x/y");
+    assert_eq!(
+        read(root, "A.md"),
+        content
+            .replace("Prose #a/b", "Prose #x/y")
+            .replace("- #a/b", "- #x/y")
+    );
+    assert_eq!(read(root, "Code.md"), "> ```\n> #a/b\n> ```\n");
+}
+
+#[test]
+fn a_hashtag_in_quoted_code_does_not_block_a_tag_delete() {
+    let dir = tag_vault(&[(
+        "A.md",
+        "---\ntags: [a/b, keep]\n---\n\n> ```\n> #a/b\n> ```\n",
+    )]);
+    let root = dir.path();
+    let plan = delete_tag(root, &build(root), "a/b", None).expect("plan");
+    delete_tag(root, &build(root), "a/b", plan.plan_hash.as_deref()).expect("delete");
+    assert_eq!(
+        read(root, "A.md"),
+        "---\ntags: [keep]\n---\n\n> ```\n> #a/b\n> ```\n"
     );
 }
 

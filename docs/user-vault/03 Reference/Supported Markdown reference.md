@@ -170,6 +170,10 @@ Hatchdoor resolves `[[Note Title]]` to another note in the same Vault, and refre
 
 When two notes share a name, add part of the folder path to pick one: with `projects/a/Plan` and `projects/b/Plan`, `[[b/Plan]]` opens the second, and a leading `/` counts from the Vault root, so `[[/Plan]]` opens a `Plan` at the top level. Without a folder, a link whose capitals match a note's name exactly wins over one that matches with case ignored, and after that the note nearest the linking note wins. A link that still fits both equally goes to the first in path order, and a rename or delete of either note leaves it alone. When a rename or move would hand a link to a different same-named note, Hatchdoor writes that link's folder path in, so it keeps opening the note it opened before. A link can also name a note by its address, such as `[[connect-your-agent]]`, but never by the numbered address a second same-named note gets: `[[Plan 2]]` stays a link to a note that does not exist yet even when a second `Plan` has the address `plan-2`. Names are compared the same way however the file system stored their accents and syllables, so a Korean or Japanese note synced from a Mac is reached by a link typed on any keyboard.
 
+A wikilink cannot hold `#`, `^`, `|`, `[` or `]` in a note's name or folder: `[[C# tips]]` reads as the heading ` tips` in a note named `C`. Link to such a note with a Markdown link, `[C# tips](C%23%20tips.md)`. The editor's `[[` suggestions write that form for you, and when you give a note or its folder such a name, Hatchdoor turns the wikilinks it has to change into Markdown links, with the same text and heading. A `[[Plan]]` without a folder still works after a move to `C#/`, so it stays. An embedded note, `![[...]]`, takes the note's address instead, `![[c-tips]]`, because a Markdown link cannot embed a note. When another note has that address too, the embed becomes a plain link.
+
+In a property, a link that is the whole value between quotes, `up: "[[Plan]]"`, becomes a Markdown link too, also when the new name has that same quote in it. In any other place in a property a link takes the note's address, and a link to a file stays as it was, because the new form would make the whole block unreadable. Other apps do not follow an address, so give a link in a property a line of its own between quotes, as Obsidian does.
+
 A note's address comes from its file name, not its folder. When two names give the same address, such as two notes named `Plan` in different folders, or `Plan` and `Plan?`, the first in path order gets `plan` and the other `plan-2`, and a note on a layer comes after one that is not. Which note holds which address can change when a note with that name is added, moved, renamed or deleted, so a browser bookmark or a link sent outside Hatchdoor can end up opening the other note. Keep file names unique when an address must stay put. A `[[Plan]]` link inside the Vault is not affected: it goes by the rules above, not by the address.
 
 ## Embedded notes
@@ -214,7 +218,7 @@ A Vault has one link style, wikilinks or Markdown links, and every link Hatchdoo
 - If the Vault has Obsidian's settings file, `.obsidian/app.json`, its **Use `[[Wikilinks]]`** switch decides. Obsidian stores the switch turned off as `"useMarkdownLinks": true`. With the switch on, the key missing, or a file Hatchdoor cannot read, the Vault uses wikilinks, as Obsidian does. Hatchdoor reads the file only when it is an ordinary file of at most 64 KB, so a settings file that is a symlink, such as one shared between Vaults, also means wikilinks.
 - Otherwise Hatchdoor counts the note links and attachment embeds already in the Vault, and the form most of them use wins. No links at all, or an exact tie, means wikilinks.
 
-In a wikilink Vault, Hatchdoor inserts `[[Note Title]]` and `![[path/to/file.png]]`. In a Markdown-link Vault it inserts `[Note Title](path/to/Note%20Title.md)` and `![](path/to/file.png)`. The link text is the note's title, with any `[`, `]`, `` ` `` or `\` escaped.
+In a wikilink Vault, Hatchdoor inserts `[[Note Title]]` and `![[path/to/file.png]]`. In a Markdown-link Vault it inserts `[Note Title](path/to/Note%20Title.md)` and `![](path/to/file.png)`. The link text is the note's title, with any `[`, `]`, `^`, `|`, `` ` `` or `\` escaped. A note whose title holds a character no wikilink can carry, such as `C# tips`, gets the Markdown form in a wikilink Vault too.
 
 The path in a Markdown link has one of three forms. With Obsidian's settings file, its **New link format** setting picks it (`newLinkFormat` in the file, **Shortest path when possible** when the key is missing). Without one, Hatchdoor writes relative paths.
 
@@ -251,7 +255,7 @@ A note's tags come from two places. Anything listed under `tags:` in frontmatter
 
 In the body, only a namespaced hashtag counts: `#area/health` and `#type/reference/draft` are tags, a bare `#todo` or `#1177` is not. The namespace requirement is what keeps ordinary prose, issue numbers, and headings out of your tag list.
 
-Hashtags inside code are never tags, so a note that documents a tag convention does not get filed under it. That covers both a fenced block and an inline span written with backticks:
+Hashtags inside code are never tags, so a note that documents a tag convention does not get filed under it. That covers a fenced block, a block indented by four spaces, either of them inside a quote, a callout or a list, and an inline span written with backticks:
 
 ````markdown
 ```
