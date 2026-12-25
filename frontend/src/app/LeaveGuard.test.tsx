@@ -23,7 +23,9 @@ import {
   UNSAFE_DataRouterStateContext as RouterState,
 } from "react-router-dom";
 
+import { useRunningSave } from "../hooks/useRunningSave";
 import {
+  LeaveDialog,
   LeaveGuard,
   LeaveGuardProvider,
   type LeaveSaveAnswer,
@@ -323,6 +325,199 @@ describe("LeaveGuard (#844)", () => {
       await screen.findByRole("button", { name: "Save and leave" }),
     );
     expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+  });
+
+  describe("around a save the page started itself (#973)", () => {
+    const onSave = vi.fn<() => Promise<LeaveSaveAnswer>>();
+    let setWork: (work: string | null) => void;
+    let answer: (saved: LeaveSaveAnswer) => void;
+
+    /** A page with unsaved work and a Save button, whose save ends when
+     * `answer` is called. */
+    function Work() {
+      const [work, set] = useState<string | null>("One thing");
+      const [runningSave, trackSave] = useRunningSave();
+      setWork = set;
+      return (
+        <LeaveGuardProvider>
+          <LeaveGuard
+            when={work !== null}
+            message={`${work} is not saved yet.`}
+            runningSave={runningSave}
+            onSave={onSave}
+          />
+          <button
+            onClick={() =>
+              void trackSave(
+                new Promise<LeaveSaveAnswer>((resolve) => (answer = resolve)),
+              )
+            }
+          >
+            Save
+          </button>
+        </LeaveGuardProvider>
+      );
+    }
+
+    function renderWork() {
+      onSave.mockReset().mockResolvedValue(true);
+      const router = createMemoryRouter(
+        [
+          { path: "/work", element: <Work /> },
+          { path: "/elsewhere", element: <p>Elsewhere</p> },
+          { path: "/third", element: <p>Third</p> },
+        ],
+        { initialEntries: ["/work"] },
+      );
+      render(<RouterProvider router={router} />);
+      return router;
+    }
+    const click = (name: string) =>
+      fireEvent.click(screen.getByRole("button", { name }));
+
+    it("lets a held move go when nothing is left to save", async () => {
+      const router = renderWork();
+      void router.navigate("/elsewhere");
+      await screen.findByRole("dialog");
+      act(() => setWork(null));
+
+      expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(onSave).not.toHaveBeenCalled();
+    });
+
+    it("goes with the running save, and sends nothing of its own", async () => {
+      const router = renderWork();
+      click("Save");
+      void router.navigate("/elsewhere");
+      const dialog = await screen.findByRole("dialog");
+      expect(screen.getByRole("button", { name: "Stay" })).toBeDisabled();
+      expect(dialog).toHaveFocus();
+      // The work can go a moment before the save answers.
+      act(() => setWork(null));
+      expect(dialog).toHaveTextContent("One thing is not saved yet.");
+      expect(router.state.location.pathname).toBe("/work");
+      answer(true);
+
+      expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+      expect(onSave).not.toHaveBeenCalled();
+    });
+
+    it("asks about what the running save left unsaved", async () => {
+      const router = renderWork();
+      click("Save");
+      void router.navigate("/elsewhere");
+      const dialog = await screen.findByRole("dialog");
+      act(() => setWork("Another thing"));
+      answer(true);
+
+      const stay = screen.getByRole("button", { name: "Stay" });
+      await waitFor(() => expect(stay).toBeEnabled());
+      expect(dialog).toHaveTextContent("Another thing is not saved yet.");
+      expect(stay).toHaveFocus();
+      expect(router.state.location.pathname).toBe("/work");
+      expect(onSave).not.toHaveBeenCalled();
+      click("Save and leave");
+      expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+      expect(onSave).toHaveBeenCalledTimes(1);
+    });
+
+    it("stays when the running save is refused, and asks again on the next move", async () => {
+      const router = renderWork();
+      const why = vi.fn();
+      click("Save");
+      void router.navigate("/elsewhere");
+      await screen.findByRole("dialog");
+      // Never drawn as a question to answer on its way out.
+      let answerable = false;
+      const observer = new MutationObserver(() => {
+        answerable ||= !!document.querySelector(
+          "[role=dialog] button:not([disabled])",
+        );
+      });
+      observer.observe(document.body, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+      answer(why);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      observer.disconnect();
+      expect(answerable).toBe(false);
+      await waitFor(() => expect(why).toHaveBeenCalledTimes(1));
+      expect(router.state.location.pathname).toBe("/work");
+
+      void router.navigate("/elsewhere");
+      await screen.findByRole("dialog");
+      expect(screen.getByRole("button", { name: "Stay" })).toBeEnabled();
+    });
+
+    it.each(["Save", "Save and leave"])(
+      "goes where the newest move leads once %s has ended",
+      async (save) => {
+        const router = renderWork();
+        onSave.mockImplementation(
+          () => new Promise((resolve) => (answer = resolve)),
+        );
+        if (save === "Save") click(save);
+        void router.navigate("/elsewhere");
+        await screen.findByRole("dialog");
+        if (save !== "Save") click(save);
+        await act(async () => router.navigate("/third"));
+        act(() => setWork(null));
+        answer(true);
+
+        expect(await screen.findByText("Third")).toBeInTheDocument();
+        expect(screen.queryByText("Elsewhere")).toBeNull();
+      },
+    );
+  });
+
+  describe("has the keyboard to itself (#973)", () => {
+    const tab = (shiftKey = false) =>
+      fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey });
+    const inFront = (name: string) =>
+      screen.getAllByRole("button", { name }).at(-1)!;
+    const question = (onStay = () => {}) => (
+      <LeaveDialog
+        message="Something is not saved yet."
+        onSave={() => {}}
+        onLeave={() => {}}
+        onStay={onStay}
+      />
+    );
+
+    it("over a question that was open already", () => {
+      const behind = vi.fn();
+      const front = vi.fn();
+      const view = render(<>{question(behind)}</>);
+      view.rerender(
+        <>
+          {question(behind)}
+          <div>{question(front)}</div>
+        </>,
+      );
+      expect(inFront("Stay")).toHaveFocus();
+      tab();
+      expect(inFront("Save and leave")).toHaveFocus();
+      tab(true);
+      expect(inFront("Stay")).toHaveFocus();
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      expect(front).toHaveBeenCalledTimes(1);
+      expect(behind).not.toHaveBeenCalled();
+    });
+
+    it("and keeps the app's shortcuts from acting behind it", () => {
+      const shortcut = vi.fn();
+      window.addEventListener("keydown", shortcut);
+      const view = render(question());
+      fireEvent.keyDown(document.activeElement!, { key: "k", ctrlKey: true });
+      expect(shortcut).not.toHaveBeenCalled();
+      view.unmount();
+      fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+      expect(shortcut).toHaveBeenCalledTimes(1);
+      window.removeEventListener("keydown", shortcut);
+    });
   });
 
   it("stays out of the way under a router that cannot hold a navigation", () => {
