@@ -6,12 +6,15 @@
 //! edit cannot drift apart. The rewriter of links to files has a looser scan of
 //! its own and shares the destination parser (`inline_destination`,
 //! `definition_destination`). `frontend/src/components/note-page/markdownLinks.ts` carries
-//! the same recognition for the renderer; the two have to change together.
+//! the same recognition for the renderer; the two have to change together. They
+//! differ where only a full parser can tell: a definition's line right under a
+//! paragraph, and a link in math, in HTML or in inline code that runs over a line
+//! end, are text on the page, which shows them as written, and are followed here.
 
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::cache::parse::parse_fence_marker;
+use crate::cache::prose::content_lines;
 
 use super::paths::{
     LinkForm, folder_distance, normalize_title, resolve_path_ladder, strip_md_extension,
@@ -44,45 +47,28 @@ pub(crate) enum MarkdownLink {
     Image { destination: LinkDestination },
 }
 
-/// Every Markdown link in `content` outside fenced code and inline code spans,
+/// Every Markdown link in `content` outside code blocks and inline code spans,
 /// in document order. Wikilinks are skipped, and of image syntax only the
-/// inline `![t](p)` form is recorded, as [`MarkdownLink::Image`].
+/// inline `![t](p)` form is recorded, as [`MarkdownLink::Image`]. A definition
+/// can sit in a quote, a callout or a list item (#970).
 pub(crate) fn scan_markdown_links(content: &str) -> Vec<MarkdownLink> {
     let mut links = Vec::new();
-    let mut fenced_marker: Option<(u8, usize)> = None;
-    let mut line_start = 0usize;
-    for raw in content.split_inclusive('\n') {
-        let offset = line_start;
-        line_start += raw.len();
-        let line = match raw.strip_suffix('\n') {
-            Some(line) => line.strip_suffix('\r').unwrap_or(line),
-            None => raw,
+    for line in content_lines(content) {
+        let Some(inner) = line.prose else {
+            continue;
         };
-        let trimmed = line.trim_start();
-        if let Some((marker, min_len)) = fenced_marker {
-            if let Some((close_marker, close_len)) = parse_fence_marker(trimmed)
-                && close_marker == marker
-                && close_len >= min_len
-            {
-                fenced_marker = None;
-            }
-            continue;
-        }
-        if let Some(marker) = parse_fence_marker(trimmed) {
-            fenced_marker = Some(marker);
-            continue;
-        }
-        if let Some((label, destination)) = parse_definition(line.as_bytes()) {
+        if let Some((label, destination)) = parse_definition(&line.text.as_bytes()[inner..]) {
+            let start = line.offset + inner;
             links.push(MarkdownLink::Definition {
                 label,
                 destination: LinkDestination {
-                    span: destination.span.start + offset..destination.span.end + offset,
+                    span: destination.span.start + start..destination.span.end + start,
                     angle: destination.angle,
                 },
             });
             continue;
         }
-        scan_inline(line, offset, &mut links);
+        scan_inline(line.text, line.offset, &mut links);
     }
     links
 }
@@ -451,15 +437,18 @@ pub(crate) fn percent_decode(raw: &str) -> String {
 }
 
 /// Encode a path for writing into a destination, escaping only what would
-/// break the link: whitespace, `%`, `#`, `?`, square brackets and parentheses in
-/// the plain form; `%`, `#`, `?` and angle brackets inside `<...>`. Accented and
-/// non-Latin letters stay readable.
+/// break the link: `%`, `#`, `?`, angle brackets and `|`, which ends a table
+/// cell, and in the plain form whitespace, square brackets and parentheses too.
+/// A colon is escaped in a path such as `Re: x/a.md`, which reads as an address
+/// otherwise.
+/// Accented and non-Latin letters stay readable.
 pub(crate) fn encode_link_path(path: &str, angle: bool) -> String {
     let mut out = String::with_capacity(path.len());
+    let reads_as_an_address = has_url_scheme(path);
     for c in path.chars() {
         let escape = match c {
-            '%' | '#' | '?' => true,
-            '<' | '>' => angle,
+            '%' | '#' | '?' | '|' | '<' | '>' => true,
+            ':' => reads_as_an_address,
             '[' | ']' | '(' | ')' => !angle,
             c if c.is_control() => true,
             c if c.is_whitespace() => !angle,
@@ -712,7 +701,8 @@ pub(crate) fn inline_destination(line: &str, start: usize) -> Option<LinkDestina
     bytes[after..].contains(&b')').then_some(destination)
 }
 
-/// The destination of `line` when it is a link definition.
+/// The destination of `line` when it is a link definition. `line` begins past
+/// the marks of the quote or list item it sits in.
 pub(crate) fn definition_destination(line: &str) -> Option<LinkDestination> {
     parse_definition(line.as_bytes()).map(|(_, destination)| destination)
 }
@@ -761,6 +751,22 @@ mod tests {
         assert!(destinations(content).is_empty());
     }
 
+    /// #970.
+    #[test]
+    fn a_definition_counts_behind_the_marks_of_a_quote_or_a_list_item() {
+        let content = "> [a] [b] [c] [d]\n>\n> [a]: A.md\n\n- [b]: B.md\n\n  1. x\n\n     [c]: C.md\n\n\
+                       > ```\n> [d]: D.md\n> [e](E.md)\n> ```\n\n    [d]: F.md\n";
+        assert_eq!(destinations(content), ["A.md", "B.md", "C.md"]);
+        let out = rewrite_note_links(content, |_| NoteLinkEdit::Retarget("New.md".into()));
+        assert_eq!(
+            out,
+            content
+                .replace("]: A.md", "]: New.md")
+                .replace("]: B.md", "]: New.md")
+                .replace("]: C.md", "]: New.md")
+        );
+    }
+
     #[test]
     fn an_unclosed_backtick_makes_the_rest_of_the_line_code_as_for_wikilinks() {
         assert_eq!(
@@ -807,6 +813,11 @@ mod tests {
         // A `?` would end the path to a file.
         assert_eq!(encode_link_path("why?.md", false), "why%3F.md");
         assert_eq!(percent_decode("why%3F.md"), "why?.md");
+        assert_eq!(
+            encode_link_path("a|b/<c>/10:30.md", false),
+            "a%7Cb/%3Cc%3E/10:30.md"
+        );
+        assert_eq!(encode_link_path("Re: x/a.md", true), "Re%3A x/a.md");
     }
 
     #[test]

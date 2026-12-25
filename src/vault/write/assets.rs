@@ -2,7 +2,8 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::cache::parse::{content_hash, for_non_code_line, parse_fence_marker};
+use crate::cache::parse::{content_hash, for_non_code_line};
+use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
     LinkDestination, decode_destination, definition_destination, encode_link_path,
     inline_destination, note_dir, percent_decode,
@@ -431,38 +432,23 @@ pub(super) fn transform_asset_references(
     new_target: impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
     let mut out = String::with_capacity(content.len());
-    let mut fenced_marker: Option<(u8, usize)> = None;
-    for line in content.split_inclusive('\n') {
-        let line_body = line.strip_suffix('\n').unwrap_or(line);
-        let line_body = line_body.strip_suffix('\r').unwrap_or(line_body);
-        let line_ending = &line[line_body.len()..];
-        let trimmed = line_body.trim_start();
-        if let Some((marker, min_len)) = fenced_marker {
-            if let Some((close_marker, close_len)) = parse_fence_marker(trimmed)
-                && close_marker == marker
-                && close_len >= min_len
-            {
-                fenced_marker = None;
-            }
-            out.push_str(line);
+    for line in content_lines(content) {
+        let Some(inner) = line.prose else {
+            out.push_str(line.text);
+            out.push_str(line.ending);
             continue;
-        }
-        if let Some(marker) = opens_a_fence(trimmed) {
-            fenced_marker = Some(marker);
-            out.push_str(line);
-            continue;
-        }
-        let (marks, inner) = line_body.split_at(after_container_marks(line_body));
-        let definition = definition_destination(inner)
-            .and_then(|destination| with_new_destination(inner, &destination, &new_target))
+        };
+        let (marks, text) = line.text.split_at(inner);
+        let definition = definition_destination(text)
+            .and_then(|destination| with_new_destination(text, &destination, &new_target))
             .map(|definition| format!("{marks}{definition}"));
         out.push_str(&definition.unwrap_or_else(|| {
-            transform_non_inline_code_segments(line_body, |before, plain| {
+            transform_non_inline_code_segments(line.text, |before, plain| {
                 let markdown_rewritten = transform_markdown_references(before, plain, &new_target);
                 transform_wiki_references(&markdown_rewritten, &new_target)
             })
         }));
-        out.push_str(line_ending);
+        out.push_str(line.ending);
     }
     out
 }
@@ -475,35 +461,6 @@ pub(super) fn visit_asset_references(content: &str, visit: impl FnMut(&FileRefer
     transform_asset_references(content, |reference| {
         (visit.borrow_mut())(reference).then_some(NewReference::Keep)
     });
-}
-
-/// The marker and length of the code fence `trimmed_line` opens. One that holds
-/// a backtick after its backticks is inline code instead.
-fn opens_a_fence(trimmed_line: &str) -> Option<(u8, usize)> {
-    parse_fence_marker(trimmed_line)
-        .filter(|&(marker, len)| marker != b'`' || !trimmed_line[len..].contains('`'))
-}
-
-/// Where the content of `line` begins, past the marks of the quotes, callouts
-/// and list items it sits in. `findMarkdownFilePaths` in the web app's
-/// `markdownLinks.ts` reads the same ones.
-fn after_container_marks(line: &str) -> usize {
-    let mut rest = line;
-    loop {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let bullet = match digits {
-            0 => rest.strip_prefix(['-', '*', '+']),
-            1..=9 => rest[digits..].strip_prefix(['.', ')']),
-            _ => None,
-        };
-        let inner = rest
-            .strip_prefix(|c: char| c == '>' || c.is_whitespace())
-            .or_else(|| bullet?.strip_prefix(char::is_whitespace));
-        match inner {
-            Some(inner) => rest = inner,
-            None => return line.len() - rest.len(),
-        }
-    }
 }
 
 /// `line` with `transform_plain` applied to what is not inline code. It is

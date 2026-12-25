@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use super::super::types::{WriteError, WriteOutcome};
+use super::super::asset_reach::AssetReach;
+use super::super::types::{MovedFile, WriteError, WriteOutcome};
 use super::super::undo::{DeleteUndo, RecentDeletes, undo_delete_note};
 use super::journaled::{TRIP, interrupted_at_every_step, trip_with_a_shared_picture};
-use super::{build, files_shown_by};
+use super::{build, delete_attachment, files_shown_by, move_attachment, move_or_rename_note};
 use crate::cache::parse::content_hash;
 use crate::vault::{ExcludeMatcher, VaultIndex, VaultScanConfig};
 
@@ -54,7 +55,62 @@ pub(super) fn delete(root: &Path, name: &str) -> DeleteUndo {
 }
 
 pub(super) fn undo(root: &Path, record: &DeleteUndo) -> Result<WriteOutcome, WriteError> {
-    undo_delete_note(root, &build(root), record, None)
+    undo_delete_note(root, &build(root), record, None).map(|(outcome, _)| outcome)
+}
+
+/// The deletes a Vault remembers, told what each write did as the mutation core
+/// tells them.
+struct Deletes<'a> {
+    root: &'a Path,
+    recent: RecentDeletes,
+}
+
+impl<'a> Deletes<'a> {
+    fn of(root: &'a Path) -> Self {
+        Self {
+            root,
+            recent: RecentDeletes::default(),
+        }
+    }
+
+    fn after(&self, moved: &[MovedFile]) {
+        self.recent.follow_moves(moved);
+    }
+
+    fn delete(&self, name: &str) {
+        let index = build(self.root);
+        let entry = index.resolve_wikilink(name).expect("note");
+        let hash = content_hash(&fs::read_to_string(&entry.path).expect("read note"));
+        let (outcome, record) =
+            super::super::delete_note(self.root, &index, entry, &hash, None).expect("delete");
+        self.recent.remember(record);
+        self.after(&outcome.moved_files);
+    }
+
+    /// Undo the delete of `note`, a path without `.md`, and answer its warnings.
+    fn undo(&self, note: &str) -> Vec<String> {
+        let trashed = format!(".hatchdoor-trash/{note}");
+        let record = self.recent.find(&trashed).expect("remembered");
+        let (outcome, undone) =
+            undo_delete_note(self.root, &build(self.root), &record, None).expect("undo");
+        self.recent.mark_undone(&trashed, undone);
+        self.after(&outcome.moved_files);
+        outcome.quality_warnings
+    }
+
+    fn move_note(&self, name: &str, target: &str) {
+        let index = build(self.root);
+        let entry = index.resolve_wikilink(name).expect("note");
+        let hash = content_hash(&fs::read_to_string(&entry.path).expect("read note"));
+        let outcome =
+            move_or_rename_note(self.root, &index, entry, target, &hash).expect("move note");
+        self.after(&outcome.moved_files);
+    }
+
+    fn move_file(&self, from: &str, to: &str) {
+        let outcome = move_attachment(self.root, &build(self.root), from, to).expect("move file");
+        self.after(&outcome.moved_files);
+    }
 }
 
 fn trip_vault() -> TempDir {
@@ -397,17 +453,13 @@ fn a_note_deleted_after_another_still_shows_the_picture_both_had() {
         let second = format!("{folder}/Second.md");
         write(root, &second, format!("# Second\n{shows}\n"));
         let before = files(root);
-        let deletes = RecentDeletes::default();
-        deletes.remember(delete(root, "Trip"));
+        let deletes = Deletes::of(root);
+        deletes.delete("Trip");
         assert!(read(root, &second).contains(".hatchdoor-trash/Trips/photo.png"));
-        deletes.remember(delete(root, "Second"));
+        deletes.delete("Second");
 
-        for trashed in ["Trips/Trip", second.trim_end_matches(".md")] {
-            let trashed = format!(".hatchdoor-trash/{trashed}");
-            let record = deletes.find(&trashed).expect("remembered");
-            let outcome = undo(root, &record).expect("undo");
-            assert_eq!(outcome.quality_warnings, Vec::<String>::new());
-            deletes.mark_undone(&trashed);
+        for note in ["Trips/Trip", second.trim_end_matches(".md")] {
+            assert_eq!(deletes.undo(note), Vec::<String>::new());
         }
 
         assert_eq!(files(root), before);
@@ -442,7 +494,7 @@ fn undo_answers_the_notes_own_slug_where_the_trash_is_indexed() {
         .expect("index with the trash");
     assert!(index.find_by_slug("plan").is_some(), "the trash is indexed");
 
-    let outcome = undo_delete_note(root, &index, &record, None).expect("undo");
+    let (outcome, _) = undo_delete_note(root, &index, &record, None).expect("undo");
 
     assert_eq!(outcome.slug.as_deref(), Some("plan"));
 }
@@ -460,4 +512,248 @@ fn a_delete_given_its_hash_with_spaces_around_it_can_be_undone() {
     undo(root, &record).expect("undo");
 
     assert_eq!(read(root, "Plan.md"), "# Plan\n");
+}
+
+/// Every way a note names a picture kept beside it, and one it reaches from
+/// another folder.
+const BESIDE: &str = "![](pic.png) ![[pic.png|200]] ![](/a/pic.png) ![[a/pic.png]] ![](<./pic.png>)\n\n\
+                      > [p]: pic.png\n";
+const ELSEWHERE: &str = "![[pic.png]] ![](/a/pic.png) ![[a/pic.png|200]] ![](../a/pic.png \"t\")\n";
+
+/// `A` owns `a/pic.png`, and the note at `second` shows it too.
+fn picture_of_two(second: &str, shows: &str) -> TempDir {
+    let tmp = TempDir::new().expect("tempdir");
+    write(tmp.path(), "a/A.md", "![[pic.png]]\n");
+    write(tmp.path(), "a/pic.png", "the picture");
+    write(tmp.path(), second, shows);
+    tmp
+}
+
+/// #970: the picture came back through another undo and moved on before this
+/// one.
+#[test]
+fn an_undone_note_shows_a_returned_picture_where_it_has_moved_to() {
+    type Moves = fn(&Deletes<'_>);
+    let ways: [(&str, Moves); 5] = [
+        ("c/pic.png", |deletes| deletes.move_note("A", "c/A.md")),
+        ("d/pic.png", |deletes| {
+            deletes.move_file("a/pic.png", "d/pic.png")
+        }),
+        ("a/new name.png", |deletes| {
+            deletes.move_file("a/pic.png", "a/new name.png")
+        }),
+        ("d#/e/last.png", |deletes| {
+            deletes.move_note("A", "c/A.md");
+            deletes.move_file("c/pic.png", "d#/e/last.png");
+        }),
+        ("a/pic.png", |deletes| {
+            deletes.move_file("a/pic.png", "d/pic.png");
+            deletes.move_file("d/pic.png", "a/pic.png");
+        }),
+    ];
+    for (second, shows) in [("a/B.md", BESIDE), ("b/B.md", ELSEWHERE)] {
+        for (now, moves) in ways {
+            let tmp = picture_of_two(second, shows);
+            let root = tmp.path();
+            let deletes = Deletes::of(root);
+            deletes.delete("A");
+            deletes.delete("B");
+            assert_eq!(deletes.undo("a/A"), Vec::<String>::new());
+            moves(&deletes);
+
+            let warnings = deletes.undo(second.trim_end_matches(".md"));
+
+            let text = read(root, second);
+            assert_eq!(warnings, Vec::<String>::new(), "{now}: {text}");
+            assert!(!text.contains("trash"), "{now}: {text}");
+            let index = build(root);
+            let folder = second.split_once('/').expect("folder").0;
+            let mut shown = AssetReach::new(root, &index, &[]).files_referenced_in(&text, folder);
+            shown.dedup();
+            assert_eq!(shown, [now], "{text}");
+            if now == "a/pic.png" {
+                assert_eq!(text, shows);
+            }
+        }
+    }
+}
+
+/// The same holds for a picture that was never in the trash.
+#[test]
+fn an_undone_note_follows_any_file_that_moved_while_it_was_in_the_trash() {
+    let tmp = picture_of_two("b/B.md", ELSEWHERE);
+    let root = tmp.path();
+    let deletes = Deletes::of(root);
+    deletes.delete("B");
+    deletes.move_file("a/pic.png", "a/other.png");
+
+    assert_eq!(deletes.undo("b/B"), Vec::<String>::new());
+
+    assert_eq!(
+        read(root, "b/B.md"),
+        "![[other.png]] ![](/a/other.png) ![[a/other.png|200]] ![](../a/other.png \"t\")\n"
+    );
+}
+
+#[test]
+fn an_undo_warns_when_a_file_its_note_shows_is_gone() {
+    for shows in ["![](pic.png)\n", "![[a/pic.png]] and [[pic.pdf]]\n"] {
+        let tmp = picture_of_two("a/B.md", shows);
+        let root = tmp.path();
+        let deletes = Deletes::of(root);
+        deletes.delete("A");
+        deletes.delete("B");
+        deletes.undo("a/A");
+        // Renamed outside Hatchdoor.
+        fs::rename(root.join("a/pic.png"), root.join("a/elsewhere.png")).expect("rename");
+
+        assert_eq!(
+            deletes.undo("a/B"),
+            ["'a/B' is back, but a link in it leads nowhere: 'a/pic.png' is gone."]
+        );
+        assert_eq!(read(root, "a/B.md"), shows, "the text it had");
+    }
+}
+
+/// A move outside Hatchdoor that a name alone still survives is no loss.
+#[test]
+fn an_undo_does_not_warn_about_a_name_that_still_finds_its_picture() {
+    let tmp = picture_of_two("b/B.md", "![[pic.png]]\n");
+    let root = tmp.path();
+    let deletes = Deletes::of(root);
+    deletes.delete("B");
+    fs::create_dir(root.join("z")).expect("folder");
+    fs::rename(root.join("a/pic.png"), root.join("z/pic.png")).expect("move");
+
+    assert_eq!(deletes.undo("b/B"), Vec::<String>::new());
+    assert_eq!(read(root, "b/B.md"), "![[pic.png]]\n");
+}
+
+#[test]
+fn an_undone_note_still_shows_a_picture_that_went_to_the_trash_on_its_own() {
+    let tmp = picture_of_two("b/B.md", "![[pic.png]]\n");
+    let root = tmp.path();
+    let deletes = Deletes::of(root);
+    deletes.delete("B");
+    let outcome = delete_attachment(root, &build(root), "a/pic.png").expect("delete file");
+    deletes.after(&outcome.moved_files);
+
+    assert_eq!(deletes.undo("b/B"), Vec::<String>::new());
+    assert_eq!(read(root, "b/B.md"), "![[../.hatchdoor-trash/a/pic.png]]\n");
+}
+
+#[test]
+fn undoing_two_deletes_in_either_order_restores_every_file_byte_for_byte() {
+    for (second, shows) in [("a/B.md", BESIDE), ("b/B.md", ELSEWHERE)] {
+        for deleted in [["A", "B"], ["B", "A"]] {
+            for undone in [["A", "B"], ["B", "A"]] {
+                let tmp = picture_of_two(second, shows);
+                let root = tmp.path();
+                let before = files(root);
+                let deletes = Deletes::of(root);
+                for note in deleted {
+                    deletes.delete(note);
+                }
+                for note in undone {
+                    let path = if note == "A" {
+                        "a/A"
+                    } else {
+                        second.trim_end_matches(".md")
+                    };
+                    assert_eq!(deletes.undo(path), Vec::<String>::new());
+                }
+                assert_eq!(
+                    files(root),
+                    before,
+                    "{second}: deleted {deleted:?}, undone {undone:?}"
+                );
+            }
+        }
+    }
+}
+
+/// `A`, `B` and `C` each own a picture that two other notes show: `S` from the
+/// same folder, which no wikilink can name, and `T` from outside it.
+fn three_pictures_shown_by_all() -> TempDir {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("C#")).expect("folder");
+    fs::create_dir_all(root.join("t")).expect("folder");
+    for name in ["A", "B", "C"] {
+        let picture = name.to_lowercase();
+        fs::write(root.join(format!("C#/{picture}.png")), name).expect("picture");
+        fs::write(
+            root.join(format!("C#/{name}.md")),
+            format!("![[{picture}.png]]\n"),
+        )
+        .expect("note");
+    }
+    let shared = "![[a.png|200]] ![[b.png]] ![](/C%23/c.png)\n";
+    fs::write(root.join("C#/S.md"), shared).expect("note");
+    fs::write(root.join("t/T.md"), shared).expect("note");
+    tmp
+}
+
+#[test]
+fn undoing_deletes_in_any_order_restores_a_note_they_all_repointed() {
+    fn orders(items: &[&'static str]) -> Vec<Vec<&'static str>> {
+        if items.is_empty() {
+            return vec![Vec::new()];
+        }
+        let mut all = Vec::new();
+        for (at, first) in items.iter().enumerate() {
+            let mut rest = items.to_vec();
+            rest.remove(at);
+            for mut order in orders(&rest) {
+                order.insert(0, first);
+                all.push(order);
+            }
+        }
+        all
+    }
+
+    for deletable in [["A", "B", "C"], ["A", "B", "S"], ["A", "S", "T"]] {
+        for deleted in orders(&deletable) {
+            for undone in orders(&deletable) {
+                let tmp = three_pictures_shown_by_all();
+                let root = tmp.path();
+                let before = files(root);
+                let deletes = Deletes::of(root);
+                for note in &deleted {
+                    deletes.delete(note);
+                }
+                for note in &undone {
+                    let folder = if *note == "T" { "t" } else { "C#" };
+                    deletes.undo(&format!("{folder}/{note}"));
+                }
+                assert_eq!(
+                    files(root),
+                    before,
+                    "deleted {deleted:?}, undone {undone:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_delete_between_two_undos_leaves_every_note_its_own_text() {
+    for steps in [
+        ["-S", "-B", "-C", "+S", "-S", "+B", "+S", "+C"],
+        ["-S", "-A", "-B", "+S", "-C", "+A", "+C", "+B"],
+    ] {
+        let tmp = three_pictures_shown_by_all();
+        let root = tmp.path();
+        let before = files(root);
+        let deletes = Deletes::of(root);
+        for step in steps {
+            let (undo, note) = (step.starts_with('+'), &step[1..]);
+            if undo {
+                deletes.undo(&format!("C#/{note}"));
+            } else {
+                deletes.delete(note);
+            }
+        }
+        assert_eq!(files(root), before, "{steps:?}");
+    }
 }

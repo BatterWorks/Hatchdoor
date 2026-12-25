@@ -905,3 +905,99 @@ fn one_file_can_be_moved_renamed_and_deleted_in_turn_without_losing_a_reference(
     delete_attachment(root, &build(root), "c/d/new (2) pic.png").expect("delete");
     expect_shown("delete");
 }
+
+/// #970: a definition counts wherever its line sits, and in code it is text.
+#[test]
+fn a_definition_in_a_quote_a_callout_or_a_list_item_is_followed() {
+    let shows = "> [x][a]\n>\n> [a]: pic.png \"t\"\n\n- [b]: pic.png\n- item\n\n  [c]: <pic.png>\n\
+                 \t[d]: pic.png\n1. > [!note] y\n   >\n   >   [e]: pic.png\r\n\n\
+                 > ```\n> [f]: pic.png\n> ![[pic.png]] ![](pic.png)\n> ```\n\n\
+                 - x\n\n      [g]: pic.png\n\ntext\n\n    [h]: pic.png\n\t![](pic.png)\n";
+    let tmp = vault(&[("q/pic.png", "the picture"), ("q/Quote.md", shows)]);
+    let root = tmp.path();
+
+    move_note(root, "quote", "r/s/Quote.md").expect("move the note");
+    assert_eq!(read(root, "r/s/pic.png"), "the picture", "it travels");
+    assert_eq!(read(root, "r/s/Quote.md"), shows);
+
+    move_attachment(root, &build(root), "r/s/pic.png", "q2/renamed.png").expect("move");
+    let (prose, code) = shows.split_at(shows.find("> ```").expect("code"));
+    let followed = format!("{}{code}", prose.replace("pic.png", "renamed.png"));
+    assert_eq!(read(root, "r/s/Quote.md"), followed, "a name stays a name");
+
+    write(root, "r/Path.md", "> [a]: ../q2/renamed.png\n");
+    move_attachment(root, &build(root), "q2/renamed.png", "q3/pic.png").expect("move");
+    assert_eq!(read(root, "r/Path.md"), "> [a]: ../q3/pic.png\n");
+}
+
+/// #970: `C#` in a path ends it for a reader of wikilinks, as each other
+/// character here does.
+#[test]
+fn a_file_no_wikilink_can_reach_is_named_by_a_markdown_link() {
+    for (folder, encoded) in [
+        ("C#", "C%23"),
+        ("why?", "why%3F"),
+        ("a|b", "a%7Cb"),
+        ("[old]", "%5Bold%5D"),
+    ] {
+        let shows = "![[pic.png]] ![[pic.png|200]] [[doc.pdf#page=3]] ![[doc.pdf#page=3|the plan]] \
+                     [[b.canvas]] ![[b.canvas]]\n\n| ![[pic.png\\|a_b]] |\n";
+        let owner = format!("{folder}/Owner.md");
+        let second = format!("{folder}/Second.md");
+        let tmp = vault(&[
+            (&owner, "![[pic.png]] [[doc.pdf]] [[b.canvas]]\n"),
+            (&second, shows),
+            (&format!("{folder}/pic.png"), "the picture"),
+            (&format!("{folder}/doc.pdf"), "the document"),
+            (&format!("{folder}/b.canvas"), "{}"),
+        ]);
+        let root = tmp.path();
+        let before = files(root);
+        let named = |up: &str, trash: &str| {
+            let to = |file: &str| format!("{up}{trash}{encoded}/{file}");
+            format!(
+                "![pic\\.png]({pic}) ![200]({pic}) [doc\\.pdf\\#page=3]({doc}#page=3) \
+                 ![the plan]({doc}#page=3) [b\\.canvas]({canvas}) ![b\\.canvas]({canvas})\n\n\
+                 | ![a\\_b]({pic}) |\n",
+                pic = to("pic.png"),
+                doc = to("doc.pdf"),
+                canvas = to("b.canvas"),
+            )
+        };
+
+        let record = delete(root, "Owner");
+        assert_eq!(read(root, &second), named("../", ".hatchdoor-trash/"));
+        undo(root, &record).expect("undo");
+        assert_eq!(files(root), before, "{folder}: every byte is back");
+
+        let record = delete(root, "Owner");
+        move_note(root, "second", "x/y/Second.md").expect("move");
+        assert_eq!(
+            read(root, "x/y/Second.md"),
+            named("../../", ".hatchdoor-trash/")
+        );
+        undo(root, &record).expect("undo");
+        assert_eq!(read(root, "x/y/Second.md"), named("../../", ""));
+    }
+}
+
+/// White space at either end of a wikilink's path is dropped, and a colon can
+/// make a Markdown path look like an address.
+#[test]
+fn a_path_that_would_read_as_something_else_is_written_so_that_it_does_not() {
+    let tmp = vault(&[
+        (" in/one.png", "one"),
+        ("in/two.png", "two"),
+        ("z/one.png", "a namesake"),
+        ("Shows.md", "![[one.png]] ![](in/two.png)\n"),
+    ]);
+    let root = tmp.path();
+
+    move_attachment(root, &build(root), "in/two.png", "Re: x/two.png").expect("move");
+    move_attachment(root, &build(root), "z/one.png", "one.png").expect("move");
+
+    assert_eq!(
+        read(root, "Shows.md"),
+        "![[/ in/one.png]] ![](Re%3A%20x/two.png)\n"
+    );
+}

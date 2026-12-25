@@ -39,6 +39,51 @@ describe("findMarkdownNoteLinks (ADR-28)", () => {
     expect(rawPaths(markdown)).toEqual([]);
   });
 
+  it("finds a definition behind the marks of a quote or a list item (#970)", () => {
+    const markdown = [
+      "> [a]: A.md",
+      "",
+      "> [!note]",
+      ">",
+      "> [b]: <B 2.md>",
+      "",
+      "- [c]: C.md",
+      "",
+      "  [d]: D.md",
+      "",
+      "1. > [e]: E.md",
+    ].join("\n");
+    expect(rawPaths(markdown)).toEqual([
+      "A.md",
+      "B 2.md",
+      "C.md",
+      "D.md",
+      "E.md",
+    ]);
+    const [first] = findMarkdownNoteLinks(markdown);
+    expect(markdown.slice(first.start, first.end)).toBe("A.md");
+  });
+
+  it("counts past a byte order mark (#970)", () => {
+    const markdown = "\uFEFFSee [a].\n\n[a]: A.md";
+    const [link] = findMarkdownNoteLinks(markdown);
+    expect(markdown.slice(link.start, link.end)).toBe("A.md");
+  });
+
+  it("takes no definition from a code block or a paragraph (#970)", () => {
+    const markdown = [
+      "> ```",
+      "> [a]: A.md",
+      "> ```",
+      "",
+      "    [b]: B.md",
+      "",
+      "Text",
+      "[c]: C.md",
+    ].join("\n");
+    expect(rawPaths(markdown)).toEqual([]);
+  });
+
   it("treats the rest of a line after an unclosed backtick as code", () => {
     expect(rawPaths("[a](A.md) ` [b](B.md)\n[c](C.md)")).toEqual([
       "A.md",

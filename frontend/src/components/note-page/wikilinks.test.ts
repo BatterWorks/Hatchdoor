@@ -117,7 +117,7 @@ describe("rewriteWikilinks line counts", () => {
   it("preserves line count when a note contains a dangling open bracket", () => {
     const input = "TODO link to [[\n\nAnother paragraph with [[Real Note]].";
 
-    const output = rewriteWikilinks(VAULT_ID, input, "Home.md", new Map());
+    const output = rewriteWikilinks(VAULT_ID, input, new Map());
 
     expect(output.split("\n")).toHaveLength(input.split("\n").length);
   });
@@ -125,13 +125,13 @@ describe("rewriteWikilinks line counts", () => {
   it("leaves a wikilink split across lines as literal text", () => {
     const input = "See [[Real\nNote]] there.";
 
-    expect(rewriteWikilinks(VAULT_ID, input, "Home.md", new Map())).toBe(input);
+    expect(rewriteWikilinks(VAULT_ID, input, new Map())).toBe(input);
   });
 
   it("preserves line count when an embed target spans lines", () => {
     const input = "![[Attachments/a\nb.png]]\n\nAfter.";
 
-    const output = rewriteWikilinks(VAULT_ID, input, "Home.md", new Map());
+    const output = rewriteWikilinks(VAULT_ID, input, new Map());
 
     expect(output.split("\n")).toHaveLength(input.split("\n").length);
   });
@@ -141,101 +141,100 @@ describe("rewriteWikilinks line counts", () => {
       ["Real Note", { slug: "real-note", archived: false }],
     ]);
 
-    expect(
-      rewriteWikilinks(VAULT_ID, "See [[Real Note]].", "Home.md", resolved),
-    ).toBe("See [Real Note](/v/vault-1/n/real-note).");
+    expect(rewriteWikilinks(VAULT_ID, "See [[Real Note]].", resolved)).toBe(
+      "See [Real Note](/v/vault-1/n/real-note).",
+    );
   });
 });
 
-describe("rewriteWikilinks asset resolution", () => {
-  // Obsidian's default link format writes a bare filename and resolves it by
-  // searching the vault, so a note that is not a sibling of the attachment
-  // rendered a broken embed before the server started resolving these (#158).
-  it("uses the server-resolved path for a bare embed target", () => {
-    const assets = new Map([
-      ["Some document.pdf", "98_Attachments/Some document.pdf"],
-    ]);
+describe("rewriteWikilinks with files", () => {
+  // The address holds the web token, so it never enters the text (#970): the
+  // renderer finds it from the path once the Markdown is parsed.
+  const files = (markdown: string, assets: [string, string | null][] = []) =>
+    rewriteWikilinks(VAULT_ID, markdown, new Map(), new Map(assets));
 
+  it("names an embedded picture or PDF by its path", () => {
     expect(
-      rewriteWikilinks(
-        VAULT_ID,
-        "![[Some document.pdf]]",
-        "97_Notes/Some note.md",
-        new Map(),
-        assets,
-      ),
-    ).toBe(
-      "![Some document\\.pdf](/api/v1/vaults/vault-1/assets/98_Attachments/Some%20document.pdf)",
-    );
+      files("![[Some document.pdf]] ![[a/shot.png|200]]", [
+        ["Some document.pdf", "98_Attachments/Some document.pdf"],
+        ["a/shot.png", null],
+      ]),
+    ).toBe("![Some document\\.pdf](Some%20document.pdf) ![200](a/shot.png)");
   });
 
-  it("uses the server-resolved path for a bare PDF wikilink", () => {
-    const assets = new Map([["Plan.pdf", "98_Attachments/Plan.pdf"]]);
-
-    expect(
-      rewriteWikilinks(
-        VAULT_ID,
-        "[[Plan.pdf]]",
-        "97_Notes/Some note.md",
-        new Map(),
-        assets,
-      ),
-    ).toBe(
-      "[Plan\\.pdf](/api/v1/vaults/vault-1/assets/98_Attachments/Plan.pdf)",
-    );
+  it("names a linked PDF by its path and keeps its page", () => {
+    expect(files("[[Plan.pdf#page=3]]")).toBe("[Plan\\.pdf](Plan.pdf#page=3)");
   });
 
   // #579, ADR-53: a canvas is not drawn, so linked or embedded it is a link
   // to the file, which the asset route sends as a download.
   it("turns a canvas link and a canvas embed into a link to the file", () => {
-    const assets = new Map([["Plan.canvas", "Boards/Plan.canvas"]]);
-
     expect(
-      rewriteWikilinks(
-        VAULT_ID,
-        "[[Plan.canvas]] and ![[Plan.canvas|the board]]",
-        "Notes/Some note.md",
-        new Map(),
-        assets,
-      ),
-    ).toBe(
-      "[Plan\\.canvas](/api/v1/vaults/vault-1/assets/Boards/Plan.canvas) and [the board](/api/v1/vaults/vault-1/assets/Boards/Plan.canvas)",
+      files("[[Plan.canvas]] and ![[Plan.canvas|the board]]", [
+        ["Plan.canvas", "Boards/Plan.canvas"],
+      ]),
+    ).toBe("[Plan\\.canvas](Plan.canvas) and [the board](Plan.canvas)");
+  });
+
+  it("encodes what would break the Markdown link", () => {
+    expect(files("![[a (1)/100% <x>.png]]")).toBe(
+      "![a \\(1\\)/100% <x>\\.png](a%20%281%29/100%25%20%3Cx%3E.png)",
+    );
+  });
+});
+
+describe("rewriteWikilinks and code (#970)", () => {
+  const resolved = new Map([["Note", { slug: "note", archived: false }]]);
+  const links = new Map([["a.md", { slug: "a", archived: false }]]);
+  const rewrite = (markdown: string) =>
+    rewriteWikilinks(VAULT_ID, markdown, resolved, new Map(), links);
+
+  it.each([
+    ["a fence", "```\n![[p.png]] [[Note]] [x](a.md)\n```"],
+    ["a tilde fence holding backticks", "~~~\n```\n[[Note]]\n~~~"],
+    ["an unclosed fence", "```\n[[Note]]"],
+    ["an indented block", "Text\n\n    ![[p.png]] [x](a.md)"],
+    ["a fence in a quote", "> ```\n> ![[p.png]]\n> ```"],
+    ["a fence in a callout", "> [!note] T\n> ```\n> ![[p.png]]\n> ```"],
+    ["a fence in a list item", "- a\n\n  ```\n  ![[p.png]]\n  ```"],
+    ["inline code", "`![[p.png]]` and ``[[Note]] ` ``"],
+    ["inline code over two lines", "`a\n![[p.png]] [x](a.md)`"],
+    ["a definition in a fence", "> ```\n> [d]: a.md\n> ```"],
+    ["math", "$$\n[[Note]]\n$$\n\n$[[Note]]$"],
+    ["an HTML block", "<div>\n![[p.png]]\n</div>"],
+  ])("leaves %s as written", (_name, markdown) => {
+    expect(rewrite(markdown)).toBe(markdown);
+  });
+
+  it("still rewrites around it", () => {
+    expect(rewrite("`[[Note]]` [[Note]]\n\n    [[Note]]\n\n[[Note]]")).toBe(
+      "`[[Note]]` [Note](/v/vault-1/n/note)\n\n    [[Note]]\n\n[Note](/v/vault-1/n/note)",
+    );
+    // Indented, but it carries the paragraph on.
+    expect(rewrite("Text\n    [[Note]]")).toBe(
+      "Text\n    [Note](/v/vault-1/n/note)",
+    );
+    // A backtick with no partner opens nothing.
+    expect(rewrite("a ` b [[Note]]")).toBe("a ` b [Note](/v/vault-1/n/note)");
+  });
+
+  it("keeps a link's own pipe from ending a table cell", () => {
+    expect(rewrite("| a |\n| - |\n| `[[Note|x]]` |")).toBe(
+      "| a |\n| - |\n| `[[Note\\|x]]` |",
     );
   });
 
-  it("keeps the anchor suffix when the target resolves", () => {
-    const assets = new Map([["Plan.pdf", "98_Attachments/Plan.pdf"]]);
-
-    expect(
-      rewriteWikilinks(
-        VAULT_ID,
-        "![[Plan.pdf#page=3]]",
-        "97_Notes/Some note.md",
-        new Map(),
-        assets,
-      ),
-    ).toBe(
-      "![Plan\\.pdf](/api/v1/vaults/vault-1/assets/98_Attachments/Plan.pdf#page=3)",
+  it("routes a note link in a definition behind a quote's or a list's marks", () => {
+    expect(rewrite("> [d]: a.md\n\n- [e]: <a.md>")).toBe(
+      "> [d]: /v/vault-1/n/a\n\n- [e]: /v/vault-1/n/a",
     );
-  });
-
-  it("falls back to the note-relative path when nothing resolved", () => {
-    expect(
-      rewriteWikilinks(
-        VAULT_ID,
-        "![[shot.png]]",
-        "97_Notes/Some note.md",
-        new Map(),
-        new Map([["shot.png", null]]),
-      ),
-    ).toBe("![shot\\.png](/api/v1/vaults/vault-1/assets/97_Notes/shot.png)");
   });
 });
 
 describe("rewriteWikilinks with block links (#578)", () => {
   const other = { slug: "other-note", archived: false };
   const link = (markdown: string, target: string) =>
-    rewriteWikilinks(VAULT_ID, markdown, "Home.md", new Map([[target, other]]));
+    rewriteWikilinks(VAULT_ID, markdown, new Map([[target, other]]));
 
   it("points a block link at the block's anchor", () => {
     expect(link("[[Other note#^abc]]", "Other note#^abc")).toBe(
@@ -266,14 +265,7 @@ describe("rewriteWikilinks with note embeds (#573, #699)", () => {
     markdown: string,
     notes: [string, { slug: string; archived: boolean } | null][],
     assets: [string, string | null][] = [],
-  ) =>
-    rewriteWikilinks(
-      VAULT_ID,
-      markdown,
-      "Home.md",
-      new Map(notes),
-      new Map(assets),
-    );
+  ) => rewriteWikilinks(VAULT_ID, markdown, new Map(notes), new Map(assets));
 
   it("marks an embedded note for the renderer to draw, not an image (#699)", () => {
     const output = embed("![[Other note]]", [["Other note", other]]);
@@ -339,7 +331,7 @@ describe("rewriteWikilinks with note embeds (#573, #699)", () => {
     );
   });
 
-  it("keeps image and PDF embeds as they were", () => {
+  it("keeps image and PDF embeds as files", () => {
     expect(
       embed(
         "![[picture.png]] ![[report.pdf]]",
@@ -352,13 +344,11 @@ describe("rewriteWikilinks with note embeds (#573, #699)", () => {
           ["report.pdf", "Attachments/report.pdf"],
         ],
       ),
-    ).toBe(
-      "![picture\\.png](/api/v1/vaults/vault-1/assets/Attachments/picture.png) ![report\\.pdf](/api/v1/vaults/vault-1/assets/Attachments/report.pdf)",
-    );
-    // A file name nothing resolved keeps the note-relative reading.
+    ).toBe("![picture\\.png](picture.png) ![report\\.pdf](report.pdf)");
+    // So does a file name nothing resolved.
     expect(
       embed("![[shot.png]]", [["shot.png", null]], [["shot.png", null]]),
-    ).toBe("![shot\\.png](/api/v1/vaults/vault-1/assets/shot.png)");
+    ).toBe("![shot\\.png](shot.png)");
   });
 });
 
@@ -372,26 +362,22 @@ describe("rewriteWikilinks with an escaped alias pipe", () => {
       rewriteWikilinks(
         VAULT_ID,
         "| 443 | [[Host - BatterGate\\|battergate]] |",
-        "Home.md",
         resolved,
       ),
     ).toBe("| 443 | [battergate](/v/vault-1/n/host-battergate) |");
   });
 
-  it("resolves an escaped embed's asset and labels it with the size suffix", () => {
+  it("names an escaped embed's file and labels it with the size suffix", () => {
     const assets = new Map([["image.png", "98_Attachments/image.png"]]);
 
     expect(
       rewriteWikilinks(
         VAULT_ID,
         "| pic | ![[image.png\\|200]] |",
-        "97_Notes/Some note.md",
         new Map(),
         assets,
       ),
-    ).toBe(
-      "| pic | ![200](/api/v1/vaults/vault-1/assets/98_Attachments/image.png) |",
-    );
+    ).toBe("| pic | ![200](image.png) |");
   });
 });
 
@@ -410,14 +396,7 @@ describe("rewriteWikilinks with Markdown note links (ADR-28)", () => {
   ]);
 
   function rewrite(markdown: string): string {
-    return rewriteWikilinks(
-      VAULT_ID,
-      markdown,
-      "00-inbox/Home",
-      new Map(),
-      new Map(),
-      resolved,
-    );
+    return rewriteWikilinks(VAULT_ID, markdown, new Map(), new Map(), resolved);
   }
 
   it("routes a resolved link in-app and keeps its text and title", () => {
@@ -483,8 +462,8 @@ describe("rewriteWikilinks with Markdown paths to files", () => {
       ["c.png", "Attachments/c.png"],
       ["c.pdf", "Attachments/c.pdf"],
     ]);
-    expect(
-      rewriteWikilinks(VAULT_ID, markdown, "Home.md", new Map(), assets),
-    ).toBe(markdown);
+    expect(rewriteWikilinks(VAULT_ID, markdown, new Map(), assets)).toBe(
+      markdown,
+    );
   });
 });

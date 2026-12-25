@@ -18,7 +18,7 @@ use super::paths::{
     unique_trash_relative_path,
 };
 use super::rewrites::{MovedTo, backlink_rewrite_plan, merge_rewrites, refuse_unrewritable};
-use super::types::{AssetMove, MutationPhase, TextRewrite, WriteError, WriteOutcome};
+use super::types::{AssetMove, MutationPhase, TextRewrite, WriteError, WriteOutcome, moved_files};
 use super::undo::{DeleteUndo, trashed_note_path};
 use crate::cache::parse::frontmatter_span;
 
@@ -296,6 +296,7 @@ pub fn create_note(
         quality_warnings: prepared.warnings,
         rewritten_notes: 0,
         moved_assets: 0,
+        moved_files: Vec::new(),
         trashed_path: None,
         affected_paths: vec![path.clone()],
     })
@@ -351,6 +352,7 @@ pub fn update_note(
         quality_warnings: prepared.warnings,
         rewritten_notes: 0,
         moved_assets: 0,
+        moved_files: Vec::new(),
         trashed_path: None,
         affected_paths: vec![entry.path.clone()],
     })
@@ -454,6 +456,7 @@ pub fn update_note_frontmatter(
         quality_warnings: warnings,
         rewritten_notes: 0,
         moved_assets: 0,
+        moved_files: Vec::new(),
         trashed_path: None,
         affected_paths: vec![entry.path.clone()],
     })
@@ -488,6 +491,7 @@ pub fn append_note(
         quality_warnings: warnings,
         rewritten_notes: 0,
         moved_assets: 0,
+        moved_files: Vec::new(),
         trashed_path: None,
         affected_paths: vec![entry.path.clone()],
     })
@@ -541,6 +545,7 @@ pub fn edit_note(
         quality_warnings: warnings,
         rewritten_notes: 0,
         moved_assets: 0,
+        moved_files: Vec::new(),
         trashed_path: None,
         affected_paths: vec![entry.path.clone()],
     })
@@ -584,6 +589,7 @@ pub fn replace_section(
         quality_warnings: warnings,
         rewritten_notes: 0,
         moved_assets: 0,
+        moved_files: Vec::new(),
         trashed_path: None,
         affected_paths: vec![entry.path.clone()],
     })
@@ -762,6 +768,7 @@ fn move_or_rename_note_with_hook(
         quality_warnings: mutation.canvas_warnings,
         rewritten_notes,
         moved_assets,
+        moved_files: moved_files(vault_root, &asset_moves),
         trashed_path: None,
         affected_paths,
     })
@@ -867,6 +874,7 @@ fn delete_note_with_hook(
     let rewrites = merge_rewrites(Vec::new(), asset_rewrites);
     let undo = DeleteUndo::before_delete(
         vault_root,
+        index,
         entry,
         expected_content_hash,
         &trash_relative,
@@ -900,6 +908,7 @@ fn delete_note_with_hook(
         quality_warnings: Vec::new(),
         rewritten_notes,
         moved_assets,
+        moved_files: moved_files(vault_root, &asset_moves),
         trashed_path: Some(trash_relative),
         affected_paths,
     };

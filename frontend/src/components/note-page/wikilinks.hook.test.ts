@@ -49,7 +49,9 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
     );
 
     await waitFor(() => {
-      expect(result.current.resolved).toContain("98_Attachments");
+      expect(result.current.assets.get("Some document.pdf")).toBe(
+        "98_Attachments/Some document.pdf",
+      );
     });
 
     expect(bodies[0]).toEqual({
@@ -58,7 +60,7 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
       note_path: "97_Notes/Some note.md",
     });
     expect(result.current.resolved).toBe(
-      "![Some document\\.pdf](/api/v1/vaults/vault-1/assets/98_Attachments/Some%20document.pdf)",
+      "![Some document\\.pdf](Some%20document.pdf)",
     );
   });
 
@@ -185,14 +187,16 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
       useResolvedWikilinks(VAULT_ID, "![[shot.png]]", "97_Notes/A.md"),
     );
     await waitFor(() => {
-      expect(first.result.current.resolved).toContain("97_Notes/shot.png");
+      expect(first.result.current.assets.get("shot.png")).toBe(
+        "97_Notes/shot.png",
+      );
     });
 
     const second = renderHook(() =>
       useResolvedWikilinks(VAULT_ID, "![[shot.png]]", "02_Spaces/B.md"),
     );
     await waitFor(() => {
-      expect(second.result.current.resolved).toContain(
+      expect(second.result.current.assets.get("shot.png")).toBe(
         "98_Attachments/shot.png",
       );
     });

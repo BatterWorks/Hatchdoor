@@ -52,6 +52,11 @@ describe("encodeLinkPath", () => {
     expect(encodeLinkPath("why?.png")).toBe("why%3F.png");
   });
 
+  it("encodes what ends a table cell or reads as an address", () => {
+    expect(encodeLinkPath("a|b/<c>/10:30.md")).toBe("a%7Cb/%3Cc%3E/10:30.md");
+    expect(encodeLinkPath("Re: x/a.md")).toBe("Re%3A%20x/a.md");
+  });
+
   it("keeps accented and non-Latin letters readable", () => {
     expect(encodeLinkPath("Café/日本語 ملاحظة.md")).toBe(
       "Café/日本語%20ملاحظة.md",

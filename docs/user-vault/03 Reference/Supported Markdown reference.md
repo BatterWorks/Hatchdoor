@@ -70,7 +70,7 @@ Supported types: `note`, `info`, `tip`, `warning`, `danger`, `success`, `questio
 
 ## Code blocks
 
-Fenced code blocks (` ``` `) render with syntax highlighting when a language is given (` ```rust `, ` ```bash `, ` ```json `, and so on) and as a plain block when it's omitted.
+Fenced code blocks (` ``` `) render with syntax highlighting when a language is given (` ```rust `, ` ```bash `, ` ```json `, and so on) and as a plain block when it's omitted. A link in code, in a block or between backticks, shows as you wrote it.
 
 ## Mermaid diagrams
 
@@ -154,7 +154,7 @@ Local Markdown image syntax works as expected:
 ![Alt text](image-file-name.jpg)
 ```
 
-Store an image near the note that references it, and give it a safe filename: lowercase ASCII letters, numbers and hyphens. The path is read the way a Markdown note link's is: a leading `/` starts at the Vault root, a bare filename is found anywhere in the Vault, and a space can be written as `%20`. A reference-style picture, `![Alt text][photo]` with `[photo]: /Trips/photo.png` on a line of its own, is read the same way. So is a Markdown link to a local PDF, which is marked as a document and opens in a new tab: `[Open the report](report.pdf)`. The same attachment can instead be embedded inline, with page controls, using Obsidian's embed syntax: `![[report.pdf]]`.
+Store an image near the note that references it, and give it a safe filename: lowercase ASCII letters, numbers and hyphens. The path is read the way a Markdown note link's is: a leading `/` starts at the Vault root, a bare filename is found anywhere in the Vault, and a space can be written as `%20`. A reference-style picture, `![Alt text][photo]` with `[photo]: /Trips/photo.png` on a line of its own, also inside a quote or a list, is read the same way. So is a Markdown link to a local PDF, which is marked as a document and opens in a new tab: `[Open the report](report.pdf)`. The same attachment can instead be embedded inline, with page controls, using Obsidian's embed syntax: `![[report.pdf]]`.
 
 ## Wikilinks
 
@@ -205,7 +205,7 @@ The target is a path, not a title. Hatchdoor reads it the way it reads an attach
 
 Only a target ending in `.md` counts, in any case, so `[x](Report.MD)` is a note link like `[x](Report.md)`. A link written without the extension, a link to any other file or to a web address, and image syntax pointing at a `.md` file, `![x](Note.md)`, are left as they always were. Links inside code are not links.
 
-When a note is renamed or moved, Hatchdoor rewrites the Markdown links that point at it and keeps the form you wrote: a relative path is worked out again from the linking note, a path starting with `/` keeps its `/`, and a bare filename stays bare while that name still reaches the note. The link text is never changed. A reference-style link changes on its definition line only. Moving the note that holds the links rewrites them from its new folder so they still reach the same notes. A rewritten path ends in the extension the linked file has, so a link to `Report.MD` keeps `.MD`. Deleting a note leaves every link to it as you wrote it, Markdown link or wikilink, and it shows as a missing link until the note is back or you change the link. When Hatchdoor writes a path it escapes only spaces, `%`, `#`, `?`, square brackets and parentheses; accented and non-Latin letters stay readable.
+When a note is renamed or moved, Hatchdoor rewrites the Markdown links that point at it and keeps the form you wrote: a relative path is worked out again from the linking note, a path starting with `/` keeps its `/`, and a bare filename stays bare while that name still reaches the note. The link text is never changed. A reference-style link changes on its definition line only. Moving the note that holds the links rewrites them from its new folder so they still reach the same notes. A rewritten path ends in the extension the linked file has, so a link to `Report.MD` keeps `.MD`. Deleting a note leaves every link to it as you wrote it, Markdown link or wikilink, and it shows as a missing link until the note is back or you change the link. When Hatchdoor writes a path it escapes only what would break the link: spaces, `%`, `#`, `?`, `|`, brackets and parentheses, and the `:` of a path such as `Re: trip/a.md`, which would read as a web address. Accented and non-Latin letters stay readable.
 
 ## Which link style Hatchdoor writes
 
@@ -268,7 +268,7 @@ An agent renaming a tag across the Vault with `rename_tag` goes by these same ru
 Obsidian reads a few things Hatchdoor does not draw yet. Here is what you see instead:
 
 - **An inline footnote**, `text^[a note]`, shows as written. Use a standard footnote, `text[^1]` with `[^1]: a note` on a line of its own, which works.
-- **A canvas file** (`.canvas`), Obsidian's whiteboard, is not drawn. The explorer lists it in its folder, after the notes, and selecting it downloads the file. A link or an embed of one in a note, `[[Plan.canvas]]` or `![[Plan.canvas]]`, shows in the Reading view as a link that downloads it too. Hatchdoor keeps a canvas pointing at the right files: renaming, moving or archiving a note or an attachment, in the Web UI or through an agent, changes the path on every card that shows that file and nothing else in the canvas. Deleting a note or an attachment leaves its cards as they are, so Obsidian shows them as missing, as it does after a delete in Obsidian. A canvas that is not valid JSON, or is larger than 8 MB, is left untouched, and the result of the rename or move names it. A change made outside Hatchdoor is not followed. Canvases are not searched, and a card does not count as a link in backlinks or the graph.
+- **A canvas file** (`.canvas`), Obsidian's whiteboard, is not drawn. The explorer lists it in its folder, after the notes, and selecting it downloads the file. A link or an embed of one in a note, `[[Plan.canvas]]`, `![[Plan.canvas]]` or `[Plan](Plan.canvas)`, shows in the Reading view as a link that downloads it too. Hatchdoor keeps a canvas pointing at the right files: renaming, moving or archiving a note or an attachment, in the Web UI or through an agent, changes the path on every card that shows that file and nothing else in the canvas. Deleting a note or an attachment leaves its cards as they are, so Obsidian shows them as missing, as it does after a delete in Obsidian. A canvas that is not valid JSON, or is larger than 8 MB, is left untouched, and the result of the rename or move names it. A change made outside Hatchdoor is not followed. Canvases are not searched, and a card does not count as a link in backlinks or the graph.
 - **A standalone Bases file** (`.base`) is not listed in the explorer and does not open. A saved query written as a `base` block inside a note works, as described under [[#Saved queries]].
 
 ---
