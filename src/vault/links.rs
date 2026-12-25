@@ -4,7 +4,7 @@ use crate::cache::parse::for_non_code_line;
 
 use super::link_style::LinkFormCounts;
 use super::markdown_links::{local_image_count, note_dir, note_link_destinations};
-use super::paths::split_wikilink_note_body;
+use super::paths::{split_wikilink, split_wikilink_note_body};
 use super::types::{NoteEntry, VaultIndex};
 
 pub fn build_link_graph(
@@ -160,34 +160,22 @@ fn extract_wikilink_targets(content: &str) -> (Vec<String>, Vec<String>) {
 }
 
 fn extract_line_wikilink_targets(line: &str, targets: &mut Vec<String>, embeds: &mut Vec<String>) {
-    let bytes = line.as_bytes();
-    let mut idx = 0usize;
-
-    while idx + 1 < bytes.len() {
-        if bytes[idx] != b'[' || bytes[idx + 1] != b'[' {
-            idx += 1;
-            continue;
-        }
-
-        let is_embed = idx > 0 && bytes[idx - 1] == b'!';
-        let Some(end) = line[idx + 2..].find(']').map(|at| idx + 2 + at) else {
-            break;
+    let mut rest = line;
+    while let Some(start) = rest.find("[[") {
+        let is_embed = rest[..start].ends_with('!');
+        let (body, after) = match split_wikilink(&rest[start + 2..]) {
+            Ok(split) => split,
+            Err(after) => {
+                rest = after;
+                continue;
+            }
         };
-        // No name holds a `]`: `[[1](Note.md)]` is a Markdown link between
-        // brackets, which the page draws as one (#997).
-        if bytes.get(end + 1) != Some(&b']') {
-            idx = end + 1;
-            continue;
-        }
-
-        let body = &line[idx + 2..end];
+        rest = after;
         let (target, _) = split_wikilink_note_body(body);
         if is_embed {
             embeds.push(target.to_string());
         } else if !target.is_empty() {
             targets.push(target.to_string());
         }
-
-        idx = end + 2;
     }
 }

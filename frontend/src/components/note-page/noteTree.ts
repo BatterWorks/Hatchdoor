@@ -45,34 +45,34 @@ declare module "mdast" {
 /** Where a destination stands in the parsed text, `<` and `>` excluded. */
 type WrittenDestination = Span & { angle: boolean };
 
-/** Notes on each link and definition where its destination stands, which the
+/** Records with each link and definition where its destination stands, which the
  * tree does not say by itself. */
 const destinationsFromMarkdown: FromMarkdownExtension = {
   enter: {
-    resourceDestinationLiteral: noteAngleDestination,
-    resourceDestinationRaw: notePlainDestination,
-    definitionDestinationLiteral: noteAngleDestination,
-    definitionDestinationRaw: notePlainDestination,
+    resourceDestinationLiteral: recordAngleDestination,
+    resourceDestinationRaw: recordPlainDestination,
+    definitionDestinationLiteral: recordAngleDestination,
+    definitionDestinationRaw: recordPlainDestination,
   },
 };
 
-function noteAngleDestination(this: CompileContext, token: Token) {
-  noteDestination(this, {
+function recordAngleDestination(this: CompileContext, token: Token) {
+  recordDestination(this, {
     start: token.start.offset + 1,
     end: token.end.offset - 1,
     angle: true,
   });
 }
 
-function notePlainDestination(this: CompileContext, token: Token) {
-  noteDestination(this, {
+function recordPlainDestination(this: CompileContext, token: Token) {
+  recordDestination(this, {
     start: token.start.offset,
     end: token.end.offset,
     angle: false,
   });
 }
 
-function noteDestination(
+function recordDestination(
   context: CompileContext,
   destination: WrittenDestination,
 ) {
@@ -120,7 +120,7 @@ export type NoteSpans = {
   shownAsWritten: (offset: number) => { cell: boolean } | undefined;
   /** The destination of every link and link definition, in order, without the
    * `<` and `>` that `angle` records. Pictures are left out. */
-  destinations: (Span & { angle: boolean })[];
+  destinations: WrittenDestination[];
   /** Whether the note holds a link definition, used or not. */
   hasDefinition: boolean;
 };
@@ -133,11 +133,11 @@ const SHOWN_AS_WRITTEN = new Set([
   "html",
 ]);
 
-/** Text without either has no Markdown link to find, */
+/** Text without one of these holds no Markdown link. */
 const MAY_HOLD_MARKDOWN_LINK = /\]\(|\]:/;
 
-/** and a wikilink only has to be looked at where one of these can make it code.
- * That spares most notes a second parse. */
+/** Text with wikilinks alone is parsed only when it holds one of these, which can
+ * make a link code. That spares most notes a second parse. */
 const MAY_HOLD_CODE = /[`~$<\t]| {4}/;
 
 let lastRead: { markdown: string; spans: NoteSpans } | undefined;
@@ -157,6 +157,19 @@ function spansOf(markdown: string): NoteSpans {
   const spans: (Span & { cell: boolean })[] = [];
   const destinations: NoteSpans["destinations"] = [];
   let hasDefinition = false;
+  // A wikilink in a link's text is the link there, since links do not nest.
+  const holdsWikilink = (node: Nodes): boolean => {
+    if ("children" in node) {
+      return node.children.some(holdsWikilink);
+    }
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type !== "text" || start === undefined || end === undefined) {
+      return false;
+    }
+    const written = markdown.slice(start + lead, end + lead);
+    return [...written.matchAll(WIKILINK_PATTERN)].some(([, bang]) => !bang);
+  };
   const visit = (node: Nodes, inCell: boolean) => {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
@@ -168,7 +181,7 @@ function spansOf(markdown: string): NoteSpans {
     }
     if (node.type === "link" || node.type === "definition") {
       const written = node.data?.destination;
-      if (written) {
+      if (written && !holdsWikilink(node)) {
         destinations.push({
           start: written.start + lead,
           end: written.end + lead,

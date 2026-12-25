@@ -100,7 +100,9 @@ describe("findMarkdownNoteLinks (ADR-28)", () => {
     ({ markdown, links }) => {
       const drawn = new Set<string>();
       const defined = new Map<string, string>();
-      const nodes = everyNode(parseNoteTree(markdown));
+      // A wikilink is a link on the page before the parser sees it.
+      const shown = markdown.replace(/(?<!!)\[\[[^\]\r\n]+\]\]/g, "[w](/w)");
+      const nodes = everyNode(parseNoteTree(shown));
       for (const node of nodes) {
         if (node.type === "definition" && !defined.has(node.identifier)) {
           defined.set(node.identifier, node.url);

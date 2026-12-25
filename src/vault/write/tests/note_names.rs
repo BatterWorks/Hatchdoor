@@ -329,6 +329,16 @@ fn a_wikilink_behind_a_bracket_leads_to_its_note_as_a_markdown_link() {
             &["C# tips", "Up"],
         ),
         (
+            "[a [1]][[Named|x]]\n\n[x]: Up.md\n",
+            "[a [1]] [x](C%23%20tips.md)\n\n[x]: Up.md\n",
+            &["C# tips"],
+        ),
+        (
+            "[long\nlabel][[Named]]\n\n[long label]: Up.md\n",
+            "[long\nlabel] [C\\# tips](C%23%20tips.md)\n\n[long label]: Up.md\n",
+            &["C# tips", "Up"],
+        ),
+        (
             "[[Up]][[Named|x]]\n\n[x]: Up.md\n",
             "[[Up]][x](C%23%20tips.md)\n\n[x]: Up.md\n",
             &["C# tips", "Up"],

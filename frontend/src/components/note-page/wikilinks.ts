@@ -209,6 +209,7 @@ export function rewriteWikilinks(
     spans,
     resolvedNoteLinks,
   );
+  let lastWikilinkEnd = 0;
   for (const match of markdown.matchAll(WIKILINK_PATTERN)) {
     const [whole, bang, body] = match;
     const written = spans.shownAsWritten(match.index);
@@ -216,9 +217,9 @@ export function rewriteWikilinks(
     // defines a label (#997), so a character that takes no room parts the two.
     const parted =
       spans.hasDefinition &&
-      /(?:^|[^\]])\]$/.test(
-        markdown.slice(Math.max(0, match.index - 2), match.index),
-      );
+      markdown[match.index - 1] === "]" &&
+      lastWikilinkEnd !== match.index;
+    lastWikilinkEnd = match.index + whole.length;
     edits.push({
       start: match.index,
       end: match.index + whole.length,

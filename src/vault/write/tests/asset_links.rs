@@ -989,7 +989,7 @@ fn a_file_link_behind_a_bracket_is_written_apart_from_it() {
         ("doc.pdf", "the document"),
         (
             "Shows.md",
-            "[1][[doc.pdf|x]] [2][[doc.pdf|y]]\n\n[x]: https://example.com\n",
+            "[1][[doc.pdf|x]] [2][[doc.pdf|y]] [[1](Shows.md)] [[doc.pdf|z]][[doc.pdf|x]]\n\n[x]: https://example.com\n",
         ),
     ]);
     let root = tmp.path();
@@ -998,7 +998,7 @@ fn a_file_link_behind_a_bracket_is_written_apart_from_it() {
 
     assert_eq!(
         read(root, "Shows.md"),
-        "[1] [x](C%23%20doc.pdf) [2][y](C%23%20doc.pdf)\n\n[x]: https://example.com\n"
+        "[1] [x](C%23%20doc.pdf) [2][y](C%23%20doc.pdf) [[1](Shows.md)] [z](C%23%20doc.pdf)[x](C%23%20doc.pdf)\n\n[x]: https://example.com\n"
     );
 }
 

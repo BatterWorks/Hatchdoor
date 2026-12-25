@@ -322,7 +322,7 @@
   {
     "name": "a wikilink in a link's text",
     "markdown": "[a [[W]]](N.md)",
-    "links": ["N.md"]
+    "links": []
   },
   {
     "name": "a link with no text",
@@ -348,5 +348,45 @@
     "name": "parentheses that do not close",
     "markdown": "[a](b(N.md)",
     "links": []
+  },
+  {
+    "name": "an embed in a link's text",
+    "markdown": "[a ![[p.png]]](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a wikilink in code in a link's text",
+    "markdown": "[a `[[W]]`](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link behind code over two lines",
+    "markdown": "run `npm run\nbuild` then [x](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "code over two lines in a link's text",
+    "markdown": "[the `long\nname`](N.md)",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a link in code over two lines",
+    "markdown": "`a\n[x](N.md)` b",
+    "links": []
+  },
+  {
+    "name": "a link behind a lone backtick",
+    "markdown": "` [a](N.md) `` [b](M.md)",
+    "links": ["M.md", "N.md"]
+  },
+  {
+    "name": "a no-break space in a label is no space",
+    "markdown": "[1][note 1](N.md)\n\n[note 1]: U.md",
+    "links": ["N.md"]
+  },
+  {
+    "name": "a second definition indented far",
+    "markdown": "[1][x](N.md)\n\n[a]: A.md\n      [x]: U.md",
+    "links": ["U.md"]
   }
 ]

@@ -29,7 +29,7 @@ pub use paths::{
     content_snippet, is_servable_asset, normalize_link_target, normalize_title, slugify,
     split_wikilink_asset_body,
 };
-pub(crate) use paths::{is_note_path, walk_error_costs_only_itself};
+pub(crate) use paths::{is_note_path, split_wikilink, walk_error_costs_only_itself};
 pub(crate) use sections::{NoteSections, body_start};
 pub use types::{
     ExplorerFolder, ExplorerNote, ModifiedNote, Note, NoteEntry, NoteLink, NoteLinks, NoteMetadata,

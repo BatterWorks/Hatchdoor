@@ -3,12 +3,12 @@ use std::path::Path;
 use crate::cache::parse::content_hash;
 use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
-    NoteLinkEdit, NotePaths, encode_link_path, encode_property_link_path, label_lookup, note_dir,
+    DefinedLabels, NoteLinkEdit, NotePaths, encode_link_path, encode_property_link_path, note_dir,
     relative_note_path, rewrite_note_links,
 };
 use crate::vault::paths::{
-    LinkForm, normalize_link_target, normalize_title, note_slug_base, split_wikilink_asset_body,
-    split_wikilink_note_body,
+    LinkForm, normalize_link_target, normalize_title, note_slug_base, split_wikilink,
+    split_wikilink_asset_body, split_wikilink_note_body,
 };
 use crate::vault::types::{NoteEntry, VaultIndex};
 
@@ -483,7 +483,7 @@ enum NewWikilink {
 }
 
 fn transform_wikilinks(content: &str, new_link: impl Fn(&Wikilink<'_>) -> NewWikilink) -> String {
-    let defines = label_lookup(content);
+    let labels = DefinedLabels::of(content);
     let mut out = String::with_capacity(content.len());
     for line in content_lines(content) {
         if line.prose.is_some() {
@@ -491,7 +491,7 @@ fn transform_wikilinks(content: &str, new_link: impl Fn(&Wikilink<'_>) -> NewWik
                 line.text,
                 line.in_properties,
                 &new_link,
-                &defines,
+                &labels,
                 &mut out,
             );
         } else {
@@ -506,12 +506,13 @@ fn transform_wikilinks_in_line(
     line: &str,
     in_properties: bool,
     new_link: &impl Fn(&Wikilink<'_>) -> NewWikilink,
-    defines: &impl Fn(&str) -> bool,
+    labels: &DefinedLabels<'_>,
     out: &mut String,
 ) {
     let mut done = 0usize;
     let mut idx = 0usize;
     let mut inline_marker_len = 0usize;
+    let mut last_link_end = None;
     while let Some(found) = line[idx..].find(['`', '[']) {
         idx += found;
         let rest = &line[idx..];
@@ -528,9 +529,7 @@ fn transform_wikilinks_in_line(
         let body = rest
             .strip_prefix("[[")
             .filter(|_| inline_marker_len == 0)
-            .and_then(|rest| rest.split_once(']'))
-            // A name with a `]` in it is no wikilink's (`extract_wikilink_targets`).
-            .filter(|(_, after)| after.starts_with(']'))
+            .and_then(|rest| split_wikilink(rest).ok())
             .map(|(body, _)| body);
         let Some(body) = body else {
             idx += 1;
@@ -539,6 +538,8 @@ fn transform_wikilinks_in_line(
         let embed = line[done..idx].ends_with('!');
         let start = idx - usize::from(embed);
         idx += body.len() + "[[]]".len();
+        let behind_a_link = last_link_end == Some(start);
+        last_link_end = Some(idx);
         let place = LinkPlace::of(in_properties, &line[..start], &line[idx..]);
         let (target, suffix) = split_wikilink_note_body(body);
         if target.is_empty() {
@@ -578,8 +579,11 @@ fn transform_wikilinks_in_line(
                 };
                 let text = alias_from_suffix(alias).map_or(name, |alias| place.read(alias));
                 let written = markdown_link(&text, &path, &anchor, place);
-                let space = space_before_link(&line[..start], &written, place, defines);
-                format!("{space}{written}")
+                if !behind_a_link && needs_space_before(&line[..start], &written, place, labels) {
+                    format!(" {written}")
+                } else {
+                    written
+                }
             }
         };
         out.push_str(&line[done..start]);
@@ -701,32 +705,32 @@ pub(super) fn markdown_link(text: &str, path: &str, suffix: &str, place: LinkPla
     )
 }
 
-/// What to put between `before` and `link`, a Markdown link that takes the place
-/// of a wikilink there: a space where the two would read as something else
-/// (#997). `[1][x](..)` is a reference to `x` in a note that defines `x`, and in
-/// one that defines `1` it leaves `[1]` no link.
-pub(super) fn space_before_link(
+/// Whether a space has to go between `before` and `link`, a Markdown link that
+/// takes the place of a wikilink there, because the two would read as something
+/// else (#997). `[1][x](..)` is a reference to `x` in a note that defines `x`,
+/// and in one that defines `1` it leaves `[1]` no link. `before` ends no link of
+/// its own. When its bracket opens further back than it goes, any label counts.
+pub(super) fn needs_space_before(
     before: &str,
     link: &str,
     place: LinkPlace,
-    defines: &impl Fn(&str) -> bool,
-) -> &'static str {
-    let Some(bracket) = before
-        .strip_suffix(']')
-        .filter(|rest| place == LinkPlace::Body && !rest.ends_with(']'))
-    else {
-        return "";
+    labels: &DefinedLabels<'_>,
+) -> bool {
+    let Some(bracket) = before.strip_suffix(']') else {
+        return false;
     };
-    let label_before = bracket.rsplit_once('[').map(|(_, label)| label);
-    let label = link
+    if place != LinkPlace::Body {
+        return false;
+    }
+    let text = link
         .strip_prefix('[')
         .and_then(|link| link.split_once("]("))
-        .map(|(label, _)| label);
-    if label_before.into_iter().chain(label).any(defines) {
-        " "
-    } else {
-        ""
-    }
+        .map(|(text, _)| text);
+    text.is_some_and(|text| labels.contain(text))
+        || match bracket.rsplit_once('[') {
+            Some((_, label)) => labels.contain(label),
+            None => labels.any(),
+        }
 }
 
 /// The display text a wikilink suffix carries, if it carries one.

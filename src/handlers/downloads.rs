@@ -6,7 +6,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use zip::write::SimpleFileOptions;
 
-use crate::vault::{Note, VaultIndex, relink_note_files};
+use crate::vault::{Note, VaultIndex, relink_note_files, split_wikilink};
 
 /// Note downloads are assembled in memory so Markdown links can be rewritten
 /// into a self-contained archive. Bound every intermediate buffer rather than
@@ -318,13 +318,14 @@ fn strip_note_wikilinks(markdown: &str) -> String {
     while let Some(start) = rest.find("[[") {
         out.push_str(&rest[..start]);
         let is_embed = start > 0 && rest.as_bytes()[start - 1] == b'!';
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find("]]") else {
-            out.push_str("[[");
-            out.push_str(rest);
-            return out;
+        let (body, after) = match split_wikilink(&rest[start + 2..]) {
+            Ok(split) => split,
+            Err(after) => {
+                out.push_str(&rest[start..rest.len() - after.len()]);
+                rest = after;
+                continue;
+            }
         };
-        let body = &rest[..end];
         if is_embed {
             out.push_str("[[");
             out.push_str(body);
@@ -332,7 +333,7 @@ fn strip_note_wikilinks(markdown: &str) -> String {
         } else {
             out.push_str(wikilink_label(body));
         }
-        rest = &rest[end + 2..];
+        rest = after;
     }
     out.push_str(rest);
     out
@@ -713,6 +714,15 @@ mod tests {
         assert_eq!(
             strip_vault_note_links(content),
             "See Plan Home, Topic, Internal, Missing, and [External](https://example.com)."
+        );
+    }
+
+    /// #997: the first `[[` opens no wikilink.
+    #[test]
+    fn strip_vault_note_links_keeps_the_text_behind_a_link_between_brackets() {
+        assert_eq!(
+            strip_vault_note_links("[[1](https://example.com)]\n\nKept.\n\n[[Topic|T]] and [[x"),
+            "[[1](https://example.com)]\n\nKept.\n\nT and [[x"
         );
     }
 

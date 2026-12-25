@@ -10,9 +10,8 @@
 //! both sides are held to one list of cases, `markdownLinks.cases.json` beside it.
 //!
 //! They still differ in a few places. A definition's line right under a
-//! paragraph, and a link in math, in HTML, over two table cells or in inline code
-//! that runs over a line end, are text on the page and are followed here. A link
-//! behind a lone backtick is a link on the page and code here (`skip_code_span`).
+//! paragraph, and a link in math, in HTML or over two table cells, are text on the
+//! page and are followed here.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -219,18 +218,22 @@ impl Paragraph {
         let mut spent = 0usize;
         // The first `]` or line end past the last `[[` looked at.
         let mut stop = 0usize;
+        let code_spans = CodeSpans::of(&bytes[range.clone()], range.start);
         let mut idx = range.start;
         while idx < bytes.len() {
             match bytes[idx] {
                 b'\\' => idx += 2,
-                b'`' => idx = skip_code_span(bytes, idx),
+                b'`' => idx = code_spans.end(bytes, idx),
                 // A wikilink has its own reader; nothing inside it is a Markdown
-                // link.
+                // link, and it is the link where it stands in another's text.
                 b'[' => {
-                    idx = wikilink_end(bytes, idx, &mut stop).unwrap_or_else(|| {
+                    if let Some(end) = wikilink_end(bytes, idx, &mut stop) {
+                        spent = openers.len();
+                        idx = end;
+                    } else {
                         openers.push(Opener::new(idx, false, links));
-                        idx + 1
-                    });
+                        idx += 1;
+                    }
                 }
                 b'!' if bytes.get(idx + 1) == Some(&b'[') => {
                     idx = wikilink_end(bytes, idx + 1, &mut stop).unwrap_or_else(|| {
@@ -270,7 +273,8 @@ impl Paragraph {
                         let (label, end) = match label_end(bytes, idx) {
                             Some(end) if end == idx + 1 => (inside, end + 1),
                             Some(end) => (&text[idx + 1..end], end + 1),
-                            // The page reads no `[x]` right before a stray `[`.
+                            // Right before a `[` that opens no label, the page
+                            // reads `[x]` as text.
                             None if bytes.get(idx) == Some(&b'[')
                                 && wikilink_end(bytes, idx, &mut stop).is_none() =>
                             {
@@ -374,24 +378,45 @@ fn label_end(bytes: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-/// Past the code span opening at `start`. A run nothing closes on its line makes
-/// the rest of the line code, the rule `cache::parse` applies to wikilinks, so
-/// the two link forms agree about what is prose (ADR-28).
-fn skip_code_span(bytes: &[u8], start: usize) -> usize {
-    let run = backtick_run(bytes, start);
-    let mut idx = start + run;
-    while idx < bytes.len() && bytes[idx] != b'\n' {
-        if bytes[idx] == b'`' {
-            let close = backtick_run(bytes, idx);
-            if close == run {
-                return idx + close;
+/// Where the code spans of a stretch of text end.
+struct CodeSpans {
+    /// Where the last run of backticks of each length begins.
+    last_runs: HashMap<usize, usize>,
+}
+
+impl CodeSpans {
+    /// `text` begins at `offset` of what [`Self::end`] is asked about.
+    fn of(text: &[u8], offset: usize) -> Self {
+        let mut last_runs = HashMap::new();
+        let mut idx = 0usize;
+        while idx < text.len() {
+            let run = backtick_run(text, idx);
+            if run > 0 {
+                last_runs.insert(run, idx + offset);
             }
-            idx += close;
-        } else {
-            idx += 1;
+            idx += run.max(1);
         }
+        Self { last_runs }
     }
-    idx
+
+    /// Past the code span opening at `start`, which can run over a line end, or
+    /// past the backticks there when nothing closes them and they are text.
+    fn end(&self, bytes: &[u8], start: usize) -> usize {
+        let run = backtick_run(bytes, start);
+        let text = start + run;
+        if self.last_runs.get(&run).is_none_or(|&last| last < text) {
+            return text;
+        }
+        let mut idx = text;
+        while idx < bytes.len() {
+            let close = backtick_run(bytes, idx);
+            idx += close.max(1);
+            if close == run {
+                break;
+            }
+        }
+        idx
+    }
 }
 
 fn backtick_run(bytes: &[u8], start: usize) -> usize {
@@ -414,7 +439,8 @@ const MAX_PARENTHESES: usize = 32;
 
 /// A destination at `start`: `<...>` on one line, or a run with no spaces or
 /// control characters and balanced parentheses, which nest [`MAX_PARENTHESES`]
-/// deep at most, as in the page's parser. A `)` more closes an inline link.
+/// deep at most, as in the page's parser. A `)` past those closes the link
+/// it stands in.
 fn parse_destination(bytes: &[u8], start: usize) -> Option<(LinkDestination, usize)> {
     if bytes.get(start) == Some(&b'<') {
         let mut idx = start + 1;
@@ -505,17 +531,13 @@ fn skip_white(bytes: &[u8], start: usize) -> usize {
     idx
 }
 
-/// `[label]: destination "title"` on the line that begins at `start`, indented
-/// at most three spaces, with nothing else beside it. Each part can stand on the
+/// `[label]: destination "title"` on the line that begins at `start`, with
+/// nothing else beside it. How far it is indented says nothing here: too far for
+/// a definition is a code block, or carries on the text above. Each part can stand on the
 /// next line. Returns the label, the destination and where its last line ends.
 fn parse_definition(bytes: &[u8], start: usize) -> Option<(String, LinkDestination, usize)> {
-    let open = start
-        + bytes
-            .get(start..)?
-            .iter()
-            .take_while(|&&b| b == b' ')
-            .count();
-    if open - start > 3 || bytes.get(open + 1) == Some(&b'^') {
+    let open = skip_spaces(bytes, start);
+    if bytes.get(open + 1) == Some(&b'^') {
         return None;
     }
     let close = label_end(bytes, open)?;
@@ -549,7 +571,8 @@ fn parse_definition(bytes: &[u8], start: usize) -> Option<(String, LinkDestinati
 /// Both cases are folded, as CommonMark has it: `ẞ` is `SS`.
 fn normalize_label(label: &str) -> String {
     label
-        .split_whitespace()
+        .split([' ', '\t', '\r', '\n'])
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
@@ -860,14 +883,32 @@ fn first_definitions(links: &[MarkdownLink]) -> HashMap<&str, &LinkDestination> 
     definitions
 }
 
-/// Answers whether `content` defines a label, which is what makes `[1][label]` a
-/// reference link. The note is read at the first question.
-pub(crate) fn label_lookup(content: &str) -> impl Fn(&str) -> bool + '_ {
-    let labels = OnceCell::new();
-    move |label| {
-        labels
-            .get_or_init(|| read_paragraphs(content).1.links)
-            .contains(&normalize_label(label))
+/// The labels a note defines, which make `[1][label]` a reference link. The note
+/// is read at the first question.
+pub(crate) struct DefinedLabels<'a> {
+    content: &'a str,
+    labels: OnceCell<HashSet<String>>,
+}
+
+impl<'a> DefinedLabels<'a> {
+    pub(crate) fn of(content: &'a str) -> Self {
+        Self {
+            content,
+            labels: OnceCell::new(),
+        }
+    }
+
+    fn read(&self) -> &HashSet<String> {
+        self.labels
+            .get_or_init(|| read_paragraphs(self.content).1.links)
+    }
+
+    pub(crate) fn contain(&self, label: &str) -> bool {
+        self.read().contains(&normalize_label(label))
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        !self.read().is_empty()
     }
 }
 
@@ -1011,10 +1052,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unclosed_backtick_makes_the_rest_of_the_line_code_as_for_wikilinks() {
+    fn a_backtick_that_nothing_closes_hides_no_link() {
         assert_eq!(
             destinations("[a](A.md) ` [b](B.md)\n[c](C.md)\n"),
-            vec!["A.md", "C.md"]
+            vec!["A.md", "B.md", "C.md"]
         );
     }
 

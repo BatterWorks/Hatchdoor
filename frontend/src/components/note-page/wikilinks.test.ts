@@ -205,6 +205,7 @@ describe("rewriteWikilinks behind a bracket (#997)", () => {
     ["no definition", "[1][[Note]]", [route]],
     ["the link's text defined", "[1][[Note|x]]\n\n[x]: u.txt", [route]],
     ["the bracket defined", "[1][[Note]]\n\n[1]: u.txt", ["ref 1", route]],
+    ["nested brackets", "[a [1]][[Note|x]]\n\n[x]: u.txt", [route]],
     [
       "a wikilink before it",
       "[[Note]][[Note]]\n\n[Note]: u.txt",
