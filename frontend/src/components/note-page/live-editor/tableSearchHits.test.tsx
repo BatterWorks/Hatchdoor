@@ -357,6 +357,24 @@ describe("stepping to a match in a table (#971)", () => {
     expect(top).toBe(920 + 300);
   });
 
+  it("follows a match in a link that is drawn after its table", async () => {
+    const value = rows({ 5: `[[${"x".repeat(100)} quokka]]` });
+    const { left } = await step(value, 0, async (pane) => {
+      const cell = pane.querySelectorAll(".cm-atomic-table-cell-source")[5];
+      expect(cell.querySelector(".live-editor-cell-link-text")).not.toBeNull();
+      await act(async () => {
+        // The widget draws the cell anew, and the link is drawn after it.
+        const drawn = cell.textContent;
+        cell.textContent = drawn;
+        pane.querySelector(".cm-atomic-table")!.scrollLeft = 0;
+        await frames();
+      });
+      expect(cell.querySelector(".live-editor-cell-link-text")).not.toBeNull();
+    });
+    expect(left).toBeGreaterThanOrEqual(1070 - 300);
+    expect(left).toBeLessThanOrEqual(1010);
+  });
+
   it("lets go of one match for the next", async () => {
     const value = rows({ 5: "quokka" });
     const { top } = await step(value, 0, async (pane) => {
