@@ -72,7 +72,7 @@ Your browser keeps a local copy shortly after you type, and Hatchdoor writes tha
 
 Reopen the note and the unsaved text is back, above a notice saying so, and the interrupted save finishes on its own. If the note changed on disk while you were away, the text is held rather than written over the newer version: the notice sends you to **Source** instead, where you can compare the two.
 
-A successful save removes only a local copy containing the text that was saved. It does not remove a different edit held by another tab or left from an earlier visit. If new typing replaces an edit based on an older version, that older edit moves to Settings, **Unsaved drafts**, where it stays available to restore or discard.
+A successful save removes the page's own local copy once nothing newer is waiting to be saved, and a copy from elsewhere only when it holds the text that was saved. It does not remove a different edit held by another tab or left from an earlier visit. If new typing replaces an edit based on an older version, that older edit moves to Settings, **Unsaved drafts**, where it stays available to restore or discard.
 
 If your browser cannot store that local copy, in private browsing, with a full disk or with site data blocked, a notice says so, because the save is then the only thing keeping your edit.
 
@@ -96,7 +96,7 @@ Hatchdoor also waits before updating itself. A new version installs in the backg
 
 ## Source mode
 
-**Source** above the note, or the `E` key, opens the whole note in a Markdown editor with a Save button. It is always available, and it can change anything in the note. Opening it re-reads the Vault's link style, so a change made in Obsidian applies to the next link without restarting anything. The `[[` completion and attachment paste and drop work here as in the live editor.
+**Source** above the note, or the `E` key, opens the whole note in a Markdown editor with a Save button. It is always available, and it can change anything in the note. Opening it re-reads the Vault's link style, so a change made in Obsidian applies to the next link without restarting anything. It opens on the text you just typed, even while that text is still being saved, and **Save** then waits for that earlier save to finish. The `[[` completion and attachment paste and drop work here as in the live editor.
 
 ---
 

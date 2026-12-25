@@ -1,0 +1,518 @@
+// What Source does with text the page itself saved, or is saving (#990).
+
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { useState } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
+import { LeaveGuardProvider } from "../app/LeaveGuard";
+import {
+  listHeldDrafts,
+  loadNoteDraft,
+  saveNoteDraft,
+} from "../lib/writeDrafts";
+import { NotePage } from "./NotePage";
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+const CONFLICT = /This note changed on disk since you started editing/;
+const CHANGED = /This note changed on disk while you were editing/;
+
+/** One note, `Plan.md`. A write is checked against the hash on disk. */
+function serve() {
+  const server = {
+    content: "As it was.\n",
+    hash: "h0",
+    away: false,
+    writes: [] as string[],
+    /** Awaited before a write is applied. */
+    beforeWrite: undefined as Promise<void> | undefined,
+    /** Awaited after a write is applied, before it is answered. */
+    beforeAnswer: undefined as Promise<void> | undefined,
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.includes("/resolve-batch")) {
+      return json({ results: [] });
+    }
+    if (url.endsWith("/links")) {
+      return json({ vault_id: "v", outgoing: [], backlinks: [] });
+    }
+    if (!url.endsWith("/vaults/v/notes/plan")) {
+      return json({ error: "not found" }, 404);
+    }
+    if (init?.method === "PUT") {
+      const sent = JSON.parse(String(init.body));
+      server.writes.push(sent.content);
+      if (server.away) {
+        throw new TypeError("Failed to fetch");
+      }
+      const { beforeAnswer } = server;
+      await server.beforeWrite;
+      if (sent.expected_content_hash !== server.hash) {
+        return json(
+          { code: "write_conflict", message: "changed", retryable: false },
+          409,
+        );
+      }
+      server.content = sent.content;
+      server.hash += "+";
+      const content_hash = server.hash;
+      await beforeAnswer;
+      return json({
+        vault_id: "v",
+        ok: true,
+        slug: "plan",
+        relative_path: "Plan",
+        content_hash,
+      });
+    }
+    return json({
+      vault_id: "v",
+      note: {
+        title: "Plan",
+        slug: "plan",
+        relative_path: "Plan",
+        content: server.content,
+        content_hash: server.hash,
+        layer: null,
+      },
+    });
+  });
+  return server;
+}
+
+/** Holds back the next write, before it is applied or before its answer. */
+function hold(
+  server: ReturnType<typeof serve>,
+  at: "beforeWrite" | "beforeAnswer" = "beforeWrite",
+) {
+  let release = () => {};
+  server[at] = new Promise((resolve) => (release = resolve));
+  return async () => {
+    server[at] = undefined;
+    await act(async () => release());
+    await settle();
+  };
+}
+
+function open(entry = "/v/v/n/plan") {
+  let setRevision: (revision: number) => void = () => {};
+  function Page() {
+    const [revision, set] = useState(1);
+    setRevision = set;
+    return (
+      <NotePage
+        onActiveNoteChange={vi.fn()}
+        onTagSelect={vi.fn()}
+        propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+        vaultRevision={revision}
+        writeEnabled={true}
+        editRequestId={0}
+        vaults={[]}
+      />
+    );
+  }
+  const router = createMemoryRouter(
+    [
+      { path: "/v/:vaultId/n/:slug", element: <Page /> },
+      { path: "/", element: <p>home</p> },
+    ],
+    { initialEntries: [entry] },
+  );
+  render(
+    <LeaveGuardProvider>
+      <RouterProvider router={router} />
+    </LeaveGuardProvider>,
+  );
+  return {
+    router,
+    bump: (revision: number) => act(() => setRevision(revision)),
+  };
+}
+
+const wait = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)));
+const settle = () => wait(30);
+/** Past the pause after which the page writes a draft. */
+const draftPause = () => wait(800);
+
+const editor = () => screen.findByRole("textbox", { name: "Note body" });
+
+async function type(text: string, leave = true) {
+  const content = await editor();
+  const view = EditorView.findFromDOM(content)!;
+  act(() => content.focus());
+  act(() =>
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: text },
+    }),
+  );
+  if (leave) {
+    act(() => content.blur());
+  }
+}
+
+const source = () =>
+  document.querySelector<HTMLTextAreaElement>(".note-editor-textarea")!;
+const write = (value: string) =>
+  fireEvent.change(source(), { target: { value } });
+const press = (name: string | RegExp) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+describe("Source and the page's own saves (#990)", () => {
+  it("saves over a save that landed after it opened", async () => {
+    const server = serve();
+    open();
+    const release = hold(server);
+    await type("Mine.\n");
+    press("Source");
+    await release();
+    expect(server.content).toBe("Mine.\n");
+
+    write("More.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toMatchObject({
+      content: "More.\n",
+      baseContentHash: "h0+",
+    });
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+    expect(screen.queryByText(CONFLICT)).not.toBeInTheDocument();
+  });
+
+  it("moves a draft kept before that save landed onto its hash", async () => {
+    const server = serve();
+    open();
+    const release = hold(server);
+    await type("Mine.\n");
+    press("Source");
+    write("More.\n");
+    await draftPause();
+    write("More, and on.\n");
+    await release();
+    expect(loadNoteDraft("v", "Plan")).toMatchObject({
+      content: "More.\n",
+      baseContentHash: "h0+",
+    });
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toMatchObject({
+      content: "More, and on.\n",
+      baseContentHash: "h0+",
+    });
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  it("follows every save of a page that had one more waiting", async () => {
+    const server = serve();
+    open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await type("Mine, twice.\n");
+    press("Source");
+    await release();
+    expect(server.content).toBe("Mine, twice.\n");
+
+    write("More.\n");
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+  });
+
+  it.each(["before", "after"])(
+    "still refuses to write over someone else's text, written %s it opened",
+    async (when) => {
+      const server = serve();
+      open();
+      const release = hold(server);
+      await type("Mine.\n");
+      press("Source");
+      if (when === "after") {
+        await release();
+      }
+      server.content = "Theirs.\n";
+      server.hash = "theirs";
+      if (when === "before") {
+        await release();
+      }
+
+      write("More.\n");
+      press("Save");
+      expect(await screen.findByText(CONFLICT)).toBeInTheDocument();
+      expect(
+        await screen.findByRole("button", {
+          name: "Discard draft and use disk",
+        }),
+      ).toBeInTheDocument();
+      expect(server.content).toBe("Theirs.\n");
+    },
+  );
+
+  it("waits, on Save, for the page's save that is still out", async () => {
+    const server = serve();
+    open();
+    const release = hold(server);
+    await type("Mine.\n");
+    press("Source");
+    write("More.\n");
+    press("Save");
+    await settle();
+    await release();
+
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+    expect(server.writes).toEqual(["Mine.\n", "More.\n"]);
+    await editor();
+    expect(screen.queryByText(CONFLICT)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Edits aren't saving/)).not.toBeInTheDocument();
+  });
+
+  it("does not take the page's own save for a change on disk", async () => {
+    const server = serve();
+    const { bump } = open();
+    const release = hold(server, "beforeAnswer");
+    await type("Mine.\n");
+    press("Source");
+    await settle();
+    // The Vault reports the write before the write is answered.
+    bump(2);
+    await settle();
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+    await release();
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+
+    server.hash = "theirs";
+    bump(3);
+    expect(await screen.findByText(CHANGED)).toBeInTheDocument();
+  });
+
+  it("opens on the text just typed, not on an older draft of it", async () => {
+    const server = serve();
+    open();
+    await type("Min", false);
+    await draftPause();
+    const release = hold(server);
+    await type("Mine.\n");
+    press("Source");
+    expect(source().value).toBe("Mine.\n");
+    await release();
+  });
+
+  it("forgets an older draft of text typed in place once it is saved", async () => {
+    const server = serve();
+    const { router } = open();
+    await type("Min", false);
+    await draftPause();
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+
+    await act(() => router.navigate("/"));
+    await act(() => router.navigate("/v/v/n/plan"));
+    await editor();
+    await settle();
+    expect(server.content).toBe("Mine.\n");
+  });
+
+  it("forgets an older draft of Source's text once it is saved", async () => {
+    const server = serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mor");
+    await draftPause();
+    write("More.\n");
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+    await editor();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("leaves another tab's draft alone when it saves", async () => {
+    const server = serve();
+    open();
+    await type("Min", false);
+    await draftPause();
+    const theirs = {
+      vaultId: "v",
+      relativePath: "Plan",
+      content: "In the other tab.\n",
+      baseContentHash: "h0",
+      savedAt: 1,
+    };
+    saveNoteDraft("v", "Plan", theirs);
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toEqual(theirs);
+  });
+
+  it.each(["Source", "Editing"])(
+    "forgets a draft of text that was taken out again in %s",
+    async (view) => {
+      const server = serve();
+      const { router } = open();
+      await type("Mine.\n");
+      await waitFor(() => expect(server.content).toBe("Mine.\n"));
+      await settle();
+      if (view === "Source") {
+        press("Source");
+        write("More.\n");
+        await draftPause();
+        write("Mine.\n");
+      } else {
+        await type("Mine. x\n", false);
+        await draftPause();
+        await type("Mine.\n", false);
+      }
+      await act(() => router.navigate("/"));
+      await screen.findByText("home");
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+      await act(() => router.navigate("/v/v/n/plan"));
+      await editor();
+      await settle();
+      expect(server.content).toBe("Mine.\n");
+    },
+  );
+
+  it("forgets the draft that keeping one's text in a review wrote", async () => {
+    const server = serve();
+    open();
+    await editor();
+    press("Source");
+    server.hash = "theirs";
+    write("Mor");
+    press("Save");
+    fireEvent.click(await screen.findByRole("button", { name: /^Keep/ }));
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mor");
+    write("More.\n");
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+    await editor();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("forgets a restored draft once Source has saved over it", async () => {
+    const server = serve();
+    saveNoteDraft("v", "Plan", {
+      vaultId: "v",
+      relativePath: "Plan",
+      content: "Restored.\n",
+      baseContentHash: "h0",
+      savedAt: 1,
+    });
+    // As Settings opens one.
+    open("/v/v/n/plan?restoreEdit=1");
+    await waitFor(() => expect(source()?.value).toBe("Restored.\n"));
+    write("More.\n");
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+    await editor();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("does not take Source's own Save for a change on disk", async () => {
+    const server = serve();
+    const { bump } = open();
+    await editor();
+    press("Source");
+    write("More.\n");
+    const release = hold(server, "beforeAnswer");
+    press("Save");
+    await settle();
+    bump(2);
+    await settle();
+    expect(server.content).toBe("More.\n");
+    expect(screen.queryByText(CHANGED)).not.toBeInTheDocument();
+    await release();
+    await editor();
+  });
+
+  it("keeps a draft of text typed back to an earlier save", async () => {
+    const server = serve();
+    open();
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await settle();
+    press("Source");
+    write("More.\n");
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+    server.away = true;
+    await type("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
+
+  it("keeps a draft of text put back while a newer save is out", async () => {
+    const server = serve();
+    const { router } = open();
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await settle();
+    const release = hold(server);
+    await type("Newer.\n");
+    await type("Mine.\n");
+    // Another note, which drops what waits behind the save.
+    await act(() => router.navigate("/v/v/n/other"));
+    await release();
+    expect(server.content).toBe("Newer.\n");
+    expect(loadNoteDraft("v", "Plan")).toMatchObject({
+      content: "Mine.\n",
+      baseContentHash: server.hash,
+    });
+  });
+
+  it("keeps a draft of saved text typed again after loading the disk's", async () => {
+    const server = serve();
+    const { bump } = open();
+    await type("Mine.\n");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await settle();
+    press("Source");
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    bump(2);
+    await screen.findByText(CHANGED);
+    press("Reload latest");
+    await screen.findByText(/Loaded the latest version/);
+    write("More.\n");
+    await draftPause();
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toMatchObject({
+      content: "Mine.\n",
+      baseContentHash: "theirs",
+    });
+  });
+
+  it("reviews a failed save against the last one that landed", async () => {
+    const server = serve();
+    open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await type("Mine, twice.\n");
+    server.away = true;
+    await release();
+    expect(server.content).toBe("Mine.\n");
+    server.away = false;
+    press("Review");
+    write("More.\n");
+    press("Save");
+    await waitFor(() => expect(server.content).toBe("More.\n"));
+  });
+});
