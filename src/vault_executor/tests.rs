@@ -1480,6 +1480,20 @@ fn managed_git_control_block(
     VaultControlBlock,
     VaultId,
 ) {
+    managed_git_control_block_in(directory, None)
+}
+
+/// [`managed_git_control_block`] for a Vault kept in `vault_subdirectory` of
+/// its repository.
+fn managed_git_control_block_in(
+    directory: &Path,
+    vault_subdirectory: Option<PathBuf>,
+) -> (
+    VaultCollectionRuntime,
+    VaultRegistryStore,
+    VaultControlBlock,
+    VaultId,
+) {
     let registry = VaultRegistryStore::new(directory.join("state/vaults.json"));
     let empty = match registry.load().expect("load empty registry") {
         crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
@@ -1494,7 +1508,7 @@ fn managed_git_control_block(
                 source: RegistryVaultSource::ManagedGit {
                     repository_url: "https://example.test/vault.git".to_string(),
                     branch: Some("main".to_string()),
-                    vault_subdirectory: None,
+                    vault_subdirectory,
                     mode: VaultGitMode::PullOnly,
                     poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
                 },
@@ -1535,7 +1549,6 @@ async fn publish_managed_git_turn_outcome_makes_a_successful_vault_ready_and_bro
     publish_managed_git_turn_outcome(
         &control_block,
         &coordinator,
-        &managed_git,
         vault_id,
         &Ok(crate::git::ManagedGitOutcome::Synchronized),
     );
@@ -1576,7 +1589,6 @@ fn a_sync_conflict_survives_successful_commit_turns_until_a_sync_resolves_it() {
     publish_managed_git_turn_outcome(
         &control_block,
         &coordinator,
-        &managed_git,
         vault_id,
         &Err(VaultWorkError::new(
             "managed_git_conflict",
@@ -1613,7 +1625,6 @@ fn a_sync_conflict_survives_successful_commit_turns_until_a_sync_resolves_it() {
     publish_managed_git_turn_outcome(
         &control_block,
         &coordinator,
-        &managed_git,
         vault_id,
         &Ok(crate::git::ManagedGitOutcome::Synchronized),
     );
@@ -1716,16 +1727,9 @@ fn a_sync_that_only_left_files_out_ends_the_recovery_branch_report() {
     let (_collection, _registry, control_block, vault_id) =
         managed_git_control_block(directory.path());
     let (coordinator, _worker) = VaultWorkCoordinator::new();
-    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
     let _ = control_block.set_recovery_branch(Some(RecoveryBranchStatus::default()));
     let publish = |error: VaultWorkError| {
-        publish_managed_git_turn_outcome(
-            &control_block,
-            &coordinator,
-            &managed_git,
-            vault_id,
-            &Err(error),
-        );
+        publish_managed_git_turn_outcome(&control_block, &coordinator, vault_id, &Err(error));
         control_block.snapshot().recovery_branch
     };
     let stopped = VaultWorkError::new("managed_git_file_too_large", "a.bin", false);
@@ -1749,7 +1753,6 @@ fn publish_managed_git_turn_outcome_isolates_a_failure_from_already_acquired_loc
     publish_managed_git_turn_outcome(
         &control_block,
         &coordinator,
-        &managed_git,
         vault_id,
         &Ok(crate::git::ManagedGitOutcome::UpToDate),
     );
@@ -1763,7 +1766,6 @@ fn publish_managed_git_turn_outcome_isolates_a_failure_from_already_acquired_loc
     publish_managed_git_turn_outcome(
         &control_block,
         &coordinator,
-        &managed_git,
         vault_id,
         &Err(VaultWorkError::new(
             "managed_git_remote_unreachable",
@@ -1804,15 +1806,8 @@ async fn a_failed_sync_that_removes_or_restores_the_vaults_folder_says_so() {
     let folder = control_block.vault_path().to_path_buf();
     std::fs::create_dir_all(&folder).expect("acquired checkout root");
     let (coordinator, _worker) = VaultWorkCoordinator::new();
-    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
     let publish = |result: Result<crate::git::ManagedGitOutcome, VaultWorkError>| {
-        publish_managed_git_turn_outcome(
-            &control_block,
-            &coordinator,
-            &managed_git,
-            vault_id,
-            &result,
-        );
+        publish_managed_git_turn_outcome(&control_block, &coordinator, vault_id, &result);
         control_block.snapshot()
     };
     let failed = |code: &str| Err(VaultWorkError::new(code, "failed", false));
@@ -2604,6 +2599,7 @@ async fn a_vaults_git_work_waits_for_its_index_read_phase_but_not_its_embedding(
                         dispatch_commit_turn(
                             collection,
                             registry,
+                            coordinator,
                             managed_git,
                             cooldown,
                             "Hatchdoor",
@@ -2737,6 +2733,7 @@ impl GitWorkInsideAnEmbeddingPass {
                         dispatch_commit_turn(
                             collection,
                             registry,
+                            coordinator,
                             managed_git,
                             cooldown,
                             "Hatchdoor",
@@ -3698,6 +3695,7 @@ async fn a_managed_git_vault_keeps_polling_on_its_configured_interval() {
 async fn run_one_commit_turn(
     collection: &VaultCollectionRuntime,
     registry: &VaultRegistryStore,
+    coordinator: &VaultWorkCoordinator,
     managed_git: &ManagedGitScheduler,
     cooldown: &crate::git::CommitCooldown,
     worker: &mut crate::vault_work::VaultWorkWorker,
@@ -3707,6 +3705,7 @@ async fn run_one_commit_turn(
             dispatch_commit_turn(
                 collection,
                 registry,
+                coordinator,
                 managed_git,
                 cooldown,
                 "Hatchdoor",
@@ -3772,9 +3771,16 @@ async fn a_commit_turn_commits_a_two_way_vault_without_touching_its_remote() {
     let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
     let cooldown = crate::git::CommitCooldown::new();
     coordinator.request(vault_id, VaultWorkKind::Commit);
-    run_one_commit_turn(&collection, &registry, &managed_git, &cooldown, &mut worker)
-        .await
-        .expect("the commit turn succeeds");
+    run_one_commit_turn(
+        &collection,
+        &registry,
+        &coordinator,
+        &managed_git,
+        &cooldown,
+        &mut worker,
+    )
+    .await
+    .expect("the commit turn succeeds");
 
     let checkout = git2::Repository::open(&repository_path).expect("reopen checkout");
     let head = checkout
@@ -3850,9 +3856,16 @@ async fn a_commit_turn_is_a_no_op_for_a_pull_only_vault() {
     let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
     let cooldown = crate::git::CommitCooldown::new();
     coordinator.request(vault_id, VaultWorkKind::Commit);
-    run_one_commit_turn(&collection, &registry, &managed_git, &cooldown, &mut worker)
-        .await
-        .expect("a Vault that does not commit reports no failure");
+    run_one_commit_turn(
+        &collection,
+        &registry,
+        &coordinator,
+        &managed_git,
+        &cooldown,
+        &mut worker,
+    )
+    .await
+    .expect("a Vault that does not commit reports no failure");
 
     assert_eq!(
         git2::Repository::open(&repository_path)
@@ -3900,9 +3913,16 @@ async fn a_failed_commit_turn_reports_its_paths_and_suppresses_the_next_automati
     let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
     let cooldown = crate::git::CommitCooldown::with_period(std::time::Duration::from_secs(300));
     coordinator.request(vault_id, VaultWorkKind::Commit);
-    let failure = run_one_commit_turn(&collection, &registry, &managed_git, &cooldown, &mut worker)
-        .await
-        .expect_err("drift outside the Vault fails the commit");
+    let failure = run_one_commit_turn(
+        &collection,
+        &registry,
+        &coordinator,
+        &managed_git,
+        &cooldown,
+        &mut worker,
+    )
+    .await
+    .expect_err("drift outside the Vault fails the commit");
     assert_eq!(failure.code(), "managed_git_dirty_working_copy");
 
     let after = control_block.snapshot();
@@ -3938,9 +3958,16 @@ async fn a_failed_commit_turn_reports_its_paths_and_suppresses_the_next_automati
     );
 
     coordinator.request(vault_id, VaultWorkKind::Commit);
-    run_one_commit_turn(&collection, &registry, &managed_git, &cooldown, &mut worker)
-        .await
-        .expect("the Vault resumes committing with no manual action");
+    run_one_commit_turn(
+        &collection,
+        &registry,
+        &coordinator,
+        &managed_git,
+        &cooldown,
+        &mut worker,
+    )
+    .await
+    .expect("the Vault resumes committing with no manual action");
     assert_eq!(control_block.snapshot().git, VaultGitStatus::Ready);
     assert!(
         cooldown.try_admit(vault_id),
@@ -3988,9 +4015,16 @@ async fn a_commit_turn_leaves_the_remote_sync_schedule_where_it_was() {
 
     let cooldown = crate::git::CommitCooldown::new();
     coordinator.request(vault_id, VaultWorkKind::Commit);
-    run_one_commit_turn(&collection, &registry, &managed_git, &cooldown, &mut worker)
-        .await
-        .expect("the commit turn succeeds");
+    run_one_commit_turn(
+        &collection,
+        &registry,
+        &coordinator,
+        &managed_git,
+        &cooldown,
+        &mut worker,
+    )
+    .await
+    .expect("the commit turn succeeds");
 
     assert_eq!(
         managed_git.next_attempt_for_test(vault_id),
@@ -4480,6 +4514,7 @@ async fn run_one_recovery_turn(
             dispatch_recovery_turn(
                 collection,
                 registry,
+                coordinator,
                 managed_git,
                 "Hatchdoor",
                 "hatchdoor@example.test",
@@ -4693,6 +4728,7 @@ async fn a_recovery_turn_waits_for_a_concurrent_foreground_mutation_to_release_t
         dispatch_recovery_turn(
             &collection,
             &registry,
+            &coordinator,
             &managed_git,
             "Hatchdoor",
             "hatchdoor@example.test",
@@ -5537,4 +5573,490 @@ async fn an_index_turn_activates_and_indexes_a_vault_whose_folder_appeared() {
             .as_deref(),
         Some("# Found\n\nhere")
     );
+}
+
+/// The registry after an edit of one Vault's name and source.
+fn edited(
+    registry: &VaultRegistryStore,
+    vault_id: VaultId,
+    name: &str,
+    source: RegistryVaultSource,
+) -> crate::vault_registry::VaultRegistrySnapshot {
+    registry
+        .edit(
+            loaded_registry(registry).revision(),
+            vault_id,
+            crate::vault_registry::VaultDefinitionEdit {
+                name: name.to_string(),
+                source,
+                exclude_patterns: Vec::new(),
+                https_credentials: crate::vault_registry::HttpsCredentialUpdate::Keep,
+                confirm_identity_change: true,
+                archive_folder: None,
+                commit_identity: None,
+            },
+        )
+        .expect("edit the Vault")
+}
+
+/// #968: an edit replaces the Vault's control block while a sync it did not
+/// touch may still run. How that sync ended is still about this Vault, so the
+/// new block reports it: nothing else would before the next scheduled sync, a
+/// day later by default, and a first download would never show its notes.
+#[tokio::test]
+async fn a_sync_that_ends_after_an_edit_reports_to_the_edited_vault() {
+    let rejected = || {
+        VaultWorkError::new(
+            "managed_git_authentication_failed",
+            "sign-in refused",
+            false,
+        )
+    };
+    for result in [Ok(crate::git::ManagedGitOutcome::Pulled), Err(rejected())] {
+        let directory = tempdir().expect("temporary state directory");
+        let (collection, registry, control_block, vault_id) =
+            managed_git_control_block(directory.path());
+        let folder = control_block.vault_path().to_path_buf();
+        let (coordinator, mut worker) = VaultWorkCoordinator::new();
+        let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+        managed_git.activate(
+            vault_id,
+            std::time::Duration::from_secs(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
+        );
+        coordinator.request(vault_id, VaultWorkKind::Git);
+        let source = control_block.definition().source().clone();
+
+        let turn = {
+            let (collection, registry) = (collection.clone(), registry.clone());
+            let result = result.clone();
+            move || {
+                // The first download lands, and the Vault is renamed before
+                // the turn has reported it.
+                std::fs::create_dir_all(&folder).expect("the checkout");
+                let renamed = edited(&registry, vault_id, "Renamed", source);
+                std::fs::remove_dir_all(&folder).expect("not there yet at the rename");
+                collection.reconcile(&registry, &renamed);
+                std::fs::create_dir_all(&folder).expect("the checkout");
+                result
+            }
+        };
+        let outcome = worker
+            .run_next(|request| {
+                dispatch_git_turn_with(
+                    &collection,
+                    &registry,
+                    &coordinator,
+                    &managed_git,
+                    "Hatchdoor",
+                    "hatchdoor@example.test",
+                    request,
+                    move |_config, _lease, _ledger| turn(),
+                )
+            })
+            .await
+            .expect("Git turn dequeued");
+        assert_eq!(outcome.result.is_ok(), result.is_ok());
+
+        let live = collection.runtime(vault_id).expect("still enabled");
+        assert_eq!(live.definition().name(), "Renamed");
+        let snapshot = live.snapshot();
+        match result {
+            Ok(_) => {
+                assert_eq!(snapshot.git, VaultGitStatus::Ready);
+                assert_eq!(snapshot.activation, VaultActivationStatus::Active);
+            }
+            Err(error) => {
+                assert_eq!(snapshot.git, VaultGitStatus::Unavailable);
+                assert_eq!(snapshot.git_error.expect("the failure").code, error.code());
+            }
+        }
+    }
+}
+
+/// #968: a failed sync leaves a Vault without its folder unavailable either
+/// way, but whether its repository is on disk may have changed in that turn.
+#[test]
+fn a_failed_sync_says_whether_the_repository_is_there_without_the_folder() {
+    let directory = tempdir().expect("temporary state directory");
+    let (_collection, _registry, control_block, vault_id) =
+        managed_git_control_block_in(directory.path(), Some(PathBuf::from("notes")));
+    let repository = control_block
+        .vault_path()
+        .parent()
+        .expect("the checkout")
+        .to_path_buf();
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let detail_after = |code: &str| {
+        publish_managed_git_turn_outcome(
+            &control_block,
+            &coordinator,
+            vault_id,
+            &Err(VaultWorkError::new(code, "failed", false)),
+        );
+        let snapshot = control_block.snapshot();
+        assert_eq!(snapshot.git_error.expect("the sync").code, code);
+        snapshot.activation_error.expect("the folder").detail
+    };
+
+    assert_eq!(detail_after("managed_git_authentication_failed"), None);
+    // Cloned and pulled in one turn, and the pulled commit removed the folder.
+    std::fs::create_dir_all(&repository).expect("the checkout");
+    for code in [
+        "managed_git_validation_failed",
+        "managed_git_remote_unreachable",
+        "managed_git_authentication_failed",
+    ] {
+        assert_eq!(
+            detail_after(code),
+            Some(VaultRuntimeErrorDetail::NotInCheckout),
+            "{code}"
+        );
+    }
+    std::fs::remove_dir_all(&repository).expect("someone moved the checkout away");
+    assert_eq!(detail_after("managed_git_remote_unreachable"), None);
+}
+
+/// #968: a sync in the mode or of the repository a Vault has left says nothing
+/// about it. Neither its status nor its schedule takes the result, and what a
+/// restart would republish stays as it was. A Vault that still syncs does so
+/// again in its new mode.
+#[tokio::test]
+async fn a_sync_that_ends_after_a_change_of_mode_or_source_reports_nothing() {
+    for (new_source, expected) in [
+        (false, VaultGitStatus::Ready),
+        (true, VaultGitStatus::Pending),
+    ] {
+        let directory = tempdir().expect("temporary state directory");
+        let (collection, registry, control_block, vault_id) =
+            managed_git_control_block(directory.path());
+        let (coordinator, mut worker) = VaultWorkCoordinator::new();
+        let store = std::sync::Arc::new(
+            crate::vault_runtime_state::VaultRuntimeStateStore::beside_registry(registry.path()),
+        );
+        let managed_git = ManagedGitScheduler::with_state_store(coordinator.clone(), store.clone());
+        managed_git.activate(
+            vault_id,
+            std::time::Duration::from_secs(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
+        );
+        let healthy = Ok(crate::git::ManagedGitOutcome::UpToDate);
+        publish_managed_git_turn_outcome(&control_block, &coordinator, vault_id, &healthy);
+        managed_git.record_outcome(vault_id, &healthy);
+        coordinator.drain_vault(vault_id);
+        coordinator.activate_vault(vault_id);
+        let remembered = store.last_git_turn(vault_id).expect("the healthy sync");
+        let clock = managed_git.remembered_turn(vault_id);
+
+        let mut source = control_block.definition().source().clone();
+        if let RegistryVaultSource::ManagedGit {
+            repository_url,
+            mode,
+            ..
+        } = &mut source
+        {
+            if new_source {
+                *repository_url = "https://example.test/other.git".to_string();
+            } else {
+                *mode = VaultGitMode::TwoWay;
+            }
+        }
+        coordinator.request(vault_id, VaultWorkKind::Git);
+        let turn = {
+            let (collection, registry) = (collection.clone(), registry.clone());
+            move || {
+                let revision = |registry: &VaultRegistryStore| loaded_registry(registry).revision();
+                if new_source {
+                    let paused = registry
+                        .disable(revision(&registry), vault_id)
+                        .expect("pause");
+                    collection.reconcile(&registry, &paused);
+                }
+                let mut changed = edited(&registry, vault_id, "Notes", source);
+                if new_source {
+                    changed = registry
+                        .enable(revision(&registry), vault_id)
+                        .expect("resume");
+                }
+                collection.reconcile(&registry, &changed);
+                Err(VaultWorkError::new(
+                    "managed_git_pull_only_local_commits",
+                    "refused",
+                    false,
+                ))
+            }
+        };
+        worker
+            .run_next(|request| {
+                dispatch_git_turn_with(
+                    &collection,
+                    &registry,
+                    &coordinator,
+                    &managed_git,
+                    "Hatchdoor",
+                    "hatchdoor@example.test",
+                    request,
+                    move |_config, _lease, _ledger| turn(),
+                )
+            })
+            .await
+            .expect("Git turn dequeued");
+
+        let snapshot = collection.runtime(vault_id).expect("enabled").snapshot();
+        assert_eq!(snapshot.git, expected, "new source: {new_source}");
+        assert_eq!(snapshot.git_error, None, "new source: {new_source}");
+        assert_eq!(store.last_git_turn(vault_id), Some(remembered));
+        assert_eq!(managed_git.remembered_turn(vault_id), clock);
+        assert!(coordinator.has_work(vault_id, VaultWorkKind::Git));
+    }
+}
+
+/// #968: a Vault switched to Local history while it syncs has no remote left
+/// to hear about, so the sync is neither reported nor run again.
+#[test]
+fn a_sync_that_ends_after_a_switch_to_local_history_is_not_run_again() {
+    let directory = tempdir().expect("temporary state directory");
+    let (repository_path, _remote) = existing_git_checkout_fixture(directory.path());
+    let (collection, registry, started_with, vault_id) = existing_git_control_block(
+        directory.path(),
+        "Notes",
+        repository_path,
+        VaultGitMode::TwoWay,
+    );
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+    let mut source = started_with.definition().source().clone();
+    if let RegistryVaultSource::ExistingGit { mode, .. } = &mut source {
+        *mode = VaultGitMode::LocalHistory;
+    }
+    collection.reconcile(&registry, &edited(&registry, vault_id, "Notes", source));
+
+    let refused = VaultWorkError::new("managed_git_push_rejected", "refused", false);
+    let _ = finish_git_turn(
+        &collection,
+        &started_with,
+        &coordinator,
+        &managed_git,
+        Err(refused),
+    );
+
+    let snapshot = collection.runtime(vault_id).expect("enabled").snapshot();
+    assert_eq!(snapshot.git, VaultGitStatus::Pending);
+    assert_eq!(snapshot.git_error, None);
+    assert!(!coordinator.has_work(vault_id, VaultWorkKind::Git));
+}
+
+/// #968: an edit can retire a Vault's block while a turn still waits for the
+/// Vault's other writers. That turn did nothing, so it has no outcome to
+/// report: it runs again for the edited Vault, whose status stays as it was.
+#[tokio::test]
+async fn a_turn_overtaken_by_an_edit_before_it_ran_runs_again() {
+    for kind in [
+        VaultWorkKind::Git,
+        VaultWorkKind::Commit,
+        VaultWorkKind::Recovery,
+    ] {
+        let directory = tempdir().expect("temporary state directory");
+        let (repository_path, _remote) = existing_git_checkout_fixture(directory.path());
+        let (collection, registry, control_block, vault_id) = existing_git_control_block(
+            directory.path(),
+            "Notes",
+            repository_path,
+            VaultGitMode::TwoWay,
+        );
+        let (coordinator, mut worker) = VaultWorkCoordinator::new();
+        let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+        let cooldown = CommitCooldown::default();
+        managed_git.activate(
+            vault_id,
+            std::time::Duration::from_secs(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
+        );
+        let conflict = Err(VaultWorkError::new("managed_git_conflict", "x", false));
+        publish_managed_git_turn_outcome(&control_block, &coordinator, vault_id, &conflict);
+        managed_git.record_outcome(vault_id, &conflict);
+        let before = control_block.snapshot();
+        let clock = managed_git.remembered_turn(vault_id);
+
+        let writing = control_block
+            .acquire_mutation_for_git_turn()
+            .await
+            .expect("another writer of this Vault");
+        coordinator.request(vault_id, kind);
+        let (collection, registry, coordinator, managed_git, cooldown) = (
+            &collection,
+            &registry,
+            &coordinator,
+            &managed_git,
+            &cooldown,
+        );
+        let turn = worker.run_next(|request| async move {
+            match kind {
+                VaultWorkKind::Commit => {
+                    dispatch_commit_turn(
+                        collection,
+                        registry,
+                        coordinator,
+                        managed_git,
+                        cooldown,
+                        "Hatchdoor",
+                        "hatchdoor@example.test",
+                        request,
+                    )
+                    .await
+                }
+                VaultWorkKind::Recovery => {
+                    dispatch_recovery_turn(
+                        collection,
+                        registry,
+                        coordinator,
+                        managed_git,
+                        "Hatchdoor",
+                        "hatchdoor@example.test",
+                        request,
+                    )
+                    .await
+                }
+                _ => {
+                    dispatch_git_turn(
+                        collection,
+                        registry,
+                        coordinator,
+                        managed_git,
+                        "Hatchdoor",
+                        "hatchdoor@example.test",
+                        request,
+                    )
+                    .await
+                }
+            }
+        });
+        tokio::pin!(turn);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut turn)
+                .await
+                .is_err(),
+            "the {kind:?} turn waits for the other writer"
+        );
+        let source = control_block.definition().source().clone();
+        let renamed = edited(registry, vault_id, "Renamed", source);
+        let applying =
+            collection.reconcile_and_reconstruct(registry, &renamed, coordinator, managed_git);
+        tokio::pin!(applying);
+        // The edit is in place and the Vault drained; it waits for the writer.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut applying)
+                .await
+                .is_err()
+        );
+        drop(writing);
+        let (outcome, ()) = tokio::join!(&mut turn, &mut applying);
+        assert_eq!(outcome.expect("turn dequeued").result, Ok(()), "{kind:?}");
+
+        let live = collection.runtime(vault_id).expect("still enabled");
+        assert_eq!(live.definition().name(), "Renamed");
+        let after = live.snapshot();
+        assert_eq!(after.git_error, before.git_error, "{kind:?}");
+        assert_eq!(after.recovery_branch, before.recovery_branch, "{kind:?}");
+        assert_eq!(managed_git.remembered_turn(vault_id), clock, "{kind:?}");
+        assert!(coordinator.has_work(vault_id, kind), "{kind:?}");
+    }
+}
+
+/// #968: an edit that lands while a turn is publishing copies the status it
+/// finds, which may be the one from before the turn. The report is made again
+/// on the block the edit installed.
+#[test]
+fn a_report_an_edit_interrupts_is_made_again_on_the_edited_vault() {
+    let directory = tempdir().expect("temporary state directory");
+    let (repository_path, _remote) = existing_git_checkout_fixture(directory.path());
+    let (collection, registry, control_block, vault_id) = existing_git_control_block(
+        directory.path(),
+        "Notes",
+        repository_path,
+        VaultGitMode::TwoWay,
+    );
+    let cooldown = CommitCooldown::default();
+    let mut reports = 0;
+
+    let reported = report_turn(&collection, &control_block, |live| {
+        reports += 1;
+        if reports == 1 {
+            let source = live.definition().source().clone();
+            let renamed = edited(&registry, vault_id, "Renamed", source);
+            collection.reconcile(&registry, &renamed);
+        }
+        let _ = finish_commit_turn(
+            live,
+            &cooldown,
+            vault_id,
+            Err(VaultWorkError::new("commit_failed", "disk full", false)),
+        );
+    });
+
+    assert!(reported);
+    assert_eq!(reports, 2);
+    let live = collection.runtime(vault_id).expect("still enabled");
+    assert_eq!(live.definition().name(), "Renamed");
+    assert_eq!(
+        live.snapshot().git_error.expect("the failure").code,
+        "commit_failed"
+    );
+}
+
+/// #968: a Vault whose sync failed is healthy again soon after it is switched
+/// to Local history, with nobody pressing Try again: its first commit turn
+/// says how its own history is.
+#[tokio::test]
+async fn a_vault_switched_to_local_history_after_a_failed_sync_becomes_ready() {
+    let directory = tempdir().expect("temporary state directory");
+    let (repository_path, _remote) = existing_git_checkout_fixture(directory.path());
+    let (collection, registry, control_block, vault_id) = existing_git_control_block(
+        directory.path(),
+        "Notes",
+        repository_path,
+        VaultGitMode::TwoWay,
+    );
+    let (coordinator, mut worker) = VaultWorkCoordinator::new();
+    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+    let cooldown = CommitCooldown::default();
+    let failed = Err(VaultWorkError::new(
+        "managed_git_validation_failed",
+        "x",
+        false,
+    ));
+    publish_managed_git_turn_outcome(&control_block, &coordinator, vault_id, &failed);
+
+    let mut source = control_block.definition().source().clone();
+    if let RegistryVaultSource::ExistingGit { mode, .. } = &mut source {
+        *mode = VaultGitMode::LocalHistory;
+    }
+    let switched = edited(&registry, vault_id, "Notes", source);
+    collection
+        .reconcile_and_reconstruct(&registry, &switched, &coordinator, &managed_git)
+        .await;
+    let (collection, registry, coordinator) = (&collection, &registry, &coordinator);
+    let (managed_git, cooldown) = (&managed_git, &cooldown);
+    while coordinator.has_work(vault_id, VaultWorkKind::Commit) {
+        worker
+            .run_next(|request| async move {
+                if request.kind() != VaultWorkKind::Commit {
+                    return Ok(());
+                }
+                dispatch_commit_turn(
+                    collection,
+                    registry,
+                    coordinator,
+                    managed_git,
+                    cooldown,
+                    "Hatchdoor",
+                    "hatchdoor@example.test",
+                    request,
+                )
+                .await
+            })
+            .await
+            .expect("turn dequeued");
+    }
+
+    let snapshot = collection.runtime(vault_id).expect("enabled").snapshot();
+    assert_eq!(snapshot.git, VaultGitStatus::Ready);
+    assert_eq!(snapshot.git_error, None);
 }
