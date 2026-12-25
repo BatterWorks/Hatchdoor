@@ -20,9 +20,9 @@ use super::types::AssetMove;
 /// A reference is read the way the app reads it: by the index's own ladder
 /// (`VaultIndex::resolve_asset`), then as a path from the note's folder, which
 /// is how a file the index does not list is still shown. A file no reader
-/// displays, such as a video, is also found from the Vault root. The app reads
-/// a Markdown link, unlike a picture, from the note's folder alone, so one that
-/// works that way has to go on doing so.
+/// displays, such as a video, is also found from the Vault root. The app opens
+/// a Markdown link to a PDF alone (#907). One to any other file works only in a
+/// reader that takes it from the note's folder, and has to go on doing so.
 pub(super) struct AssetReach<'a> {
     vault_root: &'a Path,
     canonical_root: Option<PathBuf>,
@@ -76,7 +76,7 @@ impl<'a> AssetReach<'a> {
                 .find(|asset| asset.from == file)
                 .map_or(file, |asset| asset.to.clone());
             let from_folder_only =
-                reference.syntax == ReferenceSyntax::MarkdownLink && form == LinkForm::NoteRelative;
+                is_markdown_link_to_a_non_pdf(reference) && form == LinkForm::NoteRelative;
             let reached = if from_folder_only {
                 beside_note(target, folder_after).and_then(|path| self.file_at(&path, &self.moves))
             } else {
@@ -118,10 +118,11 @@ impl<'a> AssetReach<'a> {
         let target = reference.target;
         let exists = |path: &String| self.vault_root.join(path).is_file();
         let beside = beside_note(target, folder).filter(exists);
-        match reference.syntax {
-            ReferenceSyntax::MarkdownLink => return beside,
-            ReferenceSyntax::Wikilink if !opens_as_a_file(target) => return None,
-            _ => {}
+        if is_markdown_link_to_a_non_pdf(reference) {
+            return beside;
+        }
+        if reference.syntax == ReferenceSyntax::Wikilink && !opens_as_a_file(target) {
+            return None;
         }
         beside
             .or_else(|| self.index.resolve_asset(target, folder).map(str::to_string))
@@ -222,9 +223,12 @@ impl<'a> AssetReach<'a> {
             }
         };
         // A reader takes `#` and `?` for the end of the path, and a wikilink
-        // ends at `|` and `]`.
+        // ends at `|` and `]`. A Markdown path is written with all of them
+        // encoded.
         let cut_short: &[char] = match reference.syntax {
-            ReferenceSyntax::MarkdownImage | ReferenceSyntax::MarkdownLink => &['#', '?'],
+            ReferenceSyntax::MarkdownImage
+            | ReferenceSyntax::MarkdownLink
+            | ReferenceSyntax::Definition => &[],
             ReferenceSyntax::Wikilink | ReferenceSyntax::Embed => &['#', '?', '|', ']'],
         };
         candidates
@@ -267,6 +271,13 @@ impl<'a> AssetReach<'a> {
             &folder.join(path.file_name()?),
         )
     }
+}
+
+/// Whether `reference` is a Markdown link the app does not look a file up for:
+/// it does so only for a PDF (`PdfLink` in the web app's `NoteFiles.tsx`).
+fn is_markdown_link_to_a_non_pdf(reference: &FileReference<'_>) -> bool {
+    reference.syntax == ReferenceSyntax::MarkdownLink
+        && !reference.target.to_ascii_lowercase().ends_with(".pdf")
 }
 
 /// Whether the app opens a plain wikilink to `target` as a file: only a PDF or

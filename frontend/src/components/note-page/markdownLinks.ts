@@ -26,33 +26,7 @@ export type MarkdownNoteLink = {
  * use). Fenced code, inline code, images and wikilinks are skipped.
  */
 export function findMarkdownNoteLinks(markdown: string): MarkdownNoteLink[] {
-  return scanMarkdown(markdown).links;
-}
-
-/** One inline Markdown image's destination, located in the scanned text. */
-export type MarkdownImage = {
-  /** Where the destination starts and ends, `<` and `>` excluded. */
-  start: number;
-  end: number;
-  angle: boolean;
-  /** The destination as written. */
-  raw: string;
-};
-
-/**
- * Every inline Markdown image `![alt](destination)` outside code, so its
- * destination can be pointed at the file the server resolves it to.
- */
-export function findMarkdownImages(markdown: string): MarkdownImage[] {
-  return scanMarkdown(markdown).images;
-}
-
-function scanMarkdown(markdown: string): {
-  links: MarkdownNoteLink[];
-  images: MarkdownImage[];
-} {
   const links: MarkdownNoteLink[] = [];
-  const images: MarkdownImage[] = [];
   let fence: { marker: string; length: number } | null = null;
   let lineStart = 0;
   for (const rawLine of markdown.split("\n")) {
@@ -79,9 +53,50 @@ function scanMarkdown(markdown: string): {
       pushNoteLink(links, line, offset, definition);
       continue;
     }
-    scanInline(line, offset, links, images);
+    scanInline(line, offset, links);
   }
-  return { links, images };
+  return links;
+}
+
+/**
+ * The path, decoded, of every file a Markdown destination in `markdown` may
+ * name: what the page asks the server to find before it draws. It reads code
+ * too, because an answer nobody uses does no harm and a missed path leaves a
+ * picture or a link broken. The renderer decides from the parsed Markdown which
+ * destination uses its answer.
+ */
+export function findMarkdownFilePaths(markdown: string): string[] {
+  const paths = new Set<string>();
+  const add = (line: string, destination: Destination | undefined | null) => {
+    if (!destination) {
+      return;
+    }
+    const raw = line.slice(destination.start, destination.end);
+    // A name with a `#` is asked for where the `#` is escaped, which makes it
+    // part of the path here.
+    const readings = markdownFileReadings(raw);
+    for (const { path, suffix } of readings) {
+      if (suffix !== readings[0].suffix) {
+        continue;
+      }
+      if (/\.[^./\\]+$/.test(path) && !/\.md$/i.test(path)) {
+        paths.add(path);
+      }
+    }
+  };
+  for (const rawLine of markdown.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    // A definition can sit in a quote, a callout or a list item.
+    const inner = line.replace(/^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/, "");
+    add(inner, parseDefinition(inner));
+    // Link text can begin on an earlier line, so only its end is looked for.
+    let at = line.indexOf("](");
+    while (at >= 0) {
+      add(line, parseInlineDestination(line, at + 1)?.destination);
+      at = line.indexOf("](", at + 2);
+    }
+  }
+  return [...paths];
 }
 
 type Destination = { start: number; end: number; angle: boolean };
@@ -118,12 +133,7 @@ function fenceMarker(
   return length >= 3 ? { marker, length } : null;
 }
 
-function scanInline(
-  line: string,
-  offset: number,
-  links: MarkdownNoteLink[],
-  images: MarkdownImage[],
-) {
+function scanInline(line: string, offset: number, links: MarkdownNoteLink[]) {
   let idx = 0;
   while (idx < line.length) {
     const ch = line[idx];
@@ -146,15 +156,7 @@ function scanInline(
           ? parseInlineDestination(line, close + 1)
           : null;
       if (inline) {
-        if (isImage) {
-          const { start, end, angle } = inline.destination;
-          images.push({
-            start: start + offset,
-            end: end + offset,
-            angle,
-            raw: line.slice(start, end),
-          });
-        } else {
+        if (!isImage) {
           pushNoteLink(links, line, offset, inline.destination);
         }
         idx = inline.end;
@@ -369,10 +371,10 @@ function parseDefinition(line: string): Destination | null {
 export function noteLinkTarget(
   raw: string,
 ): { rawPath: string; anchor: string } | null {
-  const hash = unescapedHash(raw);
+  const hash = unescapedIndex(raw, "#");
   const rawPath = hash < 0 ? raw : raw.slice(0, hash);
   const anchor = hash < 0 ? "" : raw.slice(hash + 1);
-  if (rawPath.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(rawPath)) {
+  if (isExternal(rawPath)) {
     return null;
   }
   const path = decodeLinkPath(rawPath);
@@ -383,12 +385,59 @@ export function noteLinkTarget(
   return { rawPath, anchor };
 }
 
-function unescapedHash(raw: string): number {
+/** A path to a Vault file, and the `?`/`#` suffix that stood behind it. */
+export type FileReading = { path: string; suffix: string };
+
+/**
+ * What a Markdown destination can name in the Vault, likeliest first, in the
+ * order the write layer reads a reference too: the path decoded; as written,
+ * for a file whose own name holds the `%20`; and whole, for one with a `#` in
+ * its name whose escape the Markdown parser has dropped. Empty for an external
+ * address, which keeps its own.
+ */
+export function markdownFileReadings(raw: string): FileReading[] {
+  if (isExternal(raw)) {
+    return [];
+  }
+  const cut = unescapedIndex(raw, "?#");
+  const written = cut < 0 ? raw : raw.slice(0, cut);
+  const suffix = cut < 0 ? "" : raw.slice(cut);
+  const path = decodeLinkPath(written);
+  if (!path) {
+    return [];
+  }
+  const asWritten = dropEscapes(written);
+  return [
+    { path, suffix },
+    ...(asWritten === path ? [] : [{ path: asWritten, suffix }]),
+    ...(suffix ? [{ path: decodeLinkPath(raw), suffix: "" }] : []),
+  ];
+}
+
+/** Whether a destination, as the Markdown parser hands it on or already
+ * routed, is a PDF's. The `#` in `take#2.pdf` can only belong to the name,
+ * since nothing before it has an extension. */
+export function isPdfHref(href: string): boolean {
+  const path = decodePercent(href.split(/[?#]/, 1)[0]);
+  return (
+    /\.pdf$/i.test(path) ||
+    (path !== "" &&
+      !path.includes(".") &&
+      !isExternal(href) &&
+      /^[^?]*\.pdf$/i.test(decodePercent(href)))
+  );
+}
+
+function isExternal(raw: string): boolean {
+  return raw.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(raw);
+}
+
+function unescapedIndex(raw: string, wanted: string): number {
   let idx = 0;
   while (idx < raw.length) {
     if (raw[idx] === "\\") {
       idx += 2;
-    } else if (raw[idx] === "#") {
+    } else if (wanted.includes(raw[idx])) {
       return idx;
     } else {
       idx += 1;
@@ -399,7 +448,11 @@ function unescapedHash(raw: string): number {
 
 /** The path a destination names: backslash escapes dropped, `%XX` decoded. */
 export function decodeLinkPath(rawPath: string): string {
-  return decodePercent(rawPath.replace(/\\([!-/:-@[-`{-~])/g, "$1"));
+  return decodePercent(dropEscapes(rawPath));
+}
+
+function dropEscapes(raw: string): string {
+  return raw.replace(/\\([!-/:-@[-`{-~])/g, "$1");
 }
 
 /**

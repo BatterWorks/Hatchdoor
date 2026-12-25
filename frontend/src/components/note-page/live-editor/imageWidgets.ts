@@ -24,7 +24,15 @@ import {
   type DecorationSet,
 } from "@codemirror/view";
 
+import type { NoteLinkRef } from "../missingLinks";
 import { treeGrew, treeSoFar } from "./focusState";
+
+/** Turns an attachment path as written into something the browser can load.
+ * How it is written decides whether `%20` in it is a space. */
+export type ResolveAssetSrc = (
+  raw: string,
+  form: NoteLinkRef["form"],
+) => string;
 
 /**
  * The page learnt where more embeds point (#544): the server's answers for
@@ -41,7 +49,6 @@ export function isImageTarget(target: string): boolean {
   return IMAGE_FILE.test(target);
 }
 const WIKI_EMBED = /!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
-const MARKDOWN_IMAGE = /^!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?/;
 
 class ImageWidget extends WidgetType {
   readonly src: string;
@@ -73,10 +80,7 @@ class ImageWidget extends WidgetType {
   }
 }
 
-function imagesIn(
-  state: EditorState,
-  resolve: (raw: string) => string,
-): DecorationSet {
+function imagesIn(state: EditorState, resolve: ResolveAssetSrc): DecorationSet {
   const found: Array<{ at: number; src: string; alt: string }> = [];
   const tree = treeSoFar(state);
   tree.iterate({
@@ -84,12 +88,17 @@ function imagesIn(
       if (node.name !== "Image") {
         return;
       }
-      const parsed = MARKDOWN_IMAGE.exec(state.sliceDoc(node.from, node.to));
-      if (parsed) {
+      // The parser's own idea of the destination, so `<my photo.png>` and
+      // `photo (1).png` are read whole. An address in the alt text is a `URL`
+      // too, and comes first.
+      const url = node.node.getChildren("URL").pop();
+      const [open, close] = node.node.getChildren("LinkMark");
+      if (url && open && close && url.from > close.from) {
+        const raw = state.sliceDoc(url.from, url.to);
         found.push({
           at: state.doc.lineAt(node.to).to,
-          src: resolve(parsed[2]),
-          alt: parsed[1],
+          src: resolve(raw.replace(/^<(.*)>$/, "$1"), "markdown"),
+          alt: state.sliceDoc(open.to, close.from),
         });
       }
     },
@@ -99,7 +108,11 @@ function imagesIn(
     for (const match of line.text.matchAll(WIKI_EMBED)) {
       const target = match[1].trim();
       if (IMAGE_FILE.test(target)) {
-        found.push({ at: line.to, src: resolve(target), alt: target });
+        found.push({
+          at: line.to,
+          src: resolve(target, "wikilink"),
+          alt: target,
+        });
       }
     }
   }
@@ -119,7 +132,7 @@ function imagesIn(
   return builder.finish();
 }
 
-export function imageWidgets(resolve: (raw: string) => string): Extension {
+export function imageWidgets(resolve: ResolveAssetSrc): Extension {
   return StateField.define<DecorationSet>({
     create: (state) => imagesIn(state, resolve),
     update: (value, tr) =>
