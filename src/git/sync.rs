@@ -537,6 +537,7 @@ fn commit_working_tree(
     config: &GitConfig,
     message: impl FnOnce(&[PathBuf]) -> String,
 ) -> Result<CommitOutcome, GitError> {
+    catch_up_index(repo)?;
     reject_unfinished_operation(repo)?;
     let mut index = repo.index()?;
     let head_commit = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
@@ -550,17 +551,18 @@ fn commit_working_tree(
     let tree_oid = index.write_tree_to(repo)?;
     let tree = repo.find_tree(tree_oid)?;
 
+    if parent_tree
+        .as_ref()
+        .is_some_and(|tree| tree.id() == tree_oid)
+    {
+        // nothing staged differs from HEAD
+        return Ok(CommitOutcome {
+            committed: false,
+            left_out,
+        });
+    }
+    note_index_base(repo, parent_tree.as_ref());
     if let Some(parent) = head_commit {
-        if parent_tree
-            .as_ref()
-            .is_some_and(|tree| tree.id() == tree_oid)
-        {
-            // nothing staged differs from HEAD
-            return Ok(CommitOutcome {
-                committed: false,
-                left_out,
-            });
-        }
         let sig = signature(config)?;
         repo.commit(
             Some("HEAD"),
@@ -575,7 +577,7 @@ fn commit_working_tree(
         repo.commit(Some("HEAD"), &sig, &sig, &message(&changed), &tree, &[])?;
     }
     // `commit` advances HEAD but does not update the index.
-    refresh_vault_index(repo, &mut index, parent_tree.as_ref(), &tree)?;
+    refresh_index(repo, &mut index, parent_tree.as_ref(), &tree)?;
     Ok(CommitOutcome {
         committed: true,
         left_out,
@@ -654,7 +656,9 @@ pub(super) type Staging = BTreeMap<PathBuf, Option<git2::IndexEntry>>;
 /// Everything `index` holds otherwise than `tree`: what an operator staged, when
 /// `tree` is the commit the index was last brought up to. Compared entry by
 /// entry, because libgit2's own diff and status leave out a new file marked
-/// `assume-unchanged`, and a merge would then commit it (#894).
+/// `assume-unchanged`, and a merge would then commit it (#894). An entry that is
+/// only announced always counts: it carries the id of an empty file, which an
+/// empty note has too (#896).
 ///
 /// A file edited again in the second it was staged can look unchanged by its
 /// time and size. Git tells by the index being no newer than the file, which
@@ -678,7 +682,8 @@ pub(super) fn staging(
         .map_or(0, |metadata| metadata.mtime());
     let mut staged = Staging::new();
     for mut entry in index.iter() {
-        if committed.remove(&entry.path) != Some((entry.id, git_mode(entry.mode))) {
+        let same = committed.remove(&entry.path) == Some((entry.id, git_mode(entry.mode)));
+        if !same || is_only_announced(&entry) {
             let path = super::path_from_bytes(&entry.path).to_path_buf();
             if i64::from(entry.mtime.seconds()) >= written {
                 entry.file_size = 0;
@@ -750,37 +755,190 @@ pub(super) fn set_entries<'a>(
     Ok(())
 }
 
-/// Make `change` to the index as it is on disk and write it out, waiting up to
-/// two seconds for another Git process to let go of it. An editor's `git status`
-/// locks it for an instant right after files change, and an index left unwritten
-/// loses what an operator staged (#894). It is read again before every try,
-/// since that process may have written it.
+/// Make `change` to the index as it is on disk and write it out. An index left
+/// unwritten loses what an operator staged (#894). It is read again before every
+/// try, since the process that held it may have written it.
 pub(super) fn update_index(
     index: &mut git2::Index,
     change: impl Fn(&mut git2::Index) -> Result<(), git2::Error>,
 ) -> Result<(), git2::Error> {
-    let mut waits_left = 40;
-    loop {
+    while_locked(|| {
         index.read(true)?;
         change(index)?;
-        match index.write() {
-            Err(error) if error.code() == git2::ErrorCode::Locked && waits_left > 0 => {
+        index.write()
+    })
+}
+
+/// Try `operation` again for up to two seconds while another Git process holds
+/// the index. An editor's `git status` locks it for an instant right after files
+/// change. That process may have changed anything meanwhile, so `operation` reads
+/// again whatever it goes by.
+pub(super) fn while_locked(
+    mut operation: impl FnMut() -> Result<(), git2::Error>,
+) -> Result<(), git2::Error> {
+    let mut waits_left = 40;
+    loop {
+        match operation() {
+            Err(error) if is_locked(&error) && waits_left > 0 => {
                 waits_left -= 1;
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-            written => return written,
+            done => return done,
         }
     }
 }
 
-/// Bring the index on disk up to the commit just built in `index`, touching
-/// only the paths that differ between its parent and it, and leave `index` as
-/// it is on disk.
+/// Wait up to two seconds for another Git process to let go of the index. An
+/// error when it still holds it.
+pub(super) fn wait_for_index(repo: &Repository) -> Result<(), git2::Error> {
+    let lock = repo.path().join("index.lock");
+    while_locked(|| {
+        if !lock.exists() {
+            return Ok(());
+        }
+        Err(git2::Error::new(
+            git2::ErrorCode::Locked,
+            git2::ErrorClass::Index,
+            "another Git process holds the index",
+        ))
+    })
+}
+
+/// Whether libgit2 stopped at an index another process holds.
+pub(super) fn is_locked(error: &git2::Error) -> bool {
+    error.code() == git2::ErrorCode::Locked && error.class() == git2::ErrorClass::Index
+}
+
+/// Names the tree the index on disk is level with but for an operator's staging,
+/// from just before a turn moves `HEAD` until the index has followed. It stays
+/// when the index could not be written, or the process died after `HEAD` moved,
+/// and then tells what Hatchdoor left behind from what an operator staged (#896).
+/// A file beside the index, in the Git folder a linked worktree has of its own.
+/// Not a reference: libgit2 cannot delete one there.
+const INDEX_BASE: &str = "HATCHDOOR_INDEX_BASE";
+
+fn index_base(repo: &Repository) -> Option<git2::Tree<'_>> {
+    let id = std::fs::read_to_string(repo.path().join(INDEX_BASE)).ok()?;
+    repo.find_tree(git2::Oid::from_str(id.trim()).ok()?).ok()
+}
+
+/// Note that the index on disk is level with `tree`, before `HEAD` moves on from
+/// it, unless it was left behind an earlier tree still. Not worth failing a turn
+/// for: it is needed only if the index cannot be written either.
+pub(super) fn note_index_base(repo: &Repository, tree: Option<&git2::Tree<'_>>) {
+    if index_base(repo).is_some() {
+        return;
+    }
+    write_index_base(
+        repo,
+        match tree {
+            Some(tree) => Ok(tree.id()),
+            None => repo.treebuilder(None).and_then(|empty| empty.write()),
+        },
+    );
+}
+
+fn write_index_base(repo: &Repository, tree: Result<git2::Oid, git2::Error>) {
+    let noted = tree.map_err(std::io::Error::other).and_then(|id| {
+        let written = repo.path().join(format!("{INDEX_BASE}.new"));
+        std::fs::write(&written, format!("{id}\n"))?;
+        std::fs::rename(written, repo.path().join(INDEX_BASE))
+    });
+    if let Err(error) = noted {
+        tracing::warn!(%error, "could not note which commit the Git index is at");
+    }
+}
+
+/// The index on disk has followed `HEAD`.
+pub(super) fn forget_index_base(repo: &Repository) {
+    match std::fs::remove_file(repo.path().join(INDEX_BASE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(%error, "could not remove the note on where the Git index is at");
+        }
+        _ => {}
+    }
+}
+
+/// Read the index from disk, and bring up what an earlier turn left behind in it.
+/// A lock is not waited for: the index in memory is brought up all the same, so
+/// what was left behind never reads as a change, and a later turn writes it. An
+/// index that holds conflicts, or belongs to an unfinished operation, is left as
+/// it is.
+pub(super) fn catch_up_index(repo: &Repository) -> Result<(), git2::Error> {
+    let mut index = repo.index()?;
+    index.read(true)?;
+    if repo.state() != git2::RepositoryState::Clean || index.has_conflicts() {
+        return Ok(());
+    }
+    let Some(base) = index_base(repo) else {
+        return Ok(());
+    };
+    let head = match repo.head() {
+        Ok(head) => head.peel_to_tree()?,
+        // A new branch with no commit yet, which nothing can lag behind.
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => {
+            forget_index_base(repo);
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let since = staging(&index, Some(&base))?;
+    let mut left_behind = Staging::new();
+    for (path, entry) in staging(&index, Some(&head))? {
+        if entry.as_ref().is_some_and(is_only_announced) {
+            left_behind.insert(path, None);
+        } else if !since.contains_key(&path) {
+            left_behind.insert(path, entry);
+        }
+    }
+    if left_behind.is_empty() {
+        forget_index_base(repo);
+        return Ok(());
+    }
+    seed_index(&mut index, Some(&head))?;
+    let bring_up = bring_up(repo, &index, Some(&head), &head)?;
+    index.read(true)?;
+    bring_up(&mut index)?;
+    match index.write() {
+        Ok(()) => forget_index_base(repo),
+        Err(error) => {
+            tracing::warn!(%error, "the Git index still lags behind a Vault's last commit");
+            // An operator may have brought part of it up since, with `git add` or
+            // `git reset`. The next commit leaves that part behind this `HEAD`.
+            let level = || {
+                let mut level = git2::Index::new()?;
+                level.read_tree(&head)?;
+                set_entries(&mut level, left_behind.iter())?;
+                level.write_tree_to(repo)
+            };
+            write_index_base(repo, level());
+        }
+    }
+    Ok(())
+}
+
+/// Bring the index on disk up to `committed`, the tree `HEAD` has just moved to
+/// from `parent` and which `index` holds in memory, and leave `index` as it then
+/// is on disk. Waits for another Git process that holds the index.
+pub(super) fn refresh_index(
+    repo: &Repository,
+    index: &mut git2::Index,
+    parent: Option<&git2::Tree<'_>>,
+    committed: &git2::Tree<'_>,
+) -> Result<(), git2::Error> {
+    let bring_up = bring_up(repo, index, parent, committed)?;
+    update_index(index, bring_up)?;
+    forget_index_base(repo);
+    Ok(())
+}
+
+/// What brings an index read from disk up to `committed`, touching only the
+/// paths that differ between it and `parent`, the tree staging is told by.
 ///
 /// A repository hands out one shared index, so the HEAD-seeded one a commit
 /// was built in is not the operator's: writing it back would drop whatever
-/// they staged outside the Vault. This keeps the committed entries, reloads
-/// the file, and puts only those entries into it (#864). It never reads the
+/// they staged outside the Vault. This keeps the committed entries of `index`,
+/// and puts only those into the one from disk (#864). It never reads the
 /// working tree again, so a note that changed or went since the commit shows
 /// as an ordinary unstaged change. The paths come from the two trees, which
 /// name them as the index does even when the Vault folder is a submodule and
@@ -791,22 +949,40 @@ pub(super) fn update_index(
 /// left behind, they would read as staged back to their old version, and no
 /// later turn could tell them from real staging (#894). `git add -N` only
 /// announces a path and stages no content, so the commit replaces it.
-pub(super) fn refresh_vault_index(
-    repo: &Repository,
-    index: &mut git2::Index,
-    parent: Option<&git2::Tree<'_>>,
+///
+/// An earlier turn may have left the index behind, see [`INDEX_BASE`]. A path
+/// that still is as the index was before that turn was not staged by anyone, and
+/// is brought up too (#896).
+///
+/// Conflicts are an operator's own merge, begun meanwhile, and stop this.
+fn bring_up<'a>(
+    repo: &'a Repository,
+    index: &git2::Index,
+    parent: Option<&'a git2::Tree<'a>>,
     committed: &git2::Tree<'_>,
-) -> Result<(), git2::Error> {
-    let diff = repo.diff_tree_to_tree(parent, Some(committed), None)?;
-    let entries = diff
-        .deltas()
-        .flat_map(|delta| [delta.old_file().path(), delta.new_file().path()])
-        .flatten()
-        .map(|path| (path.to_path_buf(), index.get_path(path, 0)))
-        .collect::<Staging>();
-    update_index(index, |index| {
+) -> Result<impl Fn(&mut git2::Index) -> Result<(), git2::Error> + use<'a>, git2::Error> {
+    let left_behind =
+        index_base(repo).filter(|base| parent.is_none_or(|parent| parent.id() != base.id()));
+    let mut entries = Staging::new();
+    for tree in std::iter::once(parent).chain(left_behind.iter().map(Some)) {
+        let diff = repo.diff_tree_to_tree(tree, Some(committed), None)?;
+        for delta in diff.deltas() {
+            for path in [delta.old_file().path(), delta.new_file().path()] {
+                let Some(path) = path else { continue };
+                entries.insert(path.to_path_buf(), index.get_path(path, 0));
+            }
+        }
+    }
+    Ok(move |index: &mut git2::Index| {
+        if index.has_conflicts() {
+            return Err(git2::Error::from_str("another Git process began a merge"));
+        }
         let mut staged = staging(index, parent)?;
         staged.retain(|_, entry| !entry.as_ref().is_some_and(is_only_announced));
+        if let Some(base) = &left_behind {
+            let since = staging(index, Some(base))?;
+            staged.retain(|path, _| since.contains_key(path));
+        }
         let entries_kept = staged
             .iter()
             .filter(|(_, entry)| entry.is_some())
@@ -912,6 +1088,10 @@ pub(super) fn stage_path(
 /// Vault it left out because their names are not valid UTF-8, escaped and
 /// relative to the repository (#638). A path that touches
 /// one of the `marked` files ([`touches_any`]) is no change (#893).
+///
+/// `index` is the repository's shared one, filled from `HEAD` in memory. A status
+/// read reloads it when another process has written the file, and the commit
+/// would then hold what that process staged, so this one does not (#896).
 fn stage_vault_drift(
     repo: &Repository,
     index: &mut git2::Index,
@@ -923,7 +1103,8 @@ fn stage_vault_drift(
         .include_untracked(true)
         .recurse_untracked_dirs(true)
         .renames_head_to_index(false)
-        .renames_index_to_workdir(false);
+        .renames_index_to_workdir(false)
+        .no_refresh(true);
     let mut staged = Vec::new();
     let mut left_out = Vec::new();
     for entry in repo.statuses(Some(&mut options))?.iter() {
@@ -1656,6 +1837,207 @@ mod tests {
             b"operator staging",
             "Local history must not overwrite the operator's staged Vault content"
         );
+    }
+
+    /// #896: libgit2 reloads an index another process rewrote before it reads a
+    /// status, which would put what was just staged there in the commit.
+    #[test]
+    fn a_file_staged_outside_the_vault_during_a_turn_is_not_committed() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        fs::create_dir(root.path().join("notes")).expect("notes directory");
+        fs::write(root.path().join("notes/note.md"), "one").expect("note");
+        commit_all(&repo, "initial commit");
+        fs::write(root.path().join("notes/note.md"), "two").expect("edit note");
+        fs::write(root.path().join("outside.md"), "outside").expect("outside file");
+        let head = repo.head().expect("head").peel_to_tree().expect("tree");
+
+        let mut index = repo.index().expect("index");
+        let marked = seed_index(&mut index, Some(&head)).expect("seed the index");
+        let operator = Repository::open(root.path()).expect("another process");
+        let mut staging = operator.index().expect("operator index");
+        staging.add_path(Path::new("outside.md")).expect("stage");
+        staging.write().expect("write operator staging");
+        stage_vault_drift(&repo, &mut index, Path::new("notes"), &marked).expect("stage drift");
+
+        let tree = index.write_tree_to(&repo).expect("the commit's tree");
+        let tree = repo.find_tree(tree).expect("tree");
+        assert!(tree.get_path(Path::new("outside.md")).is_err());
+        let note = tree.get_path(Path::new("notes/note.md")).expect("note");
+        assert_eq!(repo.find_blob(note.id()).expect("blob").content(), b"two");
+        let config = base_config(root.path());
+        let signature = signature(&config).expect("signature");
+        let parent = repo.head().expect("head").peel_to_commit().expect("commit");
+        repo.commit(
+            Some("HEAD"),
+            &signature,
+            &signature,
+            "turn",
+            &tree,
+            &[&parent],
+        )
+        .expect("commit");
+        refresh_index(&repo, &mut index, Some(&head), &tree).expect("refresh the index");
+        assert_eq!(left_staged(root.path()), [PathBuf::from("outside.md")]);
+    }
+
+    /// #896: a linked worktree has a Git folder and an index of its own.
+    #[test]
+    fn a_vault_in_a_linked_worktree_commits_and_keeps_its_index_level() {
+        let root = tempfile::tempdir().expect("root");
+        let main = root.path().join("main");
+        fs::create_dir(&main).expect("main folder");
+        let repo = Repository::init(&main).expect("init repository");
+        fs::write(main.join("note.md"), "one").expect("note");
+        commit_all(&repo, "initial commit");
+        let linked = root.path().join("linked");
+        repo.worktree("linked", &linked, None)
+            .expect("linked worktree");
+        let mut config = base_config(&linked);
+        config.repository_path = linked.clone();
+        config.mode = GitMode::Local;
+        let turn = |text: &str| {
+            fs::write(linked.join("note.md"), text).expect("edit");
+            commit_local(&config, &[], |_| "local Vault history".to_string())
+        };
+
+        assert!(turn("two").expect("a commit in the worktree").committed);
+        let git_dir = Repository::open(&linked)
+            .expect("worktree")
+            .path()
+            .to_path_buf();
+        fs::write(git_dir.join("index.lock"), "").expect("lock the index");
+        turn("three").expect_err("the index cannot be written");
+        fs::remove_file(git_dir.join("index.lock")).expect("let go of the index");
+        assert!(turn("four").expect("the next turn").committed);
+
+        assert_eq!(left_staged(&linked), Vec::<PathBuf>::new());
+        assert!(!git_dir.join(INDEX_BASE).exists());
+    }
+
+    /// #896: an operator may bring the index level between two turns that meet a
+    /// lock, all of it as with `git reset` or one note as with `git add`. What the
+    /// second turn leaves behind is then behind that, not behind the first turn.
+    #[test]
+    fn a_second_lock_after_an_operator_leveled_the_index_leaves_nothing_staged() {
+        for leveled in [&["a.md", "b.md"][..], &["a.md"]] {
+            let root = tempfile::tempdir().expect("repository root");
+            let repo = Repository::init(root.path()).expect("init repository");
+            for note in ["a.md", "b.md"] {
+                fs::write(root.path().join(note), "zero").expect("note");
+            }
+            commit_all(&repo, "initial commit");
+            let mut config = base_config(root.path());
+            config.repository_path = root.path().to_path_buf();
+            config.mode = GitMode::Local;
+            let lock = repo.path().join("index.lock");
+            let turn = |notes: &[&str], text: &str| {
+                for note in notes {
+                    fs::write(root.path().join(note), text).expect("edit");
+                }
+                commit_local(&config, &[], |_| "local Vault history".to_string())
+            };
+            fs::write(&lock, "").expect("lock the index");
+            turn(&["a.md", "b.md"], "one").expect_err("the index cannot be written");
+            fs::remove_file(&lock).expect("let go of the index");
+            let operator = Repository::open(root.path()).expect("another process");
+            let mut index = operator.index().expect("index");
+            for note in leveled {
+                index.add_path(Path::new(note)).expect("git add");
+            }
+            index.write().expect("write the index");
+            fs::write(&lock, "").expect("lock the index");
+            turn(&["a.md"], "two").expect_err("the index cannot be written");
+            fs::remove_file(&lock).expect("let go of the index");
+
+            turn(&[], "").expect("the next turn");
+
+            assert_eq!(left_staged(root.path()), Vec::<PathBuf>::new());
+        }
+    }
+
+    /// #896: a power loss can cut the file short that says where the index is.
+    #[test]
+    fn a_damaged_index_base_fails_no_turn() {
+        let root = tempfile::tempdir().expect("repository root");
+        let repo = Repository::init(root.path()).expect("init repository");
+        fs::write(root.path().join("note.md"), "one").expect("note");
+        commit_all(&repo, "initial commit");
+        fs::write(repo.path().join(INDEX_BASE), "").expect("damage it");
+        let mut config = base_config(root.path());
+        config.repository_path = root.path().to_path_buf();
+        config.mode = GitMode::Local;
+        fs::write(root.path().join("note.md"), "two").expect("edit");
+
+        let outcome = commit_local(&config, &[], |_| "local Vault history".to_string());
+
+        assert!(outcome.expect("a turn").committed);
+        assert_eq!(left_staged(root.path()), Vec::<PathBuf>::new());
+        assert!(!repo.path().join(INDEX_BASE).exists());
+    }
+
+    /// Every path the index on disk holds otherwise than `HEAD`.
+    fn left_staged(root: &Path) -> Vec<PathBuf> {
+        let repo = Repository::open(root).expect("reopen repository");
+        let head = repo.head().expect("head").peel_to_tree().expect("tree");
+        let index = repo.index().expect("index on disk");
+        staging(&index, Some(&head))
+            .expect("staging")
+            .into_keys()
+            .collect()
+    }
+
+    /// #896: a commit made while the index is locked leaves the index behind.
+    /// Once the lock is gone, the next turn brings it up, whether it has
+    /// something to commit or not, and keeps what the operator staged.
+    #[test]
+    fn a_turn_that_met_a_locked_index_leaves_nothing_of_its_own_staged() {
+        for (turns_locked, later_edit) in [(1, true), (1, false), (2, true)] {
+            let root = tempfile::tempdir().expect("repository root");
+            let repo = Repository::init(root.path()).expect("init repository");
+            let notes = root.path().join("notes");
+            fs::create_dir(&notes).expect("notes directory");
+            for note in ["edited.md", "gone.md", "staged.md"] {
+                fs::write(notes.join(note), "committed").expect("note");
+            }
+            commit_all(&repo, "initial commit");
+            for path in ["notes/staged.md", "outside.md"] {
+                fs::write(root.path().join(path), "staged").expect("staged content");
+                let mut index = repo.index().expect("operator index");
+                index.add_path(Path::new(path)).expect("stage");
+                index.write().expect("write operator staging");
+            }
+            fs::write(notes.join("staged.md"), "edited after that").expect("edit");
+            let mut config = base_config(&notes);
+            config.repository_path = root.path().to_path_buf();
+            config.mode = GitMode::Local;
+            let turn = || commit_local(&config, &[], |_| "local Vault history".to_string());
+
+            fs::remove_file(notes.join("gone.md")).expect("delete note");
+            let lock = repo.path().join("index.lock");
+            fs::write(&lock, "").expect("lock the index");
+            for number in 0..turns_locked {
+                fs::write(notes.join("edited.md"), format!("locked {number}")).expect("edit");
+                fs::write(notes.join(format!("new {number}.md")), "new").expect("new note");
+                turn().expect_err("the index cannot be written");
+            }
+            fs::remove_file(&lock).expect("let go of the index");
+            if later_edit {
+                fs::write(notes.join("edited.md"), "later").expect("edit");
+            }
+            let outcome = turn().expect("the next turn");
+
+            assert_eq!(outcome.committed, later_edit);
+            let staged = ["notes/staged.md", "outside.md"].map(PathBuf::from);
+            assert_eq!(left_staged(root.path()), staged);
+            fs::write(notes.join("edited.md"), "last").expect("edit");
+            turn().expect("a turn after that");
+            assert_eq!(left_staged(root.path()), staged);
+            let reopened = Repository::open(root.path()).expect("reopen");
+            let entry = reopened.index().expect("index").get_path(&staged[0], 0);
+            let blob = repo.find_blob(entry.expect("staged note").id);
+            assert_eq!(blob.expect("blob").content(), b"staged");
+        }
     }
 
     /// #638: one file name that is not valid UTF-8 is left out and named,
