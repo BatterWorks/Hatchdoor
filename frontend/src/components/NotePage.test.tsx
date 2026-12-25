@@ -259,7 +259,8 @@ describe("NotePage saves through every Vault condition (#372)", () => {
       else fireEvent.click(screen.getByRole("button", { name: stay }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       await waitFor(() => expect(cancel).toBeEnabled());
-      expect(cancel).toHaveFocus();
+      // React gives the focus back a moment after the dialog has gone.
+      await waitFor(() => expect(cancel).toHaveFocus());
     }
     expect(await screen.findByText("The disk is full.")).toBeInTheDocument();
   });
@@ -296,7 +297,10 @@ describe("NotePage saves through every Vault condition (#372)", () => {
       );
       for (const stay of screen.getAllByRole("button", { name: "Stay" }))
         expect(stay).toBeDisabled();
-      expect(screen.getAllByRole("dialog").at(-1)).toHaveFocus();
+      // React moves the focus a moment after it has drawn the dialog.
+      await waitFor(() =>
+        expect(screen.getAllByRole("dialog").at(-1)).toHaveFocus(),
+      );
       finish!();
 
       expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
