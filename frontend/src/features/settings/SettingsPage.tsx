@@ -28,6 +28,7 @@ import type {
 import {
   discardHeldDraft,
   listHeldDrafts,
+  onDraftHeld,
   type HeldDraft,
 } from "../../lib/writeDrafts";
 import { refreshVaultCollection } from "../../vaults";
@@ -398,6 +399,13 @@ export function SettingsPage({
   const [heldDrafts, setHeldDrafts] = useState<HeldDraft[]>(() =>
     listHeldDrafts(),
   );
+  // The note page this one was opened from can hold a draft as it goes away,
+  // or a moment later (#974).
+  useEffect(() => {
+    const refresh = () => setHeldDrafts(listHeldDrafts());
+    refresh();
+    return onDraftHeld(refresh);
+  }, []);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<string | null>(null);

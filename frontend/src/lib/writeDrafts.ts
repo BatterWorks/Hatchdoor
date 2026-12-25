@@ -266,12 +266,26 @@ function heldDraftKey(id: string): string {
   return `${HELD_DRAFT_PREFIX}${id}`;
 }
 
-function saveHeldDraft(draft: HeldDraft): void {
+const heldListeners = new Set<() => void>();
+
+/** Hear of a draft held while the caller is on screen (#974): the page of a
+ * deleted note holds its text as it goes away, after the next page has already
+ * read the list. Returns the unsubscribe. */
+export function onDraftHeld(listener: () => void): () => void {
+  heldListeners.add(listener);
+  return () => void heldListeners.delete(listener);
+}
+
+/** Whether the draft landed. */
+function saveHeldDraft(draft: HeldDraft): boolean {
   try {
     window.localStorage.setItem(heldDraftKey(draft.id), JSON.stringify(draft));
   } catch {
     // Storage can fail in private browsing or when quota is exceeded.
+    return false;
   }
+  for (const listener of [...heldListeners]) listener();
+  return true;
 }
 
 /** Every held draft, most recently typed first. Malformed entries are skipped. */
@@ -344,14 +358,14 @@ export function listHeldDrafts(): HeldDraft[] {
  * looks that exact path up and, finding no note there, offers to create one
  * at it. Its `slug` holds the same path, only for display. The id carries
  * the time, so holding the same path twice keeps both. Returns whether a
- * draft was held.
+ * draft was held; one that storage would not take stays where it was (#974).
  */
 export function holdNoteDraft(vaultId: string, relativePath: string): boolean {
   const draft = loadNoteDraft(vaultId, relativePath);
   if (!draft) {
     return false;
   }
-  saveHeldDraft({
+  const held = saveHeldDraft({
     id: `note-path:${vaultId}:${relativePath}:${draft.savedAt}`,
     kind: "note",
     slug: relativePath,
@@ -360,6 +374,9 @@ export function holdNoteDraft(vaultId: string, relativePath: string): boolean {
     baseContentHash: draft.baseContentHash,
     savedAt: draft.savedAt,
   });
+  if (!held) {
+    return false;
+  }
   clearNoteDraft(vaultId, relativePath);
   return true;
 }
