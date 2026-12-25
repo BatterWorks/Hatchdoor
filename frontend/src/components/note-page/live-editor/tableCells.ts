@@ -866,6 +866,8 @@ class CellWriter {
         }
         again.focus();
         putCaret(again, caret);
+        // On which the widget shows the marks around the caret.
+        again.dispatchEvent(new MouseEvent("mouseup"));
       }
     }
   }

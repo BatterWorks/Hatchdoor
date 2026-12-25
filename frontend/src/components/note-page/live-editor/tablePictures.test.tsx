@@ -213,7 +213,7 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     ["![](a.png) ![[b.png]] ![](c.png)", ["a.png", "b.png", "c.png"]],
     ["![](<my pic.png>)", ["my pic.png"]],
     ["![see ![](pic.png)]", ["pic.png"]],
-    ["![](https://a.example/pic?size=2)", ["https://a.example/pic?size=2"]],
+    ["![](https://a.example/pic?of=a.pdf)", ["https://a.example/pic?of=a.pdf"]],
     ["`![](code.png)` ![](pic.png)", ["pic.png"]],
     ["\\![](no.png) ![[pic.png]]", ["pic.png"]],
   ])("draws the pictures of %s (#981)", async (written, expected) => {
@@ -230,6 +230,7 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     "![[paper.pdf]]",
     "![](paper.pdf)",
     "![](Note.md)",
+    "![](Plan.canvas)",
     "[[pic.png]]",
   ])("draws none for %s, and shows it as text (#981)", async (written) => {
     const { source, pictures } = await mount(written);

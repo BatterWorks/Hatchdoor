@@ -621,6 +621,21 @@ describe("a table in a quote, a list or after spaces (#981)", () => {
     },
   );
 
+  it("shows the marks around the caret in a header drawn anew", async () => {
+    const { cell } = await mount("> q | r\n> ---|---\n> s | t\n");
+    await act(async () => {
+      cell(0).focus();
+      window.getSelection()!.selectAllChildren(cell(0));
+      fireEvent.paste(cell(0), {
+        clipboardData: { getData: () => "> **b**" },
+      });
+    });
+    expect(cell(0).textContent).toBe("> **b**");
+    expect(cell(0).querySelector(".cm-atomic-strong-wrap")).toHaveClass(
+      "active",
+    );
+  });
+
   it("goes from cell to cell and back", async () => {
     const { cell } = await mount(marked("- ", "  ", PLAIN));
     // jsdom gives focus to an editable element only with a tab index.

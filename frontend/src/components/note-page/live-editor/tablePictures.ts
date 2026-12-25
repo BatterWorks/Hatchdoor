@@ -20,7 +20,7 @@ import type { SyntaxNode } from "@lezer/common";
 import type { MarkdownConfig, MarkdownParser } from "@lezer/markdown";
 
 import { parseWikilinkTarget } from "../../../lib/markdown";
-import { noteLinkTarget } from "../markdownLinks";
+import { isCanvasHref, isPdfHref, noteLinkTarget } from "../markdownLinks";
 
 import {
   assetsResolved,
@@ -28,7 +28,6 @@ import {
   readMarkdownImage,
   type ResolveAssetSrc,
 } from "./imageWidgets";
-import { isPdfTarget } from "./renderedBlocks";
 import { CELL_SOURCE, drawnParts } from "./tableCells";
 import { isTypedIn, rangeIn } from "./tableLinks";
 
@@ -123,8 +122,12 @@ const cellParser = (markdownLanguage.parser as MarkdownParser).configure(
   embedSyntax,
 );
 
+/** Whether a Markdown path names what Reading draws as something else. */
+const isFile = (path: string) =>
+  isPdfHref(path) || isCanvasHref(path) || noteLinkTarget(path) !== null;
+
 /** What the Markdown of a picture names. `null` when it is no picture: one by
- * reference, or an embed of a note or a PDF. */
+ * reference, or an embed of a note, a PDF or a canvas. */
 function readPicture(
   node: SyntaxNode,
   written: (from: number, to: number) => string,
@@ -135,9 +138,7 @@ function readPicture(
     return isImageTarget(path) ? { path, form: "wikilink", alt: path } : null;
   }
   const image = readMarkdownImage(node, written);
-  return image && !isPdfTarget(image.path) && !noteLinkTarget(image.path)
-    ? { ...image, form: "markdown" }
-    : null;
+  return image && !isFile(image.path) ? { ...image, form: "markdown" } : null;
 }
 
 /** The pictures in a cell's source, as the Markdown parser reads it: none in

@@ -193,32 +193,30 @@ function findBarHits(state: EditorState, from: number, to: number) {
   if (!query.valid) {
     return { selected: [], others: [] };
   }
-  const matchesIn = (from: number, to: number) => {
-    const matches: SearchHit[] = [];
-    const cursor = query.getCursor(state, from, to);
-    for (let next = cursor.next(); !next.done; next = cursor.next()) {
-      const { from, to } = next.value;
-      // A regular expression can match nothing at all.
-      if (to > from) {
-        matches.push({ from, to });
-      }
-    }
-    return matches;
-  };
   const isSame = (a: SearchHit, b: SearchHit) =>
     a.from === b.from && a.to === b.to;
-  // Asked of each by itself: going back, the bar may be on a match that
-  // overlaps the one found from the start.
-  const selected = state.selection.ranges.filter(
-    (range) =>
-      range.from < to &&
-      range.to > from &&
-      matchesIn(range.from, range.to).some((match) => isSame(match, range)),
-  );
+  const matches: SearchHit[] = [];
+  const cursor = query.getCursor(state, from, to);
+  for (let next = cursor.next(); !next.done; next = cursor.next()) {
+    const match = { from: next.value.from, to: next.value.to };
+    // A regular expression can match nothing at all.
+    if (match.to > match.from) {
+      matches.push(match);
+    }
+  }
+  const selected = state.selection.ranges.filter((range) => {
+    if (range.empty || range.from < from || range.from >= to) {
+      return false;
+    }
+    if (matches.some((match) => isSame(match, range))) {
+      return true;
+    }
+    // Going back, the bar may be on a match that overlaps the one before it.
+    const first = query.getCursor(state, range.from, to).next();
+    return !first.done && isSame(first.value, range);
+  });
   const others = searchPanelOpen(state)
-    ? matchesIn(from, to).filter(
-        (match) => !selected.some((range) => isSame(match, range)),
-      )
+    ? matches.filter((match) => !selected.some((range) => isSame(match, range)))
     : [];
   const named = (hits: readonly SearchHit[], name: HitName) =>
     hits.map<MarkedHit>(({ from, to }) => ({ from, to, name }));

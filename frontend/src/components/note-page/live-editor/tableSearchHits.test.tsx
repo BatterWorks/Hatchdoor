@@ -535,6 +535,19 @@ describe("the find bar's matches in a table (#981)", () => {
     expect([(range as Range).startOffset, range.endOffset]).toEqual([1, 3]);
   });
 
+  it("reads around the match for a regular expression", async () => {
+    const { view } = await mount("| a |\n| - |\n| a quokka page |\n", "");
+    await find(view, { search: "quokka(?= page)", regexp: true });
+    await act(async () => {
+      findNext(view);
+    });
+    expect(current()).toEqual(["quokka"]);
+    expect(others()).toEqual([]);
+    // Still selected, and no match of what is looked for now.
+    await find(view, { search: "quokka$", regexp: true });
+    expect(current()).toEqual([]);
+  });
+
   it("replaces only the match", async () => {
     const { view, text } = await mount(TABLE, "");
     await find(view, { search: "quokka", replace: "numbat" });
