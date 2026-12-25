@@ -136,8 +136,9 @@ export function useNoteAutosave({
   const timerRef = useRef<number | null>(null);
   const pendingRef = useRef<string | null>(null);
   const noteKeyRef = useRef(noteKey);
+  // Moved with the visit, not during render: the editor going away commits its
+  // last text before then, and that save belongs to the note left (#901).
   const noteIdRef = useRef(noteId);
-  noteIdRef.current = noteId;
   // The visit open now, replaced when the note changes, so a send still out
   // can tell its visit has been left. An unmount keeps it: the loop running
   // then drains its queue as before, and `unmountedRef` says it was left (#807).
@@ -171,6 +172,7 @@ export function useNoteAutosave({
   // A layout effect, so the reset lands before any effect of the page's can
   // send for the new note.
   useLayoutEffect(() => {
+    noteIdRef.current = noteId;
     if (noteKeyRef.current === noteKey) {
       return;
     }
@@ -187,7 +189,7 @@ export function useNoteAutosave({
     hashRef.current = baseHash;
     ownHashesRef.current = new Set([baseHash]);
     setStatus("idle");
-  }, [noteKey, baseHash]);
+  }, [noteKey, noteId, baseHash]);
 
   // Set while the page is unmounted (#807). A save loop already running goes
   // on draining its queue, as it always has, since nothing else would write
