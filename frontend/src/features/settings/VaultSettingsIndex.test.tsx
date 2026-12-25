@@ -1106,6 +1106,54 @@ describe("VaultSettingsDetail — folder Try again (#641)", () => {
 });
 
 describe("VaultSettingsDetail — sync console", () => {
+  it("names the missing subfolder beside a sync that failed for another reason (#968)", async () => {
+    mockDetail(
+      baseVault(
+        {
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+          vault_subdirectory: "notes",
+          mode: "pull_only",
+          poll_interval_secs: 300,
+        },
+        {
+          git: "unavailable",
+          git_error: {
+            code: "managed_git_authentication_failed",
+            message: "managed checkout authentication failed",
+            retryable: false,
+          },
+          activation: "unavailable",
+          local_content: "unavailable",
+          activation_error: {
+            code: "vault_path_unavailable",
+            message: "No such file or directory (os error 2)",
+            retryable: true,
+            detail: { kind: "not_in_checkout" },
+          },
+        },
+      ),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Field notes" });
+    expect(
+      screen.getByText(
+        /^This Vault's folder is not in the downloaded Git repository\./,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/haven't been downloaded/)).toBeNull();
+    expect(screen.getByText("sign-in failed")).toBeVisible();
+    expect(
+      screen.getByText(/^This Vault's remote rejected its sign-in\./),
+    ).toBeVisible();
+  });
+
   it("does not call a first download healthy (#867)", async () => {
     mockDetail(
       baseVault(

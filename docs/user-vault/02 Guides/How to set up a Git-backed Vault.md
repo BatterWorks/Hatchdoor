@@ -94,7 +94,7 @@ Open the Vault from **Settings**. Its page has a **Save Vault** button in the he
 
 Two kinds of edit behave differently:
 
-- **Ordinary edits** save at once with **Save Vault**: the name, ignored patterns, archive folder, commit identity, sync schedule, or a switch between Pull-only and Two-way on the same repository.
+- **Ordinary edits** save at once with **Save Vault**: the name, ignored patterns, archive folder, commit identity, sync schedule, or a switch between Pull-only and Two-way on the same repository. If the last sync failed, that switch syncs again at once, because a failure in one of them may not be one in the other.
 - **Identity changes** point the Vault at different content: a different repository URL, branch or folder within the repository, or turning Git on or off. The three fields are there with **Pull-only** or **Two-way** chosen. On a Vault that comes from Git they are read-only until you select **Edit**. With **Local history** they cannot be edited, and the page shows as text the ones the Vault already has. Saving an identity change shows a confirmation first:
 
 > [!note]

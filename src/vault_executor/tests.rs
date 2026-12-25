@@ -1480,6 +1480,20 @@ fn managed_git_control_block(
     VaultControlBlock,
     VaultId,
 ) {
+    managed_git_control_block_in(directory, None)
+}
+
+/// [`managed_git_control_block`] for a Vault kept in `vault_subdirectory` of
+/// its repository.
+fn managed_git_control_block_in(
+    directory: &Path,
+    vault_subdirectory: Option<PathBuf>,
+) -> (
+    VaultCollectionRuntime,
+    VaultRegistryStore,
+    VaultControlBlock,
+    VaultId,
+) {
     let registry = VaultRegistryStore::new(directory.join("state/vaults.json"));
     let empty = match registry.load().expect("load empty registry") {
         crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
@@ -1494,7 +1508,7 @@ fn managed_git_control_block(
                 source: RegistryVaultSource::ManagedGit {
                     repository_url: "https://example.test/vault.git".to_string(),
                     branch: Some("main".to_string()),
-                    vault_subdirectory: None,
+                    vault_subdirectory,
                     mode: VaultGitMode::PullOnly,
                     poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
                 },
@@ -5537,4 +5551,179 @@ async fn an_index_turn_activates_and_indexes_a_vault_whose_folder_appeared() {
             .as_deref(),
         Some("# Found\n\nhere")
     );
+}
+
+/// #968: an edit replaces the Vault's control block while a sync it did not
+/// touch may still run. How that sync ended is still about this Vault, so the
+/// new block reports it: nothing else would before the next scheduled sync, a
+/// day later by default, and a first download would never show its notes.
+#[tokio::test]
+async fn a_sync_that_ends_after_an_edit_reports_to_the_edited_vault() {
+    let rejected = || {
+        VaultWorkError::new(
+            "managed_git_authentication_failed",
+            "sign-in refused",
+            false,
+        )
+    };
+    for result in [Ok(crate::git::ManagedGitOutcome::Pulled), Err(rejected())] {
+        let directory = tempdir().expect("temporary state directory");
+        let (collection, registry, control_block, vault_id) =
+            managed_git_control_block(directory.path());
+        let folder = control_block.vault_path().to_path_buf();
+        let (coordinator, mut worker) = VaultWorkCoordinator::new();
+        let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+        managed_git.activate(
+            vault_id,
+            std::time::Duration::from_secs(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
+        );
+        coordinator.request(vault_id, VaultWorkKind::Git);
+        let current = loaded_registry(&registry);
+        let source = control_block.definition().source().clone();
+
+        let turn = {
+            let (collection, registry) = (collection.clone(), registry.clone());
+            let result = result.clone();
+            move || {
+                // The first download lands, and the Vault is renamed before
+                // the turn has reported it.
+                std::fs::create_dir_all(&folder).expect("the checkout");
+                let renamed = registry
+                    .edit(
+                        current.revision(),
+                        vault_id,
+                        crate::vault_registry::VaultDefinitionEdit {
+                            name: "Renamed".to_string(),
+                            source,
+                            exclude_patterns: Vec::new(),
+                            https_credentials: crate::vault_registry::HttpsCredentialUpdate::Keep,
+                            confirm_identity_change: false,
+                            archive_folder: None,
+                            commit_identity: None,
+                        },
+                    )
+                    .expect("rename the Vault");
+                std::fs::remove_dir_all(&folder).expect("not there yet at the rename");
+                collection.reconcile(&registry, &renamed);
+                std::fs::create_dir_all(&folder).expect("the checkout");
+                result
+            }
+        };
+        let outcome = worker
+            .run_next(|request| {
+                dispatch_git_turn_with(
+                    &collection,
+                    &registry,
+                    &coordinator,
+                    &managed_git,
+                    "Hatchdoor",
+                    "hatchdoor@example.test",
+                    request,
+                    move |_config, _lease, _ledger| turn(),
+                )
+            })
+            .await
+            .expect("Git turn dequeued");
+        assert_eq!(outcome.result.is_ok(), result.is_ok());
+
+        let live = collection.runtime(vault_id).expect("still enabled");
+        assert_eq!(live.definition().name(), "Renamed");
+        let snapshot = live.snapshot();
+        match result {
+            Ok(_) => {
+                assert_eq!(snapshot.git, VaultGitStatus::Ready);
+                assert_eq!(snapshot.activation, VaultActivationStatus::Active);
+            }
+            Err(error) => {
+                assert_eq!(snapshot.git, VaultGitStatus::Unavailable);
+                assert_eq!(snapshot.git_error.expect("the failure").code, error.code());
+            }
+        }
+    }
+}
+
+/// #968: a failed sync leaves a Vault without its folder unavailable either
+/// way, but whether its repository is on disk may have changed in that turn.
+#[test]
+fn a_failed_sync_says_whether_the_repository_is_there_without_the_folder() {
+    let directory = tempdir().expect("temporary state directory");
+    let (_collection, _registry, control_block, vault_id) =
+        managed_git_control_block_in(directory.path(), Some(PathBuf::from("notes")));
+    let repository = control_block
+        .vault_path()
+        .parent()
+        .expect("the checkout")
+        .to_path_buf();
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+    let detail_after = |code: &str| {
+        publish_managed_git_turn_outcome(
+            &control_block,
+            &coordinator,
+            &managed_git,
+            vault_id,
+            &Err(VaultWorkError::new(code, "failed", false)),
+        );
+        let snapshot = control_block.snapshot();
+        assert_eq!(snapshot.git_error.expect("the sync").code, code);
+        snapshot.activation_error.expect("the folder").detail
+    };
+
+    assert_eq!(detail_after("managed_git_authentication_failed"), None);
+    // Cloned and pulled in one turn, and the pulled commit removed the folder.
+    std::fs::create_dir_all(&repository).expect("the checkout");
+    for code in [
+        "managed_git_validation_failed",
+        "managed_git_remote_unreachable",
+        "managed_git_authentication_failed",
+    ] {
+        assert_eq!(
+            detail_after(code),
+            Some(VaultRuntimeErrorDetail::NotInCheckout),
+            "{code}"
+        );
+    }
+    std::fs::remove_dir_all(&repository).expect("someone moved the checkout away");
+    assert_eq!(detail_after("managed_git_remote_unreachable"), None);
+}
+
+/// #968: a sync that ends after its Vault moved to Local history says nothing
+/// about it any more.
+#[tokio::test]
+async fn a_sync_that_ends_after_a_change_of_mode_reports_nothing() {
+    let directory = tempdir().expect("temporary state directory");
+    let (repository_path, _remote) = existing_git_checkout_fixture(directory.path());
+    let (collection, registry, started_with, vault_id) = existing_git_control_block(
+        directory.path(),
+        "Notes",
+        repository_path,
+        VaultGitMode::TwoWay,
+    );
+    let current = loaded_registry(&registry);
+    let mut source = started_with.definition().source().clone();
+    if let RegistryVaultSource::ExistingGit { mode, .. } = &mut source {
+        *mode = VaultGitMode::LocalHistory;
+    }
+    let switched = registry
+        .edit(
+            current.revision(),
+            vault_id,
+            crate::vault_registry::VaultDefinitionEdit {
+                name: "Notes".to_string(),
+                source,
+                exclude_patterns: Vec::new(),
+                https_credentials: crate::vault_registry::HttpsCredentialUpdate::Keep,
+                confirm_identity_change: false,
+                archive_folder: None,
+                commit_identity: None,
+            },
+        )
+        .expect("switch to Local history");
+    collection.reconcile(&registry, &switched);
+
+    let reporting = reporting_block(&collection, started_with);
+
+    assert!(!reporting.is_accepting_operations(), "the retired block");
+    let live = collection.runtime(vault_id).expect("still enabled");
+    assert_eq!(live.snapshot().git, VaultGitStatus::Pending);
 }

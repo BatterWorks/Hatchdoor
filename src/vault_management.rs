@@ -883,7 +883,7 @@ impl<'a> VaultCollectionManagement<'a> {
             commit_identity: request.commit_identity,
         };
         let mut retired = None;
-        let mut identity_changed = false;
+        let mut forgets_last_sync = false;
         let snapshot = self
             .state
             .vault_registry
@@ -898,7 +898,8 @@ impl<'a> VaultCollectionManagement<'a> {
                         Some(vault_id),
                     )?;
                     retired = self.retire_managed_checkout(vault_id, &pending)?;
-                    identity_changed = pending.identity_changed;
+                    forgets_last_sync = pending.identity_changed
+                        || pending.previous.git_mode() != checked_source.git_mode();
                     Ok(())
                 },
             )
@@ -917,9 +918,11 @@ impl<'a> VaultCollectionManagement<'a> {
         // The remembered sync belongs to the repository the Vault no longer
         // names, whatever kind of source it was. Kept, it would put the new
         // clone a whole poll interval after that repository's last sync and
-        // republish its status meanwhile (#802). Forgotten only now, once
-        // saved, so a refused edit keeps it.
-        if identity_changed {
+        // republish its status meanwhile (#802). A sync in another Git mode
+        // is no guide to this one either, also when the mode was changed
+        // while the Vault was paused (#968). Forgotten only now, once saved,
+        // so a refused edit keeps it.
+        if forgets_last_sync {
             self.state.managed_git.forget_persisted_state(vault_id);
         }
 
@@ -2693,6 +2696,85 @@ mod tests {
             "a benign interval-only edit must not force an immediate real Git turn \
              while the Vault is mid-backoff from a real transient failure"
         );
+    }
+
+    /// #968: a mode changed while the Vault is paused has no control block to
+    /// start over, only the remembered sync, which must not hold the new
+    /// mode's first sync back or republish a failure only the old mode has.
+    #[tokio::test]
+    async fn a_vault_resumed_in_another_mode_syncs_at_once() {
+        let (state, _worker, _directory) = test_state();
+        let store = std::sync::Arc::new(
+            crate::vault_runtime_state::VaultRuntimeStateStore::beside_registry(
+                state.vault_registry.path(),
+            ),
+        );
+        let state = AppState {
+            managed_git: std::sync::Arc::new(crate::git::ManagedGitScheduler::with_state_store(
+                state.vault_work.clone(),
+                store,
+            )),
+            ..state
+        };
+        let management = VaultCollectionManagement::new(&state);
+        management
+            .create(create_request(
+                "Remote notes",
+                managed_git_source(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
+            ))
+            .await
+            .expect("create the Vault");
+        let vault_id = ready_snapshot(&state).vault_ids().next().expect("a Vault");
+        state.managed_git.record_outcome(
+            vault_id,
+            &Err(VaultWorkError::new(
+                "managed_git_pull_only_local_commits",
+                "x",
+                false,
+            )),
+        );
+
+        for (mode, syncs) in [
+            (VaultGitMode::PullOnly, false),
+            (VaultGitMode::TwoWay, true),
+        ] {
+            management
+                .set_enabled(vault_id, ready_snapshot(&state).revision(), false)
+                .await
+                .expect("pause");
+            let mut source = managed_git_source(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS);
+            if let VaultSource::ManagedGit { mode: edited, .. } = &mut source {
+                *edited = mode;
+            }
+            management
+                .edit(
+                    vault_id,
+                    EditVaultRequest {
+                        expected_registry_revision: ready_snapshot(&state).revision(),
+                        name: "Remote notes".to_string(),
+                        source,
+                        exclude_patterns: Vec::new(),
+                        https_credentials: HttpsCredentialsPatch::Keep,
+                        confirm_identity_change: false,
+                        archive_folder: None,
+                        commit_identity: None,
+                    },
+                )
+                .await
+                .expect("edit the paused Vault");
+            management
+                .set_enabled(vault_id, ready_snapshot(&state).revision(), true)
+                .await
+                .expect("resume");
+
+            assert_eq!(
+                state.vault_work.has_work(vault_id, VaultWorkKind::Git),
+                syncs,
+                "{mode:?}"
+            );
+            let snapshot = state.vaults.runtime(vault_id).expect("runtime").snapshot();
+            assert_eq!(snapshot.git_error.is_none(), syncs, "{mode:?}");
+        }
     }
 
     /// Issue #132: sync and retry used to refuse every `ExistingGit` Vault

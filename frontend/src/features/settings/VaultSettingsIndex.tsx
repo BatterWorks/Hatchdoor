@@ -5,6 +5,7 @@ import { apiFetch } from "../../api/api";
 import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 import { UnknownCount, VaultSlot } from "../../app/vaultSlot";
 import {
+  firstDownloadRunning,
   readFailureSentence,
   type VaultSlotState,
 } from "../../app/vaultSlotLogic";
@@ -1092,10 +1093,7 @@ export function VaultSettingsDetail({
       : "Commit now";
   const conditionHelp = vaultConditionHelp(vault, paused);
   const folderRetry = !paused && !consoleVisible && vault.capabilities.retry;
-  const firstDownload =
-    vault.source?.type === "managed_git" &&
-    vault.git === "pending" &&
-    vault.activation === "unavailable";
+  const firstDownload = firstDownloadRunning(vault);
   const healthySentence = firstDownload
     ? "Sync starts once the first download is done."
     : remoteBacked

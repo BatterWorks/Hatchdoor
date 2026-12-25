@@ -39,12 +39,12 @@ use crate::runtime_config::RuntimeConfig;
 use crate::startup::{IndexingParticipant, IndexingProgressSnapshot, StartupTracker};
 use crate::vault_registry::{
     VaultGitMode, VaultId, VaultRegistryState, VaultRegistryStore,
-    VaultSource as RegistryVaultSource,
+    VaultSource as RegistryVaultSource, same_source_identity,
 };
 use crate::vault_runtime::{
     CollectionVaultSnapshot, LocalContentStatus, RecoveryBranchStatus, VaultActivationStatus,
     VaultCollectionRuntime, VaultControlBlock, VaultGitStatus, VaultIndexTurn, VaultRuntimeError,
-    VaultRuntimeErrorDetail, VaultSearchStatus, stat_local_content,
+    VaultRuntimeErrorDetail, VaultSearchStatus, managed_checkout_suffix, stat_local_content,
 };
 use crate::vault_runtime_state::format_timestamp;
 use crate::vault_work::{
@@ -1210,7 +1210,29 @@ where
         sync_rewrote_markdown(coordinator, vault_id, result)
     })
     .await;
-    finish_git_turn(&control_block, coordinator, managed_git, vault_id, result)
+    let reporting = reporting_block(collection, control_block);
+    finish_git_turn(&reporting, coordinator, managed_git, vault_id, result)
+}
+
+/// The control block a finished turn reports to. An edit made while the turn
+/// ran has replaced the one it started with, which refuses every status from
+/// then on, and what the turn did is still about the Vault (#968). Not when
+/// the edit gave the Vault another source or Git mode: then the outcome is
+/// about something it no longer does, and the retired block drops it.
+fn reporting_block(
+    collection: &VaultCollectionRuntime,
+    started_with: VaultControlBlock,
+) -> VaultControlBlock {
+    let source = started_with.definition().source();
+    match collection.runtime(started_with.definition().vault_id()) {
+        Some(live)
+            if same_source_identity(live.definition().source(), source)
+                && live.definition().source().git_mode() == source.git_mode() =>
+        {
+            live
+        }
+        _ => started_with,
+    }
 }
 
 /// Whether a finished sync counts as having rewritten the Vault's Markdown
@@ -1387,7 +1409,8 @@ pub(crate) async fn dispatch_commit_turn(
     // A commit stages and commits what is already on disk. It moves `HEAD`
     // and never writes the working tree, so no Index turn is behind it.
     let result = run_planned_turn(&control_block, managed_git, vault_id, plan, |_| false).await;
-    finish_commit_turn(&control_block, commit_cooldown, vault_id, result)
+    let reporting = reporting_block(collection, control_block);
+    finish_commit_turn(&reporting, commit_cooldown, vault_id, result)
 }
 
 /// Execute one `VaultWorkKind::Recovery` turn: publish this Vault's side of
@@ -1450,7 +1473,8 @@ pub(crate) async fn dispatch_recovery_turn(
     let result = run_planned_turn(&control_block, managed_git, vault_id, plan, |_| false)
         .await
         .unwrap_or_else(|error| Err(error.into()));
-    finish_recovery_turn(&control_block, vault_id, result)
+    let reporting = reporting_block(collection, control_block);
+    finish_recovery_turn(&reporting, vault_id, result)
 }
 
 /// Resolve the source-specific parts of one recovery turn, or `Ok(None)` for
@@ -1998,9 +2022,12 @@ fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -
         return false;
     }
     let was_active = control_block.snapshot().activation == VaultActivationStatus::Active;
-    let (status, error) = stat_local_content(control_block.vault_path());
+    let (status, error) =
+        stat_local_content(control_block.definition(), control_block.vault_path());
     let readable = status != LocalContentStatus::Unavailable;
-    if was_active == readable
+    // One that stays unavailable is published again: a checkout may have
+    // landed without the folder, or gone, which its error says (#968).
+    if (was_active && readable)
         || (readable && !is_in_own_checkout(control_block))
         || control_block
             .set_local_content_status(status, error)
@@ -2014,9 +2041,7 @@ fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -
 /// Whether a managed Vault's folder, symbolic links followed, is inside the
 /// checkout Hatchdoor keeps for it, `vaults/<Vault ID>/repository`.
 fn is_in_own_checkout(control_block: &VaultControlBlock) -> bool {
-    let checkout = Path::new("vaults")
-        .join(control_block.definition().vault_id().to_string())
-        .join("repository");
+    let checkout = managed_checkout_suffix(control_block.definition().vault_id());
     control_block
         .vault_path()
         .canonicalize()
@@ -2028,7 +2053,8 @@ fn is_in_own_checkout(control_block: &VaultControlBlock) -> bool {
 /// `reconcile()` time (via `vault_runtime::stat_local_content`). A managed
 /// Vault's checkout may not have existed the last time that ran.
 fn publish_local_content_after_git_success(control_block: &VaultControlBlock) {
-    let (status, error) = stat_local_content(control_block.vault_path());
+    let (status, error) =
+        stat_local_content(control_block.definition(), control_block.vault_path());
     let _ = control_block.set_local_content_status(status, error);
 }
 
