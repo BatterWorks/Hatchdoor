@@ -39,6 +39,7 @@ import { LINK_CHECK_FAILED } from "../hooks/useCreateFromLink";
 import { useIsMobile } from "../hooks/useIsMobile";
 import type { NoteMovedHere } from "../hooks/useNoteActions";
 import { createNoteSaves, useNoteAutosave } from "../hooks/useNoteAutosave";
+import { useRunningSave } from "../hooks/useRunningSave";
 import { holdAppReload } from "../lib/reloadGuard";
 import { safeGetItem, safeSetItem } from "../lib/storage";
 import {
@@ -528,6 +529,7 @@ export function NotePage({
   }, [inlineActionsEl]);
   const [editorSearchHits, setEditorSearchHits] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [runningSave, trackSave] = useRunningSave();
   // The phone remembers its own answer (#530): a grid opened once on a wide
   // screen used to stay open on every phone visit, where it costs the
   // first screen. Both start folded.
@@ -2656,8 +2658,13 @@ export function NotePage({
     } finally {
       setSaving(false);
       setLoading(false);
+      // Whichever question asked for the save, none stays over its reason.
+      if (savedKey === currentNoteKeyRef.current) setAskLeaveSource(false);
     }
   };
+
+  /** The save of Source's own buttons, which a move made meanwhile waits for. */
+  const saveFromPage = () => trackSave(handleSave());
 
   const handleUseConflictDiskVersion = () => {
     if (!conflictNote) {
@@ -2798,8 +2805,13 @@ export function NotePage({
         // The draft follows the note to its new address.
         keepsWork={(next) => next.pathname === movedTo}
         message={SOURCE_UNSAVED_MESSAGE}
+        runningSave={runningSave}
         onSave={handleSave}
-        onDiscard={dropSourceDraft}
+        onDiscard={() => {
+          dropSourceDraft();
+          // Cancel's question can be open behind this one, and is answered too.
+          setAskLeaveSource(false);
+        }}
       />
       {askLeaveSource ? (
         <LeaveDialog
@@ -2814,7 +2826,7 @@ export function NotePage({
             // Open until the save is answered, as when a link asks. Cancel
             // takes no focus while the save runs, so closing first lost the
             // keyboard's place when the save failed (#881).
-            void handleSave().finally(() => setAskLeaveSource(false));
+            void saveFromPage();
           }}
         />
       ) : null}
@@ -3127,7 +3139,7 @@ export function NotePage({
             }
             onChange={setDraftContent}
             onSave={async () => {
-              await handleSave();
+              await saveFromPage();
             }}
             onReload={handleReloadLatest}
             onCancel={handleCancelEditing}

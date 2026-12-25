@@ -9,15 +9,18 @@ import {
 import { act } from "react";
 import { EditorView } from "@codemirror/view";
 import {
+  createMemoryRouter,
   Link,
   MemoryRouter,
   Route,
+  RouterProvider,
   Routes,
   useLocation,
 } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
+import { LeaveGuardProvider } from "../app/LeaveGuard";
 import { isAppReloadHeld, resetAppReloadHolds } from "../lib/reloadGuard";
 import {
   listHeldDrafts,
@@ -62,6 +65,34 @@ function renderNote(
       </Routes>
     </MemoryRouter>,
   );
+}
+
+/** Like `renderNote`, under a router that can hold a move away. */
+function renderGuardedNote(vault: VaultSummary) {
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/v/:vaultId/n/:slug",
+        element: (
+          <LeaveGuardProvider>
+            <NotePage
+              onActiveNoteChange={vi.fn()}
+              onTagSelect={vi.fn()}
+              propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+              vaultRevision={null}
+              writeEnabled={true}
+              editRequestId={0}
+              vaults={[vault]}
+            />
+          </LeaveGuardProvider>
+        ),
+      },
+      { path: "/elsewhere", element: <p>Elsewhere</p> },
+    ],
+    { initialEntries: [`/v/${vault.vault_id}/n/home`] },
+  );
+  render(<RouterProvider router={router} />);
+  return router;
 }
 
 /** Like `renderNote`, with the Vault revision under the test's control. */
@@ -231,6 +262,109 @@ describe("NotePage saves through every Vault condition (#372)", () => {
       expect(cancel).toHaveFocus();
     }
     expect(await screen.findByText("The disk is full.")).toBeInTheDocument();
+  });
+
+  it.each(["Save", "Save and leave"])(
+    "goes with %s already running in Source, and saves once (#973)",
+    async (save) => {
+      const vault = syncStoppedVault("Beta");
+      const saved = serveWritable(vault.vault_id);
+      const usual = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      let finish: (() => void) | undefined;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+        if (init?.method === "PUT")
+          await new Promise<void>((resolve) => (finish = resolve));
+        return usual(input, init);
+      });
+      const router = renderGuardedNote(vault);
+      fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+      fireEvent.change(await screen.findByRole("textbox"), {
+        target: { value: "Body, edited." },
+      });
+      // Source's Cancel asks the same question, and its save is the same one.
+      if (save === "Save and leave") {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await screen.findByRole("dialog");
+      }
+      fireEvent.click(screen.getByRole("button", { name: save }));
+      await waitFor(() => expect(finish).toBeDefined());
+      void router.navigate("/elsewhere");
+      await waitFor(() =>
+        expect(screen.getAllByRole("dialog")).toHaveLength(
+          save === "Save" ? 1 : 2,
+        ),
+      );
+      for (const stay of screen.getAllByRole("button", { name: "Stay" }))
+        expect(stay).toBeDisabled();
+      expect(screen.getAllByRole("dialog").at(-1)).toHaveFocus();
+      finish!();
+
+      expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(saved).toHaveLength(1);
+    },
+  );
+
+  /** Source with changed text, Cancel's question open and a move's over it. */
+  async function askTwice(refuse = false) {
+    const vault = syncStoppedVault("Beta");
+    serveWritable(vault.vault_id);
+    const usual = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let finish: (() => void) | undefined;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "PUT" && refuse) {
+        await new Promise<void>((resolve) => (finish = resolve));
+        return jsonResponse({ message: "The disk is full." }, 500);
+      }
+      // Any other note of the Vault reads like this one.
+      return usual(String(input).replace("/notes/other", "/notes/home"), init);
+    });
+    const router = renderGuardedNote(vault);
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByRole("textbox"), {
+      target: { value: "Body, edited." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByRole("dialog");
+    void router.navigate(`/v/${vault.vault_id}/n/other`);
+    await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
+    const pick = (name: string) =>
+      fireEvent.click(screen.getAllByRole("button", { name }).at(-1)!);
+    return {
+      router,
+      pick,
+      finish: async () => {
+        await waitFor(() => expect(finish).toBeDefined());
+        finish!();
+      },
+    };
+  }
+
+  it("takes Cancel's question along to no other note (#973)", async () => {
+    const { router, pick } = await askTwice();
+    pick("Leave without saving");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toMatch(/other$/),
+    );
+    // Drawn, and not still loading, when nothing could show.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Editing" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("leaves no question over the reason a save was refused (#973)", async () => {
+    const { router, pick, finish } = await askTwice(true);
+    pick("Save and leave");
+    // The focus stays in the question in front while both wait.
+    expect(screen.getAllByRole("dialog").at(-1)).toHaveFocus();
+    await finish();
+    expect(await screen.findByText("The disk is full.")).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.pathname).toMatch(/home$/);
   });
 
   it("saves a note in a Vault whose sync stopped on files changed by hand, with no notice", async () => {

@@ -77,8 +77,10 @@
 - In Editing, a note opened from a search goes to its first match, or to the heading the result names when the page marks no match, where it stayed at the top. It goes there once, not again after an edit or a change of view, and Back returns to where you were, in another note or in the same one, also when that was the top. [#972]
 - At every screen size, Search, the New note dialog and the other dialogs, Help, the theme and note menus, and the explorer drawer on a phone lie over the editor's find bar, its selection toolbar and the right-click menu of a table. A click there could press "Replace all" underneath and change the note. Search opened over the scope sheet or the "On this page" sheet covers it, and the selection toolbar goes under a line at the top of the page, where it covered the top bar. [#972]
 - In Reading, the divider that `---` draws is the app's own thin line, as in Editing, where it was the browser's grey one. [#972]
+- The "Unsaved changes" question goes away by itself once nothing is left to save, where it stayed with "0 settings you changed are not saved yet." Leaving while a save already runs, in Settings or in a note's Source view, waits for that save and sends nothing twice: you stay and see why when it is refused, and are asked only about what is still unsaved when it went through. Leaving a Vault's page during its save no longer saves another section's settings before you answer, and no longer hides that the Vault could not be turned back on. When you choose another page while a save runs, you end up on the one you chose last. Tab and the app's shortcuts stay with the question while it is open, over another box too. The settings of a section take no typing while they are saved, where that text was lost. [#973]
 
 [#974]: https://github.com/BatterWorks/Hatchdoor/issues/974
+[#973]: https://github.com/BatterWorks/Hatchdoor/issues/973
 [#972]: https://github.com/BatterWorks/Hatchdoor/issues/972
 [#986]: https://github.com/BatterWorks/Hatchdoor/pull/986
 [#971]: https://github.com/BatterWorks/Hatchdoor/issues/971

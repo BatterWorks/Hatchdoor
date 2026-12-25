@@ -14,6 +14,7 @@ import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 import { apiFetch } from "../../api/api";
 import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
 import { StateBlock } from "../../components/ui";
+import { useRunningSave } from "../../hooks/useRunningSave";
 import {
   CONTEXTUAL_HELP,
   ContextualHelpLink,
@@ -415,7 +416,8 @@ export function SettingsPage({
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [replacing, setReplacing] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [runningSave, trackSave] = useRunningSave();
+  const saving = runningSave !== null;
   // The open page is in the address (`?page=layout`, `?vault=<id>`), so Back
   // steps through the pages opened, a reload stays put and a page can be
   // linked (#844, chosen 2026-12-23). It was component state on one address:
@@ -568,9 +570,11 @@ export function SettingsPage({
     setReplacing((old) => withoutKeys(old, sectionKeys));
   };
 
+  const sentValue = (key: string, draft: string) =>
+    key.includes("BYTES") ? fromMb(draft) : draft;
+
   const send = async (pending: PendingSave): Promise<SaveOutcome> => {
     const { updates, confirm } = pending;
-    setSaving(true);
     setErrors({});
     setBanner(null);
     setBusy(null);
@@ -627,16 +631,22 @@ export function SettingsPage({
       setSettings(payload.settings ?? settings);
       if (payload.last_agent !== undefined) setLastAgent(payload.last_agent);
       if (payload.usage_report) setUsageReport(payload.usage_report);
-      setDrafts((old) => withoutKeys(old, sentKeys));
+      // A password generated meanwhile is not the one that was sent.
+      setDrafts((old) =>
+        Object.fromEntries(
+          Object.entries(old).filter(
+            ([key, draft]) => sentValue(key, draft) !== updates[key],
+          ),
+        ),
+      );
       setRevealed((old) => withoutKeys(old, sentKeys));
       setReplacing((old) => withoutKeys(old, sentKeys));
-      setSaved("Saved");
+      // Unless a password was generated meanwhile, whose note still holds.
+      setSaved((note) => note ?? "Saved");
       return { state: "saved" };
     } catch {
       setBanner("Settings could not be saved. Try again.");
       return { state: "refused", keys: [] };
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -673,24 +683,36 @@ export function SettingsPage({
     };
   }, [location.key]);
 
-  /** A save the page sends itself, with no move waiting on it. */
-  const sendFromPage = async (pending: PendingSave) => {
-    const outcome = await send(pending);
-    if (outcome.state === "refused" && entryRef.current !== location.key)
-      return;
-    answerTo(outcome, pending)?.();
+  // `answerTo` as the page stands now, for a refusal that comes in later.
+  const latestAnswerTo = useRef(answerTo);
+  useEffect(() => {
+    latestAnswerTo.current = answerTo;
+  });
+
+  /** What a move out of Settings, made while a save runs, hears of it: when the
+   * save did not go through, the reader stays and gets to see why. */
+  const answerToMove = (outcome: SaveOutcome, pending: PendingSave) =>
+    outcome.state === "saved" ||
+    (() =>
+      latestAnswerTo.current(outcome, { ...pending, opensSection: true })?.());
+
+  /** A save the page sends itself. */
+  const sendFromPage = (pending: PendingSave) => {
+    const run = async (): Promise<LeaveSaveAnswer> => {
+      const outcome = await send(pending);
+      const asks = outcome.state === "needs-confirmation";
+      if (asks || entryRef.current === location.key)
+        answerTo(outcome, pending)?.();
+      return asks ? false : answerToMove(outcome, pending);
+    };
+    void trackSave(run());
   };
 
   const save = () => {
     const updates = Object.fromEntries(
       editable
         .filter((item) => drafts[item.key] !== undefined)
-        .map((item) => [
-          item.key,
-          item.key.includes("BYTES")
-            ? fromMb(drafts[item.key])
-            : drafts[item.key],
-        ]),
+        .map((item) => [item.key, sentValue(item.key, drafts[item.key])]),
     );
     if (Object.keys(updates).length === 0) return;
     const rebuilds = editable.some(
@@ -709,7 +731,7 @@ export function SettingsPage({
       });
       return;
     }
-    void sendFromPage({ updates, confirm: [], opensSection: false });
+    sendFromPage({ updates, confirm: [], opensSection: false });
   };
 
   // Every section's unsaved rows, for the question asked on the way out of
@@ -723,9 +745,7 @@ export function SettingsPage({
     const updates = Object.fromEntries(
       unsavedRows.map((item) => [
         item.key,
-        item.key.includes("BYTES")
-          ? fromMb(drafts[item.key])
-          : drafts[item.key],
+        sentValue(item.key, drafts[item.key]),
       ]),
     );
     const pending = { updates, confirm: [], opensSection };
@@ -733,8 +753,15 @@ export function SettingsPage({
       // Stay, and show what this save sets off before anything is sent.
       return () => setConfirmation({ ...pending, consequence: "reindex" });
     }
-    const outcome = await send(pending);
-    return answerTo(outcome, pending) ?? outcome.state === "saved";
+    const sent = send(pending);
+    // Back to a Vault's page meanwhile lets this move go, and the next one has
+    // to know of the save.
+    void trackSave(sent.then((outcome) => answerToMove(outcome, pending)));
+    const outcome = await sent;
+    // Back to another section can have changed the page meanwhile.
+    return (
+      latestAnswerTo.current(outcome, pending) ?? outcome.state === "saved"
+    );
   };
 
   const generateMcpToken = async () => {
@@ -963,6 +990,7 @@ export function SettingsPage({
           message={unsavedMessage}
           // Another page of Settings keeps the changes: they wait there.
           keepsWork={(next, current) => next.pathname === current.pathname}
+          runningSave={runningSave}
           onSave={() => saveEverything(true)}
         />
       )}
@@ -1093,7 +1121,7 @@ export function SettingsPage({
             otherUnsaved={{
               count: unsavedRows.length,
               message: unsavedMessage,
-              saving,
+              runningSave,
               save: saveEverything,
             }}
             onDisconnect={() => setSearchParams({}, { replace: true })}
@@ -1186,7 +1214,12 @@ export function SettingsPage({
               </div>
             ) : null}
 
-            <div className="settings-rows" data-empty={editable.length === 0}>
+            {/* A save drops the drafts it sent, so none is typed meanwhile. */}
+            <div
+              className="settings-rows"
+              data-empty={editable.length === 0}
+              inert={saving}
+            >
               {editable.map((setting, index) => {
                 const copy = COPY[setting.key];
                 const error = errors[setting.key];
@@ -1344,7 +1377,7 @@ export function SettingsPage({
               onClick={() => {
                 const { consequence, ...pending } = confirmation;
                 setConfirmation(null);
-                void sendFromPage({
+                sendFromPage({
                   ...pending,
                   confirm: [...pending.confirm, consequence],
                 });

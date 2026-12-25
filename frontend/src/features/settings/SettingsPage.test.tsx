@@ -1337,6 +1337,227 @@ describe("a refused Save and leave shows why (#881)", () => {
     },
   );
 
+  describe("while a section's own Save runs (#973)", () => {
+    /** Leaves for Home during that save. `answer` ends it. */
+    async function leaveDuringSave(before?: () => unknown) {
+      let answer: ((response: Response) => void) | undefined;
+      const { router, sent } = await open(
+        "?page=agents",
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      await type("Public address", "not an address");
+      click("Save");
+      await waitFor(() => expect(answer).toBeDefined());
+      await before?.();
+      void router.navigate("/");
+      await question();
+      expect(screen.getByRole("button", { name: "Saving..." })).toBeDisabled();
+      return { router, sent, answer: (reply: Response) => answer!(reply) };
+    }
+    const openVaultPage = async () => {
+      click(/^Field notes/);
+      await screen.findByLabelText("Vault name");
+    };
+
+    it.each([
+      ["the section", undefined],
+      ["a Vault's page", openVaultPage],
+    ])("leaves %s once the save goes through", async (_name, before) => {
+      const { sent, answer } = await leaveDuringSave(before);
+      const words: string[] = [];
+      const observer = new MutationObserver(() =>
+        words.push(document.querySelector("[role=dialog]")?.textContent ?? ""),
+      );
+      observer.observe(document.body, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+      answer(json({ settings }));
+
+      expect(await screen.findByText("Home")).toBeInTheDocument();
+      observer.disconnect();
+      expect(words.join()).not.toMatch(/0 settings/);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(sent).toHaveLength(1);
+    });
+
+    it.each([
+      ["the section", undefined],
+      ["another section", () => click(/Layout/)],
+      ["a Vault's page", openVaultPage],
+    ])(
+      "stays and shows why when it is refused, from %s",
+      async (_n, before) => {
+        const { router, sent, answer } = await leaveDuringSave(before);
+        answer(refusedAddress());
+
+        expect(await screen.findByText(ADDRESS_WRONG)).toBeVisible();
+        await questionGone();
+        expect(at(router)).toBe("/settings?page=agents");
+        expect(screen.getByLabelText("Public address")).toHaveValue(
+          "not an address",
+        );
+        expect(sent).toHaveLength(1);
+      },
+    );
+
+    it("opens the page's own confirmation once when the server wants one", async () => {
+      const { router, answer } = await leaveDuringSave();
+      answer(
+        new Response(JSON.stringify({ confirmation_required: "reindex" }), {
+          status: 409,
+        }),
+      );
+      await findDialog("Before this is saved");
+      click("Cancel");
+      await questionGone();
+      await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(at(router)).toBe("/settings?page=agents");
+    });
+
+    it("then asks about another section's setting", async () => {
+      let answer: ((response: Response) => void) | undefined;
+      const { router, sent } = await open(
+        "?page=uploads",
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      await type("Largest file from this app", "20");
+      click(/Agent access/);
+      await type("Public address", "not an address");
+      click("Save");
+      await waitFor(() => expect(answer).toBeDefined());
+      void router.navigate("/");
+      await question();
+      answer!(json({ settings }));
+
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Stay" })).toBeEnabled(),
+      );
+      expect(screen.getByRole("dialog")).toHaveTextContent(
+        "One setting you changed is not saved yet.",
+      );
+      expect(sent).toHaveLength(1);
+      expect(at(router)).toBe("/settings?page=agents");
+    });
+
+    it("waits for a Save and leave the reader went Back from", async () => {
+      let answer: ((response: Response) => void) | undefined;
+      const { router, sent } = await open(
+        `?vault=${FIELD}`,
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      click(/Agent access/);
+      await type("Public address", "not an address");
+      void router.navigate("/");
+      await question();
+      click("Save and leave");
+      await waitFor(() => expect(answer).toBeDefined());
+      await act(() => router.navigate(-1));
+      await screen.findByLabelText("Vault name");
+      void router.navigate("/");
+      await question();
+      expect(screen.getByRole("button", { name: "Saving..." })).toBeDisabled();
+      answer!(json({ settings }));
+      expect(await screen.findByText("Home")).toBeInTheDocument();
+      expect(sent).toHaveLength(1);
+    });
+
+    it("opens the section when that save is refused, from another section", async () => {
+      let answer: ((response: Response) => void) | undefined;
+      const { router } = await open(
+        "?page=layout",
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      click(/Agent access/);
+      await type("Public address", "not an address");
+      void router.navigate("/");
+      await question();
+      click("Save and leave");
+      await waitFor(() => expect(answer).toBeDefined());
+      await act(() => router.navigate(-1));
+      expect(at(router)).toBe("/settings?page=layout");
+      void router.navigate("/");
+      await question();
+      answer!(refusedAddress());
+      expect(await screen.findByText(ADDRESS_WRONG)).toBeVisible();
+      await questionGone();
+      expect(at(router)).toBe("/settings?page=agents");
+    });
+
+    it("keeps a password generated meanwhile as a draft", async () => {
+      let answer: ((response: Response) => void) | undefined;
+      let generated: ((response: Response) => void) | undefined;
+      await open(
+        "?page=agents",
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      const usual = mockedApiFetch.getMockImplementation()!;
+      mockedApiFetch.mockImplementation((input, init) =>
+        String(input) === "/api/settings/mcp-token/generate"
+          ? new Promise<Response>((resolve) => (generated = resolve))
+          : usual(input, init),
+      );
+      await type("MCP password", "first");
+      click("Generate");
+      click("Save");
+      await waitFor(() => expect(answer).toBeDefined());
+      await act(async () => generated!(json({ value: "second" })));
+      await act(async () => answer!(json({ settings })));
+      expect(await screen.findByLabelText("MCP password")).toHaveValue(
+        "second",
+      );
+      expect(screen.getByText(/A new password is ready/)).toBeVisible();
+    });
+
+    it("takes no typing meanwhile, which that save would drop", async () => {
+      let answer: ((response: Response) => void) | undefined;
+      await open(
+        "?page=agents",
+        () => new Promise<Response>((resolve) => (answer = resolve)),
+      );
+      await type("Public address", "not an address");
+      const rows = screen
+        .getByLabelText("Public address")
+        .closest(".settings-rows");
+      expect(rows).not.toHaveAttribute("inert");
+      click("Save");
+      await waitFor(() => expect(answer).toBeDefined());
+      expect(rows).toHaveAttribute("inert");
+      answer!(refusedAddress());
+      await waitFor(() => expect(rows).not.toHaveAttribute("inert"));
+    });
+  });
+
+  it("keeps Tab over the page's own confirmation, and gives it back on Stay (#973)", async () => {
+    const { router } = await open("?page=notes", refusedAddress);
+    click("Meaning search in demoted layers");
+    click("Save");
+    await findDialog("Before this is saved");
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    void router.navigate("/");
+    await question();
+    const tab = (shiftKey = false) =>
+      fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey });
+    const stay = screen.getByRole("button", { name: "Stay" });
+    expect(stay).toHaveFocus();
+    tab();
+    const first = screen.getByRole("button", { name: "Save and leave" });
+    expect(first).toHaveFocus();
+    tab();
+    // Between two buttons the browser moves the focus itself.
+    expect(first).toHaveFocus();
+    tab(true);
+    expect(stay).toHaveFocus();
+
+    click("Stay");
+    await questionGone();
+    expect(cancel).toHaveFocus();
+    expect(at(router)).toBe("/settings?page=notes");
+  });
+
   describe("after the page's own confirmation", () => {
     const openConfirmed = async (
       answer: () => Response | Promise<Response>,
@@ -1775,6 +1996,117 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
     ).toBeVisible();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(router.state.location.search).toBe(FIELD_PAGE);
+  });
+
+  describe("with another section's setting unsaved, while the Vault's save runs (#973)", () => {
+    const gitSource = {
+      type: "existing_git",
+      repository_path: "/notes",
+      mode: "local_history",
+      poll_interval_secs: 86_400,
+    };
+
+    async function openBoth(
+      path: string,
+      answers: Record<string, () => Response> = {},
+    ) {
+      let answer: ((response: Response) => void) | undefined;
+      const patched: Record<string, string>[] = [];
+      const { router, sent } = await openVault(
+        {
+          ...answers,
+          [path]: () => new Promise<Response>((resolve) => (answer = resolve)),
+        },
+        (updates) => patched.push(updates),
+      );
+      click(/Uploads/);
+      fireEvent.change(
+        await screen.findByLabelText("Largest file from this app"),
+        { target: { value: "20" } },
+      );
+      click(/^Field notes/);
+      await screen.findByLabelText("Vault name");
+      const running = () => waitFor(() => expect(answer).toBeDefined());
+      return {
+        router,
+        sent,
+        patched,
+        running,
+        answer: (reply: Response) => answer!(reply),
+      };
+    }
+
+    it.each(["Leave without saving", "Stay", "Save and leave"])(
+      "sends that setting only on Save and leave: %s",
+      async (choice) => {
+        const page = await openBoth(`PATCH /api/v1/vaults/${FIELD}`);
+        rename();
+        click("Save Vault");
+        await page.running();
+        void page.router.navigate("/");
+        await question();
+        page.answer(saved({ name: "Renamed" }));
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Stay" })).toBeEnabled(),
+        );
+        expect(screen.getByRole("dialog")).toHaveTextContent(
+          "One setting you changed is not saved yet.",
+        );
+        expect(page.patched).toHaveLength(0);
+
+        click(choice);
+        if (choice === "Stay") {
+          await questionGone();
+          expect(page.router.state.location.search).toBe(FIELD_PAGE);
+          expect(
+            screen.getByRole("button", { name: /Uploads/ }),
+          ).toContainElement(screen.getByLabelText("unsaved"));
+        } else expect(await screen.findByText("Home")).toBeInTheDocument();
+        expect(page.patched).toHaveLength(choice === "Save and leave" ? 1 : 0);
+        expect(page.sent).toHaveLength(1);
+      },
+    );
+
+    it("goes to another section with no question once the save goes through", async () => {
+      const page = await openBoth(`PATCH /api/v1/vaults/${FIELD}`);
+      rename();
+      click("Save Vault");
+      await page.running();
+      click(/Layout/);
+      await question();
+      page.answer(saved({ name: "Renamed" }));
+      await waitFor(() =>
+        expect(page.router.state.location.search).toBe("?page=layout"),
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(page.patched).toHaveLength(0);
+    });
+
+    it("stays with the reason when the Vault could not be turned back on", async () => {
+      const page = await openBoth(`POST /api/v1/vaults/${FIELD}/enable`, {
+        [`POST /api/v1/vaults/${FIELD}/disable`]: () =>
+          saved({ enabled: false }, 4),
+        [`PATCH /api/v1/vaults/${FIELD}`]: () =>
+          saved({ enabled: false, source: gitSource }, 5),
+      });
+      click("Local history");
+      click("Save Vault");
+      await screen.findByText("Before this is saved");
+      click("Go ahead");
+      await page.running();
+      await act(async () => {
+        void page.router.navigate("/");
+        page.answer(new Response("{}", { status: 500 }));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+
+      expect(
+        screen.getByText(/Hatchdoor could not turn it back on/),
+      ).toBeVisible();
+      await questionGone();
+      expect(page.router.state.location.search).toBe(FIELD_PAGE);
+      expect(page.patched).toHaveLength(0);
+    });
   });
 
   it("keeps the fields when Try again reads the settings anew", async () => {
