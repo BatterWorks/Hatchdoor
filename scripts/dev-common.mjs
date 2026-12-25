@@ -15,7 +15,7 @@ import { ROOT, ToolError } from "./proto-common.mjs";
 export const DEV_HOST = "127.0.0.1";
 // `backend_port` and `frontend_port` in the `justfile`; `dev-common.test.mjs`
 // fails when they drift apart.
-export const BACKEND_PORT = 42824;
+export const BACKEND_PORT = 24824;
 export const FRONTEND_PORT = 5173;
 
 export const DEV_DIR = path.join(ROOT, ".dev");

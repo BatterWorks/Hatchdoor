@@ -11,6 +11,7 @@ import {
   settingFrom,
   takeOption,
 } from "./dev-common.mjs";
+import { PROXY_PORT } from "./conformance.mjs";
 import { ROOT, ToolError } from "./proto-common.mjs";
 
 test("the helpers and the justfile agree on the dev ports", () => {
@@ -19,6 +20,19 @@ test("the helpers and the justfile agree on the dev ports", () => {
     Number(new RegExp(`^${name} := "(\\d+)"$`, "m").exec(justfile)[1]);
   assert.equal(port("backend_port"), BACKEND_PORT);
   assert.equal(port("frontend_port"), FRONTEND_PORT);
+});
+
+// Linux hands out source ports from 32768 up (`ip_local_port_range`), and a
+// socket holding a server's port that way outlives its process by a minute.
+test("no dev port is one Linux gives to an outgoing connection", () => {
+  const justfile = fs.readFileSync(path.join(ROOT, "justfile"), "utf8");
+  const ports = [...justfile.matchAll(/^\w+_port := "(\d+)"$/gm)].map(
+    ([, port]) => Number(port),
+  );
+  assert.equal(ports.length, 3);
+  for (const port of [...ports, PROXY_PORT]) {
+    assert.ok(port < 32768, `${port} is a source port too`);
+  }
 });
 
 test("a setting comes from the environment first, then .env", () => {

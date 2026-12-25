@@ -311,4 +311,4 @@ The backends `just dev-start` and `just prod-check` run use `.dev/vaults`
 instead, the dev fixture folder (see `AGENTS.md`).
 Everything else vault-shaped is gitignored too: `demo-vaults/` (read-only demo
 content — one folder per vault, e.g. `demo-vaults/para/`), `data/` (generated
-cache), and `.fastembed_cache/` (downloaded model weights).
+cache, and the dev server's settings), and `.fastembed_cache/` (downloaded model weights).

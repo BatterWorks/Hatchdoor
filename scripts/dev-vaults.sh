@@ -8,7 +8,11 @@
 # NFC/NFD near-duplicates, symlinks), so keeping it out of the tree is what
 # lets the repo stay clonable on any platform.
 #
-# Usage: scripts/dev-vaults.sh <clean|messy|broken|demo>
+# Usage: scripts/dev-vaults.sh <clean|messy|broken|demo> [dev folder]
+#
+# The dev folder is .dev in this checkout unless the tests name another. Every
+# file is the same on each run, so a reset changes no text the dev backend has
+# already embedded (#976).
 #
 # HATCHDOOR_DEV_GIT_BASE, when set, is the base URL of a real Git host holding
 # the two Git fixture repositories (hatchdoor-dev-vault-ok, public, and
@@ -21,9 +25,30 @@ set -euo pipefail
 
 profile="${1:-clean}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-vaults_dir="$repo_root/.dev/vaults"
-state_dir="$repo_root/.dev/state"
+dev_dir="${2:-$repo_root/.dev}"
+vaults_dir="$dev_dir/vaults"
+state_dir="$dev_dir/state"
 registry="$state_dir/vaults.json"
+
+# Refused before anything is removed: a mistyped profile must not cost the
+# fixtures in use.
+case "$profile" in
+    clean | messy | broken) ;;
+    demo)
+        found=false
+        for style in para llm-wiki zettelkasten flat; do
+            [ ! -d "$repo_root/demo-vaults/$style" ] || found=true
+        done
+        if [ "$found" = false ]; then
+            echo "no demo-vaults/* folders found yet, so there is nothing to register" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "unknown profile '$profile' (expected: clean, messy, broken, demo)" >&2
+        exit 1
+        ;;
+esac
 
 # A read-only fixture is left at 0555, which defeats a plain rm -rf. Always
 # restore write permission before removing anything.
@@ -544,8 +569,14 @@ build_encoding_edge_cases() {
         done
     } > "$dest/very-large-note.md"
 
-    # A .md file that is actually binary.
-    head -c 65536 /dev/urandom > "$dest/actually-binary.md"
+    # A .md file that is actually binary: 64 KiB of digests, which are no more
+    # text than random bytes, and the same ones on every run.
+    node -e '
+        const { createHash } = require("node:crypto");
+        for (let i = 0; i < 2048; i += 1) {
+            process.stdout.write(createHash("sha256").update("binary " + i).digest());
+        }
+    ' > "$dest/actually-binary.md"
 
     # A very long single line with no newline at end of file.
     printf '# unterminated single line\n\n'"$(printf 'word %.0s' {1..8000})" > "$dest/no-trailing-newline.md"
@@ -802,7 +833,7 @@ EOF
         cp "$repo_root/demo-vaults/para/Media/demo-dashboard.png" "$media/スクリーンショット 2026-08-16 🎉.png" 2>/dev/null || true
     fi
     printf 'not really a png\n' > "$media/lying-extension.png"
-    head -c 12 /dev/urandom > "$media/no-extension"
+    printf '\x9c\x01\xfe\x7f\x00\xd3\x88\x1b\xc5\x02\xe9\xb4' > "$media/no-extension"
 
     note "$dest/Media/attachment index.md" <<'EOF'
 # attachment index
@@ -954,19 +985,11 @@ case "$profile" in
         [ -d "$vaults_dir/demo-llm-wiki" ] && entries+=("$(vault_entry "$ID_DEMO_LLM_WIKI" '"Research Wiki"' "$vaults_dir/demo-llm-wiki" true)")
         [ -d "$vaults_dir/demo-zettelkasten" ] && entries+=("$(vault_entry "$ID_DEMO_ZETTELKASTEN" '"Reading Notes"' "$vaults_dir/demo-zettelkasten" true)")
         [ -d "$vaults_dir/demo-flat" ] && entries+=("$(vault_entry "$ID_DEMO_FLAT" '"Team Docs"' "$vaults_dir/demo-flat" true)")
-        if [ "${#entries[@]}" -eq 0 ]; then
-            echo "no demo-vaults/* folders found yet — nothing to register" >&2
-            exit 1
-        fi
         write_registry "${entries[@]}"
-        ;;
-    *)
-        echo "unknown profile '$profile' (expected: clean, messy, broken, demo)" >&2
-        exit 1
         ;;
 esac
 
-echo "$profile" > "$repo_root/.dev/vaults-profile"
+echo "$profile" > "$dev_dir/vaults-profile"
 echo "provisioned '$profile' profile"
 echo "  vaults:   $vaults_dir"
 echo "  registry: $registry"

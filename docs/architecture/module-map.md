@@ -7514,8 +7514,24 @@ packet scope:
   the tree `scripts/dev-vaults.sh` removes whole on a reset. Validate with
   `node --test scripts/dev-*.test.mjs scripts/mcp-call.test.mjs
   scripts/proto.test.mjs`;
-  `dev-backend.test.mjs` runs the `justfile`'s stop recipes against stand-in
-  processes.
+  `dev-backend.test.mjs` runs the `justfile`'s stop and fixture recipes against
+  stand-in processes.
+  The dev ports, in the `justfile`, `scripts/dev-common.mjs` and `PROXY_PORT` in
+  `scripts/conformance.mjs`, stay below 32768, out of Linux's source ports
+  (#976); `dev-common.test.mjs` holds them there. `dev-start` gives the
+  backend's to it as `PORT` and to `frontend/vite.config.ts` as
+  `HATCHDOOR_DEV_BACKEND_PORT`.
+  `scripts/dev-index.mjs` (#976) picks the dev backend's `HATCHDOOR_CACHE_DB`,
+  one per fixture profile, and `HATCHDOOR_SETTINGS_FILE`, one for all. It copies
+  the backend's defaults from `src/config.rs` and `settings_file_path` in
+  `src/runtime_config.rs`. `scripts/dev-vaults.sh` writes the same bytes on every
+  run, which is what lets a reset keep its embeddings. Validate both with
+  `node --test scripts/dev-vaults.test.mjs scripts/dev-backend.test.mjs`.
+  `scripts/dev-clean.mjs` (`just dev-clean`, and the size warning of
+  `dev-start`) reads the layout of Cargo's build folder to remove only this
+  workspace's output from one that lies outside the checkout. Validate with
+  `node --test scripts/dev-clean.test.mjs`, which builds two small projects,
+  after a Cargo release that changes that layout.
   `scripts/conformance.mjs`, started by `just conformance` (#617), runs the
   pinned MCP conformance suite against the dev server through a proxy that
   adds the bearer token, restarting the backend through `just

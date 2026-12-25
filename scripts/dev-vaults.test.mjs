@@ -1,0 +1,163 @@
+// The dev Vault fixtures (`scripts/dev-vaults.sh`) and the index each profile
+// keeps (`scripts/dev-index.mjs`), so that a reset or a switch costs no
+// embedding (#976).
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+import { indexPlaces, seedIndex } from "./dev-index.mjs";
+import { runTo } from "./dev-test-support.mjs";
+import { ROOT } from "./proto-common.mjs";
+
+function scratch(t) {
+  const folder = fs.mkdtempSync(path.join(tmpdir(), "dev-vaults-test-"));
+  t.after(() => {
+    // The read-only fixture's folders refuse to be emptied.
+    const writable = (at) => {
+      fs.chmodSync(at, 0o755);
+      for (const entry of fs.readdirSync(at, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          writable(path.join(at, entry.name));
+        }
+      }
+    };
+    writable(folder);
+    fs.rmSync(folder, { recursive: true, force: true });
+  });
+  return folder;
+}
+
+const provision = (profile, devDir) =>
+  runTo(path.join(ROOT, "scripts", "dev-vaults.sh"), [profile, devDir]);
+
+// Every file under a folder with a digest of its bytes, and every link with
+// its target. Names are read as bytes: some fixtures' are not plain text.
+function digests(folder) {
+  return fs
+    .readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => !entry.isDirectory())
+    .map((entry) => {
+      const at = path.join(entry.parentPath, entry.name);
+      const content = entry.isSymbolicLink()
+        ? fs.readlinkSync(at)
+        : createHash("sha256").update(fs.readFileSync(at)).digest("hex");
+      return `${path.relative(folder, at)} ${content}`;
+    })
+    .sort();
+}
+
+test("two runs of a profile write the same bytes", async (t) => {
+  const [one, other] = [scratch(t), scratch(t)];
+  const results = await Promise.all([
+    provision("messy", one),
+    provision("messy", other),
+  ]);
+  for (const { status, stderr } of results) {
+    assert.equal(status, 0, stderr);
+  }
+  const first = digests(path.join(one, "vaults"));
+  assert.ok(first.length > 50);
+  assert.deepEqual(first, digests(path.join(other, "vaults")));
+
+  // The case that note is for: a `.md` file no reader can take as text.
+  const binary = fs.readFileSync(
+    path.join(one, "vaults", "pathological", "encoding", "actually-binary.md"),
+  );
+  assert.equal(binary.length, 65536);
+  assert.throws(() => new TextDecoder("utf-8", { fatal: true }).decode(binary));
+});
+
+test("a profile that cannot be built is refused before anything is removed", async (t) => {
+  const folder = scratch(t);
+  assert.equal((await provision("clean", folder)).status, 0);
+  const before = digests(folder);
+
+  const unknown = await provision("mesy", folder);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /unknown profile 'mesy'/);
+  assert.deepEqual(digests(folder), before);
+
+  // `demo-vaults/` is not committed, so this half needs a checkout without it.
+  const bare = scratch(t);
+  fs.mkdirSync(path.join(bare, "scripts"));
+  const script = path.join(bare, "scripts", "dev-vaults.sh");
+  fs.copyFileSync(path.join(ROOT, "scripts", "dev-vaults.sh"), script);
+  const demo = await runTo(script, ["demo", folder]);
+  assert.equal(demo.status, 1);
+  assert.match(demo.stderr, /no demo-vaults/);
+  assert.deepEqual(digests(folder), before);
+});
+
+test("the settings file stays where it was without profiles", (t) => {
+  const root = scratch(t);
+  const devDir = path.join(root, ".dev");
+  fs.mkdirSync(devDir);
+  fs.writeFileSync(path.join(devDir, "vaults-profile"), "messy\n");
+  const at = (...parts) => path.join(root, ...parts);
+
+  assert.deepEqual(indexPlaces(devDir, root), {
+    index: path.join(devDir, "cache", "messy", "hatchdoor-cache.sqlite3"),
+    settings: at("data", "cache", "settings.json"),
+    shared: at("data", "cache", "hatchdoor-cache.sqlite3"),
+  });
+  fs.writeFileSync(at(".env"), "HATCHDOOR_CACHE_DB=./elsewhere/index.sqlite3\n");
+  assert.equal(indexPlaces(devDir, root).settings, at("elsewhere", "settings.json"));
+  fs.writeFileSync(at(".env"), "HATCHDOOR_SETTINGS_FILE=mine.json\n");
+  assert.equal(indexPlaces(devDir, root).settings, at("mine.json"));
+});
+
+test("a profile's first index is a copy of the newest one", async (t) => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const root = scratch(t);
+  const devDir = path.join(root, ".dev");
+  const indexOf = (profile) =>
+    path.join(devDir, "cache", profile, "hatchdoor-cache.sqlite3");
+  const shared = path.join(root, "data", "cache", "hatchdoor-cache.sqlite3");
+  // As a backend that was killed leaves it: open, its rows still in the log.
+  const write = (file, name, age) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const db = new DatabaseSync(file);
+    t.after(() => db.close());
+    db.exec("PRAGMA journal_mode = WAL; CREATE TABLE whose (name TEXT)");
+    db.prepare("INSERT INTO whose VALUES (?)").run(name);
+    const then = new Date(Date.now() - age * 1000);
+    for (const part of [file, `${file}-wal`]) {
+      fs.utimesSync(part, then, then);
+    }
+  };
+  const read = (file) => {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      return db.prepare("SELECT name FROM whose").get().name;
+    } finally {
+      db.close();
+    }
+  };
+
+  // Nothing to copy: the backend builds its own.
+  assert.equal(await seedIndex({ index: indexOf("clean"), shared }), undefined);
+  assert.equal(fs.existsSync(indexOf("clean")), false);
+
+  write(shared, "before profiles", 60);
+  assert.equal(await seedIndex({ index: indexOf("clean"), shared }), shared);
+  assert.equal(read(indexOf("clean")), "before profiles");
+
+  write(indexOf("messy"), "messy", 0);
+  fs.utimesSync(indexOf("clean"), new Date(0), new Date(0));
+  await seedIndex({ index: indexOf("broken"), shared });
+  assert.equal(read(indexOf("broken")), "messy");
+
+  // One that is there is never replaced.
+  assert.equal(await seedIndex({ index: indexOf("clean"), shared }), undefined);
+  assert.equal(read(indexOf("clean")), "before profiles");
+
+  // A file that is no index costs the copy, not the start.
+  fs.writeFileSync(indexOf("messy"), "not a database, by any reading of it");
+  fs.rmSync(`${indexOf("messy")}-wal`);
+  assert.equal(await seedIndex({ index: indexOf("demo"), shared }), undefined);
+  assert.deepEqual(fs.readdirSync(path.dirname(indexOf("demo"))), []);
+});
