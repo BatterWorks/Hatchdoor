@@ -6315,7 +6315,10 @@ serves the index snapshot, which can lag a new note by minutes. Because the
 route reuses the page, a key change also writes any debounced draft out at
 once, inline draft recovery waits for the read made under the new key, and
 autosave is resumed, so a save refused on one note does not leave the next
-unsaved. `NotePage`'s
+unsaved. The editor going away commits its last text while the address already
+names the next note (#901). The draft writer's target therefore stays on the
+note left for as long as the page still holds it, and autosave's `noteId` moves
+only with the visit. `NotePage`'s
 `Vault` property row (`NoteProperties`'s `vaultName`, above) is a name only
 — it carries no condition slot, so #152's demo-mode amber clamp has nothing
 to touch there. `handleSave`'s catch and the live editor's `onUploadError`
@@ -6354,7 +6357,8 @@ the Vault and the note in one `ActiveNoteMeta` always come from the same read
 opened, overall and per Vault.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884), `App.scope-note-restore.test.tsx` (the open
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884),
+`NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
