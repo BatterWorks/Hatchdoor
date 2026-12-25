@@ -2133,7 +2133,7 @@ describe("a read answered after the page got its own text (#1008)", () => {
   it("leaves the draft where it is when the browser stores no other", async () => {
     const server = serve();
     await moveWithUnsavedText(server);
-    server.refuseText = "Mine.\n";
+    const release = hold(server, "beforeRead");
     const { setItem } = Storage.prototype;
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
       this: Storage,
@@ -2145,6 +2145,8 @@ describe("a read answered after the page got its own text (#1008)", () => {
     });
     press("Try again");
     await settle();
+    server.refuse = 503;
+    await release();
     expect(await bodyText()).toBe("Mine.\n");
     expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
   });
