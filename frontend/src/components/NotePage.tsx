@@ -736,6 +736,29 @@ export function NotePage({
     [writeDraftNow],
   );
 
+  // A property's open field keeps its text to itself, so it is asked for it
+  // before the listeners below and autosave's write the draft, send what is
+  // unsaved and ask before closing (#974). Registered ahead of theirs, for as
+  // long as the page lives: Chrome runs a window's own `beforeunload` and
+  // `pagehide` listeners in the order they were added, capture or not.
+  const openFieldRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const handOver = () => openFieldRef.current?.();
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        handOver();
+      }
+    };
+    window.addEventListener("beforeunload", handOver);
+    window.addEventListener("pagehide", handOver);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("beforeunload", handOver);
+      window.removeEventListener("pagehide", handOver);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   // The debounce window is exactly what a closing tab falls into, so the draft
   // is forced out synchronously before the document can be torn down. This runs
   // independently of the autosave flush: the network send can be refused (an
@@ -779,7 +802,7 @@ export function NotePage({
    * again if it was asked before. */
   const flagAddressEmpty = useCallback(() => {
     setAddressEmpty(true);
-    // Nothing on disk to compare with or to reload.
+    // Nothing on disk to compare with.
     setNoteChangedOnDisk(false);
     setLookupAttempt((current) => current + 1);
   }, []);
@@ -893,6 +916,9 @@ export function NotePage({
         return true;
       } catch (err) {
         if (noteKey !== currentNoteKeyRef.current) return false;
+        if (openPath !== null && isNoteNotFoundError(err)) {
+          flagAddressEmpty();
+        }
         setFailure({
           error: asReadFailure(err, "Unknown note loading error"),
           noteKey,
@@ -901,7 +927,7 @@ export function NotePage({
         return false;
       }
     },
-    [noteKey, notePath, ownNoteOrMoved],
+    [flagAddressEmpty, noteKey, notePath, ownNoteOrMoved],
   );
 
   // Whether the note being edited, in Source or in place, differs on disk
@@ -953,7 +979,9 @@ export function NotePage({
       // that was refused can be sent again, and the server says which.
       if (addressEmptyRef.current) {
         setAddressEmpty(false);
-        if (!inSource) {
+        if (inSource) {
+          setEditorError(null);
+        } else {
           autosaveRef.current?.retry(latestContentRef.current);
         }
       }
@@ -1798,31 +1826,48 @@ export function NotePage({
   // The note whose text no page will look for once this one is left: its
   // address names nothing, or another file, and no new address is known.
   // It stays on the note left while the page holds it, as the draft's target.
-  const strandedRef = useRef<{ vaultId: string; relativePath: string } | null>(
-    null,
-  );
+  const strandedRef = useRef<{
+    vaultId: string;
+    relativePath: string;
+    slug: string;
+    /** The server has not said yet whether it has a new address. */
+    asking: boolean;
+  } | null>(null);
   if (openPathAtRender !== undefined) {
     const unsaved =
       inlineDirty || (isEditing && draftContent !== note?.content);
     strandedRef.current =
       unsaved && (noteMoved || addressEmpty) && movedLookup.kind !== "taken"
-        ? { vaultId, relativePath: openPathAtRender }
+        ? {
+            vaultId,
+            relativePath: openPathAtRender,
+            slug,
+            asking: movedLookup.kind === "pending",
+          }
         : null;
   }
   useEffect(() => {
-    const leave = () => {
+    const leave = (closing: boolean) => {
       const stranded = strandedRef.current;
-      if (stranded) {
-        writeDraftNow();
-        holdDraft(stranded.vaultId, stranded.relativePath);
+      if (!stranded) {
+        return;
+      }
+      writeDraftNow();
+      const { vaultId, relativePath, slug, asking } = stranded;
+      // A page that closes hears no answer.
+      if (asking && !closing) {
+        void holdDraftIfGone(vaultId, relativePath, slug);
+      } else {
+        holdDraft(vaultId, relativePath);
       }
     };
-    window.addEventListener("pagehide", leave);
+    const onPageHide = () => leave(true);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      window.removeEventListener("pagehide", leave);
-      leave();
+      window.removeEventListener("pagehide", onPageHide);
+      leave(false);
     };
-  }, [noteKey, holdDraft, writeDraftNow]);
+  }, [noteKey, holdDraft, holdDraftIfGone, writeDraftNow]);
 
   // The hand-off is spent once the page holds the note it names, and stale
   // once the page holds a note it does not mention; either way it leaves the
@@ -2399,6 +2444,11 @@ export function NotePage({
     discardEditing();
   };
 
+  // Text typed in place that no save has taken yet. Source shows it, but
+  // closing Source is no answer about it. A conflict is: Source is its review.
+  const unsavedInPlace =
+    inlineDirty && (autosave.status !== "conflict" || addressEmpty);
+
   /** Drops what Source holds for this note, so it cannot come back later as
    * a restored draft and be saved on its own. Text typed in place that no
    * save has taken is not Source's to drop: it shows again behind it, and the
@@ -2406,7 +2456,7 @@ export function NotePage({
   const dropSourceDraft = () => {
     cancelDraftWrite();
     clearNoteDraft(vaultId, note.relative_path);
-    if (inlineDirty && (autosave.status === "error" || addressEmpty)) {
+    if (unsavedInPlace) {
       writeDraftNow(note.content);
     }
   };
@@ -2424,8 +2474,12 @@ export function NotePage({
     setIsEditing(false);
 
     // If the note changed on disk while we held the editor open, pick up the
-    // latest now that the editor is closed.
-    if (noteChangedOnDisk || revisionMovedWhileEditingRef.current) {
+    // latest now that the editor is closed. Not over unsaved text in the page:
+    // that is sent again, and the server says how it stands with the disk.
+    if (
+      !unsavedInPlace &&
+      (noteChangedOnDisk || revisionMovedWhileEditingRef.current)
+    ) {
       revisionMovedWhileEditingRef.current = false;
       setNoteChangedOnDisk(false);
       setLoading(true);
@@ -2673,7 +2727,7 @@ export function NotePage({
   // Where this note answers now, once its slug went to another note (#627).
   const movedTo =
     (noteMoved || addressEmpty) && movedLookup.kind === "taken"
-      ? movedLookup.slug
+      ? `/v/${encodeURIComponent(vaultId)}/n/${encodeURIComponent(movedLookup.slug)}`
       : null;
 
   // A wikilink in the editor resolves the way the reading view's does (#544):
@@ -2741,6 +2795,8 @@ export function NotePage({
         // No save can answer for a note that is gone, and its text is kept on
         // the way out like text typed in place.
         when={sourceDirty && emptyLookup !== "gone"}
+        // The draft follows the note to its new address.
+        keepsWork={(next) => next.pathname === movedTo}
         message={SOURCE_UNSAVED_MESSAGE}
         onSave={handleSave}
         onDiscard={dropSourceDraft}
@@ -2822,11 +2878,7 @@ export function NotePage({
             {movedTo ? (
               <UiButton
                 className="close-note"
-                onClick={() =>
-                  navigate(
-                    `/v/${encodeURIComponent(vaultId)}/n/${encodeURIComponent(movedTo)}`,
-                  )
-                }
+                onClick={() => navigate(movedTo)}
               >
                 Open it
               </UiButton>
@@ -3006,6 +3058,7 @@ export function NotePage({
             content={note.content}
             editable={inlineEditingEnabled}
             onChange={handlePropertiesChange}
+            openFieldRef={openFieldRef}
             collapsed={propertiesCollapsed}
             onToggleCollapsed={togglePropertiesCollapsed}
             onTagSelect={(tag) => onTagSelect(tag, vaultId)}
@@ -3045,13 +3098,16 @@ export function NotePage({
             notice={
               emptyLookup === "gone"
                 ? "This note is no longer in the Vault. Your text is kept in this browser. Once you leave this page, find it in Settings, under Unsaved drafts."
-                : noteChangedOnDisk
-                  ? "This note changed on disk while you were editing. Reload the latest version before saving to avoid overwriting those changes."
-                  : draftNotice
+                : emptyLookup === "unknown"
+                  ? "Hatchdoor found no note at this address and could not find out where it went. Your text is kept in this browser. Reload latest looks again."
+                  : noteChangedOnDisk
+                    ? "This note changed on disk while you were editing. Reload the latest version before saving to avoid overwriting those changes."
+                    : draftNotice
             }
             canReload={
-              (conflict || noteChangedOnDisk || draftStale) &&
-              emptyLookup !== "gone"
+              emptyLookup === "unknown" ||
+              ((conflict || noteChangedOnDisk || draftStale) &&
+                emptyLookup === null)
             }
             noteCandidates={
               activeVault?.link_style === "markdown"

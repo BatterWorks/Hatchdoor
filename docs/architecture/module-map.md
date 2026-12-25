@@ -6448,15 +6448,17 @@ only with the visit. A property's field is under the same rule (#974): React
 reports no blur for a field it removes, so `PropertyInput` commits a changed
 value from a layout effect's cleanup, and `NoteProperties` is keyed by the note
 key so that this runs in the render that changes the note. On `beforeunload`,
-`pagehide` and a hidden tab it hands the value over ahead of the page's own
-listeners (capture) and stays open; `onChange`'s `fieldOpen` says so, and the
+`pagehide` and a hidden tab the page asks the open field for its value
+(`openFieldRef`), from listeners registered ahead of its own others and
+autosave's, since Chrome runs them in that order whatever their capture flag,
+and the field stays open; `onChange`'s `fieldOpen` says so, and the
 page then lets autosave's idle pause hold it, which its unload send picks up.
 The page puts a property edit over the editor's newest body, not over `note`'s.
 When the slug names no note, by a save or a read refused with `note_not_found`,
-`noteGone` asks the same `findNoteAtPath` lookup (#974): another slug gives the
+`addressEmpty` asks the same `findNoteAtPath` lookup (#974): another slug gives the
 **Open it** notice, no note gives one that says so with no **Try again** and
 stops the clock's retries, and no answer keeps the generic notice. The next
-revision that finds a note at the address sends the text again. On leaving the
+revision that finds a note at the address sends text typed in place again. On leaving the
 page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
 another file took (`note_moved`) when no new address is known. `NotePage`'s

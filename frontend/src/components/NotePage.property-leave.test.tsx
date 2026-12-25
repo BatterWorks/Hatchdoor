@@ -210,7 +210,7 @@ describe("leaving a note with the caret in a property (#974)", () => {
   it("opens the field in development's double mount too", async () => {
     serve();
     open([NOTE], { strict: true });
-    expect(await openField()).toBeInTheDocument();
+    expect(await openField()).toHaveFocus();
   });
 
   // Text that reached the body while the field was open, as an upload that
@@ -274,26 +274,33 @@ describe("closing or hiding the page with the caret in a property (#974)", () =>
 
   // Most browsers blur the field first, which saves it already. One that only
   // hides the page, as a phone changing apps can, gets the same.
-  it("saves when the page is hidden without a blur, and can carry on", async () => {
-    const server = serve();
-    open([NOTE]);
-    await typeStatus("done");
-    const visibility = vi
-      .spyOn(document, "visibilityState", "get")
-      .mockReturnValue("hidden");
-    act(() => void document.dispatchEvent(new Event("visibilitychange")));
-    visibility.mockRestore();
-    await waitFor(() =>
-      expect(server.files["vault-b/README"].content).toBe(DONE),
-    );
+  it.each(["a blur", "Back"])(
+    "saves when the page is hidden without a blur, and can carry on, to %s",
+    async (how) => {
+      const server = serve();
+      const router = open(["/", NOTE]);
+      await typeStatus("done");
+      const visibility = vi
+        .spyOn(document, "visibilityState", "get")
+        .mockReturnValue("hidden");
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      visibility.mockRestore();
+      await waitFor(() =>
+        expect(server.files["vault-b/README"].content).toBe(DONE),
+      );
 
-    // Back to what the note said at first: still an edit of what was saved.
-    const field = screen.getByRole("textbox", { name: "Editing status" });
-    expect(field).toHaveValue("done");
-    fireEvent.change(field, { target: { value: "open" } });
-    fireEvent.blur(field);
-    await waitFor(() =>
-      expect(server.files["vault-b/README"].content).toBe(OPEN),
-    );
-  });
+      // Back to what the note said at first: still an edit of what was saved.
+      const field = screen.getByRole("textbox", { name: "Editing status" });
+      expect(field).toHaveValue("done");
+      fireEvent.change(field, { target: { value: "open" } });
+      if (how === "a blur") {
+        fireEvent.blur(field);
+      } else {
+        await act(() => router.navigate(-1));
+      }
+      await waitFor(() =>
+        expect(server.files["vault-b/README"].content).toBe(OPEN),
+      );
+    },
+  );
 });

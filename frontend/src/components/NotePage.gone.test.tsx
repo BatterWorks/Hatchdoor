@@ -33,6 +33,8 @@ function serve() {
     slug: "plan" as string | null,
     away: false,
     lookupFails: false,
+    /** Awaited before a write is answered. */
+    beforeWrite: undefined as Promise<void> | undefined,
     /** Another note answers at the address, as a namesake does. */
     taken: false,
     content: "As it was.\n",
@@ -64,6 +66,7 @@ function serve() {
     const asked = /\/vaults\/v\/notes\/([^/?]+)$/.exec(url)?.[1];
     if (init?.method === "PUT") {
       server.writes += 1;
+      await server.beforeWrite;
     }
     if (asked === "other") {
       return json({
@@ -284,8 +287,12 @@ describe("typing in a note that was deleted (#974)", () => {
     const { router } = open();
     await editor();
     server.slug = null;
+    let answer = () => {};
+    server.beforeWrite = new Promise((resolve) => (answer = resolve));
     await type("Typed after.\n");
     await act(() => router.navigate("/"));
+    expect(listHeldDrafts()).toEqual([]);
+    await act(async () => answer());
 
     await waitFor(() =>
       expect(listHeldDrafts()).toMatchObject([{ content: "Typed after.\n" }]),
@@ -400,6 +407,51 @@ describe("a note deleted while Source is open (#974)", () => {
     expect(listHeldDrafts()).toMatchObject([
       { relativePath: PATH, content: "Typed in Source.\n" },
     ]);
+  });
+
+  it("takes the text along to the note's new address", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    server.slug = "plan-2";
+    bump(2);
+    await screen.findByText(NEW_ADDRESS);
+    fireEvent.click(screen.getByRole("button", { name: "Open it" }));
+    await waitFor(() => expect(server.content).toBe("Typed in Source.\n"));
+    expect(router.state.location.pathname).toBe("/v/v/n/plan-2");
+  });
+
+  it("does not put the disk's text over unsaved text on Cancel", async () => {
+    const server = serve();
+    const { bump } = open();
+    await editor();
+    server.slug = null;
+    await type("Typed after.\n");
+    await screen.findByText(GONE);
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    await screen.findByLabelText("Markdown content");
+    server.slug = "plan";
+    bump(2);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(await editor()).toHaveTextContent("Typed after.");
+    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+  });
+
+  it("looks again when it could not find out where the note went", async () => {
+    const server = serve();
+    const { bump } = open();
+    await openSource();
+    server.slug = null;
+    server.lookupFails = true;
+    bump(2);
+    await screen.findByText(/could not find out where it went/);
+    server.lookupFails = false;
+    fireEvent.click(screen.getByRole("button", { name: /Reload/ }));
+    expect(
+      await screen.findByText(/This note is no longer in the Vault\./),
+    ).toBeInTheDocument();
   });
 
   it("lists nothing when nothing was typed", async () => {

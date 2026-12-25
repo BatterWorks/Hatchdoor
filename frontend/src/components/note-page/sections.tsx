@@ -1,9 +1,9 @@
 import {
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Link } from "react-router-dom";
 
@@ -27,6 +27,7 @@ export function NoteProperties({
   onToggleCollapsed,
   onTagSelect,
   onChange,
+  openFieldRef,
   actions,
 }: {
   properties: Record<string, FrontmatterValue>;
@@ -43,6 +44,9 @@ export function NoteProperties({
   /** `fieldOpen`: the value is handed over because the page may be closing,
    * and the reader has not left the field. */
   onChange?: (next: string, fieldOpen: boolean) => void;
+  /** Set while a property's field is open, to a function that hands over what
+   * is typed in it. The page calls it when it may be closing. */
+  openFieldRef?: RefObject<(() => void) | null>;
   /** The page's own controls (save state, Edit), shown at the end of this
    * section's heading line. */
   actions?: ReactNode;
@@ -159,6 +163,7 @@ export function NoteProperties({
                     setEditingKey(null);
                     writeProperty(key, next, false);
                   }}
+                  openFieldRef={openFieldRef}
                   onHandOver={(next) => writeProperty(key, next, true)}
                 />
               ) : (
@@ -199,6 +204,7 @@ function PropertyInput({
   propertyName,
   onCommit,
   onHandOver,
+  openFieldRef,
 }: {
   initialValue: string;
   propertyName: string;
@@ -206,60 +212,54 @@ function PropertyInput({
   onCommit: (value: string) => void;
   /** The page may be closing with the field still open. */
   onHandOver: (value: string) => void;
+  openFieldRef?: RefObject<(() => void) | null>;
 }) {
   const [value, setValue] = useState(initialValue);
   const ref = useRef<HTMLInputElement | null>(null);
-  // The last value the page was given for good, and in passing.
-  const committedRef = useRef(initialValue);
-  const handedRef = useRef(initialValue);
+  // The last value the page was given, and whether only in passing.
+  const givenRef = useRef(initialValue);
+  const inPassingRef = useRef(false);
   const latestRef = useRef({ value, onCommit, onHandOver });
   latestRef.current = { value, onCommit, onHandOver };
   const commit = () => {
-    committedRef.current = value;
+    givenRef.current = value;
+    inPassingRef.current = false;
     onCommit(value);
   };
+
+  useLayoutEffect(() => {
+    ref.current?.focus();
+    ref.current?.select();
+  }, []);
 
   // A layout effect, so that it runs in the commit that removes the field,
   // while the page still saves for the note being left.
   useLayoutEffect(
     () => () => {
       const { value, onCommit } = latestRef.current;
-      if (value !== committedRef.current) {
+      if (value !== givenRef.current || inPassingRef.current) {
         onCommit(value);
       }
     },
     [],
   );
 
-  // Capture, so the page has the value before its own listeners for these
-  // events write the draft, send what is unsaved and ask before closing.
-  useEffect(() => {
-    const handOver = () => {
+  useLayoutEffect(() => {
+    if (!openFieldRef) {
+      return;
+    }
+    openFieldRef.current = () => {
       const { value, onHandOver } = latestRef.current;
-      if (value !== handedRef.current) {
-        handedRef.current = value;
+      if (value !== givenRef.current) {
+        givenRef.current = value;
+        inPassingRef.current = true;
         onHandOver(value);
       }
     };
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") {
-        handOver();
-      }
-    };
-    window.addEventListener("beforeunload", handOver, true);
-    window.addEventListener("pagehide", handOver, true);
-    document.addEventListener("visibilitychange", onVisibility, true);
     return () => {
-      window.removeEventListener("beforeunload", handOver, true);
-      window.removeEventListener("pagehide", handOver, true);
-      document.removeEventListener("visibilitychange", onVisibility, true);
+      openFieldRef.current = null;
     };
-  }, []);
-
-  useLayoutEffect(() => {
-    ref.current?.focus();
-    ref.current?.select();
-  }, []);
+  }, [openFieldRef]);
 
   return (
     <input
