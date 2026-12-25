@@ -763,24 +763,4 @@ describe("a note deleted while Source is open (#974)", () => {
       ).not.toHaveTextContent(/kept in this browser/);
     },
   );
-
-  it.each([
-    ["As it was.\n", false],
-    ["Typed in Source.\n", true],
-  ])(
-    "says a draft is kept when the address moved only of a kept one: %j (#1010)",
-    async (text, kept) => {
-      const server = serve();
-      open();
-      await editor();
-      fireEvent.click(screen.getByRole("button", { name: "Source" }));
-      fireEvent.change(await screen.findByLabelText("Markdown content"), {
-        target: { value: text },
-      });
-      server.taken = true;
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
-      const refused = await screen.findByText(/so nothing was saved/);
-      expect(/Your draft is kept/.test(refused.textContent!)).toBe(kept);
-    },
-  );
 });

@@ -107,6 +107,9 @@ function serve() {
     if (init?.method === "PUT") {
       const sent = JSON.parse(String(init.body));
       server.writes.push(sent.content);
+      if (server.path !== "Plan") {
+        return json({ code: "note_moved", message: "moved" }, 409);
+      }
       if (server.away) {
         throw new TypeError("Failed to fetch");
       }
@@ -1905,11 +1908,14 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
       server.hash = "else";
       bump(2);
       await screen.findByText(CHANGED);
-      otherTabSaves(server);
+      // Saved where this browser does not hear of it.
+      server.content = "Mine.\n";
+      server.hash = "theirs";
       press("Reload latest");
       expect(
         await screen.findByText("Loaded the latest version."),
       ).toBeInTheDocument();
+      await draftPause();
       noDraft();
     });
 
@@ -1923,6 +1929,101 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
       ).toBeInTheDocument();
       expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
       expect(server.content).toBe("Theirs.\n");
+    });
+
+    it("keeps what was typed after a review was cancelled", async () => {
+      const server = serve();
+      open();
+      await editor();
+      server.content = "Else.\n";
+      server.hash = "else";
+      await type("Mine.\n");
+      await screen.findByText(/This note changed somewhere else/);
+      server.content = "Mine.\n";
+      server.hash = "theirs";
+      const release = hold(server, "beforeRead");
+      press("Review");
+      press("Cancel");
+      await type("Mine, and on.\n", false);
+      await draftPause();
+      await release();
+      expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine, and on.\n");
+      expect(await editor()).toHaveTextContent("Mine, and on.");
+    });
+
+    it("keeps other text typed in place behind Source", async () => {
+      const server = serve();
+      const { bump } = open();
+      server.away = true;
+      await type("Mine, and on.\n");
+      await screen.findByText(/Edits aren't saving/);
+      press("Source");
+      write("Mine.\n");
+      server.away = false;
+      otherTabSaves(server);
+      bump(2);
+      await screen.findByText(CHANGED);
+      press("Cancel");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Leave without saving" }),
+      );
+      expect(await editor()).toHaveTextContent("Mine, and on.");
+      expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine, and on.\n");
+    });
+
+    it("stops calling a note deleted that came back with the text", async () => {
+      const { server, bump } = await typedInSource();
+      server.gone = true;
+      bump(2);
+      await screen.findByText(/no longer in the Vault/);
+      server.gone = false;
+      otherTabSaves(server);
+      bump(3);
+      await settle();
+      expect(screen.queryByText(/no longer in the Vault/)).toBeNull();
+      noConflict();
+    });
+
+    it("promises the copy of a draft restored after a save elsewhere", async () => {
+      const { server, bump } = await typedInSource();
+      otherTabSaves(server);
+      bump(2);
+      await settle();
+      press("Cancel");
+      await editor();
+      otherTabTypes("Theirs.\n");
+      press("Source");
+      expect(source().value).toBe("Theirs.\n");
+      server.gone = true;
+      bump(3);
+      expect(
+        await screen.findByText(/no longer in the Vault/),
+      ).toHaveTextContent(/find it in Settings/);
+    });
+
+    it.each([
+      ["saved", { saved: true }, false],
+      ["thrown away", { saved: false }, false],
+      ["typed on", "typed", true],
+    ])("says an older edit is held while it is: %s", async (...args) => {
+      const [, happens, held] = args;
+      serve();
+      saveNoteDraft("v", "Plan", {
+        vaultId: "v",
+        relativePath: "Plan",
+        content: "Older.\n",
+        baseContentHash: "older",
+        savedAt: 1,
+        writer: theirWriter,
+      });
+      open();
+      await screen.findByText(HELD);
+      otherTabStores(
+        happens === "typed"
+          ? theyType("Older, and on.\n")
+          : (happens as { saved: boolean }),
+      );
+      expect(screen.queryByText(HELD) !== null).toBe(held);
     });
 
     it("does not call the next note moved when a review is read late", async () => {
@@ -2026,6 +2127,22 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
       await draftPause();
       expect(promised()).toBe(true);
       expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine, and on.\n");
+    });
+
+    it.each([
+      ["As it was.\n", false],
+      ["Mine.\n", true],
+    ])("promises, on a Save at a moved note, a kept %j", async (text, kept) => {
+      const { server } = await typedInSource(text);
+      server.path = "Else";
+      press("Save");
+      await screen.findByText(/so nothing was saved/);
+      await screen.findByText(/This address now opens/);
+      const promises = () =>
+        screen.queryAllByText(/draft is kept|keeps your unsaved/).length;
+      expect(promises()).toBe(kept ? 1 : 0);
+      if (kept) otherTabStores({ saved: true });
+      expect(promises()).toBe(0);
     });
 
     it("promises none of text saved elsewhere at a moved note", async () => {
