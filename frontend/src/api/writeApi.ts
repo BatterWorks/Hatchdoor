@@ -120,6 +120,14 @@ export function isNoteNotFoundError(error: unknown): boolean {
   );
 }
 
+/** The server answered that it would not make this write, so nothing was
+ * written. A failure on its side, or no answer at all, leaves that open. */
+export function isRefusedWrite(error: unknown): boolean {
+  const status =
+    error instanceof Error && (error as Error & { status?: number }).status;
+  return typeof status === "number" && status >= 400 && status < 500;
+}
+
 function statusFallbackText(res: Response): string {
   if (res.statusText.trim()) {
     return res.statusText.trim();
@@ -151,7 +159,10 @@ function statusFallbackText(res: Response): string {
 }
 
 function makeWriteError(message: string, status: number, code?: string): Error {
-  const error = new Error(message) as Error & { code?: string };
+  const error = new Error(message) as Error & {
+    code?: string;
+    status?: number;
+  };
   // A moved note is a 409 too, but nothing about it is a conflict to review:
   // autosave and the source editor would offer the other note's text as "the
   // version on disk" (#627).
@@ -162,6 +173,7 @@ function makeWriteError(message: string, status: number, code?: string): Error {
         ? "ConflictError"
         : "WriteApiError";
   error.code = code;
+  error.status = status;
   return error;
 }
 

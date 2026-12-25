@@ -400,7 +400,9 @@ describe("a note deleted while Source is open (#974)", () => {
     bump(2);
 
     expect(
-      await screen.findByText(/This note is no longer in the Vault\./),
+      await screen.findByText(
+        /This note is no longer in the Vault\..*find it in Settings/,
+      ),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /Reload/ }),
@@ -614,7 +616,11 @@ describe("a note deleted while Source is open (#974)", () => {
     await screen.findByLabelText("Markdown content");
     server.slug = null;
     bump(2);
-    await screen.findByText(/This note is no longer in the Vault\./);
+    const notice = await screen.findByText(
+      /This note is no longer in the Vault\./,
+    );
+    // Settings lists nothing then, so the notice must not send anyone there.
+    expect(notice).not.toHaveTextContent(/Settings/);
     await act(() => router.navigate("/"));
     expect(listHeldDrafts()).toEqual([]);
   });
@@ -638,4 +644,35 @@ describe("a note deleted while Source is open (#974)", () => {
       await screen.findByText(/so nothing was saved\. Your text is still here/),
     ).toBeInTheDocument();
   });
+
+  it.each([
+    ["nothing typed", "As it was.\n", false],
+    ["only the last line break taken out", "As it was.", false],
+    ["text typed", "Typed in Source.\n", true],
+  ])(
+    "promises a copy of the text only when it keeps one: %s",
+    async (...args) => {
+      const [, text, kept] = args;
+      const server = serve();
+      const { bump, router } = open();
+      await editor();
+      fireEvent.click(screen.getByRole("button", { name: "Source" }));
+      fireEvent.change(await screen.findByLabelText("Markdown content"), {
+        target: { value: text },
+      });
+      server.slug = null;
+      server.lookupFails = true;
+      bump(2);
+      const unknown = await screen.findByText(
+        /could not find out where it went/,
+      );
+      expect(/Your text is kept/.test(unknown.textContent!)).toBe(kept);
+      server.lookupFails = false;
+      fireEvent.click(screen.getByRole("button", { name: /Reload/ }));
+      const gone = await screen.findByText(/no longer in the Vault\./);
+      expect(/Settings/.test(gone.textContent!)).toBe(kept);
+      await act(() => router.navigate("/"));
+      expect(listHeldDrafts()).toHaveLength(kept ? 1 : 0);
+    },
+  );
 });

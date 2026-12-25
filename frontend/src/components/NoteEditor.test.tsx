@@ -184,6 +184,37 @@ describe("NoteEditor attachment uploads", () => {
     expect(textarea).toHaveValue("# Body\n![[Attachments/pasted.png]]");
   });
 
+  it("puts the embed under the properties as they are when the upload ends", async () => {
+    let finish: (uploaded: UploadedAttachment) => void = () => {};
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness
+        initialContent={"---\ntitle: Old\n---\nBody"}
+        onSaveContent={saveContent}
+        uploadAttachment={() => new Promise((resolve) => (finish = resolve))}
+      />,
+    );
+    const textarea =
+      screen.getByLabelText<HTMLTextAreaElement>("Markdown content");
+    textarea.setSelectionRange(4, 4);
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [new File(["x"], "photo.png", { type: "image/png" })],
+        items: [],
+      },
+    });
+    await screen.findByText("Uploading attachment...");
+    fireEvent.change(screen.getByDisplayValue("Old"), {
+      target: { value: "New" },
+    });
+    finish({ path: "photo.png", embed: "![[photo.png]]" });
+    await screen.findByText("Inserted attachment: photo.png");
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    const saved = saveContent.mock.calls[0][0];
+    expect(saved).toContain("title: New");
+    expect(saved).toContain("Body![[photo.png]]");
+  });
+
   it("uploads Safari pasted images exposed only through clipboard items", async () => {
     const uploadAttachment = vi.fn().mockResolvedValue({
       path: "Attachments/safari-paste.png",
