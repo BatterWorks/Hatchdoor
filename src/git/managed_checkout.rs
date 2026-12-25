@@ -55,7 +55,7 @@ impl std::fmt::Debug for ManagedCheckoutRequest {
 /// A held, per-Vault ownership boundary for the managed checkout lifetime.
 pub struct ManagedCheckoutLease {
     vault_directory: PathBuf,
-    _lock_file: File,
+    lock_file: File,
 }
 
 /// A validated managed repository and its contained Vault root.
@@ -166,8 +166,14 @@ impl ManagedCheckoutLease {
         lock_exclusively(&lock_file)?;
         Ok(Self {
             vault_directory,
-            _lock_file: lock_file,
+            lock_file,
         })
+    }
+}
+
+impl Drop for ManagedCheckoutLease {
+    fn drop(&mut self) {
+        unlock(&self.lock_file);
     }
 }
 
@@ -903,6 +909,21 @@ fn lock_exclusively(_lock_file: &File) -> Result<(), ManagedCheckoutError> {
     Ok(())
 }
 
+/// Releases the lock at once. Closing the file is not enough: a process that
+/// another thread is starting has a copy of it until its own program runs, and
+/// the lock would last as long as that copy (#975).
+#[cfg(unix)]
+fn unlock(lock_file: &File) {
+    // SAFETY: flock only observes the open file descriptor and does not retain it.
+    // A failure leaves the lock to go when the last copy is closed.
+    unsafe {
+        libc::flock(std::os::fd::AsRawFd::as_raw_fd(lock_file), libc::LOCK_UN);
+    }
+}
+
+#[cfg(not(unix))]
+fn unlock(_lock_file: &File) {}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -962,6 +983,31 @@ mod tests {
             vault_subdirectory: None,
             credentials: None,
         }
+    }
+
+    #[test]
+    fn a_dropped_lease_is_free_although_a_starting_process_still_holds_a_copy_of_its_file() {
+        let root = tempdir().expect("temporary state");
+        let state_directory = root.path().to_path_buf();
+        let vault_id = VaultId::generate().expect("Vault ID");
+        let acquire = || ManagedCheckoutLease::acquire(state_directory.clone(), vault_id);
+        let lease = acquire().expect("lease");
+        // What a child process has from its fork until its program starts.
+        let copy = lease.lock_file.try_clone().expect("copy of the open file");
+        assert!(
+            matches!(acquire(), Err(ManagedCheckoutError::OwnershipUnavailable)),
+            "a held lease is refused"
+        );
+
+        drop(lease);
+
+        let next = acquire().expect("the dropped lease is free at once");
+        drop(copy);
+        assert!(
+            matches!(acquire(), Err(ManagedCheckoutError::OwnershipUnavailable)),
+            "the copy's end leaves the next lease held"
+        );
+        drop(next);
     }
 
     #[test]
