@@ -1490,9 +1490,9 @@ pub(crate) async fn dispatch_recovery_turn(
     // Admission checked this too, but a sync that ran while the request
     // waited may have resolved the conflict or changed it.
     if !control_block.snapshot().capabilities.publish_recovery {
-        return finish_recovery_turn(
+        return report_recovery_turn(
+            collection,
             &control_block,
-            vault_id,
             Err(VaultWorkError::new(
                 "capability_unavailable",
                 "This Vault's sync is no longer stopped on a conflict, so there is nothing to \
@@ -1516,7 +1516,9 @@ pub(crate) async fn dispatch_recovery_turn(
     ) {
         Ok(Some(plan)) => plan,
         Ok(None) => return Ok(()),
-        Err(error) => return finish_recovery_turn(&control_block, vault_id, Err(error.into())),
+        Err(error) => {
+            return report_recovery_turn(collection, &control_block, Err(error.into()));
+        }
     };
     // Publishing commits pending drift and pushes one branch. Like a commit
     // turn it leaves the working tree as it found it.
@@ -1527,7 +1529,17 @@ pub(crate) async fn dispatch_recovery_turn(
         return Ok(());
     };
     let result = result.unwrap_or_else(|error| Err(error.into()));
-    report_turn(collection, &control_block, |live| {
+    report_recovery_turn(collection, &control_block, result)
+}
+
+/// [`finish_recovery_turn`] on the Vault as it is now (see [`report_turn`]).
+fn report_recovery_turn(
+    collection: &VaultCollectionRuntime,
+    started_with: &VaultControlBlock,
+    result: RecoveryResult,
+) -> Result<(), VaultWorkError> {
+    let vault_id = started_with.definition().vault_id();
+    report_turn(collection, started_with, |live| {
         let _ = finish_recovery_turn(live, vault_id, result.clone());
     });
     result.map(|_| ()).map_err(|failure| failure.error)

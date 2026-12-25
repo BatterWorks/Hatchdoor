@@ -2339,6 +2339,7 @@ impl VaultCollectionRuntime {
             .collect::<Vec<_>>();
 
         let mut retirement_error = None;
+        let mut started_over = Vec::new();
         for (vault_id, previous_runtime) in &retired {
             let mut discarded = coordinator.drain_vault(*vault_id);
             // The edit started this Vault's Git status over (#968). Its
@@ -2387,7 +2388,7 @@ impl VaultCollectionRuntime {
                 managed_git.deactivate(*vault_id);
             }
             if starts_git_over {
-                managed_git.forget_persisted_state(*vault_id);
+                started_over.push(*vault_id);
             }
         }
         drop(phase_guard);
@@ -2396,6 +2397,11 @@ impl VaultCollectionRuntime {
         }
         for (vault_id, _) in &retired {
             coordinator.wait_for_vault_safe_boundary(*vault_id).await;
+        }
+        // Only now, when a sync that was recording its outcome as the edit
+        // landed can no longer write the old mode's record back (#968).
+        for vault_id in started_over {
+            managed_git.forget_persisted_state(vault_id);
         }
         // Past the boundary, nothing holds a retired block's lock any more,
         // so a later activation on its folder may start a fresh one. Only
@@ -2707,8 +2713,19 @@ impl VaultCollectionRuntime {
         kind: VaultWorkKind,
         coordinator: &VaultWorkCoordinator,
     ) {
-        if coordinator.request(vault_id, kind) == ScheduleResult::Rejected {
-            self.keep_discarded_work(vault_id, vec![kind]);
+        if coordinator.request(vault_id, kind) != ScheduleResult::Rejected {
+            return;
+        }
+        self.keep_discarded_work(vault_id, vec![kind]);
+        // The Vault may have been reopened, and what was kept for it taken,
+        // between the refusal and the line above.
+        if coordinator.request(vault_id, kind) != ScheduleResult::Rejected {
+            self.take_discarded_work(vault_id)
+                .into_iter()
+                .filter(|kept| *kept != kind)
+                .for_each(|kept| {
+                    coordinator.request(vault_id, kept);
+                });
         }
     }
 
@@ -3039,6 +3056,29 @@ pub(crate) fn stat_local_content(
                 detail: None,
             }),
         ),
+        // Something is there that cannot be opened, for a refused permission
+        // say. A managed Vault without its folder reads as one still to be
+        // downloaded, which this is not (#968).
+        Err(error)
+            if matches!(definition.source(), RegistryVaultSource::ManagedGit { .. })
+                && !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+        {
+            (
+                LocalContentStatus::Unavailable,
+                Some(VaultRuntimeError {
+                    code: "vault_path_unreadable".to_string(),
+                    message: format!(
+                        "Vault directory '{}' is not readable: {error}",
+                        vault_path.display()
+                    ),
+                    retryable: true,
+                    detail: None,
+                }),
+            )
+        }
         Err(error) => (
             LocalContentStatus::Unavailable,
             Some(VaultRuntimeError {
@@ -3048,13 +3088,8 @@ pub(crate) fn stat_local_content(
                     vault_path.display()
                 ),
                 retryable: true,
-                // Any other error, such as a refused permission, does not say
-                // that the folder is missing.
-                detail: (matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) && is_managed_checkout_downloaded(definition, vault_path))
-                .then_some(VaultRuntimeErrorDetail::NotInCheckout),
+                detail: is_managed_checkout_downloaded(definition, vault_path)
+                    .then_some(VaultRuntimeErrorDetail::NotInCheckout),
             }),
         ),
     }

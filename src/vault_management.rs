@@ -2716,10 +2716,19 @@ mod tests {
                 false,
             ))
         };
+        let passing = || {
+            Err(VaultWorkError::new(
+                "managed_git_remote_unreachable",
+                "x",
+                true,
+            ))
+        };
         let healthy = || Ok(crate::git::ManagedGitOutcome::UpToDate);
         for (remembered, mode, syncs) in [
             (failure(), VaultGitMode::PullOnly, false),
             (failure(), VaultGitMode::TwoWay, true),
+            (passing(), VaultGitMode::PullOnly, true),
+            (passing(), VaultGitMode::TwoWay, true),
             (healthy(), VaultGitMode::TwoWay, false),
         ] {
             for paused in [true, false] {
@@ -2755,7 +2764,7 @@ mod tests {
                         Some(VaultRuntimeError {
                             code: error.code().to_string(),
                             message: error.message().to_string(),
-                            retryable: false,
+                            retryable: error.retryable(),
                             detail: None,
                         }),
                     ),
@@ -2763,6 +2772,8 @@ mod tests {
                 runtime
                     .set_git_status(git, git_error)
                     .expect("publish the last sync");
+                // An older healthy sync, which the last one replaces.
+                state.managed_git.record_outcome(vault_id, &healthy());
                 state.managed_git.record_outcome(vault_id, &remembered);
 
                 // Changed while enabled, then paused and resumed, the Vault

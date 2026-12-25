@@ -517,7 +517,7 @@ that production inventory are still checked for stale paths and duplicates.
   `vault_path_unavailable` carries `VaultRuntimeErrorDetail::NotInCheckout`
   (`{"kind": "not_in_checkout"}`), which HTTP and `list_vaults` pass on. An
   error that does not say the folder is missing, such as a refused permission,
-  carries no detail.
+  reads `vault_path_unreadable` for a managed Git Vault.
 - Disabled runtime state becomes externally nonparticipating immediately;
   reconciliation retires the corresponding disposable snapshot after admitted
   work reaches its safe boundary and before its mutation response completes:
@@ -3736,7 +3736,9 @@ derive that first deadline; the countdown itself is held as an `Instant`, so a
 host clock moving mid-process cannot disturb it, and a stored stamp in the
 future is treated as unknown rather than delaying a Vault by the skew. A
 store failure is logged and dropped — the turn already happened, and
-forgetting it costs one extra turn after the next restart.
+forgetting it costs one extra turn after the next restart. A transient failure
+is not recorded and drops the record before it, so a restart or a resume
+retries at once instead of reporting an older healthy sync (#968).
 `forget_persisted_state` prunes a Vault that has left the collection, called
 by the collection lifecycle for a disconnect (never for a disable, which
 keeps its schedule), and by Vault collection management once a Vault's

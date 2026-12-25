@@ -366,6 +366,23 @@ describe("deriveVaultSlot", () => {
       });
     });
 
+    it("does not call a folder it cannot open never downloaded (#968)", () => {
+      const message = "Vault directory is not readable: Permission denied";
+      for (const git of ["pending", "unavailable"] as const) {
+        const vault = {
+          ...managed({ git }, "notes"),
+          activation_error: {
+            code: "vault_path_unreadable",
+            message,
+            retryable: true,
+          },
+        };
+        expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+          sentence: message,
+        });
+      }
+    });
+
     describe("with its repository downloaded and its subfolder gone (#968)", () => {
       const gone = (overrides: Partial<VaultSummary>) => {
         const vault = managed(overrides, "notes");

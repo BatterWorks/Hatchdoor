@@ -5809,6 +5809,41 @@ async fn a_sync_that_ends_after_a_change_of_mode_or_source_reports_nothing() {
     }
 }
 
+/// #968: a Vault switched to Local history while it syncs has no remote left
+/// to hear about, so the sync is neither reported nor run again.
+#[test]
+fn a_sync_that_ends_after_a_switch_to_local_history_is_not_run_again() {
+    let directory = tempdir().expect("temporary state directory");
+    let (repository_path, _remote) = existing_git_checkout_fixture(directory.path());
+    let (collection, registry, started_with, vault_id) = existing_git_control_block(
+        directory.path(),
+        "Notes",
+        repository_path,
+        VaultGitMode::TwoWay,
+    );
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());
+    let mut source = started_with.definition().source().clone();
+    if let RegistryVaultSource::ExistingGit { mode, .. } = &mut source {
+        *mode = VaultGitMode::LocalHistory;
+    }
+    collection.reconcile(&registry, &edited(&registry, vault_id, "Notes", source));
+
+    let refused = VaultWorkError::new("managed_git_push_rejected", "refused", false);
+    let _ = finish_git_turn(
+        &collection,
+        &started_with,
+        &coordinator,
+        &managed_git,
+        Err(refused),
+    );
+
+    let snapshot = collection.runtime(vault_id).expect("enabled").snapshot();
+    assert_eq!(snapshot.git, VaultGitStatus::Pending);
+    assert_eq!(snapshot.git_error, None);
+    assert!(!coordinator.has_work(vault_id, VaultWorkKind::Git));
+}
+
 /// #968: an edit can retire a Vault's block while a turn still waits for the
 /// Vault's other writers. That turn did nothing, so it has no outcome to
 /// report: it runs again for the edited Vault, whose status stays as it was.
@@ -5927,7 +5962,7 @@ async fn a_turn_overtaken_by_an_edit_before_it_ran_runs_again() {
 
 /// #968: an edit that lands while a turn is publishing copies the status it
 /// finds, which may be the one from before the turn. The report is made again
-/// on the block the edit installed, for every kind of turn.
+/// on the block the edit installed.
 #[test]
 fn a_report_an_edit_interrupts_is_made_again_on_the_edited_vault() {
     let directory = tempdir().expect("temporary state directory");

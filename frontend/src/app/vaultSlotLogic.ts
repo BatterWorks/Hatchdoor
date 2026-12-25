@@ -93,13 +93,15 @@ function refusedWithSubfolder(vault: VaultSummary): boolean {
 }
 
 /** Whether a Git Vault without its folder is waiting for its very first
- * download. A Vault whose repository is there without the folder is not,
- * whatever its Git status says (#968). */
+ * download. A Vault whose repository is there without the folder, or whose
+ * folder is there but cannot be opened, is not, whatever its Git status says
+ * (#968). */
 export function firstDownloadRunning(vault: VaultSummary): boolean {
   return (
     vault.source?.type === "managed_git" &&
     vault.git === "pending" &&
     vault.activation === "unavailable" &&
+    vault.activation_error?.code !== "vault_path_unreadable" &&
     vault.activation_error?.detail?.kind !== "not_in_checkout"
   );
 }

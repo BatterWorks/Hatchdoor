@@ -5192,7 +5192,7 @@ fn a_missing_managed_folder_says_whether_its_repository_was_downloaded() {
         let checkout = vault_directory.join("repository");
         std::os::unix::fs::symlink("team", checkout.join("team")).expect("a loop");
         let unreadable = activation_error();
-        assert_eq!(unreadable.code, "vault_path_unavailable");
+        assert_eq!(unreadable.code, "vault_path_unreadable");
         assert_eq!(unreadable.detail, None);
 
         // Nor is a link by the checkout's name a download: a sync refuses it.
