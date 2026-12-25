@@ -519,3 +519,111 @@ describe("the landing in Editing (#972)", () => {
     expect(scrolledTo).toEqual(["quokka one"]);
   });
 });
+
+describe("the place when write access comes or goes (#985)", () => {
+  const LONG = `# Home\n\nquokka one\n\n## Middle\n\nquokka two\n\n## Last\n\nquokka three\n`;
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  let scrolledTo: (string | null)[] = [];
+
+  // jsdom lays nothing out, so each line and heading is told where it stands.
+  const at = (tops: Record<string, number>) =>
+    vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        return new DOMRect(0, tops[this.textContent ?? ""] ?? 0, 100, 20);
+      });
+  const scrollPane = () => {
+    document.querySelector(".note-pane")!.scrollTop = 500;
+  };
+  beforeEach(() => {
+    scrolledTo = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolledTo.push(this.closest("p, h2")?.textContent ?? null);
+    };
+    const scrollIntoView = EditorView.scrollIntoView.bind(EditorView);
+    vi.spyOn(EditorView, "scrollIntoView").mockImplementation((pos, opts) => {
+      const line = LONG.slice(0, pos as number).split("\n").length - 1;
+      scrolledTo.push(LONG.split("\n")[line]);
+      return scrollIntoView(pos, opts);
+    });
+  });
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  });
+  const settled = () =>
+    act(() => new Promise((resolve) => setTimeout(resolve, 120)));
+  const next = () =>
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+
+  it("goes to the match the bar names, in the editor and back in Reading", async () => {
+    serve(undefined, 200, LONG);
+    const { setWriteEnabled } = open("home?q=quokka", undefined, false);
+    await screen.findByText("Match 1 of 3");
+    next();
+    scrollPane();
+    scrolledTo = [];
+    setWriteEnabled(true);
+    await editor();
+    await settled();
+    expect(screen.getByText("Match 2 of 3")).toBeInTheDocument();
+    expect(scrolledTo).toEqual(["quokka two"]);
+
+    next();
+    scrollPane();
+    scrolledTo = [];
+    setWriteEnabled(false);
+    await settled();
+    expect(screen.getByText("Match 3 of 3")).toBeInTheDocument();
+    expect(scrolledTo).toEqual(["quokka three"]);
+  });
+
+  it("goes to a match stepped to on the first screen, which can move down", async () => {
+    serve(undefined, 200, LONG);
+    const { setWriteEnabled } = open("home?q=quokka", undefined, false);
+    await screen.findByText("Match 1 of 3");
+    next();
+    scrolledTo = [];
+    setWriteEnabled(true);
+    await editor();
+    await settled();
+    expect(screen.getByText("Match 2 of 3")).toBeInTheDocument();
+    expect(scrolledTo).toEqual(["quokka two"]);
+  });
+
+  it("stays by the heading without a search", async () => {
+    serve(undefined, 200, LONG);
+    const { setWriteEnabled } = open("home", undefined, false);
+    await screen.findByText("quokka two");
+    at({ Home: -900, Middle: 80, Last: 900 });
+    scrollPane();
+    setWriteEnabled(true);
+    await editor();
+    await settled();
+    expect(scrolledTo).toEqual(["## Middle"]);
+  });
+
+  it("leaves a reader at the top there", async () => {
+    serve(undefined, 200, LONG);
+    const { setWriteEnabled } = open("home", undefined, false);
+    await screen.findByText("quokka two");
+    setWriteEnabled(true);
+    await editor();
+    await settled();
+    expect(scrolledTo).toEqual([]);
+  });
+
+  it("does not take one note's place to the next", async () => {
+    serve(undefined, 200, LONG);
+    const { router, setWriteEnabled } = open("home", undefined, false);
+    await screen.findByText("quokka two");
+    at({ Home: -900, Middle: 80, Last: 900 });
+    scrollPane();
+    await act(async () => {
+      void router.navigate(`/v/${VAULT}/n/other`);
+      setWriteEnabled(true);
+    });
+    await editor();
+    await settled();
+    expect(scrolledTo).toEqual([]);
+  });
+});

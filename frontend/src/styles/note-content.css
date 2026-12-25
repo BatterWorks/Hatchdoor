@@ -1529,7 +1529,8 @@
 /* Code reads as code wherever its block stands (#972). In a list or a quote
    the highlighter gives the text the note's own ink, which in the light theme
    is the colour of the slab, and a quote and a callout put their own ground
-   and slant on the line. The code takes the colour it has outside them. */
+   and slant on the line. The code takes the colour it has outside them. Code
+   written with four spaces has the same class, from `indentedCode.ts`. */
 .live-editor .atomic-cm-editor .cm-line.cm-atomic-fenced-code {
   --atomic-editor-fg: var(--hot);
   --atomic-editor-fg-muted: var(--hot);

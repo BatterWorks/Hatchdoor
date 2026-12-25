@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import {
+  Component,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -446,69 +447,6 @@ export function NotePage({
   );
   // Each listed heading's line in the note body, for the jumps below.
   const headingLinesRef = useRef(new Map<string, number>());
-  // Where the reader was when the view changed, as a line of the note body.
-  // Editing and Reading are two renderings of different heights, and the
-  // switch used to land at the top of the note from anywhere in it (#844).
-  const viewSwitchLineRef = useRef<number | null>(null);
-  const chooseReadingView = useCallback((reading: boolean) => {
-    const pane = document.querySelector(".note-pane");
-    const paneTop = pane?.getBoundingClientRect().top ?? 0;
-    let line: number | null = null;
-    if ((pane?.scrollTop ?? 0) > 40) {
-      if (reading) {
-        line = liveEditorRef.current?.topLine() ?? null;
-      } else {
-        // The Reading view carries no line numbers: the last heading at or
-        // above the top of the pane stands for the place.
-        for (const [id, headingLine] of headingLinesRef.current) {
-          const top = document.getElementById(id)?.getBoundingClientRect().top;
-          if (top !== undefined && top <= paneTop + 120) {
-            line = Math.max(line ?? 0, headingLine);
-          }
-        }
-      }
-    }
-    viewSwitchLineRef.current = line;
-    safeSetItem(READING_VIEW_KEY, reading ? "1" : "0");
-    setReadingView(reading);
-  }, []);
-  useEffect(() => {
-    const line = viewSwitchLineRef.current;
-    if (line === null) {
-      return;
-    }
-    let tries = 0;
-    const id = window.setInterval(() => {
-      tries += 1;
-      let done = false;
-      if (readingView) {
-        // The nearest heading at or above the line, once Reading has drawn it.
-        let target: string | null = null;
-        let targetLine = 0;
-        for (const [headingId, headingLine] of headingLinesRef.current) {
-          if (headingLine <= line && headingLine >= targetLine) {
-            target = headingId;
-            targetLine = headingLine;
-          }
-        }
-        const heading = target ? document.getElementById(target) : null;
-        if (heading?.closest(".note-body")) {
-          heading.scrollIntoView({ block: "start" });
-          done = true;
-        } else if (!target) {
-          done = true;
-        }
-      } else if (liveEditorRef.current) {
-        liveEditorRef.current.scrollToLine(line);
-        done = true;
-      }
-      if (done || tries >= 20) {
-        viewSwitchLineRef.current = null;
-        window.clearInterval(id);
-      }
-    }, 50);
-    return () => window.clearInterval(id);
-  }, [readingView]);
   const [askLeaveSource, setAskLeaveSource] = useState(false);
   // The row with the save state and the view switch, watched so the top bar
   // can take over the save state once the row has scrolled out of view.
@@ -2228,6 +2166,119 @@ export function NotePage({
     setActiveSearchHitClass(readingHits, currentHit);
   }, [readingHits, currentHit]);
 
+  // Where the reader was when the view changed, as a line of the note body.
+  // Editing and Reading are two renderings of different heights, and the
+  // switch used to land at the top of the note from anywhere in it (#844).
+  // `atMatch`: on the search's match, which is then the place.
+  const viewSwitchPlaceRef = useRef<{
+    noteKey: string;
+    line: number | null;
+    atMatch: boolean;
+  } | null>(null);
+  const rememberSwitchPlace = useCallback(
+    (from: "editing" | "reading", atMatch: boolean) => {
+      const pane = document.querySelector(".note-pane");
+      const paneTop = pane?.getBoundingClientRect().top ?? 0;
+      viewSwitchPlaceRef.current = null;
+      // At the top there is no place to keep, but for a match stepped to,
+      // which the other view can draw further down.
+      if ((pane?.scrollTop ?? 0) <= 40 && !(atMatch && currentHit > 0)) {
+        return;
+      }
+      let line: number | null = null;
+      if (from === "editing") {
+        line = liveEditorRef.current?.topLine() ?? null;
+      } else {
+        // The Reading view carries no line numbers: the last heading at or
+        // above the top of the pane stands for the place.
+        for (const [id, headingLine] of headingLinesRef.current) {
+          const top = document.getElementById(id)?.getBoundingClientRect().top;
+          if (top !== undefined && top <= paneTop + 120) {
+            line = Math.max(line ?? 0, headingLine);
+          }
+        }
+      }
+      if (line !== null || atMatch) {
+        viewSwitchPlaceRef.current = {
+          noteKey,
+          line,
+          atMatch,
+        };
+      }
+    },
+    [noteKey, currentHit],
+  );
+  const chooseReadingView = useCallback(
+    (reading: boolean) => {
+      rememberSwitchPlace(reading ? "editing" : "reading", false);
+      safeSetItem(READING_VIEW_KEY, reading ? "1" : "0");
+      setReadingView(reading);
+    },
+    [rememberSwitchPlace],
+  );
+  // The view that takes over goes to the place the other one was left at.
+  const shownMatchRef = useRef({ hits: readingHits, current: currentHit });
+  useLayoutEffect(() => {
+    shownMatchRef.current = { hits: readingHits, current: currentHit };
+  }, [readingHits, currentHit]);
+  useEffect(() => {
+    const place = viewSwitchPlaceRef.current;
+    if (place === null) {
+      return;
+    }
+    const goToMatch = (): boolean => {
+      const { hits, current } = shownMatchRef.current;
+      if (liveEditingEnabled) {
+        return liveEditorRef.current?.scrollToHit(current) ?? false;
+      }
+      const hit = hits[current];
+      if (!hit?.isConnected) {
+        return false;
+      }
+      scrollElementIntoView(hit, { block: "center", inline: "nearest" });
+      return true;
+    };
+    const goToLine = (line: number): boolean => {
+      if (liveEditingEnabled) {
+        liveEditorRef.current?.scrollToLine(line);
+        return liveEditorRef.current !== null;
+      }
+      // The nearest heading at or above the line, once Reading has drawn it.
+      let target: string | null = null;
+      let targetLine = 0;
+      for (const [headingId, headingLine] of headingLinesRef.current) {
+        if (headingLine <= line && headingLine >= targetLine) {
+          target = headingId;
+          targetLine = headingLine;
+        }
+      }
+      const heading = target ? document.getElementById(target) : null;
+      if (heading?.closest(".note-body")) {
+        heading.scrollIntoView({ block: "start" });
+        return true;
+      }
+      return !target;
+    };
+    let tries = 0;
+    const id = window.setInterval(() => {
+      tries += 1;
+      const late = tries >= 20;
+      const done =
+        // The reader has gone on to another note.
+        place.noteKey !== currentNoteKeyRef.current ||
+        (place.atMatch && goToMatch()) ||
+        // A match the other view does not have leaves the line to go by.
+        (place.line !== null &&
+          (!place.atMatch || late) &&
+          goToLine(place.line));
+      if (done || late) {
+        viewSwitchPlaceRef.current = null;
+        window.clearInterval(id);
+      }
+    }, 50);
+    return () => window.clearInterval(id);
+  }, [liveEditingEnabled]);
+
   // A wikilink carrying a heading arrives as a fragment. The browser used to
   // resolve it on its own, back when following one meant loading the page
   // again; routing the link keeps the app mounted, so the jump is ours to
@@ -2995,6 +3046,23 @@ export function NotePage({
             relativePath={note.relative_path}
           />
         ) : null}
+        <BeforeWriteAccessChange
+          writeEnabled={writeEnabled}
+          noteKey={noteKey}
+          onChange={() => {
+            if (
+              !isEditing &&
+              !readingView &&
+              noteLoadedForRef.current === noteKey
+            ) {
+              rememberSwitchPlace(
+                writeEnabled ? "editing" : "reading",
+                // A return has the reader's own place, until they step.
+                searchHitCount > 0 && (currentHit > 0 || !isReturn()),
+              );
+            }
+          }}
+        />
         {searchHitCount > 0 ? (
           <SearchHitNavigator
             totalHits={searchHitCount}
@@ -3265,6 +3333,31 @@ export function NotePage({
       />
     </div>
   );
+}
+
+/** Calls `onChange` when write access to a note comes or goes, while the view
+ * that is about to be replaced still stands: an effect runs after it is gone. */
+class BeforeWriteAccessChange extends Component<{
+  writeEnabled: boolean;
+  noteKey: string;
+  onChange: () => void;
+}> {
+  getSnapshotBeforeUpdate(before: Readonly<typeof this.props>): null {
+    if (
+      before.writeEnabled !== this.props.writeEnabled &&
+      before.noteKey === this.props.noteKey
+    ) {
+      before.onChange();
+    }
+    return null;
+  }
+
+  // React asks for one beside the snapshot.
+  componentDidUpdate(): void {}
+
+  render(): null {
+    return null;
+  }
 }
 
 /** A note in the Vault's current sync conflict stays editable, but an edit

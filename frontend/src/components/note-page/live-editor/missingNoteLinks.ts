@@ -25,7 +25,7 @@ import {
 import type { SyntaxNode } from "@lezer/common";
 
 import { parseWikilinkTarget } from "../../../lib/markdown";
-import { noteLinkTarget } from "../markdownLinks";
+import { linkDestination, noteLinkTarget } from "../markdownLinks";
 import { isFileTarget, type NoteLinkRef } from "../missingLinks";
 import { caretAwareField, treeSoFar } from "./focusState";
 import { assetsResolved } from "./imageWidgets";
@@ -34,11 +34,6 @@ type FoundLink = { from: number; to: number; mark: Decoration };
 
 const ALIASED_WIKILINK = /\[\[([^\]\r\n|]+\|[^\]\r\n]+)\]\]/g;
 const CODE = new Set(["InlineCode", "FencedCode", "CodeBlock"]);
-
-/** A Markdown link's destination without the `<` and `>` around it. */
-export function linkDestination(written: string): string {
-  return /^<(.*)>$/.exec(written)?.[1] ?? written;
-}
 
 /** Where a Markdown link's label ends. What follows is its destination, and a
  * label can hold an address of its own. */
