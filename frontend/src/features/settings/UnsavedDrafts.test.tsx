@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  listHeldDrafts,
   loadNoteDraft,
   saveNoteDraft,
   type HeldDraft,
@@ -101,6 +102,38 @@ describe("UnsavedDrafts (#151)", () => {
     // destination note's freshly fetched hash — so the existing stale-draft
     // comparison in NotePage still fires correctly (#151 spec review).
     expect(stored).toContain('"baseContentHash":"abc"');
+  });
+
+  it("moves the draft in its place to Settings, on the same version too (#1006)", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      jsonResponse({ note: { slug: "orphaned", relative_path: "Orphaned" } }),
+    );
+    saveNoteDraft("work", "Orphaned", {
+      vaultId: "work",
+      relativePath: "Orphaned",
+      content: "typed in another tab",
+      baseContentHash: "abc",
+      savedAt: 1,
+      writer: { tab: "another tab", visit: 1 },
+    });
+    render(
+      <MemoryRouter>
+        <UnsavedDrafts
+          drafts={[noteDraft]}
+          vaults={[vault("work", "Work")]}
+          onDiscard={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() =>
+      expect(loadNoteDraft("work", "Orphaned")?.content).toBe(
+        "some unsaved text",
+      ),
+    );
+    expect(listHeldDrafts()).toMatchObject([
+      { content: "typed in another tab" },
+    ]);
   });
 
   it("keeps the held draft when preserving a destination draft exhausts storage", async () => {

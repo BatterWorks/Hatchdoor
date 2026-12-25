@@ -6,6 +6,8 @@ import {
   useState,
 } from "react";
 
+import { isRefusedWrite } from "../api/writeApi";
+
 /** How long typing inside one unit may pause before the document is flushed. */
 const IDLE_FLUSH_MS = 2000;
 
@@ -21,10 +23,13 @@ export type SaveResult = {
  * to carry on from (#803). `wroteOver` holds every hash the loop wrote
  * against, oldest first: a loop left running by an unmounted page drains
  * its queue, so a return may have read the note at any of them (#807). */
-type SaveOutcome = {
+export type SaveOutcome = {
   content: string;
   sentAgainst: string;
   wroteOver: string[];
+  /** A newer text was sent after this one and failed without a refusal, so
+   * nobody knows which of the two the vault holds (#1006). */
+  newerUnanswered?: true;
 } & ({ ok: true; result: SaveResult } | { ok: false; error: unknown });
 
 /** A visit of a note, as the hook tells one from another: a token it makes
@@ -384,6 +389,8 @@ export function useNoteAutosave({
                 sentAgainst,
                 wroteOver: [...wroteOver],
               };
+            } else if (!isRefusedWrite(error)) {
+              landed = { ...landed, newerUnanswered: true };
             }
             if (visitRef.current !== visit) {
               // Refused for the note just left: its draft stays held for its

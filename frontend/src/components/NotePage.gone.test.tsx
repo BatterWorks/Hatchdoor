@@ -15,7 +15,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
 import { LeaveGuardProvider } from "../app/LeaveGuard";
-import { listHeldDrafts, loadNoteDraft, onDraftHeld } from "../lib/writeDrafts";
+import {
+  listHeldDrafts,
+  loadNoteDraft,
+  noteDraftKey,
+  onDraftHeld,
+} from "../lib/writeDrafts";
 import { NotePage } from "./NotePage";
 
 const json = (body: unknown, status = 200) =>
@@ -40,6 +45,8 @@ function serve() {
     content: "As it was.\n",
     hash: "h0",
     writes: 0,
+    /** Writes land, but their answer is lost on the way. */
+    loseAnswer: false,
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
@@ -109,6 +116,9 @@ function serve() {
     if (init?.method === "PUT") {
       server.content = JSON.parse(String(init.body)).content;
       server.hash += "+";
+      if (server.loseAnswer) {
+        throw new TypeError("Failed to fetch");
+      }
       return json({
         vault_id: "v",
         ok: true,
@@ -423,6 +433,34 @@ describe("a note deleted while Source is open (#974)", () => {
     ]);
   });
 
+  it("promises no copy of text that another tab saved before", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    await waitFor(() => expect(loadNoteDraft("v", PATH)).not.toBeNull());
+    const key = noteDraftKey("v", PATH);
+    window.localStorage.removeItem(key);
+    act(
+      () =>
+        void window.dispatchEvent(
+          new StorageEvent("storage", {
+            key,
+            oldValue: JSON.stringify({
+              content: "Typed in Source.\n",
+              saved: true,
+            }),
+            newValue: null,
+          }),
+        ),
+    );
+    server.slug = null;
+    bump(2);
+    await screen.findByText(/This note is no longer in the Vault\./);
+    expect(screen.queryByText(/find it in Settings/)).toBeNull();
+    await act(() => router.navigate("/"));
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
   it("takes the text along to the note's new address", async () => {
     const server = serve();
     const { bump, router } = open();
@@ -673,6 +711,56 @@ describe("a note deleted while Source is open (#974)", () => {
       expect(/Settings/.test(gone.textContent!)).toBe(kept);
       await act(() => router.navigate("/"));
       expect(listHeldDrafts()).toHaveLength(kept ? 1 : 0);
+    },
+  );
+
+  it("lists text put back after a Save nobody answered (#1006)", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    server.loseAnswer = true;
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText(/Could not reach the Hatchdoor server/);
+    fireEvent.change(screen.getByLabelText("Markdown content"), {
+      target: { value: "As it was.\n" },
+    });
+    server.slug = null;
+    bump(2);
+    expect(
+      await screen.findByText(
+        /This note is no longer in the Vault\..*find it in Settings/,
+      ),
+    ).toBeInTheDocument();
+    // Cancel does not drop unasked what the notice just promised.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stay" }));
+    await act(() => router.navigate("/"));
+    expect(await screen.findByText("home")).toBeInTheDocument();
+    expect(listHeldDrafts()).toMatchObject([
+      { relativePath: PATH, content: "As it was.\n" },
+    ]);
+  });
+
+  it.each(["Source", "Editing"])(
+    "promises no copy when the browser keeps none: %s (#1006)",
+    async (view) => {
+      const server = serve();
+      const { bump } = open();
+      await editor();
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("full");
+      });
+      server.slug = null;
+      if (view === "Source") {
+        await openSource();
+      } else {
+        await type("Typed after.\n");
+      }
+      await screen.findByText(/isn.t storing drafts/);
+      bump(2);
+      expect(
+        await screen.findByText(/This note is no longer in the Vault\./),
+      ).not.toHaveTextContent(/kept in this browser/);
     },
   );
 });

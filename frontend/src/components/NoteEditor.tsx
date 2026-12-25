@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -56,6 +57,9 @@ type NoteEditorProps = {
    * of this editor's own inline attachment notice. Returns whether the
    * error was a demo refusal. */
   onDemoRefusal?: (error: unknown) => boolean;
+  /** What became of an upload that ended once this editor was gone, as a
+   * sentence for the page's own notice (#1006). */
+  onUploadNotice?: (message: string) => void;
   onChange: (nextContent: string) => void;
   onSave: () => void | Promise<void>;
   onCancel: () => void;
@@ -65,10 +69,27 @@ type NoteEditorProps = {
 
 export type UploadedAttachment = { path: string; embed: string };
 
+type SelectionIn = { start: number; end: number; text: string };
+
+/** An upload that ended and is not in the text yet, with the text and the
+ * selection it was pasted over. */
+type ArrivedUpload = UploadedAttachment & {
+  over: SelectionIn;
+};
+
+const selectionOf = (textarea: HTMLTextAreaElement): SelectionIn => ({
+  start: textarea.selectionStart,
+  end: textarea.selectionEnd,
+  text: textarea.value,
+});
+
 type AttachmentNotice = {
   tone: "loading" | "success" | "error";
   message: string;
 };
+
+const notInserted = (path: string) =>
+  `${path} was uploaded, but not added to the note, because Source was closed before it could be.`;
 
 export function NoteEditor({
   content,
@@ -82,6 +103,7 @@ export function NoteEditor({
   onUploadAttachment,
   formatNoteLink,
   onDemoRefusal,
+  onUploadNotice,
   onChange,
   onSave,
   onCancel,
@@ -96,7 +118,23 @@ export function NoteEditor({
     useState<AttachmentNotice | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
+  const [arrived, setArrived] = useState<ArrivedUpload[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // Where the caret was, and in which text, when Preview took the field away.
+  // The field that comes back is a new one, and an upload can end while there
+  // is none (#1006).
+  const leftSelectionRef = useRef<SelectionIn | null>(null);
+  const attachTextarea = useCallback((textarea: HTMLTextAreaElement | null) => {
+    const left = leftSelectionRef.current;
+    if (textarea) {
+      if (left?.text === textarea.value) {
+        textarea.setSelectionRange(left.start, left.end);
+      }
+    } else if (textareaRef.current) {
+      leftSelectionRef.current = selectionOf(textareaRef.current);
+    }
+    textareaRef.current = textarea;
+  }, []);
   const pendingCaretRef = useRef<number | null>(null);
   const lastQueryRef = useRef<string | null>(null);
   const frontmatter = useMemo(() => splitFrontmatter(content), [content]);
@@ -182,11 +220,6 @@ export function NoteEditor({
     }
   };
 
-  // An upload ends renders after it began: its embed goes under the properties
-  // as they are by then, not over them as they were (#1000).
-  const updateContentBodyRef = useRef(updateContentBody);
-  updateContentBodyRef.current = updateContentBody;
-
   const updateFrontmatterField = (id: string, value: string) => {
     const nextEntries = frontmatterFields.entries.map((entry) =>
       entry.id === id ? { ...entry, value } : entry,
@@ -200,21 +233,59 @@ export function NoteEditor({
     );
   };
 
-  const insertAttachmentAtCaret = (
-    { path, embed }: UploadedAttachment,
-    textarea: HTMLTextAreaElement,
-  ) => {
-    const start = textarea.selectionStart;
-    const end = textarea.selectionEnd;
-    const nextBody =
-      textarea.value.slice(0, start) + embed + textarea.value.slice(end);
-    pendingCaretRef.current = start + embed.length;
-    updateContentBodyRef.current(nextBody);
+  // An upload ends renders after it began. Its embed goes into the text and
+  // the properties as they are by then (#1000), at the caret, and once no save
+  // is out: one that lands closes this editor, with the embed in no text.
+  useEffect(() => {
+    if (saving || arrived.length === 0) {
+      return;
+    }
+    const [{ path, embed, over }, ...rest] = arrived;
+    const textarea = textareaRef.current;
+    // As the field gives it, which is what the selection counts in.
+    const text = textarea?.value ?? editorBody.replace(/\r\n?/g, "\n");
+    const at = textarea ? selectionOf(textarea) : leftSelectionRef.current;
+    // Text replaced behind Preview has no such place, so the end takes it.
+    const { start, end } =
+      at?.text === text ? at : { start: text.length, end: text.length };
+    // Only the selection it was pasted over is replaced, not a later one.
+    const from =
+      text === over.text && start === over.start && end === over.end
+        ? start
+        : end;
+    const caret = from + embed.length;
+    const next = text.slice(0, from) + embed + text.slice(end);
+    if (textarea) {
+      pendingCaretRef.current = caret;
+    } else {
+      leftSelectionRef.current = { start: caret, end: caret, text: next };
+    }
+    updateContentBody(next);
+    setArrived(rest);
     setAttachmentNotice({
       tone: "success",
       message: `Inserted attachment: ${path}`,
     });
+    // The rest is read as it stands when an upload ends, or the save it
+    // waited for does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arrived, saving]);
+
+  // An embed still waiting when the editor goes has no text to go into.
+  const mountedRef = useRef(false);
+  const onGoneRef = useRef(() => {});
+  onGoneRef.current = () => {
+    for (const { path } of arrived) {
+      onUploadNotice?.(notInserted(path));
+    }
   };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      onGoneRef.current();
+    };
+  }, []);
 
   const uploadEditorFile = async (
     file: File,
@@ -223,6 +294,7 @@ export function NoteEditor({
     if (!onUploadAttachment) {
       return;
     }
+    const over = selectionOf(textarea);
     const rejection = await attachmentRejectionAtCurrentLimit(
       file,
       fetchAttachmentMaxBytes,
@@ -236,14 +308,23 @@ export function NoteEditor({
       message: "Uploading attachment...",
     });
     try {
-      insertAttachmentAtCaret(await onUploadAttachment(file), textarea);
+      const uploaded = await onUploadAttachment(file);
+      if (mountedRef.current) {
+        setArrived((waiting) => [...waiting, { ...uploaded, over }]);
+      } else {
+        onUploadNotice?.(notInserted(uploaded.path));
+      }
     } catch (error) {
       if (onDemoRefusal?.(error)) {
         setAttachmentNotice(null);
         return;
       }
       const message = error instanceof Error ? error.message : "Upload failed.";
-      setAttachmentNotice({ tone: "error", message });
+      if (mountedRef.current) {
+        setAttachmentNotice({ tone: "error", message });
+      } else {
+        onUploadNotice?.(message);
+      }
     }
   };
 
@@ -400,7 +481,7 @@ export function NoteEditor({
           ) : null}
           <textarea
             id={textareaId}
-            ref={textareaRef}
+            ref={attachTextarea}
             className="note-editor-textarea"
             dir="auto"
             value={editorBody}

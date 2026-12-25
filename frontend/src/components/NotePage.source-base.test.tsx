@@ -16,9 +16,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
 import { LeaveGuardProvider } from "../app/LeaveGuard";
 import {
+  guardDraft,
   listHeldDrafts,
   loadNoteDraft,
   saveNoteDraft,
+  type NoteDraft,
 } from "../lib/writeDrafts";
 import { NotePage } from "./NotePage";
 
@@ -38,9 +40,16 @@ function serve() {
     loseAnswer: null as string | null,
     /** The status every write is refused with. */
     refuse: null as number | null,
+    /** The text whose write alone is refused. */
+    refuseText: null as string | null,
     writes: [] as string[],
+    uploads: 0,
+    /** Awaited before an upload is answered. */
+    beforeUpload: undefined as Promise<void> | undefined,
     /** Awaited before a read of the note is answered. */
     beforeRead: undefined as Promise<void> | undefined,
+    /** A read answers with the note as it was when it was asked for. */
+    staleRead: false,
     /** Awaited before a write is applied. */
     beforeWrite: undefined as Promise<void> | undefined,
     /** Awaited after a write is applied, before it is answered. */
@@ -53,6 +62,28 @@ function serve() {
     }
     if (url.endsWith("/links")) {
       return json({ vault_id: "v", outgoing: [], backlinks: [] });
+    }
+    if (url.endsWith("/attachments")) {
+      server.uploads += 1;
+      await server.beforeUpload;
+      return json({
+        vault_id: "v",
+        ok: true,
+        attachment: { relative_path: "photo.png" },
+      });
+    }
+    if (url.endsWith("/vaults/v/notes/other")) {
+      return json({
+        vault_id: "v",
+        note: {
+          title: "Other",
+          slug: "other",
+          relative_path: "Other",
+          content: "Another note.\n",
+          content_hash: "o",
+          layer: null,
+        },
+      });
     }
     if (!url.endsWith("/vaults/v/notes/plan")) {
       return json({ error: "not found" }, 404);
@@ -67,6 +98,9 @@ function serve() {
       await server.beforeWrite;
       if (server.refuse) {
         return json({ message: "refused" }, server.refuse);
+      }
+      if (sent.content === server.refuseText) {
+        return json({ message: "refused" }, 413);
       }
       if (sent.expected_content_hash !== server.hash) {
         return json(
@@ -90,6 +124,7 @@ function serve() {
         content_hash,
       });
     }
+    const { staleRead, content, hash } = server;
     await server.beforeRead;
     return json({
       vault_id: "v",
@@ -97,8 +132,8 @@ function serve() {
         title: "Plan",
         slug: "plan",
         relative_path: "Plan",
-        content: server.content,
-        content_hash: server.hash,
+        content: staleRead ? content : server.content,
+        content_hash: staleRead ? hash : server.hash,
         layer: null,
       },
     });
@@ -106,11 +141,15 @@ function serve() {
   return server;
 }
 
-/** Holds back the next write, before it is applied or before its answer, or the
- * next read. */
+/** Holds back the next write, before it is applied or before its answer, the
+ * next read, or the next upload. */
 function hold(
   server: ReturnType<typeof serve>,
-  at: "beforeWrite" | "beforeAnswer" | "beforeRead" = "beforeWrite",
+  at:
+    | "beforeWrite"
+    | "beforeAnswer"
+    | "beforeRead"
+    | "beforeUpload" = "beforeWrite",
 ) {
   let release = () => {};
   server[at] = new Promise((resolve) => (release = resolve));
@@ -123,6 +162,7 @@ function hold(
 
 function open(entry = "/v/v/n/plan") {
   let setRevision: (revision: number) => void = () => {};
+  const onWriteNotice = vi.fn();
   function Page() {
     const [revision, set] = useState(1);
     setRevision = set;
@@ -133,6 +173,7 @@ function open(entry = "/v/v/n/plan") {
         propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
         vaultRevision={revision}
         writeEnabled={true}
+        onWriteNotice={onWriteNotice}
         editRequestId={0}
         vaults={[]}
       />
@@ -152,6 +193,7 @@ function open(entry = "/v/v/n/plan") {
   );
   return {
     router,
+    onWriteNotice,
     bump: (revision: number) => act(() => setRevision(revision)),
   };
 }
@@ -1072,5 +1114,630 @@ describe("a draft only of text that differs from the note (#1000)", () => {
     await screen.findByText("refused");
     await draftPause();
     expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+});
+
+describe("text that arrives late or from elsewhere (#1006)", () => {
+  const drop = () =>
+    fireEvent.drop(source(), {
+      dataTransfer: {
+        files: [new File(["png"], "photo.png", { type: "image/png" })],
+      },
+    });
+  const INSERTED = /Inserted attachment/;
+  const NOT_INSERTED = expect.stringMatching(/photo\.png was uploaded, but/);
+
+  it("puts no late upload into the note opened meanwhile", async () => {
+    const server = serve();
+    const { router, onWriteNotice } = open();
+    await editor();
+    press("Source");
+    const release = hold(server, "beforeUpload");
+    drop();
+    await waitFor(() => expect(server.uploads).toBe(1));
+    await act(() => router.navigate("/v/v/n/other"));
+    await screen.findByText("Another note.");
+    press("Source");
+    await release();
+    await draftPause();
+    expect(source().value).toBe("Another note.\n");
+    expect(loadNoteDraft("v", "Other")).toBeNull();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(screen.queryByText(INSERTED)).toBeNull();
+    expect(onWriteNotice).toHaveBeenCalledWith(NOT_INSERTED);
+  });
+
+  it("claims no embed for a Source its Save closed", async () => {
+    const server = serve();
+    const { onWriteNotice } = open();
+    await editor();
+    press("Source");
+    const releaseUpload = hold(server, "beforeUpload");
+    drop();
+    await waitFor(() => expect(server.uploads).toBe(1));
+    write("More.\n");
+    const releaseSave = hold(server);
+    press("Save");
+    await settle();
+    await releaseUpload();
+    expect(screen.queryByText(INSERTED)).toBeNull();
+    await releaseSave();
+    await editor();
+    expect(server.content).toBe("More.\n");
+    expect(onWriteNotice).toHaveBeenCalledWith(NOT_INSERTED);
+  });
+
+  it("adds the embed once a Save that was out is refused", async () => {
+    const server = serve();
+    open();
+    await editor();
+    press("Source");
+    const releaseUpload = hold(server, "beforeUpload");
+    drop();
+    await waitFor(() => expect(server.uploads).toBe(1));
+    write("More.\n");
+    server.refuse = 413;
+    const releaseSave = hold(server);
+    press("Save");
+    await settle();
+    await releaseUpload();
+    expect(source().value).toBe("More.\n");
+    await releaseSave();
+    await screen.findByText("refused");
+    expect(source().value).toContain("photo.png");
+    expect(source().value).toContain("More.\n");
+  });
+
+  const theirWriter = { tab: "another tab", visit: 1 };
+  let clock = 1;
+  const otherTabTypes = (content: string) =>
+    saveNoteDraft("v", "Plan", {
+      vaultId: "v",
+      relativePath: "Plan",
+      content,
+      baseContentHash: "h0",
+      savedAt: (clock += 1),
+      writer: theirWriter,
+    });
+  const heldTexts = () => listHeldDrafts().map((draft) => draft.content);
+
+  it("keeps what two tabs type in Source, one copy of each", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    otherTabTypes("Theirs.\n");
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+    expect(
+      screen.getByText(/Unsaved drafts are being held/),
+    ).toBeInTheDocument();
+
+    otherTabTypes("Theirs, and on.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    write("Mine, and on.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine, and on.\n");
+    expect(heldTexts()).toEqual(["Theirs, and on.\n"]);
+  });
+
+  it.each(["Source", "Editing"])(
+    "lists nothing of its own once %s has saved it",
+    async (view) => {
+      const server = serve();
+      open();
+      await editor();
+      if (view === "Source") {
+        press("Source");
+        write("Mine.\n");
+      } else {
+        await type("Mine.\n", false);
+      }
+      await draftPause();
+      otherTabTypes("Theirs.\n");
+      expect(heldTexts()).toEqual(["Mine.\n"]);
+      if (view === "Source") {
+        press("Save");
+      }
+      await waitFor(() => expect(server.content).toBe("Mine.\n"), {
+        timeout: 4000,
+      });
+      await editor();
+      await settle();
+      expect(heldTexts()).toEqual([]);
+      expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+      expect(screen.queryByText(/Unsaved drafts are being held/)).toBeNull();
+    },
+  );
+
+  it("lists nothing of its own once its text is changed back or dropped", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs.\n");
+    write("As it was.\n");
+    await draftPause();
+    expect(heldTexts()).toEqual([]);
+    write("Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs, and on.\n");
+    press("Cancel");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await editor();
+    expect(heldTexts()).toEqual([]);
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs, and on.\n");
+  });
+
+  it("lists nothing of a visit whose save is answered after it was left", async () => {
+    const server = serve();
+    const { router } = open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await act(() => router.navigate("/"));
+    otherTabTypes("Theirs.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    await release();
+    expect(server.content).toBe("Mine.\n");
+    expect(heldTexts()).toEqual([]);
+  });
+
+  /** Typed in place and left; the save is written, its answer is slow. */
+  async function returnBeforeTheAnswer(
+    server: ReturnType<typeof serve>,
+    text: string,
+  ) {
+    const { router } = open();
+    const release = hold(server, "beforeAnswer");
+    await type(text);
+    await act(() => router.navigate("/"));
+    expect(server.content).toBe(text.replace(/\n?$/, "\n"));
+    await act(() => router.navigate("/v/v/n/plan"));
+    await editor();
+    press("Source");
+    return { router, release };
+  }
+
+  it.each(["Mine.\n", "Mine."])(
+    "keeps no draft of unchanged text whose save is answered in Source: %j",
+    async (text) => {
+      const server = serve();
+      const { router, release } = await returnBeforeTheAnswer(server, text);
+      await release();
+      await draftPause();
+      await act(() => router.navigate("/"));
+      await screen.findByText("home");
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+      expect(heldTexts()).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["in Source", "Mine.\n"],
+    ["in Source", "Mine."],
+    ["once it is left", "Mine.\n"],
+    ["once it is left", "Mine."],
+  ])(
+    "drops the draft it wrote before that answer came %s: %j",
+    async (when, text) => {
+      const server = serve();
+      const { router, release } = await returnBeforeTheAnswer(server, text);
+      await draftPause();
+      if (when === "in Source") {
+        await release();
+      }
+      await act(() => router.navigate("/"));
+      await screen.findByText("home");
+      if (when !== "in Source") {
+        await release();
+      }
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+      expect(heldTexts()).toEqual([]);
+    },
+  );
+
+  it("drops that draft from Settings too, where another tab moved it", async () => {
+    const server = serve();
+    const { release } = await returnBeforeTheAnswer(server, "Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    await release();
+    expect(heldTexts()).toEqual([]);
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+  });
+
+  it("keeps text typed in that Source", async () => {
+    const server = serve();
+    const { release } = await returnBeforeTheAnswer(server, "Mine.\n");
+    write("More.\n");
+    await draftPause();
+    await release();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("More.\n");
+  });
+
+  it("reads the note again when a save landed during the read", async () => {
+    const server = serve();
+    const { router } = open();
+    const releaseWrite = hold(server);
+    await type("Mine.\n");
+    await act(() => router.navigate("/"));
+    server.staleRead = true;
+    const releaseRead = hold(server, "beforeRead");
+    await act(() => router.navigate("/v/v/n/plan"));
+    await settle();
+    await releaseWrite();
+    server.staleRead = false;
+    await releaseRead();
+    await editor();
+    press("Source");
+    expect(source().value).toBe("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("trusts no save after which a newer one went unanswered", async () => {
+    const server = serve();
+    const { router } = open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await type("Mine, twice.\n");
+    server.loseAnswer = "Mine, twice.\n";
+    await act(() => router.navigate("/"));
+    window.localStorage.clear();
+    await act(() => router.navigate("/v/v/n/plan"));
+    await editor();
+    press("Source");
+    write("Else.\n");
+    await release();
+    expect(server.content).toBe("Mine, twice.\n");
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
+
+  it("trusts a save after which a newer one was refused", async () => {
+    const server = serve();
+    const { router } = open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await type("Mine, twice.\n");
+    server.refuseText = "Mine, twice.\n";
+    await act(() => router.navigate("/"));
+    window.localStorage.clear();
+    await act(() => router.navigate("/v/v/n/plan"));
+    await editor();
+    press("Source");
+    write("Else.\n");
+    await release();
+    expect(server.content).toBe("Mine.\n");
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  const KEY = "hatchdoor:draft:note-path:v:Plan";
+  /** What this tab hears when another one stores a draft of the note, or
+   * removes one: first what the removal says, then that it is gone. */
+  const hear = (key: string, next: NoteDraft | { saved: boolean } | null) =>
+    act(() => {
+      const tell = (oldValue: string | null, newValue: string | null) =>
+        void window.dispatchEvent(
+          new StorageEvent("storage", { key, oldValue, newValue }),
+        );
+      const was = window.localStorage.getItem(key)!;
+      if (next === null || "saved" in next) {
+        window.localStorage.removeItem(key);
+        if (next === null) return tell(was, null);
+        const { content } = JSON.parse(was) as NoteDraft;
+        const removal = JSON.stringify({ content, ...next });
+        tell(was, removal);
+        tell(removal, null);
+      } else {
+        window.localStorage.setItem(key, JSON.stringify(next));
+        tell(was, JSON.stringify(next));
+      }
+    });
+  const otherTabStores = (next: Parameters<typeof hear>[1]) => hear(KEY, next);
+  const theyDrop = { saved: false };
+  const theyType = (content: string, tab = "a third tab"): NoteDraft => ({
+    ...loadNoteDraft("v", "Plan")!,
+    content,
+    savedAt: 99,
+    writer: { tab, visit: 1 },
+  });
+
+  it("puts its draft back when another tab threw it away", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabStores(theyDrop);
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+    // Not once the text is no edit any more.
+    const mine = window.localStorage.getItem(KEY)!;
+    write("As it was.\n");
+    await draftPause();
+    window.localStorage.setItem(KEY, mine);
+    otherTabStores(theyDrop);
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual([]);
+  });
+
+  it("lets its draft go when another tab saved it", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabStores({ saved: true });
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual([]);
+  });
+
+  it("keeps its text in Settings when another tab typed on in its draft", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabStores(theyType("Theirs.\n"));
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+    // Until it types on itself.
+    write("Mine, and on.\n");
+    await draftPause();
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+  });
+
+  it.each([
+    ["another tab throws it away", () => theyDrop, true],
+    ["another tab types on in it", () => theyType("Else.\n"), true],
+    ["it is saved", () => ({ saved: true }), false],
+    [
+      "its own tab types on in it",
+      () => theyType("Else.\n", "another tab"),
+      true,
+    ],
+    ["it is pruned", () => null, true],
+  ])(
+    "keeps in Settings what it brought back when %s: %#",
+    async (_, happens, kept) => {
+      serve().away = true;
+      otherTabTypes("Theirs.\n");
+      open();
+      await screen.findByText(/Restored an edit/);
+      otherTabStores(happens());
+      expect(heldTexts()).toEqual(kept ? ["Theirs.\n"] : []);
+      expect(loadNoteDraft("v", "Plan")?.content).not.toBe("Theirs.\n");
+    },
+  );
+
+  it("does not write a draft it brought back again once it was saved", async () => {
+    serve();
+    const { router } = open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    expect(source().value).toBe("Theirs.\n");
+    otherTabStores({ saved: true });
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    await act(() => router.navigate("/"));
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual([]);
+  });
+
+  it("says so when the browser will not store it again", async () => {
+    serve().away = true;
+    otherTabTypes("Theirs.\n");
+    open();
+    await screen.findByText(/Restored an edit/);
+    await screen.findByText(/Your text is kept in this browser/);
+    const setItem = Storage.prototype.setItem;
+    const typed = theyType("Else.\n");
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key.startsWith("hatchdoor:heldDraft:")) throw new Error("full");
+      setItem.call(this, key, value);
+    });
+    otherTabStores(typed);
+    expect(screen.queryByText(/Your text is kept in this browser/)).toBeNull();
+  });
+
+  it("tells the other tabs that a draft moved to Settings was saved", async () => {
+    const server = serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    const theirs = loadNoteDraft("v", "Plan")!;
+    saveNoteDraft("v", "Plan", { ...theyType("A third.\n") });
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+    const said: string[] = [];
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key.startsWith("hatchdoor:heldDraft:")) said.push(value);
+      setItem.call(this, key, value);
+    });
+    press("Save");
+    await waitFor(() => expect(server.content).toBe(theirs.content));
+    await editor();
+    expect(heldTexts()).toEqual([]);
+    expect(said).toEqual([
+      JSON.stringify({ content: "Theirs.\n", saved: true }),
+    ]);
+  });
+
+  it("keeps what it brought back while it shows it, thrown away elsewhere", async () => {
+    serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    otherTabStores(theyDrop);
+    await draftPause();
+    // Where no page puts it back in the note unasked.
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+    expect(heldTexts()).toEqual(["Theirs.\n"]);
+    press("Cancel");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await editor();
+    expect(heldTexts()).toEqual([]);
+  });
+
+  it("keeps its text when another tab drops the copy in Settings", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabTypes("Theirs.\n");
+    const [entry] = listHeldDrafts();
+    const key = `hatchdoor:heldDraft:${entry.id}`;
+    const copy = window.localStorage.getItem(key)!;
+    // Discarded by the reader, in Settings.
+    hear(key, null);
+    expect(heldTexts()).toEqual([]);
+    window.localStorage.setItem(key, copy);
+    hear(key, theyDrop);
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+  });
+
+  it("leaves in Settings what the other tab keeps of a draft it took over", async () => {
+    serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    const theirs = loadNoteDraft("v", "Plan")!;
+    press("Source");
+    expect(source().value).toBe("Theirs.\n");
+    // The other tab still shows its text.
+    const stop = guardDraft(
+      theirWriter,
+      () => theirs,
+      () => {},
+    );
+    try {
+      write("Mine.\n");
+      await draftPause();
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: KEY,
+          oldValue: JSON.stringify(theirs),
+          newValue: window.localStorage.getItem(KEY),
+        }),
+      );
+      expect(heldTexts()).toEqual(["Theirs.\n"]);
+      write("Mine, and on.\n");
+      await draftPause();
+      expect(heldTexts()).toEqual(["Theirs.\n"]);
+      press("Cancel");
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Leave without saving" }),
+      );
+      await editor();
+      expect(loadNoteDraft("v", "Plan")).toBeNull();
+      expect(heldTexts()).toEqual(["Theirs.\n"]);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["another visit", "a reload"])(
+    "takes back its text that was moved after %s",
+    async (after) => {
+      const server = serve();
+      const { router } = open();
+      server.away = true;
+      await type("Mine.\n");
+      await screen.findByText(/Edits aren't saving/);
+      await draftPause();
+      if (after === "a reload") {
+        const left = loadNoteDraft("v", "Plan")!;
+        cleanup();
+        saveNoteDraft("v", "Plan", {
+          ...left,
+          writer: { tab: "before the reload", visit: 1 },
+        });
+        open();
+      } else {
+        await act(() => router.navigate("/"));
+        await act(() => router.navigate("/v/v/n/plan"));
+      }
+      await screen.findByText(/Edits aren't saving/);
+      otherTabTypes("Theirs.\n");
+      expect(heldTexts()).toEqual(["Mine.\n"]);
+      server.away = false;
+      press("Try again");
+      await waitFor(() => expect(server.content).toBe("Mine.\n"));
+      await settle();
+      expect(heldTexts()).toEqual([]);
+      expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+    },
+  );
+
+  it("leaves another tab's draft its own while only looking at it", async () => {
+    serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    expect(source().value).toBe("Theirs.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.writer).toEqual(theirWriter);
+  });
+
+  it("does not let a late answer undo what Reload latest read", async () => {
+    const server = serve();
+    const { release } = await returnBeforeTheAnswer(server, "Mine.\n");
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    write("More.\n");
+    // Opened again on that draft, Source offers the latest version.
+    await draftPause();
+    saveNoteDraft("v", "Plan", {
+      ...loadNoteDraft("v", "Plan")!,
+      baseContentHash: "older",
+    });
+    press("Cancel");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await editor();
+    saveNoteDraft("v", "Plan", {
+      vaultId: "v",
+      relativePath: "Plan",
+      content: "More.\n",
+      baseContentHash: "older",
+      savedAt: 1,
+    });
+    press("Source");
+    press("Reload latest");
+    await screen.findByText(/Loaded the latest version/);
+    await release();
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
   });
 });

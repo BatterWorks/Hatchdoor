@@ -1,11 +1,12 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -609,5 +610,114 @@ describe("NoteEditor link style (ADR-33)", () => {
 
     await screen.findByText("Inserted attachment: Attachments/pasted.png");
     expect(textarea).toHaveValue("# Body\n![](Attachments/pasted.png)");
+  });
+});
+
+describe("an upload that ends late (#1006)", () => {
+  function setUp(content = "One two.\n") {
+    let answer: () => void = () => {};
+    let replace: (text: string) => void = () => {};
+    const upload = vi.fn(
+      () =>
+        new Promise<UploadedAttachment>((resolve) => {
+          answer = () => resolve({ path: "a.png", embed: "![[a.png]]" });
+        }),
+    );
+    function Harness() {
+      const [text, setText] = useState(content);
+      useEffect(() => {
+        replace = setText;
+      }, []);
+      return (
+        <NoteEditor
+          content={text}
+          saving={false}
+          error={null}
+          onChange={setText}
+          onSave={() => {}}
+          onCancel={() => {}}
+          onUploadAttachment={upload}
+          renderPreview={(value) => <pre data-testid="preview">{value}</pre>}
+        />
+      );
+    }
+    render(<Harness />);
+    const field = () =>
+      screen.getByRole("textbox", {
+        name: "Markdown content",
+      }) as HTMLTextAreaElement;
+    return {
+      field,
+      replace: (text: string) => act(() => replace(text)),
+      tab: (name: string) => fireEvent.click(screen.getByRole("tab", { name })),
+      async drop(start: number, end = start) {
+        field().setSelectionRange(start, end);
+        fireEvent.paste(field(), {
+          clipboardData: {
+            files: [new File(["png"], "a.png", { type: "image/png" })],
+          },
+        });
+        await waitFor(() => expect(upload).toHaveBeenCalled());
+      },
+      async answer() {
+        answer();
+        await screen.findByText("Inserted attachment: a.png");
+      },
+    };
+  }
+
+  it("adds the embed to the text typed since, after Preview and back", async () => {
+    const { field, tab, drop, answer } = setUp();
+    await drop(3);
+    tab("Preview");
+    tab("Write");
+    fireEvent.change(field(), { target: { value: "One two. Three.\n" } });
+    field().setSelectionRange(15, 15);
+    await answer();
+    expect(field()).toHaveValue("One two. Three.![[a.png]]\n");
+  });
+
+  it.each([false, true])(
+    "adds it where the caret was, still in Preview: %s",
+    async (inPreview) => {
+      const { field, tab, drop, answer } = setUp();
+      await drop(3);
+      tab("Preview");
+      if (!inPreview) tab("Write");
+      await answer();
+      if (inPreview) {
+        expect(screen.getByTestId("preview")).toHaveTextContent(
+          "One![[a.png]] two.",
+        );
+        tab("Write");
+      }
+      expect(field()).toHaveValue("One![[a.png]] two.\n");
+    },
+  );
+
+  it("adds it at the end of a text that replaced the one in Preview", async () => {
+    const { drop, tab, replace, answer } = setUp();
+    await drop(3);
+    tab("Preview");
+    replace("Another version.");
+    await answer();
+    expect(screen.getByTestId("preview")).toHaveTextContent(
+      "Another version.![[a.png]]",
+    );
+  });
+
+  it("replaces the selection it was pasted over", async () => {
+    const { field, drop, answer } = setUp();
+    await drop(4, 7);
+    await answer();
+    expect(field()).toHaveValue("One ![[a.png]].\n");
+  });
+
+  it("leaves text selected later in place", async () => {
+    const { field, drop, answer } = setUp();
+    await drop(8);
+    field().setSelectionRange(0, 3);
+    await answer();
+    expect(field()).toHaveValue("One![[a.png]] two.\n");
   });
 });
