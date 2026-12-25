@@ -784,7 +784,13 @@ pub const CONFLICT_CODE: &str = "managed_git_conflict";
 fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
     use ManagedSyncError::*;
     let message = error.to_string();
-    let left_files_out = matches!(error, LeftOutTooLarge { .. } | UnsupportedFileNames { .. });
+    let left_files_out = matches!(
+        error,
+        LeftOutTooLarge { .. }
+            | LeftOutUnreadable { .. }
+            | LeftOutRepository { .. }
+            | UnsupportedFileNames { .. }
+    );
     let (code, retryable, detail) = match error {
         Validation => ("managed_git_validation_failed", false, None),
         DirtyWorkingCopy { files } => (
@@ -831,8 +837,8 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
             (!files.is_empty()).then_some(VaultWorkErrorDetail::AffectedPaths(files)),
         ),
         // Everything else committed and synchronized; these files wait for
-        // someone to move, shrink (#890) or rename (#638) them, which no
-        // retry can do.
+        // someone to move, shrink (#890) or rename (#638) them, or to let
+        // Hatchdoor open them (#969), which no retry can do.
         LeftOutTooLarge { files } => (
             "managed_git_file_too_large",
             false,
@@ -842,6 +848,16 @@ fn classify_sync_error(error: ManagedSyncError) -> VaultWorkError {
             "managed_git_unsupported_file_names",
             false,
             Some(VaultWorkErrorDetail::AffectedPaths(files)),
+        ),
+        LeftOutUnreadable { files } => (
+            "managed_git_unreadable_files",
+            false,
+            Some(VaultWorkErrorDetail::AffectedPaths(files)),
+        ),
+        LeftOutRepository { folders } => (
+            "managed_git_nested_repository",
+            false,
+            Some(VaultWorkErrorDetail::AffectedPaths(folders)),
         ),
     };
     let mut work_error = VaultWorkError::new(code, message, retryable);
@@ -2631,6 +2647,40 @@ mod tests {
                 "video.mp4".to_string()
             ]))
         );
+    }
+
+    /// #969: neither is dealt with by a retry, and the next turn that finds
+    /// nothing left out clears the report, a commit turn included.
+    #[test]
+    fn what_a_turn_could_not_read_or_stage_waits_for_a_human() {
+        let paths = vec!["vault/sub".to_string()];
+        for (error, code, words) in [
+            (
+                ManagedSyncError::LeftOutUnreadable {
+                    files: paths.clone(),
+                },
+                "managed_git_unreadable_files",
+                "cannot open",
+            ),
+            (
+                ManagedSyncError::LeftOutRepository {
+                    folders: paths.clone(),
+                },
+                "managed_git_nested_repository",
+                "a repository of its own",
+            ),
+        ] {
+            let error = classify_sync_error(error);
+            assert_eq!(error.code(), code);
+            assert!(!error.retryable());
+            assert!(error.completed_the_rest());
+            assert!(!is_remote_only_failure(code));
+            assert!(error.message().contains(words) && error.message().contains(&paths[0]));
+            assert_eq!(
+                error.detail(),
+                Some(&VaultWorkErrorDetail::AffectedPaths(paths.clone()))
+            );
+        }
     }
 
     /// #323: the two failures this issue added are both non-retryable and

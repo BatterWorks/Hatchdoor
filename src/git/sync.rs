@@ -5,18 +5,18 @@ use std::path::{Path, PathBuf};
 
 use git2::{Repository, Signature};
 
+use super::changes::{LeftOut, stage_vault_drift};
 use super::config::{GitConfig, GitMode};
 use super::managed_task::ManagedGitOutcome;
 use super::message::WriteLedger;
 use crate::vault_work::{VaultWorkError, VaultWorkErrorDetail};
 
 /// Result of the local commit phase: whether a new commit was created, and
-/// the changed files inside the Vault it left out because their names are not
-/// valid UTF-8, each written with its undecodable bytes as `\xNN` (#638).
+/// the changes inside the Vault it left out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitOutcome {
     pub committed: bool,
-    pub left_out: Vec<String>,
+    pub left_out: LeftOut,
 }
 
 /// All errors are non-fatal to the server; they are recorded and surfaced.
@@ -41,6 +41,12 @@ pub enum GitError {
     /// Everything else was committed; these files inside the Vault were left
     /// out because their names are not valid UTF-8 (#638).
     UnsupportedFileNames { files: Vec<String> },
+    /// Everything else was committed; these files and folders inside the Vault
+    /// could not be opened, and stay as they were last committed (#969).
+    Unreadable { files: Vec<String> },
+    /// Everything else was committed; these folders inside the Vault were left
+    /// out because Git treats each as a repository of its own (#969).
+    NestedRepository { folders: Vec<String> },
     /// The Vault's registered repository folder holds no Git repository,
     /// so nothing was committed anywhere (#678).
     RepositoryMissing(String),
@@ -65,7 +71,11 @@ impl std::fmt::Display for GitError {
             GitError::Remote(m) => write!(f, "git remote error: {m}"),
             GitError::Other(m) => write!(f, "git error: {m}"),
             GitError::UnsupportedFileNames { files } => {
-                f.write_str(&super::left_out_message(files))
+                f.write_str(&super::undecodable_message(files))
+            }
+            GitError::Unreadable { files } => f.write_str(&super::unreadable_message(files)),
+            GitError::NestedRepository { folders } => {
+                f.write_str(&super::nested_repository_message(folders))
             }
             GitError::RepositoryMissing(m) => write!(f, "git repository missing: {m}"),
         }
@@ -239,7 +249,7 @@ pub fn run_local_history_git_turn(
         author_email,
     };
     validate_local_repo(&config).map_err(classify_local_history_error)?;
-    let mut left_out = Vec::new();
+    let mut left_out = LeftOut::default();
     let committed = ledger
         .commit_batch(|batch| {
             commit_local(&config, &[], |changed| {
@@ -251,18 +261,33 @@ pub fn run_local_history_git_turn(
             })
         })
         .map_err(classify_local_history_error)?;
-    // Reported only after the rest committed, so one undecodable name never
-    // holds back every other note (#638).
-    if !left_out.is_empty() {
-        return Err(classify_local_history_error(
-            GitError::UnsupportedFileNames { files: left_out },
-        ));
-    }
+    report_left_out(&left_out).map_err(classify_local_history_error)?;
     Ok(if committed {
         ManagedGitOutcome::Synchronized
     } else {
         ManagedGitOutcome::UpToDate
     })
+}
+
+/// Report what a commit left out, once the rest is committed. A turn has one
+/// error, so the kinds take turns. Local history has no size limit, as nothing
+/// it commits is ever downloaded.
+fn report_left_out(left_out: &LeftOut) -> Result<(), GitError> {
+    if !left_out.unreadable.is_empty() {
+        Err(GitError::Unreadable {
+            files: super::escaped_paths(&left_out.unreadable),
+        })
+    } else if !left_out.repositories.is_empty() {
+        Err(GitError::NestedRepository {
+            folders: super::escaped_paths(&left_out.repositories),
+        })
+    } else if !left_out.undecodable.is_empty() {
+        Err(GitError::UnsupportedFileNames {
+            files: super::escaped_paths(&left_out.undecodable),
+        })
+    } else {
+        Ok(())
+    }
 }
 
 /// Classify a [`GitError`] from [`run_local_history_git_turn`] into a
@@ -318,21 +343,35 @@ fn classify_local_history_error(error: GitError) -> VaultWorkError {
             "existing_git_local_history_git_error",
             "Git could not record this Vault's local history",
         ),
-        // Repository-relative names, never host paths, so they may reach the
-        // status in full.
         GitError::UnsupportedFileNames { files } => {
-            tracing::warn!(%error, "Local history Git turn left files out");
-            return VaultWorkError::new(
+            return left_out_error(
                 "existing_git_local_history_unsupported_file_names",
-                error.to_string(),
-                false,
-            )
-            .with_detail(VaultWorkErrorDetail::AffectedPaths(files.clone()));
+                &error,
+                files,
+            );
+        }
+        GitError::Unreadable { files } => {
+            return left_out_error("existing_git_local_history_unreadable_files", &error, files);
+        }
+        GitError::NestedRepository { folders } => {
+            return left_out_error(
+                "existing_git_local_history_nested_repository",
+                &error,
+                folders,
+            );
         }
     };
     tracing::warn!(code, %error, "Local history Git turn failed");
     let retryable = matches!(error, GitError::Remote(_) | GitError::Other(_));
     VaultWorkError::new(code, message, retryable)
+}
+
+/// A turn that committed everything but `files`. They are repository-relative
+/// names, never host paths, so they may reach the status in full.
+fn left_out_error(code: &str, error: &GitError, files: &[String]) -> VaultWorkError {
+    tracing::warn!(%error, "Local history Git turn left files out");
+    VaultWorkError::new(code, error.to_string(), false)
+        .with_detail(VaultWorkErrorDetail::AffectedPaths(files.to_vec()))
 }
 
 /// Initialise a vault for explicitly-confirmed local versioning. The ignore
@@ -547,7 +586,7 @@ fn commit_working_tree(
         .map(|parent| parent.tree())
         .transpose()?;
     let marked = seed_index(&mut index, parent_tree.as_ref())?;
-    let (changed, left_out) = stage_vault_drift(repo, &mut index, &vault_relative, &marked)?;
+    let (changed, left_out) = stage_vault_drift(repo, &mut index, &vault_relative, &marked, false)?;
     let tree_oid = index.write_tree_to(repo)?;
     let tree = repo.find_tree(tree_oid)?;
 
@@ -606,11 +645,11 @@ pub(super) fn seed_index(
 }
 
 /// Whether `entry` carries Git's `skip-worktree` flag.
-fn is_skip_worktree(entry: &git2::IndexEntry) -> bool {
+pub(super) fn is_skip_worktree(entry: &git2::IndexEntry) -> bool {
     entry.flags_extended & SKIP_WORKTREE != 0
 }
 
-const SKIP_WORKTREE: u16 = git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
+pub(super) const SKIP_WORKTREE: u16 = git2::IndexEntryExtendedFlag::SKIP_WORKTREE.bits();
 const INTENT_TO_ADD: u16 = git2::IndexEntryExtendedFlag::INTENT_TO_ADD.bits();
 
 pub(super) fn skip_worktree_paths(index: &git2::Index) -> BTreeSet<PathBuf> {
@@ -676,10 +715,7 @@ pub(super) fn staging(
         .iter()
         .map(|entry| (entry.path, (entry.id, git_mode(entry.mode))))
         .collect::<BTreeMap<_, _>>();
-    let written = index
-        .path()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map_or(0, |metadata| metadata.mtime());
+    let written = written_at(index);
     let mut staged = Staging::new();
     for mut entry in index.iter() {
         let same = committed.remove(&entry.path) == Some((entry.id, git_mode(entry.mode)));
@@ -697,6 +733,14 @@ pub(super) fn staging(
             .map(|path| (super::path_from_bytes(&path).to_path_buf(), None)),
     );
     Ok(staged)
+}
+
+/// The second in which `index` was last written to disk.
+pub(super) fn written_at(index: &git2::Index) -> i64 {
+    index
+        .path()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map_or(0, |metadata| metadata.mtime())
 }
 
 /// `mode` as an index records it. Trees written by very old tools hold others,
@@ -773,9 +817,7 @@ pub(super) fn update_index(
 /// the index. An editor's `git status` locks it for an instant right after files
 /// change. That process may have changed anything meanwhile, so `operation` reads
 /// again whatever it goes by.
-pub(super) fn while_locked(
-    mut operation: impl FnMut() -> Result<(), git2::Error>,
-) -> Result<(), git2::Error> {
+fn while_locked(mut operation: impl FnMut() -> Result<(), git2::Error>) -> Result<(), git2::Error> {
     let mut waits_left = 40;
     loop {
         match operation() {
@@ -1048,86 +1090,6 @@ fn vault_relative_path(repo: &Repository, config: &GitConfig) -> Result<PathBuf,
         .strip_prefix(&workdir)
         .map_err(|_| GitError::Validation("Vault path is outside its repository".to_string()))?;
     Ok(relative.to_path_buf())
-}
-
-/// Whether something Git tracks is on disk at `path` itself: a file, a folder,
-/// or a symbolic link, whatever it leads to. A named pipe is not, and reading
-/// one would block the turn. A file reached only through a link above `path` is
-/// not either: Git tracks that link, and the file may be outside the Vault
-/// (#895).
-pub(super) fn is_in_place(workdir: &Path, path: &Path) -> bool {
-    std::fs::symlink_metadata(workdir.join(path))
-        .is_ok_and(|found| found.is_file() || found.is_dir() || found.is_symlink())
-        && path.ancestors().skip(1).all(|folder| {
-            std::fs::symlink_metadata(workdir.join(folder)).is_ok_and(|found| found.is_dir())
-        })
-}
-
-/// Make `index` hold what is on disk at the changed `path`, or remove the entry
-/// when the tracked file is gone. An ordinary folder in its place is such a
-/// removal, as the files inside are changes of their own (#895), while the
-/// folder of a submodule is staged as an entry of its own.
-pub(super) fn stage_path(
-    index: &mut git2::Index,
-    workdir: &Path,
-    path: &Path,
-) -> Result<(), git2::Error> {
-    if is_in_place(workdir, path) {
-        match index.add_path(path) {
-            Err(error) if error.code() == git2::ErrorCode::Directory => {}
-            added => return added,
-        }
-    }
-    index.remove_path(path)
-}
-
-/// Add or remove exactly the changed, non-ignored paths reported by Git inside
-/// the configured Vault. Working from status entries rather than a pathspec
-/// keeps special characters in the Vault directory literal. Returns the paths
-/// it staged, relative to the Vault root, and the changed paths inside the
-/// Vault it left out because their names are not valid UTF-8, escaped and
-/// relative to the repository (#638). A path that touches
-/// one of the `marked` files ([`touches_any`]) is no change (#893).
-///
-/// `index` is the repository's shared one, filled from `HEAD` in memory. A status
-/// read reloads it when another process has written the file, and the commit
-/// would then hold what that process staged, so this one does not (#896).
-fn stage_vault_drift(
-    repo: &Repository,
-    index: &mut git2::Index,
-    vault_relative: &Path,
-    marked: &BTreeSet<PathBuf>,
-) -> Result<(Vec<PathBuf>, Vec<String>), GitError> {
-    let mut options = git2::StatusOptions::new();
-    options
-        .include_untracked(true)
-        .recurse_untracked_dirs(true)
-        .renames_head_to_index(false)
-        .renames_index_to_workdir(false)
-        .no_refresh(true);
-    let mut staged = Vec::new();
-    let mut left_out = Vec::new();
-    for entry in repo.statuses(Some(&mut options))?.iter() {
-        if !super::status_bytes_in_vault(entry.path_bytes(), vault_relative)
-            || touches_any(marked, super::path_from_bytes(entry.path_bytes()))
-        {
-            continue;
-        }
-        let Ok(path) = entry.path() else {
-            left_out.push(super::escaped_path(entry.path_bytes()));
-            continue;
-        };
-        let relative_path = Path::new(path);
-        let workdir = repo.workdir().expect("non-bare repository was validated");
-        stage_path(index, workdir, relative_path)?;
-        staged.push(
-            relative_path
-                .strip_prefix(vault_relative)
-                .unwrap_or(relative_path)
-                .to_path_buf(),
-        );
-    }
-    Ok((staged, left_out))
 }
 
 #[cfg(test)]
@@ -1858,7 +1820,8 @@ mod tests {
         let mut staging = operator.index().expect("operator index");
         staging.add_path(Path::new("outside.md")).expect("stage");
         staging.write().expect("write operator staging");
-        stage_vault_drift(&repo, &mut index, Path::new("notes"), &marked).expect("stage drift");
+        stage_vault_drift(&repo, &mut index, Path::new("notes"), &marked, false)
+            .expect("stage drift");
 
         let tree = index.write_tree_to(&repo).expect("the commit's tree");
         let tree = repo.find_tree(tree).expect("tree");
@@ -2327,6 +2290,155 @@ mod tests {
         .expect_err("bare repository has no working tree to version");
         assert_eq!(error.code(), "existing_git_local_history_validation_failed");
         assert!(!error.retryable());
+    }
+
+    fn local_turn(vault: &Path) -> Result<ManagedGitOutcome, VaultWorkError> {
+        run_local_history_git_turn(
+            vault.to_path_buf(),
+            vault.to_path_buf(),
+            "Test".to_string(),
+            "test@example.invalid".to_string(),
+            &WriteLedger::new(),
+        )
+    }
+
+    fn assert_left_out(
+        result: Result<ManagedGitOutcome, VaultWorkError>,
+        code: &str,
+        files: &[&str],
+    ) {
+        let error = result.expect_err("something was left out");
+        assert_eq!(error.code(), code);
+        assert!(!error.retryable());
+        assert!(error.message().contains(files[0]), "{}", error.message());
+        assert_eq!(
+            error.detail(),
+            Some(&VaultWorkErrorDetail::AffectedPaths(
+                files.iter().map(|&file| file.to_owned()).collect()
+            ))
+        );
+    }
+
+    /// #969: libgit2 skips a folder it cannot open and calls its notes deleted.
+    #[test]
+    fn local_history_never_commits_notes_in_a_closed_folder_as_deleted() {
+        use crate::git::changes::tests::{Closed, is_root};
+        if is_root() {
+            return;
+        }
+        let root = tempfile::tempdir().expect("root");
+        let repo = Repository::init(root.path()).expect("init");
+        fs::create_dir_all(root.path().join("private/deep")).expect("folder");
+        for note in ["private/deep/a.md", "Gone.md", "Closed.md"] {
+            fs::write(root.path().join(note), "note\n").expect("note");
+        }
+        local_turn(root.path()).expect("first commit");
+        let closed = [
+            Closed::new(&root.path().join("private"), 0o000),
+            Closed::new(&root.path().join("Closed.md"), 0o000),
+        ];
+        fs::remove_file(root.path().join("Gone.md")).expect("delete");
+        fs::write(root.path().join("New.md"), "new\n").expect("new note");
+
+        assert_left_out(
+            local_turn(root.path()),
+            "existing_git_local_history_unreadable_files",
+            &["Closed.md", "private"],
+        );
+
+        assert_eq!(
+            listed_at_head(&repo),
+            ["Closed.md", "New.md", "private/deep/a.md"]
+        );
+        drop(closed);
+        assert_eq!(local_turn(root.path()), Ok(ManagedGitOutcome::UpToDate));
+        fs::remove_dir_all(root.path().join("private")).expect("really delete it");
+        local_turn(root.path()).expect("commit the removal");
+        assert_eq!(listed_at_head(&repo), ["Closed.md", "New.md"]);
+    }
+
+    /// #969: Git names such a folder `sub/`, which libgit2 cannot stage. Another
+    /// one, whose `.git` is not a repository, is named the same way.
+    #[test]
+    fn a_repository_inside_the_vault_is_left_out_of_local_history() {
+        for (make, replaces_a_file) in [
+            ("commit", false),
+            ("commit", true),
+            ("init", false),
+            ("init", true),
+            ("broken", false),
+        ] {
+            let root = tempfile::tempdir().expect("root");
+            let repo = Repository::init(root.path()).expect("init");
+            let sub = root.path().join("sub");
+            fs::write(root.path().join("Home.md"), "home\n").expect("note");
+            if replaces_a_file {
+                fs::write(&sub, "a file\n").expect("file");
+            }
+            local_turn(root.path()).expect("first commit");
+            if replaces_a_file {
+                fs::remove_file(&sub).expect("remove file");
+            }
+            fs::create_dir(&sub).expect("folder");
+            fs::write(sub.join("Inner.md"), "inner\n").expect("inner note");
+            match make {
+                "broken" => fs::create_dir(sub.join(".git")).expect("empty .git"),
+                _ => {
+                    let inner = Repository::init(&sub).expect("inner repository");
+                    if make == "commit" {
+                        commit_all(&inner, "inner commit");
+                    }
+                }
+            }
+            for text in ["one\n", "two\n"] {
+                fs::write(root.path().join("Home.md"), text).expect("edit");
+                assert_left_out(
+                    local_turn(root.path()),
+                    "existing_git_local_history_nested_repository",
+                    &["sub"],
+                );
+                assert_eq!(listed_at_head(&repo), ["Home.md"], "{make}");
+                let head = repo.head().expect("head").peel_to_tree().expect("tree");
+                let entry = head.get_path(Path::new("Home.md")).expect("note");
+                assert_eq!(
+                    repo.find_blob(entry.id()).expect("blob").content(),
+                    text.as_bytes()
+                );
+            }
+        }
+    }
+
+    /// #969: Git does not look inside a repository of its own, so notes of a
+    /// Vault kept in one were never committed and nothing said so.
+    #[test]
+    fn a_vault_inside_a_nested_repository_is_told_nothing_is_committed() {
+        for tracked in [false, true] {
+            let root = tempfile::tempdir().expect("root");
+            let repo = Repository::init(root.path()).expect("init");
+            let sub = root.path().join("sub");
+            let inner = Repository::init(&sub).expect("inner repository");
+            fs::create_dir(sub.join("vault")).expect("vault");
+            fs::write(sub.join("vault/Note.md"), "note\n").expect("note");
+            commit_all(&inner, "inner commit");
+            if tracked {
+                let mut index = repo.index().expect("index");
+                index.add_path(Path::new("sub")).expect("submodule");
+                index.write().expect("write index");
+                commit_all(&repo, "submodule");
+            }
+
+            assert_left_out(
+                run_local_history_git_turn(
+                    root.path().to_path_buf(),
+                    sub.join("vault"),
+                    "Test".to_string(),
+                    "test@example.invalid".to_string(),
+                    &WriteLedger::new(),
+                ),
+                "existing_git_local_history_nested_repository",
+                &["sub"],
+            );
+        }
     }
 
     fn base_config(vault: &Path) -> GitConfig {
