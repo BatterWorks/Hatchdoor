@@ -960,9 +960,10 @@ export function NotePage({
           return false;
         }
         noteLoadedForRef.current = noteKey;
-        if (json.note.content !== savedContentRef.current) {
+        if (!autosaveRef.current?.isOwnWrite(json.note.content_hash)) {
           // Written by someone else since: what this page saved is no longer
-          // on disk, so typing it again is an edit to keep.
+          // on disk, so typing it again is an edit to keep. Told by the hash,
+          // as the server may end the text it was sent with a line break.
           savedContentRef.current = null;
         }
         setNote((prev) => (isNoteEqual(prev, json.note) ? prev : json.note));

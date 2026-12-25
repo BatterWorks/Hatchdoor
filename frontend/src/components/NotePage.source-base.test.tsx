@@ -65,7 +65,8 @@ function serve() {
           409,
         );
       }
-      server.content = sent.content;
+      // The server ends every note with a line break.
+      server.content = sent.content.replace(/\n?$/, "\n");
       server.hash += "+";
       const content_hash = server.hash;
       await beforeAnswer;
@@ -498,6 +499,18 @@ describe("Source and the page's own saves (#990)", () => {
       content: "Mine.\n",
       baseContentHash: "theirs",
     });
+  });
+
+  it("keeps no draft of a save the server ended with a line break", async () => {
+    const server = serve();
+    const { bump } = open();
+    await type("Mine.");
+    await waitFor(() => expect(server.content).toBe("Mine.\n"));
+    await settle();
+    // The page reads the note again before the draft's pause is over.
+    bump(2);
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
   });
 
   it("reviews a failed save against the last one that landed", async () => {
