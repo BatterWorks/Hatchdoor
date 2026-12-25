@@ -5017,14 +5017,17 @@ found". An empty browsing list never triggers that prune, since a broken
 registry produces one too and it is not evidence that anything departed.
 `LAST_NOTE_KEY` stays the single landing note the `"/"` redirect and the
 accordion's landing default read. Four cases move nobody: widening back to
-`all`, picking the Vault whose note is already open, an unchanged pick, and a
+`all`, picking the Vault the address is already in (its note open, loading or
+failed, #902), an unchanged pick, and a
 pick made anywhere but a note route (Settings, Graph, Statistics, the empty
 landing), where the scope is a filter rather than a request to go and read
 something; the note route is matched with the router's own `useMatch`, not a
 second spelling of the path. A switch that lands on `"/"` clears
 `LAST_NOTE_KEY` as it goes: nothing is open any more, so the landing redirect
-finds nothing to put back, now or after a reload. What it does not do is
-check that a remembered note still exists — a note deleted since is a
+finds nothing to put back, now or after a reload. A delete, rename, move or
+archive in the app drops the old slug from that Vault's entry when the entry
+names it (#902). What a switch does not do is
+check that a remembered note still exists — a note deleted outside the app is a
 not-found page that heals as soon as any note in that Vault is opened, the
 same bargain the landing redirect already makes.
 
