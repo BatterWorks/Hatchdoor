@@ -15,15 +15,25 @@ import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 
 import { assetsResolved, type ResolveAssetSrc } from "./imageWidgets";
+import { linkDestination } from "./missingNoteLinks";
 import { CELL_SOURCE, drawnParts } from "./tableCells";
-import { CODE_SPAN, isTypedIn, rangeIn } from "./tableLinks";
+import { isTypedIn, matchesOutsideCode, rangeIn } from "./tableLinks";
 
 const PICTURE_CLASS = "live-editor-cell-picture";
 /** On the source of a cell that has text as well as a picture. */
 const BESIDE_CLASS = "live-editor-cell-beside-picture";
-/** A picture as the widget finds one, with the link around it if it has one. */
-const IMAGE = /!\[[^\]]*\]\([^\s)"']+(?:\s+["'][^)]*["'])?\)/.source;
-const PICTURE = new RegExp(`\\[${IMAGE}\\]\\([^\\s()]*\\)|${IMAGE}`, "g");
+const CELL_IMAGE = "img.cm-atomic-table-cell-image";
+/** An address, with parentheses in it as long as they come in pairs. The
+ * widget stops at the first `)`, so what it took is the second choice. */
+const ADDRESS = /(?:[^\s()"']|\([^\s()]*\))+|[^\s)"']+/.source;
+/** A picture wherever the widget finds one, with its path. */
+const IMAGE = `!\\[[^\\]]*\\]\\((${ADDRESS})(?:\\s+["'][^)]*["'])?\\)`;
+const PICTURE = new RegExp(IMAGE, "g");
+/** A link around a picture, with what stands between its brackets. */
+const PICTURE_LINK = new RegExp(
+  `\\[((?:[^\\[\\]\\n]|${IMAGE})*)\\](?:\\((?:[^()\\n]|\\([^()\\n]*\\))*\\)|\\[[^\\]\\n]*\\])`,
+  "g",
+);
 const LINE_BREAK = /<br\s*\/?>/gi;
 
 /** Wrap what `range` holds of each text in it, and take its arrows along. */
@@ -35,8 +45,9 @@ function hide(source: HTMLElement, range: Range): void {
       texts.push(walker.currentNode as Text);
     }
   }
+  // An arrow comes last in its link, after the last text there is to hide.
   for (const arrow of source.querySelectorAll(".cm-atomic-link-icon")) {
-    if (range.intersectsNode(arrow)) {
+    if (arrow.previousSibling && range.intersectsNode(arrow.previousSibling)) {
       arrow.classList.add(PICTURE_CLASS);
     }
   }
@@ -74,20 +85,37 @@ function hasTextBeside(source: HTMLElement): boolean {
   return text.replace(LINE_BREAK, "").trim() !== "";
 }
 
+/** What stands for pictures in a cell's source: each one, and the brackets and
+ * the address of a link around one. */
+function picturesIn(raw: string): Array<{ from: number; to: number }> {
+  return [
+    ...matchesOutsideCode(raw, PICTURE).map(({ 0: written, index }) => ({
+      from: index,
+      to: index + written.length,
+    })),
+    ...matchesOutsideCode(raw, PICTURE_LINK).flatMap(
+      ({ 0: written, 1: inside, index }) =>
+        inside.search(PICTURE) < 0
+          ? []
+          : [
+              { from: index, to: index + 1 },
+              {
+                from: index + 1 + inside.length,
+                to: index + written.length,
+              },
+            ],
+    ),
+  ];
+}
+
 function drawCell(source: HTMLElement, raw: string): void {
   if (!source.querySelector(`.${PICTURE_CLASS}`)) {
     const parts = drawnParts(raw, source.textContent ?? "") ?? [];
-    const code = [...raw.matchAll(CODE_SPAN)];
-    // From the last one back, so that each cut leaves the rest in place.
-    for (const { 0: written, index } of [...raw.matchAll(PICTURE)].reverse()) {
+    for (const { from, to } of picturesIn(raw)) {
       const own = parts.filter(
-        ({ sourceFrom, sourceTo }) =>
-          sourceFrom < index + written.length && sourceTo > index,
+        ({ sourceFrom, sourceTo }) => sourceFrom < to && sourceTo > from,
       );
-      const inCode = code.some(
-        (match) => index > match.index && index < match.index + match[0].length,
-      );
-      if (own.length > 0 && !inCode) {
+      if (own.length > 0) {
         hide(
           source,
           rangeIn(source, own[0].drawnFrom, own[own.length - 1].drawnTo),
@@ -121,25 +149,36 @@ export function tablePictures(resolve: ResolveAssetSrc): Extension {
 
       draw = () => {
         const { contentDOM } = this.view;
-        for (const img of contentDOM.querySelectorAll<HTMLImageElement>(
-          "img.cm-atomic-table-cell-image",
-        )) {
-          if (!this.paths.has(img)) {
-            this.paths.set(img, img.getAttribute("src") ?? "");
-            this.address(img);
-          }
-        }
         for (const source of contentDOM.querySelectorAll<HTMLElement>(
           CELL_SOURCE,
         )) {
-          const { hasImage, raw } = source.parentElement?.dataset ?? {};
-          if (!hasImage) {
+          const cell = source.parentElement!;
+          if (!cell.dataset.hasImage) {
             source.classList.remove(BESIDE_CLASS);
-          } else if (!isTypedIn(source)) {
-            drawCell(source, raw ?? "");
+            continue;
+          }
+          const raw = cell.dataset.raw ?? "";
+          // The widget draws them in the order they are written.
+          const paths = [...raw.matchAll(PICTURE)].map(([, path]) => path);
+          cell
+            .querySelectorAll<HTMLImageElement>(CELL_IMAGE)
+            .forEach((img, index) => {
+              if (!this.paths.has(img)) {
+                this.paths.set(img, linkDestination(paths[index] ?? ""));
+                this.address(img);
+              }
+            });
+          if (!isTypedIn(source)) {
+            drawCell(source, raw);
           }
         }
       };
+
+      /** Before anything measures the rows, whose height this changes. The
+       * observer covers what the widget draws by itself. */
+      docViewUpdate() {
+        this.draw();
+      }
 
       address(img: HTMLImageElement) {
         const src = resolve(this.paths.get(img) ?? "", "markdown");
@@ -155,7 +194,7 @@ export function tablePictures(resolve: ResolveAssetSrc): Extension {
           )
         ) {
           for (const img of this.view.contentDOM.querySelectorAll<HTMLImageElement>(
-            "img.cm-atomic-table-cell-image",
+            CELL_IMAGE,
           )) {
             if (this.paths.has(img)) {
               this.address(img);

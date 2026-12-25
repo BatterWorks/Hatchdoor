@@ -7,6 +7,9 @@
 // changes nothing in a cell, so it cannot move the caret, cut a drawn link in
 // two or end up in what the cell is read back as. A browser without the API
 // shows the table with no marks.
+//
+// Stepping to a match scrolls to what is drawn for it too (`centreTableHit`,
+// #971).
 
 import type { Extension } from "@codemirror/state";
 import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
@@ -59,7 +62,7 @@ function linkTextFor(range: Range): Range | null {
 
 /** The cells of a row that draw what stands between two offsets of its line,
  * and what they draw for it, none of which may show. */
-function drawnAs(
+function rangesDrawnFor(
   line: string,
   tr: HTMLTableRowElement,
   from: number,
@@ -90,9 +93,12 @@ function drawnAs(
 /**
  * Bring a match in a drawn table to the middle of the pane (#971). The editor
  * takes a whole table for one place, so its own scrolling ends at the table's
- * edge. Does nothing for a match elsewhere.
+ * edge. Call it after asking for that. Does nothing for a match elsewhere.
  */
 export function centreTableHit(view: EditorView, hit: SearchHit): void {
+  // Asking for a place on screen has the editor do the scrolling it was asked
+  // for, which draws a table that was far away.
+  view.coordsAtPos(hit.from);
   const pane = paneOf(view);
   const row = drawnTables(view)
     .flatMap(({ rows }) => rows)
@@ -104,7 +110,7 @@ export function centreTableHit(view: EditorView, hit: SearchHit): void {
     return;
   }
   const { line, tr } = row;
-  const [cell] = drawnAs(
+  const [cell] = rangesDrawnFor(
     line.text,
     tr,
     hit.from - line.from,
@@ -221,7 +227,7 @@ export const tableSearchHits: Extension = ViewPlugin.fromClass(
       hits: Array<{ from: number; to: number; name: HitName }>,
     ) {
       for (const { from, to, name } of hits) {
-        for (const { ranges } of drawnAs(line, tr, from, to)) {
+        for (const { ranges } of rangesDrawnFor(line, tr, from, to)) {
           ranges.forEach((range) => this.mark(name, range));
         }
       }

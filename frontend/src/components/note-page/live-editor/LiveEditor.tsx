@@ -536,9 +536,6 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             selection: { anchor: view.state.doc.lineAt(hit.from).from },
             effects: EditorView.scrollIntoView(hit.from, { y: "center" }),
           });
-          // Asking for a place on screen has the editor scroll now, which
-          // draws a table that was far away.
-          view.coordsAtPos(hit.from);
           centreTableHit(view, hit);
         },
         place: () => viewRef.current && readPlace(viewRef.current),

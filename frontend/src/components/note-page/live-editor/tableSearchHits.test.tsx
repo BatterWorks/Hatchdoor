@@ -154,6 +154,7 @@ describe("a search match in a table cell of the live editor (#885)", () => {
       ["Quokka", "the animal"],
     ],
     ["a wikilink to a note", "[[Quokka Target]]", ["Quokka"]],
+    ["a word beside a picture", "a quokka ![x](pic.png)", ["quokka"]],
     ["a word after an escape", "\\*\\_ quokka", ["quokka"]],
     ["a word after two spaces", "a  b  quokka", ["quokka"]],
   ])("marks %s", async (_name, written, expected) => {

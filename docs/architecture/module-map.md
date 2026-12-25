@@ -6514,10 +6514,11 @@ places through `tableCells.ts` (`drawnTables`, `drawnParts`) and `tableLinks.ts`
 into the change to the lines it is about, reading the action from the menu's
 button, and lets a press on a link's text in a cell place the caret;
 `tablePictures.ts` hides a picture's Markdown in a cell so the text beside it
-shows, and gives the picture its address through `resolveAssetSrc`;
+shows, and gives the picture its address through `resolveAssetSrc`, again on
+`assetsResolved`;
 `scrollToHit` centres a match in a table by the row drawn for it
 (`centreTableHit` in `tableSearchHits.ts`);
-the first three read `focusState.ts`, so a blur
+`renderedBlocks.tsx`, `callouts.ts` and `highlightColours.ts` read `focusState.ts`, so a blur
 renders everything the way the inline preview does; #783: these layers and
 `imageWidgets.ts` read the note's tree through `focusState.ts`'s
 `treeSoFar`, which hands back what is parsed so far when the 50 ms parse

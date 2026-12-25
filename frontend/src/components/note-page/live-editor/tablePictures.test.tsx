@@ -76,6 +76,8 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     ["a\\*b ![](pic.png)", "a*b"],
     ["linked [![alt](pic.png)](https://a.example) here", "linked  here"],
     ["`![](pic.png)` as code", "`![](pic.png)` as code"],
+    ["[![a](pic.png) caption](https://a.example)", "caption"],
+    ["[site](https://a.example)![the alt](pic.png)", "site"],
   ])("shows the text of %s", async (written, expected) => {
     const { source } = await mount(written);
     expect(shown(source())).toBe(expected);
@@ -90,9 +92,36 @@ describe("a picture in a table cell of the live editor (#971)", () => {
     "**![](pic.png)**",
     "![](a.png)<br>![](b.png)",
     "[![alt](pic.png)](https://a.example)",
+    '[![alt](pic.png)](https://a.example "Title")',
+    "[![](pic.png)](https://a.example/Foo_(bar))",
+    "[![](pic.png)][ref]",
+    "![a](pic_(1).png)",
   ])("shows no Markdown for %s", async (written) => {
     const { source } = await mount(written);
     expect(hasText(source())).toBe(false);
+  });
+
+  it("leaves no link arrow behind, and keeps that of a link beside it", async () => {
+    const { source } = await mount(
+      "[site](https://a.example) ![the alt](https://a.example/pic.png)",
+    );
+    const arrows = source().querySelectorAll(".cm-atomic-link-icon");
+    expect(
+      [...arrows].map((arrow) =>
+        arrow.classList.contains("live-editor-cell-picture"),
+      ),
+    ).toEqual([false, true]);
+  });
+
+  it("finds a picture with parentheses or angle brackets in its path", async () => {
+    const { pictures } = await mount(
+      "![a](pic_(1).png) `![](code.png)` ![](<pic.png>)",
+    );
+    expect(pictures()).toEqual([
+      "/assets/pic_(1).png",
+      "/assets/code.png",
+      "/assets/pic.png",
+    ]);
   });
 
   it("draws the picture the note names", async () => {

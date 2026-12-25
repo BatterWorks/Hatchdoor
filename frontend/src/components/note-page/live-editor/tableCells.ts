@@ -455,8 +455,8 @@ export function drawnTables(view: EditorView): DrawnTable[] {
   return tables;
 }
 
-/** What the menu of a cell can do, by the words on its buttons. The place is
- * the row of the table and the column that come in or go. */
+/** What the menu of a cell can do, by the words on its buttons. `after` is how
+ * far past the cell's own row or column the one that comes in or goes is. */
 const MENU_ACTIONS: Record<
   string,
   { of: "row" | "column"; adds: boolean; after: number }
@@ -622,6 +622,7 @@ const widgetWrites = EditorState.transactionFilter.of((tr) => {
   const changes =
     (action && menuChange(doc, write.table, action, write.lines)) ??
     addedRow(doc, write.table, write.lines);
+  // What cannot be told apart is better written as the widget has it than lost.
   return changes ? { changes } : tr;
 });
 
