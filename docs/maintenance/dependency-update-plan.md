@@ -209,9 +209,16 @@ history ended the same. These did not:
   and sync. `shallow_grafts` in `src/git/note_history.rs` would then need to
   read SHA-256 commit IDs, or a shallow clone dates its notes wrongly.
 
-Moving to 0.22 waits for a decision on the older remotes (#865). Until then the
-1.9 series still gets fixes, and `cargo audit` does not report them, so check
-the libgit2 releases by hand.
+The maintainer decided on 2026-12-25 to stay on 0.21 for now (#865): older
+remotes keep syncing, and there is time for the first bugs in libgit2 2.0 to be
+found and fixed. #1012 asks the question again on 2027-02-01. Ask it sooner if
+Hatchdoor is exposed to a flaw that no `git2` 0.21 or `libgit2-sys` 0.18 release
+fixes, or when libgit2 2.1 comes out: libgit2 gives security fixes to its latest
+two minor versions only, so 1.9 stops getting them then.
+
+Until then, take each 1.9 security fix as a lockfile update of `libgit2-sys`
+0.18. `cargo audit` can miss these, as it did not name 1.9.8, so check the
+libgit2 and `libgit2-sys` releases by hand.
 
 **libgit2 1.9.8 (#863).** A security release, published on 2026-12-15. It came
 in through `libgit2-sys` 0.18.9, in the lockfile only. In every
