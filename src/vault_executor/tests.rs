@@ -1090,6 +1090,11 @@ impl EmbeddingTurnFixture {
     }
 }
 
+/// How long work that nothing holds back may take. Work that waits for a parked
+/// turn never finishes, so a long limit still catches it, and a busy machine
+/// is not mistaken for it (#975).
+const UNBLOCKED_WORK_LIMIT: Duration = Duration::from_secs(30);
+
 /// Meet one of the embedding pass's barriers from a blocking-pool thread. The
 /// pass runs under `spawn_blocking`, so meeting its barrier from the test's
 /// async context would park the runtime instead of the thread.
@@ -1237,13 +1242,10 @@ async fn a_foreground_mutation_waits_while_an_index_turn_is_still_reading() {
         blocked,
         "a foreground mutation must not start while an Index turn is still reading the Vault"
     );
-    tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        control.acquire_mutation(),
-    )
-    .await
-    .expect("the guard is free once the turn is over")
-    .expect("mutation acquisition succeeds");
+    tokio::time::timeout(UNBLOCKED_WORK_LIMIT, control.acquire_mutation())
+        .await
+        .expect("the guard is free once the turn is over")
+        .expect("mutation acquisition succeeds");
 }
 
 /// Issue #223, inverted. An Index turn used to hold this Vault's foreground
@@ -2588,8 +2590,13 @@ async fn a_vaults_git_work_waits_for_its_index_read_phase_but_not_its_embedding(
             .into_iter()
             .enumerate()
         {
-            let turn = tokio::time::timeout(std::time::Duration::from_secs(1), worker.next_turn())
-                .await
+            let admitted = tokio::time::timeout(UNBLOCKED_WORK_LIMIT, worker.next_turn()).await;
+            // The Index turn is let go before any panic, which would hang
+            // otherwise.
+            if admitted.is_err() && (!park_in_read_phase || position == 0) {
+                meet_barrier(&release).await;
+            }
+            let turn = admitted
                 .expect("the coordinator admits the Vault's Git work beside its Index turn")
                 .expect("Git-lane turn admitted");
             assert_eq!(turn.request().kind(), kind);
@@ -2622,29 +2629,27 @@ async fn a_vaults_git_work_waits_for_its_index_read_phase_but_not_its_embedding(
                 });
                 tokio::pin!(git_work);
 
-                let raced =
-                    tokio::time::timeout(std::time::Duration::from_millis(300), &mut git_work)
-                        .await;
                 if park_in_read_phase && position == 0 {
-                    let held = raced.is_err();
+                    let held =
+                        tokio::time::timeout(std::time::Duration::from_millis(300), &mut git_work)
+                            .await
+                            .is_err();
                     meet_barrier(&release).await;
                     assert!(
                         held,
                         "a commit must not touch notes the Index turn is reading"
                     );
-                    tokio::time::timeout(std::time::Duration::from_secs(5), &mut git_work)
+                    tokio::time::timeout(UNBLOCKED_WORK_LIMIT, &mut git_work)
                         .await
                         .expect("the commit proceeds once the read phase ends")
                 } else {
-                    let finished = raced.is_ok();
-                    if !finished && !park_in_read_phase {
+                    let finished = tokio::time::timeout(UNBLOCKED_WORK_LIMIT, &mut git_work).await;
+                    if finished.is_err() && !park_in_read_phase {
                         meet_barrier(&release).await;
                     }
-                    assert!(
-                        finished,
-                        "{kind:?} work must not wait out its own Vault's embedding pass"
-                    );
-                    raced.expect("finished")
+                    finished.unwrap_or_else(|_| {
+                        panic!("{kind:?} work must not wait out its own Vault's embedding pass")
+                    })
                 }
             };
             outcome
