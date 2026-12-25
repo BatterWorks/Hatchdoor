@@ -19,6 +19,7 @@ import { apiFetch } from "../../api/api";
 import { CONTEXTUAL_HELP, type ContextualHelp, helpLinkName } from "../help";
 import { HelpContext } from "../help/useHelp";
 import { LeaveGuardProvider } from "../../app/LeaveGuard";
+import { holdNoteDraft, saveNoteDraft } from "../../lib/writeDrafts";
 import { SettingsPage } from "./SettingsPage";
 
 function renderSettingsPage({ path = "/settings" } = {}) {
@@ -526,6 +527,29 @@ describe("SettingsPage", () => {
       await screen.findByRole("heading", { name: /Notes handling/ }),
     ).toBeVisible();
     expect(screen.queryByTestId("last-agent")).toBeNull();
+  });
+
+  // The page of a deleted note holds its text as it goes away, by when this
+  // one has read the list (#974).
+  it("lists a draft held after it opened", async () => {
+    mockPage();
+    renderSettingsPage();
+    await screen.findByRole("heading", { name: /Notes handling/ });
+    expect(screen.queryByRole("button", { name: /Unsaved drafts/ })).toBeNull();
+
+    act(() => {
+      saveNoteDraft("v", "Plan", {
+        vaultId: "v",
+        relativePath: "Plan",
+        content: "Typed after.",
+        baseContentHash: "h",
+        savedAt: 1,
+      });
+      holdNoteDraft("v", "Plan");
+    });
+    expect(
+      screen.getByRole("button", { name: /Unsaved drafts/ }),
+    ).toHaveTextContent("1");
   });
 
   it("surfaces a held draft under This server and withdraws once it is discarded", async () => {

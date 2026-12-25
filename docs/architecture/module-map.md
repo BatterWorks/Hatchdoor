@@ -6449,7 +6449,26 @@ autosave is resumed, so a save refused on one note does not leave the next
 unsaved. The editor going away commits its last text while the address already
 names the next note (#901). The draft writer's target therefore stays on the
 note left for as long as the page still holds it, and autosave's `noteId` moves
-only with the visit. `NotePage`'s
+only with the visit. A property's field is under the same rule (#974): React
+reports no blur for a field it removes, so `PropertyInput` commits a changed
+value from a layout effect's cleanup, and `NoteProperties` is keyed by the note
+key so that this runs in the render that changes the note. On `beforeunload`,
+`pagehide` and a hidden tab the page asks the open field for its value
+(`openFieldRef`), from listeners registered ahead of its own others and
+autosave's, since Chrome runs them in that order whatever their capture flag,
+and the field stays open; `onChange`'s `fieldOpen` says so, and the
+page then lets autosave's idle pause hold it, which its unload send picks up.
+The page puts a property edit over the editor's newest body, not over `note`'s.
+When the slug names no note, by a save or a read refused with `note_not_found`,
+`addressEmpty` asks the same `findNoteAtPath` lookup (#974): another slug gives the
+**Open it** notice, no note gives one that says so with no **Try again** and
+stops the clock's retries, and no answer keeps the generic notice, where Source
+says so and offers another look. The next revision that finds a note at the
+address sends text typed in place again, or clears Source's notice. Closing
+Source without saving leaves unsaved text typed in place, and its draft, alone. On leaving the
+page of a note that is gone, or when the refusal comes after leaving, its draft
+goes to the held-draft store; so does the draft of a note whose address
+another file took (`note_moved`) when no new address is known. `NotePage`'s
 `Vault` property row (`NoteProperties`'s `vaultName`, above) is a name only
 — it carries no condition slot, so #152's demo-mode amber clamp has nothing
 to touch there. `handleSave`'s catch and the live editor's `onUploadError`
@@ -6490,7 +6509,9 @@ opened, overall and per Vault.
 
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
 Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884),
-`NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901), `App.scope-note-restore.test.tsx` (the open
+`NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901),
+`NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
+typed just before leaving, and typing in a deleted note, #974), `App.scope-note-restore.test.tsx` (the open
 note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
 `wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
@@ -6646,7 +6667,7 @@ rerenders, pending text retains its base hash, `hasUnsaved()` reports pending
 or refused text synchronously, and `onSaved(result, content, sentAgainst)`
 names the exact text confirmed and the hash it was written against (#695); Saved is withheld while newer typing is pending, and unsaved
 text holds a browser `beforeunload` warning), and attachment acceptance and insertion (#558: `attachmentRejection` takes the upload limit, `null` for unknown, and both editors call `attachmentRejectionAtCurrentLimit`, which checks the extension first and then holds the file to the limit `writeApi.ts`'s `fetchAttachmentMaxBytes` reads). `lib/writeDrafts.ts`'s `HeldDraft`/`listHeldDrafts`/
-`discardHeldDraft`/`collectLegacyHeldDrafts` (#151) are the recovery model
+`discardHeldDraft`/`collectLegacyHeldDrafts` (#151), with `onDraftHeld` (#974) for a page that must hear of one held while it is open, are the recovery model
 for drafts that predate Vault qualification, consumed by Settings'
 `UnsavedDrafts.tsx`; `saveNoteDraft` also copies a displaced draft based on another hash into the
 held store before replacing it (#628), refusing the new draft write if the
@@ -6677,7 +6698,8 @@ expectedRelativePath }`: `keepalive` (#330) for the unload send, and
 page opened, which the server checks against the file the slug names now;
 its `note_moved` refusal is thrown as `NoteMovedError` (`isNoteMovedError`),
 never as `ConflictError`, so neither autosave nor source mode offers the other
-note's text as the version on disk. Note drafts (`lib/writeDrafts.ts`) are
+note's text as the version on disk. `isNoteNotFoundError` (#974) reads
+`note_not_found` off a refused write or a `ReadFailure`; `NotePage` consumes it. Note drafts (`lib/writeDrafts.ts`) are
 keyed by Vault and Vault-relative path under `hatchdoor:draft:note-path:`
 (#627), and `NoteDraft` carries `relativePath` in place of `slug`; every
 slug-keyed draft under `hatchdoor:draft:note:`, pre-#137 or Vault-qualified, is
@@ -7144,7 +7166,8 @@ on a route demo visitors can otherwise reach.
 `UnsavedDrafts.tsx` (#151) is a second "This server" nav entry while
 `lib/writeDrafts.ts`'s `listHeldDrafts()` returns any held draft. It covers
 legacy slug-keyed drafts, drafts held when a note's address changes hands
-(#627), and older-base edits displaced by newer typing (#628). Each row
+(#627) or its note is deleted (#974, heard through `onDraftHeld` when the page is
+already open), and older-base edits displaced by newer typing (#628). Each row
 independently offers Restore or Discard and a destination picker, pre-filled
 only when exactly one Vault can accept writes. A path-held draft resolves
 its exact path through `findNoteAtPath`; a legacy draft is checked by slug.

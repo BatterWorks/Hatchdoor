@@ -108,6 +108,18 @@ export function isNoteMovedError(error: unknown): boolean {
   );
 }
 
+export const NOTE_NOT_FOUND_CODE = "note_not_found";
+
+/** The slug names no note: it was deleted, or it answers at another address
+ * now (#974). True of a refused read as well, whose error carries the same
+ * code. */
+export function isNoteNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string | null }).code === NOTE_NOT_FOUND_CODE
+  );
+}
+
 function statusFallbackText(res: Response): string {
   if (res.statusText.trim()) {
     return res.statusText.trim();
