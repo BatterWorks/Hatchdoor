@@ -21,6 +21,8 @@ pub(crate) struct ContentLine<'a> {
     /// fences included. Text indented too far to begin a block keeps that
     /// indentation.
     pub(crate) prose: Option<usize>,
+    /// Whether the line carries on the paragraph the line above is part of.
+    pub(crate) carries_on: bool,
     /// Whether the line belongs to the frontmatter block, which is YAML.
     pub(crate) in_properties: bool,
 }
@@ -49,6 +51,7 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
             blocks.read(&text[mark..]).map(|at| at + mark)
         };
         ContentLine {
+            carries_on: !in_properties && blocks.carried_on,
             offset,
             text,
             ending: &raw[text.len()..],
@@ -137,6 +140,8 @@ struct Blocks {
     /// Whether the next line can carry a paragraph on. Such a line is text
     /// however far it is indented.
     paragraph: bool,
+    /// Whether the last line did carry one on.
+    carried_on: bool,
     /// Whether the last line was one of an indented code block.
     indented_code: bool,
 }
@@ -144,6 +149,7 @@ struct Blocks {
 impl Blocks {
     /// Take in the next line, and answer [`ContentLine::prose`] for it.
     fn read(&mut self, line: &str) -> Option<usize> {
+        self.carried_on = false;
         let mut cursor = Cursor::new(line);
         let mut inside = self
             .containers
@@ -183,6 +189,7 @@ impl Blocks {
             let carries_on = self.paragraph && !opened_here;
             if indent >= 4 {
                 if carries_on {
+                    self.carried_on = true;
                     return Some(cursor.at);
                 }
                 self.containers.truncate(inside);
@@ -213,6 +220,7 @@ impl Blocks {
                 self.containers.truncate(inside);
             }
             self.paragraph = !ends_paragraph;
+            self.carried_on = carries_on && !ends_paragraph;
             return Some(text_at);
         }
     }

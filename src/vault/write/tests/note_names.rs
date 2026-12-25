@@ -274,3 +274,70 @@ fn a_link_inside_a_longer_property_leaves_the_block_readable() {
     relocate(root, "Named.md", "it's.md");
     crate::cache::parse::parse_frontmatter_metadata(&read(root, "Ref.md")).expect("YAML");
 }
+
+/// Links that need the whole paragraph, or the note's definitions, to be told
+/// from text (#997).
+#[test]
+fn a_rename_follows_a_link_wherever_the_page_draws_one() {
+    for (before, after) in [
+        ("[1][x](Named.md)\n", "[1][x](New.md)\n"),
+        ("[a [x](Named.md)](Ref.md)\n", "[a [x](New.md)](Ref.md)\n"),
+        (
+            "> - see [the long\r\n>   name](Named.md#Top \"t\")\r\n",
+            "> - see [the long\r\n>   name](New.md#Top \"t\")\r\n",
+        ),
+        (
+            "[a][x]\n\n[x]:\n  <Named.md>\n",
+            "[a][x]\n\n[x]:\n  <New.md>\n",
+        ),
+        (
+            "[[1](Named.md)] and [[Named]]\n",
+            "[[1](New.md)] and [[New]]\n",
+        ),
+        (
+            "---\nup: \"[1][x](Named.md)\"\n---\n\n[x]: Ref.md\n",
+            "---\nup: \"[1][x](New.md)\"\n---\n\n[x]: Ref.md\n",
+        ),
+    ] {
+        let tmp = vault(&[("Named.md", "x\n"), ("Ref.md", before)]);
+        let root = tmp.path();
+        assert_eq!(linked_from(root, "Ref.md"), ["Named"], "{before}");
+        relocate(root, "Named.md", "New.md");
+        assert_eq!(read(root, "Ref.md"), after);
+        assert_eq!(linked_from(root, "Ref.md"), ["New"], "{before}");
+    }
+}
+
+/// `[1][x](..)` is a reference link where the note defines `x`, and `[1]` in
+/// front of a `[` is no link of its own (#997).
+#[test]
+fn a_wikilink_behind_a_bracket_leads_to_its_note_as_a_markdown_link() {
+    for (before, after, links) in [
+        (
+            "[1][[Named]]\n",
+            "[1][C\\# tips](C%23%20tips.md)\n",
+            &["C# tips"][..],
+        ),
+        (
+            "[1][[Named|x]]\n\n[x]: Up.md\n",
+            "[1] [x](C%23%20tips.md)\n\n[x]: Up.md\n",
+            &["C# tips"],
+        ),
+        (
+            "[1][[Named]]\n\n[1]: Up.md\n",
+            "[1] [C\\# tips](C%23%20tips.md)\n\n[1]: Up.md\n",
+            &["C# tips", "Up"],
+        ),
+        (
+            "[[Up]][[Named|x]]\n\n[x]: Up.md\n",
+            "[[Up]][x](C%23%20tips.md)\n\n[x]: Up.md\n",
+            &["C# tips", "Up"],
+        ),
+    ] {
+        let tmp = vault(&[("Named.md", "x\n"), ("Up.md", "x\n"), ("Ref.md", before)]);
+        let root = tmp.path();
+        relocate(root, "Named.md", "C# tips.md");
+        assert_eq!(read(root, "Ref.md"), after);
+        assert_eq!(linked_from(root, "Ref.md"), links, "{before}");
+    }
+}

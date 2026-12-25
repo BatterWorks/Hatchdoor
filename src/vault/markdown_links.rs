@@ -5,13 +5,17 @@
 //! write layer, so what counts as a note link and what a rename is willing to
 //! edit cannot drift apart. The rewriter of links to files has a looser scan of
 //! its own and shares the destination parser (`inline_destination`,
-//! `definition_destination`). `frontend/src/components/note-page/markdownLinks.ts` carries
-//! the same recognition for the renderer; the two have to change together. They
-//! differ where only a full parser can tell: a definition's line right under a
-//! paragraph, and a link in math, in HTML or in inline code that runs over a line
-//! end, are text on the page, which shows them as written, and are followed here.
+//! `definition_destination`). The web app takes its links from the parser it
+//! draws the page with (`frontend/src/components/note-page/noteTree.ts`), and
+//! both sides are held to one list of cases, `markdownLinks.cases.json` beside it.
+//!
+//! They still differ in a few places. A definition's line right under a
+//! paragraph, and a link in math, in HTML, over two table cells or in inline code
+//! that runs over a line end, are text on the page and are followed here. A link
+//! behind a lone backtick is a link on the page and code here (`skip_code_span`).
 
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::cache::prose::{content_lines, frontmatter_length};
@@ -47,110 +51,336 @@ pub(crate) enum MarkdownLink {
     Image { destination: LinkDestination },
 }
 
-/// Every Markdown link in `content` outside code blocks and inline code spans,
-/// in document order. Wikilinks are skipped, and of image syntax only the
-/// inline `![t](p)` form is recorded, as [`MarkdownLink::Image`]. A definition
-/// can sit in a quote, a callout or a list item (#970).
+/// Every Markdown link in `content` outside code blocks and inline code spans.
+/// Wikilinks are skipped, and of image syntax only the inline `![t](p)` form is
+/// recorded, as [`MarkdownLink::Image`]. A definition can sit in a quote, a
+/// callout or a list item (#970), and a link can run over a line end (#997).
+///
+/// Whether `[1][x](Note.md)` holds a link to the note depends on a definition of
+/// `x` that can stand anywhere, so the definitions are read first.
 pub(crate) fn scan_markdown_links(content: &str) -> Vec<MarkdownLink> {
+    let (paragraphs, defined) = read_paragraphs(content);
+    // No definition of the page reaches the properties.
+    let none = Defined::default();
     let mut links = Vec::new();
-    for line in content_lines(content) {
-        let Some(inner) = line.prose else {
-            continue;
+    for paragraph in paragraphs {
+        let defined = if paragraph.in_properties {
+            &none
+        } else {
+            &defined
         };
-        if let Some((label, destination)) = parse_definition(&line.text.as_bytes()[inner..]) {
-            let start = line.offset + inner;
-            links.push(MarkdownLink::Definition {
-                label,
-                destination: LinkDestination {
-                    span: destination.span.start + start..destination.span.end + start,
-                    angle: destination.angle,
-                },
-            });
-            continue;
-        }
-        scan_inline(line.text, line.offset, &mut links);
+        paragraph.scan(defined, &mut links);
     }
     links
 }
 
-fn scan_inline(line: &str, offset: usize, links: &mut Vec<MarkdownLink>) {
-    let bytes = line.as_bytes();
-    let shift = |range: Range<usize>| range.start + offset..range.end + offset;
-    let mut idx = 0usize;
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b'\\' => idx += 2,
-            b'`' => idx = skip_code_span(bytes, idx),
-            b'[' if bytes.get(idx + 1) == Some(&b'[') => {
-                // A wikilink. Its own reader handles it; nothing inside it is a
-                // Markdown link.
-                idx = find_from(bytes, idx + 2, b"]]").map_or(idx + 2, |end| end + 2);
+/// The paragraphs of `content` that can hold a link, and what the note defines.
+fn read_paragraphs(content: &str) -> (Vec<Paragraph>, Defined) {
+    let mut paragraphs: Vec<Paragraph> = Vec::new();
+    let mut defined = Defined::default();
+    for line in content_lines(content) {
+        let Some(inner) = line.prose else {
+            continue;
+        };
+        defined.read_footnote_marks(&line.text[..inner]);
+        let text = &line.text[inner..];
+        if text.is_empty() {
+            continue;
+        }
+        if !line.carries_on || paragraphs.is_empty() {
+            paragraphs.push(Paragraph {
+                in_properties: line.in_properties,
+                ..Paragraph::default()
+            });
+        }
+        if let Some(paragraph) = paragraphs.last_mut() {
+            paragraph.push_line(line.offset + inner, text);
+        }
+    }
+    paragraphs.retain(|paragraph| paragraph.text.contains(']'));
+    for paragraph in &mut paragraphs {
+        paragraph.take_definitions(&mut defined);
+    }
+    (paragraphs, defined)
+}
+
+/// The labels that make `[text][label]` a link and `[^label]` a footnote. The
+/// two kinds never meet, since no link label begins with a `^`.
+#[derive(Default)]
+struct Defined {
+    links: HashSet<String>,
+    footnotes: HashSet<String>,
+}
+
+impl Defined {
+    /// Note the footnotes that begin in `marks`, what a line has before its text.
+    fn read_footnote_marks(&mut self, marks: &str) {
+        for mark in marks.split("[^").skip(1) {
+            if let Some((label, _)) = mark.split_once("]:") {
+                self.footnotes.insert(normalize_label(label));
             }
-            b'[' => {
-                let is_image = idx > 0 && bytes[idx - 1] == b'!';
-                let Some(close) = matching_bracket(bytes, idx) else {
-                    idx += 1;
-                    continue;
-                };
-                let text = idx + 1..close;
-                // `[^1]` is a footnote, never a link.
-                if bytes.get(idx + 1) == Some(&b'^') {
-                    idx = close + 1;
-                    continue;
-                }
-                if bytes.get(close + 1) == Some(&b'(')
-                    && let Some((destination, end)) = parse_inline_destination(bytes, close + 1)
-                {
-                    let destination = LinkDestination {
-                        span: shift(destination.span),
-                        angle: destination.angle,
-                    };
-                    links.push(if is_image {
-                        MarkdownLink::Image { destination }
-                    } else {
-                        MarkdownLink::Inline { destination }
-                    });
-                    idx = end;
-                    continue;
-                }
-                if bytes.get(close + 1) == Some(&b'[')
-                    && let Some(label_close) = find_from(bytes, close + 2, b"]")
-                {
-                    let label = if label_close == close + 2 {
-                        &line[text.clone()]
-                    } else {
-                        &line[close + 2..label_close]
-                    };
-                    if !is_image {
-                        links.push(MarkdownLink::Reference {
-                            label: normalize_label(label),
-                        });
-                    }
-                    idx = label_close + 1;
-                    continue;
-                }
-                // A shortcut reference. Brackets that turn out not to be one
-                // are plain text, and a real link may sit inside them, so the
-                // scan carries on from just past the opening bracket.
-                if !is_image {
-                    links.push(MarkdownLink::Reference {
-                        label: normalize_label(&line[text]),
-                    });
-                }
-                idx += 1;
-            }
-            _ => idx += 1,
         }
     }
 }
 
-/// Past the code span opening at `start`. A run nothing closes makes the rest
-/// of the line code, the rule `cache::parse` applies to wikilinks, so the two
-/// link forms agree about what is prose (ADR-28).
+/// The lines of one paragraph, without the marks of the quotes and list items it
+/// sits in.
+#[derive(Default)]
+struct Paragraph {
+    text: String,
+    /// Where each line begins, in `text` and in the note.
+    lines: Vec<(usize, usize)>,
+    in_properties: bool,
+    /// The definitions it opens with, and where its text begins behind them.
+    definitions: Vec<MarkdownLink>,
+    body_at: usize,
+}
+
+impl Paragraph {
+    fn push_line(&mut self, offset: usize, line: &str) {
+        if !self.lines.is_empty() {
+            self.text.push('\n');
+        }
+        self.lines.push((self.text.len(), offset));
+        self.text.push_str(line);
+    }
+
+    /// `destination`, found in `text`, as it lies in the note. No destination
+    /// runs over a line end.
+    fn in_note(&self, destination: LinkDestination) -> LinkDestination {
+        let LinkDestination { span, angle } = destination;
+        let after = self.lines.partition_point(|&(at, _)| at <= span.start);
+        let (at, offset) = self.lines[after - 1];
+        LinkDestination {
+            span: span.start - at + offset..span.end - at + offset,
+            angle,
+        }
+    }
+
+    /// A definition cannot stand under other text, so those of the page are the
+    /// ones a paragraph opens with.
+    fn take_definitions(&mut self, defined: &mut Defined) {
+        if self.in_properties {
+            return;
+        }
+        while let Some((label, destination, end)) =
+            parse_definition(self.text.as_bytes(), self.body_at)
+        {
+            defined.links.insert(label.clone());
+            let destination = self.in_note(destination);
+            self.definitions
+                .push(MarkdownLink::Definition { label, destination });
+            self.body_at = (end + 1).min(self.text.len());
+        }
+    }
+
+    fn scan(mut self, defined: &Defined, links: &mut Vec<MarkdownLink>) {
+        links.append(&mut self.definitions);
+        // The line of a definition further down is text on the page, but its link
+        // is still followed where nothing else defines the label.
+        let mut from = self.body_at;
+        for (index, &(at, _)) in self.lines.iter().enumerate() {
+            if at < self.body_at {
+                continue;
+            }
+            let end = self
+                .lines
+                .get(index + 1)
+                .map_or(self.text.len(), |&(next, _)| next - 1);
+            let line = &self.text.as_bytes()[at..end];
+            let Some((label, LinkDestination { span, angle }, _)) = parse_definition(line, 0)
+                .filter(|(label, destination, end)| {
+                    *end == line.len()
+                        && !defined.links.contains(label)
+                        && names_a_note(&self.text[at..][destination.span.clone()])
+                })
+            else {
+                continue;
+            };
+            self.scan_inline(from..at, defined, links);
+            let destination = self.in_note(LinkDestination {
+                span: span.start + at..span.end + at,
+                angle,
+            });
+            links.push(MarkdownLink::Definition { label, destination });
+            from = end;
+        }
+        self.scan_inline(from..self.text.len(), defined, links);
+    }
+
+    /// The links in `range`, read as CommonMark reads brackets: a `]` closes the
+    /// nearest `[`, and what follows it decides whether the two are a link. The
+    /// text of a link can hold no other link, so the inner one is the link.
+    fn scan_inline(&self, range: Range<usize>, defined: &Defined, links: &mut Vec<MarkdownLink>) {
+        let text = &self.text[..range.end];
+        let bytes = text.as_bytes();
+        let mut openers: Vec<Opener> = Vec::new();
+        // How many of the openers a link has been found in.
+        let mut spent = 0usize;
+        // The first `]` or line end past the last `[[` looked at.
+        let mut stop = 0usize;
+        let mut idx = range.start;
+        while idx < bytes.len() {
+            match bytes[idx] {
+                b'\\' => idx += 2,
+                b'`' => idx = skip_code_span(bytes, idx),
+                // A wikilink has its own reader; nothing inside it is a Markdown
+                // link.
+                b'[' => {
+                    idx = wikilink_end(bytes, idx, &mut stop).unwrap_or_else(|| {
+                        openers.push(Opener::new(idx, false, links));
+                        idx + 1
+                    });
+                }
+                b'!' if bytes.get(idx + 1) == Some(&b'[') => {
+                    idx = wikilink_end(bytes, idx + 1, &mut stop).unwrap_or_else(|| {
+                        openers.push(Opener::new(idx + 1, true, links));
+                        idx + 2
+                    });
+                }
+                b']' => {
+                    idx += 1;
+                    let Some(opener) = openers.pop() else {
+                        continue;
+                    };
+                    let was_spent = openers.len() < spent;
+                    spent = spent.min(openers.len());
+                    if was_spent && !opener.image {
+                        continue;
+                    }
+                    let inside = &text[opener.at + 1..idx - 1];
+                    if !opener.image
+                        && inside.strip_prefix('^').is_some_and(|label| {
+                            is_label(label) && defined.footnotes.contains(&normalize_label(label))
+                        })
+                    {
+                        continue;
+                    }
+                    let (link, end) = if bytes.get(idx) == Some(&b'(')
+                        && let Some((destination, end)) = parse_inline_destination(bytes, idx)
+                    {
+                        let destination = self.in_note(destination);
+                        let link = if opener.image {
+                            MarkdownLink::Image { destination }
+                        } else {
+                            MarkdownLink::Inline { destination }
+                        };
+                        (Some(link), end)
+                    } else {
+                        let (label, end) = match label_end(bytes, idx) {
+                            Some(end) if end == idx + 1 => (inside, end + 1),
+                            Some(end) => (&text[idx + 1..end], end + 1),
+                            // The page reads no `[x]` right before a stray `[`.
+                            None if bytes.get(idx) == Some(&b'[')
+                                && wikilink_end(bytes, idx, &mut stop).is_none() =>
+                            {
+                                continue;
+                            }
+                            None => (inside, idx),
+                        };
+                        if !is_label(label) {
+                            continue;
+                        }
+                        let label = normalize_label(label);
+                        if !defined.links.contains(&label) {
+                            // Text, and what follows is read on its own. A label
+                            // that only a line under other text defines is
+                            // recorded all the same.
+                            if !opener.image && (end == idx || end == idx + 2) {
+                                links.push(MarkdownLink::Reference { label });
+                            }
+                            continue;
+                        }
+                        let link = (!opener.image).then_some(MarkdownLink::Reference { label });
+                        (link, end)
+                    };
+                    if opener.image {
+                        // Links in a picture's text are not drawn.
+                        links.truncate(opener.links_before);
+                    } else {
+                        spent = openers.len();
+                    }
+                    links.extend(link);
+                    idx = end;
+                }
+                _ => idx += 1,
+            }
+        }
+    }
+}
+
+/// Whether the line of a definition under other text is worth following:
+/// `[later]: [plan](Plan.md)` there holds a link of its own instead.
+fn names_a_note(destination: &str) -> bool {
+    !destination.contains("](") && note_link_target(destination).is_some()
+}
+
+/// Past the wikilink that opens at `open`, if one does. As on the page, its name
+/// holds no `]`, so `[[1](Note.md)]` is a link between brackets (#997). `stop`
+/// remembers the first `]` or line end past the last place asked about.
+fn wikilink_end(bytes: &[u8], open: usize, stop: &mut usize) -> Option<usize> {
+    let name = open + 2;
+    if !bytes[open..].starts_with(b"[[") {
+        return None;
+    }
+    if *stop < name {
+        *stop = bytes[name..]
+            .iter()
+            .position(|byte| matches!(byte, b']' | b'\n'))
+            .map_or(bytes.len(), |at| name + at);
+    }
+    (*stop > name && bytes[*stop..].starts_with(b"]]")).then_some(*stop + 2)
+}
+
+/// A `[` that nothing has closed yet.
+struct Opener {
+    at: usize,
+    /// It opens a picture, `![`.
+    image: bool,
+    links_before: usize,
+}
+
+impl Opener {
+    fn new(at: usize, image: bool, links: &[MarkdownLink]) -> Self {
+        Self {
+            at,
+            image,
+            links_before: links.len(),
+        }
+    }
+}
+
+/// CommonMark's limit of 999 characters for a label, in bytes.
+const MAX_LABEL_BYTES: usize = 999 * 4;
+
+fn is_label(text: &str) -> bool {
+    text.len() <= MAX_LABEL_BYTES
+}
+
+/// Where the label that opens at `open` ends, when a `[label]` or `[]` is there.
+fn label_end(bytes: &[u8], open: usize) -> Option<usize> {
+    if bytes.get(open) != Some(&b'[') {
+        return None;
+    }
+    let mut idx = open + 1;
+    while idx < bytes.len() {
+        match bytes[idx] {
+            b'\\' => idx += 2,
+            b'[' => return None,
+            b']' => return Some(idx),
+            _ => idx += 1,
+        }
+    }
+    None
+}
+
+/// Past the code span opening at `start`. A run nothing closes on its line makes
+/// the rest of the line code, the rule `cache::parse` applies to wikilinks, so
+/// the two link forms agree about what is prose (ADR-28).
 fn skip_code_span(bytes: &[u8], start: usize) -> usize {
     let run = backtick_run(bytes, start);
     let mut idx = start + run;
-    while idx < bytes.len() {
+    while idx < bytes.len() && bytes[idx] != b'\n' {
         if bytes[idx] == b'`' {
             let close = backtick_run(bytes, idx);
             if close == run {
@@ -161,74 +391,36 @@ fn skip_code_span(bytes: &[u8], start: usize) -> usize {
             idx += 1;
         }
     }
-    bytes.len()
+    idx
 }
 
 fn backtick_run(bytes: &[u8], start: usize) -> usize {
     bytes[start..].iter().take_while(|&&b| b == b'`').count()
 }
 
-fn find_from(bytes: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
-    if start > bytes.len() {
-        return None;
-    }
-    bytes[start..]
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|position| position + start)
-}
-
-/// The `]` closing the `[` at `open`, honouring nesting, escapes and code
-/// spans, which bind tighter than link brackets.
-fn matching_bracket(bytes: &[u8], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut idx = open;
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b'\\' => {
-                idx += 2;
-                continue;
-            }
-            b'`' => {
-                idx = skip_code_span(bytes, idx);
-                continue;
-            }
-            b'[' => depth += 1,
-            b']' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(idx);
-                }
-            }
-            _ => {}
-        }
-        idx += 1;
-    }
-    None
-}
-
 /// Parse `(destination "title")` starting at the `(` at `open`, returning the
 /// destination and the index just past the closing `)`.
 fn parse_inline_destination(bytes: &[u8], open: usize) -> Option<(LinkDestination, usize)> {
-    let mut idx = skip_spaces(bytes, open + 1);
-    let (destination, after) = parse_destination(bytes, idx, true)?;
-    idx = skip_spaces(bytes, after);
+    let start = skip_white(bytes, open + 1);
+    let (destination, after) = parse_destination(bytes, start)?;
+    let mut idx = skip_white(bytes, after);
     if idx > after {
-        idx = skip_title(bytes, idx)?;
-        idx = skip_spaces(bytes, idx);
+        idx = skip_white(bytes, skip_title(bytes, idx)?);
     }
     (bytes.get(idx) == Some(&b')')).then_some((destination, idx + 1))
 }
 
+const MAX_PARENTHESES: usize = 32;
+
 /// A destination at `start`: `<...>` on one line, or a run with no spaces or
-/// control characters and balanced parentheses. `inline` stops the plain form
-/// at an unbalanced `)`, which closes an inline link.
-fn parse_destination(bytes: &[u8], start: usize, inline: bool) -> Option<(LinkDestination, usize)> {
+/// control characters and balanced parentheses, which nest [`MAX_PARENTHESES`]
+/// deep at most, as in the page's parser. A `)` more closes an inline link.
+fn parse_destination(bytes: &[u8], start: usize) -> Option<(LinkDestination, usize)> {
     if bytes.get(start) == Some(&b'<') {
         let mut idx = start + 1;
         while idx < bytes.len() {
             match bytes[idx] {
-                b'\\' => idx += 2,
+                b'\\' if bytes.get(idx + 1) != Some(&b'\n') => idx += 2,
                 b'>' => {
                     return Some((
                         LinkDestination {
@@ -238,7 +430,7 @@ fn parse_destination(bytes: &[u8], start: usize, inline: bool) -> Option<(LinkDe
                         idx + 1,
                     ));
                 }
-                b'<' => return None,
+                b'<' | b'\n' => return None,
                 _ => idx += 1,
             }
         }
@@ -248,19 +440,23 @@ fn parse_destination(bytes: &[u8], start: usize, inline: bool) -> Option<(LinkDe
     let mut depth = 0usize;
     while idx < bytes.len() {
         match bytes[idx] {
-            b'\\' if idx + 1 < bytes.len() => idx += 2,
+            b'\\' if bytes.get(idx + 1).is_some_and(|&next| next != b'\n') => idx += 2,
             byte if byte <= b' ' || byte == 0x7f => break,
+            b'(' if depth == MAX_PARENTHESES => return None,
             b'(' => {
                 depth += 1;
                 idx += 1;
             }
-            b')' if inline && depth == 0 => break,
+            b')' if depth == 0 => break,
             b')' => {
-                depth = depth.saturating_sub(1);
+                depth -= 1;
                 idx += 1;
             }
             _ => idx += 1,
         }
+    }
+    if depth > 0 {
+        return None;
     }
     Some((
         LinkDestination {
@@ -284,6 +480,7 @@ fn skip_title(bytes: &[u8], start: usize) -> Option<usize> {
         match bytes[idx] {
             b'\\' => idx += 2,
             byte if byte == close => return Some(idx + 1),
+            b'(' if close == b')' => return None,
             _ => idx += 1,
         }
     }
@@ -298,46 +495,65 @@ fn skip_spaces(bytes: &[u8], start: usize) -> usize {
     idx
 }
 
-/// `[label]: destination "title"`, indented at most three spaces, with nothing
-/// else on the line.
-fn parse_definition(bytes: &[u8]) -> Option<(String, LinkDestination)> {
-    let indent = bytes.iter().take_while(|&&b| b == b' ').count();
-    if indent > 3 || bytes.get(indent) != Some(&b'[') || bytes.get(indent + 1) == Some(&b'^') {
+/// Past white space with a line end in it too. A paragraph holds no blank line,
+/// so there is one at most.
+fn skip_white(bytes: &[u8], start: usize) -> usize {
+    let mut idx = start;
+    while matches!(bytes.get(idx), Some(b' ' | b'\t' | b'\n')) {
+        idx += 1;
+    }
+    idx
+}
+
+/// `[label]: destination "title"` on the line that begins at `start`, indented
+/// at most three spaces, with nothing else beside it. Each part can stand on the
+/// next line. Returns the label, the destination and where its last line ends.
+fn parse_definition(bytes: &[u8], start: usize) -> Option<(String, LinkDestination, usize)> {
+    let open = start
+        + bytes
+            .get(start..)?
+            .iter()
+            .take_while(|&&b| b == b' ')
+            .count();
+    if open - start > 3 || bytes.get(open + 1) == Some(&b'^') {
         return None;
     }
-    let mut idx = indent + 1;
-    while idx < bytes.len() {
-        match bytes[idx] {
-            b'\\' => idx += 2,
-            b'[' => return None,
-            b']' => break,
-            _ => idx += 1,
-        }
-    }
-    let label = std::str::from_utf8(bytes.get(indent + 1..idx)?).ok()?;
-    if label.trim().is_empty() || bytes.get(idx + 1) != Some(&b':') {
+    let close = label_end(bytes, open)?;
+    let label = std::str::from_utf8(&bytes[open + 1..close]).ok()?;
+    if label.trim().is_empty() || !is_label(label) || bytes.get(close + 1) != Some(&b':') {
         return None;
     }
-    let start = skip_spaces(bytes, idx + 2);
-    let (destination, after) = parse_destination(bytes, start, false)?;
+    let (destination, after) = parse_destination(bytes, skip_white(bytes, close + 2))?;
     if destination.span.is_empty() && !destination.angle {
         return None;
     }
-    let mut idx = skip_spaces(bytes, after);
-    if idx > after {
-        idx = skip_title(bytes, idx)?;
-        idx = skip_spaces(bytes, idx);
-    }
-    (idx == bytes.len()).then(|| (normalize_label(label), destination))
+    let line_end = |at: usize| {
+        let at = skip_spaces(bytes, at);
+        matches!(bytes.get(at), None | Some(b'\n')).then_some(at)
+    };
+    let title = skip_white(bytes, after);
+    let end = if title > after
+        && let Some(past) = skip_title(bytes, title)
+        && past > title
+        && let Some(end) = line_end(past)
+    {
+        end
+    } else {
+        // What stands on the next line is no title, but text of its own.
+        line_end(after)?
+    };
+    Some((normalize_label(label), destination, end))
 }
 
-/// Reference labels match case-insensitively with runs of whitespace folded.
+/// Reference labels match case-insensitively with runs of white space folded.
+/// Both cases are folded, as CommonMark has it: `ẞ` is `SS`.
 fn normalize_label(label: &str) -> String {
     label
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+        .to_uppercase()
 }
 
 /// A destination that names a note: its path, decoded, and how many bytes of
@@ -593,7 +809,7 @@ pub(crate) fn note_dir(relative_without_ext: &str) -> &str {
 pub(crate) fn note_link_destinations(content: &str) -> Vec<&str> {
     let links = scan_markdown_links(content);
     let definitions = first_definitions(&links);
-    let mut used_labels = std::collections::HashSet::new();
+    let mut used_labels = HashSet::new();
     let mut destinations = Vec::new();
     for link in &links {
         match link {
@@ -642,6 +858,17 @@ fn first_definitions(links: &[MarkdownLink]) -> HashMap<&str, &LinkDestination> 
         }
     }
     definitions
+}
+
+/// Answers whether `content` defines a label, which is what makes `[1][label]` a
+/// reference link. The note is read at the first question.
+pub(crate) fn label_lookup(content: &str) -> impl Fn(&str) -> bool + '_ {
+    let labels = OnceCell::new();
+    move |label| {
+        labels
+            .get_or_init(|| read_paragraphs(content).1.links)
+            .contains(&normalize_label(label))
+    }
 }
 
 /// What a rewriter wants done with one note link.
@@ -713,14 +940,14 @@ pub(crate) fn rewrite_note_links(
 /// checked, so a title in a form only some renderers know does no harm.
 pub(crate) fn inline_destination(line: &str, start: usize) -> Option<LinkDestination> {
     let bytes = line.as_bytes();
-    let (destination, after) = parse_destination(bytes, skip_spaces(bytes, start), true)?;
+    let (destination, after) = parse_destination(bytes, skip_spaces(bytes, start))?;
     bytes[after..].contains(&b')').then_some(destination)
 }
 
 /// The destination of `line` when it is a link definition. `line` begins past
 /// the marks of the quote or list item it sits in.
 pub(crate) fn definition_destination(line: &str) -> Option<LinkDestination> {
-    parse_definition(line.as_bytes()).map(|(_, destination)| destination)
+    parse_definition(line.as_bytes(), 0).map(|(_, destination, _)| destination)
 }
 
 /// The path a destination, or the part of it before its suffix, stands for:
@@ -851,5 +1078,25 @@ mod tests {
         );
         assert_eq!(relative_note_path("a", "a/Plan", "md"), "Plan.md");
         assert_eq!(relative_note_path("", "a/Plan", "MD"), "a/Plan.MD");
+    }
+
+    /// The page's own parser gives each answer, in `markdownLinks.test.ts`.
+    #[test]
+    fn reads_the_links_the_page_draws() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            markdown: String,
+            links: Vec<String>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../frontend/src/components/note-page/markdownLinks.cases.json"
+        ))
+        .expect("the shared cases");
+        for case in cases {
+            let mut found = destinations(&case.markdown);
+            found.sort_unstable();
+            assert_eq!(found, case.links, "{}", case.name);
+        }
     }
 }

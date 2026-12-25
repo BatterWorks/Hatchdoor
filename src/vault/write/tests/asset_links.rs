@@ -981,6 +981,27 @@ fn a_file_no_wikilink_can_reach_is_named_by_a_markdown_link() {
     }
 }
 
+/// #997: right behind a bracket, a link whose text the note defines as a label
+/// would read as a reference to that label.
+#[test]
+fn a_file_link_behind_a_bracket_is_written_apart_from_it() {
+    let tmp = vault(&[
+        ("doc.pdf", "the document"),
+        (
+            "Shows.md",
+            "[1][[doc.pdf|x]] [2][[doc.pdf|y]]\n\n[x]: https://example.com\n",
+        ),
+    ]);
+    let root = tmp.path();
+
+    move_attachment(root, &build(root), "doc.pdf", "C# doc.pdf").expect("move");
+
+    assert_eq!(
+        read(root, "Shows.md"),
+        "[1] [x](C%23%20doc.pdf) [2][y](C%23%20doc.pdf)\n\n[x]: https://example.com\n"
+    );
+}
+
 /// White space at either end of a wikilink's path is dropped, and a colon can
 /// make a Markdown path look like an address.
 #[test]

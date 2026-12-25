@@ -6,7 +6,7 @@ use crate::cache::parse::{content_hash, for_non_code_line};
 use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
     LinkDestination, decode_destination, definition_destination, encode_link_path,
-    encode_property_link_path, inline_destination, note_dir, percent_decode,
+    encode_property_link_path, inline_destination, label_lookup, note_dir, percent_decode,
 };
 use crate::vault::paths::split_wikilink_asset_body;
 use crate::vault::types::{NoteEntry, VaultIndex};
@@ -20,7 +20,7 @@ use super::paths::{
 };
 use super::rewrites::{
     LinkPlace, RewriteBase, alias_from_suffix, markdown_link, non_utf8_note, planned_base,
-    rewrite_base_or_read,
+    rewrite_base_or_read, space_before_link,
 };
 use super::types::{AssetMove, TextRewrite, UnrewritableNote, WriteError};
 
@@ -434,6 +434,7 @@ pub(super) fn transform_asset_references(
     content: &str,
     new_target: impl Fn(&FileReference<'_>) -> Option<NewReference>,
 ) -> String {
+    let defines = label_lookup(content);
     let mut out = String::with_capacity(content.len());
     for line in content_lines(content) {
         let Some(inner) = line.prose else {
@@ -449,7 +450,12 @@ pub(super) fn transform_asset_references(
             transform_non_inline_code_segments(line.text, |before, plain| {
                 let markdown_rewritten =
                     transform_markdown_references(before, plain, line.in_properties, &new_target);
-                transform_wiki_references(&markdown_rewritten, line.in_properties, &new_target)
+                transform_wiki_references(
+                    &markdown_rewritten,
+                    line.in_properties,
+                    &new_target,
+                    &defines,
+                )
             })
         }));
         out.push_str(line.ending);
@@ -655,6 +661,7 @@ fn transform_wiki_references(
     line: &str,
     in_properties: bool,
     new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+    defines: &impl Fn(&str) -> bool,
 ) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
@@ -686,7 +693,9 @@ fn transform_wiki_references(
                 if place.takes_markdown() =>
             {
                 let text = alias_from_suffix(after_target).unwrap_or(target);
-                out.push_str(&markdown_link(&place.read(text), &path, suffix, place));
+                let link = markdown_link(&place.read(text), &path, suffix, place);
+                out.push_str(space_before_link(&out, &link, place, defines));
+                out.push_str(&link);
             }
             // Nothing changes, so the author's spacing around it survives, as
             // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from

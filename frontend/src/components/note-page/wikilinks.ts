@@ -212,6 +212,13 @@ export function rewriteWikilinks(
   for (const match of markdown.matchAll(WIKILINK_PATTERN)) {
     const [whole, bang, body] = match;
     const written = spans.shownAsWritten(match.index);
+    // Right behind a bracket the link would read as a reference in a note that
+    // defines a label (#997), so a character that takes no room parts the two.
+    const parted =
+      spans.hasDefinition &&
+      /(?:^|[^\]])\]$/.test(
+        markdown.slice(Math.max(0, match.index - 2), match.index),
+      );
     edits.push({
       start: match.index,
       end: match.index + whole.length,
@@ -220,7 +227,8 @@ export function rewriteWikilinks(
           written.cell
           ? whole.replace(/(?<!\\)\|/g, "\\|")
           : whole
-        : wikilinkMarkdown(
+        : (parted ? "&NoBreak;" : "") +
+          wikilinkMarkdown(
             vaultId,
             bang === "!",
             body,

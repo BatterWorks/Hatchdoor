@@ -170,17 +170,14 @@ fn extract_line_wikilink_targets(line: &str, targets: &mut Vec<String>, embeds: 
         }
 
         let is_embed = idx > 0 && bytes[idx - 1] == b'!';
-        let mut end = idx + 2;
-
-        while end + 1 < bytes.len() {
-            if bytes[end] == b']' && bytes[end + 1] == b']' {
-                break;
-            }
-            end += 1;
-        }
-
-        if end + 1 >= bytes.len() {
+        let Some(end) = line[idx + 2..].find(']').map(|at| idx + 2 + at) else {
             break;
+        };
+        // No name holds a `]`: `[[1](Note.md)]` is a Markdown link between
+        // brackets, which the page draws as one (#997).
+        if bytes.get(end + 1) != Some(&b']') {
+            idx = end + 1;
+            continue;
         }
 
         let body = &line[idx + 2..end];

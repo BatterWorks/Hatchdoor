@@ -4,9 +4,13 @@
 import type { Nodes, Root } from "mdast";
 import {
   fromMarkdown,
+  type CompileContext,
   type Extension as FromMarkdownExtension,
 } from "mdast-util-from-markdown";
-import type { Extension as MicromarkExtension } from "micromark-util-types";
+import type {
+  Extension as MicromarkExtension,
+  Token,
+} from "micromark-util-types";
 import { unified, type Processor } from "unified";
 
 import { NOTE_SYNTAX_PLUGINS } from "../../lib/markdownSyntax";
@@ -22,8 +26,63 @@ function remarkParseNote(this: Processor) {
   this.parser = (document: string) =>
     fromMarkdown(document, {
       extensions: data.micromarkExtensions ?? [],
-      mdastExtensions: data.fromMarkdownExtensions ?? [],
+      mdastExtensions: [
+        ...(data.fromMarkdownExtensions ?? []),
+        destinationsFromMarkdown,
+      ],
     });
+}
+
+declare module "mdast" {
+  interface LinkData {
+    destination?: WrittenDestination;
+  }
+  interface DefinitionData {
+    destination?: WrittenDestination;
+  }
+}
+
+/** Where a destination stands in the parsed text, `<` and `>` excluded. */
+type WrittenDestination = Span & { angle: boolean };
+
+/** Notes on each link and definition where its destination stands, which the
+ * tree does not say by itself. */
+const destinationsFromMarkdown: FromMarkdownExtension = {
+  enter: {
+    resourceDestinationLiteral: noteAngleDestination,
+    resourceDestinationRaw: notePlainDestination,
+    definitionDestinationLiteral: noteAngleDestination,
+    definitionDestinationRaw: notePlainDestination,
+  },
+};
+
+function noteAngleDestination(this: CompileContext, token: Token) {
+  noteDestination(this, {
+    start: token.start.offset + 1,
+    end: token.end.offset - 1,
+    angle: true,
+  });
+}
+
+function notePlainDestination(this: CompileContext, token: Token) {
+  noteDestination(this, {
+    start: token.start.offset,
+    end: token.end.offset,
+    angle: false,
+  });
+}
+
+function noteDestination(
+  context: CompileContext,
+  destination: WrittenDestination,
+) {
+  // Text being gathered lies on the stack above the node it belongs to.
+  const node = context.stack.findLast(
+    ({ type }) => type === "link" || type === "image" || type === "definition",
+  );
+  if (node?.type === "link" || node?.type === "definition") {
+    node.data = { ...node.data, destination };
+  }
 }
 
 function noteProcessor(): Processor {
@@ -59,8 +118,11 @@ export type NoteSpans = {
   /** The stretch the page shows as it is written, code, math and HTML, that
    * holds `offset`. A `cell` sits in a table, where `|` ends it. */
   shownAsWritten: (offset: number) => { cell: boolean } | undefined;
-  /** Whether a link definition begins at `offset`. */
-  beginsDefinition: (offset: number) => boolean;
+  /** The destination of every link and link definition, in order, without the
+   * `<` and `>` that `angle` records. Pictures are left out. */
+  destinations: (Span & { angle: boolean })[];
+  /** Whether the note holds a link definition, used or not. */
+  hasDefinition: boolean;
 };
 
 const SHOWN_AS_WRITTEN = new Set([
@@ -71,12 +133,12 @@ const SHOWN_AS_WRITTEN = new Set([
   "html",
 ]);
 
-/** Text without any of these holds nothing `readNoteSpans` looks for, which
- * spares most notes a second parse. */
-const MAY_HOLD_CODE_OR_DEFINITION = /[`~$<\t]| {4}|\]:/;
+/** Text without either has no Markdown link to find, */
+const MAY_HOLD_MARKDOWN_LINK = /\]\(|\]:/;
 
-/** Nor does text with no link in it have anything to ask about. */
-const MAY_HOLD_LINK = /\[\[|\]\(|\]:/;
+/** and a wikilink only has to be looked at where one of these can make it code.
+ * That spares most notes a second parse. */
+const MAY_HOLD_CODE = /[`~$<\t]| {4}/;
 
 let lastRead: { markdown: string; spans: NoteSpans } | undefined;
 
@@ -93,7 +155,8 @@ function spansOf(markdown: string): NoteSpans {
   // The parser skips a byte order mark and does not count it.
   const lead = markdown.startsWith("\uFEFF") ? 1 : 0;
   const spans: (Span & { cell: boolean })[] = [];
-  const definitions = new Set<number>();
+  const destinations: NoteSpans["destinations"] = [];
+  let hasDefinition = false;
   const visit = (node: Nodes, inCell: boolean) => {
     const start = node.position?.start.offset;
     const end = node.position?.end.offset;
@@ -101,17 +164,28 @@ function spansOf(markdown: string): NoteSpans {
     if (start !== undefined && end !== undefined) {
       if (SHOWN_AS_WRITTEN.has(node.type)) {
         spans.push({ start: start + lead, end: end + lead, cell });
-      } else if (node.type === "definition") {
-        definitions.add(start + lead);
       }
+    }
+    if (node.type === "link" || node.type === "definition") {
+      const written = node.data?.destination;
+      if (written) {
+        destinations.push({
+          start: written.start + lead,
+          end: written.end + lead,
+          angle: written.angle,
+        });
+      }
+    }
+    if (node.type === "definition") {
+      hasDefinition = true;
     }
     if ("children" in node) {
       node.children.forEach((child) => visit(child, cell));
     }
   };
   if (
-    MAY_HOLD_LINK.test(markdown) &&
-    MAY_HOLD_CODE_OR_DEFINITION.test(markdown)
+    MAY_HOLD_MARKDOWN_LINK.test(markdown) ||
+    (markdown.includes("[[") && MAY_HOLD_CODE.test(markdown))
   ) {
     // A wikilink is one word here: once it is replaced, a backtick or a `|` in
     // it no longer counts for what surrounds it.
@@ -123,6 +197,7 @@ function spansOf(markdown: string): NoteSpans {
   return {
     shownAsWritten: (offset) =>
       spans.find((span) => span.start <= offset && offset < span.end),
-    beginsDefinition: (offset) => definitions.has(offset),
+    destinations,
+    hasDefinition,
   };
 }
