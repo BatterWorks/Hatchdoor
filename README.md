@@ -461,7 +461,8 @@ both down cleanly, and `just --list` shows the rest (`dev-status`,
 `dev-clean`, `prod-check`). See the `justfile` for what each recipe does. Build
 artifacts are shared through the primary checkout across linked worktrees;
 explicit `CARGO_TARGET_DIR`, `CARGO_HOME`, and `HATCHDOOR_TMPDIR` values can
-override the portable defaults.
+override the portable defaults. In a build folder outside the checkout, which
+other projects may share, `just dev-clean` removes only Hatchdoor's own output.
 
 Otherwise, build the frontend once:
 
@@ -484,7 +485,8 @@ when your copy is older.
 
 By default, local source runs bind to `127.0.0.1:42824` and start with no
 Vaults. Add one in Settings, or with `POST /api/v1/vaults`. For a ready-made
-set of development Vaults, use `just dev-start` instead (see `AGENTS.md`).
+set of development Vaults, use `just dev-start` instead (see `AGENTS.md`); its
+backend listens on `127.0.0.1:24824`.
 
 For frontend dev mode:
 

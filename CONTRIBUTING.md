@@ -271,7 +271,7 @@ When changing `just proto-new` or `just proto-serve`, run:
 node --test scripts/proto.test.mjs
 ```
 
-When changing a live-acceptance helper (`just mcp-call`, `just dev-note`, `just dev-wait`, `just dev-stop-backend`, `just dev-restart-backend`, `scripts/dev-browser.mjs`) or the `justfile` recipes that stop and start the dev server, run:
+When changing a live-acceptance helper (`just mcp-call`, `just dev-note`, `just dev-wait`, `just dev-stop-backend`, `just dev-restart-backend`, `scripts/dev-browser.mjs`), the dev fixtures or their indexes (`scripts/dev-vaults.sh`, `scripts/dev-index.mjs`), `scripts/dev-clean.mjs`, or the `justfile` recipes that stop and start the dev server, run:
 
 ```bash
 node --test scripts/dev-*.test.mjs scripts/mcp-call.test.mjs scripts/proto.test.mjs
@@ -311,4 +311,4 @@ The backends `just dev-start` and `just prod-check` run use `.dev/vaults`
 instead, the dev fixture folder (see `AGENTS.md`).
 Everything else vault-shaped is gitignored too: `demo-vaults/` (read-only demo
 content — one folder per vault, e.g. `demo-vaults/para/`), `data/` (generated
-cache), and `.fastembed_cache/` (downloaded model weights).
+cache, and the dev server's settings), and `.fastembed_cache/` (downloaded model weights).
