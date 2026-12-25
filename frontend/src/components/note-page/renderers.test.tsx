@@ -21,9 +21,10 @@ vi.mock("./PdfPreview", () => ({
 const VAULT_ID = "vault-1";
 
 function renderMarkdown(markdown: string, assets = new Map<string, string>()) {
-  render(
+  return render(
     <ResolvedAssetsContext.Provider value={assets}>
       <ReactMarkdown
+        remarkPlugins={NOTE_SYNTAX_PLUGINS}
         urlTransform={noteUrlTransform}
         components={createNoteMarkdownComponents(
           VAULT_ID,
@@ -31,7 +32,7 @@ function renderMarkdown(markdown: string, assets = new Map<string, string>()) {
           new Map(),
         )}
       >
-        {rewriteWikilinks(VAULT_ID, markdown, "Notes/Entry", new Map(), assets)}
+        {rewriteWikilinks(VAULT_ID, markdown, new Map(), assets)}
       </ReactMarkdown>
     </ResolvedAssetsContext.Provider>,
   );
@@ -132,6 +133,81 @@ describe("note markdown asset renderer", () => {
       `${base}/literal%2520.pdf#page=3`,
       "",
     ]);
+  });
+
+  it("shows a wikilink in code as written, without its file's address (#970)", () => {
+    const code = [
+      "```",
+      "![[my pic.png]]",
+      "```",
+      "",
+      "Inline `![[my pic.png]]` and `[[doc.pdf|the paper]]`.",
+      "",
+      "> [!note]",
+      "> ```mermaid",
+      "> [[doc.pdf]]",
+      "> ```",
+      "",
+      "    ![[my pic.png]]",
+      "",
+      "![[my pic.png]]",
+    ].join("\n");
+    renderMarkdown(
+      code,
+      new Map([
+        ["my pic.png", "enc/my pic.png"],
+        ["doc.pdf", "enc/doc.pdf"],
+      ]),
+    );
+
+    const shown = document.body.textContent ?? "";
+    expect(shown.match(/!\[\[my pic\.png\]\]/g)).toHaveLength(3);
+    expect(shown).toContain("[[doc.pdf|the paper]]");
+    expect(document.body.innerHTML.match(/\/api\/v1/g)).toHaveLength(1);
+    expect(screen.getByRole("img")).toHaveAttribute(
+      "src",
+      "/api/v1/vaults/vault-1/assets/enc/my%20pic.png",
+    );
+  });
+
+  it("puts no address in the text whatever stands around an embed (#970)", () => {
+    const assets = new Map([["p.png", "enc/p.png"]]);
+    for (const [before, after] of [
+      ["\\", ""],
+      ["[x", "](y.png)"],
+      ["<b title='", "'>"],
+      ["<!-- ", " -->"],
+      ["[a]: ", ""],
+      ["` ", ""],
+      ["``` ", ""],
+      ["[^1]: `", "`"],
+      ["$", "$"],
+      ["| ", " |"],
+      ["\t", ""],
+      ["-     ", ""],
+    ]) {
+      const { container, unmount } = renderMarkdown(
+        `${before}![[p.png]]${after}\n${before}[[p.png]]${after}`,
+        assets,
+      );
+      expect(container.textContent, before).not.toContain("/api/");
+      unmount();
+    }
+  });
+
+  it("links a canvas a Markdown path names, embedded or not (#970)", () => {
+    renderMarkdown(
+      "[board](b%231.canvas) ![the board](b%231.canvas)",
+      new Map([["b#1.canvas", "enc/b#1.canvas"]]),
+    );
+
+    expect(screen.queryByRole("img")).toBeNull();
+    for (const name of ["board", "the board"]) {
+      expect(screen.getByRole("link", { name })).toHaveAttribute(
+        "href",
+        "/api/v1/vaults/vault-1/assets/enc/b%231.canvas",
+      );
+    }
   });
 
   it("takes no other address that ends in .pdf for a PDF", () => {

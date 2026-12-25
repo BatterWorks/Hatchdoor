@@ -33,5 +33,7 @@ pub use tags::{
     NestedTag, TagDelete, TagDeleteError, TagDeleteNote, TagRename, TagRenameError, TagRenameNote,
     UnsupportedTagNote, delete_tag, rename_tag,
 };
-pub use types::{AttachmentInfo, AttachmentOutcome, UnrewritableNote, WriteError, WriteOutcome};
-pub use undo::{DeleteUndo, RecentDeletes, undo_delete_note};
+pub use types::{
+    AttachmentInfo, AttachmentOutcome, MovedFile, UnrewritableNote, WriteError, WriteOutcome,
+};
+pub use undo::{DeleteUndo, RecentDeletes, UndoneDelete, undo_delete_note};

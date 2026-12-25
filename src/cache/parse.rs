@@ -5,6 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use unicode_normalization::UnicodeNormalization;
 
+use super::prose::content_lines;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileSnapshot {
     pub mtime_ns: i64,
@@ -284,9 +286,9 @@ fn extract_inline_tags(content: &str, tags: &mut HashSet<String>) {
     }
 }
 
-/// Visit every line of `content` that Markdown renders as prose: fenced code
-/// blocks are skipped whole and inline code spans are blanked out of the lines
-/// that survive.
+/// Visit every line of `content` that Markdown renders as prose: code blocks
+/// are skipped whole and inline code spans are blanked out of the lines that
+/// survive.
 ///
 /// Shared with the Vault link reader and the asset-reference rewriter so that
 /// what the index treats as prose and what a rewrite is willing to edit cannot
@@ -295,7 +297,11 @@ pub(crate) fn for_non_code_line<F>(content: &str, mut visit: F)
 where
     F: FnMut(&str),
 {
-    for_each_prose_line(content, |line| visit(&line.text));
+    for line in content_lines(content) {
+        if line.prose.is_some() {
+            visit(&strip_inline_code_segments(line.text, line.offset).text);
+        }
+    }
 }
 
 /// One prose line with its inline code spans removed, and, for every byte of
@@ -305,9 +311,9 @@ struct ProseLine {
     origins: Vec<usize>,
 }
 
-/// The walk behind [`for_non_code_line`], keeping track of where each
-/// surviving byte came from so a caller can edit what it found. Lines split as
-/// `str::lines` splits them.
+/// The walk that finds inline tags, keeping track of where each surviving byte
+/// came from so a caller can edit what it found. Lines split as `str::lines`
+/// splits them. Only a fence at the start of a line hides a tag here.
 fn for_each_prose_line<F>(content: &str, mut visit: F)
 where
     F: FnMut(&ProseLine),

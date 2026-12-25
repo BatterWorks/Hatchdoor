@@ -8,12 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use crate::cache::parse::content_hash;
-use crate::vault::markdown_links::{note_dir, relative_path};
-use crate::vault::paths::join_vault_path;
+use crate::vault::markdown_links::note_dir;
 use crate::vault::types::{NoteEntry, VaultIndex};
 
-use super::asset_reach::AssetReach;
-use super::assets::{NewReference, asset_reference_rewrite_plan, transform_asset_references};
+use super::asset_reach::{AssetReach, HeldFile};
+use super::assets::asset_reference_rewrite_plan;
 use super::fs_ops::read_existing_note;
 use super::intent::IntentLog;
 use super::notes::{
@@ -21,7 +20,7 @@ use super::notes::{
     touched_paths,
 };
 use super::rewrites::read_note_for_rewrite;
-use super::types::{AssetMove, TextRewrite, WriteError, WriteOutcome};
+use super::types::{AssetMove, MovedFile, TextRewrite, WriteError, WriteOutcome, moved_files};
 
 /// What one delete moved and rewrote, and the text it replaced.
 ///
@@ -42,9 +41,9 @@ pub struct DeleteUndo {
     original_body: Option<String>,
     assets: Vec<MovedAsset>,
     rewritten: Vec<RewrittenNote>,
-    /// Assets of other deletes undone while this note was in the trash, where
-    /// their undo could not reach a reference this note holds.
-    returned_since: Vec<MovedAsset>,
+    /// The files the note's text before the delete references, kept up to date
+    /// while the note is in the trash, where no move reaches its links.
+    held: Vec<HeldFile>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,11 +64,15 @@ fn file_looks(path: &Path) -> Option<FileLooks> {
         .map(|metadata| (metadata.len(), metadata.modified().ok()))
 }
 
-/// Another note whose reference to a trashed asset the delete repointed.
+/// Another note whose reference to a trashed asset the delete repointed, or
+/// whose own undo did while that asset was in the trash.
 #[derive(Debug, Clone)]
 struct RewrittenNote {
     path: PathBuf,
     original: String,
+    /// The files `original` references, kept up to date as
+    /// [`DeleteUndo::held`] is.
+    held: Vec<HeldFile>,
     /// The hash of the text the delete wrote. A note still at it has not been
     /// touched since.
     applied_hash: String,
@@ -80,6 +83,7 @@ impl DeleteUndo {
     /// moves, while every original text is still on disk.
     pub(super) fn before_delete(
         vault_root: &Path,
+        index: &VaultIndex,
         entry: &NoteEntry,
         content_hash_before: &str,
         trash_relative: &str,
@@ -88,6 +92,8 @@ impl DeleteUndo {
     ) -> Result<Self, WriteError> {
         let relative = |path: &Path| path.strip_prefix(vault_root).unwrap_or(path).to_path_buf();
         let trash_path = trashed_note_path(vault_root, trash_relative);
+        let reach = AssetReach::new(vault_root, index, asset_moves);
+        let body = read_existing_note(&entry.path, &entry.relative_path)?;
         let mut undo = Self {
             note: relative(&entry.path),
             relative_path: entry.relative_path.clone(),
@@ -103,18 +109,20 @@ impl DeleteUndo {
                 })
                 .collect(),
             rewritten: Vec::new(),
-            returned_since: Vec::new(),
+            held: reach.files_held_by(&body, note_dir(&entry.relative_path)),
         };
         for rewrite in rewrites {
             // The note's own rewrite is keyed to where it will be.
             if rewrite.path == trash_path {
-                undo.original_body = Some(read_existing_note(&entry.path, &entry.relative_path)?);
+                undo.original_body = Some(body.clone());
                 undo.trashed_hash = content_hash(&rewrite.content);
                 continue;
             }
             let path = relative(&rewrite.path);
+            let original = read_existing_note(&rewrite.path, &path.to_string_lossy())?;
             undo.rewritten.push(RewrittenNote {
-                original: read_existing_note(&rewrite.path, &path.to_string_lossy())?,
+                held: reach.files_held_by(&original, &folder_of(&path)),
+                original,
                 path,
                 applied_hash: content_hash(&rewrite.content),
             });
@@ -130,6 +138,13 @@ impl DeleteUndo {
     /// Where the note was, without its extension.
     pub fn relative_path(&self) -> &str {
         &self.relative_path
+    }
+
+    /// The hash of the note's text before the delete.
+    fn original_hash(&self) -> String {
+        self.original_body
+            .as_deref()
+            .map_or_else(|| self.trashed_hash.clone(), content_hash)
     }
 
     /// The note's file in the trash, relative to the Vault, for a sentence.
@@ -148,6 +163,22 @@ impl DeleteUndo {
                     .any(|earlier| earlier.trashed == asset.trashed)
             })
     }
+}
+
+/// The folder of the note at the Vault-relative `path`, as a link reads it.
+fn folder_of(path: &Path) -> String {
+    path.parent()
+        .unwrap_or(Path::new(""))
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// What an undo leaves for the deletes still remembered, for
+/// [`RecentDeletes::mark_undone`].
+#[derive(Debug)]
+pub struct UndoneDelete {
+    /// The note that came back, when a link in its text had to change.
+    changed: Option<RewrittenNote>,
 }
 
 /// How many deletes one Vault remembers. The app only offers the latest; the
@@ -187,10 +218,28 @@ impl RecentDeletes {
             .cloned()
     }
 
-    /// Drop a delete that has been undone, and tell the others which assets
-    /// left the trash with it: a note deleted after this one can still hold a
-    /// reference to the trashed copy.
-    pub(crate) fn mark_undone(&self, trashed_path: &str) {
+    /// Follow the files a write moved: a note in the trash can reference them,
+    /// and its links are not rewritten there.
+    pub(crate) fn files_moved(&self, moves: &[MovedFile]) {
+        if moves.is_empty() {
+            return;
+        }
+        for record in self.records().iter_mut() {
+            let record = Arc::make_mut(record);
+            let rewritten = record.rewritten.iter_mut().flat_map(|note| &mut note.held);
+            for file in record.held.iter_mut().chain(rewritten) {
+                if let Some(moved) = moves.iter().find(|moved| moved.from == file.place) {
+                    file.place.clone_from(&moved.to);
+                }
+            }
+        }
+    }
+
+    /// Drop a delete that has been undone, and settle with the others what the
+    /// two had to do with each other, so that undoing both gives every note its
+    /// own text back whichever comes first. The files that returned are for
+    /// [`Self::files_moved`].
+    pub(crate) fn mark_undone(&self, trashed_path: &str, undone: UndoneDelete) {
         let mut records = self.records();
         let Some(position) = records
             .iter()
@@ -198,13 +247,33 @@ impl RecentDeletes {
         else {
             return;
         };
-        let Some(undone) = records.remove(position) else {
+        let Some(record) = records.remove(position) else {
             return;
         };
-        for other in records.iter_mut().filter(|_| !undone.assets.is_empty()) {
-            Arc::make_mut(other)
-                .returned_since
-                .extend(undone.assets.iter().cloned());
+        for other in records.iter_mut() {
+            // Deleted after this delete repointed it: it takes back the text it
+            // had before both.
+            let repointed = record
+                .rewritten
+                .iter()
+                .find(|note| note.path == other.note && note.applied_hash == other.original_hash());
+            if let Some(note) = repointed {
+                let other = Arc::make_mut(other);
+                other.original_body = Some(note.original.clone());
+                other.held.clone_from(&note.held);
+            }
+            // Deleted before the other one, and back with a link into the trash
+            // that the other undo takes out again.
+            if let Some(note) = &undone.changed
+                && other.rewritten.iter().all(|known| known.path != note.path)
+                && other.assets.iter().any(|asset| {
+                    note.held
+                        .iter()
+                        .any(|file| Path::new(&file.place) == asset.trashed)
+                })
+            {
+                Arc::make_mut(other).rewritten.push(note.clone());
+            }
         }
     }
 }
@@ -214,11 +283,14 @@ pub(super) fn trashed_note_path(vault_root: &Path, trash_relative: &str) -> Path
 }
 
 /// Put a deleted note back at its old path with the assets that went with it,
-/// and restore the references the delete repointed.
+/// and restore the references the delete repointed. The second value is for
+/// [`RecentDeletes::mark_undone`].
 ///
-/// A note nobody touched since gets the exact text it had. In one edited
-/// since, only the references to the returning assets change, and one that
-/// cannot be rewritten is left alone and named in the outcome's warnings.
+/// A note nobody touched since gets the exact text it had, but for a link that
+/// would no longer reach its file: that one is changed to reach it where it is
+/// now, and the outcome's warnings name a file that is gone (#970). In a note
+/// edited since, only the references to the returning assets change, and one
+/// that cannot be rewritten is left alone and named in the warnings too.
 ///
 /// Everything is checked before anything is written. An occupied old path is
 /// a [`WriteError::Conflict`], which can be tried again once it is free;
@@ -229,7 +301,7 @@ pub fn undo_delete_note(
     index: &VaultIndex,
     undo: &DeleteUndo,
     intent_log: Option<&IntentLog>,
-) -> Result<WriteOutcome, WriteError> {
+) -> Result<(WriteOutcome, UndoneDelete), WriteError> {
     let note_path = vault_root.join(&undo.note);
     let trash_path = trashed_note_path(vault_root, &undo.trashed_path);
     let asset_moves: Vec<AssetMove> = undo
@@ -251,21 +323,41 @@ pub fn undo_delete_note(
         .into_iter()
         .find(|entry| entry.path == trash_path)
         .map(|entry| entry.slug);
+    let reach = AssetReach::new(vault_root, index, &asset_moves);
     let (mut rewrites, mut warnings) = reference_restore_plan(
         vault_root,
         index,
+        &reach,
         undo,
         trashed_slug.as_deref().unwrap_or(""),
         &asset_moves,
     );
-    match restored_body(vault_root, undo, &trash_path) {
-        RestoredBody::AsTrashed => {}
-        RestoredBody::Rewritten(content) => rewrites.push(TextRewrite {
-            path: note_path.clone(),
-            original_hash: undo.trashed_hash.clone(),
-            content,
-        }),
-        RestoredBody::Unrewritable => warnings.push(left_alone_warning(&undo.relative_path)),
+    let mut changed = None;
+    if let Some(trashed) = read_note_for_rewrite(&trash_path) {
+        let original = undo.original_body.as_ref().unwrap_or(&trashed.content);
+        let folder = note_dir(&undo.relative_path);
+        let (body, lost) = reach.reconnect(original, folder, &undo.held);
+        warnings.extend(
+            lost.iter()
+                .map(|file| lost_file_warning(&undo.relative_path, file)),
+        );
+        if body != trashed.content && !trashed.utf8 {
+            warnings.push(left_alone_warning(&undo.relative_path));
+        } else {
+            changed = (body != *original).then(|| RewrittenNote {
+                path: undo.note.clone(),
+                original: original.clone(),
+                held: undo.held.clone(),
+                applied_hash: content_hash(&body),
+            });
+            if body != trashed.content {
+                rewrites.push(TextRewrite {
+                    path: note_path.clone(),
+                    original_hash: undo.trashed_hash.clone(),
+                    content: body,
+                });
+            }
+        }
     }
 
     create_destination_dirs(vault_root, &note_path, "note", &asset_moves)?;
@@ -287,7 +379,7 @@ pub fn undo_delete_note(
 
     let (rewritten_notes, affected_paths) =
         touched_paths(mutation.rewritten, &trash_path, &note_path, &asset_moves);
-    Ok(WriteOutcome {
+    let outcome = WriteOutcome {
         slug: Some(slug_for_relative_path(
             index,
             &undo.relative_path,
@@ -299,9 +391,11 @@ pub fn undo_delete_note(
         quality_warnings: warnings,
         rewritten_notes,
         moved_assets: asset_moves.len(),
+        moved_files: moved_files(vault_root, &asset_moves),
         trashed_path: None,
         affected_paths,
-    })
+    };
+    Ok((outcome, UndoneDelete { changed }))
 }
 
 /// Refuse when what the delete put in the trash is no longer there as it left
@@ -395,49 +489,8 @@ fn occupant(vault_root: &Path, path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-enum RestoredBody {
-    /// The trashed text is already the one to put back.
-    AsTrashed,
-    Rewritten(String),
-    /// It needs a change, and the file is not valid UTF-8 to make it in.
-    Unrewritable,
-}
-
-/// The note's own text as it goes back: the one it had before the delete,
-/// with a reference to an asset that left the trash meanwhile following it.
-fn restored_body(vault_root: &Path, undo: &DeleteUndo, trash_path: &Path) -> RestoredBody {
-    let Some(trashed) = read_note_for_rewrite(trash_path) else {
-        return RestoredBody::AsTrashed;
-    };
-    let mut body = undo
-        .original_body
-        .clone()
-        .unwrap_or_else(|| trashed.content.clone());
-    let folder = note_dir(&undo.relative_path);
-    for asset in &undo.returned_since {
-        if fs::symlink_metadata(vault_root.join(&asset.trashed)).is_ok()
-            || fs::symlink_metadata(vault_root.join(&asset.original)).is_err()
-        {
-            continue;
-        }
-        body = transform_asset_references(&body, |reference| {
-            // Nothing is left at the trashed path to compare files by.
-            let names_it = [folder, ""].iter().any(|folder| {
-                join_vault_path(folder, reference.target)
-                    .is_some_and(|path| Path::new(&path) == asset.trashed)
-            });
-            names_it.then(|| {
-                NewReference::Path(relative_path(folder, &asset.original.to_string_lossy()))
-            })
-        });
-    }
-    if body == trashed.content {
-        RestoredBody::AsTrashed
-    } else if trashed.utf8 {
-        RestoredBody::Rewritten(body)
-    } else {
-        RestoredBody::Unrewritable
-    }
+fn lost_file_warning(note: &str, file: &str) -> String {
+    format!("'{note}' is back, but a link in it leads nowhere: '{file}' is gone.")
 }
 
 fn left_alone_warning(note: &str) -> String {
@@ -451,15 +504,16 @@ fn left_alone_warning(note: &str) -> String {
 fn reference_restore_plan(
     vault_root: &Path,
     index: &VaultIndex,
+    reach: &AssetReach<'_>,
     undo: &DeleteUndo,
     trashed_slug: &str,
     asset_moves: &[AssetMove],
 ) -> (Vec<TextRewrite>, Vec<String>) {
     let mut unreadable = BTreeSet::new();
     let mut rewrites = Vec::new();
-    // A note that gets its earlier text back gets it to the byte (ADR-11), so
-    // the pass below leaves it out. It would read that text against the Vault
-    // as it is now, with the files still in the trash.
+    // A note that gets its earlier text back is left out of the pass below,
+    // which would read that text against the Vault as it is now, with the files
+    // still in the trash.
     let mut restored = HashSet::new();
     for note in &undo.rewritten {
         let path = vault_root.join(&note.path);
@@ -469,7 +523,9 @@ fn reference_restore_plan(
                 rewrites.push(TextRewrite {
                     path,
                     original_hash: note.applied_hash.clone(),
-                    content: note.original.clone(),
+                    content: reach
+                        .reconnect(&note.original, &folder_of(&note.path), &note.held)
+                        .0,
                 });
             }
             // Edited since: the pass below changes its references alone.
@@ -486,7 +542,7 @@ fn reference_restore_plan(
     let mut unrewritable = Vec::new();
     if !asset_moves.is_empty() {
         rewrites.extend(asset_reference_rewrite_plan(
-            &AssetReach::new(vault_root, index, asset_moves),
+            reach,
             index,
             |entry| entry.slug == trashed_slug || restored.contains(&entry.path),
             &[],

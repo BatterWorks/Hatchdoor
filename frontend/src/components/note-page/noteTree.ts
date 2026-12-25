@@ -1,0 +1,109 @@
+// The tree a note's Markdown is drawn from, and what in it is text to leave
+// alone.
+
+import type { Nodes, Root } from "mdast";
+import {
+  fromMarkdown,
+  type Extension as FromMarkdownExtension,
+} from "mdast-util-from-markdown";
+import type { Extension as MicromarkExtension } from "micromark-util-types";
+import { unified, type Processor } from "unified";
+
+import { NOTE_SYNTAX_PLUGINS } from "../../lib/markdownSyntax";
+
+/** remark-parse, built on the parser the syntax plugins already extend, so a
+ * tree read here is the tree the renderer reads. */
+function remarkParseNote(this: Processor) {
+  // remark-parse reads these two lists; the syntax plugins fill them.
+  const data = this.data() as {
+    micromarkExtensions?: MicromarkExtension[];
+    fromMarkdownExtensions?: FromMarkdownExtension[];
+  };
+  this.parser = (document: string) =>
+    fromMarkdown(document, {
+      extensions: data.micromarkExtensions ?? [],
+      mdastExtensions: data.fromMarkdownExtensions ?? [],
+    });
+}
+
+function noteProcessor(): Processor {
+  return unified()
+    .use(remarkParseNote)
+    .use(NOTE_SYNTAX_PLUGINS) as unknown as Processor;
+}
+
+/** The tree the renderer draws `markdown` from. */
+export function parseNoteTree(markdown: string): Root {
+  const processor = noteProcessor();
+  return processor.runSync(processor.parse(markdown)) as Root;
+}
+
+/**
+ * Every wikilink and embed: the `!`, then what stands between the brackets.
+ *
+ * The character class must exclude newlines. Without that, an unclosed [[
+ * matches forward to the next ]] anywhere in the note and the replacement
+ * collapses every line between them, so the rendered body has fewer lines than
+ * the source and every block below it is misaddressed. A dangling [[ is
+ * exactly what the wikilink autocomplete leaves behind mid-typing. Obsidian
+ * does not support multi-line wikilinks either.
+ */
+export const WIKILINK_PATTERN = /(!?)\[\[([^\]\r\n]+)\]\]/g;
+
+/** A stretch of a note, by offset. */
+type Span = { start: number; end: number };
+
+/** What the parser makes of a note's text, for whoever changes that text before
+ * it is drawn. */
+export type NoteText = {
+  /** The stretch the page shows as it is written, code, math and HTML, that
+   * holds `offset`. A `cell` sits in a table, where `|` ends it. */
+  shownAsWritten: (offset: number) => { cell: boolean } | undefined;
+  /** Whether a link definition begins at `offset`. */
+  beginsDefinition: (offset: number) => boolean;
+};
+
+const SHOWN_AS_WRITTEN = new Set([
+  "code",
+  "inlineCode",
+  "math",
+  "inlineMath",
+  "html",
+]);
+
+/** Text without any of these holds nothing `readNoteText` looks for, which
+ * spares most notes a second parse. */
+const MAY_HOLD_CODE_OR_DEFINITION = /[`~$<\t]| {4}|\]:/;
+
+export function readNoteText(markdown: string): NoteText {
+  const spans: (Span & { cell: boolean })[] = [];
+  const definitions = new Set<number>();
+  const visit = (node: Nodes, inCell: boolean) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    const cell = inCell || node.type === "tableCell";
+    if (start !== undefined && end !== undefined) {
+      if (SHOWN_AS_WRITTEN.has(node.type)) {
+        spans.push({ start, end, cell });
+      } else if (node.type === "definition") {
+        definitions.add(start);
+      }
+    }
+    if ("children" in node) {
+      node.children.forEach((child) => visit(child, cell));
+    }
+  };
+  if (MAY_HOLD_CODE_OR_DEFINITION.test(markdown)) {
+    // A wikilink is one word here: once it is replaced, a backtick or a `|` in
+    // it no longer counts for what surrounds it.
+    const text = markdown.replace(WIKILINK_PATTERN, (link) =>
+      "x".repeat(link.length),
+    );
+    visit(noteProcessor().parse(text) as Root, false);
+  }
+  return {
+    shownAsWritten: (offset) =>
+      spans.find((span) => span.start <= offset && offset < span.end),
+    beginsDefinition: (offset) => definitions.has(offset),
+  };
+}

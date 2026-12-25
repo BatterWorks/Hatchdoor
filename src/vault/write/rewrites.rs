@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use crate::cache::parse::{content_hash, parse_fence_marker};
+use crate::cache::parse::content_hash;
+use crate::cache::prose::content_lines;
 use crate::vault::markdown_links::{
     NoteLinkEdit, NotePaths, note_dir, relative_note_path, rewrite_note_links,
 };
@@ -349,32 +350,13 @@ where
     F: Fn(&str) -> String,
 {
     let mut out = String::with_capacity(content.len());
-    let mut fenced_marker: Option<(u8, usize)> = None;
-    for line in content.split_inclusive('\n') {
-        let (line_body, line_ending) = line
-            .strip_suffix('\n')
-            .map(|body| (body, "\n"))
-            .unwrap_or((line, ""));
-        let trimmed = line_body.trim_start();
-        if let Some((marker, min_len)) = fenced_marker {
-            if let Some((close_marker, close_len)) = parse_fence_marker(trimmed)
-                && close_marker == marker
-                && close_len >= min_len
-            {
-                fenced_marker = None;
-            }
-            out.push_str(line_body);
-            out.push_str(line_ending);
-            continue;
+    for line in content_lines(content) {
+        if line.prose.is_some() {
+            out.push_str(&transform_wikilinks_in_line(line.text, &transform_target));
+        } else {
+            out.push_str(line.text);
         }
-        if let Some(marker) = parse_fence_marker(trimmed) {
-            fenced_marker = Some(marker);
-            out.push_str(line_body);
-            out.push_str(line_ending);
-            continue;
-        }
-        out.push_str(&transform_wikilinks_in_line(line_body, &transform_target));
-        out.push_str(line_ending);
+        out.push_str(line.ending);
     }
     out
 }

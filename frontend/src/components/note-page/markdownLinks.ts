@@ -7,6 +7,8 @@
  * the renderer navigates stops counting as a link, or the other way round.
  */
 
+import { readNoteText, type NoteText } from "./noteTree";
+
 /** One note link's destination, located in the scanned text. */
 export type MarkdownNoteLink = {
   /** Where the destination starts and ends, `<` and `>` excluded. */
@@ -19,43 +21,38 @@ export type MarkdownNoteLink = {
   anchor: string;
 };
 
+/** The marks of the quotes, callouts and list items a line can sit in. */
+const CONTAINER_MARKS = /^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/;
+
 /**
  * Every Markdown note link in `markdown` whose destination can be rewritten:
  * inline links and reference definitions (a reference use takes its
  * destination from the definition, so rewriting the definition moves every
- * use). Fenced code, inline code, images and wikilinks are skipped.
+ * use). A definition can sit in a quote, a callout or a list item. Code, images
+ * and wikilinks are skipped.
  */
-export function findMarkdownNoteLinks(markdown: string): MarkdownNoteLink[] {
+export function findMarkdownNoteLinks(
+  markdown: string,
+  text: NoteText = readNoteText(markdown),
+): MarkdownNoteLink[] {
   const links: MarkdownNoteLink[] = [];
-  let fence: { marker: string; length: number } | null = null;
   let lineStart = 0;
   for (const rawLine of markdown.split("\n")) {
     const offset = lineStart;
     lineStart += rawLine.length + 1;
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const marker = fenceMarker(line.trimStart());
-    if (fence) {
-      if (
-        marker &&
-        marker.marker === fence.marker &&
-        marker.length >= fence.length
-      ) {
-        fence = null;
-      }
-      continue;
-    }
-    if (marker) {
-      fence = marker;
-      continue;
-    }
-    const definition = parseDefinition(line);
+    const inner = line.replace(CONTAINER_MARKS, "");
+    const innerOffset = offset + line.length - inner.length;
+    const definition = text.beginsDefinition(innerOffset)
+      ? parseDefinition(inner)
+      : null;
     if (definition) {
-      pushNoteLink(links, line, offset, definition);
+      pushNoteLink(links, inner, innerOffset, definition);
       continue;
     }
     scanInline(line, offset, links);
   }
-  return links;
+  return links.filter((link) => !text.shownAsWritten(link.start));
 }
 
 /**
@@ -87,7 +84,7 @@ export function findMarkdownFilePaths(markdown: string): string[] {
   for (const rawLine of markdown.split("\n")) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     // A definition can sit in a quote, a callout or a list item.
-    const inner = line.replace(/^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/, "");
+    const inner = line.replace(CONTAINER_MARKS, "");
     add(inner, parseDefinition(inner));
     // Link text can begin on an earlier line, so only its end is looked for.
     let at = line.indexOf("](");
@@ -117,20 +114,6 @@ function pushNoteLink(
     angle: destination.angle,
     ...target,
   });
-}
-
-function fenceMarker(
-  trimmed: string,
-): { marker: string; length: number } | null {
-  const marker = trimmed[0];
-  if (marker !== "`" && marker !== "~") {
-    return null;
-  }
-  let length = 1;
-  while (trimmed[length] === marker) {
-    length += 1;
-  }
-  return length >= 3 ? { marker, length } : null;
 }
 
 function scanInline(line: string, offset: number, links: MarkdownNoteLink[]) {
@@ -415,16 +398,28 @@ export function markdownFileReadings(raw: string): FileReading[] {
 }
 
 /** Whether a destination, as the Markdown parser hands it on or already
- * routed, is a PDF's. The `#` in `take#2.pdf` can only belong to the name,
- * since nothing before it has an extension. */
+ * routed, is a PDF's. */
 export function isPdfHref(href: string): boolean {
+  return hrefEndsWith(href, ".pdf");
+}
+
+/** The same for an Obsidian canvas, which is served as a download. */
+export function isCanvasHref(href: string): boolean {
+  return hrefEndsWith(href, ".canvas");
+}
+
+/** The `#` in `take#2.pdf` can only belong to the name, since nothing before it
+ * has an extension. */
+function hrefEndsWith(href: string, extension: string): boolean {
   const path = decodePercent(href.split(/[?#]/, 1)[0]);
+  const whole = decodePercent(href);
   return (
-    /\.pdf$/i.test(path) ||
+    path.toLowerCase().endsWith(extension) ||
     (path !== "" &&
       !path.includes(".") &&
       !isExternal(href) &&
-      /^[^?]*\.pdf$/i.test(decodePercent(href)))
+      !whole.includes("?") &&
+      whole.toLowerCase().endsWith(extension))
   );
 }
 

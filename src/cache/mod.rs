@@ -3,6 +3,7 @@ pub(crate) mod keyword;
 mod migrate;
 pub mod parse;
 mod populate;
+pub(crate) mod prose;
 mod queries;
 mod schema;
 pub(crate) mod vault_snapshots;

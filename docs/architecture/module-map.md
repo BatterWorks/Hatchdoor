@@ -1813,6 +1813,7 @@ graph reads it, and so does the write layer's rename and move
 rewriting, through `rewrite_note_links`. The write layer's rewriting of links
 to files scans on its own and takes only the destination parser from here
 (`inline_destination`, `definition_destination`, `decode_destination`, #874).
+Both, and the wikilink rewriter, read their lines from `cache::prose` (#970).
 `link_style.rs` answers a Vault's link style (ADR-33) through
 `vault_link_style`: `.obsidian/app.json` decides when it exists, read and
 never written, and otherwise the Vault's existing links vote. The vote is
@@ -1830,8 +1831,8 @@ inline images as `MarkdownLink::Image` for that count only, and
 currently supplies content hashing to the index, the frontmatter parser
 `parse_frontmatter_metadata` that `read_note_by_slug` fills `Note.metadata`
 with (#521) and, since #248, the shared
-Markdown code-region scanner (`for_non_code_line`) the link reader uses to skip
-fenced code blocks and inline code spans.
+Markdown code-region scanner (`for_non_code_line`, and `cache::prose::content_lines`
+under it, #970) the link readers use to skip code blocks and inline code spans.
 
 **Consumers:** cache population, handlers, MCP reads, write coordination,
 watching, application startup, and chunking (`NoteSections` for heading paths, #635).
@@ -1865,8 +1866,11 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
   and backlink records. A Markdown target resolves by path from the linking
   note's folder, never by the wikilink title rule, and the two rules must not
   be merged. Links in code, image syntax and unused reference definitions do
-  not count. `frontend/src/components/note-page/markdownLinks.ts` repeats the
-  recognition for the renderer and has to change with `markdown_links.rs`.
+  not count. A definition counts behind the marks of a quote, a callout or a
+  list item (#970). `frontend/src/components/note-page/markdownLinks.ts` repeats the
+  recognition for the renderer and has to change with `markdown_links.rs`; it
+  leaves a definition's line right under a paragraph alone, which its parser
+  draws as text.
 
 **Validation:** `cargo test vault` and the full backend checks.
 
@@ -1912,7 +1916,11 @@ checks use the same separators and note extension as writes (#624),
 which `WriteError::LinkRewriteUnsupported` carries (#360). `delete_note` returns
 its outcome with a `DeleteUndo`, the opaque record `undo_delete_note` takes the
 delete back from, and `RecentDeletes` holds the last twenty of those for one
-Vault (#848, ADR-11); `WriteError::UndoUnavailable` says a record's files are
+Vault (#848, ADR-11). `undo_delete_note` also returns an `UndoneDelete` for
+`RecentDeletes::mark_undone`, and `WriteOutcome` and `AttachmentOutcome` name
+the files a write moved as `moved_files` (`MovedFile`), which the mutation core
+hands to `RecentDeletes::files_moved` after every write (#970).
+`WriteError::UndoUnavailable` says a record's files are
 gone from the trash or changed there. Since #631 every
 multi-note write (`move_or_rename_note`, `archive_note`, `delete_note`,
 `undo_delete_note`,
@@ -1940,7 +1948,8 @@ a commit can use `renameat2`'s flags here, the read model's bounded reader
 a note's bytes (#670, #672), and `read_bounded` for the Vault-wide rewrite
 planners, which skip a note over the bound as the link graph does (#670), and
 `cache::parse` for content hashing, frontmatter span parsing, and the shared
-Markdown code-region scanner (`for_non_code_line`, `parse_fence_marker`) that
+Markdown code-region scanner (`cache::prose::content_lines`, and
+`for_non_code_line` over it) that
 keeps every rewriter's idea of a code block identical to the indexer's. The
 tag rename consumes `cache::parse::inline_tags`, the positional form of the
 indexer's own inline-tag recognition, and `extract_tags` to read each rewritten
@@ -2101,13 +2110,17 @@ write API/types, and configuration for archive or upload limits.
   the trashed assets and every old path (the `.md` case twin and a parent
   that is no longer a folder included) before it creates a folder or records
   a plan, and overwrites nothing. A note still at the hash the delete wrote
-  gets its exact earlier text, and `asset_reference_rewrite_plan` skips it: that
-  text is right for the Vault the undo leaves. In any other note the plan
+  gets its exact earlier text, but for a link that would miss its file because
+  the file moved on since: `AssetReach::reconnect` writes that one to reach it,
+  and a file that is gone is named in `quality_warnings` (#970).
+  `asset_reference_rewrite_plan` skips such a note. In any other note the plan
   changes only references that would lose their file, or show another of the
   same name, and a note that is not UTF-8 is left as it is and reported in
   `quality_warnings` instead of refusing.
-  `RecentDeletes::mark_undone` hands the returned assets to the deletes still
-  remembered, so a note deleted after them comes back with its references right.
+  Each remembered delete holds the files its texts name (`HeldFile`), and
+  `RecentDeletes::files_moved` keeps their places current through every later
+  write. `RecentDeletes::mark_undone` settles what two deletes had to do with
+  each other, so undoing both restores every note to the byte in either order.
   `DeleteUndo` holds Vault-relative paths taken from the delete itself, so no
   caller input reaches the filesystem.
 - A rename, move or archive of a note or an attachment repairs the Vault's
@@ -2160,8 +2173,11 @@ write API/types, and configuration for archive or upload limits.
   note-relative path, then the anchored one, is written. Only the path part
   changes, never the link text, anchor or title; a reference link changes
   through its definition line. The moving note's own Markdown links are
-  repointed from its destination folder. A written path escapes only whitespace, `%`, `#`,
-  brackets and parentheses.
+  repointed from its destination folder. A written path escapes only what would
+  break the link: whitespace, control characters, `%`, `#`, `?`, `|`, brackets of
+  every kind, parentheses, and the colon of a path that would read as an address
+  (`encode_link_path`, which `encodeLinkPath` in the web app's `linkStyle.ts`
+  mirrors).
 - The note being renamed or moved is one more note holding links to the target,
   so its own body follows that same rule (#254). Its rewrite is keyed to the
   note's destination path, because the note has already moved by the time
@@ -2182,8 +2198,8 @@ write API/types, and configuration for archive or upload limits.
   note (`AssetReach::files_named_in`, #905): beside the note on disk, then
   through `VaultIndex::resolve_asset`, then, for a file the app does not
   display, by its path from the Vault root. In that second
-  reading a Markdown link to anything but a PDF counts from the note's folder
-  alone (#907), a plain wikilink only for a PDF or a canvas, and a file behind a symbolic link not at all, so only
+  reading a Markdown link to anything but a PDF or a canvas counts from the note's folder
+  alone (#907, #970), a plain wikilink only for a PDF or a canvas, and a file behind a symbolic link not at all, so only
   a plain path can refuse the move for leading out of the Vault.
 - An asset travels with its note only from inside the note's own folder (#225);
   for a note at the Vault root, whose folder is the whole Vault, only when no
@@ -2207,15 +2223,17 @@ write API/types, and configuration for archive or upload limits.
   own file, as #626 does for a note link. A trashed file the app displays is
   written from the note's folder, since the index leaves the trash out. A file
   it does not display, such as a video, also counts from the Vault root, in the
-  trash too. A Markdown link to anything but a PDF that reached its file from
+  trash too. A path no wikilink can carry, such as one with a `#`, is written as a
+  Markdown link or image (`fits_a_wikilink`, #970), since a wikilink would lead
+  nowhere. A Markdown link to anything but a PDF or a canvas that reached its file from
   the note's folder is held to that folder: the app does not look those up, and
   other readers take them from there (#907).
 - The attachment list (`list_note_attachments`) and the note download
   (`relink_note_files`) find a file through `AssetReach` too (#908): by
   `VaultIndex::resolve_asset`, then from the note's own folder, then, for a
   file the app does not display, from the Vault root. A Markdown link
-  to anything but a PDF, and a plain wikilink to anything but a PDF or a
-  canvas, counts from that folder alone, and the download leaves such a
+  or a plain wikilink to anything but a PDF or a
+  canvas counts from that folder alone, and the download leaves such a
   wikilink out. A rewrite writes a Markdown path encoded, since a plain space
   or parenthesis would end the link (#873).
 - A refused rename, move, archive or delete names paths inside the Vault.
@@ -2902,6 +2920,7 @@ backend checks.
 - `src/cache/migrate.rs`
 - `src/cache/parse.rs`
 - `src/cache/populate.rs`
+- `src/cache/prose.rs`
 - `src/cache/schema.rs`
 - `src/cache/queries/mod.rs`
 - `src/cache/queries/graph.rs`
@@ -2947,14 +2966,16 @@ also supplies parsing/hash behavior to vault indexing, and its
 `frontmatter_span`/`parse_frontmatter_metadata` parsing to the shared write
 layer's frontmatter merge, and `frontmatter_span` to the Bundled manual, which
 strips each page's frontmatter. It is also the single home of the Markdown
-code-region scanner: the crate-private `for_non_code_line`, which walks the
-lines Markdown renders as prose, and `parse_fence_marker`, which recognizes a
-fence delimiter. The Vault link reader and the asset-reference rewriter consume
-`for_non_code_line`; the backlink, section, and asset-reference rewriters
-consume `parse_fence_marker` for their own line-rebuilding loops, which must
-preserve line endings and so cannot use the visiting form, as does the Bundled
-manual's wikilink rewrite, and so do the Section rule and chunking's
-`fence_marker`, which also refuse a marker indented four spaces or by a tab (#635). It lives here
+code-region scanner. `prose.rs` (`content_lines`, #970) reads which lines are
+code as the web app's parser does, a fence or an indented block inside a quote, a
+callout, a list item or a footnote included, and where a line's own text begins
+past those marks. The crate-private `for_non_code_line` walks the
+lines Markdown renders as prose over it, and `parse_fence_marker` recognizes a
+fence delimiter. The Vault link readers and every rewriter of links read their
+lines from `content_lines`, directly or through `for_non_code_line`. The Bundled
+manual's wikilink rewrite consumes `parse_fence_marker` for its own loop, and so
+do the saved-query reader, the Section rule and chunking's
+`fence_marker`, of which the last two also refuse a marker indented four spaces or by a tab (#635). It lives here
 because tag extraction, link extraction, and rewriting have to agree on what
 counts as code: an indexer that reads a hashtag inside a fenced block as a tag
 while a rewrite refuses to touch it makes a Vault-wide tag rename look
@@ -2964,8 +2985,8 @@ correction lands in one place instead of three. Inline-tag recognition has
 two forms over one walk: `extract_tags` stores what the index calls a tag, and
 the crate-private `inline_tags` returns the same tags with the byte range each
 occupies in the note, for the Vault-wide tag rename (`vault/write/tags.rs`,
-#242) to edit. Both read prose through the same line walker as
-`for_non_code_line`, so the rename cannot touch a hashtag the index would not
+#242) to edit. Both read prose through one line walker of their own
+(`for_each_prose_line`), which knows fences at the start of a line only, so the rename cannot touch a hashtag the index would not
 store, or miss one it would. A tag split by an inline code span is recognised
 but has no range, because no single run of text spells it.
 `ReadSnapshot` is the crate-private pinned-read seam used where participant
@@ -5999,6 +6020,7 @@ src/App.startup-workspace-states.test.tsx`, then full frontend checks.
 - `frontend/src/components/note-page/markdownLinks.ts`
 - `frontend/src/components/note-page/missingLinks.ts`
 - `frontend/src/components/note-page/noteEmbeds.ts`
+- `frontend/src/components/note-page/noteTree.ts`
 - `frontend/src/components/note-page/paragraphs.ts`
 - `frontend/src/components/note-page/renderers.tsx`
 - `frontend/src/components/note-page/savedQueries.ts`
@@ -6016,7 +6038,8 @@ src/App.startup-workspace-states.test.tsx`, then full frontend checks.
 **Public contract:** `NotePage`, note preview/rendering behavior, safe asset and
 wikilink resolution — `useResolvedWikilinks` now sends embed and PDF targets to
 `resolve-batch` as `asset_targets` alongside the note's own path and rewrites
-them to the resolved Vault-relative path (#158), keeping the note-relative
+them to a Markdown link or image that names the file by its path as written
+(#158, #970), which `NoteFiles.tsx` turns into the address when it draws it, keeping the note-relative
 reading as the fallback for anything unresolved, including the first render
 before the batch returns; its asset cache is keyed by note path as well as
 target, because the same filename in notes at two depths can be two files,
@@ -6047,11 +6070,15 @@ a file go out as `asset_targets` too (#907): `findMarkdownFilePaths` collects
 them, decoded once by `markdownFileReadings`, and reads more than the page draws.
 The hook returns the answers as `assets`, and whatever renders `resolved` wraps
 it in `ResolvedAssetsContext`. `NoteFiles.tsx` draws a picture and a link to a
-PDF from them through `markdownAssetHref`, from the note's folder where nothing
+PDF or a canvas from them through `markdownAssetHref`, from the note's folder where nothing
 answered, so every form the server resolves works: root-anchored, bare-name,
 reference-style, in a wrapped link. The Markdown itself keeps these paths as
-written, because an asset address carries the web token and a rewritten line
-can be code or plain text on the page. A path is looked up decoded and
+written, and a wikilink's path goes into it as a path (#970), because an asset
+address carries the web token and a rewritten line
+can be code or plain text on the page. `noteTree.ts` holds the parser the page
+draws from (`parseNoteTree`) and `readNoteText`, which finds the code, math and
+HTML in a note, so `rewriteWikilinks` and `findMarkdownNoteLinks` leave them as
+written, and where a definition begins. A path is looked up decoded and
 then as written, and `noteUrlTransform` lets one with a `:` past
 `react-markdown`'s protocol check. A Markdown link to any other file is not
 looked up, and `asset_reach.rs` (Vault mutation) follows links by the same rule,
@@ -6067,7 +6094,7 @@ wikilink or Markdown form, the href the rendered body would draw now, the server
 filled the cache and the note-relative reading before, for the editor's image
 and PDF widgets. A link or an embed whose target ends in `.canvas` (#579,
 ADR-53) is treated as a file like a PDF link: it goes out as an asset target
-only and is rewritten to a plain link to the asset route, which downloads
+only and is rewritten to a plain link to the file, which downloads
 it, never to an image. A note embed (#573), `![[Other note]]`, goes out as a
 note target as well as an asset target (PDF embeds aside) and is rewritten to
 an `/__embed__/<slug>[?archived]#<anchor>` link (`noteEmbedHref`,

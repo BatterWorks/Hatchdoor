@@ -27,13 +27,13 @@ use crate::cache::SqliteCache;
 use crate::git::{WriteOrigin, WriteRecord};
 use crate::runtime_config::ConfigSnapshot;
 use crate::vault::{
-    AttachmentOutcome, ExcludeMatcher, LayerMap, NoteEntry, SectionMode, TagDelete, TagDeleteError,
-    TagRename, TagRenameError, VaultIndex, WriteError, WriteOutcome, append_note, archive_note,
-    check_attachment_import_target, check_note_content_hash, create_note, delete_attachment,
-    delete_note, delete_tag, edit_note, import_attachment_bytes, move_attachment,
-    move_or_rename_note, normalize_attachment_relative_path, normalize_note_relative_path,
-    note_exists_conflict, note_target, rename_attachment, rename_tag, replace_section,
-    undo_delete_note, update_note, update_note_frontmatter,
+    AttachmentOutcome, ExcludeMatcher, LayerMap, MovedFile, NoteEntry, SectionMode, TagDelete,
+    TagDeleteError, TagRename, TagRenameError, VaultIndex, WriteError, WriteOutcome, append_note,
+    archive_note, check_attachment_import_target, check_note_content_hash, create_note,
+    delete_attachment, delete_note, delete_tag, edit_note, import_attachment_bytes,
+    move_attachment, move_or_rename_note, normalize_attachment_relative_path,
+    normalize_note_relative_path, note_exists_conflict, note_target, rename_attachment, rename_tag,
+    replace_section, undo_delete_note, update_note, update_note_frontmatter,
 };
 use crate::vault_error::VaultOperationError;
 use crate::vault_read::VaultReadCore;
@@ -641,6 +641,11 @@ pub fn write_operation_error(vault_id: VaultId, error: WriteError) -> VaultOpera
 trait RecordedWrite {
     /// Absolute paths this operation created, modified, or removed.
     fn affected_paths(&self) -> &[std::path::PathBuf];
+    /// The files other than notes this operation moved, which a deleted note's
+    /// Undo has to follow (#970).
+    fn moved_files(&self) -> &[MovedFile] {
+        &[]
+    }
     /// The path to record this write against, when the outcome names a
     /// better one than the caller did — a slug is lowercased, and a create
     /// carries the `.md` the record should not. `None` falls back to what the
@@ -651,6 +656,10 @@ trait RecordedWrite {
 impl RecordedWrite for WriteOutcome {
     fn affected_paths(&self) -> &[std::path::PathBuf] {
         &self.affected_paths
+    }
+
+    fn moved_files(&self) -> &[MovedFile] {
+        &self.moved_files
     }
 
     fn written_path(&self) -> Option<&str> {
@@ -664,6 +673,10 @@ impl RecordedWrite for WriteOutcome {
 impl RecordedWrite for AttachmentOutcome {
     fn affected_paths(&self) -> &[std::path::PathBuf] {
         &self.affected_paths
+    }
+
+    fn moved_files(&self) -> &[MovedFile] {
+        &self.moved_files
     }
 
     fn written_path(&self) -> Option<&str> {
@@ -1207,8 +1220,9 @@ impl VaultMutation {
         let addressed = undo.relative_path().to_string();
         let outcome = self
             .run_write("undo delete", &addressed, move || {
-                let outcome = undo_delete_note(&vault_path, &index, &undo, Some(&intent_log))?;
-                recent_deletes.mark_undone(undo.trashed_path());
+                let (outcome, undone) =
+                    undo_delete_note(&vault_path, &index, &undo, Some(&intent_log))?;
+                recent_deletes.mark_undone(undo.trashed_path(), undone);
                 Ok(outcome)
             })
             .await?;
@@ -1725,6 +1739,7 @@ impl VaultMutation {
         let control = self.control.clone();
         let outcome = offload(move || {
             let outcome = op()?;
+            control.recent_deletes().files_moved(outcome.moved_files());
             control.mark_snapshot_behind_write();
             Ok(outcome)
         })
@@ -2255,6 +2270,40 @@ mod tests {
 
         assert_eq!(outcome.relative_path.as_deref(), Some("90-archive/Home"));
         assert!(workspace.exists("90-archive/Home.md"));
+    }
+
+    /// Undo has to find a picture wherever a later write took it, so every
+    /// write that moves one tells the deletes it is remembered by (#970).
+    #[tokio::test]
+    async fn undo_follows_a_picture_that_a_later_write_moved() {
+        let workspace = workspace(Fixture::new(&[
+            ("a/A.md", "![[pic.png]]\n"),
+            ("b/B.md", "![[pic.png]]\n"),
+            ("a/pic.png", "bytes"),
+        ]));
+        let (core, vault) = (workspace.core(), workspace.vault_id);
+        let delete = async |slug: &str, path: &str| {
+            core.delete_note(vault, slug, &hash(&workspace.read(path)))
+                .await
+                .expect("delete")
+                .trashed_path
+                .expect("trashed path")
+        };
+
+        let b = delete("b", "b/B.md").await;
+        let a = delete("a", "a/A.md").await;
+        core.undo_delete(vault, &a).await.expect("undo A");
+        core.move_attachment(vault, "a/pic.png", "c/new.png")
+            .await
+            .expect("move the picture");
+        core.rename_attachment(vault, "c/new.png", "newer.png")
+            .await
+            .expect("rename the picture");
+        let undone = core.undo_delete(vault, &b).await.expect("undo B");
+
+        assert!(undone.quality_warnings.is_empty());
+        assert_eq!(workspace.read("a/A.md"), "![[newer.png]]\n");
+        assert_eq!(workspace.read("b/B.md"), "![[newer.png]]\n");
     }
 
     #[tokio::test]
