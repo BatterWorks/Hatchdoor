@@ -707,21 +707,56 @@ fn a_video_named_from_the_vault_root_travels_with_its_note() {
     assert_eq!(read(root, "b/c/clips/clip.mp4"), "the clip");
 }
 
-/// A plain wikilink that opens a note is no reason to take the file of that
-/// name along.
+/// A link the app does not open is no reason to take a file from elsewhere
+/// along, which for a top-level note would be any file in the Vault.
 #[test]
-fn a_file_stays_when_the_link_that_names_it_opens_a_note() {
-    let tmp = vault(&[
-        ("a/Note.md", "[[root.png]]\n"),
-        PICTURE,
-        ("notes/root.png.md", "# About the picture\n"),
-    ]);
-    let root = tmp.path();
+fn a_file_stays_when_the_app_does_not_open_the_link_that_names_it() {
+    for link in [
+        "[Read](report.pdf)",
+        "[Read](/Trips/report.pdf)",
+        "[Read][r]\n\n[r]: report.pdf",
+        "[[photo.png]]",
+        "[[Trips.png]]",
+    ] {
+        let tmp = vault(&[
+            ("Top.md", &format!("{link}\n")),
+            ("Trips/report.pdf", "the report"),
+            ("Trips/photo.png", "the photo"),
+            ("Trips/Trips.png", "the map"),
+            ("notes/Trips.png.md", "# About the map\n"),
+        ]);
+        let root = tmp.path();
 
-    let outcome = move_note(root, "note", "b/Note.md").expect("move");
+        delete(root, "Top");
 
-    assert_eq!(outcome.moved_assets, 0);
-    assert_eq!(read(root, "a/root.png"), "the picture");
+        for (file, content) in [
+            ("Trips/report.pdf", "the report"),
+            ("Trips/photo.png", "the photo"),
+            ("Trips/Trips.png", "the map"),
+        ] {
+            assert_eq!(read(root, file), content, "{link}");
+        }
+    }
+}
+
+#[test]
+fn a_pdf_travels_for_the_links_the_app_opens_it_from() {
+    for link in [
+        "[[report.pdf#page=3]]",
+        "[Read](media/report.pdf#page=3)",
+        "[Read](<media/report.pdf>)",
+    ] {
+        let tmp = vault(&[
+            ("a/Note.md", &format!("{link}\n")),
+            ("a/media/report.pdf", "the report"),
+        ]);
+        let root = tmp.path();
+
+        move_note(root, "note", "b/c/Note.md").expect("move");
+
+        assert_eq!(read(root, "b/c/media/report.pdf"), "the report", "{link}");
+        assert_eq!(read(root, "b/c/Note.md"), format!("{link}\n"));
+    }
 }
 
 /// A top-level note leaves a picture another note uses (#701), in every form
@@ -754,14 +789,54 @@ fn a_top_level_notes_picture_stays_for_every_form_another_note_names_it_in() {
 /// Reading more forms must not make a note that could be moved stuck in its
 /// folder.
 #[test]
-fn a_definition_that_points_out_of_the_vault_does_not_refuse_the_move() {
-    let body = "![t][p]\n\n[p]: ../../outside.png\n";
-    let tmp = vault(&[("a/Note.md", body)]);
+fn a_file_that_cannot_travel_does_not_refuse_the_move_for_a_newly_read_form() {
+    let outside = vault(&[("pic.png", "outside"), ("plan.pdf", "outside")]);
+    for body in [
+        "![t][p]\n\n[p]: ../../outside.png\n",
+        "![t][p]\n\n[p]: ext/pic.png\n",
+        "![](<ext/pic.png>)\n",
+        "![[ext/plan.pdf#page=3]]\n",
+        "![](<within/shared.png>)\n",
+        "![t][p]\n\n[p]: link.png\n",
+    ] {
+        let tmp = vault(&[("a/Note.md", body), ("shared/shared.png", "shared")]);
+        let root = tmp.path();
+        for (target, link) in [
+            (outside.path(), "a/ext"),
+            (Path::new("../shared"), "a/within"),
+            (Path::new("../shared/shared.png"), "a/link.png"),
+        ] {
+            std::os::unix::fs::symlink(target, root.join(link)).expect("link");
+        }
+
+        let outcome = move_note(root, "note", "b/Note.md").expect(body);
+
+        assert_eq!(outcome.moved_assets, 0, "{body}");
+        assert_eq!(read(outside.path(), "pic.png"), "outside");
+        assert_eq!(read(root, "shared/shared.png"), "shared");
+    }
+}
+
+/// A picture that goes to the trash with its note, and back, in a note of
+/// another folder that names it in each form of #905.
+#[test]
+fn undo_restores_every_form_in_another_note() {
+    let shows = "![[a/my pic (1).png]] ![](/a/my%20pic%20(1).png) ![](<../../a/my pic (1).png>) \
+                 ![[../../a/my pic (1).png#page=3]] ![](../../a/my%20pic%20(1).png)\n";
+    let tmp = vault(&[
+        ("a/Owner.md", "![[my pic (1).png]]\n"),
+        ("a/my pic (1).png", "the picture"),
+        ("j/k/Shows.md", shows),
+    ]);
     let root = tmp.path();
+    let before = files(root);
 
-    move_note(root, "note", "b/Note.md").expect("move");
+    let record = delete(root, "Owner");
 
-    assert_eq!(read(root, "b/Note.md"), body);
+    assert_eq!(shown(root, "j/k/Shows.md"), ["the picture"; 5]);
+    assert_ne!(read(root, "j/k/Shows.md"), shows);
+    undo(root, &record).expect("undo");
+    assert_eq!(files(root), before);
 }
 
 /// Every form of #905 in a note of another folder, through each attachment

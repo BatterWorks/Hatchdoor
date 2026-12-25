@@ -61,20 +61,27 @@ pub(super) fn asset_move_plan(
     // first also keeps a refusal side-effect-free, since an earlier reference
     // would otherwise have had its destination folder created by the time a
     // later one is found to point out of the Vault.
-    //
-    // The refusal covers a path written plainly, as it always has. One the
-    // planner has since learned to read, such as a link definition, is left
-    // alone, so no note that could be moved becomes stuck (#905).
+    let mut named = Vec::new();
+    let mut seen = HashSet::new();
     for relative_asset in referenced_assets(&content) {
-        if resolve_reference_inside_root(vault_root, source_dir, &relative_asset).is_none() {
+        if !seen.insert(relative_asset.clone()) {
+            continue;
+        }
+        let Some(source_relative) =
+            resolve_reference_inside_root(vault_root, source_dir, &relative_asset)
+        else {
             return Err(WriteError::InvalidInput(format!(
                 "asset reference '{}' resolves outside the vault",
                 relative_asset.display()
             )));
-        }
+        };
+        named.push(source_relative);
     }
-    let named = AssetReach::new(vault_root, index, &[])
-        .files_named_in(&content, note_dir(&moved_entry.relative_path));
+    // Every other form the app shows a file in only adds to those (#905).
+    named.extend(
+        AssetReach::new(vault_root, index, &[])
+            .files_named_in(&content, note_dir(&moved_entry.relative_path)),
+    );
 
     // A root note's own folder is the whole Vault, so the folder rule alone
     // would send every asset it references along with it, including ones
@@ -196,13 +203,13 @@ pub(super) fn asset_move_plan(
 }
 
 /// The path, from the note's own folder, that every plainly written link or
-/// embed in a note's prose names, for the attachment list and for refusing one
-/// that points out of the Vault. A Markdown destination counts as written and
+/// embed in a note's prose names. A Markdown destination counts as written and
 /// percent-decoded.
 ///
 /// It reads fewer forms than the app shows: no path from the Vault root, name
-/// alone, `<...>`, link definition or suffix such as `#page=3` (#908). What
-/// travels with a note is decided by [`AssetReach::files_named_in`] instead.
+/// alone, `<...>`, link definition or suffix such as `#page=3`. The travel plan
+/// adds those from [`AssetReach::files_named_in`]; the attachment list does not
+/// have them yet (#908).
 pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {
     let mut assets = Vec::new();
     for_non_code_line(content, |line| {

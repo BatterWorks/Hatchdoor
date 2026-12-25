@@ -2166,12 +2166,14 @@ write API/types, and configuration for archive or upload limits.
   archive, delete (for an asset reference) or attachment move is refused before anything is written,
   folders included, naming every such note under `link_rewrite_unsupported`.
   The tag rename and delete skip an unopenable note the same way.
-- Which files a note names is read as the app shows them (#905):
-  `AssetReach::files_named_in` takes a file beside the note on disk, then
-  `VaultIndex::resolve_asset`, then, for a file the app does not display, a
-  path from the Vault root. The form a note writes never decides whether a file
-  travels; the next rule does. A reference out of the Vault refuses the move
-  only when it is written plainly, as `referenced_assets` reads it.
+- A file counts as named by a moving note when `referenced_assets` reads a plain
+  path to it from the note's folder, or when the app shows or opens it from the
+  note (`AssetReach::files_named_in`, #905): beside the note on disk, then
+  through `VaultIndex::resolve_asset`, then, for a file the app does not
+  display, by its path from the Vault root. In that second reading a Markdown
+  link or definition counts from the note's folder alone, a plain wikilink only
+  for a PDF or a canvas, and a file behind a symbolic link not at all, so only
+  a plain path can refuse the move for leading out of the Vault.
 - An asset travels with its note only from inside the note's own folder (#225);
   for a note at the Vault root, whose folder is the whole Vault, only when no
   other note references it in any link form (#701). An occupied destination

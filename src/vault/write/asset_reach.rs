@@ -92,33 +92,38 @@ impl<'a> AssetReach<'a> {
         })
     }
 
-    /// The Vault-relative path of every file `content` names in any form the
-    /// app shows one in, for a note in `folder` before the moves. A file named
-    /// twice can be listed twice.
+    /// The Vault-relative path of every file the app shows or opens from
+    /// `content`, for a note in `folder` before the moves. A file named twice
+    /// can be listed twice.
+    ///
+    /// A file reached through a symbolic link is left out, since it cannot be
+    /// moved by that path.
     pub(super) fn files_named_in(&self, content: &str, folder: &str) -> Vec<String> {
         let mut files = Vec::new();
         visit_asset_references(content, |reference| {
-            if self.opens_a_note(reference, folder) {
-                return true;
-            }
-            let file = self.file_named(reference.target, folder);
+            let file = self.file_shown(reference, folder);
             let known = file.is_some();
-            files.extend(file);
+            files.extend(file.filter(|path| self.has_no_link(path)));
             known
         });
         files
     }
 
-    /// The file `target` names from `folder`, by the path that leads to it. A
-    /// linked folder on the way is kept as written, since whether a file lies
-    /// in the note's own folder is asked of that path.
+    /// The file the app shows or opens for `reference`, by the path that leads
+    /// to it.
     ///
     /// The note's folder is asked on disk first: the index can miss a file
     /// written a moment ago and answer with a namesake.
-    fn file_named(&self, target: &str, folder: &str) -> Option<String> {
+    fn file_shown(&self, reference: &FileReference<'_>, folder: &str) -> Option<String> {
+        let target = reference.target;
         let exists = |path: &String| self.vault_root.join(path).is_file();
-        beside_note(target, folder)
-            .filter(exists)
+        let beside = beside_note(target, folder).filter(exists);
+        match reference.syntax {
+            ReferenceSyntax::MarkdownLink => return beside,
+            ReferenceSyntax::Wikilink if !opens_as_a_file(target) => return None,
+            _ => {}
+        }
+        beside
             .or_else(|| self.index.resolve_asset(target, folder).map(str::to_string))
             .or_else(|| {
                 from_root(target)
@@ -127,13 +132,19 @@ impl<'a> AssetReach<'a> {
             })
     }
 
+    /// Whether the Vault-relative `path` leads to its file without a symbolic
+    /// link on the way or in its last place.
+    fn has_no_link(&self, path: &str) -> bool {
+        self.canonical_root.as_ref().is_some_and(|root| {
+            fs::canonicalize(self.vault_root.join(path)).is_ok_and(|file| file == root.join(path))
+        })
+    }
+
     /// Whether a plain wikilink opens a note rather than the file of that
-    /// name. The app opens only a PDF or a canvas from one.
+    /// name.
     fn opens_a_note(&self, reference: &FileReference<'_>, folder: &str) -> bool {
-        let name = reference.target.to_ascii_lowercase();
         reference.syntax == ReferenceSyntax::Wikilink
-            && !name.ends_with(".pdf")
-            && !name.ends_with(".canvas")
+            && !opens_as_a_file(reference.target)
             && self
                 .index
                 .resolve_wikilink_match(reference.target, folder)
@@ -256,6 +267,13 @@ impl<'a> AssetReach<'a> {
             &folder.join(path.file_name()?),
         )
     }
+}
+
+/// Whether the app opens a plain wikilink to `target` as a file: only a PDF or
+/// a canvas.
+fn opens_as_a_file(target: &str) -> bool {
+    let name = target.to_ascii_lowercase();
+    name.ends_with(".pdf") || name.ends_with(".canvas")
 }
 
 /// `target` as a path from the note's own folder. A leading `/` names the
