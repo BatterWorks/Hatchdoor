@@ -55,7 +55,7 @@ type Span = { start: number; end: number };
 
 /** What the parser makes of a note's text, for whoever changes that text before
  * it is drawn. */
-export type NoteText = {
+export type NoteSpans = {
   /** The stretch the page shows as it is written, code, math and HTML, that
    * holds `offset`. A `cell` sits in a table, where `|` ends it. */
   shownAsWritten: (offset: number) => { cell: boolean } | undefined;
@@ -71,11 +71,24 @@ const SHOWN_AS_WRITTEN = new Set([
   "html",
 ]);
 
-/** Text without any of these holds nothing `readNoteText` looks for, which
+/** Text without any of these holds nothing `readNoteSpans` looks for, which
  * spares most notes a second parse. */
 const MAY_HOLD_CODE_OR_DEFINITION = /[`~$<\t]| {4}|\]:/;
 
-export function readNoteText(markdown: string): NoteText {
+let lastRead: { markdown: string; spans: NoteSpans } | undefined;
+
+/** Remembers its last answer: a note's links are looked for and then rewritten
+ * in the same text. */
+export function readNoteSpans(markdown: string): NoteSpans {
+  if (lastRead?.markdown !== markdown) {
+    lastRead = { markdown, spans: spansOf(markdown) };
+  }
+  return lastRead.spans;
+}
+
+function spansOf(markdown: string): NoteSpans {
+  // The parser skips a byte order mark and does not count it.
+  const lead = markdown.startsWith("\uFEFF") ? 1 : 0;
   const spans: (Span & { cell: boolean })[] = [];
   const definitions = new Set<number>();
   const visit = (node: Nodes, inCell: boolean) => {
@@ -84,9 +97,9 @@ export function readNoteText(markdown: string): NoteText {
     const cell = inCell || node.type === "tableCell";
     if (start !== undefined && end !== undefined) {
       if (SHOWN_AS_WRITTEN.has(node.type)) {
-        spans.push({ start, end, cell });
+        spans.push({ start: start + lead, end: end + lead, cell });
       } else if (node.type === "definition") {
-        definitions.add(start);
+        definitions.add(start + lead);
       }
     }
     if ("children" in node) {

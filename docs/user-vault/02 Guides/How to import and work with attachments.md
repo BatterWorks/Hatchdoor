@@ -108,7 +108,7 @@ A Markdown link to a PDF or a canvas, such as `[Read](report.pdf)`, and a refere
 
 A link that still reaches its file is never touched. A name alone changes when it stops finding the file: the file got a new name, went to the trash, or is of a type Hatchdoor does not display, such as a video, which no name finds outside the note's own folder. It also changes when another file of the same name now sits nearer the note and would show in its place. That can change a note that shows the other file, but never what the note shows. A link to a trashed picture, PDF or canvas is written from the note's own folder, because Hatchdoor does not look for trashed files by name.
 
-A `[[link]]` cannot hold every path: a `#`, for one, starts a heading. When a file's new path has such a character and the name alone does not find it, Hatchdoor writes the link in Markdown, with the character encoded: `![[pic.png]]` becomes `![pic](../C%23/pic.png)`.
+A `[[link]]` cannot hold every path: a `#`, for one, starts a heading. When a file's new path has such a character and the name alone does not find it, Hatchdoor writes the link in Markdown, with the character encoded: `![[pic.png]]` becomes `![pic\.png](../C%23/pic.png)`.
 
 Reference rewriting goes by the file extension, so a link to a file with no extension is left as written when that file moves. Rename the file to carry an extension if you want its links to follow it.
 

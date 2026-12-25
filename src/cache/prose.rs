@@ -3,9 +3,10 @@
 //! sits, in a quote, a callout or a list item too (#970).
 //!
 //! The link graph and every rewriter of links read their lines here, so what
-//! counts as a link and what a move is willing to edit cannot drift apart.
+//! counts as a link and what a move is willing to edit cannot drift apart. HTML
+//! and math blocks are not known here: their lines count as prose.
 
-use super::parse::{frontmatter_span, parse_fence_marker};
+use super::parse::parse_fence_marker;
 
 /// One line of a note.
 pub(crate) struct ContentLine<'a> {
@@ -23,7 +24,7 @@ pub(crate) struct ContentLine<'a> {
 
 /// Every line of `content`, in order. The frontmatter block counts as prose.
 pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'_>> {
-    let frontmatter_closes_at = frontmatter_span(content).map(|(_, end)| end + 1);
+    let body_at = frontmatter_length(content);
     let mut blocks = Blocks::default();
     let mut next_offset = 0usize;
     content.split_inclusive('\n').map(move |raw| {
@@ -31,7 +32,7 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
         next_offset += raw.len();
         let text = raw.strip_suffix('\n').unwrap_or(raw);
         let text = text.strip_suffix('\r').unwrap_or(text);
-        let prose = if frontmatter_closes_at.is_some_and(|closing| offset <= closing) {
+        let prose = if offset < body_at {
             Some(0)
         } else {
             blocks.read(text)
@@ -45,12 +46,73 @@ pub(crate) fn content_lines(content: &str) -> impl Iterator<Item = ContentLine<'
     })
 }
 
+/// How many bytes at the start of `content` are its frontmatter block, both
+/// `---` lines included. A note can open with a `---` that is only a rule, so
+/// what stands under it has to read as properties, to the web app
+/// (`parseFrontmatter`) or as YAML.
+fn frontmatter_length(content: &str) -> usize {
+    let mut lines = content.split_inclusive('\n');
+    let Some(opening) = lines.next() else {
+        return 0;
+    };
+    if opening.trim_start_matches('\u{feff}').trim() != "---" {
+        return 0;
+    }
+    let mut end = opening.len();
+    for line in lines {
+        if line.trim() == "---" {
+            let header = &content[opening.len()..end];
+            let is_properties = reads_as_properties(header)
+                || serde_yaml_ng::from_str::<serde_yaml_ng::Mapping>(header).is_ok();
+            return if is_properties { end + line.len() } else { 0 };
+        }
+        end += line.len();
+    }
+    0
+}
+
+/// The web app's own test, `looksLikeFrontmatterHeader`.
+fn reads_as_properties(header: &str) -> bool {
+    let mut has_property = false;
+    let mut list_allowed = false;
+    for line in header.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line
+            .strip_prefix('-')
+            .is_some_and(|rest| rest.starts_with([' ', '\t']))
+        {
+            if !list_allowed {
+                return false;
+            }
+        } else if line.find(':').is_some_and(|colon| colon > 0) {
+            has_property = true;
+            list_allowed = line.ends_with(':');
+        } else {
+            return false;
+        }
+    }
+    has_property
+}
+
 /// A block that holds other blocks.
 enum Container {
     Quote,
-    /// A list item or a footnote, whose lines are indented by this many
-    /// columns.
-    Item(usize),
+    /// A list item or a footnote, whose lines are indented by `width` columns.
+    Item {
+        width: usize,
+        start: ItemStart,
+    },
+}
+
+/// A list item with nothing beside its mark ends at a blank line right under
+/// it.
+#[derive(Clone, Copy, PartialEq)]
+enum ItemStart {
+    Filled,
+    Empty,
+    EmptyThenBlank,
 }
 
 /// The blocks open after the lines read so far.
@@ -73,9 +135,9 @@ impl Blocks {
         let mut cursor = Cursor::new(line);
         let mut inside = self
             .containers
-            .iter()
-            .take_while(|container| cursor.continues(container))
-            .count();
+            .iter_mut()
+            .position(|container| !cursor.continues(container))
+            .unwrap_or(self.containers.len());
         let continues_all = inside == self.containers.len();
         if let Some((marker, length)) = self.fence {
             if continues_all {
@@ -230,13 +292,19 @@ impl<'a> Cursor<'a> {
     }
 
     /// Step past the marks that keep `container` open, if they are here.
-    fn continues(&mut self, container: &Container) -> bool {
+    fn continues(&mut self, container: &mut Container) -> bool {
         match container {
             Container::Quote => self.skip_quote_mark(),
-            Container::Item(_) if self.rest().is_empty() => true,
-            Container::Item(width) => {
-                let inside = self.indent() >= *width;
+            Container::Item { start, .. } if self.rest().is_empty() => {
+                if *start == ItemStart::Empty {
+                    *start = ItemStart::EmptyThenBlank;
+                }
+                true
+            }
+            Container::Item { width, start } => {
+                let inside = *start != ItemStart::EmptyThenBlank && self.indent() >= *width;
                 if inside {
+                    *start = ItemStart::Filled;
                     self.skip_columns(*width);
                 }
                 inside
@@ -274,7 +342,10 @@ impl<'a> Cursor<'a> {
             self.column += "[^]:".len() + label[..end].chars().count();
             // White space after the mark never begins an indented block.
             self.skip_columns(self.indent());
-            return Some(Container::Item(4));
+            return Some(Container::Item {
+                width: 4,
+                start: ItemStart::Filled,
+            });
         }
         if is_thematic_break(rest) {
             return None;
@@ -303,7 +374,14 @@ impl<'a> Cursor<'a> {
         };
         self.skip_columns(gap);
         width += gap;
-        Some(Container::Item(width))
+        Some(Container::Item {
+            width,
+            start: if empty {
+                ItemStart::Empty
+            } else {
+                ItemStart::Filled
+            },
+        })
     }
 }
 
@@ -363,6 +441,10 @@ mod tests {
             ["a", "2) ```", "b", "code", "code"],
             "only a list that starts at one begins right under text"
         );
+        assert_eq!(
+            read("-\n\n    a\n\n-\n  b\n\n  c"),
+            ["", "", "code", "", "", "b", "", "c"]
+        );
     }
 
     #[test]
@@ -370,6 +452,20 @@ mod tests {
         assert_eq!(
             read("---\na: |\n\n    [[x]]\n---\n    b"),
             ["---", "a: |", "", "    [[x]]", "---", "code"]
+        );
+    }
+
+    #[test]
+    fn a_rule_at_the_top_opens_no_frontmatter() {
+        assert_eq!(
+            read("---\nIntro\n\n```yaml\n---\na: 1\n---\n```\n\nb"),
+            [
+                "---", "Intro", "", "code", "code", "code", "code", "code", "", "b"
+            ]
+        );
+        assert_eq!(
+            read("\u{feff}---\ntags:\n  - a\n---\n    b"),
+            ["\u{feff}---", "tags:", "  - a", "---", "code"]
         );
     }
 

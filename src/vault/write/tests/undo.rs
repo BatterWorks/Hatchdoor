@@ -74,7 +74,7 @@ impl<'a> Deletes<'a> {
     }
 
     fn after(&self, moved: &[MovedFile]) {
-        self.recent.files_moved(moved);
+        self.recent.follow_moves(moved);
     }
 
     fn delete(&self, name: &str) {
@@ -666,6 +666,63 @@ fn undoing_two_deletes_in_either_order_restores_every_file_byte_for_byte() {
                     files(root),
                     before,
                     "{second}: deleted {deleted:?}, undone {undone:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn undoing_deletes_in_any_order_restores_a_note_they_all_repointed() {
+    fn orders(items: &[&'static str]) -> Vec<Vec<&'static str>> {
+        if items.is_empty() {
+            return vec![Vec::new()];
+        }
+        let mut all = Vec::new();
+        for (at, first) in items.iter().enumerate() {
+            let mut rest = items.to_vec();
+            rest.remove(at);
+            for mut order in orders(&rest) {
+                order.insert(0, first);
+                all.push(order);
+            }
+        }
+        all
+    }
+
+    // `S` shares the folder no wikilink can name; `T` sees it from outside.
+    for deletable in [["A", "B", "C"], ["A", "B", "S"], ["A", "S", "T"]] {
+        for deleted in orders(&deletable) {
+            for undone in orders(&deletable) {
+                let tmp = TempDir::new().expect("tempdir");
+                let root = tmp.path();
+                fs::create_dir_all(root.join("C#")).expect("folder");
+                fs::create_dir_all(root.join("t")).expect("folder");
+                for name in ["A", "B", "C"] {
+                    let picture = name.to_lowercase();
+                    fs::write(root.join(format!("C#/{picture}.png")), name).expect("picture");
+                    fs::write(
+                        root.join(format!("C#/{name}.md")),
+                        format!("![[{picture}.png]]\n"),
+                    )
+                    .expect("note");
+                }
+                let shared = "![[a.png|200]] ![[b.png]] ![](/C%23/c.png)\n";
+                fs::write(root.join("C#/S.md"), shared).expect("note");
+                fs::write(root.join("t/T.md"), shared).expect("note");
+                let before = files(root);
+                let deletes = Deletes::of(root);
+                for note in &deleted {
+                    deletes.delete(note);
+                }
+                for note in &undone {
+                    let folder = if *note == "T" { "t" } else { "C#" };
+                    deletes.undo(&format!("{folder}/{note}"));
+                }
+                assert_eq!(
+                    files(root),
+                    before,
+                    "deleted {deleted:?}, undone {undone:?}"
                 );
             }
         }

@@ -22,7 +22,7 @@ import {
 } from "./markdownLinks";
 import { missingNoteHref, type NoteLinkRef } from "./missingLinks";
 import { noteEmbedHref } from "./noteEmbeds";
-import { readNoteText, WIKILINK_PATTERN, type NoteText } from "./noteTree";
+import { readNoteSpans, WIKILINK_PATTERN, type NoteSpans } from "./noteTree";
 
 export type ResolvedWikilink = { slug: string; archived: boolean };
 
@@ -184,16 +184,16 @@ export function rewriteWikilinks(
   resolvedAssets: ResolvedAssets = NO_ASSETS,
   resolvedNoteLinks: Map<string, ResolvedWikilink | null> = new Map(),
 ): string {
-  const text = readNoteText(markdown);
+  const spans = readNoteSpans(markdown);
   const edits = markdownDestinationEdits(
     vaultId,
     markdown,
-    text,
+    spans,
     resolvedNoteLinks,
   );
   for (const match of markdown.matchAll(WIKILINK_PATTERN)) {
     const [whole, bang, body] = match;
-    const written = text.shownAsWritten(match.index);
+    const written = spans.shownAsWritten(match.index);
     edits.push({
       start: match.index,
       end: match.index + whole.length,
@@ -287,7 +287,9 @@ function wikilinkMarkdown(
 }
 
 /** A wikilink's file target as a Markdown destination, which the parser hands
- * to the renderer as the same path and suffix. */
+ * to the renderer as the same path and suffix. Nobody reads this text, so more
+ * is encoded than `encodeLinkPath` does for a note's file: a backslash and an
+ * `&` mean something to the parser too. */
 function fileDestination(target: string): string {
   if (/^(https?:|data:|blob:)/i.test(target)) {
     return target;
@@ -311,10 +313,10 @@ function fileDestination(target: string): string {
 function markdownDestinationEdits(
   vaultId: VaultId,
   markdown: string,
-  text: NoteText,
+  spans: NoteSpans,
   resolved: Map<string, ResolvedWikilink | null>,
 ): TextEdit[] {
-  return findMarkdownNoteLinks(markdown, text).map((link) => {
+  return findMarkdownNoteLinks(markdown, spans).map((link) => {
     const hit = resolved.get(link.rawPath) ?? null;
     return {
       start: link.angle ? link.start - 1 : link.start,

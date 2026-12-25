@@ -1895,8 +1895,9 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
   not count. A definition counts behind the marks of a quote, a callout or a
   list item (#970). `frontend/src/components/note-page/markdownLinks.ts` repeats the
   recognition for the renderer and has to change with `markdown_links.rs`; it
-  leaves a definition's line right under a paragraph alone, which its parser
-  draws as text.
+  has a full parser, so it leaves alone what the page draws as text and the
+  server still follows: a definition's line right under a paragraph, and a link
+  in math, in HTML or in inline code that runs over a line end.
 
 **Validation:** `cargo test vault` and the full backend checks.
 
@@ -1945,7 +1946,7 @@ delete back from, and `RecentDeletes` holds the last twenty of those for one
 Vault (#848, ADR-11). `undo_delete_note` also returns an `UndoneDelete` for
 `RecentDeletes::mark_undone`, and `WriteOutcome` and `AttachmentOutcome` name
 the files a write moved as `moved_files` (`MovedFile`), which the mutation core
-hands to `RecentDeletes::files_moved` after every write (#970).
+hands to `RecentDeletes::follow_moves` after every write (#970).
 `WriteError::UndoUnavailable` says a record's files are
 gone from the trash or changed there. Since #631 every
 multi-note write (`move_or_rename_note`, `archive_note`, `delete_note`,
@@ -1976,7 +1977,7 @@ planners, which skip a note over the bound as the link graph does (#670), and
 `cache::parse` for content hashing, frontmatter span parsing, and the shared
 Markdown code-region scanner (`cache::prose::content_lines`, and
 `for_non_code_line` over it) that
-keeps every rewriter's idea of a code block identical to the indexer's. The
+keeps every link rewriter's idea of a code block identical to the indexer's. The
 tag rename consumes `cache::parse::inline_tags`, the positional form of the
 indexer's own inline-tag recognition, and `extract_tags` to read each rewritten
 note back, plus `search::tag_matches` for what a tag and its namespace match. It
@@ -2136,17 +2137,19 @@ write API/types, and configuration for archive or upload limits.
   the trashed assets and every old path (the `.md` case twin and a parent
   that is no longer a folder included) before it creates a folder or records
   a plan, and overwrites nothing. A note still at the hash the delete wrote
-  gets its exact earlier text, but for a link that would miss its file because
-  the file moved on since: `AssetReach::reconnect` writes that one to reach it,
-  and a file that is gone is named in `quality_warnings` (#970).
+  gets its exact earlier text, but for a link that would miss its file, which
+  moved on or lost its name to another: `AssetReach::reconnect` writes that one to
+  reach it. For the note that comes back, a file that is gone is named in
+  `quality_warnings` (#970).
   `asset_reference_rewrite_plan` skips such a note. In any other note the plan
   changes only references that would lose their file, or show another of the
   same name, and a note that is not UTF-8 is left as it is and reported in
   `quality_warnings` instead of refusing.
   Each remembered delete holds the files its texts name (`HeldFile`), and
-  `RecentDeletes::files_moved` keeps their places current through every later
+  `RecentDeletes::follow_moves` keeps their places current through every later
   write. `RecentDeletes::mark_undone` settles what two deletes had to do with
-  each other, so undoing both restores every note to the byte in either order.
+  each other, so with nothing moved in between, undoing them restores every note to
+  the byte in any order.
   `DeleteUndo` holds Vault-relative paths taken from the delete itself, so no
   caller input reaches the filesystem.
 - A rename, move or archive of a note or an attachment repairs the Vault's
@@ -2642,7 +2645,8 @@ caller's one-line description of the change into that record, and
 `VaultMutationCore::with_commit_summary` gives one to every target the core
 opens, which the transfer handler uses for an upload link's summary (#598). Since #570 (ADR-49) `VaultMutationCore::new`, `VaultMutationCore::from_state` and `VaultMutation::gated` each take a `git::WriteOrigin`, which every record they make carries; the parameter has no default, so an adapter that does not state where its writes come from does not compile. The web handlers pass `WriteOrigin::web()`, and the MCP tools and the transfer handler pass `WriteOrigin::mcp` with the client's name. The private
 `RecordedWrite` trait is what lets `run_write` build the record once for all
-eighteen primitives instead of at each of them. `NoteWriteOutcome` carries the note's resulting layer,
+eighteen primitives instead of at each of them, and hand the files a write moved
+to the Vault's `RecentDeletes` (`follow_moves`, #970). `NoteWriteOutcome` carries the note's resulting layer,
 resolved from the `LayerMap` the write's own pre-write index build already
 holds rather than from a post-write rescan (#101). `VaultMutationCore` carries a one-shot form — gate, lock, write — for each of
 the eighteen primitives, which is what a standalone caller wants:
@@ -3003,7 +3007,7 @@ lines from `content_lines`, directly or through `for_non_code_line`. The Bundled
 manual's wikilink rewrite consumes `parse_fence_marker` for its own loop, and so
 do the saved-query reader, the Section rule and chunking's
 `fence_marker`, of which the last two also refuse a marker indented four spaces or by a tab (#635). It lives here
-because tag extraction, link extraction, and rewriting have to agree on what
+because what indexes a thing and what rewrites it have to agree on what
 counts as code: an indexer that reads a hashtag inside a fenced block as a tag
 while a rewrite refuses to touch it makes a Vault-wide tag rename look
 half-applied (#248, unblocking #242). The copies merged here were behaviorally
@@ -3013,7 +3017,8 @@ two forms over one walk: `extract_tags` stores what the index calls a tag, and
 the crate-private `inline_tags` returns the same tags with the byte range each
 occupies in the note, for the Vault-wide tag rename (`vault/write/tags.rs`,
 #242) to edit. Both read prose through one line walker of their own
-(`for_each_prose_line`), which knows fences at the start of a line only, so the rename cannot touch a hashtag the index would not
+(`for_each_prose_line`), which does not see a fence behind a quote's or a list's
+marks nor an indented block (#970 left tags as they were), so the rename cannot touch a hashtag the index would not
 store, or miss one it would. A tag split by an inline code span is recognised
 but has no range, because no single run of text spells it.
 `ReadSnapshot` is the crate-private pinned-read seam used where participant
@@ -6111,7 +6116,7 @@ reference-style, in a wrapped link. The Markdown itself keeps these paths as
 written, and a wikilink's path goes into it as a path (#970), because an asset
 address carries the web token and a rewritten line
 can be code or plain text on the page. `noteTree.ts` holds the parser the page
-draws from (`parseNoteTree`) and `readNoteText`, which finds the code, math and
+draws from (`parseNoteTree`) and `readNoteSpans`, which finds the code, math and
 HTML in a note, so `rewriteWikilinks` and `findMarkdownNoteLinks` leave them as
 written, and where a definition begins. A path is looked up decoded and
 then as written, and `noteUrlTransform` lets one with a `:` past

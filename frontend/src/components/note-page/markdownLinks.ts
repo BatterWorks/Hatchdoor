@@ -7,7 +7,7 @@
  * the renderer navigates stops counting as a link, or the other way round.
  */
 
-import { readNoteText, type NoteText } from "./noteTree";
+import { readNoteSpans, type NoteSpans } from "./noteTree";
 
 /** One note link's destination, located in the scanned text. */
 export type MarkdownNoteLink = {
@@ -33,7 +33,7 @@ const CONTAINER_MARKS = /^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/;
  */
 export function findMarkdownNoteLinks(
   markdown: string,
-  text: NoteText = readNoteText(markdown),
+  spans: NoteSpans = readNoteSpans(markdown),
 ): MarkdownNoteLink[] {
   const links: MarkdownNoteLink[] = [];
   let lineStart = 0;
@@ -43,7 +43,7 @@ export function findMarkdownNoteLinks(
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     const inner = line.replace(CONTAINER_MARKS, "");
     const innerOffset = offset + line.length - inner.length;
-    const definition = text.beginsDefinition(innerOffset)
+    const definition = spans.beginsDefinition(innerOffset)
       ? parseDefinition(inner)
       : null;
     if (definition) {
@@ -52,7 +52,7 @@ export function findMarkdownNoteLinks(
     }
     scanInline(line, offset, links);
   }
-  return links.filter((link) => !text.shownAsWritten(link.start));
+  return links.filter((link) => !spans.shownAsWritten(link.start));
 }
 
 /**

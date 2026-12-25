@@ -7,8 +7,9 @@
 //! its own and shares the destination parser (`inline_destination`,
 //! `definition_destination`). `frontend/src/components/note-page/markdownLinks.ts` carries
 //! the same recognition for the renderer; the two have to change together. They
-//! differ in one place: a definition's line right under a paragraph is text to
-//! the renderer's parser, which leaves it as written, and is followed here.
+//! differ where only a full parser can tell: a definition's line right under a
+//! paragraph, and a link in math, in HTML or in inline code that runs over a line
+//! end, are text on the page, which shows them as written, and are followed here.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -446,9 +447,8 @@ pub(crate) fn encode_link_path(path: &str, angle: bool) -> String {
     let reads_as_an_address = has_url_scheme(path);
     for c in path.chars() {
         let escape = match c {
-            '%' | '#' | '?' | '|' => true,
+            '%' | '#' | '?' | '|' | '<' | '>' => true,
             ':' => reads_as_an_address,
-            '<' | '>' => true,
             '[' | ']' | '(' | ')' => !angle,
             c if c.is_control() => true,
             c if c.is_whitespace() => !angle,

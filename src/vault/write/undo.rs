@@ -73,9 +73,30 @@ struct RewrittenNote {
     /// The files `original` references, kept up to date as
     /// [`DeleteUndo::held`] is.
     held: Vec<HeldFile>,
-    /// The hash of the text the delete wrote. A note still at it has not been
-    /// touched since.
+    /// The hash of the text the delete wrote.
+    wrote: String,
+    /// The hash of the text Hatchdoor left there last, the delete itself or the
+    /// undo of another one. A note still at it has not been touched since.
     applied_hash: String,
+}
+
+impl RewrittenNote {
+    fn new(path: PathBuf, original: String, held: Vec<HeldFile>, written: &str) -> Self {
+        let hash = content_hash(written);
+        Self {
+            path,
+            original,
+            held,
+            wrote: hash.clone(),
+            applied_hash: hash,
+        }
+    }
+
+    /// Whether a text with this `hash` is one this record's delete led to, so
+    /// whoever took it for the original should have had this one's.
+    fn led_to(&self, hash: &str) -> bool {
+        self.wrote == hash || self.applied_hash == hash
+    }
 }
 
 impl DeleteUndo {
@@ -120,12 +141,9 @@ impl DeleteUndo {
             }
             let path = relative(&rewrite.path);
             let original = read_existing_note(&rewrite.path, &path.to_string_lossy())?;
-            undo.rewritten.push(RewrittenNote {
-                held: reach.files_held_by(&original, &folder_of(&path)),
-                original,
-                path,
-                applied_hash: content_hash(&rewrite.content),
-            });
+            let held = reach.files_held_by(&original, &folder_of(&path));
+            undo.rewritten
+                .push(RewrittenNote::new(path, original, held, &rewrite.content));
         }
         Ok(undo)
     }
@@ -177,8 +195,18 @@ fn folder_of(path: &Path) -> String {
 /// [`RecentDeletes::mark_undone`].
 #[derive(Debug)]
 pub struct UndoneDelete {
+    /// Every note whose text it wrote.
+    written: Vec<WrittenNote>,
     /// The note that came back, when a link in its text had to change.
     changed: Option<RewrittenNote>,
+}
+
+/// The hashes of a note's text before and after a write.
+#[derive(Debug)]
+struct WrittenNote {
+    path: PathBuf,
+    was: String,
+    is: String,
 }
 
 /// How many deletes one Vault remembers. The app only offers the latest; the
@@ -220,7 +248,7 @@ impl RecentDeletes {
 
     /// Follow the files a write moved: a note in the trash can reference them,
     /// and its links are not rewritten there.
-    pub(crate) fn files_moved(&self, moves: &[MovedFile]) {
+    pub(crate) fn follow_moves(&self, moves: &[MovedFile]) {
         if moves.is_empty() {
             return;
         }
@@ -238,7 +266,7 @@ impl RecentDeletes {
     /// Drop a delete that has been undone, and settle with the others what the
     /// two had to do with each other, so that undoing both gives every note its
     /// own text back whichever comes first. The files that returned are for
-    /// [`Self::files_moved`].
+    /// [`Self::follow_moves`].
     pub(crate) fn mark_undone(&self, trashed_path: &str, undone: UndoneDelete) {
         let mut records = self.records();
         let Some(position) = records
@@ -251,12 +279,41 @@ impl RecentDeletes {
             return;
         };
         for other in records.iter_mut() {
+            // Both repointed a note that is still there. The other's undo then
+            // has to know the text this one left, and to go past what this one
+            // had written.
+            for written in &undone.written {
+                let own = record
+                    .rewritten
+                    .iter()
+                    .find(|note| note.path == written.path && note.applied_hash == written.was);
+                let known = Arc::make_mut(other)
+                    .rewritten
+                    .iter_mut()
+                    .find(|note| note.path == written.path);
+                if let Some(known) = known
+                    && (known.applied_hash == written.was
+                        || own.is_some_and(|own| known.applied_hash == content_hash(&own.original)))
+                {
+                    known.applied_hash.clone_from(&written.is);
+                }
+            }
+            for own in &record.rewritten {
+                let later = other.rewritten.iter().position(|note| {
+                    note.path == own.path && own.led_to(&content_hash(&note.original))
+                });
+                if let Some(later) = later {
+                    let later = &mut Arc::make_mut(other).rewritten[later];
+                    later.original.clone_from(&own.original);
+                    later.held.clone_from(&own.held);
+                }
+            }
             // Deleted after this delete repointed it: it takes back the text it
             // had before both.
             let repointed = record
                 .rewritten
                 .iter()
-                .find(|note| note.path == other.note && note.applied_hash == other.original_hash());
+                .find(|note| note.path == other.note && note.led_to(&other.original_hash()));
             if let Some(note) = repointed {
                 let other = Arc::make_mut(other);
                 other.original_body = Some(note.original.clone());
@@ -287,8 +344,9 @@ pub(super) fn trashed_note_path(vault_root: &Path, trash_relative: &str) -> Path
 /// [`RecentDeletes::mark_undone`].
 ///
 /// A note nobody touched since gets the exact text it had, but for a link that
-/// would no longer reach its file: that one is changed to reach it where it is
-/// now, and the outcome's warnings name a file that is gone (#970). In a note
+/// would no longer reach its file, which moved or lost its name to another: that
+/// one is changed to reach it where it is now (#970). For the note that comes
+/// back, the outcome's warnings name a file that is gone. In a note
 /// edited since, only the references to the returning assets change, and one
 /// that cannot be rewritten is left alone and named in the warnings too.
 ///
@@ -344,11 +402,13 @@ pub fn undo_delete_note(
         if body != trashed.content && !trashed.utf8 {
             warnings.push(left_alone_warning(&undo.relative_path));
         } else {
-            changed = (body != *original).then(|| RewrittenNote {
-                path: undo.note.clone(),
-                original: original.clone(),
-                held: undo.held.clone(),
-                applied_hash: content_hash(&body),
+            changed = (body != *original).then(|| {
+                RewrittenNote::new(
+                    undo.note.clone(),
+                    original.clone(),
+                    undo.held.clone(),
+                    &body,
+                )
             });
             if body != trashed.content {
                 rewrites.push(TextRewrite {
@@ -359,6 +419,24 @@ pub fn undo_delete_note(
             }
         }
     }
+
+    let written = rewrites
+        .iter()
+        .map(|rewrite| WrittenNote {
+            path: rewrite
+                .path
+                .strip_prefix(vault_root)
+                .unwrap_or(&rewrite.path)
+                .to_path_buf(),
+            // The note that comes back is known to others by the text it had.
+            was: if rewrite.path == note_path {
+                undo.original_hash()
+            } else {
+                rewrite.original_hash.clone()
+            },
+            is: content_hash(&rewrite.content),
+        })
+        .collect();
 
     create_destination_dirs(vault_root, &note_path, "note", &asset_moves)?;
     let mutation = execute_note_mutation(
@@ -395,7 +473,7 @@ pub fn undo_delete_note(
         trashed_path: None,
         affected_paths,
     };
-    Ok((outcome, UndoneDelete { changed }))
+    Ok((outcome, UndoneDelete { written, changed }))
 }
 
 /// Refuse when what the delete put in the trash is no longer there as it left

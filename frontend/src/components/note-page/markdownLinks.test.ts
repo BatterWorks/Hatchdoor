@@ -64,6 +64,12 @@ describe("findMarkdownNoteLinks (ADR-28)", () => {
     expect(markdown.slice(first.start, first.end)).toBe("A.md");
   });
 
+  it("counts past a byte order mark (#970)", () => {
+    const markdown = "\uFEFFSee [a].\n\n[a]: A.md";
+    const [link] = findMarkdownNoteLinks(markdown);
+    expect(markdown.slice(link.start, link.end)).toBe("A.md");
+  });
+
   it("takes no definition from a code block or a paragraph (#970)", () => {
     const markdown = [
       "> ```",

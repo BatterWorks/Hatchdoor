@@ -1739,7 +1739,7 @@ impl VaultMutation {
         let control = self.control.clone();
         let outcome = offload(move || {
             let outcome = op()?;
-            control.recent_deletes().files_moved(outcome.moved_files());
+            control.recent_deletes().follow_moves(outcome.moved_files());
             control.mark_snapshot_behind_write();
             Ok(outcome)
         })
@@ -2293,7 +2293,10 @@ mod tests {
         let b = delete("b", "b/B.md").await;
         let a = delete("a", "a/A.md").await;
         core.undo_delete(vault, &a).await.expect("undo A");
-        core.move_attachment(vault, "a/pic.png", "c/new.png")
+        core.move_note(vault, "a", "e", &hash(&workspace.read("a/A.md")))
+            .await
+            .expect("move A and its picture");
+        core.move_attachment(vault, "e/pic.png", "c/new.png")
             .await
             .expect("move the picture");
         core.rename_attachment(vault, "c/new.png", "newer.png")
@@ -2302,7 +2305,7 @@ mod tests {
         let undone = core.undo_delete(vault, &b).await.expect("undo B");
 
         assert!(undone.quality_warnings.is_empty());
-        assert_eq!(workspace.read("a/A.md"), "![[newer.png]]\n");
+        assert_eq!(workspace.read("e/A.md"), "![[newer.png]]\n");
         assert_eq!(workspace.read("b/B.md"), "![[newer.png]]\n");
     }
 

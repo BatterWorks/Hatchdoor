@@ -291,7 +291,7 @@ fn extract_inline_tags(content: &str, tags: &mut HashSet<String>) {
 /// survive.
 ///
 /// Shared with the Vault link reader and the asset-reference rewriter so that
-/// what the index treats as prose and what a rewrite is willing to edit cannot
+/// what the link graph reads as prose and what a rewrite is willing to edit cannot
 /// drift apart.
 pub(crate) fn for_non_code_line<F>(content: &str, mut visit: F)
 where
