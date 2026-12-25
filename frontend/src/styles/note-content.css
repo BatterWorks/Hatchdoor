@@ -1988,6 +1988,20 @@
   color: var(--ink);
 }
 
+/* A text being composed at selections the browser cannot compose in
+   (`composeAside.ts`), over the main one until it goes into the note. */
+.live-editor .live-editor-composing {
+  position: relative;
+  height: 0;
+}
+.live-editor .live-editor-composing > span {
+  position: absolute;
+  z-index: 1;
+  background: var(--highlight-active);
+  color: var(--ink);
+  white-space: pre;
+}
+
 /* The floating toolbar over a selection (desktop only). Ink on paper
    inverted, like the topbar menu, so it reads as a control over the text.
    CodeMirror puts its own tooltip class on this same element, and the

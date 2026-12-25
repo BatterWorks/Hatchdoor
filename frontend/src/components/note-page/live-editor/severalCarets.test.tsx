@@ -371,7 +371,8 @@ describe("the keys at a match in a table (#985)", () => {
     act(() => editor.view.dispatch({ selection: { anchor: 0 } }));
     const end = editor.text().indexOf("\n\nBelow");
     act(() => editor.view.dispatch({ selection: { anchor: end - 1 } }));
-    expect(editor.type("|")).toBe(true);
+    editor.type("|");
+    expect(editor.row()).toBe("|emu|b||");
   });
 
   it("hold in a row with more cells than columns", async () => {
@@ -381,12 +382,12 @@ describe("the keys at a match in a table (#985)", () => {
     expect(editor.row()).toBe("| [[Home|x]] | emu |");
   });
 
-  it("leave a table that is written by hand to the editor", async () => {
-    for (const note of ["| A | B |\n| - | -", "A | B\n- | -\n1 | 2"]) {
+  it("write no cell where a table is written by hand", async () => {
+    for (const note of ["| A | B |\n| - | -", "A | B\n--- | ---\n1 | 2"]) {
       const editor = await mount(note);
       act(() => editor.view.dispatch({ selection: { anchor: note.length } }));
-      expect(editor.type(" |")).toBe(true);
-      expect(editor.text()).toBe(note);
+      editor.type(" |");
+      expect(editor.text()).toBe(`${note} |`);
       editor.press("Enter");
       expect(editor.view.state.doc.lines).toBe(note.split("\n").length + 1);
       editor.view.destroy();

@@ -39,7 +39,7 @@ import {
 } from "../../iconPaths";
 import { noteLinkStart } from "../autocomplete";
 import { insertLink, setLinePrefix, wrapSelection } from "./commands";
-import { hasSeveral } from "./severalCarets";
+import { hasSeveral } from "./tableCaret";
 
 /* ── `/` menu ─────────────────────────────────────────────────────────── */
 
