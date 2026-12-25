@@ -489,8 +489,11 @@ describe("a note deleted while Source is open (#974)", () => {
     await screen.findByText("Showing cached note");
     act(() => body.focus());
     server.slug = "plan";
+    server.content = "Came back different.\n";
+    server.hash = "h9";
     bump(3);
     await settle();
+    expect(screen.queryByText(/changed on disk/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     await screen.findByLabelText("Markdown content");
     expect(screen.queryByText(/no longer in the Vault/)).toBeNull();
@@ -513,6 +516,40 @@ describe("a note deleted while Source is open (#974)", () => {
     expect(
       await screen.findByRole("dialog", { name: "Unsaved changes" }),
     ).toBeInTheDocument();
+  });
+
+  it("takes Cancel's question along to no other note", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    server.slug = null;
+    bump(2);
+    await screen.findByText(/This note is no longer in the Vault\./);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByRole("dialog", { name: "Unsaved changes" });
+    await act(() => router.navigate("/v/v/n/other"));
+    await screen.findByText("Another note.");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(listHeldDrafts()).toHaveLength(1);
+  });
+
+  it("waits for a save that is out before leaving", async () => {
+    const server = serve();
+    const { bump, router } = open();
+    await openSource();
+    server.slug = null;
+    bump(2);
+    await screen.findByText(/This note is no longer in the Vault\./);
+    server.slug = "plan";
+    let answer = () => {};
+    server.beforeWrite = new Promise((resolve) => (answer = resolve));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await act(() => router.navigate("/"));
+    expect(listHeldDrafts()).toEqual([]);
+    await act(async () => answer());
+    await screen.findByText("home");
+    expect(server.content).toBe("Typed in Source.\n");
+    expect(listHeldDrafts()).toEqual([]);
   });
 
   it("says so over an open comparison", async () => {

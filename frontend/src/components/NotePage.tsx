@@ -975,7 +975,17 @@ export function NotePage({
         return;
       }
       const onDisk = json.note.content_hash;
-      if (onDisk !== base && !autosaveRef.current?.isOwnWrite(onDisk)) {
+      // With nothing refused there is no edit to compare with the disk, and a
+      // save still out can be what changed it.
+      const waiting =
+        inSource ||
+        autosaveStatusRef.current === "error" ||
+        autosaveStatusRef.current === "conflict";
+      if (
+        waiting &&
+        onDisk !== base &&
+        !autosaveRef.current?.isOwnWrite(onDisk)
+      ) {
         setNoteChangedOnDisk(true);
       }
       // The note is back, or another took its address. Either way the text
@@ -1066,6 +1076,7 @@ export function NotePage({
     setConflictDisk(null);
     setNoteChangedOnDisk(false);
     setNoteMoved(false);
+    setAskLeaveSource(false);
     setAddressEmpty(false);
     setEditorError(null);
     setSaving(false);
@@ -2807,7 +2818,12 @@ export function NotePage({
       <LeaveGuard
         // No save can answer for a note that is gone, and its text is kept on
         // the way out like text typed in place, where the browser can keep it.
-        when={sourceDirty && (emptyLookup !== "gone" || draftStorageBlocked)}
+        when={
+          sourceDirty &&
+          (emptyLookup !== "gone" ||
+            draftStorageBlocked ||
+            runningSave !== null)
+        }
         // The draft follows the note to its new address.
         keepsWork={(next) => next.pathname === movedTo && !draftStorageBlocked}
         message={SOURCE_UNSAVED_MESSAGE}
