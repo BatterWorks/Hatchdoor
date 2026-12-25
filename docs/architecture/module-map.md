@@ -7312,6 +7312,11 @@ packet scope:
 - `docs/**`: user, contributor, architecture, research, and roadmap
   documentation.
 - `eval/**`: evaluation inputs and results coordinated with offline tooling.
+- `.claude/cloud-prepare.sh`: dependency preparation for Claude Code cloud
+  machines (#953), run by the cloud environment's setup script, which lives
+  outside this repository. Its compile repeats the Cargo flags of the test line
+  of `just check`; the rest of `.claude/` stays ignored. Validate with
+  `shellcheck .claude/cloud-prepare.sh`.
 - `scripts/**`: repository validation and maintenance tooling.
   `scripts/dev-browser-token.py`, started by `just dev-browser-token`, hands
   the dev web token to a test browser; it reads the same

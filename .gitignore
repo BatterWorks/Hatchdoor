@@ -11,7 +11,9 @@ frontend/dist
 /vault
 /demo-vaults
 /.fastembed_cache
-.claude/
+# Local agent files, except the cloud machine preparation (AGENTS.md)
+**/.claude/*
+!/.claude/cloud-prepare.sh
 .superpowers/
 # CodeGraph local index (machine-local, do not commit)
 .codegraph/
