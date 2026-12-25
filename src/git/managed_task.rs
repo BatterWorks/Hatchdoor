@@ -29,8 +29,8 @@ use super::managed_checkout::{
 };
 use super::managed_sync::{
     ManagedSyncConfig, ManagedSyncError, ManagedSyncMode, ManagedSyncOutcome, RecoveryPublication,
-    commit_managed_checkout, publish_recovery_branch, recovery_branch_name,
-    synchronize_managed_checkout,
+    bring_back_vault_folder, check_checkout_without_vault_folder, commit_managed_checkout,
+    publish_recovery_branch, recovery_branch_name, synchronize_managed_checkout,
 };
 use super::message::WriteLedger;
 
@@ -170,6 +170,9 @@ impl From<ManagedSyncOutcome> for ManagedGitOutcome {
 /// [`super::managed_task::ManagedGitScheduler`] — across every turn for a
 /// Vault for as long as it stays active in this process, not just for the
 /// duration of one turn. This function only borrows it.
+///
+/// A reused checkout whose Vault folder is missing first takes in the remote's
+/// commits, in case one of them puts the folder back (#898).
 pub fn run_managed_git_turn(
     config: &ManagedGitTurnConfig,
     lease: &ManagedCheckoutLease,
@@ -205,6 +208,7 @@ pub fn run_managed_git_turn(
         credentials: credentials.clone(),
     };
     let checkout = acquire_or_reuse(lease, &request).map_err(classify_checkout_error)?;
+    let folder_was_missing = checkout.vault_folder_missing;
 
     let sync_config = ManagedSyncConfig {
         repository_path: checkout.repository_path,
@@ -216,9 +220,16 @@ pub fn run_managed_git_turn(
         author_name: config.author_name.clone(),
         author_email: config.author_email.clone(),
     };
+    if folder_was_missing {
+        bring_back_vault_folder(&sync_config).map_err(classify_sync_error)?;
+    }
     let outcome =
         synchronize_managed_checkout(&sync_config, ledger).map_err(classify_sync_error)?;
-    Ok(outcome.into())
+    Ok(if folder_was_missing {
+        ManagedGitOutcome::Pulled
+    } else {
+        outcome.into()
+    })
 }
 
 /// What setting a managed checkout aside before an identity change kept
@@ -246,7 +257,9 @@ pub struct RetiredCheckout {
 /// A failure to commit refuses: the checkout stays where it is and the
 /// caller must not save the change. So does a checkout that no longer
 /// validates against its receipt, which cannot be committed in (#802): moving
-/// it uncommitted would report nothing left behind when its notes were.
+/// it uncommitted would report nothing left behind when its notes were. A
+/// checkout whose Vault folder is missing has no notes to commit, so it moves
+/// without one (#898).
 ///
 /// The Vault must be disabled, so no turn or write is using the checkout;
 /// the lease taken here refuses with `managed_git_checkout_busy` otherwise.
@@ -280,14 +293,18 @@ pub fn retire_managed_checkout(
                 author_name: author_name.to_string(),
                 author_email: author_email.to_string(),
             };
-            committed = matches!(
-                commit_managed_checkout(&sync_config, &WriteLedger::default())
-                    .map_err(classify_sync_error)?,
-                ManagedSyncOutcome::TwoWaySynchronized {
-                    committed: true,
-                    ..
-                }
-            );
+            if checkout.vault_folder_missing {
+                check_checkout_without_vault_folder(&sync_config).map_err(classify_sync_error)?;
+            } else {
+                committed = matches!(
+                    commit_managed_checkout(&sync_config, &WriteLedger::default())
+                        .map_err(classify_sync_error)?,
+                    ManagedSyncOutcome::TwoWaySynchronized {
+                        committed: true,
+                        ..
+                    }
+                );
+            }
         }
         unpushed_commits =
             count_unpushed_commits(&checkout.repository_path, &checkout.resolved_branch);
@@ -377,6 +394,13 @@ pub fn run_managed_git_commit_turn(
     else {
         return Ok(ManagedGitOutcome::UpToDate);
     };
+    // Only a sync can bring the folder back, and there is nothing in it to
+    // commit (#898).
+    if checkout.vault_folder_missing {
+        return Err(classify_checkout_error(
+            ManagedCheckoutError::ValidationFailed,
+        ));
+    }
 
     let sync_config = ManagedSyncConfig {
         repository_path: checkout.repository_path,
@@ -609,6 +633,7 @@ pub fn run_managed_recovery_turn(
             author_name: config.author_name.clone(),
             author_email: config.author_email.clone(),
         },
+        checkout.vault_folder_missing,
         config.vault_id,
         ledger,
     )
@@ -659,15 +684,23 @@ pub fn run_existing_git_recovery_turn(
             author_name,
             author_email,
         },
+        false,
         vault_id,
         ledger,
     )
 }
 
-fn publish(config: &ManagedSyncConfig, vault_id: VaultId, ledger: &WriteLedger) -> RecoveryResult {
-    publish_recovery_branch(config, vault_id, ledger).map_err(|error| RecoveryFailure {
-        branch: Some(recovery_branch_name(&config.branch, vault_id)),
-        error: classify_sync_error(error),
+fn publish(
+    config: &ManagedSyncConfig,
+    vault_folder_missing: bool,
+    vault_id: VaultId,
+    ledger: &WriteLedger,
+) -> RecoveryResult {
+    publish_recovery_branch(config, vault_folder_missing, vault_id, ledger).map_err(|error| {
+        RecoveryFailure {
+            branch: Some(recovery_branch_name(&config.branch, vault_id)),
+            error: classify_sync_error(error),
+        }
     })
 }
 
@@ -1572,6 +1605,440 @@ mod tests {
             .expect("second turn reuses the checkout");
 
         assert_eq!(outcome, ManagedGitOutcome::Synchronized);
+    }
+
+    fn checkout_folder(config: &ManagedGitTurnConfig) -> PathBuf {
+        config
+            .state_directory
+            .join("vaults")
+            .join(config.vault_id.to_string())
+            .join("repository")
+    }
+
+    fn remote_head(root: &TempDir) -> git2::Oid {
+        Repository::open_bare(root.path().join("remote.git"))
+            .expect("remote")
+            .refname_to_id("refs/heads/master")
+            .expect("remote head")
+    }
+
+    /// Commit whatever `change` does to the source repository's files, and
+    /// push it.
+    fn push_change(root: &TempDir, change: impl FnOnce(&Path)) {
+        let source = root.path().join("source");
+        change(&source);
+        let repository = Repository::open(&source).expect("source");
+        let mut index = repository.index().expect("index");
+        index.update_all(["*"], None).expect("stage changes");
+        index
+            .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+            .expect("stage additions");
+        index.write().expect("write index");
+        let tree = repository
+            .find_tree(index.write_tree().expect("tree id"))
+            .expect("tree");
+        let signature = Signature::now("Test", "test@example.test").expect("signature");
+        let parent = repository
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .expect("parent");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "change",
+                &tree,
+                &[&parent],
+            )
+            .expect("commit");
+        repository
+            .find_remote("origin")
+            .expect("origin")
+            .push(&["refs/heads/master:refs/heads/master"], None)
+            .expect("push");
+    }
+
+    fn remove_vault_folder(source: &Path) {
+        std::fs::write(source.join("Readme.md"), "elsewhere\n").expect("other file");
+        std::fs::remove_dir_all(source.join("vault")).expect("remove the Vault folder");
+    }
+
+    fn put_vault_folder_back(source: &Path) {
+        std::fs::create_dir(source.join("vault")).expect("Vault folder");
+        std::fs::write(source.join("vault/Home.md"), "# Home again\n").expect("note");
+    }
+
+    /// #898: the commit that puts a removed subfolder back is pulled, and
+    /// until then every turn reports the folder as it did before.
+    #[test]
+    fn a_sync_brings_back_a_vault_folder_an_earlier_sync_removed() {
+        for mode in [VaultGitMode::PullOnly, VaultGitMode::TwoWay] {
+            let (root, config) = fixture(mode);
+            let lease =
+                ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+                    .expect("lease");
+            let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+            turn().expect("first turn");
+            push_change(&root, remove_vault_folder);
+
+            for sync in ["the one that removes it", "a later one"] {
+                let error = turn().expect_err(sync);
+                assert_eq!(error.code(), "managed_git_validation_failed", "{sync}");
+                assert_eq!(error.message(), "managed checkout validation failed");
+                assert!(!error.retryable());
+            }
+            let without_folder = remote_head(&root);
+            push_change(&root, put_vault_folder_back);
+            assert_ne!(remote_head(&root), without_folder);
+            let restored = remote_head(&root);
+
+            assert_eq!(
+                turn().expect("the folder is back"),
+                ManagedGitOutcome::Pulled,
+                "{mode:?}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(checkout_folder(&config).join("vault/Home.md"))
+                    .expect("note"),
+                "# Home again\n"
+            );
+            assert_eq!(turn().expect("next turn"), ManagedGitOutcome::UpToDate);
+            assert_eq!(remote_head(&root), restored, "nothing was pushed");
+        }
+    }
+
+    /// #898: work made here before the folder went still reaches the remote,
+    /// once the folder is back and not before.
+    #[test]
+    fn a_two_way_sync_pushes_nothing_until_the_vault_folder_is_back() {
+        let (root, mut config) = fixture(VaultGitMode::TwoWay);
+        config.vault_subdirectory = Some(PathBuf::from("vault/deep"));
+        push_change(&root, |source| {
+            std::fs::create_dir(source.join("vault/deep")).expect("deeper folder");
+            std::fs::write(source.join("vault/deep/Note.md"), "note\n").expect("note");
+        });
+        let lease = ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+            .expect("lease");
+        let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+        turn().expect("first turn");
+        // A commit the remote does not have, on a file that stays.
+        let checkout = Repository::open(checkout_folder(&config)).expect("checkout");
+        commit(&checkout, "vault/Home.md", "# Changed here\n");
+        push_change(&root, |source| {
+            std::fs::remove_dir_all(source.join("vault/deep")).expect("remove");
+        });
+        let without_folder = remote_head(&root);
+
+        for _ in 0..2 {
+            let error = turn().expect_err("the folder is gone");
+            assert_eq!(error.code(), "managed_git_validation_failed");
+            assert_eq!(remote_head(&root), without_folder, "nothing pushed");
+        }
+
+        push_change(&root, |source| {
+            std::fs::create_dir(source.join("vault/deep")).expect("deeper folder");
+            std::fs::write(source.join("vault/deep/Note.md"), "back\n").expect("note");
+        });
+        assert_eq!(turn().expect("back"), ManagedGitOutcome::Pulled);
+        let remote = Repository::open_bare(root.path().join("remote.git")).expect("remote");
+        let tree = remote
+            .find_commit(remote_head(&root))
+            .expect("pushed merge")
+            .tree()
+            .expect("tree");
+        let read = |path: &str| {
+            let entry = tree.get_path(Path::new(path)).expect("entry");
+            remote
+                .find_blob(entry.id())
+                .expect("blob")
+                .content()
+                .to_vec()
+        };
+        assert_eq!(read("vault/Home.md"), b"# Changed here\n");
+        assert_eq!(read("vault/deep/Note.md"), b"back\n");
+    }
+
+    /// #898: a folder deleted on this disk alone is no remote's doing. The
+    /// turn neither records the deletion nor lets a remote commit bring the
+    /// folder back with one file in it, which the next turn would commit as
+    /// the deletion of all the others.
+    #[test]
+    fn a_vault_folder_deleted_here_is_never_committed_or_pushed_as_deletions() {
+        for mode in [VaultGitMode::PullOnly, VaultGitMode::TwoWay] {
+            let (root, config) = fixture(mode);
+            let lease =
+                ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+                    .expect("lease");
+            let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+            turn().expect("first turn");
+            std::fs::remove_dir_all(checkout_folder(&config).join("vault")).expect("delete");
+            push_change(&root, |source| {
+                std::fs::write(source.join("vault/New.md"), "new\n").expect("new note");
+            });
+            let remote = remote_head(&root);
+
+            for _ in 0..2 {
+                let error = turn().expect_err("the folder is gone");
+                assert_eq!(error.code(), "managed_git_validation_failed");
+            }
+            assert_eq!(remote_head(&root), remote);
+            assert!(!checkout_folder(&config).join("vault").exists());
+        }
+    }
+
+    /// #898: only a missing folder is worth a fetch. A symbolic link that
+    /// leaves the repository is refused before one, whether or not anything is
+    /// at its other end, and so is one a pulled commit puts there.
+    #[test]
+    fn a_vault_folder_that_is_a_link_out_of_the_repository_is_refused_unfetched() {
+        for target_exists in [true, false] {
+            let (root, config) = fixture(VaultGitMode::TwoWay);
+            let lease =
+                ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+                    .expect("lease");
+            let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+            turn().expect("first turn");
+            let target = root.path().join("elsewhere");
+            if target_exists {
+                std::fs::create_dir(&target).expect("outside folder");
+            }
+            push_change(&root, |source| {
+                remove_vault_folder(source);
+                std::os::unix::fs::symlink(&target, source.join("vault")).expect("link");
+            });
+            let error = turn().expect_err("pulls the link and refuses it");
+            assert_eq!(error.code(), "managed_git_validation_failed");
+            let fetched = || {
+                Repository::open(checkout_folder(&config))
+                    .expect("checkout")
+                    .refname_to_id("refs/remotes/origin/master")
+                    .expect("fetched")
+            };
+            let before = fetched();
+            push_change(&root, |source| {
+                std::fs::remove_file(source.join("vault")).expect("remove link");
+                put_vault_folder_back(source);
+            });
+
+            let error = turn().expect_err("refused");
+
+            assert_eq!(error.code(), "managed_git_validation_failed");
+            assert_eq!(fetched(), before, "nothing was fetched");
+        }
+    }
+
+    /// #898: a commit can also remove the folder by putting a file in its
+    /// place, or in its parent's.
+    #[test]
+    fn a_sync_brings_back_a_vault_folder_that_a_file_replaced() {
+        for replaced in ["vault/deep", "vault"] {
+            let (root, mut config) = fixture(VaultGitMode::TwoWay);
+            config.vault_subdirectory = Some(PathBuf::from("vault/deep"));
+            let add_folder = |source: &Path| {
+                std::fs::create_dir_all(source.join("vault/deep")).expect("folder");
+                std::fs::write(source.join("vault/deep/Note.md"), "note\n").expect("note");
+            };
+            push_change(&root, add_folder);
+            let lease =
+                ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+                    .expect("lease");
+            let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+            turn().expect("first turn");
+            push_change(&root, |source| {
+                std::fs::remove_dir_all(source.join(replaced)).expect("remove");
+                std::fs::write(source.join(replaced), "a file now\n").expect("file");
+            });
+            for _ in 0..2 {
+                let error = turn().expect_err("no folder");
+                assert_eq!(error.code(), "managed_git_validation_failed");
+            }
+            push_change(&root, |source| {
+                std::fs::remove_file(source.join(replaced)).expect("remove file");
+                add_folder(source);
+            });
+
+            assert_eq!(turn().expect("back"), ManagedGitOutcome::Pulled);
+            assert!(
+                checkout_folder(&config)
+                    .join("vault/deep/Note.md")
+                    .is_file()
+            );
+        }
+    }
+
+    /// #898: a conflict met while bringing the folder back is reported as one,
+    /// and this Vault's side of it can be published like any other.
+    #[test]
+    fn a_conflict_while_the_vault_folder_is_missing_is_reported_and_recoverable() {
+        let (root, config) = fixture(VaultGitMode::TwoWay);
+        push_change(&root, |source| {
+            std::fs::write(source.join("Shared.md"), "first\n").expect("shared file");
+        });
+        let lease = ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+            .expect("lease");
+        let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+        turn().expect("first turn");
+        push_change(&root, remove_vault_folder);
+        turn().expect_err("the folder is gone");
+        let checkout = Repository::open(checkout_folder(&config)).expect("checkout");
+        commit(&checkout, "Shared.md", "ours\n");
+        push_change(&root, |source| {
+            std::fs::write(source.join("Shared.md"), "theirs\n").expect("shared file");
+            put_vault_folder_back(source);
+        });
+        let remote = remote_head(&root);
+
+        for _ in 0..2 {
+            let error = turn().expect_err("conflict");
+            assert_eq!(error.code(), CONFLICT_CODE);
+            assert_eq!(
+                error.detail(),
+                Some(&VaultWorkErrorDetail::AffectedPaths(vec![
+                    "Shared.md".to_string()
+                ]))
+            );
+            assert!(!checkout_folder(&config).join("vault").exists());
+        }
+        let published = run_managed_recovery_turn(&config, &lease, &WriteLedger::new())
+            .expect("this side is published");
+
+        assert_eq!(
+            published.published_commit,
+            checkout
+                .head()
+                .expect("HEAD")
+                .target()
+                .expect("commit")
+                .to_string()
+        );
+        assert_eq!(remote_head(&root), remote, "the branch itself is untouched");
+    }
+
+    /// #898: a Pull-only Vault keeps commits made by hand, folder or not.
+    #[test]
+    fn a_pull_only_sync_without_its_vault_folder_still_refuses_local_commits() {
+        let (root, config) = fixture(VaultGitMode::PullOnly);
+        let lease = ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+            .expect("lease");
+        let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+        turn().expect("first turn");
+        push_change(&root, remove_vault_folder);
+        turn().expect_err("the folder is gone");
+        let checkout = Repository::open(checkout_folder(&config)).expect("checkout");
+        commit(&checkout, "Mine.md", "mine\n");
+        push_change(&root, put_vault_folder_back);
+
+        let error = turn().expect_err("local commits");
+
+        assert_eq!(
+            error.detail(),
+            Some(&VaultWorkErrorDetail::LocalCommitsAhead(1))
+        );
+    }
+
+    /// #898: every other check still refuses a checkout with a missing folder
+    /// before anything is fetched.
+    #[test]
+    fn a_missing_vault_folder_does_not_excuse_a_checkout_that_is_wrong_otherwise() {
+        type Damage = fn(&Repository, &Path);
+        let damages: [(&str, Damage); 3] = [
+            ("branch", |checkout, _| {
+                let head = checkout.head().expect("HEAD").target().expect("commit");
+                checkout.set_head_detached(head).expect("detach HEAD");
+            }),
+            ("remote", |checkout, _| {
+                checkout
+                    .remote_set_url("origin", "https://example.test/other.git")
+                    .expect("other remote");
+            }),
+            ("receipt", |_, vault_directory| {
+                std::fs::remove_file(vault_directory.join(".hatchdoor-managed-checkout.json"))
+                    .expect("remove receipt");
+            }),
+        ];
+        for (what, damage) in damages {
+            let (root, config) = fixture(VaultGitMode::TwoWay);
+            let lease =
+                ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+                    .expect("lease");
+            let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+            turn().expect("first turn");
+            push_change(&root, remove_vault_folder);
+            turn().expect_err("the folder is gone");
+            let checkout = Repository::open(checkout_folder(&config)).expect("checkout");
+            let fetched = || {
+                checkout
+                    .refname_to_id("refs/remotes/origin/master")
+                    .expect("fetched")
+            };
+            let before = fetched();
+            damage(
+                &checkout,
+                checkout_folder(&config).parent().expect("Vault directory"),
+            );
+            push_change(&root, put_vault_folder_back);
+
+            let error = turn().expect_err(what);
+
+            assert_eq!(error.code(), "managed_git_validation_failed", "{what}");
+            assert_eq!(fetched(), before, "{what}: nothing was fetched");
+        }
+    }
+
+    /// #898: with the folder missing there is nothing to commit, so a commit
+    /// turn refuses, and an identity change sets the checkout aside as usual,
+    /// unless it holds changes a commit there would refuse.
+    #[test]
+    fn a_checkout_without_its_vault_folder_can_be_set_aside() {
+        for mode in [VaultGitMode::PullOnly, VaultGitMode::TwoWay] {
+            let (root, mut config) = fixture(mode);
+            {
+                let lease =
+                    ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+                        .expect("lease");
+                run_managed_git_turn(&config, &lease, &WriteLedger::new()).expect("first turn");
+                push_change(&root, |source| {
+                    std::fs::rename(source.join("vault"), source.join("notes")).expect("rename");
+                });
+                run_managed_git_turn(&config, &lease, &WriteLedger::new())
+                    .expect_err("the folder is gone");
+                if mode == VaultGitMode::TwoWay {
+                    let error = run_managed_git_commit_turn(&config, &lease, &WriteLedger::new())
+                        .expect_err("nothing to commit in");
+                    assert_eq!(error.code(), "managed_git_validation_failed");
+                }
+            }
+            let retire = || {
+                retire_managed_checkout(
+                    &config.state_directory,
+                    config.vault_id,
+                    mode,
+                    "Hatchdoor",
+                    "hatchdoor@example.test",
+                )
+            };
+            if mode == VaultGitMode::TwoWay {
+                let outside = checkout_folder(&config).join("Outside.md");
+                std::fs::write(&outside, "outside\n").expect("outside change");
+                let error = retire().expect_err("work outside the folder is refused");
+                assert_eq!(error.code(), "managed_git_dirty_working_copy");
+                assert!(outside.is_file(), "nothing moved");
+                std::fs::remove_file(outside).expect("remove");
+            }
+
+            let retired = retire().expect("set aside").expect("a checkout");
+
+            assert!(!retired.committed);
+            assert_eq!(retired.unpushed_commits, 0);
+            assert!(!checkout_folder(&config).exists());
+            config.vault_subdirectory = Some(PathBuf::from("notes"));
+            let lease =
+                ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+                    .expect("lease");
+            run_managed_git_turn(&config, &lease, &WriteLedger::new()).expect("clones afresh");
+            assert!(checkout_folder(&config).join("notes/Home.md").is_file());
+        }
     }
 
     /// A managed Two-way Vault's commit turn commits the checkout's Vault

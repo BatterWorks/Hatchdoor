@@ -48,6 +48,15 @@ function alive(pid) {
   }
 }
 
+// A killed child whose parent died with it stays in the process table until
+// init collects it, which some containers' init takes a moment to do.
+async function gone(pid) {
+  for (let attempt = 0; attempt < 100 && alive(pid); attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return !alive(pid);
+}
+
 async function answers(port) {
   try {
     return (await fetch(`http://127.0.0.1:${port}/`)).ok;
@@ -115,7 +124,7 @@ test("dev-stop-backend stops the backend's whole group and leaves the frontend",
   await backend.exited;
 
   assert.equal(alive(backend.pid), false);
-  assert.equal(alive(backend.childPid), false, "the child went with it");
+  assert.equal(await gone(backend.childPid), true, "the child went with it");
   assert.equal(await answers(ports.backend), false, "nothing is left on the port");
   assert.equal(fs.existsSync(path.join(folder, "backend.pid")), false);
   assert.equal(alive(frontend.pid), true);
@@ -139,7 +148,7 @@ test("a backend that ignores TERM is killed, and dev-status still tells the trut
   await backend.exited;
 
   assert.equal(alive(backend.pid), false);
-  assert.equal(alive(backend.childPid), false);
+  assert.equal(await gone(backend.childPid), true);
   assert.equal(await answers(ports.backend), false);
   assert.equal(fs.existsSync(path.join(folder, "backend.pid")), false);
   assert.match((await just("dev-status")).stdout, /^backend: not running$/m);
