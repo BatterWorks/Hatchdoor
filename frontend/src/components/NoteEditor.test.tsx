@@ -1,11 +1,12 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -615,6 +616,7 @@ describe("NoteEditor link style (ADR-33)", () => {
 describe("an upload that ends late (#1006)", () => {
   function setUp(content = "One two.\n") {
     let answer: () => void = () => {};
+    let replace: (text: string) => void = () => {};
     const upload = vi.fn(
       () =>
         new Promise<UploadedAttachment>((resolve) => {
@@ -623,6 +625,9 @@ describe("an upload that ends late (#1006)", () => {
     );
     function Harness() {
       const [text, setText] = useState(content);
+      useEffect(() => {
+        replace = setText;
+      }, []);
       return (
         <NoteEditor
           content={text}
@@ -643,6 +648,7 @@ describe("an upload that ends late (#1006)", () => {
       }) as HTMLTextAreaElement;
     return {
       field,
+      replace: (text: string) => act(() => replace(text)),
       tab: (name: string) => fireEvent.click(screen.getByRole("tab", { name })),
       async drop(start: number, end = start) {
         field().setSelectionRange(start, end);
@@ -688,6 +694,17 @@ describe("an upload that ends late (#1006)", () => {
       expect(field()).toHaveValue("One![[a.png]] two.\n");
     },
   );
+
+  it("adds it at the end of a text that replaced the one in Preview", async () => {
+    const { drop, tab, replace, answer } = setUp();
+    await drop(3);
+    tab("Preview");
+    replace("Another version.");
+    await answer();
+    expect(screen.getByTestId("preview")).toHaveTextContent(
+      "Another version.![[a.png]]",
+    );
+  });
 
   it("replaces the selection it was pasted over", async () => {
     const { field, drop, answer } = setUp();

@@ -1307,6 +1307,7 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
       await act(() => router.navigate("/"));
       await screen.findByText("home");
       expect(loadNoteDraft("v", "Plan")).toBeNull();
+      expect(heldTexts()).toEqual([]);
     },
   );
 
@@ -1330,6 +1331,7 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
         await release();
       }
       expect(loadNoteDraft("v", "Plan")).toBeNull();
+      expect(heldTexts()).toEqual([]);
     },
   );
 
@@ -1360,5 +1362,152 @@ describe("text that arrives late or from elsewhere (#1006)", () => {
     expect(source().value).toBe("Mine.\n");
     await draftPause();
     expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("trusts no save after which a newer one went unanswered", async () => {
+    const server = serve();
+    const { router } = open();
+    const release = hold(server);
+    await type("Mine.\n");
+    await type("Mine, twice.\n");
+    server.loseAnswer = "Mine, twice.\n";
+    await act(() => router.navigate("/"));
+    window.localStorage.clear();
+    await act(() => router.navigate("/v/v/n/plan"));
+    await editor();
+    press("Source");
+    write("Else.\n");
+    await release();
+    expect(server.content).toBe("Mine, twice.\n");
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+  });
+
+  const KEY = "hatchdoor:draft:note-path:v:Plan";
+  /** What this tab hears when another one stores a draft of the note. */
+  const otherTabStores = (next: string | null) => {
+    const oldValue = window.localStorage.getItem(KEY);
+    if (next === null) window.localStorage.removeItem(KEY);
+    else window.localStorage.setItem(KEY, next);
+    act(
+      () =>
+        void window.dispatchEvent(
+          new StorageEvent("storage", { key: KEY, oldValue, newValue: next }),
+        ),
+    );
+  };
+
+  it("puts its draft back when another tab threw it away", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabStores(null);
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
+    // Not once the text is no edit any more.
+    write("As it was.\n");
+    await draftPause();
+    otherTabTypes("Theirs.\n");
+    otherTabStores(null);
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
+  });
+
+  it("keeps its text in Settings when another tab typed on in its draft", async () => {
+    serve();
+    open();
+    await editor();
+    press("Source");
+    write("Mine.\n");
+    await draftPause();
+    otherTabStores(
+      JSON.stringify({
+        ...loadNoteDraft("v", "Plan"),
+        content: "Theirs.\n",
+        savedAt: 1,
+        writer: theirWriter,
+      }),
+    );
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+    expect(heldTexts()).toEqual(["Mine.\n"]);
+  });
+
+  it.each(["another visit", "a reload"])(
+    "takes back its text that was moved after %s",
+    async (after) => {
+      const server = serve();
+      const { router } = open();
+      server.away = true;
+      await type("Mine.\n");
+      await screen.findByText(/Edits aren't saving/);
+      await draftPause();
+      if (after === "a reload") {
+        const left = loadNoteDraft("v", "Plan")!;
+        cleanup();
+        saveNoteDraft("v", "Plan", {
+          ...left,
+          writer: { tab: "before the reload", visit: 1 },
+        });
+        open();
+      } else {
+        await act(() => router.navigate("/"));
+        await act(() => router.navigate("/v/v/n/plan"));
+      }
+      await screen.findByText(/Edits aren't saving/);
+      otherTabTypes("Theirs.\n");
+      expect(heldTexts()).toEqual(["Mine.\n"]);
+      server.away = false;
+      press("Try again");
+      await waitFor(() => expect(server.content).toBe("Mine.\n"));
+      await settle();
+      expect(heldTexts()).toEqual([]);
+      expect(loadNoteDraft("v", "Plan")?.content).toBe("Theirs.\n");
+    },
+  );
+
+  it("leaves another tab's draft its own while only looking at it", async () => {
+    serve();
+    open();
+    await editor();
+    otherTabTypes("Theirs.\n");
+    press("Source");
+    expect(source().value).toBe("Theirs.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.writer).toEqual(theirWriter);
+  });
+
+  it("does not let a late answer undo what Reload latest read", async () => {
+    const server = serve();
+    const { release } = await returnBeforeTheAnswer(server, "Mine.\n");
+    server.content = "Theirs.\n";
+    server.hash = "theirs";
+    write("More.\n");
+    // Opened again on that draft, Source offers the latest version.
+    await draftPause();
+    saveNoteDraft("v", "Plan", {
+      ...loadNoteDraft("v", "Plan")!,
+      baseContentHash: "older",
+    });
+    press("Cancel");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await editor();
+    saveNoteDraft("v", "Plan", {
+      vaultId: "v",
+      relativePath: "Plan",
+      content: "More.\n",
+      baseContentHash: "older",
+      savedAt: 1,
+    });
+    press("Source");
+    press("Reload latest");
+    await screen.findByText(/Loaded the latest version/);
+    await release();
+    write("Mine.\n");
+    await draftPause();
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
   });
 });

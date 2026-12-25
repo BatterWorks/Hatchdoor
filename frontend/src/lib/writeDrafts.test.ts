@@ -490,10 +490,12 @@ describe("two tabs with a draft of the same note (#1006)", () => {
 
   it("keeps theirs in place when the browser stores no second copy", () => {
     saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    const setItem = Storage.prototype.setItem;
     const full = vi
       .spyOn(Storage.prototype, "setItem")
-      .mockImplementation(() => {
-        throw new Error("full");
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key.startsWith("hatchdoor:heldDraft:")) throw new Error("full");
+        setItem.call(this, key, value);
       });
     expect(saveNoteDraft("v", "Plan", draft("Mine.", here))).toBe(false);
     full.mockRestore();
@@ -508,6 +510,17 @@ describe("two tabs with a draft of the same note (#1006)", () => {
     expect(held()).toEqual(["Mine."]);
     dropMovedCopy("v", "Plan", here, "Mine.");
     expect(held()).toEqual([]);
+  });
+
+  it("gives a newer moved copy an id of its own", () => {
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    saveNoteDraft("v", "Plan", draft("Mine.", here));
+    const [shown] = listHeldDrafts();
+    saveNoteDraft("v", "Plan", draft("Theirs, and on.", there));
+    saveNoteDraft("v", "Plan", draft("Mine, and on.", here));
+    // Settings discards the row it still shows.
+    discardHeldDraft(shown.id);
+    expect(held()).toEqual(["Theirs, and on."]);
   });
 
   it("hears of a copy another tab moved or took back", () => {

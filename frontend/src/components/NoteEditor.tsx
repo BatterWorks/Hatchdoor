@@ -69,17 +69,18 @@ type NoteEditorProps = {
 
 export type UploadedAttachment = { path: string; embed: string };
 
-type Selection = { start: number; end: number };
+type SelectionIn = { start: number; end: number; text: string };
 
 /** An upload that ended and is not in the text yet, with the text and the
  * selection it was pasted over. */
 type ArrivedUpload = UploadedAttachment & {
-  over: Selection & { text: string };
+  over: SelectionIn;
 };
 
-const selectionOf = (textarea: HTMLTextAreaElement): Selection => ({
+const selectionOf = (textarea: HTMLTextAreaElement): SelectionIn => ({
   start: textarea.selectionStart,
   end: textarea.selectionEnd,
+  text: textarea.value,
 });
 
 type AttachmentNotice = {
@@ -88,7 +89,7 @@ type AttachmentNotice = {
 };
 
 const notInserted = (path: string) =>
-  `${path} was uploaded, but not added to the note: its text in Source was closed before the upload ended.`;
+  `${path} was uploaded, but not added to the note, because Source was closed before it could be.`;
 
 export function NoteEditor({
   content,
@@ -119,14 +120,17 @@ export function NoteEditor({
   const [acIndex, setAcIndex] = useState(0);
   const [arrived, setArrived] = useState<ArrivedUpload[]>([]);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  // Where the caret was when Preview took the field away. The field that comes
-  // back is a new one, and an upload can end while there is none (#1006).
-  const leftSelectionRef = useRef<Selection | null>(null);
+  // Where the caret was, and in which text, when Preview took the field away.
+  // The field that comes back is a new one, and an upload can end while there
+  // is none (#1006).
+  const leftSelectionRef = useRef<SelectionIn | null>(null);
   const attachTextarea = useCallback((textarea: HTMLTextAreaElement | null) => {
-    if (textarea && leftSelectionRef.current) {
-      const { start, end } = leftSelectionRef.current;
-      textarea.setSelectionRange(start, end);
-    } else if (!textarea && textareaRef.current) {
+    const left = leftSelectionRef.current;
+    if (textarea) {
+      if (left?.text === textarea.value) {
+        textarea.setSelectionRange(left.start, left.end);
+      }
+    } else if (textareaRef.current) {
       leftSelectionRef.current = selectionOf(textareaRef.current);
     }
     textareaRef.current = textarea;
@@ -240,21 +244,23 @@ export function NoteEditor({
     const textarea = textareaRef.current;
     // As the field gives it, which is what the selection counts in.
     const text = textarea?.value ?? editorBody.replace(/\r\n?/g, "\n");
-    const { start, end } = textarea
-      ? selectionOf(textarea)
-      : (leftSelectionRef.current ?? { start: text.length, end: text.length });
+    const at = textarea ? selectionOf(textarea) : leftSelectionRef.current;
+    // Text replaced behind Preview has no such place, so the end takes it.
+    const { start, end } =
+      at?.text === text ? at : { start: text.length, end: text.length };
     // Only the selection it was pasted over is replaced, not a later one.
     const from =
       text === over.text && start === over.start && end === over.end
         ? start
         : end;
     const caret = from + embed.length;
+    const next = text.slice(0, from) + embed + text.slice(end);
     if (textarea) {
       pendingCaretRef.current = caret;
     } else {
-      leftSelectionRef.current = { start: caret, end: caret };
+      leftSelectionRef.current = { start: caret, end: caret, text: next };
     }
-    updateContentBody(text.slice(0, from) + embed + text.slice(end));
+    updateContentBody(next);
     setArrived(rest);
     setAttachmentNotice({
       tone: "success",
@@ -288,7 +294,7 @@ export function NoteEditor({
     if (!onUploadAttachment) {
       return;
     }
-    const over = { ...selectionOf(textarea), text: textarea.value };
+    const over = selectionOf(textarea);
     const rejection = await attachmentRejectionAtCurrentLimit(
       file,
       fetchAttachmentMaxBytes,

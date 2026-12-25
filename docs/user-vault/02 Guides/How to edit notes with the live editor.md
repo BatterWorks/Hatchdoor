@@ -76,7 +76,7 @@ Reopen the note and the unsaved text is back, above a notice saying so, and the 
 
 Opening **Source** and changing nothing keeps no copy, and neither does text you change back to what the note holds. A successful save removes the page's own local copy once nothing newer is waiting to be saved, and a copy from elsewhere only when it holds the text that was saved. It does not remove a different edit held by another tab or left from an earlier visit. If new typing replaces an edit based on an older version, that older edit moves to Settings, **Unsaved drafts**, where it stays available to restore or discard.
 
-With the same note open in two tabs, the browser keeps what you type in each. Reopening the note brings back what you typed last, and the other tab's text is under **Unsaved drafts**, as one entry however long you type. That entry goes by itself when its own tab types on or saves.
+With the same note open in two tabs, the browser keeps what you type in each. Reopening the note brings back what you typed last, and the other tab's text is under **Unsaved drafts**, as one entry however long you type. That entry goes by itself when its own tab types on, saves, or throws the text away.
 
 If your browser cannot store that local copy, in private browsing, with a full disk or with site data blocked, a notice says so, because the save is then the only thing keeping your edit.
 

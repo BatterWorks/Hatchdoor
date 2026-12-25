@@ -698,6 +698,9 @@ describe("a note deleted while Source is open (#974)", () => {
         /This note is no longer in the Vault\..*find it in Settings/,
       ),
     ).toBeInTheDocument();
+    // Cancel does not drop unasked what the notice just promised.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Stay" }));
     await act(() => router.navigate("/"));
     expect(await screen.findByText("home")).toBeInTheDocument();
     expect(listHeldDrafts()).toMatchObject([

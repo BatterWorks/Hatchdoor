@@ -25,6 +25,9 @@ export type SaveOutcome = {
   content: string;
   sentAgainst: string;
   wroteOver: string[];
+  /** A newer text was sent after this one and failed without a refusal, so
+   * nobody knows which of the two the vault holds (#1006). */
+  newerUnanswered?: true;
 } & ({ ok: true; result: SaveResult } | { ok: false; error: unknown });
 
 /** A visit of a note, as the hook tells one from another: a token it makes
@@ -384,6 +387,8 @@ export function useNoteAutosave({
                 sentAgainst,
                 wroteOver: [...wroteOver],
               };
+            } else {
+              landed = { ...landed, newerUnanswered: true };
             }
             if (visitRef.current !== visit) {
               // Refused for the note just left: its draft stays held for its

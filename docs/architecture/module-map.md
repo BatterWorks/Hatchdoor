@@ -6505,8 +6505,9 @@ after one failed without a refusal (`writeApi.ts`'s `isRefusedWrite`, any 4xx);
 a refused Source save puts it back, except after a conflict over the same text
 (#1000).
 Text no different from it gets no draft, and Source's Reload latest replaces it.
-Cancel and leaving drop only a draft of this visit; another tab's stays, or
-moves to the held-draft store when unsaved text typed in place needs its slot.
+Cancel and leaving drop only a draft of this visit; another tab's stays, and
+moves to the held-draft store when a draft this page writes needs its slot
+(#1006).
 A stored draft that equals the note as read is cleared when the note lands.
 On leaving the page of a note that is gone, or when the refusal comes after leaving, its draft
 goes to the held-draft store; so does the draft of a note whose address
@@ -6757,6 +6758,8 @@ caller wrote or brought back itself, whoever typed it. A moved copy with a
 writer has one entry per writer, which that writer's next draft write drops,
 and `dropMovedCopy` drops when its text is saved, changed back or thrown away.
 A write with no `writer`, as Settings' restore is, moves any different draft.
+`guardDraft` has the tab that typed a draft put it back when another tab, which
+had restored it as its own, erased it.
 The `onHeld` option tells the note page to show the
 Settings notice after both writes succeed, without duplicating the storage
 policy in the page. `isSameText` there says whether two texts are the same on
@@ -6908,7 +6911,10 @@ inline banner); into the live editor's `onUploadError` attachment-upload catch (
 reading and rendering, above); into `NoteEditor.tsx`'s own `uploadEditorFile`
 catch via a new `onDemoRefusal` prop `NotePage.tsx` passes straight through,
 so a demo refusal on an in-editor attachment drop or paste clears the
-editor's own inline `attachmentNotice` rather than showing it there; and into
+editor's own inline `attachmentNotice` rather than showing it there (its
+`onUploadNotice` prop hands the page the outcome of an upload that ends once the
+editor is gone, #1006: an embed waits for a save still out, goes in at the caret
+of the text as it is by then, and is never called inserted otherwise); and into
 the live-editor autosave `save` callback `useNoteAutosave` wraps (`NotePage.tsx`
 sets a local `autosaveDemoRefusal` flag on a hit, rethrows so the hook still
 halts autosave for the rest of this note session the same as any other
@@ -7266,7 +7272,8 @@ on a route demo visitors can otherwise reach.
 `lib/writeDrafts.ts`'s `listHeldDrafts()` returns any held draft. It covers
 legacy slug-keyed drafts, drafts held when a note's address changes hands
 (#627) or its note is deleted (#974, heard through `onDraftHeld` when the page is
-already open), and older-base edits displaced by newer typing (#628). Each row
+already open), older-base edits displaced by newer typing (#628), and another
+tab's draft displaced by this one's or by a restore (#1006). Each row
 independently offers Restore or Discard and a destination picker, pre-filled
 only when exactly one Vault can accept writes. A path-held draft resolves
 its exact path through `findNoteAtPath`; a legacy draft is checked by slug.
@@ -7397,7 +7404,8 @@ than the name links to `CONTEXTUAL_HELP.newFolderRefused`.
 environment-managed and permanently unavailable values are records rather than
 disabled form controls; secret values are never rendered from the settings
 document; a held draft is deleted only through an explicit Restore or
-Discard, never aged out.
+Discard, never aged out, except that a copy moved here by another tab goes when
+its own writer types on, saves it or throws it away (#1006).
 
 **Validation:** `SettingsPage.test.tsx`, `VaultSettingsIndex.test.tsx`,
 `VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`,
