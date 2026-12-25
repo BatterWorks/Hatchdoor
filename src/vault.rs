@@ -46,5 +46,6 @@ pub use write::{
     undo_delete_note, update_note, update_note_frontmatter,
 };
 pub(crate) use write::{
-    normalize_attachment_relative_path, normalize_note_relative_path, repair_interrupted_writes,
+    normalize_attachment_relative_path, normalize_note_relative_path, relink_note_files,
+    repair_interrupted_writes,
 };

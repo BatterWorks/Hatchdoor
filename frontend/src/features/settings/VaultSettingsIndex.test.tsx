@@ -329,6 +329,7 @@ describe("pure helpers", () => {
     expect(tooLarge.tier).toBe("error");
     expect(tooLarge.files).toEqual(["video.mp4"]);
     expect(tooLarge.sentence).toContain("Nothing was lost");
+    expect(tooLarge.sentence).toContain("left it out and committed the rest");
 
     const missingRepository = describeGitFailure({
       code: "existing_git_local_history_repository_missing",

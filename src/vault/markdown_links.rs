@@ -451,14 +451,14 @@ pub(crate) fn percent_decode(raw: &str) -> String {
 }
 
 /// Encode a path for writing into a destination, escaping only what would
-/// break the link: whitespace, `%`, `#`, square brackets and parentheses in
-/// the plain form; `%`, `#` and angle brackets inside `<...>`. Accented and
+/// break the link: whitespace, `%`, `#`, `?`, square brackets and parentheses in
+/// the plain form; `%`, `#`, `?` and angle brackets inside `<...>`. Accented and
 /// non-Latin letters stay readable.
 pub(crate) fn encode_link_path(path: &str, angle: bool) -> String {
     let mut out = String::with_capacity(path.len());
     for c in path.chars() {
         let escape = match c {
-            '%' | '#' => true,
+            '%' | '#' | '?' => true,
             '<' | '>' => angle,
             '[' | ']' | '(' | ')' => !angle,
             c if c.is_control() => true,
@@ -804,6 +804,9 @@ mod tests {
         );
         assert_eq!(encode_link_path("Café/日本語.md", false), "Café/日本語.md");
         assert_eq!(encode_link_path("a b/50%.md", true), "a b/50%25.md");
+        // A `?` would end the path to a file.
+        assert_eq!(encode_link_path("why?.md", false), "why%3F.md");
+        assert_eq!(percent_decode("why%3F.md"), "why?.md");
     }
 
     #[test]

@@ -1710,6 +1710,13 @@ fn finish_commit_turn(
     vault_id: VaultId,
     result: Result<ManagedGitOutcome, VaultWorkError>,
 ) -> Result<(), VaultWorkError> {
+    let standing_remote_failure = control_block
+        .snapshot()
+        .git_error
+        .filter(|error| crate::git::managed_task::is_remote_only_failure(&error.code))
+        // A file left out shares its code with one that stopped a sync, but a
+        // commit turn finds out by itself whether it is still there (#890).
+        .filter(|error| !crate::git::is_left_out_too_large_message(&error.message));
     match &result {
         Ok(outcome) => {
             info!(%vault_id, ?outcome, "Vault Git commit turn completed");
@@ -1721,16 +1728,19 @@ fn finish_commit_turn(
             // every save, so clearing it here would hide the one failure
             // that needs a human almost as soon as it appeared (#323).
             // Anything else is a failure this turn just disproved.
-            let remote_failure_stands = control_block
-                .snapshot()
-                .git_error
-                .is_some_and(|error| crate::git::managed_task::is_remote_only_failure(&error.code));
-            if !remote_failure_stands {
+            if standing_remote_failure.is_none() {
                 let _ = control_block.set_git_status(VaultGitStatus::Ready, None);
             }
         }
         Err(error) => {
             commit_cooldown.arm(vault_id);
+            // Everything but the files it names was committed, so this too
+            // says nothing about the remote, and must not hide a conflict or
+            // the recovery branch offered for it. The next sync that goes
+            // through reports the files (#890).
+            if error.completed_the_rest() && standing_remote_failure.is_some() {
+                return result.map(|_| ());
+            }
             let _ = control_block.set_git_status(
                 VaultGitStatus::Unavailable,
                 Some(VaultRuntimeError {
@@ -1908,10 +1918,11 @@ fn finish_git_turn(
 /// Publish one Git turn's result: Git status always, and — since
 /// `activation_snapshot` only stats `vault_path` once, at `reconcile()`
 /// time, before any managed checkout exists — authoritative local-content
-/// availability whenever a turn completes successfully. A Git failure never
-/// touches local-content status, so a Vault that already has a usable
-/// checkout stays browsable through a later sync failure. Also feeds the
-/// outcome back to the scheduler so it can arm the next attempt.
+/// availability whenever a turn completes successfully. A failed turn changes
+/// it only as [`publish_managed_folder_after_git_failure`] describes, so a
+/// Vault that already has a usable checkout stays browsable through a later
+/// sync failure. Also feeds the outcome back to the scheduler so it can arm
+/// the next attempt.
 ///
 /// Separated from [`dispatch_git_turn`] so this — the interesting
 /// behavior — is testable against a fabricated result, without needing a
@@ -1949,6 +1960,11 @@ fn publish_managed_git_turn_outcome(
             }
         }
         Err(error) => {
+            // The sync went through but for the files it left out, so a
+            // conflict it had to get past is resolved here too (#890).
+            if error.completed_the_rest() {
+                let _ = control_block.set_recovery_branch(None);
+            }
             let _ = control_block.set_git_status(
                 VaultGitStatus::Unavailable,
                 Some(VaultRuntimeError {
@@ -1958,9 +1974,53 @@ fn publish_managed_git_turn_outcome(
                     detail: error.detail().map(VaultRuntimeErrorDetail::from),
                 }),
             );
+            if publish_managed_folder_after_git_failure(control_block) {
+                coordinator.request(vault_id, VaultWorkKind::Index);
+            }
         }
     }
     managed_git.record_outcome(vault_id, result);
+}
+
+/// Publish what a failed sync did to a managed Vault's own folder (#898). A
+/// pulled commit can remove the folder, which fails the turn: the Vault is then
+/// unavailable, as it would be after a restart. And a turn can bring the
+/// folder back and fail later, at a refused push for one: the Vault is then
+/// served again, and `true` tells the caller to ask for its Index turn.
+///
+/// A failed turn may never have checked where the folder leads, so one that a
+/// symbolic link takes out of the checkout never makes a Vault available.
+fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -> bool {
+    if !matches!(
+        control_block.definition().source(),
+        RegistryVaultSource::ManagedGit { .. }
+    ) {
+        return false;
+    }
+    let was_active = control_block.snapshot().activation == VaultActivationStatus::Active;
+    let (status, error) = stat_local_content(control_block.vault_path());
+    let readable = status != LocalContentStatus::Unavailable;
+    if was_active == readable
+        || (readable && !is_in_own_checkout(control_block))
+        || control_block
+            .set_local_content_status(status, error)
+            .is_err()
+    {
+        return false;
+    }
+    readable
+}
+
+/// Whether a managed Vault's folder, symbolic links followed, is inside the
+/// checkout Hatchdoor keeps for it, `vaults/<Vault ID>/repository`.
+fn is_in_own_checkout(control_block: &VaultControlBlock) -> bool {
+    let checkout = Path::new("vaults")
+        .join(control_block.definition().vault_id().to_string())
+        .join("repository");
+    control_block
+        .vault_path()
+        .canonicalize()
+        .is_ok_and(|folder| folder.ancestors().any(|path| path.ends_with(&checkout)))
 }
 
 /// Re-derive and publish local-content availability after a successful Git

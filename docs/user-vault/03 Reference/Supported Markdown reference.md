@@ -154,7 +154,7 @@ Local Markdown image syntax works as expected:
 ![Alt text](image-file-name.jpg)
 ```
 
-Store an image near the note that references it, and give it a safe filename: lowercase ASCII letters, numbers and hyphens. The path is read the way a Markdown note link's is: a leading `/` starts at the Vault root, a bare filename is found anywhere in the Vault, and a space can be written as `%20`. A Markdown link to a local PDF is marked as a document and opens in a new tab: `[Open the report](report.pdf)`. The same attachment can instead be embedded inline, with page controls, using Obsidian's embed syntax: `![[report.pdf]]`.
+Store an image near the note that references it, and give it a safe filename: lowercase ASCII letters, numbers and hyphens. The path is read the way a Markdown note link's is: a leading `/` starts at the Vault root, a bare filename is found anywhere in the Vault, and a space can be written as `%20`. A reference-style picture, `![Alt text][photo]` with `[photo]: /Trips/photo.png` on a line of its own, is read the same way. So is a Markdown link to a local PDF, which is marked as a document and opens in a new tab: `[Open the report](report.pdf)`. The same attachment can instead be embedded inline, with page controls, using Obsidian's embed syntax: `![[report.pdf]]`.
 
 ## Wikilinks
 
@@ -205,7 +205,7 @@ The target is a path, not a title. Hatchdoor reads it the way it reads an attach
 
 Only a target ending in `.md` counts, in any case, so `[x](Report.MD)` is a note link like `[x](Report.md)`. A link written without the extension, a link to any other file or to a web address, and image syntax pointing at a `.md` file, `![x](Note.md)`, are left as they always were. Links inside code are not links.
 
-When a note is renamed or moved, Hatchdoor rewrites the Markdown links that point at it and keeps the form you wrote: a relative path is worked out again from the linking note, a path starting with `/` keeps its `/`, and a bare filename stays bare while that name still reaches the note. The link text is never changed. A reference-style link changes on its definition line only. Moving the note that holds the links rewrites them from its new folder so they still reach the same notes. A rewritten path ends in the extension the linked file has, so a link to `Report.MD` keeps `.MD`. Deleting a note leaves every link to it as you wrote it, Markdown link or wikilink, and it shows as a missing link until the note is back or you change the link. When Hatchdoor writes a path it escapes only spaces, `%`, `#`, square brackets and parentheses; accented and non-Latin letters stay readable.
+When a note is renamed or moved, Hatchdoor rewrites the Markdown links that point at it and keeps the form you wrote: a relative path is worked out again from the linking note, a path starting with `/` keeps its `/`, and a bare filename stays bare while that name still reaches the note. The link text is never changed. A reference-style link changes on its definition line only. Moving the note that holds the links rewrites them from its new folder so they still reach the same notes. A rewritten path ends in the extension the linked file has, so a link to `Report.MD` keeps `.MD`. Deleting a note leaves every link to it as you wrote it, Markdown link or wikilink, and it shows as a missing link until the note is back or you change the link. When Hatchdoor writes a path it escapes only spaces, `%`, `#`, `?`, square brackets and parentheses; accented and non-Latin letters stay readable.
 
 ## Which link style Hatchdoor writes
 

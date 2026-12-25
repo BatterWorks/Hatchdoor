@@ -604,6 +604,28 @@ fn resolve_asset_ignores_anchors_and_query_suffixes_on_the_target() {
     assert_eq!(index.resolve_asset("plan.pdf#page=3", ""), Some("plan.pdf"));
 }
 
+/// A Markdown path writes the sign as `%23`, which arrives here decoded (#907).
+#[test]
+fn resolve_asset_finds_a_file_with_a_hash_or_question_mark_in_its_name() {
+    let dir = tempdir().expect("temp dir");
+    fs::create_dir(dir.path().join("enc")).expect("folder");
+    fs::write(dir.path().join("enc/take #2.pdf"), b"pdf").expect("asset");
+    fs::write(dir.path().join("enc/why?.png"), b"png").expect("asset");
+
+    let index = VaultIndex::build(dir.path()).expect("index");
+
+    for target in ["/enc/take #2.pdf", "take #2.pdf"] {
+        assert_eq!(
+            index.resolve_asset(target, "notes"),
+            Some("enc/take #2.pdf")
+        );
+    }
+    assert_eq!(
+        index.resolve_asset("why?.png", "notes"),
+        Some("enc/why?.png")
+    );
+}
+
 #[test]
 fn split_wikilink_body_reads_an_escaped_alias_pipe_as_syntax() {
     use super::paths::{split_wikilink_asset_body, split_wikilink_note_body};

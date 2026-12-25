@@ -2,9 +2,53 @@ import { describe, expect, it } from "vitest";
 
 import { attachmentEmbedPath } from "./attachmentDrop";
 import { parseNoteEmbedHref } from "./noteEmbeds";
-import { resolveAssetHref, rewriteWikilinks } from "./wikilinks";
+import {
+  markdownAssetHref,
+  resolveAssetHref,
+  rewriteWikilinks,
+} from "./wikilinks";
 
 const VAULT_ID = "vault-1";
+
+describe("markdownAssetHref (#907)", () => {
+  const base = "/api/v1/vaults/vault-1/assets";
+  const none = () => null;
+
+  it.each([
+    ["my%20pic.png", "Notes/my%20pic.png"],
+    ["100%.png", "Notes/100%25.png"],
+    ["100%25.png", "Notes/100%25.png"],
+    ["a%232.pdf#page=2", "Notes/a%232.pdf#page=2"],
+    ["a\\#2.pdf", "Notes/a%232.pdf"],
+    ["../my doc.pdf", "my%20doc.pdf"],
+  ])("reads %s from the note's folder when nothing answered", (raw, path) => {
+    expect(markdownAssetHref(VAULT_ID, raw, "Notes/Home", none)).toBe(
+      `${base}/${path}`,
+    );
+  });
+
+  it("prefers the server's file, asked for by the decoded path", () => {
+    const files = new Map([["/enc/my doc.pdf", "enc/my doc.pdf"]]);
+    expect(
+      markdownAssetHref(
+        VAULT_ID,
+        "/enc/my%20doc.pdf#page=2",
+        "Notes/Home",
+        (path) => files.get(path),
+      ),
+    ).toBe(`${base}/enc/my%20doc.pdf#page=2`);
+  });
+
+  it("leaves an external or rooted address as written", () => {
+    for (const raw of [
+      "https://example.com/a%20b.png",
+      "data:image/png;base64,abc",
+      `${base}/a%20b.png`,
+    ]) {
+      expect(markdownAssetHref(VAULT_ID, raw, "Notes/Home", none)).toBe(raw);
+    }
+  });
+});
 
 describe("resolveAssetHref", () => {
   it("passes through absolute and root paths", () => {
@@ -425,37 +469,22 @@ describe("rewriteWikilinks with Markdown note links (ADR-28)", () => {
   });
 });
 
-describe("rewriteWikilinks with Markdown images (ADR-33 inserts)", () => {
-  const rewriteImages = (
-    markdown: string,
-    assets: Map<string, string | null>,
-  ) => rewriteWikilinks(VAULT_ID, markdown, "Notes/Home.md", new Map(), assets);
-
-  it("points root-anchored, bare-name and encoded images at the resolved file", () => {
-    const assets = new Map<string, string | null>([
-      ["/Attachments/a b.png", "Attachments/a b.png"],
+describe("rewriteWikilinks with Markdown paths to files", () => {
+  // The page's text can show a destination, in code or a line that only looks
+  // like a definition, and an asset address carries the web token.
+  it("leaves every one as written, for the renderer to look up", () => {
+    const markdown = [
+      "![](c.png) [Read](c.pdf)",
+      "[photo]: c.png",
+      "",
+      "    ![](c.png)",
+    ].join("\n");
+    const assets = new Map([
       ["c.png", "Attachments/c.png"],
-      ["../Attachments/d (1).pdf", "Attachments/d (1).pdf"],
+      ["c.pdf", "Attachments/c.pdf"],
     ]);
     expect(
-      rewriteImages(
-        "![](/Attachments/a%20b.png)\n![](c.png) ![](<../Attachments/d (1).pdf>)",
-        assets,
-      ),
-    ).toBe(
-      "![](/api/v1/vaults/vault-1/assets/Attachments/a%20b.png)\n" +
-        "![](/api/v1/vaults/vault-1/assets/Attachments/c.png) " +
-        "![](/api/v1/vaults/vault-1/assets/Attachments/d%20(1).pdf)",
-    );
-  });
-
-  it("leaves unresolved, external and code images as written", () => {
-    const markdown = [
-      "![](missing.png) ![](https://example.com/x.png)",
-      "`![](c.png)`",
-    ].join("\n");
-    expect(rewriteImages(markdown, new Map([["missing.png", null]]))).toBe(
-      markdown,
-    );
+      rewriteWikilinks(VAULT_ID, markdown, "Home.md", new Map(), assets),
+    ).toBe(markdown);
   });
 });

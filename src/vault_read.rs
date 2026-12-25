@@ -705,10 +705,12 @@ impl AssetSurface {
 }
 
 /// An exact Note, the Markdown directory it was read from, and its Vault's
-/// asset surface, all from one control-block fetch and one index.
+/// index and asset surface, all from one control-block fetch.
 pub struct NoteDownload {
     pub note: VaultQualifiedNote,
     pub vault_root: std::path::PathBuf,
+    /// Finds the files the Note names. It knows files `assets` refuses.
+    pub index: crate::vault::VaultIndex,
     pub assets: AssetSurface,
 }
 
@@ -1527,7 +1529,7 @@ impl<'a> VaultReadCore<'a> {
         };
         let content = crate::vault::read_note_text(&entry.path)
             .map_err(|error| note_read_error(vault_id, slug, error, "note_unreadable", false))?;
-        crate::vault::list_note_attachments(control.vault_path(), &index.layers, &entry, &content)
+        crate::vault::list_note_attachments(control.vault_path(), &index, &entry, &content)
             .map(Some)
             .map_err(|error| {
                 let error = crate::vault_mutation::write_operation_error(vault_id, error);
@@ -1641,6 +1643,7 @@ impl<'a> VaultReadCore<'a> {
             note: VaultQualifiedNote::new(vault_id, note),
             vault_root: control.vault_path().to_path_buf(),
             assets: AssetSurface::capture(self.surface, &index),
+            index,
         }))
     }
 

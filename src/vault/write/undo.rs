@@ -13,7 +13,7 @@ use crate::vault::paths::join_vault_path;
 use crate::vault::types::{NoteEntry, VaultIndex};
 
 use super::asset_reach::AssetReach;
-use super::assets::{asset_reference_rewrite_plan, transform_asset_references};
+use super::assets::{NewReference, asset_reference_rewrite_plan, transform_asset_references};
 use super::fs_ops::read_existing_note;
 use super::intent::IntentLog;
 use super::notes::{
@@ -426,7 +426,9 @@ fn restored_body(vault_root: &Path, undo: &DeleteUndo, trash_path: &Path) -> Res
                 join_vault_path(folder, reference.target)
                     .is_some_and(|path| Path::new(&path) == asset.trashed)
             });
-            names_it.then(|| relative_path(folder, &asset.original.to_string_lossy()))
+            names_it.then(|| {
+                NewReference::Path(relative_path(folder, &asset.original.to_string_lossy()))
+            })
         });
     }
     if body == trashed.content {

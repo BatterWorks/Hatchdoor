@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   clampSidebarWidth,
   clearLegacyNoteScopedBrowserState,
+  forgetLastNoteForVault,
   getStoredExpandedFolders,
   getStoredLastNoteForVault,
   getStoredLastNotesByVault,
@@ -131,6 +132,17 @@ describe("storage helpers", () => {
     rememberLastNoteForVault("v1", "later");
 
     expect(getStoredLastNotesByVault()).toEqual({ v1: "later", v2: "index" });
+  });
+
+  it("forgetLastNoteForVault drops only the note it names", () => {
+    rememberLastNoteForVault("v1", "home");
+    rememberLastNoteForVault("v2", "home");
+
+    forgetLastNoteForVault("v1", "other");
+    expect(getStoredLastNotesByVault()).toEqual({ v1: "home", v2: "home" });
+
+    forgetLastNoteForVault("v1", "home");
+    expect(getStoredLastNotesByVault()).toEqual({ v2: "home" });
   });
 
   it("pruneStoredLastNotesByVault forgets Vaults that are no longer listed", () => {

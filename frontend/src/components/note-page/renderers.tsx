@@ -1,4 +1,5 @@
 import { Children, createElement, isValidElement, type ReactNode } from "react";
+import { defaultUrlTransform } from "react-markdown";
 import { Link } from "react-router-dom";
 
 import { slugifyHeading } from "../../lib/noteHeadings";
@@ -14,11 +15,11 @@ import { parseMissingNoteHref } from "./missingLinks";
 import { NoteEmbed } from "./NoteEmbed";
 import { isNoteEmbedElement, parseNoteEmbedHref } from "./noteEmbeds";
 import { markAsParagraph } from "./paragraphs";
-import { PdfPreview } from "./PdfPreview";
 import { OrphanedMarkerNotice, SavedQueryBlock } from "./SavedQueryBlock";
 import { ORPHANED_MARKER_ELEMENT } from "./savedQueries";
 import { flattenText } from "./text";
-import { resolveAssetHref } from "./wikilinks";
+import { NoteImage, PdfLink } from "./NoteFiles";
+import { isPdfHref, markdownFileReadings } from "./markdownLinks";
 import type { VaultId } from "../../types";
 
 /** Maps the anchor `remarkBlockIds` gave a block (#578) to its element id;
@@ -175,6 +176,19 @@ function createSharedMarkdownComponents(
   };
 }
 
+/**
+ * The `urlTransform` for a note's Markdown. The parser's own check takes the
+ * start of `10:30 plan.pdf` for an unknown protocol and drops the address. A
+ * path to a file in the Vault passes with its colon encoded, which leaves
+ * nothing that could be read as a protocol.
+ */
+export function noteUrlTransform(url: string): string {
+  const safe = defaultUrlTransform(url);
+  return safe || markdownFileReadings(url).length === 0
+    ? safe
+    : defaultUrlTransform(url.replace(/:/g, "%3A"));
+}
+
 export function createNoteMarkdownComponents(
   vaultId: VaultId,
   noteRelativePath: string,
@@ -239,33 +253,19 @@ export function createNoteMarkdownComponents(
           </a>
         );
       }
-      if (typeof href === "string" && isPdfHref(href)) {
-        const source = resolveAssetHref(vaultId, href, noteRelativePath);
-        const label = flattenText(children).trim() || "PDF";
-        return (
-          <a
-            className="pdf-link"
-            href={source}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`${label} (PDF document, opens in a new tab)`}
-          >
-            {children}
-            <span className="pdf-link-badge" aria-hidden="true">
-              PDF
-            </span>
-            <span className="pdf-link-open" aria-hidden="true">
-              ↗
-            </span>
-          </a>
-        );
-      }
       // A link to another note is the same navigation the explorer performs,
       // so it goes through the router. A bare anchor would take the browser
       // out and back in, remounting the whole app and rebuilding every Vault
       // tree in the sidebar to land on a note the router already had.
       if (isNoteRouteHref(href)) {
         return <Link to={href}>{children}</Link>;
+      }
+      if (typeof href === "string" && isPdfHref(href)) {
+        return (
+          <PdfLink vaultId={vaultId} href={href} notePath={noteRelativePath}>
+            {children}
+          </PdfLink>
+        );
       }
       return <a href={href}>{children}</a>;
     },
@@ -280,7 +280,7 @@ export function createNoteMarkdownComponents(
       // and detaching the preview from it. Decided from the source node,
       // because by the time children are React elements they carry the mapped
       // img component as their type, not PdfPreview.
-      if (holdsOnlyPdfEmbed(vaultId, props.node, noteRelativePath)) {
+      if (holdsOnlyPdfEmbed(props.node)) {
         return <>{props.children}</>;
       }
       const id = blockAnchor(props.id);
@@ -293,19 +293,12 @@ export function createNoteMarkdownComponents(
       return <p id={id}>{props.children}</p>;
     }),
     img(props: { src?: string; alt?: string }) {
-      const source =
-        typeof props.src === "string"
-          ? resolveAssetHref(vaultId, props.src, noteRelativePath)
-          : props.src;
-      if (typeof source === "string" && isPdfHref(source)) {
-        return <PdfPreview src={source} label={props.alt ?? "PDF"} />;
-      }
       return (
-        <img
-          src={source}
-          alt={props.alt ?? ""}
-          loading="lazy"
-          decoding="async"
+        <NoteImage
+          vaultId={vaultId}
+          src={props.src}
+          alt={props.alt}
+          notePath={noteRelativePath}
         />
       );
     },
@@ -402,11 +395,7 @@ type MarkdownElementNode = {
   }>;
 };
 
-function holdsOnlyPdfEmbed(
-  vaultId: VaultId,
-  node: MarkdownElementNode | undefined,
-  noteRelativePath: string,
-): boolean {
+function holdsOnlyPdfEmbed(node: MarkdownElementNode | undefined): boolean {
   const meaningful = (node?.children ?? []).filter(
     (child) => !(child.type === "text" && (child.value ?? "").trim() === ""),
   );
@@ -420,9 +409,7 @@ function holdsOnlyPdfEmbed(
     return false;
   }
 
-  return isPdfHref(
-    resolveAssetHref(vaultId, only.properties.src, noteRelativePath),
-  );
+  return isPdfHref(only.properties.src);
 }
 
 // Only the note route is the router's to handle. Asset URLs under /api, and
@@ -433,10 +420,6 @@ function isNoteRouteHref(href: string | undefined): href is string {
     return false;
   }
   return isNoteRoutePath(href.split(/[?#]/, 1)[0]);
-}
-
-function isPdfHref(href: string): boolean {
-  return href.split(/[?#]/, 1)[0].toLowerCase().endsWith(".pdf");
 }
 
 type MarkdownHeadingProps = {

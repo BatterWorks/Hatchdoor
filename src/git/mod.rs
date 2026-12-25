@@ -90,6 +90,17 @@ pub(crate) fn bound_network_waits() {
     });
 }
 
+/// Let libgit2 put a file in an index or a tree whose content the repository
+/// does not hold, as Git does in a partial clone: `git clone --filter=blob:none
+/// --sparse` never downloads what its hidden files say, and libgit2 otherwise
+/// refuses every commit that lists one (#893). Process-wide, so called only
+/// once a repository with hidden files turns up. The paths and hashes of such
+/// files come from `HEAD`, and everything else a turn stages it has just stored.
+pub(crate) fn accept_missing_contents() {
+    static CONFIGURED: std::sync::Once = std::sync::Once::new();
+    CONFIGURED.call_once(|| git2::opts::strict_object_creation(false));
+}
+
 /// What a remote operation's credential callback did, read back once the
 /// operation has failed to tell a refused sign-in from any other failure.
 pub(crate) struct CredentialOffers {
@@ -152,6 +163,22 @@ pub(crate) fn file_too_large_message(files: &[String]) -> String {
     } else {
         format!("{message}: {}", files.join(", "))
     }
+}
+
+const LEFT_OUT_TOO_LARGE: &str =
+    "these files were left out because Hatchdoor cannot sync a file of 2 GiB or more";
+
+/// The status message for files a commit left out because they are over
+/// [`MAX_OBJECT_BYTES`] (#890).
+pub(crate) fn left_out_too_large_message(files: &[String]) -> String {
+    format!("{LEFT_OUT_TOO_LARGE}: {}", files.join(", "))
+}
+
+/// Whether a published status message is [`left_out_too_large_message`]. The
+/// code alone is shared with a file that stopped a sync, and the message is
+/// what a Vault's status keeps, across a restart too.
+pub(crate) fn is_left_out_too_large_message(message: &str) -> bool {
+    message.starts_with(LEFT_OUT_TOO_LARGE)
 }
 
 /// Give libgit2 the test build's [`MAX_OBJECT_BYTES`]. `git2` does not expose
@@ -299,6 +326,12 @@ pub(crate) fn escaped_path(bytes: &[u8]) -> String {
         }
     }
     text
+}
+
+/// A repository-relative path as libgit2 gives it, raw bytes, as a path.
+pub(crate) fn path_from_bytes(path: &[u8]) -> &std::path::Path {
+    use std::os::unix::ffi::OsStrExt;
+    std::path::Path::new(std::ffi::OsStr::from_bytes(path))
 }
 
 /// Whether a repository-relative status path, as bytes, lies inside the Vault

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   decodePercent,
+  findMarkdownFilePaths,
   findMarkdownNoteLinks,
   noteLinkTarget,
 } from "./markdownLinks";
@@ -82,5 +83,48 @@ describe("decodePercent", () => {
     expect(decodePercent("Save%2020%%20now.md")).toBe("Save 20% now.md");
     expect(decodePercent("Caf%C3%A9.md")).toBe("Café.md");
     expect(decodePercent("%FF.md")).toBe("%FF.md");
+  });
+});
+
+describe("findMarkdownFilePaths (#907)", () => {
+  it("finds every form a file is named in, decoded and once", () => {
+    const markdown = [
+      "![one](my%20pic.png) [far](/enc/my%20doc.pdf#page=2) [bare](plain.pdf)",
+      "[![a](in%20link.png)](Note.md) [![b](in-ref.png)][ref] ![c](<my pic.png>)",
+      "text [wrapped",
+      "over two lines](wrapped.pdf) [odd](doc%232%20%28a.pdf) ![d](100%.png)",
+      "",
+      "[ref]: /enc/ref%20pic.png 'title'",
+    ].join("\n");
+    const paths = findMarkdownFilePaths(markdown);
+    // An escaped name is asked for as written too, since a file can have it.
+    expect(paths.filter((path) => !/%[0-9A-F]{2}/.test(path))).toEqual([
+      "my pic.png",
+      "/enc/my doc.pdf",
+      "plain.pdf",
+      "in link.png",
+      "in-ref.png",
+      "wrapped.pdf",
+      "doc#2 (a.pdf",
+      "100%.png",
+      "/enc/ref pic.png",
+    ]);
+    expect(paths).toContain("my%20pic.png");
+  });
+
+  it("finds a definition inside a quote and a list item", () => {
+    expect(
+      findMarkdownFilePaths(
+        "> [!note]\n> [a]: /enc/a.png\n\n- item\n\n      [b]: b.png\n1. [c]: c.png",
+      ),
+    ).toEqual(["/enc/a.png", "b.png", "c.png"]);
+  });
+
+  it("asks for no note, no address and no path without an extension", () => {
+    expect(
+      findMarkdownFilePaths(
+        "[a](Note.md#x) [b](https://example.com/a.pdf) [c](#top) [d](folder/x)",
+      ),
+    ).toEqual([]);
   });
 });

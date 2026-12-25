@@ -132,9 +132,15 @@ describe("App links/download", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
     expect(link.querySelector(".pdf-link-badge")).toHaveTextContent("PDF");
     expect(link.querySelector(".pdf-link-open")).toHaveTextContent("↗");
-    expect(fetchMock).not.toHaveBeenCalledWith(
+    // The server is asked for the file (#907); with no answer, as here, the
+    // link reads from the note's own folder.
+    expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining("/resolve-batch"),
-      expect.anything(),
+      expect.objectContaining({
+        body: expect.stringContaining(
+          '"asset_targets":["vve-energy-saving-scenarios-july-2026.pdf"]',
+        ),
+      }),
     );
   });
 

@@ -667,3 +667,34 @@ test("a dependency change needs a changelog entry", async () => {
   assert.match(result.stderr, /Cargo\.toml/);
   assert.match(result.stderr, /CHANGELOG ENTRY MISSING/);
 });
+
+// A lockfile-only update changes what is compiled into the binary or bundled
+// into the web app (#891).
+for (const lockfile of ["Cargo.lock", "frontend/package-lock.json"]) {
+  test(`a change to ${lockfile} alone needs a changelog entry`, async () => {
+    const root = await fixture();
+    await write(root, lockfile, "updated\n");
+    await commit(root, "bump");
+
+    const refused = run(root);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /CHANGELOG ENTRY MISSING/);
+    assert.ok(refused.stderr.includes(lockfile));
+
+    await addChangelogEntry(root);
+    const passed = run(root);
+    assert.equal(passed.status, 0, passed.stderr);
+  });
+
+  test(`a Changelog trailer waives the entry for ${lockfile}`, async () => {
+    const root = await fixture();
+    await write(root, lockfile, "updated\n");
+    await commit(root, "bump");
+    assert.equal(run(root).status, 1);
+
+    await write(root, lockfile, "updated again\n");
+    await commit(root, "bump again", "Changelog: none, test dependency only");
+    const result = run(root);
+    assert.equal(result.status, 0, result.stderr);
+  });
+}

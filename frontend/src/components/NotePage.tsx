@@ -96,7 +96,10 @@ import {
 import { NotePreview } from "./note-page/NotePreview";
 import { NoteEmbedContext } from "./note-page/noteEmbeds";
 import { MissingLinkContext, type NoteLinkRef } from "./note-page/missingLinks";
-import { createNoteMarkdownComponents } from "./note-page/renderers";
+import {
+  createNoteMarkdownComponents,
+  noteUrlTransform,
+} from "./note-page/renderers";
 import { SavedQueryProvider } from "./note-page/SavedQueryBlock";
 import {
   remarkHideQueryMarkers,
@@ -117,6 +120,7 @@ import {
   noteLinkAnchor,
   resolveAssetTargets,
   resolveNoteTargets,
+  ResolvedAssetsContext,
   useResolvedWikilinks,
 } from "./note-page/wikilinks";
 
@@ -1238,6 +1242,7 @@ export function NotePage({
   const {
     resolved: markdown,
     resolvedFor,
+    assets,
     revision: linksRevision,
   } = useResolvedWikilinks(vaultId, visibleBody, noteRelativePath);
   // The live editor's wikilinks, resolved by the server through the reading
@@ -2813,8 +2818,8 @@ export function NotePage({
                 isMissingNote={(link) =>
                   isKnownMissing(vaultId, note.relative_path, link)
                 }
-                resolveAssetSrc={(raw) =>
-                  cachedAssetHref(vaultId, raw, note.relative_path)
+                resolveAssetSrc={(raw, form) =>
+                  cachedAssetHref(vaultId, raw, note.relative_path, form)
                 }
                 assetsResolvedFor={resolvedFor}
                 linksRevision={linksRevision}
@@ -2846,13 +2851,16 @@ export function NotePage({
                 markdown={renderedMarkdown}
               >
                 <MissingLinkContext.Provider value={openMissingLink}>
-                  <ReactMarkdown
-                    remarkPlugins={NOTE_REMARK_PLUGINS}
-                    rehypePlugins={rehypePlugins}
-                    components={markdownComponents}
-                  >
-                    {renderedMarkdown}
-                  </ReactMarkdown>
+                  <ResolvedAssetsContext.Provider value={assets}>
+                    <ReactMarkdown
+                      urlTransform={noteUrlTransform}
+                      remarkPlugins={NOTE_REMARK_PLUGINS}
+                      rehypePlugins={rehypePlugins}
+                      components={markdownComponents}
+                    >
+                      {renderedMarkdown}
+                    </ReactMarkdown>
+                  </ResolvedAssetsContext.Provider>
                 </MissingLinkContext.Provider>
               </SavedQueryProvider>
             </NoteEmbedContext.Provider>

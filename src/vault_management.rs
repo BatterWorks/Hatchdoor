@@ -2205,6 +2205,58 @@ mod tests {
         );
     }
 
+    /// #898: when a pulled commit removed the Vault's folder, another folder
+    /// can be saved, which is what the app tells the reader to do.
+    #[tokio::test]
+    async fn another_folder_can_be_saved_while_the_old_one_is_missing() {
+        let (state, _worker, _directory) = test_state();
+        let url = "https://example.test/owner/notes.git";
+        let (vault_id, checkout) = disabled_vault_with_checkout(&state, url, Some("vault")).await;
+        // The commit that removed the folder, as a sync leaves it.
+        std::fs::remove_dir_all(checkout.join("vault")).expect("folder gone");
+        let repository = git2::Repository::open(&checkout).expect("checkout");
+        let mut index = repository.index().expect("index");
+        index.clear().expect("empty index");
+        index.write().expect("write index");
+        let tree = repository
+            .find_tree(index.write_tree().expect("tree"))
+            .expect("tree");
+        let signature = git2::Signature::now("Test", "test@example.test").expect("signature");
+        let parent = repository
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .expect("parent");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "removed",
+                &tree,
+                &[&parent],
+            )
+            .expect("commit");
+
+        let response = VaultCollectionManagement::new(&state)
+            .edit(
+                vault_id,
+                identity_edit(
+                    ready_snapshot(&state).revision(),
+                    two_way_source(url, Some("notes")),
+                ),
+            )
+            .await
+            .expect("the new folder saves");
+
+        assert!(
+            !response
+                .retired_checkout
+                .expect("the old checkout is reported")
+                .committed
+        );
+        assert!(!checkout.exists(), "the next turn clones afresh");
+    }
+
     /// #802: an old checkout that no longer validates refuses the change,
     /// moves nothing, and the message names the way out.
     #[tokio::test]
