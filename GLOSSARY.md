@@ -178,7 +178,7 @@ A named list of people, kept by the admins, that a Vault can be granted to. A pe
 _Avoid_: Team, role, circle, member (say a person in the group)
 
 **Sign-in name**:
-The short name a person types, with their password, to sign in to an instance. The admin who adds the person picks it. It is not an email address, and an instance asks for none.
+The short name a person types, with their password, to sign in to an instance. The admin who adds the person picks it. It is not an email address, and an instance asks for none. A sign-in name that was ever used on an instance is never given to another person, so it always means the same one.
 _Avoid_: Username, login, handle, email
 
 **Outside sign-in service**:
@@ -202,5 +202,13 @@ An agent key at the admin level, which only an admin can make and which always h
 _Avoid_: Root key, master key, service account
 
 **Carried-over key**:
-The agent key an instance makes from its one shared MCP token when it is updated from 2.x, so that the agents holding that token keep working. It belongs to the first admin, ends 30 days after the update, and can be cut short but never extended. Every agent that held the token uses it, so the instance cannot tell them apart.
+The agent key an instance makes from its one shared MCP token when it is updated from 2.x, so that the agents holding that token keep working. It belongs to the first admin, ends 30 days after the update, and can be cut short but never extended. Every agent that held the token uses it, so the instance cannot tell them apart, and a change made through it has the key alone as its actor.
 _Avoid_: Legacy token, old token, shared key
+
+**Actor**:
+Who an instance knows made a change: the person, and the agent key as well when one of their agents made it. It is written with the names as they were on the day of the change. Distinct from an origin, which is the label a write arrived under and proves nothing.
+_Avoid_: Author (a Git commit's author is the Vault's commit identity), user, origin, identity
+
+**Activity record**:
+The lasting record an instance keeps of actions that are not note edits, such as sharing a Vault, changing its Git settings, adding a person or making an agent key, each with its actor. An admin reads all of it, an owner the entries about their own Vaults, and a person the entries about themselves. A note edit is recorded in its Vault's Git history instead, when the Vault has one.
+_Avoid_: Audit log, activity feed, event log, history (a Vault's history is its Git history)
