@@ -130,6 +130,7 @@ const SURFACES = [
     ],
     notes: [
       `${CONCEPTS}/How indexing and search work.md`,
+      `${REFERENCE}/Settings and environment variables reference.md`,
       `${GET_STARTED}/Search and change notes with your agent.md`,
       `${GUIDES}/How to troubleshoot common problems.md`,
     ],
@@ -249,6 +250,16 @@ const SURFACES = [
     // reach agents through read_docs and search_docs.
     paths: ["src/docs_bundle.rs"],
     notes: [`${REFERENCE}/MCP tools reference.md`],
+  },
+  {
+    id: "update-check",
+    label: "The opt-in update check",
+    paths: ["src/update_check.rs"],
+    notes: [
+      `${GUIDES}/How to upgrade Hatchdoor.md`,
+      `${REFERENCE}/Settings and environment variables reference.md`,
+      `${REFERENCE}/HTTP API reference.md`,
+    ],
   },
   {
     id: "usage-report",
