@@ -79,6 +79,7 @@ that production inventory are still checked for stale paths and duplicates.
 **Paths:**
 
 - `src/lib.rs`
+- `src/tests.rs` (Linux HTTPS checks across the three outbound clients)
 - `src/main.rs`
 - `src/server.rs`
 - `src/app_state.rs`
@@ -1358,7 +1359,8 @@ banner reads that field.
 
 **Consumed dependencies:** Live configuration foundation (the setting, read
 per tick), Instance state (`InstanceStateStore`, `base_version`),
-`config::version_string`, `ureq` (ADR-39, native TLS as `hf-hub` uses it).
+`config::version_string`, `ureq` (ADR-39, native TLS with system trust,
+including `SSL_CERT_FILE` on Linux).
 
 **Invariants:** no request at all while the setting is off; at most one
 request a day, plus one at the first tick after the setting is switched on,
@@ -1368,9 +1370,9 @@ with the user-agent `Hatchdoor`, no version and nothing about the instance; a
 failure is logged at info and tried again a day later; the release link is
 built from the parsed version on this repository's release page, never taken
 from the response, and a tag that is not three plain numbers is never offered;
-nothing is downloaded or installed. Tests never reach the network.
+nothing is downloaded or installed. Tests use only local fixtures.
 
-**Validation:** `cargo test update_check`, `cargo test handlers::settings`,
+**Validation:** `cargo test update_check`, `cargo test outbound_https_trust` on Linux, `cargo test handlers::settings`,
 followed by the full backend checks.
 
 ### Web authentication
@@ -1612,7 +1614,8 @@ row), `src/docs_bundle.rs` and
 test reads), and `scripts/check-docs-freshness.mjs` (the `usage-report`
 surface).
 
-**Invariants:** no outbound request while the setting is off or in demo
+**Invariants:** HTTPS uses system trust, including `SSL_CERT_FILE` on Linux.
+No outbound request while the setting is off or in demo
 mode, none is started after the setting goes off, and none goes to any
 address but the declared one:
 no setting, variable or flag changes it; at most one successful report in 24
@@ -1622,7 +1625,7 @@ retry's hour are each held a second short, `TIMER_SLACK`, so a tick the timer
 woke a moment early is not skipped); a failed send is tried
 again an hour later, logged at debug, and nothing is queued; nothing is sent
 with an ID that could not be saved; the body sent is the report Settings
-shows; the user-agent carries no version; no test reaches the network; while
+shows; the user-agent carries no version; tests use only local fixtures; while
 the setting is off nothing is
 written to the section, no ID exists, and the hooks keep nothing; turning the
 setting off clears the whole section and turning it on again makes a new ID;
@@ -1638,7 +1641,7 @@ once per run even when the mark cannot be written. The manual page's field
 table and the report's fields are the same set
 (`the_manual_page_documents_exactly_the_fields_the_report_carries`).
 
-**Validation:** `cargo test usage_report`, `cargo test handlers::settings`,
+**Validation:** `cargo test usage_report`, `cargo test outbound_https_trust` on Linux, `cargo test handlers::settings`,
 `cargo test instance_state`, `cargo test mcp`,
 `node scripts/check-docs-freshness.mjs --validate-table`, followed by the full
 backend checks.
@@ -3383,7 +3386,8 @@ their calls are unchanged), `waits_for_server` and
 `MatryoshkaEmbedder` forwards all three. `RuntimeEmbedder` reports its installed
 model's dimension (768 while empty) and takes an external search model through
 `set_external`, which reads that model's own prefixes. `ExternalSearchModel`
-and `ExternalEmbedder` (ADR-56) speak the OpenAI embeddings call over `ureq`,
+and `ExternalEmbedder` (ADR-56) speak the OpenAI embeddings call over `ureq`
+(HTTPS uses system trust, including `SSL_CERT_FILE` on Linux),
 32 texts a request, with a 10-second connect timeout, normalise every vector,
 refuse a wrong count or dimension, sort each failure into unreachable (a
 shared flag `waits_for_server` reads), refused settings or one input (a
@@ -3417,7 +3421,8 @@ ONNX embedders are unconditional, while `src/embed/candle_embedder.rs` and the
 candle inference stack it needs stay behind the non-default `eval` feature and
 must never become reachable from a default build.
 
-**Validation:** `cargo test embed`; `just check-full` for the model-loading
+**Validation:** `cargo test embed`; `cargo test outbound_https_trust` on Linux;
+`just check-full` for the model-loading
 tests; cache identity/rebuild tests for identity changes; `cargo clippy
 --all-targets --all-features` so the `eval`-gated embedders still compile.
 

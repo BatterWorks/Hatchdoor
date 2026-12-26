@@ -34,3 +34,6 @@ pub mod vault_runtime;
 pub mod vault_runtime_state;
 pub mod vault_watcher;
 pub mod vault_work;
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

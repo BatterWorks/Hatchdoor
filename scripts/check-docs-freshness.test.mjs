@@ -39,6 +39,7 @@ const FIXTURE_NOTES = [
   "docs/user-vault/03 Reference/Settings and environment variables reference.md",
   "docs/user-vault/04 Concepts/The security model.md",
   "docs/user-vault/02 Guides/How to troubleshoot common problems.md",
+  "docs/user-vault/02 Guides/How to upgrade Hatchdoor.md",
 ];
 
 function run(root, args = []) {
@@ -521,6 +522,17 @@ test("a bundled manual change names the MCP tools reference", async () => {
   const result = run(root);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /MCP tools reference\.md/);
+});
+
+test("the update client names the upgrade guide and trust settings", async () => {
+  const root = await fixture();
+  await write(root, "src/update_check.rs", "// update client\n");
+  await commit(root, "update check");
+
+  const result = run(root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /How to upgrade Hatchdoor\.md/);
+  assert.match(result.stderr, /Settings and environment variables reference\.md/);
 });
 
 test("a usage report change names its reference page", async () => {

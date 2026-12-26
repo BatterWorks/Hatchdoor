@@ -1534,6 +1534,7 @@ dependencies = [
  "jsonschema",
  "libc",
  "notify",
+ "openssl",
  "ring",
  "rmcp",
  "rusqlite",
