@@ -82,6 +82,19 @@ function modeOf(target) {
   return fs.statSync(target).mode & 0o777;
 }
 
+// The real files under a folder, by their path in it. A link is neither a file
+// nor a folder here, as in Hatchdoor's own index. `readdirSync`'s `recursive`
+// follows links, and `escape` leads back round to itself (#868).
+function filesIn(folder, prefix = "") {
+  return fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => {
+    const place = path.join(prefix, entry.name);
+    if (entry.isDirectory()) {
+      return filesIn(path.join(folder, entry.name), place);
+    }
+    return entry.isFile() ? [place] : [];
+  });
+}
+
 // A stand-in for the dev backend: the tree and the notes of whatever is on
 // disk under a Vault, once `indexed()` says so.
 function fakeBackend(vaults, indexed = () => true) {
@@ -89,8 +102,7 @@ function fakeBackend(vaults, indexed = () => true) {
   const slugOf = (file) => path.basename(file).replace(/\.md$/i, "").toLowerCase().replace(/\W+/g, "-");
   const notes = (folder) =>
     indexed()
-      ? fs
-          .readdirSync(folder, { recursive: true })
+      ? filesIn(folder)
           .filter((file) => /\.md$/i.test(file))
           .sort()
       : [];
@@ -306,6 +318,25 @@ test("the slug is the indexed note's own, found by the path it was placed at", a
     intervalMs: 5,
   });
   assert.equal(never, undefined);
+});
+
+test("the stand-in backend lists a Vault's own notes, never what a link leads to", async () => {
+  const { devDir, vaults, remove } = fixture();
+  fs.symlinkSync(path.join(devDir, "outside.md"), path.join(vaults, "healthy", "Linked.md"));
+  const backend = await fakeBackend(vaults);
+  try {
+    const answer = await fetch(
+      `http://127.0.0.1:${backend.port}/api/v1/vaults/${HEALTHY}/tree`,
+      { headers: { authorization: `Bearer ${FAKE_TOKEN}` } },
+    );
+    const { data } = await answer.json();
+    // Through `escape` it would also have `outside`, and `homelab` again and
+    // again until the system's limit on links (#868).
+    assert.deepEqual(notesIn(data[0].tree).map((note) => note.slug), ["homelab"]);
+  } finally {
+    await backend.close();
+    remove();
+  }
 });
 
 test("dev-note places, waits for the index, and prints the slug and address", async () => {

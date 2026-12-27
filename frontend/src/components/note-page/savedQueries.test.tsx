@@ -570,7 +570,7 @@ describe("useSavedQueries", () => {
       { initialProps: { hash: "hash-1" } },
     );
     await waitFor(() => expect(result.current.status).toBe("ready"));
-    expect(mockedApiFetch).toHaveBeenCalledWith(`${notePath}/saved-queries`);
+    expect(mockedApiFetch.mock.calls[0][0]).toBe(`${notePath}/saved-queries`);
     expect(result.current).toEqual(ready([CHEAP_RESULT]));
 
     rerender({ hash: "hash-2" });

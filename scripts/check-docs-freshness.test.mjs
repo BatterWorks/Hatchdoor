@@ -39,6 +39,7 @@ const FIXTURE_NOTES = [
   "docs/user-vault/03 Reference/Settings and environment variables reference.md",
   "docs/user-vault/04 Concepts/The security model.md",
   "docs/user-vault/02 Guides/How to troubleshoot common problems.md",
+  "docs/user-vault/02 Guides/How to upgrade Hatchdoor.md",
 ];
 
 function run(root, args = []) {
@@ -523,6 +524,17 @@ test("a bundled manual change names the MCP tools reference", async () => {
   assert.match(result.stderr, /MCP tools reference\.md/);
 });
 
+test("the update client names the upgrade guide and trust settings", async () => {
+  const root = await fixture();
+  await write(root, "src/update_check.rs", "// update client\n");
+  await commit(root, "update check");
+
+  const result = run(root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /How to upgrade Hatchdoor\.md/);
+  assert.match(result.stderr, /Settings and environment variables reference\.md/);
+});
+
 test("a usage report change names its reference page", async () => {
   const root = await fixture();
   await write(root, "src/usage_report.rs", "// a new report field\n");
@@ -667,3 +679,34 @@ test("a dependency change needs a changelog entry", async () => {
   assert.match(result.stderr, /Cargo\.toml/);
   assert.match(result.stderr, /CHANGELOG ENTRY MISSING/);
 });
+
+// A lockfile-only update changes what is compiled into the binary or bundled
+// into the web app (#891).
+for (const lockfile of ["Cargo.lock", "frontend/package-lock.json"]) {
+  test(`a change to ${lockfile} alone needs a changelog entry`, async () => {
+    const root = await fixture();
+    await write(root, lockfile, "updated\n");
+    await commit(root, "bump");
+
+    const refused = run(root);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /CHANGELOG ENTRY MISSING/);
+    assert.ok(refused.stderr.includes(lockfile));
+
+    await addChangelogEntry(root);
+    const passed = run(root);
+    assert.equal(passed.status, 0, passed.stderr);
+  });
+
+  test(`a Changelog trailer waives the entry for ${lockfile}`, async () => {
+    const root = await fixture();
+    await write(root, lockfile, "updated\n");
+    await commit(root, "bump");
+    assert.equal(run(root).status, 1);
+
+    await write(root, lockfile, "updated again\n");
+    await commit(root, "bump again", "Changelog: none, test dependency only");
+    const result = run(root);
+    assert.equal(result.status, 0, result.stderr);
+  });
+}

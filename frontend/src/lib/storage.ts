@@ -180,6 +180,15 @@ export function rememberLastNoteForVault(vaultId: VaultId, slug: string): void {
   writeLastNotesByVault({ ...current, [vaultId]: slug });
 }
 
+/** Drop `slug` as the note `vaultId` was last left on, once the app deleted it
+ * or gave it another address. Another note remembered there stays. */
+export function forgetLastNoteForVault(vaultId: VaultId, slug: string): void {
+  const { [vaultId]: remembered, ...others } = getStoredLastNotesByVault();
+  if (remembered === slug) {
+    writeLastNotesByVault(others);
+  }
+}
+
 /** Drop the remembered note of every Vault that is no longer in the
  * collection. Same reasoning as `clearStoredLastNote`: a disconnected Vault
  * can only be restored into "Vault definition was not found", and without

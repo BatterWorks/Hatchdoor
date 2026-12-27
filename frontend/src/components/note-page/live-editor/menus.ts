@@ -37,7 +37,9 @@ import {
   LINK_PATH,
   createIconElement,
 } from "../../iconPaths";
+import { noteLinkStart } from "../autocomplete";
 import { insertLink, setLinePrefix, wrapSelection } from "./commands";
+import { hasSeveral } from "./tableCaret";
 
 /* ── `/` menu ─────────────────────────────────────────────────────────── */
 
@@ -115,7 +117,7 @@ function wikiSource(
   candidates: () => ExplorerNote[],
   formatNoteLink: (note: ExplorerNote) => string,
 ) {
-  return (context: CompletionContext): CompletionResult | null => {
+  const source = (context: CompletionContext): CompletionResult | null => {
     const match = context.matchBefore(/\[\[([^\]]*)$/);
     if (!match) {
       return null;
@@ -131,29 +133,55 @@ function wikiSource(
           const closing = view.state.sliceDoc(context.pos, context.pos + 2);
           const to = closing === "]]" ? context.pos + 2 : context.pos;
           const insert = formatNoteLink(note);
+          const line = view.state.doc.lineAt(match.from);
+          const from =
+            line.from +
+            noteLinkStart(line.text, match.from - line.from, insert);
           view.dispatch({
-            changes: { from: match.from, to, insert },
-            selection: { anchor: match.from + insert.length },
+            changes: { from, to, insert },
+            selection: { anchor: from + insert.length },
             userEvent: "input",
           });
         },
       }));
-    return { from: match.from + 2, to: context.pos, options, filter: false };
+    return {
+      from: match.from + 2,
+      to: context.pos,
+      options,
+      filter: false,
+      // Without this the list waits a moment after each key, open but taking
+      // no Enter, and a quick one split the line (#855).
+      update: (_current, _from, _to, next) => source(next),
+    };
   };
+  return source;
 }
 
 export function completionMenus(
   candidates: () => ExplorerNote[],
   formatNoteLink: (note: ExplorerNote) => string,
 ): Extension {
+  const links = wikiSource(candidates, formatNoteLink);
   return [
     autocompletion({
       activateOnTyping: true,
       icons: false,
+      // By default the open list lets keys through for its first 75 ms, and an
+      // Enter in that time split the link it was completing (#855).
+      interactionDelay: 0,
       // The list-continuation keymap binds Enter ahead of the completion's,
-      // so the completion keys go in at the top instead.
+      // so the completion keys go in at the top instead. The inline preview
+      // binds it there too, so the editor lists these menus before it.
       defaultKeymap: false,
-      override: [slashSource, wikiSource(candidates, formatNoteLink)],
+      // One source for both menus. With two, each key puts the idle one back
+      // to waiting, and an open list takes no Enter while any source waits.
+      // Neither writes at more than one caret.
+      override: [
+        (context) =>
+          hasSeveral(context.state)
+            ? null
+            : (slashSource(context) ?? links(context)),
+      ],
     }),
     Prec.highest(keymap.of(completionKeymap)),
   ];
@@ -236,8 +264,8 @@ function selectionTooltip(state: EditorState): Tooltip | null {
   return {
     pos: range.from,
     end: range.to,
+    // Under the line where there is no room for it over it (#972).
     above: true,
-    strictSide: true,
     arrow: false,
     create: (view) => {
       const dom = document.createElement("div");

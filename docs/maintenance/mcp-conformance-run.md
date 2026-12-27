@@ -31,7 +31,7 @@ local dev build and stops at once, naming `just dev-start`, when the dev server
 does not answer. It:
 
 1. Prints the runner's `--version`.
-2. Starts a proxy on `127.0.0.1:42999` that adds the MCP bearer token (see
+2. Starts a proxy on `127.0.0.1:24999` that adds the MCP bearer token (see
    [Authentication](#authentication)).
 3. Restarts the backend write-enabled (`HATCHDOOR_MCP_ENABLED=true`,
    `HATCHDOOR_MCP_WRITE_ENABLED=true`), counts the tools it lists, and runs the
@@ -46,7 +46,7 @@ Each run is, for revision `<rev>`:
 
 ```bash
 npx -y @modelcontextprotocol/conformance@0.2.0-alpha.11 server \
-  --url http://127.0.0.1:42999/mcp \
+  --url http://127.0.0.1:24999/mcp \
   --expected-failures docs/maintenance/conformance-baseline.yml \
   --requirements <rev> --output-dir <evidence dir>
 ```

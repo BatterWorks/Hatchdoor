@@ -13,7 +13,7 @@
 //! at once, both without a restart. A failed send is tried again an hour
 //! later and nothing is kept for later: a report describes the present. A
 //! demo instance never starts the task. The request itself sits behind
-//! [`SendReport`], so tests replace it and never reach the network.
+//! [`SendReport`], so tests replace it and never contact the real collector.
 //!
 //! [`UsageReport`] is the one owner of the section. It is brought in line
 //! with the setting at startup and after every settings save: on creates an
@@ -1009,6 +1009,7 @@ pub fn collector() -> SendReport {
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                     .build(),
             )
             .timeout_global(Some(REQUEST_TIMEOUT))

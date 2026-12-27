@@ -59,6 +59,21 @@ Off by default. With none of these set, Hatchdoor downloads and runs its own sea
 
 A key or a prefix set without the address is ignored, with one warning at startup. Changing the address, the name or either prefix, or going back to a built-in model by removing them, rebuilds every Vault's index at the next start. So does a server that starts answering with vectors of another size: each start asks it for up to 5 seconds. While the server cannot be reached, browsing and exact-word search keep working and search by meaning says it is unavailable; [[How to troubleshoot common problems]] covers that.
 
+## HTTPS certificates
+
+Hatchdoor uses the system's trusted certificate authorities for the external search model, update checks and usage reports. In Docker and Podman the system is the container. Adding a certificate to the host alone won't change what Hatchdoor trusts.
+
+If your model server or HTTPS proxy uses a private certificate authority, put its public CA certificate and the public roots you still need in one PEM file. Leave private keys out. On Linux, add these entries to the Hatchdoor service in your Compose file, keeping any existing mounts and settings.
+
+```yaml
+volumes:
+  - ./roots.pem:/etc/hatchdoor/roots.pem:ro
+environment:
+  SSL_CERT_FILE: /etc/hatchdoor/roots.pem
+```
+
+Make sure the container user can read the file. Recreate the container to apply the change. The bundle affects all three connections, including any update checks and usage reports you enable. The server certificate must still match the name in the address.
+
 ## Live settings
 
 These live in `settings.json`. Leave them out of `.env` to manage them from **Settings** with no restart. A non-empty `.env` value pins that one setting until you remove it from `.env` and restart. Each entry's **Class** says what a change costs: `instant` applies immediately, `reindex` rebuilds each Vault's search index in the background. A `reindex` save asks you to confirm first, then queues one rebuild per Vault that's turned on: each Vault's `search` status reads `stale` while its own rebuild runs, and searching or browsing it keeps working the whole time, answering from the previous index until the new one is ready. Vaults you've turned off aren't touched.

@@ -188,6 +188,34 @@ describe("useNoteAutosave", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it("sends again on retry after a save that could not reach the server (#844)", async () => {
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValue({ content_hash: "h1" });
+    const { hook } = setup(save);
+
+    await act(async () => {
+      hook.result.current.commit("two");
+    });
+    expect(hook.result.current.status).toBe("error");
+
+    await act(async () => {
+      hook.result.current.retry("two");
+    });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith("two", "h0");
+    expect(hook.result.current.status).toBe("saved");
+  });
+
+  it("retries nothing while autosave is running", async () => {
+    const { hook, save } = setup();
+    await act(async () => {
+      hook.result.current.retry("two");
+    });
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("reports the saving and saved states around a write", async () => {
     const { hook, save } = setup();
     expect(hook.result.current.status).toBe("idle");
@@ -517,13 +545,13 @@ describe("a reply for the note just left (#658)", () => {
     expect(save).toHaveBeenLastCalledWith("b text", "b-1");
   });
 
-  it("drops an idle pause left by the note just left", async () => {
+  it("finishes an idle pause for the note just left", async () => {
     const save = vi.fn().mockResolvedValue({ content_hash: "x" });
     const { hook } = twoNotes(save);
     act(() => hook.result.current.touch("a typing"));
     hook.rerender({ noteKey: "b", baseHash: "b-1" });
     await act(async () => vi.advanceTimersByTime(5000));
-    expect(save).not.toHaveBeenCalled();
+    expect(save.mock.calls).toEqual([["a typing", "a-1"]]);
     expect(hook.result.current.hasUnsaved()).toBe(false);
   });
 });
@@ -575,6 +603,64 @@ describe("a return to the note whose save is still out (#803)", () => {
     visited.hook.rerender({ noteKey: "a#2", noteId: "a", baseHash: "a-1" });
     return visited;
   }
+
+  it("finishes a pending edit even when a restored visit leaves again (#940)", async () => {
+    const { save, replies } = held();
+    const { hook } = await returnMidSave(save);
+    act(() => hook.result.current.commitRestored("a text"));
+    act(() => hook.result.current.touch("a latest"));
+    hook.rerender({ noteKey: "b#3", noteId: "b", baseHash: "b-1" });
+    await act(async () => replies[0]({ content_hash: "a-2" }));
+    expect(save.mock.calls).toEqual([
+      ["a text", "a-1"],
+      ["a latest", "a-2"],
+    ]);
+    await act(async () => replies[1]({ content_hash: "a-3" }));
+    expect(hook.result.current.status).toBe("idle");
+  });
+
+  // `hashAfterSaves` (#990): what a write made outside autosave goes against.
+  it("names the hash a write goes against once every save out is answered", async () => {
+    const { save, replies } = held();
+    const { hook } = visits(save);
+    await expect(hook.result.current.hashAfterSaves("a-1")).resolves.toBe(
+      "a-1",
+    );
+    await act(async () => hook.result.current.commit("one"));
+    await act(async () => hook.result.current.commit("two"));
+    const answers = Promise.all(
+      ["a-1", "other"].map(hook.result.current.hashAfterSaves),
+    );
+    await act(async () => replies[0]({ content_hash: "a-2" }));
+    expect(save).toHaveBeenLastCalledWith("two", "a-2");
+    await act(async () => replies[1]({ content_hash: "a-3" }));
+    await expect(answers).resolves.toEqual(["a-3", "other"]);
+  });
+
+  it("names the same hash when the save out is refused", async () => {
+    const { save, replies } = held();
+    const { hook } = visits(save);
+    await act(async () => hook.result.current.commit("one"));
+    const answer = hook.result.current.hashAfterSaves("a-1");
+    await act(async () => replies[0](conflict()));
+    await expect(answer).resolves.toBe("a-1");
+  });
+
+  it("follows an earlier visit's save only where its text was restored", async () => {
+    for (const restored of [true, false]) {
+      const { save, replies } = held();
+      const { hook } = await returnMidSave(save);
+      if (restored) {
+        await act(async () => hook.result.current.commitRestored("a newer"));
+      }
+      const answer = hook.result.current.hashAfterSaves("a-1");
+      await act(async () => replies[0]({ content_hash: "a-2" }));
+      if (restored) {
+        await act(async () => replies[1]({ content_hash: "a-3" }));
+      }
+      await expect(answer).resolves.toBe(restored ? "a-3" : "a-1");
+    }
+  });
 
   it("does not send the same text again, and takes over the save's hash", async () => {
     const { save, replies } = held();
@@ -818,6 +904,8 @@ describe("a return after the page itself was left (#807)", () => {
     await act(async () => replies[1]({ content_hash: "a-3" }));
     expect(save).toHaveBeenCalledTimes(2);
     expect(back.hook.result.current.status).toBe("saved");
+    // Named by the version this visit read, which is what the page holds.
+    expect(back.saved).toHaveBeenCalledWith("a queued", "a-1");
     await act(async () => back.hook.result.current.commit("a newer"));
     expect(save).toHaveBeenLastCalledWith("a newer", "a-3");
   });

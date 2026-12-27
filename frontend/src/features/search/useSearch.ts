@@ -8,7 +8,7 @@ import type {
   VaultParticipant,
   VaultReadProjection,
 } from "../../types";
-import type { SearchResponse, SearchResult } from "./types";
+import type { CloseMatch, SearchResponse, SearchResult } from "./types";
 
 /**
  * Command-palette search state: open/query/mode plus the debounced fetch and
@@ -29,6 +29,7 @@ export function useSearch() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIncludeContent, setSearchIncludeContent] = useState(false);
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
+  const [searchCloseMatch, setSearchCloseMatch] = useState<CloseMatch>({});
   const [searchPartial, setSearchPartial] = useState(false);
   const [searchMissingVaultNames, setSearchMissingVaultNames] = useState<
     string[]
@@ -57,6 +58,10 @@ export function useSearch() {
   useEffect(() => {
     if (!searchOpen) {
       setSearchInitialVaultFilter(undefined);
+      // The results stay for a reopening, but the line over them waits for
+      // the fresh answer: a screen reader announces only what appears in a
+      // region it already knows, not what the dialog opens with (#846).
+      setSearchCloseMatch({});
     }
   }, [searchOpen]);
 
@@ -83,6 +88,7 @@ export function useSearch() {
     const query = searchQuery.trim();
     if (query.length < 2) {
       setSearchResults([]);
+      setSearchCloseMatch({});
       setSearchPartial(false);
       setSearchMissingVaultNames([]);
       setSearchParticipants([]);
@@ -91,9 +97,12 @@ export function useSearch() {
       return;
     }
 
+    // Searching from the keystroke, not from the end of the pause before the
+    // request: for that pause the dialog held a new query, no results and no
+    // search in flight, and flashed "No matching notes." (#844).
+    setSearchLoading(true);
     const id = window.setTimeout(() => {
       void (async () => {
-        setSearchLoading(true);
         setSearchError(null);
         try {
           const params = new URLSearchParams({
@@ -105,9 +114,18 @@ export function useSearch() {
             limit: "50",
             per_note_cap: "2",
           });
-          const res = await apiFetch(
-            `/api/v1/vaults/all/search?${params.toString()}`,
-          );
+          let res: Response;
+          try {
+            res = await apiFetch(
+              `/api/v1/vaults/all/search?${params.toString()}`,
+            );
+          } catch {
+            // Offline or a server mid-restart: the browser's own wording
+            // ("Failed to fetch", "Load failed") names neither (#844).
+            throw new Error(
+              "Could not reach the Hatchdoor server. Check the connection, then search again.",
+            );
+          }
           if (!res.ok) {
             throw new Error(await readErrorMessage(res, "Search failed"));
           }
@@ -115,6 +133,7 @@ export function useSearch() {
             (await res.json()) as VaultReadProjection<SearchResponse>;
           if (!cancelled) {
             setSearchResults(projection.data.results);
+            setSearchCloseMatch(projection.data.close_match ?? {});
             setSearchPartial(projection.partial);
             setSearchMissingVaultNames(
               missingVaultNames(projection.participants),
@@ -124,6 +143,7 @@ export function useSearch() {
         } catch (error) {
           if (!cancelled) {
             setSearchResults([]);
+            setSearchCloseMatch({});
             setSearchPartial(false);
             setSearchMissingVaultNames([]);
             setSearchParticipants([]);
@@ -153,6 +173,7 @@ export function useSearch() {
     searchIncludeContent,
     setSearchIncludeContent,
     searchResults,
+    searchCloseMatch,
     searchPartial,
     searchMissingVaultNames,
     searchParticipants,

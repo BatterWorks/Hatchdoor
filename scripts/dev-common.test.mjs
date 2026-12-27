@@ -11,6 +11,7 @@ import {
   settingFrom,
   takeOption,
 } from "./dev-common.mjs";
+import { PROXY_PORT } from "./conformance.mjs";
 import { ROOT, ToolError } from "./proto-common.mjs";
 
 test("the helpers and the justfile agree on the dev ports", () => {
@@ -21,6 +22,19 @@ test("the helpers and the justfile agree on the dev ports", () => {
   assert.equal(port("frontend_port"), FRONTEND_PORT);
 });
 
+// Linux hands out source ports from 32768 up (`ip_local_port_range`), and a
+// socket holding a server's port that way outlives its process by a minute.
+test("no dev port is one Linux gives to an outgoing connection", () => {
+  const justfile = fs.readFileSync(path.join(ROOT, "justfile"), "utf8");
+  const ports = [...justfile.matchAll(/^\w+_port := "(\d+)"$/gm)].map(
+    ([, port]) => Number(port),
+  );
+  assert.equal(ports.length, 3);
+  for (const port of [...ports, PROXY_PORT]) {
+    assert.ok(port < 32768, `${port} is a source port too`);
+  }
+});
+
 test("a setting comes from the environment first, then .env", () => {
   const env = 'OTHER=1\nHATCHDOOR_MCP_BEARER_TOKEN="from=file"\n';
   assert.equal(
@@ -29,6 +43,14 @@ test("a setting comes from the environment first, then .env", () => {
   );
   assert.equal(settingFrom("HATCHDOOR_MCP_BEARER_TOKEN", {}, env), "from=file");
   assert.equal(settingFrom("HATCHDOOR_WEB_BEARER_TOKEN", {}, env), "");
+  // Forms the backend's own reader takes too.
+  assert.equal(settingFrom("A", {}, "export A=/x/y.json # mine"), "/x/y.json");
+  assert.equal(settingFrom("A", {}, "A='/x # y' # mine"), "/x # y");
+  assert.equal(settingFrom("A", {}, "A=pass#word"), "pass#word");
+  assert.equal(settingFrom("A", {}, "A= # none"), "");
+  assert.equal(settingFrom("A", { HOME: "/h" }, "A=$HOME/x"), "/h/x");
+  assert.equal(settingFrom("A", { HOME: "/h" }, 'A="${HOME}/x"'), "/h/x");
+  assert.equal(settingFrom("A", { HOME: "/h" }, "A='$HOME/x'"), "$HOME/x");
 });
 
 test("a secret is cut from text in every form it may come back in", () => {

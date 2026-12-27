@@ -19,7 +19,8 @@ import { Decoration, WidgetType, type DecorationSet } from "@codemirror/view";
 import { caretAwareField, caretTouches, treeSoFar } from "./focusState";
 
 // The same marker the reading view recognises, after the quote mark.
-const CALLOUT_MARKER = /^(\s*>\s*)(\[!([A-Za-z0-9_-]+)\][+-]?)([ \t]*)(.*)$/;
+export const CALLOUT_MARKER =
+  /^(\s*>\s*)(\[!([A-Za-z0-9_-]+)\][+-]?)([ \t]*)(.*)$/;
 
 class CalloutTitleWidget extends WidgetType {
   readonly title: string;

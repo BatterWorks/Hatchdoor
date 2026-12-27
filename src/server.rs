@@ -47,9 +47,9 @@ use crate::handlers::{
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
     vault_scoped_resolve_batch_handler, vault_scoped_resolve_handler,
-    vault_scoped_stats_detail_handler, vault_scoped_update_note_handler,
-    vault_scoped_upload_attachment_handler, vault_scoped_write_capabilities_handler,
-    whats_new_handler,
+    vault_scoped_stats_detail_handler, vault_scoped_undo_delete_handler,
+    vault_scoped_update_note_handler, vault_scoped_upload_attachment_handler,
+    vault_scoped_write_capabilities_handler, whats_new_handler,
 };
 use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
@@ -445,6 +445,10 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
                         .delete(vault_scoped_delete_note_handler)
                         .layer(demo_guard.clone()),
                 ),
+            )
+            .route(
+                "/api/v1/vaults/{vault_id}/undo-delete",
+                post(vault_scoped_undo_delete_handler).layer(demo_guard.clone()),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/rename",
@@ -1072,7 +1076,10 @@ fn spawn_claimed_model_startup(state: AppState, selected: SelectedModel) {
         .await;
 
         match load_result {
-            Ok(Ok(())) => finish_model_setup(&state),
+            Ok(Ok(())) => {
+                finish_model_setup(&state);
+                learn_close_match(&state);
+            }
             Ok(Err(failure)) => {
                 record_model_setup_failure(&state, &failure);
                 error!(model = model_name, "Model download/load failed: {failure}");
@@ -1082,6 +1089,19 @@ fn spawn_claimed_model_startup(state: AppState, selected: SelectedModel) {
                 tracker.set_model_setup_failed();
                 error!(model = model_name, "Model setup task failed: {error}");
             }
+        }
+    });
+}
+
+/// Let the freshly loaded model learn what meaningless text looks like to it,
+/// so search can say when nothing is a close match (#846). In the background:
+/// it takes a second or more, and search answers without it meanwhile.
+fn learn_close_match(state: &AppState) {
+    let cache = state.startup_sqlite.clone();
+    let embedder = state.embedder.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = cache.close_match.learn(embedder.as_ref()) {
+            warn!("Search cannot say when nothing is a close match until a restart: {error}");
         }
     });
 }
@@ -7746,6 +7766,91 @@ mod tests {
         assert_eq!(delete.status(), StatusCode::OK);
     }
 
+    fn undo_delete_request(vault_id: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .uri(format!("/api/v1/vaults/{vault_id}/undo-delete"))
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn vault_scoped_undo_delete_restores_a_deleted_note_and_says_when_it_cannot() {
+        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let vault_path = tmp.path().join("undo");
+        let vault_id = create_vault_with_files(
+            &app,
+            "Undo",
+            &vault_path,
+            &[("Notes/Plan.md", "# Plan\n"), ("Home.md", "[[Plan]]\n")],
+            0,
+        )
+        .await;
+        let delete = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/vaults/{vault_id}/notes/plan"))
+                    .method("DELETE")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "expected_content_hash": crate::cache::parse::content_hash("# Plan\n"),
+                        })
+                        .to_string(),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(delete.status(), StatusCode::OK);
+        let deleted = json_body(delete).await;
+        assert_eq!(deleted["rewritten_notes"], 0);
+        assert_eq!(deleted["trashed_path"], ".hatchdoor-trash/Notes/Plan");
+        let trashed = serde_json::json!({"trashed_path": deleted["trashed_path"]});
+
+        let undo = app
+            .clone()
+            .oneshot(undo_delete_request(&vault_id, trashed.clone()))
+            .await
+            .expect("response");
+        assert_eq!(undo.status(), StatusCode::OK);
+        let undone = json_body(undo).await;
+        assert_eq!(undone["ok"], true);
+        assert_eq!(undone["slug"], "plan");
+        assert_eq!(undone["relative_path"], "Notes/Plan");
+        assert_eq!(undone["trashed_path"], serde_json::Value::Null);
+        assert_eq!(
+            std::fs::read_to_string(vault_path.join("Notes/Plan.md")).expect("restored"),
+            "# Plan\n"
+        );
+
+        let again = app
+            .clone()
+            .oneshot(undo_delete_request(&vault_id, trashed))
+            .await
+            .expect("response");
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        let refused = json_body(again).await;
+        assert_eq!(refused["code"], "undo_unavailable");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("'.hatchdoor-trash/Notes/Plan.md'")),
+            "{refused}"
+        );
+
+        let misspelt = app
+            .oneshot(undo_delete_request(
+                &vault_id,
+                serde_json::json!({"path": "Notes/Plan"}),
+            ))
+            .await
+            .expect("response");
+        assert_eq!(misspelt.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
     // -----------------------------------------------------------------
     // Legacy unscoped application API: every route is retired in #101 with
     // no compatibility shim (issue #62). `refresh`/`diagnostics` are retired
@@ -8441,6 +8546,12 @@ mod tests {
             stats_body["data"][0]["note_count"], 1,
             "a demoted Note is not counted on a demo"
         );
+        let recent = get(format!("/api/v1/vaults/{vault_id}/recent")).await;
+        assert_eq!(
+            json_body(recent).await["total"],
+            1,
+            "nor does the recent list's total give it away (#850)"
+        );
     }
 
     #[tokio::test]
@@ -8578,7 +8689,8 @@ mod tests {
         for directory in ["sources", "private"] {
             std::fs::create_dir_all(vault_root.join(directory)).expect("create asset directory");
         }
-        let hidden_only = "# Home\n\n![[sources/hidden.png]]\n![](private/excluded.png)\n";
+        let hidden_only = "# Home\n\n![[sources/hidden.png]]\n![](private/excluded.png)\n\
+                           ![[hidden.png]]\n![](/sources/hidden.png)\n![[excluded.png]]\n";
         std::fs::write(vault_root.join("Home.md"), hidden_only).expect("write hidden-only note");
         std::fs::write(
             vault_root.join("Mixed.md"),
@@ -8881,6 +8993,16 @@ mod tests {
             let body = json_body(response).await;
             assert_eq!(body["code"], "demo_read_only", "token={token:?}");
         }
+        let undo = app
+            .clone()
+            .oneshot(undo_delete_request(
+                &vault_id.to_string(),
+                serde_json::json!({"trashed_path": ".hatchdoor-trash/Home"}),
+            ))
+            .await
+            .expect("response");
+        assert_eq!(undo.status(), StatusCode::FORBIDDEN);
+        assert_eq!(json_body(undo).await["code"], "demo_read_only");
 
         // The Vault-control collection mutation (unrelated to any one Vault)
         // must refuse the same way.
@@ -10650,6 +10772,85 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// Home grows its list by asking again for a longer one (#850), so a
+    /// longer answer has to open with the shorter one and reach every Note.
+    #[tokio::test]
+    async fn vault_scope_recent_serves_every_note_and_counts_the_vaults_that_answered() {
+        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let mut roots = Vec::new();
+        for (revision, (name, count)) in [("First", 30), ("Second", 10), ("Silent", 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let root = tmp.path().join(name);
+            let names: Vec<String> = (0..count).map(|n| format!("Note {n:02}.md")).collect();
+            let files: Vec<(&str, &str)> = names.iter().map(|file| (file.as_str(), "x")).collect();
+            let id = create_vault_with_files(&app, name, &root, &files, revision as u64).await;
+            // Every Note shares one modification time, so the order rests on
+            // the Vault and the slug alone.
+            for file in &names {
+                std::fs::File::open(root.join(file))
+                    .and_then(|file| {
+                        file.set_modified(
+                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                        )
+                    })
+                    .expect("set modification time");
+            }
+            roots.push((id, root));
+        }
+        // The third Vault is never indexed, so it does not answer.
+        for (id, root) in &roots[..2] {
+            publish_vault_snapshot(&state, id, root);
+        }
+
+        let recent = async |scope: &str, query: &str| {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/vaults/{scope}/recent{query}"))
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK);
+            json_body(response).await
+        };
+        let rows = |body: &serde_json::Value| -> Vec<(String, String)> {
+            body["data"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|note| {
+                    (
+                        note["vault_id"].as_str().expect("vault_id").to_string(),
+                        note["slug"].as_str().expect("slug").to_string(),
+                    )
+                })
+                .collect()
+        };
+
+        let default = recent("all", "").await;
+        assert_eq!(rows(&default).len(), 5);
+        assert_eq!(default["total"], 40);
+        assert_eq!(default["partial"], true);
+        assert_eq!(rows(&recent("all", "?limit=0").await).len(), 1);
+
+        let whole = rows(&recent("all", "?limit=1000").await);
+        let distinct: std::collections::BTreeSet<_> = whole.iter().cloned().collect();
+        assert_eq!((whole.len(), distinct.len()), (40, 40));
+        for limit in [6, 31, 40] {
+            let step = rows(&recent("all", &format!("?limit={limit}")).await);
+            assert_eq!(step, whole[..limit]);
+        }
+
+        let second = recent(&roots[1].0, "?limit=3").await;
+        assert_eq!(rows(&second).len(), 3);
+        assert_eq!(second["total"], 10);
     }
 
     #[tokio::test]

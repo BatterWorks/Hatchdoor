@@ -214,6 +214,7 @@ Read this if your notes folder is one of these:
 - ZFS older than OpenZFS 2.2 (Ubuntu 22.04's standard kernel ships 2.1.5). Check with `zfs version` if you are unsure.
 - btrfs on Linux older than 4.7. Some NAS systems, such as Synology DSM on a Linux 4.4 kernel, fall into this group. Check the kernel version with `uname -r` on the host.
 - A FUSE mount.
+- A USB stick or SD card formatted as exFAT, or as FAT32 on Linux older than 6.0.
 
 On Linux with ext4, XFS, btrfs on Linux 4.7 or later, or ZFS 2.2 or later, the swap is normally supported.
 
@@ -222,6 +223,8 @@ Hatchdoor normally saves a note by writing the new version beside the old one an
 Your notes still work there: you can edit, move, rename, archive and delete them. Hatchdoor checks the note and then replaces it, in two steps. Saving over a note that changed since it was read is still refused. What you lose is one narrow case: if another program saves the note in the instant between Hatchdoor's check and its replacement, that change is overwritten instead of reported. If you are the only one editing, or use one app at a time, this costs you nothing.
 
 You do not have to set anything. Hatchdoor tests the filesystem when it opens a Vault, writes one line to its log for each Vault that cannot do the swap, and shows the same warning above the note in the browser. Closing the warning hides it for that Vault in that browser.
+
+A FAT32 disk on Linux 6.0 or later is a case in between. Saves there use the swap and are fully protected. Renaming, moving, archiving and deleting use the two steps, because FAT32 cannot swap a file into its new place cleanly. The log line at startup says so, and the browser shows no warning.
 
 A Windows folder has one more difference. It does not tell Hatchdoor when a note changes from the Windows side, so a note you add or edit in another program shows up within about a minute instead of within seconds. See [[How indexing and search work#What happens when a note changes]].
 

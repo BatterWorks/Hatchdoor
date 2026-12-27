@@ -79,6 +79,7 @@ that production inventory are still checked for stale paths and duplicates.
 **Paths:**
 
 - `src/lib.rs`
+- `src/tests.rs` (Linux HTTPS checks across the three outbound clients)
 - `src/main.rs`
 - `src/server.rs`
 - `src/app_state.rs`
@@ -98,7 +99,9 @@ that production inventory are still checked for stale paths and duplicates.
   <models dir>`, `model_setup::run_fetch_child`) is the child process model
   setup starts and watches; it is never started by hand.
 - `server.rs` is the HTTP composition root: it validates startup posture,
-  constructs `AppState`, builds routes, and starts background work. It starts
+  constructs `AppState`, builds routes, and starts background work. Once a
+  built-in model has loaded, `learn_close_match` has it embed Search's
+  meaningless strings in the background (#846). It starts
   and joins Vault work execution's signal-driven cache-recovery waiter (#633). Unsafe
   public startup without web authentication remains a refusal. Its recovery
   token never reaches the log (#629): `check_web_auth_posture` saves it as one
@@ -157,7 +160,9 @@ that production inventory are still checked for stale paths and duplicates.
   (#249). An in-place definition edit rotates the control block, and the
   ledger moves to the replacement alongside `prior_git`: its records describe
   writes already on disk and still uncommitted, so the rotation must not drop
-  them. It also owns the Vault's `git::NoteHistory` (#300), which does not
+  them. The Vault's `vault::RecentDeletes` (#848) moves with it for the same
+  reason: an Undo still on someone's screen must survive a settings edit. It
+  also owns the Vault's `git::NoteHistory` (#300), which does not
   move on rotation: a definition edit may point the Vault at another
   repository, so the replacement starts with an empty history cache.
   It also keeps the Vault's built link graph between links reads (#361),
@@ -344,8 +349,9 @@ that production inventory are still checked for stale paths and duplicates.
   re-enabled after its disable has passed its safe boundary, on such a
   folder. Every block an edit, a disable or a disconnect retires stays in
   `retiring` until that lifecycle's safe boundary, whatever happens to its
-  Vault meanwhile. A Resume arriving before it inherits that block's exclusion
-  and write ledger, so the old Git turn and the writes after the Resume share
+  Vault meanwhile. A Resume arriving before it inherits that block's exclusion,
+  write ledger and undoable deletes (`recent_deletes()`, #848, which an edit of a
+  running Vault carries over too), so the old Git turn and the writes after the Resume share
   one lock and one commit record (#640), and any other Vault activated on that
   block's folder, such as a new Vault added where a paused one was
   disconnected, inherits only its exclusion (#681). Whatever exclusion it
@@ -498,7 +504,21 @@ that production inventory are still checked for stale paths and duplicates.
   through to the replacement (issue #97's reopening findings 1/2 follow-up)
   — otherwise every edit, not just an identity change, would force `Pending`
   and trigger an unwanted immediate real Git turn, bypassing an armed
-  backoff or any other real status.
+  backoff or any other real status. A changed Git mode is the exception
+  (#968, `git_status_outlives_edit`): from or to Local history, and between
+  Pull-only and Two-way while failing, the replacement starts at `Pending`
+  without the recovery-branch report, a queued recovery request is dropped,
+  and the Vault's schedule and remembered turn are forgotten, so the new mode
+  syncs (or commits) at once. `catch_up_git_status` reads the retiring block's
+  status once more at install, for a turn that reported while the replacement
+  was being built, and `start_replacement_block` looks at a managed Vault's
+  folder once more for the same reason.
+  `stat_local_content` takes the Vault's definition: for a managed Git Vault
+  whose folder is missing while its checkout is on disk,
+  `vault_path_unavailable` carries `VaultRuntimeErrorDetail::NotInCheckout`
+  (`{"kind": "not_in_checkout"}`), which HTTP and `list_vaults` pass on. An
+  error that does not say the folder is missing, such as a refused permission,
+  reads `vault_path_unreadable` for a managed Git Vault.
 - Disabled runtime state becomes externally nonparticipating immediately;
   reconciliation retires the corresponding disposable snapshot after admitted
   work reaches its safe boundary and before its mutation response completes:
@@ -586,6 +606,8 @@ together would let a due sync swallow a pending commit or the reverse.
 `VaultWorkKind::Recovery` (ADR-30) is its own kind for the same reason: an
 operator's request to publish a conflicted Vault's recovery branch must
 neither swallow nor be swallowed by a sync due at the same moment.
+`VaultWorkError::after_completing_the_rest` marks a failure that did all its
+work except for the files it names; `completed_the_rest` reads the mark (#890).
 A stopped worker returns `None` rather than waiting for discarded work.
 `VaultWorkCoordinator::request_if_idle` is `request` for an automatic,
 unattended producer: it admits a turn only when that kind is neither active
@@ -847,7 +869,11 @@ whichever lane the turn ran in.
   published, file list included, until a sync turn resolves it (#323). Syncs
   run on the poll interval and commits on every save, so the earlier rule,
   a commit clears everything, erased a conflict within one save of it
-  appearing.
+  appearing. A commit turn that only left files out
+  (`VaultWorkError::completed_the_rest`) committed the rest, so its report
+  does not replace a standing remote-only failure either, and a file left out
+  for its size is not one itself. A sync turn that only left files out clears the recovery
+  branch report as a successful one does (#890).
 - `dispatch_recovery_turn` executes a `VaultWorkKind::Recovery` turn
   (ADR-30): it re-checks the Vault's `publish_recovery` capability (a sync may
   have resolved the conflict while the request waited), then
@@ -865,10 +891,22 @@ whichever lane the turn ran in.
 - `publish_managed_git_turn_outcome` is the single publication path every Git
   turn exit reaches: Git status always, plus authoritative local-content
   availability on success (`activation_snapshot` only stats `vault_path` once,
-  at `reconcile()` time, before a managed checkout exists), plus
-  `ManagedGitScheduler::record_outcome` so the next attempt is armed. A Git
-  failure never touches local-content status, so a Vault that already has a
-  usable checkout stays browsable through a later sync failure. A successful
+  at `reconcile()` time, before a managed checkout exists). `finish_git_turn`
+  then calls `ManagedGitScheduler::record_outcome`, so the next attempt is
+  armed, but only for an outcome a Vault was told (#968). A Vault
+  that already has a usable checkout stays browsable through a later sync
+  failure. A failed managed turn changes local-content status in two cases
+  (#898): its folder is gone, which makes the Vault unavailable, or an
+  unavailable Vault's folder is back inside its own checkout, which serves it
+  again and requests its Index turn. One that stays unavailable has its
+  `activation_error` published again, since the turn may have changed whether
+  the checkout is on disk (#968). `report_turn` reports a finished turn of any
+  kind to the Vault's live control block, also when an edit replaced the block
+  the turn started with, and again when one replaces it during the report. An
+  edit that changed the source or the Git mode leaves nobody to tell. A sync
+  dropped that way, and any turn an edit overtook before it had the mutation
+  lock, runs again for the edited Vault (`run_again_for_edited_vault`, through
+  the runtime's `request_or_keep`). A successful
   turn with usable local Markdown requests that Vault's Index turn through the
   same coordinator.
 
@@ -965,13 +1003,18 @@ checks.
 
 **Public contract:** `RenameFlag`, `FlagSupport`, `support`,
 `flag_unavailable`, `rename_flagged_at`, `rename_flagged_paths`, and the
-test-only `force_unsupported_for_tests`.
+test-only `force_unsupported_for_tests` and
+`force_misreported_folder_exchange_for_tests`.
 `support` answers whether one `renameat2` flag works on the filesystem holding
 a directory, by performing the real operation on dot-prefixed scratch names
 there and caching the verdict per filesystem. `flag_unavailable` is the
 question a failed flagged rename asks: it combines the errno with that probe,
 so misuse of the syscall stays an error while a filesystem that does not
-implement the flag earns a fallback.
+implement the flag earns a fallback. `RenameFlag::ExchangeWithFolder` is
+`RENAME_EXCHANGE` between a file and a folder, supported only where the folder
+listing is right afterwards. FAT performs that swap and then lists it wrongly
+without an error, so a caller asks `support` before swapping and swaps only on
+`Supported`, never on `Undetermined` (#911).
 
 **Consumed dependencies:** `libc` and the local filesystem only. Nothing here
 knows about Vaults, notes, or Git.
@@ -1036,7 +1079,10 @@ same `REGISTRY_SCHEMA_VERSION`, and `add`/`edit` reject a value below 60s,
 mirroring `git::managed_task::BACKOFF_MAX`). Issue #132 gives `ExistingGit`
 the same field (also `#[serde(default)]`, also floor-checked in
 `PullOnly`/`TwoWay` — unchecked and unused in `LocalHistory`, which has no
-remote), alongside `ManagedGit`'s. `VaultSource::managed_git_poll_interval`,
+remote), alongside `ManagedGit`'s. `VaultSource::git_mode` (`None` for a local
+folder) and the crate-private `same_source_identity` answer whether an edit
+changed what a Vault's Git status is about, for the collection runtime, the
+work executor and Vault management (#968). `VaultSource::managed_git_poll_interval`,
 the read accessor `ManagedGitScheduler`/`handlers/vaults.rs` use to consume it,
 the crate-private `is_safe_https_repository_url` validator shared with the
 managed-checkout boundary, the crate-private `https_credentials` accessor
@@ -1313,7 +1359,8 @@ banner reads that field.
 
 **Consumed dependencies:** Live configuration foundation (the setting, read
 per tick), Instance state (`InstanceStateStore`, `base_version`),
-`config::version_string`, `ureq` (ADR-39, native TLS as `hf-hub` uses it).
+`config::version_string`, `ureq` (ADR-39, native TLS with system trust,
+including `SSL_CERT_FILE` on Linux).
 
 **Invariants:** no request at all while the setting is off; at most one
 request a day, plus one at the first tick after the setting is switched on,
@@ -1323,9 +1370,9 @@ with the user-agent `Hatchdoor`, no version and nothing about the instance; a
 failure is logged at info and tried again a day later; the release link is
 built from the parsed version on this repository's release page, never taken
 from the response, and a tag that is not three plain numbers is never offered;
-nothing is downloaded or installed. Tests never reach the network.
+nothing is downloaded or installed. Tests use only local fixtures.
 
-**Validation:** `cargo test update_check`, `cargo test handlers::settings`,
+**Validation:** `cargo test update_check`, `cargo test outbound_https_trust` on Linux, `cargo test handlers::settings`,
 followed by the full backend checks.
 
 ### Web authentication
@@ -1567,7 +1614,8 @@ row), `src/docs_bundle.rs` and
 test reads), and `scripts/check-docs-freshness.mjs` (the `usage-report`
 surface).
 
-**Invariants:** no outbound request while the setting is off or in demo
+**Invariants:** HTTPS uses system trust, including `SSL_CERT_FILE` on Linux.
+No outbound request while the setting is off or in demo
 mode, none is started after the setting goes off, and none goes to any
 address but the declared one:
 no setting, variable or flag changes it; at most one successful report in 24
@@ -1577,7 +1625,7 @@ retry's hour are each held a second short, `TIMER_SLACK`, so a tick the timer
 woke a moment early is not skipped); a failed send is tried
 again an hour later, logged at debug, and nothing is queued; nothing is sent
 with an ID that could not be saved; the body sent is the report Settings
-shows; the user-agent carries no version; no test reaches the network; while
+shows; the user-agent carries no version; tests use only local fixtures; while
 the setting is off nothing is
 written to the section, no ID exists, and the hooks keep nothing; turning the
 setting off clears the whole section and turning it on again makes a new ID;
@@ -1593,7 +1641,7 @@ once per run even when the mark cannot be written. The manual page's field
 table and the report's fields are the same set
 (`the_manual_page_documents_exactly_the_fields_the_report_carries`).
 
-**Validation:** `cargo test usage_report`, `cargo test handlers::settings`,
+**Validation:** `cargo test usage_report`, `cargo test outbound_https_trust` on Linux, `cargo test handlers::settings`,
 `cargo test instance_state`, `cargo test mcp`,
 `node scripts/check-docs-freshness.mjs --validate-table`, followed by the full
 backend checks.
@@ -1638,7 +1686,8 @@ one, or the first code line when only code does (#522).
 `src/handlers/whats_new.rs`, which reads the private What's new page's
 releases.
 
-**Consumed dependencies:** `vault::slugify` for page names and anchors, and
+**Consumed dependencies:** `vault::slugify` for page names and anchors,
+`vault::wikilinks` for the links to rewrite, none of them in code (#1004), and
 `cache::parse::{frontmatter_span, parse_fence_marker,
 parse_frontmatter_metadata}` to strip frontmatter, read the `private` flag and
 leave code blocks alone.
@@ -1765,6 +1814,7 @@ synchronized; no automated cross-language schema check currently exists.
 - `src/vault/paths.rs`
 - `src/vault/sections.rs`
 - `src/vault/types.rs`
+- `src/vault/wikilinks.rs`
 - `src/vault/tests.rs`
 
 **Public contract:** the intentional re-exports from `src/vault.rs`, notably
@@ -1785,10 +1835,22 @@ list both read it from there, so neither walks the Vault for canvases.
 `resolve_note_link` answers a Markdown note link (ADR-28) through the same
 path ladder (`resolve_path_ladder` in `paths.rs`, which `resolve_asset` now
 calls too) over `note_paths`, the catalogue's notes keyed by path and by
-filename. `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code and attachment embeds, and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
-`markdown_links.rs` is the one scanner for Markdown links: the link
-graph reads it, and so does the write layer's rename, move and delete
-rewriting, through `rewrite_note_links`.
+filename. `resolve_asset` tries a target whole before it cuts a `#` or `?` suffix, for a
+file with one in its name (#907). `resolve_asset_after` is `resolve_asset` over the catalogue as a
+planned set of file moves (`AssetRelocation`) will leave it, for the write
+layer (#874). `VaultIndex::link_resolution_catalog` builds only resolver lookups from published note identities, without touching disk, assets or graph edges. `unresolved_note_targets` in `links.rs` is the sibling pass used by link findings (#575): the graph's existing scanners skip code, attachment embeds are left out, an embed whose name reads as a note's counts (#848), and its resolvers identify missing or ambiguous wiki targets and missing Markdown note targets. Existing outgoing and backlink behavior is unchanged.
+`markdown_links.rs` is the one scanner for Markdown links to notes: the link
+graph reads it, and so does the write layer's rename and move
+rewriting, through `rewrite_note_links`. The write layer's rewriting of links
+to files takes the addresses to look at from `file_destinations`, a looser scan
+of the same paragraphs (#1004), and reads one with `decode_destination` (#874).
+`wikilinks.rs` is the one scanner for wikilinks and `![[...]]` embeds (#1004):
+`wikilinks` gives each one outside code, which `markdown_links::code_in` finds,
+spans a paragraph at a time. The link graph, both
+rewriters of the write layer, the note download and the Bundled manual read it.
+`rewrite_note_links` and the rewriting of links to files ask `DefinedLabels` whether the note defines a label before they write a
+Markdown link behind a bracket (#997).
+All of them read their lines from `cache::prose` (#970).
 `link_style.rs` answers a Vault's link style (ADR-33) through
 `vault_link_style`: `.obsidian/app.json` decides when it exists, read and
 never written, and otherwise the Vault's existing links vote. The vote is
@@ -1797,17 +1859,16 @@ note's wikilinks and `![[...]]` embeds against its Markdown note links and
 local `![](...)` images, with the same readers the link graph uses, and a
 process-wide memo keeps each note's counts until its size or modification
 time changes, so a listing re-reads only changed notes. The scanner records
-inline images as `MarkdownLink::Image` for that count only, and no rewriter
-touches them.
+inline images as `MarkdownLink::Image` for that count only, and
+`rewrite_note_links` leaves them alone.
 `note_file.rs` is the one bounded reader of a Vault file (#636): `read_bounded` refuses anything but a regular file (a FIFO, a device, a symbolic link) without opening it for a blocking read, and refuses a file over the caller's bound before reading it. `read_note_text` is that read for a note's text under `MAX_NOTE_BYTES` (8 MiB, the MCP reply cap): `read_note_by_slug`, the read core's exact reads and attachment list, the link graph and `count_link_forms` read notes through it, `find_text` through `read_bounded` with the same bound, and the `app.json` probe under 64 KiB. The Index turn's note upsert reads through `read_note_text` too, so a note over the bound is listed without being read, under the `oversized` content-hash marker, with no text, chunks, links or tags, and one that became a FIFO or device after the scan loses its row in that turn (#670, #672). `read_open_bounded` is the same bounded read of a handle the caller opened itself: the write layer opens a note through its no-follow walk and reads it with it before an edit, so an edit of a note over `MAX_NOTE_BYTES` is refused as `invalid_write_input` without reading it whole (#670), and every later read of a note in the same write goes through it too (#672). `open_without_blocking` is the open those reads share, with no read attached: the write layer's attachment report opens through it and streams the whole file, since attachments have no bound (#736). `note_file_name` gives the file name of a note known only by its extension-free relative path, as a published snapshot row is, finding a `.MD` or `.Md` extension when no `.md` file is there (#637).
 `sections.rs` is the one rule for what a Section is (#502), crate-private as `NoteSections`: `scan` finds every body ATX heading outside fenced or indented code (at most three leading spaces, no leading tab, one to six `#` characters and then whitespace), `span` gives the byte range from a heading's line to the next heading of the same or a higher level, and `heading_paths` gives each heading's path, its enclosing headings' text and its own joined with ` > `, passing over a heading with no text. The write layer, the read core's outline and section reads, and the chunker's heading paths share this scan and cannot disagree about a span or a path (#635). The crate-private `body_start` re-export locates the end of the canonical frontmatter block for section scanning and the read core's text-match place classification. `scan` skips that block automatically; `scan_from` starts at a caller-supplied line boundary for a caller that already has the same offset (#625).
 
 **Consumed dependencies:** filesystem traversal and parsing; `cache::parse`
 currently supplies content hashing to the index, the frontmatter parser
 `parse_frontmatter_metadata` that `read_note_by_slug` fills `Note.metadata`
-with (#521) and, since #248, the shared
-Markdown code-region scanner (`for_non_code_line`) the link reader uses to skip
-fenced code blocks and inline code spans.
+with (#521), and `cache::prose::content_lines` (#970) the lines the link readers
+work on, with the ones that are code.
 
 **Consumers:** cache population, handlers, MCP reads, write coordination,
 watching, application startup, and chunking (`NoteSections` for heading paths, #635).
@@ -1841,8 +1902,17 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
   and backlink records. A Markdown target resolves by path from the linking
   note's folder, never by the wikilink title rule, and the two rules must not
   be merged. Links in code, image syntax and unused reference definitions do
-  not count. `frontend/src/components/note-page/markdownLinks.ts` repeats the
-  recognition for the renderer and has to change with `markdown_links.rs`.
+  not count. A definition counts behind the marks of a quote, a callout or a
+  list item (#970). `[1][x](Note.md)` is a link to the note unless the note defines
+  `x`, a link inside another link's text is the one that counts, and a link or a
+  definition can run over a line end (#997), so `markdown_links.rs` reads the
+  definitions first and then a paragraph at a time. The web app takes its links
+  from the page's parser (`noteTree.ts`); `markdownLinks.cases.json` beside it
+  holds the cases both sides are tested against. The page leaves alone what it
+  draws as text and the server still follows: a definition's line right under a
+  paragraph, and a link in math or in HTML. `wikilinks.cases.json` holds both to
+  the same wikilinks: code is what closes in the same paragraph or table cell, so
+  a lone backtick hides nothing, and a `[[` begins a wikilink of its own (#1004).
 
 **Validation:** `cargo test vault` and the full backend checks.
 
@@ -1853,6 +1923,7 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
 **Owned paths:**
 
 - `src/vault/write.rs`
+- `src/vault/write/asset_reach.rs`
 - `src/vault/write/assets.rs`
 - `src/vault/write/attachments.rs`
 - `src/vault/write/canvas.rs`
@@ -1864,9 +1935,13 @@ watching, application startup, and chunking (`NoteSections` for heading paths, #
 - `src/vault/write/rewrites.rs`
 - `src/vault/write/tags.rs`
 - `src/vault/write/types.rs`
+- `src/vault/write/undo.rs`
 - `src/vault/write/tests.rs`
+- `src/vault/write/tests/asset_links.rs`
 - `src/vault/write/tests/canvas.rs`
 - `src/vault/write/tests/journaled.rs`
+- `src/vault/write/tests/note_names.rs`
+- `src/vault/write/tests/undo.rs`
 
 **Public contract:** write functions and result/error types re-exported from
 `src/vault.rs`, including note CRUD-by-move, section/edit primitives,
@@ -1881,8 +1956,17 @@ attachment extensions, the crate-visible `normalize_note_relative_path` and
 `normalize_attachment_relative_path` shared with the mutation core so exclusion
 checks use the same separators and note extension as writes (#624),
 `WriteOutcome`, `WriteError`, and `UnrewritableNote`,
-which `WriteError::LinkRewriteUnsupported` carries (#360). Since #631 every
+which `WriteError::LinkRewriteUnsupported` carries (#360). `delete_note` returns
+its outcome with a `DeleteUndo`, the opaque record `undo_delete_note` takes the
+delete back from, and `RecentDeletes` holds the last twenty of those for one
+Vault (#848, ADR-11). `undo_delete_note` also returns an `UndoneDelete` for
+`RecentDeletes::mark_undone`, and `WriteOutcome` and `AttachmentOutcome` name
+the files a write moved as `moved_files` (`MovedFile`), which the mutation core
+hands to `RecentDeletes::follow_moves` after every write (#970).
+`WriteError::UndoUnavailable` says a record's files are
+gone from the trash or changed there. Since #631 every
 multi-note write (`move_or_rename_note`, `archive_note`, `delete_note`,
+`undo_delete_note`,
 `move_attachment`, `rename_attachment`, `delete_attachment`, and the applying
 `rename_tag` and `delete_tag`) takes the Vault's `IntentLog` as its last
 argument, `None` only in tests, and the layer exports `IntentLog`,
@@ -1895,7 +1979,10 @@ when it creates, edits or removes the frontmatter block (#633).
 (ADR-13), and its second caller is the Vault-wide tag rename and delete in
 `tags.rs` (#242, #258).
 
-**Consumed dependencies:** vault index/types, the local filesystem (and,
+**Consumed dependencies:** vault index/types, among them
+`VaultIndex::resolve_asset_after` with `AssetRelocation` and `LinkForm`, the
+read model's path and destination readers (`join_vault_path`, `relative_path`
+and those of `markdown_links.rs`, #874), the local filesystem (and,
 for the intent record, the `write-intents/` folder beside the Vault registry,
 written with `serde_json`), the
 filesystem rename-flag capability (`src/rename_flags.rs`) that decides whether
@@ -1904,8 +1991,8 @@ a commit can use `renameat2`'s flags here, the read model's bounded reader
 a note's bytes (#670, #672), and `read_bounded` for the Vault-wide rewrite
 planners, which skip a note over the bound as the link graph does (#670), and
 `cache::parse` for content hashing, frontmatter span parsing, and the shared
-Markdown code-region scanner (`for_non_code_line`, `parse_fence_marker`) that
-keeps every rewriter's idea of a code block identical to the indexer's. The
+Markdown code-region scanner (`cache::prose::content_lines`) that
+keeps every link rewriter's idea of a code block identical to the indexer's. The
 tag rename consumes `cache::parse::inline_tags`, the positional form of the
 indexer's own inline-tag recognition, and `extract_tags` to read each rewritten
 note back, plus `search::tag_matches` for what a tag and its namespace match. It
@@ -1915,14 +2002,17 @@ the link graph can never disagree about where a target ends (#252).
 `replace_section` takes its headings and its span from the read model's `NoteSections` (#502); which heading the caller means, and the two refusals for a heading that is missing or not unique, stay in `write/notes.rs`. A missing heading is the typed `WriteError::HeadingNotFound` (#625), translated by the mutation core to non-retryable `heading_not_found` rather than generic invalid input.
 
 **Consumers:** the Vault-qualified mutation core (`src/vault_mutation.rs`),
-which since #186 is the sole caller of every write primitive. The one
-exception is `list_note_attachments`, a read that lives here for its path
+which since #186 is the sole caller of every write primitive. Three functions are
+exceptions. The first is `list_note_attachments`, a read that lives here for its path
 handling and is called by the MCP `list_note_attachments` tool through the
 core's own `write_operation_error` translation. It takes the note's text from
-the read core, which reads it under the read model's size bound (#636). The other is
+the read core, which reads it under the read model's size bound (#636).
+The second is `relink_note_files` (#908), a read called by the note download in
+`src/handlers/downloads.rs`: it writes nothing and answers the note's text with
+its file links repointed. The third is
 `repair_interrupted_writes` (#631, ADR-51), which Vault activation in
 `src/vault_runtime.rs` calls once per Vault per process, before the Vault
-admits a write. It moves and rewrites files outside the mutation core, so
+admits a write; that module also owns each Vault's `RecentDeletes` (#848). It moves and rewrites files outside the mutation core, so
 what it changes reaches Git as an outside edit, without a write record.
 
 **Coordination paths:** `src/vault_mutation.rs`, Git write records, frontend
@@ -1963,12 +2053,14 @@ write API/types, and configuration for archive or upload limits.
   committed before the check (ADR-26). The fallback keeps every error code and
   message shape, and loses only atomicity against a writer outside Hatchdoor.
   Which path runs is decided by the rename-flag probe, never by a bare
-  `EINVAL`. An undo that succeeds reports the
+  `EINVAL`. A move also takes the fallback where swapping a file with its
+  reservation folder leaves a wrong folder listing, as on FAT, while saves
+  there keep the swap (#911). An undo that succeeds reports the
   original failure; one that cannot run leaves the write committed and
   unverified, and reports `recovery_required` rather than a plain failure, so
   no caller is told a write did not land when it did. A `recovery_required`
-  message is the one write failure that reaches an API client unsanitized, so
-  it names the note and its sidecar without the directories above them.
+  message reaches every API client word for word, so it names the note and its
+  sidecar without the directories above them.
 - A write that is refused or fails before its commit removes its sidecar, so
   nothing it prepared reaches Git (#630). A symlink or anything other than a
   regular file at the destination is refused as invalid input, not as a
@@ -2042,7 +2134,39 @@ write API/types, and configuration for archive or upload limits.
   `write-intents/<vault-id>.leftovers/`, since one can hold the only copy of
   an outside edit, and logs each action. A record from a newer schema, or
   one that cannot be read, is logged and left in place.
-- Delete is recoverable trash; archive is move-based (ADR-11).
+- A note path the file system finds too long, in one name or as a whole, is
+  refused as invalid input in `resolve_new_note_path`, before a folder is
+  created or a plan recorded (#878). The limit is the file system's own:
+  `too_long` looks each new name up. FAT reports an over-long name only on
+  creation, so there it counts UTF-16 units instead. An
+  attachment path gets no such check. A temporary file carries at most the
+  first 95 bytes of its destination's name, so it fits where names may have
+  143 bytes or more, and a numbered name in the trash is cut to
+  fit, unless its extension alone fills it.
+- Delete is recoverable trash; archive is move-based (ADR-11). A delete plans
+  no rewrite of a link to the note (#848): only references to an asset that
+  goes to the trash with it change, and only those count in
+  `rewritten_notes`, block the delete when a note is not UTF-8, or are
+  recorded for its undo.
+- An undo is one journaled write (#848). It checks the trashed note's hash,
+  the trashed assets and every old path (the `.md` case twin and a parent
+  that is no longer a folder included) before it creates a folder or records
+  a plan, and overwrites nothing. A note still at the hash the delete wrote
+  gets its exact earlier text, but for a link that would miss its file, which
+  moved on or lost its name to another: `AssetReach::reconnect` writes that one to
+  reach it. For the note that comes back, a file that is gone is named in
+  `quality_warnings` (#970).
+  `asset_reference_rewrite_plan` skips such a note. In any other note the plan
+  changes only references that would lose their file, or show another of the
+  same name, and a note that is not UTF-8 is left as it is and reported in
+  `quality_warnings` instead of refusing.
+  Each remembered delete holds the files its texts name (`HeldFile`), and
+  `RecentDeletes::follow_moves` keeps their places current through every later
+  write. `RecentDeletes::mark_undone` settles what two deletes had to do with
+  each other, so with nothing moved in between, undoing them restores every note to
+  the byte in any order.
+  `DeleteUndo` holds Vault-relative paths taken from the delete itself, so no
+  caller input reaches the filesystem.
 - A rename, move or archive of a note or an attachment repairs the Vault's
   Obsidian canvases, the one non-Markdown file this layer rewrites (#579,
   ADR-53). `canvas_rewrite_plan` in `canvas.rs` reads each `.canvas` file the
@@ -2064,7 +2188,7 @@ write API/types, and configuration for archive or upload limits.
   note and `AttachmentOutcome::cleanup_warning` for an attachment, and in
   the log. A delete of a note or an attachment plans no canvas rewrite.
   `rewritten_notes` never counts a canvas; `affected_paths` names it.
-- A rename, move or delete changes only a wikilink that resolves, from its
+- A rename or move changes only a wikilink that resolves, from its
   own note's folder, uniquely to the moved note; any other link, one that
   ties with a namesake included, is copied through byte for byte, unless the
   move would hand it to a different note: `VaultIndex::relocated` answers
@@ -2072,7 +2196,24 @@ write API/types, and configuration for archive or upload limits.
   pinned to its note's full path, `/`-anchored for a root-level note. A link
   retargeted to the moved note is checked the same way and takes the first
   of its bare title, the new full path and the `/`-anchored path that reaches
-  it. A pin is a change like any other, so a non-UTF-8 note holding one
+  it, a target that holds `#`, `^`, `|`, `[`, `]` or a control character never
+  counting as one that does (`breaks_a_note_wikilink`, #982). When none reaches
+  it, as for a note named `C# tips`, the wikilink becomes a Markdown link
+  (`markdown_link`, shared with the file rewriter) with the alias or the note's
+  name as its text and its heading or block kept. Right behind a bracket, where
+  the note defines a label that would make the two a reference link, a space goes
+  between them (`needs_space_before`, #997). An embed takes the note's slug
+  instead, with a folder when the slug alone is not enough, and becomes a
+  Markdown link only when neither reaches the note.
+- A rewrite leaves the frontmatter block parsing (#982). `LinkPlace` says where a
+  link stands. A whole quoted value takes a Markdown link, written so that YAML
+  reads it back whole, also in place of a wikilink whose new path holds that
+  value's quote. Anywhere else in a property the kind of value is not known, so a
+  link there takes only a wikilink that every kind can hold: a note link falls
+  back to the slug, and stays as written when the slug does not reach the note,
+  as a file link does. A Markdown path in a property
+  has its quotes and backslashes encoded (`encode_property_link_path`).
+- A pin is a change like any other, so a non-UTF-8 note holding one
   refuses the operation as #360 describes. A
   retargeted link swaps its target alone and keeps the whitespace around it
   and everything after it (#626).
@@ -2093,14 +2234,15 @@ write API/types, and configuration for archive or upload limits.
   note-relative path, then the anchored one, is written. Only the path part
   changes, never the link text, anchor or title; a reference link changes
   through its definition line. The moving note's own Markdown links are
-  repointed from its destination folder. Delete removes each link to the note
-  and keeps its text as plain prose, removing a reference definition's line
-  along with its uses. A written path escapes only whitespace, `%`, `#`,
-  brackets and parentheses.
+  repointed from its destination folder. A written path escapes only what would
+  break the link: whitespace, control characters, `%`, `#`, `?`, `|`, brackets of
+  every kind, parentheses, and the colon of a path that would read as an address
+  (`encode_link_path`, which `encodeLinkPath` in the web app's `linkStyle.ts`
+  mirrors).
 - The note being renamed or moved is one more note holding links to the target,
   so its own body follows that same rule (#254). Its rewrite is keyed to the
   note's destination path, because the note has already moved by the time
-  rewrites are applied, and it composes with the stationary-asset rewrite that
+  rewrites are applied, and it composes with the rewrite of its file references that
   targets the same path rather than replacing it. `rewritten_notes` still
   counts only the other notes, so a rename whose one stale link is the note's
   own reports zero. Delete leaves the trashed body's self-link as written.
@@ -2109,16 +2251,57 @@ write API/types, and configuration for archive or upload limits.
   example, holds no link the index knows of, as `build_link_graph` skips it
   too. One that is not valid UTF-8 is planned over its lossy text: skipped
   when nothing in it would change, and otherwise the whole rename, move,
-  archive, delete or attachment move is refused before anything is written,
+  archive, delete (for an asset reference) or attachment move is refused before anything is written,
   folders included, naming every such note under `link_rewrite_unsupported`.
   The tag rename and delete skip an unopenable note the same way.
+- A file counts as named by a moving note when `referenced_assets` reads a plain
+  path to it from the note's folder, or when the app shows or opens it from the
+  note (`AssetReach::files_named_in`, #905): beside the note on disk, then
+  through `VaultIndex::resolve_asset`, then, for a file the app does not
+  display, by its path from the Vault root. In that second
+  reading a Markdown link to anything but a PDF or a canvas counts from the note's folder
+  alone (#907, #970), a plain wikilink only for a PDF or a canvas, and a file behind a symbolic link not at all, so only
+  a plain path can refuse the move for leading out of the Vault.
 - An asset travels with its note only from inside the note's own folder (#225);
   for a note at the Vault root, whose folder is the whole Vault, only when no
   other note references it in any link form (#701). An occupied destination
   refuses the whole write - except where that
   destination is the asset's own file, which is a move to nowhere rather than a
   collision: no move and no rewrite are planned for it, and `moved_assets`
-  counts what actually moved (#238).
+  counts what actually moved (#238). One file gets one move however many ways
+  the note spells it, and no two files of one plan get the same destination;
+  a trashed asset keeps its Vault-relative path under `.hatchdoor-trash`, with
+  a number added when that name is taken there (#873).
+- Every file reference that reached a file before a write reaches it after, in
+  the moving note and in every other one (#874). `AssetReach` in
+  `asset_reach.rs` is the one place that decides it: it resolves a reference as
+  the app does, through `VaultIndex::resolve_asset_after` and then from the
+  note's folder, once over the Vault as it is and once with the operation's
+  moves applied. A reference that still reaches its file stays byte for byte;
+  another is written in the author's own form (bare, from the Vault root, with
+  a leading `/`, relative) where that form reaches the file, and otherwise in
+  the first that does. A bare name a moved file would capture is pinned to its
+  own file, as #626 does for a note link. A trashed file the app displays is
+  written from the note's folder, since the index leaves the trash out. A file
+  it does not display, such as a video, also counts from the Vault root, in the
+  trash too. A path no wikilink can carry, such as one with a `#`, is written as a
+  Markdown link or image (`fits_a_wikilink`, #970), since a wikilink would lead
+  nowhere. A Markdown link to anything but a PDF or a canvas that reached its file from
+  the note's folder is held to that folder: the app does not look those up, and
+  other readers take them from there (#907).
+- The attachment list (`list_note_attachments`) and the note download
+  (`relink_note_files`) find a file through `AssetReach` too (#908): by
+  `VaultIndex::resolve_asset`, then from the note's own folder, then, for a
+  file the app does not display, from the Vault root. A Markdown link
+  or a plain wikilink to anything but a PDF or a
+  canvas counts from that folder alone, and the download leaves such a
+  wikilink out. A rewrite writes a Markdown path encoded, since a plain space
+  or parenthesis would end the link (#873).
+- A refused rename, move, archive or delete names paths inside the Vault.
+  `without_vault_folder` takes the Vault's own folder out of the quoted paths
+  the move and write primitives report, in the journal's `rollback`, so a
+  primitive quotes every path it names; the hash check before it names the
+  note (#873).
 - Paths remain within the canonical vault root.
 - The upload allowlist is ingest policy only. `import_attachment` and the HTTP
   upload route apply it; `move_attachment`, `rename_attachment` and
@@ -2183,7 +2366,11 @@ comma-separated layer tokens and clamps a restricted surface's selection to the
 default surface, so the `layers=` query is not an escape hatch; it and
 `VaultScope::parse` are the one implementation both adapters use, together with
 the `clamp_recent_limit`/`clamp_search_limit`/`clamp_search_per_note_cap`
-bounds and the shared `note_not_found` failure (#188). `statistics_detail` (#137) is the exact-read counterpart to the
+bounds and the shared `note_not_found` failure (#188). The one bound that
+differs by adapter is the recent list's: `web_recent_limit` has no maximum,
+because Home grows its list to every Note in scope, while the MCP tool keeps
+`clamp_recent_limit`'s 25. `recent_notes` is `recently_modified` with the
+total beside it, and the MCP result does not carry that total (#850). `statistics_detail` (#137) is the exact-read counterpart to the
 lean collection `statistics` projection: it returns `VaultQualifiedStats`
 directly (never wrapped in `VaultReadProjection`, like `exact_note`), scoped
 to exactly one Vault via `collection`'s `VaultScope::One` gating, computing
@@ -2379,7 +2566,7 @@ back; `VaultExplorerNote` carries no `vault_id`, because the `VaultTree` around
 it already does. Flat projections that mix Vaults in one list —
 `VaultRecentNote`, search hits — keep theirs.
 `exact_note_for_download` returns a `NoteDownload`: a Note, its containing
-directory, and the Vault's `AssetSurface`, from one Vault control-block fetch
+directory, the index it was found in, and the Vault's `AssetSurface`, from one Vault control-block fetch
 and one index build. That is required whenever a caller
 needs both, since a concurrent Vault edit reconciles a *replacement* control
 block rather than mutating the current one in place, so two independent
@@ -2490,15 +2677,20 @@ caller's one-line description of the change into that record, and
 `VaultMutationCore::with_commit_summary` gives one to every target the core
 opens, which the transfer handler uses for an upload link's summary (#598). Since #570 (ADR-49) `VaultMutationCore::new`, `VaultMutationCore::from_state` and `VaultMutation::gated` each take a `git::WriteOrigin`, which every record they make carries; the parameter has no default, so an adapter that does not state where its writes come from does not compile. The web handlers pass `WriteOrigin::web()`, and the MCP tools and the transfer handler pass `WriteOrigin::mcp` with the client's name. The private
 `RecordedWrite` trait is what lets `run_write` build the record once for all
-seventeen primitives instead of at each of them. `NoteWriteOutcome` carries the note's resulting layer,
+eighteen primitives instead of at each of them, and hand the files a write moved
+to the Vault's `RecentDeletes` (`follow_moves`, #970). `NoteWriteOutcome` carries the note's resulting layer,
 resolved from the `LayerMap` the write's own pre-write index build already
 holds rather than from a post-write rescan (#101). `VaultMutationCore` carries a one-shot form — gate, lock, write — for each of
-the seventeen primitives, which is what a standalone caller wants:
+the eighteen primitives, which is what a standalone caller wants:
 `create_note`, `update_note`, `append_to_note`, `edit_note`,
 `replace_section`, `update_frontmatter`, `rename_note`, `move_note`,
-`move_rename_note`, `archive_note`, `delete_note`, `import_attachment`,
+`move_rename_note`, `archive_note`, `delete_note`, `undo_delete`, `import_attachment`,
 `move_attachment`, `rename_attachment`, `delete_attachment`, `rename_tag`, and
-`delete_tag`. `check_attachment_import` is not a mutation: it answers, without
+`delete_tag`. `undo_delete` (#848) takes the `trashed_path` a delete returned and
+only looks it up in the control block's `RecentDeletes`, answering non-retryable
+`undo_unavailable` when it is not there; `delete_note` remembers a delete there
+only for `WriteOrigin::web()`, so an agent's deletes never push a person's out,
+and no MCP tool reaches it. `check_attachment_import` is not a mutation: it answers, without
 writing, locking, or recording, whether `import_attachment` would refuse a
 target before its bytes arrive (the Vault gate, marker and noise refusals, the
 path and extension checks, and an existing file that may not be replaced), so
@@ -2528,7 +2720,8 @@ It also answers `write_capabilities`, which deliberately does *not* gate on muta
 a Vault that refuses writes has to answer that question rather than fail it.
 `WriteCapabilities` carries three answers, not two: `mutate_capable`,
 `vault_writable`, and `atomic_compare_and_swap`, which reports whether the
-Vault's filesystem can commit a conditional write in one step. That third one
+Vault's filesystem can commit a save in one step. It does not speak for moves,
+which lose theirs on FAT while saves keep it (#911). That third one
 answers for the filesystem rather than for the Vault's permissions, so it is
 `None` only where the filesystem could not be asked and is never `Some(false)`
 for a Vault that is merely read-only (ADR-26, #345). An I/O write failure and
@@ -2536,7 +2729,7 @@ a `write_recovery_required` failure are both logged server-side before being
 mapped, so neither reaches only the client's log. `write_operation_error`
 maps `WriteError::HeadingNotFound` onto non-retryable `heading_not_found` (#625), which the HTTP error mapper treats as `404` and MCP preserves in its structured refusal. It also maps a link rewrite the planners refused (#360) onto
 `link_rewrite_unsupported`, not retryable, with every affected note named in
-the message; the HTTP adapter answers it with `409`. A caller whose critical section spans several
+the message; the HTTP adapter answers it with `409`, as it does `undo_unavailable`. A caller whose critical section spans several
 operations on one Vault builds a `VaultMutation` with `VaultMutation::gated`
 and takes the lock itself through its `acquire_mutation`: the MCP `batch` tool
 holds one Vault's lock for a whole call, and `tokio::sync::Mutex` is not
@@ -2566,10 +2759,11 @@ authoritative index and mutation lock, `VaultControlBlock::mark_snapshot_behind_
 `mark_vault_snapshot_behind_write`) and `VaultControlBlock::report_write` (which
 sends the Vault ID on the watcher intent channel so the server requests Commit
 and Index turns) (#324), `VaultControlBlock::intent_log`, which every
-multi-note write receives (#631, ADR-51), `AppState::vault_archive_prefix`,
+multi-note write receives (#631, ADR-51), `VaultControlBlock::recent_deletes`,
+which `delete_note` fills and `undo_delete` reads (#848), `AppState::vault_archive_prefix`,
 and the live settings snapshot.
 
-**Consumers:** `handlers/vault_write.rs` (all eight routes) and
+**Consumers:** `handlers/vault_write.rs` (all nine routes) and
 `mcp/tools/write.rs` (every write tool standalone, and every one except
 `rename_tag` and `delete_tag` inside `batch`).
 Each is a wire-shaping adapter: it parses transport input, calls this core
@@ -2682,7 +2876,8 @@ clones the new identity. A failure refuses the edit with
 `checkout_set_aside_failed` (HTTP `409`), its retryability taken from the Git
 error, and nothing is saved or moved; an old checkout that no longer
 validates is refused this way too, with a message naming the folder to move
-by hand (#802). Once any identity change is saved, the Vault's remembered
+by hand (#802). Once an identity change, or a change of Git mode that the
+remembered turn does not survive (`git_status_outlives_edit`, #968), is saved, the Vault's remembered
 Git turn is forgotten (`ManagedGitScheduler::forget_persisted_state`), so resuming the
 Vault clones at once and shows `pending` rather than the old remote's status;
 a refused or failed save keeps it. When the registry save itself fails
@@ -2788,6 +2983,7 @@ backend checks.
 - `src/cache/migrate.rs`
 - `src/cache/parse.rs`
 - `src/cache/populate.rs`
+- `src/cache/prose.rs`
 - `src/cache/schema.rs`
 - `src/cache/queries/mod.rs`
 - `src/cache/queries/graph.rs`
@@ -2796,7 +2992,9 @@ backend checks.
 - `src/cache/vault_snapshots.rs`
 
 **Public contract:** `SqliteCache`, `ReadConn`, `BuildOptions`, `SemanticHit`,
-and the methods implemented on `SqliteCache`. The read queries are the
+and the methods implemented on `SqliteCache`. It also holds Search's
+`CloseMatchMemory` and gives it `vault_passage_stamp` and
+`for_each_default_vector` (#846). The read queries are the
 Vault-qualified snapshot lookups, the evaluation binaries' `semantic_search`
 and `fts_search_notes`, `read_note_by_slug`, and the link and backlink queries;
 the scope-less stats, explorer-tree, recently-modified, read-by-path,
@@ -2831,15 +3029,16 @@ also supplies parsing/hash behavior to vault indexing, and its
 `frontmatter_span`/`parse_frontmatter_metadata` parsing to the shared write
 layer's frontmatter merge, and `frontmatter_span` to the Bundled manual, which
 strips each page's frontmatter. It is also the single home of the Markdown
-code-region scanner: the crate-private `for_non_code_line`, which walks the
-lines Markdown renders as prose, and `parse_fence_marker`, which recognizes a
-fence delimiter. The Vault link reader and the asset-reference rewriter consume
-`for_non_code_line`; the backlink, section, and asset-reference rewriters
-consume `parse_fence_marker` for their own line-rebuilding loops, which must
-preserve line endings and so cannot use the visiting form, as does the Bundled
-manual's wikilink rewrite, and so do the Section rule and chunking's
-`fence_marker`, which also refuse a marker indented four spaces or by a tab (#635). It lives here
-because tag extraction, link extraction, and rewriting have to agree on what
+code-region scanner. `prose.rs` (`content_lines`, #970) reads which lines are
+code as the web app's parser does, a fence or an indented block inside a quote, a
+callout, a list item or a footnote included, where a line's own text begins
+past those marks, and whether it carries on the paragraph above it (#997).
+`parse_fence_marker` recognizes a
+fence delimiter. The Vault link readers and every rewriter of links read their
+lines from `content_lines`. `parse_fence_marker` serves
+the saved-query reader, the Section rule and chunking's
+`fence_marker`, of which the last two also refuse a marker indented four spaces or by a tab (#635). It lives here
+because what indexes a thing and what rewrites it have to agree on what
 counts as code: an indexer that reads a hashtag inside a fenced block as a tag
 while a rewrite refuses to touch it makes a Vault-wide tag rename look
 half-applied (#248, unblocking #242). The copies merged here were behaviorally
@@ -2848,9 +3047,9 @@ correction lands in one place instead of three. Inline-tag recognition has
 two forms over one walk: `extract_tags` stores what the index calls a tag, and
 the crate-private `inline_tags` returns the same tags with the byte range each
 occupies in the note, for the Vault-wide tag rename (`vault/write/tags.rs`,
-#242) to edit. Both read prose through the same line walker as
-`for_non_code_line`, so the rename cannot touch a hashtag the index would not
-store, or miss one it would. A tag split by an inline code span is recognised
+#242) to edit. Both read their lines from `content_lines`, as links do, so a
+hashtag in any code block it knows is no tag (#982), and the rename cannot
+touch a hashtag the index would not store, or miss one it would. A tag split by an inline code span is recognised
 but has no range, because no single run of text spells it.
 `ReadSnapshot` is the crate-private pinned-read seam used where participant
 metadata and cache queries must observe one published generation. Its keyword
@@ -2888,7 +3087,7 @@ finds only text whose pairs happen to be separate tokens.
 
 **Consumed dependencies:** Vault IDs and index/types, the Vault read model's bounded
 `read_note_text` for every note an Index turn reads (#670), chunking, embeddings, SQLite,
-FTS5, and sqlite-vec. Its tests capture log lines with runtime composition's
+FTS5, and sqlite-vec, and Search's `CloseMatchMemory` and `PassageStamp`, held for it (#846). Its tests capture log lines with runtime composition's
 test-only `config::log_capture` (#535).
 
 **Consumers:** application state/reindexing, runtime composition's per-Vault
@@ -2918,6 +3117,13 @@ and embedder identity/dimensions.
   totals count it, matching `find_text`'s lossy read; only a note that cannot
   be read at all is skipped for the turn (#637).
 - SQLite is rebuildable and never authoritative (ADR-01).
+- Publication never rewrites a stored vector: a changed note's chunk rows are
+  deleted and inserted under new, rising ids. Search's kept baselines rely on
+  it, and on every wipe or recovery of the tables, which starts the ids over,
+  calling `CloseMatchMemory::forget_vaults` (#846).
+- `for_each_default_vector` reads the block tables sqlite-vec keeps behind
+  `vault_chunk_vectors`, because a row-by-row read costs about 0.4 ms a vector.
+  A test holds it to the public table, so check it on a sqlite-vec upgrade.
 - Keep embedded SQLite, FTS5, sqlite-vec, WAL, one writer, and pooled
   query-only reads (ADR-06).
 - The reader pool is a ceiling on live SQLite handles, not a load-shedding
@@ -3060,6 +3266,7 @@ commands when retrieval behavior may change.
 **Owned paths:**
 
 - `src/search/mod.rs`
+- `src/search/close_match.rs`
 - `src/search/compact.rs`
 - `src/search/layer_selection.rs`
 - `src/search/vault_scoped.rs`
@@ -3081,15 +3288,18 @@ core without owning any HTTP, MCP, or frontend adapter. `VaultSearchCore` is
 the only search entry point: the scope-less single-Vault `run`, its retrieve
 and assemble helpers, and its request/result/response types are retired.
 `compact.rs` (#501) adds `CompactSearchResponse` and `CompactSearchResult`, the locating-sized projection of a finished response: the identifying fields, `score`, `layer` and a `snippet` of at most 200 characters in place of `content`, `outbound_links`, `metadata` and `chunk_id`. `CompactSearchResponse::from_full(response, query)` builds it after the core has ranked and capped, so it is not on the retrieval path and cannot change which hits come back, their scores or their order. `VaultSearchRequest` carries no detail level: the core always answers in full and the caller chooses whether to project.
+`VaultSearchCore::search_judged` (#846) returns `JudgedSearchResponse`: exactly the answer `search` gives, plus `close_match`, one boolean per Vault compared. A Vault with no result in the answer is compared, at the cost of a lookup, only when no Vault in the answer has a close match. `close_match.rs` works it out: `CloseMatchMemory`, held by `SqliteCache`, keeps the vectors of sixteen meaningless strings per model and one baseline per Vault. The rule and its two numbers were measured on #846 with exactly those strings.
 
 **Consumed dependencies:** `SqliteCache`, its published Vault snapshot/cache
 query seam, `Embedder`, the Vault collection runtime, the explicit Vault-read
 scope/envelope, vault metadata/types, `cache::parse::fts_query_terms` (the keyword path's own query words, read by `compact.rs` to place a snippet), `cache::keyword::{is_bigram_char, run_units}` (how the index splits CJK, kana, Hangul and Thai runs, read by `compact.rs` for the same purpose), and `chunk::{fence_marker, closes_fence}` (read by `compact.rs` to leave fenced blocks out of one).
 
-**Consumers:** `handlers/vault_collection_reads.rs` (the HTTP consumer of
-`VaultSearchCore::search`, full hits only), MCP search tools (which also consume `compact::CompactSearchResponse`), offline evaluation runners,
+**Consumers:** `handlers/vault_collection_reads.rs` (the HTTP consumer, through
+`VaultSearchCore::search_judged`, full hits only), MCP search tools (which also consume `compact::CompactSearchResponse`), offline evaluation runners,
 `vault_read/query.rs` and the Vault-wide tag rename in `vault/write/tags.rs`
 (`tag_matches` only; neither reaches the retrieval path),
+`src/server.rs` (`CloseMatchMemory::learn` after a built-in model loads), the
+cache (which holds `CloseMatchMemory`),
 and future Vault-scoped MCP adapters.
 
 **Coordination paths:** `src/handlers/vault_collection_reads.rs`,
@@ -3104,6 +3314,8 @@ and future Vault-scoped MCP adapters.
   Interrupts return `search_unavailable` with a time-limit message. No expired
   handler reaches the next request, and Semantic search has no new deadline.
 - Layer selection must never widen the eligible result set.
+- Judging a search describes a finished answer and never filters, reorders or rescores it (ADR-05, ADR-15). Only a semantic search over the default surface, with a model whose `Embedder::close_match_measured` is true, is judged; anything else, and any failure in the comparison, leaves the Vault without an entry and the search as it is. The strings are embedded by `CloseMatchMemory::learn`, which `src/server.rs` runs in the background once a built-in model has loaded; a search never embeds them and is not judged before they are there. A baseline is reused until the Vault's passage count or highest passage id changes, which holds because publication never rewrites a vector in place.
+- Changing a string, a number or the set of models judged needs the measurement on #846 again, with queries the rule was not chosen on.
 - There is one retrieval path per mode. #210 removed the unreachable note
   metadata filters, the property projection, and the second semantic path they
   selected; a search result's metadata still serializes its `properties` as an
@@ -3165,6 +3377,8 @@ and evaluation-only checks when retrieval semantics change.
 
 **Public contract:** `Embedder`, `RuntimeEmbedder`, concrete embedders,
 `MatryoshkaEmbedder`, `StubEmbedder`, and contextual-document formatting.
+`Embedder::close_match_measured` defaults to false and is true for the built-in
+Gemma alone (#846); `MatryoshkaEmbedder` leaves it false.
 `Embedder`'s prefixes are owned `String`s, because an external search model's
 are the operator's text; `preferred_batch_size` (1 for the built-in models, so
 their calls are unchanged), `waits_for_server` and
@@ -3172,7 +3386,8 @@ their calls are unchanged), `waits_for_server` and
 `MatryoshkaEmbedder` forwards all three. `RuntimeEmbedder` reports its installed
 model's dimension (768 while empty) and takes an external search model through
 `set_external`, which reads that model's own prefixes. `ExternalSearchModel`
-and `ExternalEmbedder` (ADR-56) speak the OpenAI embeddings call over `ureq`,
+and `ExternalEmbedder` (ADR-56) speak the OpenAI embeddings call over `ureq`
+(HTTPS uses system trust, including `SSL_CERT_FILE` on Linux),
 32 texts a request, with a 10-second connect timeout, normalise every vector,
 refuse a wrong count or dimension, sort each failure into unreachable (a
 shared flag `waits_for_server` reads), refused settings or one input (a
@@ -3206,7 +3421,8 @@ ONNX embedders are unconditional, while `src/embed/candle_embedder.rs` and the
 candle inference stack it needs stay behind the non-default `eval` feature and
 must never become reachable from a default build.
 
-**Validation:** `cargo test embed`; `just check-full` for the model-loading
+**Validation:** `cargo test embed`; `cargo test outbound_https_trust` on Linux;
+`just check-full` for the model-loading
 tests; cache identity/rebuild tests for identity changes; `cargo clippy
 --all-targets --all-features` so the `eval`-gated embedders still compile.
 
@@ -3240,6 +3456,7 @@ check-full` for the model-loading tests.
 **Owned paths:**
 
 - `src/git/mod.rs`
+- `src/git/changes.rs`
 - `src/git/commit_cooldown.rs`
 - `src/git/config.rs`
 - `src/git/managed_checkout.rs`
@@ -3303,18 +3520,24 @@ them (only when those paths live inside the vault), appending to an existing
 
 `ManagedCheckoutLease`, `ManagedCheckoutRequest`, `ManagedHttpsCredentials`,
 and `acquire_or_reuse` form the shared-core managed-HTTPS acquisition boundary.
-It holds a per-Vault process ownership lease, clones only into an
-application-owned temporary sibling, validates origin, branch, repository
-shape, and canonical Vault containment, writes an application-owned receipt
-that retains a once-resolved default branch, and only then installs
-atomically, so an installed checkout never lacks its receipt (#322).
+It holds a per-Vault process ownership lease, whose lock goes the moment the
+lease is dropped even while a process being started still has a copy of the
+open file (#975), clones only into an application-owned temporary sibling,
+validates origin, branch, repository shape, and canonical Vault containment,
+writes an application-owned receipt that retains a once-resolved default
+branch, and only then installs atomically, so an installed checkout never lacks
+its receipt (#322).
 Reuse accepts only a receipt-backed matching checkout; unknown, damaged,
 mismatched, credential-bearing, or out-of-containment destinations remain
 untouched and are rejected. An interrupted acquisition is not unknown: a failed
 clone removes its own temporary, and while no `repository` is installed the
 next acquisition, under the lease, deletes only the leftover temporaries whose
 names this module generates (`repository.acquiring-<id>`, the receipt's
-`.acquiring-<id>`; symlinks as links) and clones again (#322). This boundary
+`.acquiring-<id>`; symlinks as links) and clones again (#322). A reused
+checkout whose only fault is that no folder is at its Vault subfolder comes back
+with `ManagedCheckout::vault_folder_missing` set instead of being refused
+(#898); a fresh clone without the subfolder, and a symbolic link that cannot
+be shown to stay inside the repository, are still refused. This boundary
 neither fetches nor resets, checks out, polls, or pushes.
 `NoteHistory` (`note_history.rs`, #300, ADR-29) dates each note in a
 Git-backed Vault by the author date of the commit that first added it, following
@@ -3338,7 +3561,8 @@ projection (`vault_read.rs`'s `statistics_detail`) is its only consumer.
 `reuse_existing_checkout` is `acquire_or_reuse` with the acquisition half
 removed and `Ok(None)` in its place (#267): a commit turn must open no network
 connection, and cloning is one, so it reuses the checkout a Vault already has
-and reports "nothing here yet" rather than creating one.
+and reports "nothing here yet" rather than creating one. A commit turn refuses a
+checkout whose Vault folder is missing as `managed_git_validation_failed`.
 
 `retire_managed_checkout` (#639) sets a managed checkout aside before its
 Vault's source identity changes: under a freshly acquired lease (refused as
@@ -3350,7 +3574,10 @@ branch lacks, and `set_aside_checkout` moves the checkout and its receipt
 into `vaults/<id>/retired-checkouts/<UTC timestamp>/`. A commit failure moves
 nothing, and so does a checkout that no longer validates, which cannot be
 committed in: it is refused as `managed_git_validation_failed` (#802), and
-moving it by hand is the documented way out. Nothing deletes from `retired-checkouts/`, and
+moving it by hand is the documented way out. A checkout whose Vault folder is
+missing has nothing to commit and moves without a commit, once
+`check_checkout_without_vault_folder` finds no unfinished Git operation and no
+change outside the folder (#898). Nothing deletes from `retired-checkouts/`, and
 `discard_interrupted_acquisition` never touches it. It returns
 `RetiredCheckout`, or `None` when no checkout exists yet. A move that fails is
 the non-retryable `ManagedCheckoutError::SetAsideFailed`
@@ -3371,20 +3598,30 @@ Pull-only never commits and leaves the ledger alone. Pull-only refuses and prese
 history, then only fast-forwards a clean checkout. Two-way commits Vault-subtree
 work before every tree-changing graph operation, refuses unrelated repository
 work, fast-forwards remote-only advancement, creates a merge commit for clean
-divergence, aborts every conflict back to the pre-merge local commit, and
-never pushes after conflict. The abort runs to completion whatever else the
-merge touched, inside the Vault subtree or outside it, leaving no MERGE_HEAD,
-no conflict entries, and no conflict markers; it force-restores only the paths
-the merge wrote, so a note an external editor saved mid-turn survives for the
-next turn to commit, and falls back to a whole-tree hard reset only when that
-targeted restore fails (#323). It otherwise uses safe checkout transitions and
-rejects outside-Vault dirt rather than overwriting it. A non-fast-forward push
+divergence, and never pushes after conflict. A merge is worked out in memory
+(`merge_result_tree`) and its tree then comes to disk the way a fast-forward
+does (`move_branch`), so one that conflicts writes nothing: no conflict markers and none of the `C.md~HEAD` copies libgit2 writes beside a
+rename conflict, which a later turn could not tell from notes (#969). While a merge's files are
+written the repository holds MERGE_HEAD, so a process killed then, or a write
+that fails half way, leaves an unfinished merge for a person, and the next turn
+commits none of its half-written notes. When a folder that cannot be
+opened stops libgit2's walk of the whole tree, the checkout is tried again with
+the changed paths alone (`check_out`). It uses
+safe checkout transitions only and rejects outside-Vault dirt rather than
+overwriting it. A non-fast-forward push
 retries only through one bounded fetch-integrate-push graph replay before
 returning a redacted push-race error. A push the remote accepts but refuses to
 apply (a protected branch, a refusing hook) is read ref by ref through
 libgit2's `push_update_reference` callback and fails the turn as
 `ManagedSyncError::PushRejected` (`managed_git_push_rejected`, not retryable)
-with the remote's one-line reason, instead of passing as synchronized. `commit_managed_checkout` is the Two-way commit without the graph
+with the remote's one-line reason, instead of passing as synchronized.
+`bring_back_vault_folder` runs before that graph when a managed checkout's
+Vault folder is missing (#898): it fetches and integrates, never commits drift
+or pushes, and succeeds only once the folder is there and validates, so the
+graph never sees a checkout without one. A folder that `HEAD` still holds,
+deleted on this disk alone, is refused before the fetch. A conflict it meets is
+reported as one, and the recovery branch then publishes the commits already
+made. `commit_managed_checkout` is the Two-way commit without the graph
 (#267): the same `prepare_two_way_worktree` step, and then it stops, with no
 fetch, merge or push. It validates through `open_commit_repository`, which
 proves the repository shape and Vault containment, and refuses a checkout
@@ -3392,8 +3629,7 @@ that is mid-merge (or any other unfinished Git operation) or whose index
 holds conflict entries as `ManagedSyncError::OperationInProgress`
 (`managed_git_operation_in_progress`, conflicted paths as detail), leaving it
 untouched: committing it would publish conflict markers and drop the merge's
-second parent, and this boundary cannot tell an interrupted Hatchdoor merge
-from an operator's deliberate one (#323);
+second parent, and it may be an operator's (#323);
 `open_validated_repository` is that plus the checked-out branch and the
 uniquely selected remote, which only an operation that talks to that remote
 needs. Pull-only is refused outright, because such a Vault refuses writes and
@@ -3443,7 +3679,8 @@ Markdown under a concurrent Index turn (#549); the scheduler remembers
 `DEFAULT_POLL_INTERVAL`, and `DEFAULT_TICK_INTERVAL` form the per-Vault managed-Git scheduling boundary —
 the "later consumer" the two paragraphs above anticipated. `run_managed_git_turn`
 is the concrete `acquire_or_reuse`-then-`synchronize_managed_checkout` operation
-`VaultWorkKind::Git` executes; it classifies every `ManagedCheckoutError`/
+`VaultWorkKind::Git` executes, with `bring_back_vault_folder` in between when
+the Vault folder is missing, which makes a successful turn `Pulled` (#898); it classifies every `ManagedCheckoutError`/
 `ManagedSyncError` into a redacted `VaultWorkError{code, message, retryable}`,
 `ManagedCheckoutError::AtomicInstallFailed` carries the reason the install
 failed rather than discarding it, since the first report of that variant
@@ -3458,14 +3695,49 @@ failures. A clone that fetched but found no branch by the
 configured name is `ManagedCheckoutError::BranchNotFound`
 (`managed_git_branch_not_found`, not retryable, and remote-only for
 `is_remote_only_failure`), never a transient remote failure that would
-download the repository again on every backoff (#638). Status paths are read
+download the repository again on every backoff (#638). A file over
+`MAX_OBJECT_BYTES` (`git/mod.rs`, 2 GiB less one byte), which libgit2 refuses
+since 1.9.8, is `ManagedCheckoutError::FileTooLarge` or
+`ManagedSyncError::FileTooLarge`, both `managed_git_file_too_large`, not
+retryable and remote-only (#863). A refused download or merge is recognised by
+the library's exact wording in `object_too_large`, and so is a refused push,
+whose commits stay local. A fast-forward or merge that would write such a file
+is refused by size in `reject_unsafe_checkout` before the checkout starts,
+because libgit2 removes old files first. A conflicting merge with such a file
+among its changes is reported as an ordinary conflict. A changed file over the limit
+inside a Two-way Vault is left out of the commit, by its size on disk, while
+everything else commits and synchronizes, and the turn, a commit turn included,
+then reports it as `ManagedSyncError::LeftOutTooLarge`, under the same code
+(#890). One whose content `HEAD` already holds, renamed or with a new mode, is
+committed, since leaving it out would push a deletion. A remote change at the
+path of a left-out file stops the turn before anything is written
+(`reject_too_large_files_in_the_way`). Every status read of a turn goes through
+`read_changes` in `src/git/changes.rs`, which settles by its size alone that a
+file outgrew the limit when its index entry records no size, and reads a file of
+4 GiB or more itself when it looks changed: libgit2 hashes the wrong number of
+bytes of one, and fails the whole status or calls the file changed. The entry of
+one that turns out unchanged is written back, so it is read once (#969).
+`managed_git_file_too_large` is remote-only except for a left-out file, which
+the executor tells by its message (`is_left_out_too_large_message`), so that
+report clears at the next sync or commit turn that finds no such file. Every left-out error of a
+Two-way turn is marked `VaultWorkError::after_completing_the_rest`, which the Vault work
+executor reads. The files are
+affected paths when known, and absent when a download was refused. Status paths are read
 as bytes (`status_bytes_in_vault`): a changed file inside the Vault whose name
 is not valid UTF-8 is left out of the commit while everything else commits
 and synchronizes, and the turn then reports it, escaped by `escaped_path`, as
 `ManagedSyncError::UnsupportedFileNames` (`managed_git_unsupported_file_names`)
 or, for Local history, `GitError::UnsupportedFileNames`
 (`existing_git_local_history_unsupported_file_names`), both non-retryable with
-the files as affected paths (#638). Until those files are renamed every
+the files as affected paths (#638). Two more kinds are left out the same way
+(#969): a file or folder that cannot be opened (`LeftOutUnreadable`,
+`managed_git_unreadable_files`, or `existing_git_local_history_unreadable_files`),
+which `HEAD` keeps as it was, and a folder Git takes for a repository of its own
+(`LeftOutRepository`, `managed_git_nested_repository`, or
+`existing_git_local_history_nested_repository`). The second also covers an
+ordinary folder with files where `HEAD` has a submodule, which no status
+mentions (`not_seen_by_git`). A turn names one kind, in the order too large,
+unreadable, repository, undecodable. Until such files are dealt with every
 commit turn ends in that error, so the commit cooldown spaces automatic
 commits five minutes apart. It takes a `&ManagedCheckoutLease` rather than
 acquiring its own (issue #95): the process-lifetime ownership boundary the checkout
@@ -3534,11 +3806,16 @@ derive that first deadline; the countdown itself is held as an `Instant`, so a
 host clock moving mid-process cannot disturb it, and a stored stamp in the
 future is treated as unknown rather than delaying a Vault by the skew. A
 store failure is logged and dropped — the turn already happened, and
-forgetting it costs one extra turn after the next restart.
+forgetting it costs one extra turn after the next restart. A transient failure
+is not recorded and drops the record before it, so a restart or a resume
+retries at once instead of reporting an older healthy sync (#968).
 `forget_persisted_state` prunes a Vault that has left the collection, called
 by the collection lifecycle for a disconnect (never for a disable, which
 keeps its schedule), and by Vault collection management once a Vault's
-identity change is saved (#802). `polling_clock(vault_id)` returns the
+identity change (#802), or a change of Git mode the remembered turn does not
+survive (#968, `remembers_a_failure`), is saved. The lifecycle also
+calls it for an enabled Vault whose mode change starts its Git status over.
+`polling_clock(vault_id)` returns the
 `GitPollingClock { last_checked_at, next_attempt_at }` a status read
 renders, and `remembered_turn(vault_id)` returns the whole remembered record;
 both come from memory, so listing the collection never touches the file.
@@ -3737,7 +4014,9 @@ fast-forward or merge that would write over a file `HEAD` does not track
 libgit2's don't-overwrite-ignored flag besides (#623). A merge is checked
 against its in-memory result; the files of a submodule `HEAD` already has,
 paths reached through a symbolic link, and a name a case-insensitive disk
-only matches by case are never counted.
+only matches by case are never counted. A remote change inside a folder that
+cannot be opened, or that holds a repository of its own, stops the turn before
+anything is written, as `DirtyWorkingCopy` naming that folder (#969).
 Managed acquisition never writes credentials to URLs, Git configuration,
 reads, logs, errors, or status, and never offers them to any origin but the
 configured remote's; it never deletes, overwrites, or silently adopts a checkout destination. The
@@ -3751,10 +4030,73 @@ the exception to "writes do not block on sync" above, scoped to exactly the
 Vault whose turn is running; this is coarser than the legacy single-Vault
 task's fine-grained per-phase locking (which releases across network-only
 fetch/push), a deliberate trade favoring a small, low-risk diff over matching
-that finer discipline. `commit_vault_drift` preserves an
-operator's already-staged Vault-subtree index content across a Two-way
-commit rather than overwriting it with working-tree drift (issue #96's
-reopening defect 3), mirroring `sync.rs`'s `commit_working_tree`.
+that finer discipline. What an operator staged is never committed, and it
+stays staged across every turn, Two-way or Local history (issue #96's reopening
+defect 3). A commit takes the working tree's version,
+and the staged one stays in the index on disk: `refresh_index` writes only
+the paths `HEAD` moved on from there, passes over a staged path and one that
+would take its place, and leaves every other entry as it was (#864). A
+Two-way turn that takes in the remote's changes (`integrate`) takes the staged
+paths out of the index first, since libgit2 refuses to merge over them, and puts
+them back once the changes are in or a conflict was found. A path the remote
+changed too keeps its staged version, as that one exists nowhere else and the
+merged one is in `HEAD`. Until they are back they exist in memory only, so a
+process killed in that instant loses them. What is staged is read by `staging`,
+which compares the index with the commit entry by entry, because libgit2's diff
+leaves out a new file marked `assume-unchanged`. A path announced with `git add
+-N` has nothing staged and gives way to the committed version. An index write
+waits up to two seconds for another Git process's lock and then starts from what
+that process wrote (#894). A
+commit is built in the repository's shared index, in memory, and no status read
+reloads it from disk meanwhile, so a path another process stages during a turn
+is not in the commit (#896). Just before a commit, a fast-forward or a merge moves
+`HEAD`, the file `HATCHDOOR_INDEX_BASE` in the repository's own Git folder
+notes the tree the index is level with but for an operator's staging, and it
+goes once the index on disk has followed. It stays when the index could not be written, or the process died
+after `HEAD` moved. A process that dies while a fast-forward still writes files leaves
+those reading as local changes. Opening the repository for a turn then
+brings up every path that still equals that tree (`catch_up_index`). Any other
+difference from `HEAD` is an operator's staging, so staging a path's old
+version again while the file is there is undone. `catch_up_index` does not wait
+for a lock. It brings the index up in memory all the same, so what was left
+behind never reads as a local change. A turn that commits beside a lock that
+stays reports a failure, and the next one with nothing to commit or take in
+pushes the commit. After a download the repository is opened and checked again
+(`reopen_after_fetch`), since an operator may have changed anything meanwhile,
+their own merge included. With remote changes to take in, that waits up to two
+seconds for a lock first, and stops before it touches a file when the lock
+stays. A lock that first arrives between that and a merge stops the sync too,
+with nothing touched. Taking in remote changes first checks that the branch can
+move (`branch_can_move`), and writes nothing when it cannot. When a lock
+arrives while either writes, which libgit2 finds out at the end, the
+branch moves all the same and the index follows later (#896). Both
+modes stage a changed path through `stage_path`, which goes by what is on disk
+at the path itself: an ordinary folder there means
+the tracked file is gone unless it is the folder of a submodule, a symbolic link is committed as a link whatever it
+leads to, a named pipe counts as nothing, and a file reached only through a link
+above the path is not there, so nothing outside the Vault is read in. Only a
+path that is proved missing is committed as removed: libgit2 passes over a folder
+it cannot open and calls every tracked file in it deleted (#969). A merge
+that would hold a file and a folder of one name is reported as a conflict from
+memory and never written out: libgit2 would leave an extra
+file, or miss the conflict and replace one side
+(#895). Both modes'
+commits also leave out every path whose index entry carries Git's
+`skip-worktree` flag, missing from disk or edited, and every path that would
+take its place (`touches_any`): `seed_index` reads the flags before it fills
+the index from `HEAD` and carries them over, so `HEAD` keeps those files and the flag survives the turn. A remote change
+to one that is on disk stops the sync as `Conflict` naming it, as does any remote
+change while one is staged as new and in no commit (#893). A remote change to one
+that is missing from disk, by fast-forward or merge, goes into `HEAD` and the
+index and leaves the file off the disk with its flag (`hidden_files_changed`,
+#969). A Two-way turn
+refuses a change outside the Vault, staged ones included, before it commits:
+what `git status` shows there. A `skip-worktree` file missing from disk is no
+change in any mode, though libgit2 reports it as deleted. A `.gitignore` hidden
+that way still keeps new files out (`drop_ignored_by_hidden_files`). While a file
+with ignore rules cannot be read, no new file under it and no removal is
+committed, and the turn names it (`closed_ignore_file`). libgit2 takes both for no
+rules at all (#969).
 
 **Validation:** `cargo test git`, `cargo test managed_checkout`, and affected
 adapter/server tests. Managed graph changes additionally run `cargo test
@@ -3993,7 +4335,9 @@ route's own wire shaping — the success response's headers and the HTTP status
 each `AssetPathError` carries — and `downloads.rs` still owns export and
 download-response building (`build_note_export`, `download_response`);
 `build_note_export` bundles only the assets its caller admits, and the
-download route admits by the read core's `AssetSurface`.
+download route admits by the read core's `AssetSurface`. It finds and repoints
+the note's file links through the write layer's `relink_note_files`, over the
+index `NoteDownload` carries (#908), and packs pictures and PDFs only.
 
 `vault_collection_reads.rs` owns one-or-all collection reads and search:
 `GET /api/v1/vaults/{scope}/tree`, `.../recent`, `.../stats`, `.../graph`, and
@@ -4007,11 +4351,13 @@ name `vault_id` for router-tree consistency with every sibling route in this
 group, parsed by the core's `VaultScope::parse` into either a Vault ID or
 `VaultScope::All`; anything else is the structured `invalid_scope` error
 (`400`). Since #188 that parser, the `layers` grammar, and the limit/per-note
-clamps live in the core so the MCP tools apply exactly the same ones. This file is a thin adapter with no collection-read domain logic of
+clamps live in the core so the MCP tools apply exactly the same ones, the
+recent list's upper bound apart (#850, below). This file is a thin adapter with no collection-read domain logic of
 its own: `tree`/`stats`/`graph` return `vault_read.rs`'s existing
 `VaultReadCore::{trees, statistics, graphs}` projections unchanged (grouped
-per Vault); `recent` returns `recently_modified` (flattened across Vaults);
-`search` returns `search::vault_scoped::VaultSearchCore::search`'s projection
+per Vault); `recent` returns `recent_notes` (flattened across Vaults, with the `total` it
+was cut from, and `web_recent_limit`'s absence of an upper bound, #850);
+`search` returns `search::vault_scoped::VaultSearchCore::search_judged`'s projection
 (flattened, one global ranking). `search`'s `layers` query parameter is a
 comma-separated token list parsed by `BrowseSurface::layer_selection`
 into a `LayerSelection` applied identically to every participant — unlike
@@ -4026,7 +4372,8 @@ from *every* usable participant is (`VaultSearchCore::search`'s own
 upload, and write-capabilities discovery, retiring the entire legacy unscoped
 application API in the same change (#101): `POST .../notes`, `PUT
 .../notes/{slug}`, `PATCH .../notes/{slug}/rename|move|move-rename|archive`,
-`DELETE .../notes/{slug}`, `POST .../attachments` (mounted separately from the
+`DELETE .../notes/{slug}`, `POST .../undo-delete` (#848: `{trashed_path}`, the note-write response),
+`POST .../attachments` (mounted separately from the
 rest of this group so it can also accept a live MCP bearer token, mirroring
 the retired `/api/attachment` route), and `GET .../write-capabilities`, whose
 payload is `{vault_id, enabled, atomic_compare_and_swap, atomic_swap_warning_index, warnings}`. The
@@ -4035,7 +4382,7 @@ this Vault's filesystem saves without the atomic swap (ADR-26, #345); that
 sentence is this surface's own wording, like the web-auth warning beside it.
 `atomic_swap_warning_index` identifies that sentence by its zero-based position
 in `warnings`, or is null when absent (#834). Since
-#186 every one of those eight routes has ADR-19's shape: it parses its path
+#186 every one of those routes has ADR-19's shape: it parses its path
 and body, calls `VaultMutationCore` once, and maps the typed outcome or the
 structured `VaultOperationError` onto a status code — including this surface's
 own sanitizing of a `write_failed` message into the generic internal error,
@@ -4603,13 +4950,16 @@ boundaries are currently documentation-enforced.
 - `frontend/src/app/AppTopbar.tsx`
 - `frontend/src/app/ExplorerPane.tsx`
 - `frontend/src/app/HomePage.tsx`
+- `frontend/src/app/LeaveGuard.tsx`
 - `frontend/src/app/pageTitle.ts`
 - `frontend/src/app/vaultSlot.tsx`
 - `frontend/src/app/vaultSlotLogic.ts`
 - `frontend/src/app/vaultAccordion.ts`
 - `frontend/src/app/constants.ts`
 - `frontend/src/app/demoAnalytics.ts`
+- `frontend/src/hooks/useChangedRows.ts`
 - `frontend/src/hooks/useIsMobile.ts`
+- `frontend/src/hooks/useRunningSave.ts`
 - `frontend/src/hooks/useTheme.ts`
 - `frontend/src/hooks/useVaultScope.ts`
 - `frontend/src/lib/storage.ts`
@@ -4617,7 +4967,30 @@ boundaries are currently documentation-enforced.
 
 **Contract and responsibility:** bootstraps React/router/PWA, composes feature
 hooks and routes, owns responsive shell state, navigation, persistent shell
-preferences, topbar actions, and explorer placement. `app/demoAnalytics.ts`
+preferences, topbar actions, and explorer placement. `main.tsx` mounts the app
+under a data router with one catch-all route, because only that kind can hold
+a navigation back; `app/LeaveGuard.tsx` (#844) is the one place that does it.
+A page with unsaved work renders `LeaveGuard` (Settings for unsaved settings,
+the note page for unsaved Source text) and gets the "Save and leave / Leave
+without saving / Stay" dialog on any way out, the browser's Back included.
+Under a router without that ability, as in the unit tests, `LeaveGuard` renders
+nothing. Its `message` and `onSave` are told where the reader is going, for a
+page that keeps part of its work on some moves. `aside` hides the dialog while
+the page asks its own question about the save. A held move goes through by
+itself once the page has nothing left to save. `runningSave` is the answer of a
+save the page started itself, kept by `hooks/useRunningSave.ts` while it runs:
+the move waits for it, its buttons disabled, and `onSave` is called for "Save
+and leave" only (#973). A refused one keeps the page; after one that went
+through, the question is about what is still unsaved. When the work is saved
+before the question about a held move can be drawn, no question opens and the
+move goes with that save (#886). The newest move is the one that goes. Both
+saves answer whether they went through; one that did not may answer with a
+function instead, what the page does about it, which the guard runs once the
+question is closed and only if the move was still held. `LeaveDialog` is the
+same question for a page's own way out, and takes neither Escape nor Tab while
+its save runs. While it is open the app's shortcuts and a box behind it hear no
+key, and of two open questions the one in front has the keyboard (#973). When the question goes, the focus returns to what had it before,
+unless something else on the page has taken it (#881). `app/demoAnalytics.ts`
 (ADR-55, #823) is the one place the app loads an outside script: `App.tsx`
 calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
 `/api/v1/demo/analytics` once per page load and adds one deferred Umami
@@ -4625,11 +4998,18 @@ calls `loadDemoAnalytics` only once discovery says `demo_mode`, and it asks
 server writes into the page, because the service worker answers a returning
 visitor with the page it keeps. `app/HomePage.tsx` (#530)
 is the landing route with no note open: two lists built from state the shell
-already holds for the sidebar (Changed on disk, Recently viewed, each capped
+already holds for the sidebar (Changed on disk, Recently viewed, each starting
 at six rows with the shared `VaultPrefix` and Settings' `formatWhen`), the
 scope's name and Vault and note counts (a note count only once every Vault in
 scope has reported one), and New note and Search; it replaced the "Select any
-note" empty state. `App.tsx` reads Settings' `useLayoutSettings` once (#684,
+note" empty state. Changed on disk grows 25 rows at a time (#850):
+`hooks/useChangedRows.ts` holds how far each visit has grown it, per history
+entry, so Back finds the length it left and a fresh visit starts at six, and
+drops it all when the scope changes or the app is loaded again. `App.tsx` hands the length wanted to
+`useVaultTree`, and `HomePage` keeps the rows it shows until that many have
+arrived, then focuses the first new one. The sidebar's "and N more" opens Home
+through router state (`linkState`), which starts that visit grown, brings the
+list into view and wins over the first-run checklist. `App.tsx` reads Settings' `useLayoutSettings` once (#684,
 #698), passes its `sidebarSections` as `sections` to both `HomePage` and
 `ExplorerPane`, which leave out whichever of the two lists the Layout
 settings switch off, in the sidebar, the phone drawer and Home alike, and
@@ -4641,7 +5021,14 @@ only: New note and Edit left it for their own buttons, Copy note text and
 Download .md file are the utilities' names, and `Escape` closes it. The theme
 button opens a three-option menu (System, Light, Dark) through `useTheme`'s
 `setTheme`, focusing the current choice and moving with the arrows;
-`cycleTheme` stays for callers without a menu. A chosen theme sets the
+`cycleTheme` stays for callers without a menu. Below 920px both menus are
+sheets over the scope sheet's `.scope-sheet-backdrop`, which closes them on
+the click rather than the pointerdown, so the tap reaches nothing on the page
+(#856). While a sheet, Search, a dialog or one of the two menus is open, at any
+width, `topbar.css` isolates `.live-editor`, so CodeMirror's find bar and
+tooltips and the keyboard bar stay under it (#888, #972); under Help, which
+leaves the note in use beside it, it gives `.live-editor-host` an order below
+the top bar's instead. A chosen theme sets the
 browser bar from `--bg` in the computed style, in one `theme-color` tag put
 in front of the build's two; auto removes it (#648). An item of the "…" menu
 hands focus back to the menu's button before it acts, so a dialog it opens
@@ -4656,7 +5043,9 @@ Settings, and Help below 920px through `onToggleHelp`, since the phone's top
 bar has no Help slot); Changed on disk is a folding section of the list
 (`CHANGES_COLLAPSED_KEY`, folded unless `"0"`). Below 920px the meta row also
 carries an "On this page" chip when the open note has headings
-(`tocHeadings`, fed by `NotePage`'s `onHeadingsChange`), which opens a sheet
+(`tocHeadings`, fed by `NotePage`'s `onHeadingsChange`). The optional
+`currentHeading` comes from `onCurrentHeadingChange` and reveals that row
+when the sheet opens (#861). The chip opens a sheet
 of them in the scope sheet's own shell; a pick navigates to the heading's
 fragment, which the note page's own fragment jump follows. Before the tree ever
 renders, `main.tsx` calls `lib/writeDrafts.ts`'s `collectLegacyHeldDrafts`
@@ -4746,7 +5135,24 @@ from `VaultSummary`'s status fields alone — no new endpoint. A Vault whose
 would otherwise show indexing, unless it is ready or carries a search error.
 A searchable Vault whose own Index turn is `running` reports `stale` with no
 error and keeps its count, so a routine reindex changes nothing on screen
-(#483).
+(#483). A Vault that is not answering says why in the slot's `sentence`: for a
+retryable `vault_path_unavailable` that is this app's wording, one for a folder
+that is missing, one for a managed Git Vault never cloned, one while its first clone
+runs (`git: "pending"`) and one for a managed Git Vault kept in a subfolder its
+repository does not have (#867), which the server's `not_in_checkout` detail
+settles whatever the Git status says (#968). `firstDownloadRunning` is the one
+answer to whether a first clone is what the Vault waits for; the Vault settings
+page's console asks it too. Any other activation error, and a managed Git
+Vault kept in no subfolder whose Git is `ready`, gets the server's message
+(#845). `readFailureSentence` gives a
+failed read of such a Vault the same sentence, for Statistics, the note page and
+a Vault's Try again in Settings. It also gives the subfolder sentence to a note
+whose Vault is still listed `active` when Git refused the checkout and the whole
+folder could not be read: a sync reports that on `git` alone, so the slot says
+`sync failed` there. `failedOnMissingFolder` tells both apart from other
+failures, `folderMayHaveGone` finds one that may be a folder the server has not
+yet noticed is gone, and `vaultBehindFailure` picks the Vault record that
+explains a failed read (#867).
 `vaultSlotLogic.ts`'s `noteInSyncConflict` is also imported by Note reading's
 `NotePage.tsx` (ADR-30) to tell whether the open note is on its Vault's
 conflict list; this is a deliberate cross-capability import of one pure
@@ -4761,7 +5167,11 @@ accordion under `all`: pure derivation for the landing default (the open
 note's own Vault, else the last persisted, else nothing), the unavailable-
 Vault unfold gate, the `LAST_UNFOLDED_VAULT_KEY` persistence pair, and the
 per-Vault namespacing of the shared `expandedFolders` record the accordion's
-folder-open memory needs. `vaultFolderUpdate` lifts a Vault tree's folder
+folder-open memory needs. After landing, `ExplorerPane` unfolds the Vault of
+each note as it opens, once per note, so a Vault folded by hand stays
+folded until another note opens, a visit to Settings, Statistics or the graph
+included (#847); a note of another Vault opened in a
+narrowed scope is unfolded when the scope widens. `vaultFolderUpdate` lifts a Vault tree's folder
 update to that whole record, reading the Vault's slice from the record it is
 applied to rather than from a render's snapshot (#305). Unfolding a Vault never calls `setScope`, same
 invariant as the Scope zone's own narrow-scope call being the only one.
@@ -4778,14 +5188,17 @@ found". An empty browsing list never triggers that prune, since a broken
 registry produces one too and it is not evidence that anything departed.
 `LAST_NOTE_KEY` stays the single landing note the `"/"` redirect and the
 accordion's landing default read. Four cases move nobody: widening back to
-`all`, picking the Vault whose note is already open, an unchanged pick, and a
+`all`, picking the Vault the address is already in (its note open, loading or
+failed, #902), an unchanged pick, and a
 pick made anywhere but a note route (Settings, Graph, Statistics, the empty
 landing), where the scope is a filter rather than a request to go and read
 something; the note route is matched with the router's own `useMatch`, not a
 second spelling of the path. A switch that lands on `"/"` clears
 `LAST_NOTE_KEY` as it goes: nothing is open any more, so the landing redirect
-finds nothing to put back, now or after a reload. What it does not do is
-check that a remembered note still exists — a note deleted since is a
+finds nothing to put back, now or after a reload. A delete, rename, move or
+archive in the app drops the old slug from that Vault's entry when the entry
+names it (#902). What a switch does not do is
+check that a remembered note still exists — a note deleted outside the app is a
 not-found page that heals as soon as any note in that Vault is opened, the
 same bargain the landing redirect already makes.
 
@@ -4854,15 +5267,25 @@ note is on the Vault's current `managed_git_conflict` file list, restoring the
 `.md` extension and the Vault's repository subfolder that note reads drop;
 `NotePage.tsx`'s `SyncConflictNotice` renders a non-blocking notice from it.
 
+`App.tsx` keeps the note pane's position per history entry (#844), as a pixel
+and, when the live editor shows the note, as the place `NotePage`'s `placeRef`
+reads (#855). On Back and Forward it gives the place back in the frame the
+editor appears in and holds it for two seconds while pictures above it load;
+without an editor it goes by the pixel. A scroll, tap or key of the reader's
+ends it, an address with a heading never starts it, and nothing is remembered
+while it runs. An entry stops listening in the commit that leaves it, since the
+next note's height scrolls the pane.
+
 **Coordination rule:** feature work may touch `App.tsx` only when the work
 packet names the route, callback, shortcut, or state integration. A large prop
 surface is a coordination seam, not permission to move feature behavior into
 the shell.
 
 **Validation:** the applicable `App.*.test.tsx` (including
-`App.demo-mode.test.tsx`, #152, `App.demo-startup-boundary.test.tsx`,
+`App.changed-notes.test.tsx`, #850, `App.return-to-place.test.tsx`, #855, `App.demo-mode.test.tsx`, #152, `App.demo-startup-boundary.test.tsx`,
 #339, and `App.page-title.test.tsx`, #514), `app/pageTitle.test.tsx`,
 `app/AppErrorBoundary.test.tsx`, `app/ExplorerPane.test.tsx`,
+`app/LeaveGuard.test.tsx`,
 `app/AppTopbar.test.tsx`, `app/vaultSlot.test.tsx`, `useVaultScope.test.ts`,
 `App.scope-reconcile.test.tsx` (#335),
 `vaults/vaultCollection.test.ts`, `useTheme.test.tsx`, storage tests, then full
@@ -4890,7 +5313,10 @@ It exposes the collection snapshot (`readState`, the derived read state
 list; `allVaults`, the registry list Vault management renders; `demoMode`,
 `loading`, `error`, `recovery`, `registryRevision`,
 `revision`, `noteCounts`, `noteCountsPartial`), `refresh`,
-`fetchRegistryRevision`, and the demo-aware slot projection (`slotFor`,
+`fetchRegistryRevision`, `recheckVault` (#867: has the server look at one
+Vault's folder now, through `/refresh`, or `/retry` for a managed Git Vault,
+whose folder only a sync looks at, then refreshes; sends nothing on a demo or
+while a first clone runs), and the demo-aware slot projection (`slotFor`,
 `describeScope`).
 
 `readState` (#333) is what a surface branches on to tell a failed read from an
@@ -4955,7 +5381,7 @@ Vault array and relayout the graph. `VaultSettingsDetail` seeds its editable
 drafts once per Vault but adopts every genuinely new record for display, so it
 cannot describe a Vault the Settings index disagrees with.
 
-**Consumers:** `App.tsx`, `hooks/useVaultTree.ts`, `hooks/useVaultScope.ts`
+**Consumers:** `App.tsx`, `components/NotePage.tsx`, `hooks/useVaultTree.ts`, `hooks/useVaultScope.ts`
 (#335, reconciles the persisted browsing scope against the live collection),
 `components/graph/GraphPage.tsx`, `components/StatsPage.tsx`,
 `features/settings/VaultSettingsIndex.tsx`, and
@@ -4976,7 +5402,7 @@ the client and then owned locally.
 
 **Validation:** `vaults/vaultCollection.test.ts`, then the consumer suites
 (`App.*.test.tsx`, `components/graph/GraphPage.test.tsx`,
-`components/StatsPage.test.tsx`,
+`components/StatsPage.test.tsx`, `components/NotePage.test.tsx`,
 `features/settings/VaultSettingsIndex.test.tsx`), then full frontend checks.
 
 ### Frontend API, authentication, and shared wire contracts
@@ -5000,6 +5426,20 @@ the sign-in marker and sign-in prompt for a proxy in front of Hatchdoor (#812),
 and cross-capability TypeScript representations of backend payloads. A feature
 may own its wire types when all consumers go through that feature's public
 entry point, as Search now does.
+
+`apiError.ts`'s `readJson` (#845) returns the parsed body or throws a
+`ReadFailure` carrying a `message` ready to show, the server's `code`, `status`
+and `retryable` (true when unsaid), and `serverAway`. The Vault list, the
+explorer's tree and changed notes, the note page with its links and saved
+queries, the graph, Statistics and Settings read through it; Search still pairs
+`apiFetch` with `readErrorMessage`. `serverAway` means that Hatchdoor did not
+answer: nothing did, a 502, 503 or 504 came without the `code` of Hatchdoor's
+own error body, which is a proxy speaking for it, or a successful answer was
+not JSON. The message is then `SERVER_AWAY`. The server's `code` and `message` are never
+changed for agents: the wording is the web app's. `note_unreadable` covers two
+cases, and only the ending of the server's message tells a note that is not
+valid UTF-8 from one that is not a regular file; `apiError.test.ts` holds
+`src/vault_read.rs` to both sentences.
 
 `apiFetch` does not follow redirects, since Hatchdoor's API sends none, and
 tells the unauthorized handler who refused a request (`AuthRefusal`): a `401`
@@ -5119,6 +5559,10 @@ checks.
 - `frontend/src/components/Explorer.tsx`
 - `frontend/src/components/ChangesPanel.tsx`
 - `frontend/src/hooks/useVaultTree.ts`
+- `frontend/src/hooks/useTreeKeys.ts`
+- `frontend/src/hooks/useRevealOpenNote.ts`
+- `frontend/src/hooks/useTreeMemory.ts`
+- `frontend/src/lib/treeRows.ts`
 - `frontend/src/lib/folderPaths.ts`
 - `frontend/src/lib/noteCandidates.ts`
 - `frontend/src/lib/notePath.ts`
@@ -5126,7 +5570,9 @@ checks.
 - `frontend/src/styles/layout-explorer.css`
 
 **Public contract:** `useVaultTree`, explorer tree/list components, derived
-folder paths, and flattened note candidates. Since #192 the tree route sends
+folder paths, flattened note candidates, and the two hooks
+`app/ExplorerPane.tsx` calls for the tree it composes, `useTreeMemory` and
+`useRevealOpenNote` (#847). Since #192 the tree route sends
 notes without a `vault_id` — the tree they hang from carries it — so
 `lib/vaultTrees.ts` stamps each note with its Vault as the response is parsed,
 before `useVaultTree` merges or flattens the trees and the grouping is gone.
@@ -5145,7 +5591,7 @@ of whole-vault destinations beside the create action (#530) — and
 against, not the pane itself. On desktop with more than one enabled Vault,
 the Scope zone (#138, `app/ExplorerPane.tsx`) is pinned above the nav; it shares this
 file's CSS but is not part of this capability's owned React contract.
-`ChangesPanel` is a folding section at the top of the nav, in Recently viewed's shape, taking `collapsed`/`onToggleCollapsed` from the shell (#530; it was a panel a rail toggle opened). It lists notes changed on disk, newest first across every Vault in scope with no per-Vault share (#341). `useVaultTree` asks `/recent` for the API's ceiling of 25 while the panel shows 15, because the server returns no total: the rows past 15 are what make its `and N more` line and its head count true. It deliberately carries no unread
+`ChangesPanel` is a folding section at the top of the nav, in Recently viewed's shape, taking `collapsed`/`onToggleCollapsed` from the shell (#530; it was a panel a rail toggle opened). It lists notes changed on disk, newest first across every Vault in scope with no per-Vault share (#341). `useVaultTree` asks `/recent` for the 15 rows the panel shows, or for as many as Home wants when its second argument, `rowsWanted`, asks for more, and never fewer than the last answer held within a scope, so a refresh keeps the length (#850). Its third, `visit`, makes a later visit to Home ask again for a length that failed. Each read starts from the top, so one answer is one consistent list. `modifiedNotesTotal`, the answer's own `total`, is what the panel's head count and its `and N more` link to Home's list count from. When only the longer read fails, the rows stay and `moreModifiedNotesError` says why; `loadMoreModifiedNotes` tries again. It deliberately carries no unread
 count, because distinguishing external changes from the user's own edits needs
 backend data that does not exist yet. Changed on disk carries the shared
 `VaultPrefix` provenance marker (#140) on each row when scope is `all` and
@@ -5161,7 +5607,10 @@ non-fresh Vaults are `stale` names none, so it renders as a complete one
 (#585). A `/recent` read
 that failed outright is `modifiedNotesError`, which `ChangesPanel` renders as
 a `Could Not Load` error block with Retry rather than as "Nothing has changed
-on disk yet" (#334). Every tree and recent read carries the current scope's
+on disk yet" (#334), and Home shows in place of its own empty sentence. With
+the server away it reads "Could not check for changed notes.", and `treeError`
+says that the server could not be reached. A failed read for a scope that has
+nothing loaded drops the previous scope's tree, so the failure shows (#845). Every tree and recent read carries the current scope's
 `AbortSignal`; a scope change aborts it, and a read answers only while it is
 the newest of its kind for the scope it was started under, so a slow `all`
 answer can never land after the narrowed one that replaced it (#334).
@@ -5170,19 +5619,37 @@ answer can never land after the narrowed one that replaced it (#334).
 matching it is not a reload. A read still open is awaited before that
 comparison, because the discovery revision lands while the very first tree
 read is in flight and there would otherwise be nothing to compare against. A
-collapsed folder renders none of its children — the browser hides a closed
-`<details>`' content anyway, so mounting a row per note bought DOM and render
-time and nothing else; the cost is that find-in-page no longer reaches a note
-inside a collapsed folder. A folder's children also mount whenever its own
-`<details>` last reported itself open, so it can never show open and empty
-(#305). `FolderTree`'s and `ExplorerPane`'s `onExpandedFoldersChange` carry an
+collapsed folder renders none of its children, so a whole Vault costs a
+handful of rows rather than one per note; the cost is that find-in-page does
+not reach a note inside a collapsed folder.
+
+`FolderTree` is a `role="tree"` (#847). A folder is a `.folder-row` and a note
+or file a `.note-link`, each a `role="treeitem"` with its `aria-level`, and a
+folder's rows sit in a `role="group"` right after it. `useTreeKeys` works from
+that markup: it moves focus with the arrows, Home and End, toggles a folder
+with Enter or Space, and leaves a note or file to the browser's own link. Every row renders with
+`tabIndex={-1}` and the hook puts the tree's one Tab stop straight on the
+element (and on that folder row's `+` button), so a key press renders nothing; a row's `data-row-key` is how it finds
+the last row used. The Vault heads of the accordion are buttons outside the
+tree. `NoteNode` and `FileNode` are memoised, which is what keeps a folder's
+toggle quick with thousands of rows open.
+
+`lib/treeRows.ts` finds the open note's row (its `aria-current="page"`) and
+scrolls it into view by setting `.explorer-nav`'s own position, never with
+`scrollIntoView`, which would move the page to reach a closed phone drawer.
+`useRevealOpenNote` does that once per opened note, after the sidebar's lists
+have loaded, once more when Recently viewed takes that note in if the reader
+has not scrolled, and each time the drawer opens. A save also hands over a new
+Recently viewed list and must not scroll. It never moves focus. `App.tsx`
+restores the stored scroll position in a layout effect so that this comes
+after it.
+
+`FolderTree`'s and `ExplorerPane`'s `onExpandedFoldersChange` carry an
 `ExpandedFoldersUpdate`, a function of the previous record rather than a whole
 next record, and the accordion applies its per-Vault namespacing inside it
-through `app/vaultAccordion.ts`'s `vaultFolderUpdate`:
-React dispatches `toggle` through every ancestor `<details>`, so several
-folders can write in one batch, and each write has to see the others. A
-`FolderNode` ignores a toggle whose target is not its own element.
-Showing the open note's folders is temporary and never written to the record (#365). A `FolderNode` saves a toggle only when the element disagrees with its own `open` prop, which means the reader clicked it. `FolderTree` remembers the folders the reader closed above the open note for that note alone, so a note's folders close again when the reader moves on and reopen for a later note inside them. The tree read's own `partial` (`treePartial`)
+through `app/vaultAccordion.ts`'s `vaultFolderUpdate`, so writes from several
+folders in one batch each see the others (#305).
+Showing the open note's folders is temporary and never written to the record (#365); only the reader's own toggle is. `useTreeMemory` remembers the folders the reader closed above the open note for that note alone, and they win over the record, so a note's folders close again when the reader moves on and reopen for a later note inside them. `app/ExplorerPane.tsx` holds it, with the last row used in each tree, because `FolderTree` unmounts when its Vault folds or the scope changes (#847). The tree read's own `partial` (`treePartial`)
 and the Vaults it left out (`treeMissingVaults`) reach `app/ExplorerPane.tsx`
 (#334): a trailing `.explorer-tree-partial` warn-ink line under the tree
 names them, an unfolded accordion Vault the read left out says it did not
@@ -5221,12 +5688,13 @@ tree/recent/event endpoints.
 
 **Validation:** folder/note-candidate/state comparison tests and affected App
 navigation tests; `components/Explorer.test.tsx` covers nested folder
-open/close, the active note's ancestors, and the open-but-empty invariant
+open/close and the active note's ancestors
 (#305), plus the note's folders shown without being saved and the reader's close above the open note lasting until the note changes (#365); `app/ExplorerPane.test.tsx` covers the tree and list
 components in composition, including the single-active-highlight invariant and the accordion's namespaced record staying empty for a shown note while a reader's close is saved under the Vault's key (#365).
+`components/Explorer.keyboard.test.tsx` covers the keys, the Tab stop and the tree's roles, `lib/treeRows.test.ts` the scrolling, and `app/ExplorerPane.openNote.test.tsx` the accordion and the scroll following the open note (#847). Layout and the accessibility tree itself need a browser.
 `hooks/useVaultTree.test.ts` covers the `/recent` read's partiality at three
 and eight Vaults, the tree read's partiality, a failed `/recent` read, a
-superseded `all` read answering after the narrowed one (#334), and the 25-row `/recent` read (#341); `app/ExplorerPane.test.tsx` covers the panel's fifteen rows, `and N more` line and head count (#341).
+superseded `all` read answering after the narrowed one (#334), and the `/recent` read's length: fifteen rows, grown, kept on refresh, reset by scope, and a failed longer read (#341, #850); `app/ExplorerPane.test.tsx` covers the panel's fifteen rows, `and N more` link and head count (#341, #850).
 
 ### Search dialog
 
@@ -5272,7 +5740,9 @@ component structurally cannot violate (it has no `onScopeChange` prop at
 all). `useSearch` exposes the raw `searchParticipants` (feeding per-Vault
 facet counts) and `searchInitialVaultFilter` (pre-fills the filter from a
 tag tap via `openSearchForTag(tag, vaultId)`, cleared the moment the dialog
-closes). The filter itself is local `useState` inside `SearchDialog`, not
+closes). It exposes the answer's `close_match` as `searchCloseMatch`, and the
+dialog says "No close match. These are the nearest notes." above the results
+only when every Vault its filter shows has an entry and all are `false` (#846). The filter itself is local `useState` inside `SearchDialog`, not
 lifted to `useSearch` — it dies for free because `App.tsx` only mounts
 `<SearchDialog>` while `searchOpen` is true, so the component remounts
 fresh on every open. It opens on `scope` and a tag tap overrides that, so
@@ -5665,13 +6135,17 @@ src/App.startup-workspace-states.test.tsx`, then full frontend checks.
 
 - `frontend/src/components/NotePage.tsx`
 - `frontend/src/components/note-page/NoteEmbed.tsx`
+- `frontend/src/components/note-page/NoteFiles.tsx`
 - `frontend/src/components/note-page/NotePreview.tsx`
+- `frontend/src/components/note-page/MissingLink.tsx`
 - `frontend/src/components/note-page/PdfPreview.tsx`
 - `frontend/src/components/note-page/RendererComponents.tsx`
 - `frontend/src/components/note-page/SavedQueryBlock.tsx`
 - `frontend/src/components/note-page/dom.ts`
 - `frontend/src/components/note-page/markdownLinks.ts`
+- `frontend/src/components/note-page/missingLinks.ts`
 - `frontend/src/components/note-page/noteEmbeds.ts`
+- `frontend/src/components/note-page/noteTree.ts`
 - `frontend/src/components/note-page/paragraphs.ts`
 - `frontend/src/components/note-page/renderers.tsx`
 - `frontend/src/components/note-page/savedQueries.ts`
@@ -5689,7 +6163,8 @@ src/App.startup-workspace-states.test.tsx`, then full frontend checks.
 **Public contract:** `NotePage`, note preview/rendering behavior, safe asset and
 wikilink resolution — `useResolvedWikilinks` now sends embed and PDF targets to
 `resolve-batch` as `asset_targets` alongside the note's own path and rewrites
-them to the resolved Vault-relative path (#158), keeping the note-relative
+them to a Markdown link or image that names the file by its path as written
+(#158, #970), which `NoteFiles.tsx` turns into the address when it draws it, keeping the note-relative
 reading as the fallback for anything unresolved, including the first render
 before the batch returns; its asset cache is keyed by note path as well as
 target, because the same filename in notes at two depths can be two files,
@@ -5699,22 +6174,55 @@ also sends Markdown note links (ADR-28, found by `markdownLinks.ts`, which
 skips code, images and wikilinks and, like the server's `note_link_target`,
 takes a destination ending `.md` in any case, #675) as `note_link_targets` and rewrites each
 destination to the same note route, archived route or `/__missing__/` form a
-wikilink gets, so `renderers.tsx` needs no branch for them. Local Markdown
-images (`findMarkdownImages`) go out as `asset_targets` too, decoded, and a
-resolved one is pointed at the asset route, so a root-anchored or bare-name
-`![](path)`, the forms ADR-33's inserts can write, renders; an unresolved
-image keeps its destination. `resolveAssetTargets` is the uncached form the
+wikilink gets, so `renderers.tsx` needs no branch for them. `missingLinks.ts`
+(#851) owns the `/__missing__/` address, which carries the link as written and
+its form, and `newNoteFromLink`, the folder and name of the note a missing
+link asks for, or nothing for a file. `renderers.tsx` draws such an address
+with `MissingLink.tsx`: a button where `NotePage` provides a
+`MissingLinkContext` value (writing on and the Vault writable), marked but
+inert everywhere else, the Source preview included. A done task's own text goes
+in a `.task-done` span (#852), so its strike leaves the items under it alone. The
+live editor repeats this view's `.note-body` rules: a change to one, or to a
+margin, needs its twin under `.live-editor` or in `live-editor/readingLook.ts`.
+A link inside an embed is read
+from the embedded note's folder. Opening one asks the
+server again first (`findLinkedNote`), so a note that has appeared since opens
+instead, and a server that cannot answer gets a notice, never a new note. With
+no such note, `NotePage` calls its `onCreateNoteFromLink` prop, which `App.tsx`
+takes from `hooks/useCreateFromLink.ts` (Note editing). `forgetResolvedTargets` also makes `useResolvedWikilinks` ask again
+for the note on screen, through the `revision` it returns. Markdown paths to
+a file go out as `asset_targets` too (#907): `findMarkdownFilePaths` collects
+them, decoded once by `markdownFileReadings`, and reads more than the page draws.
+The hook returns the answers as `assets`, and whatever renders `resolved` wraps
+it in `ResolvedAssetsContext`. `NoteFiles.tsx` draws a picture and a link to a
+PDF or a canvas from them through `markdownAssetHref`, from the note's folder where nothing
+answered, so every form the server resolves works: root-anchored, bare-name,
+reference-style, in a wrapped link. The Markdown itself keeps these paths as
+written, and a wikilink's path goes into it as a path (#970), because an asset
+address carries the web token and a rewritten line
+can be code or plain text on the page. `noteTree.ts` holds the parser the page
+draws from (`parseNoteTree`) and `readNoteSpans`, which finds the code, math and
+HTML in a note, so `rewriteWikilinks` leaves them as written, and where the
+destination of every link and definition stands, which is what
+`findMarkdownNoteLinks` reads (#997). A path is looked up decoded and
+then as written, and `noteUrlTransform` lets one with a `:` past
+`react-markdown`'s protocol check. A Markdown link to any other file is not
+looked up, and `asset_reach.rs` (Vault mutation) follows links by the same rule,
+so the two change together. The hook splits its question at the server's 200
+targets a request. `resolveAssetTargets` is the uncached form the
 editor asks when choosing a `shortest` attachment path, and
 `findNoteAtPath` (#627) answers, uncached, which slug the note at one exact
 Vault-relative path has now, for the note page's moved-slug check;
 `resolveNoteTargets` (#544) answers wikilink targets alone from the same
 cache the hook fills, one `resolve-batch` per call, for the live editor's
-links, and `cachedAssetHref` (#544) gives one embed target the href the
-rendered body would draw now, the server's path once the hook's batch has
+links. In both, a link to a part of its own note, `[[#Heading]]`, is asked as
+that note's path, or as one Markdown note link when no wikilink can hold the
+path (#982), and `cachedAssetHref` (#544) gives one embed target, in its
+wikilink or Markdown form, the href the rendered body would draw now, the server's path once the hook's batch has
 filled the cache and the note-relative reading before, for the editor's image
 and PDF widgets. A link or an embed whose target ends in `.canvas` (#579,
 ADR-53) is treated as a file like a PDF link: it goes out as an asset target
-only and is rewritten to a plain link to the asset route, which downloads
+only and is rewritten to a plain link to the file, which downloads
 it, never to an image. A note embed (#573), `![[Other note]]`, goes out as a
 note target as well as an asset target (PDF embeds aside) and is rewritten to
 an `/__embed__/<slug>[?archived]#<anchor>` link (`noteEmbedHref`,
@@ -5794,7 +6302,11 @@ note navigation/rendering behavior, the reading view's component map produced by
 `NotePage` shows the live editor on a writable Vault unless the browser's
 remembered `hatchdoor.noteReadingView` says otherwise, and the rendered page
 always on a read-only or demo Vault; headings and search hits are scrolled to
-through the editor's handle when it is mounted), the Vault-free `createManualMarkdownComponents`
+through the editor's handle when it is mounted; Reading's matches are counted
+again whenever its body comes on screen or any part of it is drawn afresh, the bar shows the
+count of the view on screen, and the landing on the first match runs once per
+arrival, in either view, never on a recount, an edit or a change of view, #884,
+#972), the Vault-free `createManualMarkdownComponents`
 (#417: the same callouts, code, tables and headings, a `base` block shown as
 its source, no Vault endpoint, and links left to the caller's `renderLink`),
 consumed by the Help reader, the paragraph marker `CalloutOrQuote` uses to
@@ -5853,7 +6365,22 @@ A TOC click, mobile heading jump, or search deep link arms `NotePage`'s
 reads it to add trailing scroll space only for that jump, so a heading near the
 end of a note can reach the top of the pane. It resets when the note changes
 and otherwise stays armed for the rest of the visit, since removing the space
-would clamp `scrollTop` and pull the heading back down.
+would clamp `scrollTop` and pull the heading back down. A return by Back or
+Forward to a place that was read with the space arms it again (#855).
+
+`NotePage` exports `NotePlace` and `NotePlaceHandle` (#855): through its
+`placeRef` prop the shell reads the reader's place in the live editor and gives
+it back, and is told `loading` while the note is being read and `no-editor` in
+Reading, in Source or after a failed read. It also owns which match of a search
+the reader is on, handed to the live editor as `currentHit` and marked by
+the page itself in Reading: it stays while the text changes and over a change of
+view, as a number within that view's count, and starts over on arrival (#884).
+Its `landedEntriesRef` prop is a set the shell keeps of the history entries whose
+search has had its landing: coming back to one is a return, so the page does not
+land again and the shell gives the place back (#972). A new entry in the same
+note, as when a result is picked again, starts with the place of the one before
+it, which was the top if it never scrolled. The reader's first press, key or scroll after a landing ends the arrival
+for both views.
 
 `NotePage` takes the Layout setting's `noteWidth` (#698) from the shell and
 renders it as `data-note-width` on `.note-page-layout`; `styles/note-content.css`
@@ -5865,7 +6392,13 @@ A note whose first heading is an H1 equal to its title, with nothing but
 blank lines before it, keeps that heading in the file and the DOM but does
 not draw or list it (#530): `lib/noteHeadings.ts`'s `duplicateTitleHeadingLine`
 names the line, `createNoteMarkdownComponents`' `hiddenHeadingLine` option
-renders it `hidden`, and both tables of contents list `visibleHeadings`,
+renders it `hidden`. In Reading and Editing, `dom.ts` tracks the
+current heading by rendered position or the editor's top line (#861).
+The shell and both local lists identify it by source line, because
+different headings can share an anchor. Reading uses `data-outline-line`
+on the note's own listed headings.
+`dom.ts` reveals its row within the desktop list and phone sheet without
+scrolling the note. Both tables of contents list `visibleHeadings`,
 which `NotePage` also reports through `onHeadingsChange` for the shell's
 phone chip. `NoteLinksPanel` renders after the body in §05's section-head
 grammar, and neither it nor `NoteProperties` renders while the editor is
@@ -5881,7 +6414,11 @@ about its own Vault — including when the note carries no frontmatter at all,
 which is the one case the grid renders with zero real properties. A note that
 fails to load renders `StateBlock tone="error"` (#141) — the documented red
 heading, not the plain empty shell "Note Unavailable" used to share with
-"Not Found". No Vault condition blocks a save before it is attempted (#372,
+"Not Found". It offers Try again only when the failed read is retryable; a
+missing note and a failure the server calls final offer the way out alone
+(#845). Try again has the server look at a missing folder before it reads, and
+a refusal that may come from a folder that has just gone has it look once,
+under the skeleton, before the page says why (#867). No Vault condition blocks a save before it is attempted (#372,
 which removed #141's slot-driven write block): `SaveState` and the
 `.write-notice` strip show `Not saving` only for a save the server actually
 refused, from autosave's own status. `NotePage`'s `onTagSelect` prop is
@@ -5893,7 +6430,8 @@ this note's own Vault id so a tag tap pre-selects it in the dialog's filter
 param (#151): held-draft recovery in Settings seeds this note's ordinary
 `lib/writeDrafts.ts` draft slot, navigates here with the marker, and
 `NotePage` opens the editor the same way its own Edit button would (calling
-the same `startEditing`, which reads that draft), then strips the marker via
+the same `startEditing`, which reads that draft unless text typed in place is
+not saved yet), then strips the marker via
 a `replace` navigation so a refresh does not reopen it. Independently, a
 dismissible (per view, not persisted — it returns on every load until the
 last held draft is dealt with) notice above the note body names any drafts
@@ -5954,7 +6492,58 @@ serves the index snapshot, which can lag a new note by minutes. Because the
 route reuses the page, a key change also writes any debounced draft out at
 once, inline draft recovery waits for the read made under the new key, and
 autosave is resumed, so a save refused on one note does not leave the next
-unsaved. `NotePage`'s
+unsaved. The editor going away commits its last text while the address already
+names the next note (#901). The draft writer's target therefore stays on the
+note left for as long as the page still holds it, and autosave's `noteId` moves
+only with the visit. A property's field is under the same rule (#974): React
+reports no blur for a field it removes, so `PropertyInput` commits a changed
+value from a layout effect's cleanup, and `NoteProperties` is keyed by the note
+key so that this runs in the render that changes the note. On `beforeunload`,
+`pagehide` and a hidden tab the page asks the open field for its value
+(`openFieldRef`), from listeners registered ahead of its own others and
+autosave's, since Chrome runs them in that order whatever their capture flag,
+and the field stays open; `onChange`'s `fieldOpen` says so, and the
+page then lets autosave's idle pause hold it, which its unload send picks up.
+The page puts a property edit over the editor's newest body, not over `note`'s.
+When the slug names no note, by a save or a read refused with `note_not_found`,
+`addressEmpty` asks the same `findNoteAtPath` lookup (#974): another slug gives the
+**Open it** notice, no note gives one that says so with no **Try again** and
+stops the clock's retries, and no answer keeps the generic notice, where Source
+says so and offers another look. The next revision that finds a note at the
+address sends text typed in place again, or clears Source's notice. Closing
+Source without saving leaves unsaved text typed in place, and its draft, alone. Source
+beside the page's own saves (#990): it opens on unsaved text typed in place
+rather than on a stored draft, its base hash follows a save only over the hash
+that save replaced, its Save and its look at the disk wait for a save still
+out, and a draft this visit wrote or restored goes once the page holds nothing
+newer than the Vault. What the Vault is known to hold is `savedContentRef`,
+set by a read or a save that landed, and null while a save is unanswered or
+after one failed without a refusal (`writeApi.ts`'s `isRefusedWrite`, any 4xx);
+a refused Source save puts it back, except after a conflict over the same text
+(#1000).
+Text no different from it gets no draft, and Source's Reload latest replaces it.
+A change on disk or a review that finds the text Source shows takes that version
+over in silence (`tookSameText`), unless other text typed in place still waits
+(#1010). `copyGone` is set when `guardDraft` tells that another tab saved the text
+or that the reader discarded the copy or cleared the browser's storage, until a
+draft is written or restored, so a notice promises a copy only while there is one.
+Cancel and leaving drop only a draft of this visit; another tab's stays, and
+moves to the held-draft store when a draft this page writes needs its slot
+(#1006).
+A stored draft that equals the note as read is cleared when the note lands.
+Every read that can put text in the body goes through `loadNote`. After the
+first answer for a visit, one leaves the body alone once the page has text of its
+own (#1008): an edit, a restored draft or a Source save since the read was asked
+for, or text not saved yet. A refresh also does while Source is open or the caret
+is in the note. Such an answer still gives the note's path and slug, and
+everything but the text when it is the version the page is based on, and a
+version this page did not write is flagged until a later read puts it on screen.
+An answer to a read asked for before one the page took is dropped. A draft goes
+along to a new path. A page whose address another file took asks
+again with each revision, and sends its unsaved text once it has its note back.
+On leaving the page of a note that is gone, or when the refusal comes after leaving, its draft
+goes to the held-draft store; so does the draft of a note whose address
+another file took (`note_moved`) when no new address is known. `NotePage`'s
 `Vault` property row (`NoteProperties`'s `vaultName`, above) is a name only
 — it carries no condition slot, so #152's demo-mode amber clamp has nothing
 to touch there. `handleSave`'s catch and the live editor's `onUploadError`
@@ -5966,7 +6555,10 @@ generic `onWriteNotice` fallback.
 **Consumed dependencies:** API/auth helpers, router state, Markdown/rendering
 libraries, shared types/UI, note editing (including its held-draft recovery
 model, #151), and `app/vaultSlotLogic.ts`'s `noteInSyncConflict` (Application
-shell and navigation, ADR-30). Undo is the live editor's own (CodeMirror
+shell and navigation, ADR-30), `readFailureSentence` (#845),
+`failedOnMissingFolder`, `folderMayHaveGone` and `vaultBehindFailure`, and the Vault collection
+client's `recheckVault` (#867), and `app/LeaveGuard.tsx` with
+`hooks/useRunningSave.ts` for Source's unsaved text (#844, #973). Undo is the live editor's own (CodeMirror
 history), so the page keeps no document history and no undo listener.
 
 **Coordination paths:** `App.tsx`, `types.ts`, `app/vaultSlotLogic.ts`,
@@ -5984,10 +6576,27 @@ page fetches the note and its links at once, drops the skeleton when the note
 lands, and fills the links panel when its read settles, so a failed links read
 hides only the panel.
 
+`onActiveNoteChange` reports a note only under the address it was read for, and
+`null` once the page has rendered a new address and until its note is read, so
+the Vault and the note in one `ActiveNoteMeta` always come from the same read
+(#871). `App.tsx` files that report in Recently viewed and as the last note
+opened, overall and per Vault.
+
 **Validation:** note-page unit tests, `NotePage.test.tsx` (saving through every
-Vault condition, read escalation), `NotePage.body-links.test.tsx` (in-body link routing and the
+Vault condition, read escalation), `NotePage.place.test.tsx` (#855, #884, #985),
+`NotePage.draft-target.test.tsx` (text typed just before leaving a note, #901),
+`NotePage.property-leave.test.tsx` and `NotePage.gone.test.tsx` (a property
+typed just before leaving, and typing in a deleted note, #974),
+`NotePage.source-base.test.tsx` (Source beside the page's own saves, #990, and
+which text gets a draft, #1000, with uploads, tabs and saves that come late,
+#1006, reads that do, #1008, and text another tab saved already, #1010),
+`App.scope-note-restore.test.tsx` (the open
+note's report across Vaults, #871), `NotePage.body-links.test.tsx` (in-body link routing and the
 fragment jump, in the reading view and from the live editor's wikilinks),
-`wikilinks.hook.test.ts` (`resolveNoteTargets`), `NotePage.comments.test.tsx` and
+`wikilinks.hook.test.ts` (`resolveNoteTargets`), `markdownLinks.cases.json`
+(read by `markdownLinks.test.ts` and by `cargo test markdown_links`, so a change
+to it runs both, #997), `wikilinks.cases.json` (the same with `wikilinks.test.ts`
+and `cargo test wikilinks`, #1004), `NotePage.comments.test.tsx` and
 `noteComments.test.ts` (comment hiding and note embeds, #573),
 `NotePage.highlight.test.tsx` and `markdownSyntax.test.tsx` (highlights and the
 editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
@@ -6003,6 +6612,8 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/api/writeApi.ts`
 - `frontend/src/components/NoteEditor.tsx`
 - `frontend/src/components/NoteActionsDialog.tsx`
+- `frontend/src/components/WriteNotice.tsx`
+- `frontend/src/hooks/useCreateFromLink.ts`
 - `frontend/src/hooks/useNoteActions.ts`
 - `frontend/src/hooks/useNoteAutosave.ts`
 - `frontend/src/hooks/useWriteMode.ts`
@@ -6016,14 +6627,30 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/live-editor/WidgetPortals.tsx`
 - `frontend/src/components/note-page/live-editor/callouts.ts`
 - `frontend/src/components/note-page/live-editor/commands.ts`
+- `frontend/src/components/note-page/live-editor/composeAside.ts`
 - `frontend/src/components/note-page/live-editor/focusState.ts`
 - `frontend/src/components/note-page/live-editor/highlightColours.ts`
 - `frontend/src/components/note-page/live-editor/imageWidgets.ts`
+- `frontend/src/components/note-page/live-editor/indentedCode.ts`
+- `frontend/src/components/note-page/live-editor/linkBrackets.ts`
 - `frontend/src/components/note-page/live-editor/menus.ts`
+- `frontend/src/components/note-page/live-editor/missingNoteLinks.ts`
 - `frontend/src/components/note-page/live-editor/noteLinks.ts`
+- `frontend/src/components/note-page/live-editor/noteWikilinks.ts`
+- `frontend/src/components/note-page/live-editor/place.ts`
+- `frontend/src/components/note-page/live-editor/readingLook.ts`
+- `frontend/src/components/note-page/live-editor/referenceLinks.ts`
 - `frontend/src/components/note-page/live-editor/renderedBlocks.tsx`
 - `frontend/src/components/note-page/live-editor/searchHighlight.ts`
+- `frontend/src/components/note-page/live-editor/severalCarets.ts`
+- `frontend/src/components/note-page/live-editor/tableCaret.ts`
+- `frontend/src/components/note-page/live-editor/tableCells.ts`
+- `frontend/src/components/note-page/live-editor/tableLinks.ts`
+- `frontend/src/components/note-page/live-editor/tablePictures.ts`
+- `frontend/src/components/note-page/live-editor/tableReferences.ts`
+- `frontend/src/components/note-page/live-editor/tableSearchHits.ts`
 - `frontend/src/components/note-page/live-editor/widgetPortals.ts`
+- `frontend/src/components/note-page/live-editor/wikilinkSyntax.ts`
 - `frontend/src/components/note-page/SaveState.tsx`
 - `frontend/src/components/note-page/attachmentDrop.ts`
 - `frontend/src/components/note-page/autocomplete.ts`
@@ -6031,23 +6658,38 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/frontmatter.ts`
 - `frontend/src/components/note-page/linkStyle.ts`
 
-**Public contract:** write capability discovery and operations, editor/action
+**Public contract:** The live editor's `topLine("exact")` reports the line at
+the pane edge for the outline (#861). The default keeps the jump margin
+for switching views. Other contracts include write capability discovery and operations, editor/action
 components (`NoteActionsDialog` hands focus back on close to whatever held it
 when it opened, #648), note-action/write-mode hooks, local draft behavior, client path
 validation, upload normalization, frontmatter editing, conflict display,
 note-link autocomplete and attachment inserts written in the Vault's link
 style (`linkStyle.ts`, ADR-33: `[[Title]]`/`![[path]]` in a wikilink Vault,
 `[Title](path.md)`/`![](path)` in a Markdown one, with paths encoded as the
-rename rewriter encodes them), the live editor (#540, #541: `live-editor/`
+rename rewriter encodes them; a title no wikilink can hold, `fitsWikilink`, gets
+the Markdown form in both, which also takes the place of a `!` typed before the
+`[[`, `noteLinkStart`, #982), the live editor (#540, #541: `live-editor/`
 holds one CodeMirror 6 view over the whole note body in the Obsidian Live
 Preview manner, built on `@atomic-editor/editor`'s inline-preview, table and
 wikilink extensions; `LiveEditor` is uncontrolled and reconciles `value` only
 when it differs from its document, reports every change through `onChange`
 for the idle flush and the draft and the document through `onCommit` on blur
 or Escape, exposes `scrollToLine`/`scrollToHit`/`focus`/`blur` through its
-handle, and owns the `[[` completion in the Vault's link style, the `/` menu,
+handle (`scrollToHit` moves the caret to the match's line, selects nothing and
+answers whether there was a match (#972);
+the `currentHit` prop marks the current match with `.active-hit`, and
+`searchHighlight.ts` marks a whole link, once, when a match is in a part of it
+that is not drawn, #855), gives its place as a line, its text and its distance from
+the pane's top (`place`, `returnTo`, in `place.ts`, #855), which `NotePage`
+hands the shell through `placeRef` (when write access comes or goes, `NotePage`
+itself takes the place of the view that leaves to the other one, by the bar's
+match or the heading, #985), and owns the `[[` completion in the Vault's link style, the `/` menu,
+both from one completion source listed ahead of the inline preview, so that
+Enter reaches an open list first (#855),
 the desktop-only selection toolbar (marks, then heading, bullet and to-do for
-the line; held down while the find bar is open), the touch keyboard bar,
+the line; held down while the find bar is open, and under its line where the
+pane, which bounds every tooltip, has no room over it, #972), the touch keyboard bar,
 CodeMirror's find and replace bar on `Ctrl+F` with Hatchdoor's wording set
 through `EditorState.phrases`, the image widgets
 under their lines, paste/drop attachment uploads and the `?q=` highlight;
@@ -6063,7 +6705,59 @@ while the caret is off its line, looking again as the background parser
 extends the tree (`caretAwareField`'s `refindOnParse`), and colours the
 table widget's cell
 highlights in the DOM, wrapping the emoji so the cell's text is unchanged;
-all three read `focusState.ts`, so a blur
+#852: the editor draws a note as the reading view does, so the `.note-body`
+rules in `note-content.css` have `.live-editor` twins there and
+`readingLook.ts` puts the reading view's space, indents and list markers on
+the lines in view, leaving callouts, fences, pictures and embeds as they
+were; `wikilinkSyntax.ts` parses `[[Note|text]]` as a wikilink and not as a
+link; #1004: `linkBrackets.ts` (`noteMarkdown`) is the editor's Markdown, whose
+parser draws brackets as a link only where Reading does, so it reads the note's
+definitions before each parse and drops the last tree when they are others;
+`referenceLinks.ts` says where a link leads (`readLink`, `linkTarget`), hides the
+label of `[text][label]` and opens it from its arrow, and `tableReferences.ts`
+draws such links in table cells; `noteWikilinks.ts` draws and opens the
+wikilinks of the text in the library's place, the ones Reading has
+(`wikilinksIn`); `tableLinks.ts` draws the wikilinks in table cells in the DOM and opens
+them through `onOpenNote`; `tableCells.ts` drops the table widget's rewrites of
+the whole table with a transaction filter and writes the one cell typed in,
+keeps a space typed at a cell's end, draws a cell again once the note has
+moved on from it, and aligns the columns; #885: `tableSearchHits.ts` marks the
+`?q=` matches in table cells with the CSS Custom Highlight API, over ranges it
+places through `tableCells.ts` (`drawnTables`, `drawnParts`) and `tableLinks.ts`
+(`rangeIn`), and changes nothing in a cell; `note-content.css` styles its two highlight names;
+#971: `tableCells.ts` also answers a click in the widget's menu, and Tab and
+Enter in a cell, before the widget does, with the change to the lines it is
+about, reading the action from the menu's button, and lets a press on a link's
+text in a cell place the caret; #981: it reads each row from after the quote's
+or list's mark in front of it, which the widget takes for a cell, draws the
+cells from that, hides the column too many (`hidden` on the `th` and `td`) and
+gives a new row the mark of the line above it;
+`tablePictures.ts` hides a picture's Markdown in a cell so the text beside it
+shows, and replaces the pictures the widget draws there by the ones the Markdown
+parser finds, `![[picture]]` included (#981), each at its address from
+`resolveAssetSrc`, again on `assetsResolved`; `imageWidgets.ts` draws none for a
+line of a table; #985: both read a Markdown picture through its
+`readMarkdownImage`, by reference too (`referencesIn`), and `shownAsWritten` in
+`focusState.ts` says where an embed or a formula is code, HTML or escaped;
+`indentedCode.ts` gives code written with four spaces the class of a fenced
+block; `severalCarets.ts` allows several selections, which the find bar's
+Select all and `Ctrl+Shift+L` make and no other key, and types into each of them, and into a
+match in a table, before the browser does, keeping each table row one row;
+`commands.ts` changes every selection; #996: `tableCaret.ts` wraps the
+library's `tables` and leaves out the table the caret writes by hand, which
+shows as written until the caret has left it, tells that caret from one that
+types in a cell (`inRow`), and says where a table is drawn in place of its text
+(`isDrawnAt`), where `severalCarets.ts` types instead of the browser;
+`composeAside.ts` has the browser compose a text from an input method outside
+the note's own text at such a selection, or at several, and writes it to each
+once it is finished; the first reads the definition CodeMirror keeps on the
+library's field and the second CodeMirror's DOM observer, neither of which is
+documented, so an update of either package is checked against their tests;
+`scrollToHit` centres a match in a table by the row drawn for it
+(`centreTableHit` in `tableSearchHits.ts`), and so does the find bar, through
+the `scrollToMatch` of CodeMirror's `search`, whose matches in cells
+`tableSearchHits.ts` marks while the bar is open (#981);
+`renderedBlocks.tsx`, `callouts.ts` and `highlightColours.ts` read `focusState.ts`, so a blur
 renders everything the way the inline preview does; #783: these layers and
 `imageWidgets.ts` read the note's tree through `focusState.ts`'s
 `treeSoFar`, which hands back what is parsed so far when the 50 ms parse
@@ -6074,12 +6768,22 @@ and PDF widgets are the reading view's own components, drawn through
 `widgetPortals.ts`'s registry and `WidgetPortals.tsx`'s portals so they keep
 the page's router and saved-query contexts, and every widget is view-only;
 `LiveEditor`'s `resolveNote` prop is now asynchronous, `resolveImageSrc`
-is `resolveAssetSrc`, and a new `assetsResolvedFor` prop, the body the page's
+is `resolveAssetSrc`, told whether the path is a wikilink's or a Markdown one
+(#907), and a new `assetsResolvedFor` prop, the body the page's
 asset resolution has settled for, redraws every image and PDF widget through
 the resolver when it changes (`imageWidgets.ts`'s `assetsResolved` effect), so
 an embed named from the Vault root resolves as it does in Reading view; the
 wikilink extension skips attachment targets so an embed line is drawn by its
 widget rather than styled as a missing link;
+`onOpenNote` takes a `NoteLinkRef` (#851), the link's form and target, and
+Markdown links to notes go through it too; `missingNoteLinks.ts` marks every
+Markdown link that stays in the Vault, by whether it opens a note, for its
+arrow (#852), and the
+missing links the wikilink extension leaves alone, aliased wikilinks and
+Markdown ones, through the `isMissingNote` prop, which reads the page's cache;
+`assetsResolved` makes it look again, table cells included; a change of
+`linksRevision` puts a fresh wikilink extension in place, since
+the extension remembers its answers;
 `noteLinks.ts`'s `createNoteLinkResolver` folds the targets the extension
 asks for in one pass into one request, which `NotePage` points at the
 reading view's `resolveNoteTargets`, so a link resolves by title, alias or
@@ -6088,17 +6792,36 @@ note at the heading), autosave
 scheduling and save state (#628: the two-second deadline survives callback
 rerenders, pending text retains its base hash, `hasUnsaved()` reports pending
 or refused text synchronously, and `onSaved(result, content, sentAgainst)`
-names the exact text confirmed and the hash it was written against (#695); Saved is withheld while newer typing is pending, and unsaved
+names the exact text confirmed and the hash it was written against (#695);
+the note page sends by `writeApi.ts`'s `saveNoteText`, which reads the note after
+a conflict and counts the save as landed when the note holds that very text, #1010; Saved is withheld while newer typing is pending, and unsaved
 text holds a browser `beforeunload` warning), and attachment acceptance and insertion (#558: `attachmentRejection` takes the upload limit, `null` for unknown, and both editors call `attachmentRejectionAtCurrentLimit`, which checks the extension first and then holds the file to the limit `writeApi.ts`'s `fetchAttachmentMaxBytes` reads). `lib/writeDrafts.ts`'s `HeldDraft`/`listHeldDrafts`/
-`discardHeldDraft`/`collectLegacyHeldDrafts` (#151) are the recovery model
+`discardHeldDraft`/`collectLegacyHeldDrafts` (#151), with `onDraftHeld` (#974) for a page that must hear of the list changing while it is open, by another tab too (#1006), are the recovery model
 for drafts that predate Vault qualification, consumed by Settings'
 `UnsavedDrafts.tsx`; `saveNoteDraft` also copies a displaced draft based on another hash into the
 held store before replacing it (#628), refusing the new draft write if the
-copy fails. Its optional `onHeld` callback tells the note page to show the
+copy fails, and so it does with one another tab typed, on the same hash too
+(#1006). A draft's `writer` (`newDraftWriter()`, one per visit of a page, with
+the tab it runs in) tells them apart, and the `own` option names the copy the
+caller wrote or brought back itself, whoever typed it. A moved copy with a
+writer has one entry per writer, which that writer's next draft write drops,
+and `dropMovedCopy` drops when its text is saved, changed back or thrown away.
+A write with no `writer`, as Settings' restore is, moves any different draft.
+`guardDraft` has a tab that still shows a draft keep it when another tab erased
+it: in the slot when that is free and the
+text was typed in this tab, else in the held-draft store under the page's own
+`writer`. `clearNoteDraft` and `dropMovedCopy` first leave a `Removal` in the
+key, which tells the other tabs whether the text was saved: a saved one is not
+kept, nor one discarded in Settings or by clearing the browser's storage, and
+`guardDraft` tells its page of each ("saved", "discarded", #1010). A page that restored a draft drops the moved copy of it once, with its own
+first write.
+The `onHeld` option tells the note page to show the
 Settings notice after both writes succeed, without duplicating the storage
-policy in the page. `clearNoteDraft` takes optional `savedContent`: ordinary save
+policy in the page. `isSameText` there says whether two texts are the same on
+disk; `clearNoteDraft` and `dropMovedCopy` compare by it. `clearNoteDraft` takes optional `savedContent`: ordinary save
 callers supply the confirmed text so another tab's or an older refused draft
-is not removed; only explicit discard/transfer omits it. `NotePage` surfaces a
+is not removed; explicit discard/transfer omits it, and so does `NotePage` for
+the copy its own visit wrote, once the page's newest text is saved (#990). `NotePage` surfaces a
 newly held draft through the Settings notice. The live editor's external-link
 opener allows only HTTP, HTTPS and mailto, including table links. The
 revision refresh rechecks focus, source editing, pending edits and an edit
@@ -6121,7 +6844,8 @@ expectedRelativePath }`: `keepalive` (#330) for the unload send, and
 page opened, which the server checks against the file the slug names now;
 its `note_moved` refusal is thrown as `NoteMovedError` (`isNoteMovedError`),
 never as `ConflictError`, so neither autosave nor source mode offers the other
-note's text as the version on disk. Note drafts (`lib/writeDrafts.ts`) are
+note's text as the version on disk. `isNoteNotFoundError` (#974) reads
+`note_not_found` off a refused write or a `ReadFailure`; `NotePage` consumes it. Note drafts (`lib/writeDrafts.ts`) are
 keyed by Vault and Vault-relative path under `hatchdoor:draft:note-path:`
 (#627), and `NoteDraft` carries `relativePath` in place of `slug`; every
 slug-keyed draft under `hatchdoor:draft:note:`, pre-#137 or Vault-qualified, is
@@ -6136,10 +6860,12 @@ ordinary sender: a fetch started while the document is being torn down is
 cancelled with it. It is one send, not a side channel — the hook books its
 outcome like any other save, so a tab that was only hidden comes back with a
 current hash rather than conflicting on the next keystroke. That flush now
-takes `pendingRef ?? queuedRef`, so an edit parked behind an in-flight save
+takes the pending text before the queued text, so an edit parked behind an in-flight save
 leaves with the page too. The hook also takes a `noteKey` (#658): its hash, stopped
 flag, queue, idle pause and status belong to that one note, a new key starts
-them afresh, and a save still out for the previous key neither holds the new
+them afresh. Leaving flushes the pending pause into that visit’s own queue,
+which finishes against its own last confirmed hash (#940). A save still out
+for the previous key neither holds the new
 note's edits back nor drains them, while its reply reaches only the `onSaved`
 captured for its own note; `NotePage`'s `onSaved` and its refusal notices act
 only while the note they were sent for is open, except that a late successful
@@ -6157,10 +6883,17 @@ erasing the save's edit;
 address afresh. The hook tells visits apart by a token of its own, since
 `NotePage`'s key restarts on a fresh mount; `NotePage` hands every mount one
 `saves` record (`createNoteSaves()`) and its per-address fresh-open count,
-both kept at module level. After an unmount the save loop already running
-finishes its queue and starts nothing new, and a return through Settings or
+both kept at module level. On unmount the same departure flush runs,
+and a return through Settings or
 search carries on from how it ended, from any version that loop wrote over
-(#807).
+(#807). `onSaved` then names the version the return held as `sentAgainst`.
+`NotePage`'s `loadNote` also reads `saves` to learn what the Vault holds when
+an earlier visit's save is answered after its read, or during it, when it
+reads again (#1006).
+`hashAfterSaves(hash)` (#990) is for a write or a comparison made beside
+autosave, as Source's are: it waits for the note's save still out, queue
+included, and returns the hash to go against, moved on only over a save this
+visit sent or whose text it restored.
 `lib/reloadGuard.ts` is the seam that keeps the
 service worker from reloading over all of this: `NotePage` holds it while an
 edit is unsaved, a block is open, the source editor is open (#332), or a save
@@ -6172,7 +6905,26 @@ that has already activated.
 `NotePage` reads. Its `openCreateDialog` takes an optional second
 `targetVaultId` parameter (#151) so a caller outside the currently open note
 — draft recovery — can pin which Vault a note is created in, overriding
-`resolvePrimaryVaultId`'s inference for that one dialog session.
+`resolvePrimaryVaultId`'s inference for that one dialog session, and an
+optional third `name` (#851), which a missing link fills in: the dialog then
+starts from the link's values and leaves the stored draft alone until the note
+is created, which clears it as every create does. `useCreateFromLink.ts` turns
+a missing link into that call: it reads the link against the Vault's folders
+with `newNoteFromLink`, fetching them when the Vault is outside the sidebar's
+scope, and gives way to a dialog or search opened meanwhile. A create calls `forgetResolvedTargets`, since links to the new note were
+remembered as missing.
+`handleDeleteNote` leaves a notice with an Undo action (#848) that calls
+`writeApi.ts`'s `undoDelete` and opens the restored note; a refused Undo shows
+the server's sentence and keeps the button, except on `undo_unavailable`.
+Both call `forgetResolvedTargets` (`note-page/wikilinks.ts`), since they change
+what every link to the note resolves to, and so do the rename, move and archive
+handlers, since a file that went along can keep the name a link finds it by
+(#874). Undo arrives with `restored`
+router state, which `NotePage` treats as a fresh visit like `created`.
+`useWriteMode`'s `setWriteNotice(message, action?)` keeps a notice that still
+holds an action when a later write has nothing to report (`null`), and
+`dismissWriteNotice` closes any. `components/WriteNotice.tsx` draws the corner
+card inside a status region that stays mounted, so a new notice is announced.
 
 `hooks/useWriteMode.ts` fails closed in demo mode on the server's word
 (#152): `GET .../write-capabilities` carries the same `demo_guard` layer every
@@ -6194,6 +6946,8 @@ Each response filters that warning before rendering, even on a re-read. Other
 warnings remain eligible to show on the next answer. Older responses without
 the warning index are shown in full. The shell hides the warnings of another
 Vault while the addressed note loads, avoiding a flash of the wrong warning.
+`writeApi.ts`'s `isRefusedWrite` tells a refusal (any 4xx, so nothing was written)
+from a failure or no answer, by the `status` its errors carry (#1000).
 `writeApi.ts` exports `DEMO_READ_ONLY_CODE`/`isDemoReadOnlyError`, reading
 the `code` every write error now carries (`parseError` returns `{message,
 code}` rather than a bare string) so a demo refusal can be told apart from
@@ -6214,7 +6968,10 @@ inline banner); into the live editor's `onUploadError` attachment-upload catch (
 reading and rendering, above); into `NoteEditor.tsx`'s own `uploadEditorFile`
 catch via a new `onDemoRefusal` prop `NotePage.tsx` passes straight through,
 so a demo refusal on an in-editor attachment drop or paste clears the
-editor's own inline `attachmentNotice` rather than showing it there; and into
+editor's own inline `attachmentNotice` rather than showing it there (its
+`onUploadNotice` prop hands the page the outcome of an upload that ends once the
+editor is gone, #1006: an embed waits for a save still out, goes in at the caret
+of the text as it is by then, and is never called inserted otherwise); and into
 the live-editor autosave `save` callback `useNoteAutosave` wraps (`NotePage.tsx`
 sets a local `autosaveDemoRefusal` flag on a hit, rethrows so the hook still
 halts autosave for the rest of this note session the same as any other
@@ -6237,7 +6994,8 @@ configured limit, and treats as unknown (no size check, the server answers)
 when it cannot be read within `ATTACHMENT_LIMIT_FETCH_TIMEOUT_MS`.
 
 **Coordination paths:** `App.tsx`, `NotePage.tsx`, `types.ts`,
-`noteEnhancements.css`, `vite.config.ts` and `src/test/setup.ts` (vitest
+`note-content.css` (the `.live-editor` rules, and the `.note-body` margins
+`readingLook.ts` repeats, #852), `noteEnhancements.css`, `vite.config.ts` and `src/test/setup.ts` (vitest
 inlines `@atomic-editor/editor`, whose ESM imports carry no extensions, and
 polyfills the `Range` rects CodeMirror measures with), `features/settings/UnsavedDrafts.tsx` (consumes the
 held-draft model and `openCreateDialog`'s target-Vault override), backend
@@ -6270,9 +7028,17 @@ frontmatter, conflict, and autocomplete tests; `sourceMap`,
 `live-editor/commands`, `live-editor/renderedBlocks` (#544: each block kind
 and callout, with the caret off and on), `live-editor/longNoteParse`
 (#783: each layer draws past the first parse once parsing goes on),
-`live-editor/noteLinks`, and
+`live-editor/noteLinks`, `live-editor/place` (#855),
+`live-editor/readingLook`, `live-editor/tableCells`,
+`live-editor/tableLinks` (#852), `live-editor/tablePictures` (#971, #981),
+`live-editor/tableSearchHits` (#885), `live-editor/linkBrackets`,
+`live-editor/noteWikilinks` (held to `wikilinks.cases.json`),
+`live-editor/referenceLinks` and `live-editor/tableReferences` (#1004),
+`live-editor/lineBlocks` and
+`live-editor/severalCarets` (#985), `live-editor/tableCaret` and
+`live-editor/composeAside` (#996), and
 `properties` tests;
-`useNoteActions.test.tsx` (#152), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
+`useNoteActions.test.tsx` (#152, #848, #851), `useCreateFromLink.test.tsx`, `NotePage.missing-links.test.tsx` and `missingLinks.test.ts` (#851), `WriteNotice.test.tsx` (#848), `useWriteMode.test.ts` (#834); plus `App.write-mode.test.tsx`,
 `App.demo-mode.test.tsx` (#152), and full frontend checks.
 
 ### Graph
@@ -6289,12 +7055,19 @@ and callout, with the caret off and on), `live-editor/longNoteParse`
 island layout primitives `computeIslandCenters`, `buildIslandGraphs`, and
 `createIslandSimulation` — #143; the screen-space hit test, wheel-delta
 normaliser, viewport cull, budgeted label placement, island caption sizing
-and count line, and island-field fit — #337), and the
+and count line, and island-field fit — #337; the narrow-screen column choice,
+fits and island move `narrowIslandColumns`, `fitNarrowIslandField`,
+`fitNarrowGraph` and `moveIslands`, #853), and the
 `/api/v1/vaults/{scope}/graph` payload. Under `all` with more than one participating Vault, every Vault's
 component is laid out on its own and placed as a labelled, dash-enclosed
 island on one shared canvas (one zoom, one pan); at zero or one participating
 component — including a single-enabled-Vault instance under `all` — the page
 is byte-identical to the narrowed single-Vault graph (#118's resolution).
+At the app's 920px phone breakpoint the page frames itself to the screen
+(#853): upright, at most two columns of Vaults, a first view as wide as the
+screen that starts at the top row when the field is too tall, labels only in
+clear spots, and one Vault fitted whole; it lays out again on a resize until
+the reader pans, zooms or drags. Above 920px none of this applies.
 The canvas is named "Note graph" and takes focus; the arrow keys, Home and
 End step the selection through the notes in title order, bringing an
 off-screen note to the centre, Enter opens it and Escape clears it, with the
@@ -6306,7 +7079,9 @@ per-Vault condition, reused via `deriveVaultSlot(vault, count, demoMode)` for
 each island's caption so a demo instance's islands clamp to the amber tier
 the same as every other Vault chrome, #152), the collection client's
 revision (the graph re-reads on every move and folds the answer into the live
-simulation without resetting the view, #336), and `describeVaultsNotDrawn` /
+simulation without resetting the view, #336; a re-read that fails with no graph
+on screen shows its failure with Try again, and the header then shows no counts,
+#845), and `describeVaultsNotDrawn` /
 `joinWithAnd` from `lib/vaultParticipants.ts` (the graph's own "still being
 indexed" empty-field sentence stays in `GraphPage.tsx`).
 
@@ -6333,12 +7108,19 @@ unscoped `/api/stats` this section previously cited was retired in #101). The
 supplied and averages over the six-month window rather than over the entries
 received (#298). It shows a one-line notice when `created_date_status` is
 `estimated` or `reading`, and asks again for a Vault still `reading` until it
-is not (#300).
+is not (#300). Reads that failed because the server is away are one block with
+Try again, however many Vaults are in scope, above the Vaults that did answer;
+a Vault's own failure stays in its section, in the words of its condition, with
+Try again unless the server says it cannot help, which has the server look at
+that Vault's missing folder before reading again (#867). A Vault that starts or stops
+answering, or publishes its first index after a read that failed (#867), is read again by itself (#845).
 
-**Consumed dependencies:** shared API/error/types/UI and router links.
+**Consumed dependencies:** shared API/error/types/UI, `app/vaultSlotLogic.ts`'s
+`readFailureSentence`, `failedOnMissingFolder` and `vaultBehindFailure`,
+`vaults/`'s `recheckVault`, and router links.
 
 **Coordination paths:** `App.tsx`, `types.ts`, backend stats wire types/handler,
-and responsive CSS.
+`app/vaultSlotLogic.ts`, and responsive CSS.
 
 **Validation:** add focused component coverage for behavioral changes, affected
 route tests, and full frontend checks.
@@ -6356,6 +7138,7 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/SettingsPage.tsx`
 - `frontend/src/features/settings/VaultSettingsIndex.tsx`
 - `frontend/src/features/settings/VaultSettingsIndex.test.tsx`
+- `frontend/src/features/settings/vaultForm.ts`
 - `frontend/src/features/settings/vaultGitBehavior.ts`
 - `frontend/src/features/settings/VaultCreation.tsx`
 - `frontend/src/features/settings/VaultCreation.test.tsx`
@@ -6408,7 +7191,9 @@ greyed. The plaque above it states the folder's source kind as a fixed
 identity fact and, once the behaviour requires a remote, gains an
 affordance that opens its repository, branch and folder
 (`vault_subdirectory`) lines into fields; a Vault's own `repository_path`
-disk location is never itself editable here. Every change that would alter
+disk location is never itself editable here. Under Local history, where a save
+ignores what is typed in the three, the ones the Vault holds are text (#880).
+Every change that would alter
 `same_source_identity` (`src/vault_registry.rs`) — crossing the No-Git/Git
 boundary, or editing repository/branch/folder — runs one refuse-then-confirm
 round trip: a confirmation modal, then a client-orchestrated
@@ -6425,11 +7210,34 @@ the next Save does not conflict with the page's own change (#645). Pause,
 resume and rebuild change the Vault's state only: they keep unsaved field
 edits and each says what it did. The detail is keyed per Vault, and once the
 collection no longer lists the open Vault it shows a disconnected state with
-no Save. Sign-in is one no-sign-in/access-
+no Save. `vaultForm.ts` (#854) holds the page's fields as one `VaultForm` and
+answers whether they differ from the Vault: `hasUnsavedChanges` compares each
+field the way the registry stores it, so its rules follow the `normalize_*`
+functions in `src/vault_registry.rs`. **Save Vault** is enabled only then.
+`followVault` carries the form over to a newer record of the Vault, where an
+edited field stays and every other one follows; a refused edit, a rolled-back
+identity change included, leaves the fields as typed. The fields take no typing
+while a save runs, and a save ends on a fresh collection read. Leaving the page with
+unsaved fields asks through `LeaveGuard`, on a move inside Settings too, and
+the save it offers is the button's own, confirmation included. The router
+holds one guard at a time, so while a Vault's page is open its guard also asks
+for settings left unsaved in the other sections, which `SettingsPage` hands
+down as `otherUnsaved`. When a "Save and leave" is refused, there or
+after the page's own confirmation, Settings opens the first section with a
+refused setting, or with a changed one when the refusal names none and the page
+on screen cannot show it. A section that shows the reason already stays, and so
+does a Vault's page that had unsaved fields of its own, or a reader who has
+opened another page meanwhile (#881). Leaving Settings while a section's own
+Save runs waits for it (`runningSave`), and a refusal then opens the section the
+same way; a section's rows take no typing meanwhile (#973). Sign-in is one no-sign-in/access-
 token control with no separate Remove; the token field is always empty and
 its state reads `saved`, `none`, or (the instant an identity field changes)
 `will be cleared`. The sync schedule is a 1–1440-minute field (client-side
-bounded; the registry enforces only a 60s floor) defaulting to 1440,
+bounded; the registry enforces only a 60s floor) defaulting to 1440. A save
+that did not edit it sends back the Vault's own `poll_interval_secs`, which the
+API allows to be longer or not a whole minute (#880). One under 60s,
+which the registry accepts under Local history alone, is raised to 60s when
+the Vault gets a remote. The field is
 shown whenever the drafted behaviour is remote-backed — this resolves #148's
 outstanding AC4: the local-edit-to-commit trigger is not a configurable
 debounce and does not belong to this field, which answers a different
@@ -6443,11 +7251,12 @@ turn, so a Vault commits shortly after the writing stops. A live Git console
 sentence names a remote at all, comes from the Vault's `capabilities.sync`
 flag rather than from its Git mode string. That flag is definition-derived,
 so a failing Vault keeps its own label (#267). It
-renders one of nine failure sentences off `git_error.code` (plus an
-unrecognised-code fallback) — the two carrying an affected-file list
-(`managed_git_dirty_working_copy`, `managed_git_conflict`) render it from
-`git_error.detail`'s `affected_paths` data, not from the message string.
-While the Vault's `capabilities.publish_recovery` is true, the console also
+renders a failure sentence off `git_error.code` (`GIT_FAILURE_COPY`, plus an
+unrecognised-code fallback). The entries marked `files` list the affected
+files from `git_error.detail`'s `affected_paths` data, not from the message
+string.
+While a managed Vault's first clone runs, the console reads "Downloading" and not
+"Healthy" (#867). While the Vault's `capabilities.publish_recovery` is true, the console also
 renders `RecoveryBranchPanel` (ADR-30): the recovery branch name
 (`recoveryBranchName`) with a copy control, a host link for an HTTPS remote
 (`recoveryBranchUrl`), the last published commit, and
@@ -6455,7 +7264,7 @@ renders `RecoveryBranchPanel` (ADR-30): the recovery branch name
 calling `POST .../recovery-branch`.
 This page owns all of this wording itself; the server sends only codes
 (matching this page's existing reindex/Git-init confirmation copy).
-`vaultGitBehavior.ts` holds every pure helper above (behaviour derivation,
+`vaultGitBehavior.ts` holds the pure Git helpers above (behaviour derivation,
 identity comparison, failure-code copy, the recovery marker) split out of
 the component file because a file exporting non-component values breaks
 Fast Refresh (`react-refresh/only-export-components`).
@@ -6522,7 +7331,9 @@ on a route demo visitors can otherwise reach.
 `UnsavedDrafts.tsx` (#151) is a second "This server" nav entry while
 `lib/writeDrafts.ts`'s `listHeldDrafts()` returns any held draft. It covers
 legacy slug-keyed drafts, drafts held when a note's address changes hands
-(#627), and older-base edits displaced by newer typing (#628). Each row
+(#627) or its note is deleted (#974, heard through `onDraftHeld` when the page is
+already open), older-base edits displaced by newer typing (#628), and another
+tab's draft displaced by this one's or by a restore (#1006). Each row
 independently offers Restore or Discard and a destination picker, pre-filled
 only when exactly one Vault can accept writes. A path-held draft resolves
 its exact path through `findNoteAtPath`; a legacy draft is checked by slug.
@@ -6586,10 +7397,11 @@ and has diverged from `development`'s own (also incomplete) copy; treated as
 separate, pre-existing design-system documentation debt rather than in scope
 here.
 
-**Consumed dependencies:** authenticated `apiFetch`, the settings HTTP
+**Consumed dependencies:** authenticated `apiFetch` and `readJson`, the settings HTTP
 contract, the folder listing `GET /api/v1/folders` (for `FolderPicker.tsx`,
 #430), (for `UnsavedDrafts.tsx`) `lib/writeDrafts.ts`'s held-draft
-functions, and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
+functions, `app/LeaveGuard.tsx` and `hooks/useRunningSave.ts` (for
+`SettingsPage.tsx` and `VaultSettingsIndex.tsx`), and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
 `vaultConditionHelp` and `gitConsoleHelp` (#423).
 
 **Coordination paths:** `frontend/src/App.tsx` (route; also supplies
@@ -6608,6 +7420,14 @@ same-named types, `VaultSummary`'s `source` field, now typed rather than
 for the folder picker; consumed by this section and by
 `frontend/src/app/vaultSlotLogic.ts`, already listed under Vault chrome's
 own `types.ts` coordination entry).
+
+When `GET /api/settings` fails, `SettingsPage` says so once with Try again: in a
+"Settings Unavailable" block on a section's page, and under the index beside a
+Vault's page or the unsaved drafts. It shows none of what it would derive from
+the missing answer: section counts, the footer sentence, the last agent, and a
+Vault's inherited commit identity, which reads `–`. With the server away, a
+Vault list that never loaded leaves the saying to that one sentence, whose Try
+again reads the list too (#845).
 
 The **Agent access (MCP)** section shows the settings response's read-only
 `last_agent` (`LastAgentConnection` in `frontend/src/types.ts`) as "<name>
@@ -6644,10 +7464,13 @@ than the name links to `CONTEXTUAL_HELP.newFolderRefused`.
 environment-managed and permanently unavailable values are records rather than
 disabled form controls; secret values are never rendered from the settings
 document; a held draft is deleted only through an explicit Restore or
-Discard, never aged out.
+Discard, never aged out, except that a copy moved here by another tab goes when
+its own writer, or a page that had restored it by then, types on, saves it or
+throws it away (#1006).
 
 **Validation:** `SettingsPage.test.tsx`, `VaultSettingsIndex.test.tsx`,
-`VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`, affected shell tests
+`VaultCreation.test.tsx`, `FolderPicker.test.tsx`, `UnsavedDrafts.test.tsx`,
+`app/LeaveGuard.test.tsx`, affected shell tests
 (`App.startup-workspace-states.test.tsx` covers the zero-Vault entry point),
 frontend typecheck, then full frontend checks.
 
@@ -6703,7 +7526,12 @@ server that is down.
 owns (#530): the theme menu (`.theme-menu*`), the phone meta row and its
 "On this page" chip and heading sheet (`.topbar-meta-row`, `.topbar-toc-*`,
 `.toc-sheet-*`). They are the Application shell's, rendered by
-`app/AppTopbar.tsx`, and touch no feature.
+`app/AppTopbar.tsx`, and touch no feature. The one exception is the rule that
+isolates the note editor's `.live-editor` root under an open sheet, drawer,
+Search, dialog or top bar menu (#888, #972), with the two beside it that order the
+editor under Help and lower a table's right-click menu, which the editor
+library hangs from the page's body, while any of these is open: the first two hold only while everything
+else the editor floats stays inside that root.
 
 **Coordination rule:** a feature work packet should prefer its owned stylesheet.
 Changes to shared selectors, tokens, or responsive rules must name affected
@@ -6815,6 +7643,12 @@ packet scope:
 - `docs/**`: user, contributor, architecture, research, and roadmap
   documentation.
 - `eval/**`: evaluation inputs and results coordinated with offline tooling.
+- `.claude/cloud-prepare.sh`: dependency preparation for Claude Code cloud
+  machines (#953), run by the cloud environment's setup script, which lives
+  outside this repository. Its compile repeats the Cargo flags of the test line
+  of `just check`; the rest of `.claude/` stays ignored. Validate with
+  `shellcheck .claude/cloud-prepare.sh` and
+  `node --test scripts/cloud-prepare.test.mjs`, which holds the flags equal.
 - `scripts/**`: repository validation and maintenance tooling.
   `scripts/dev-browser-token.py`, started by `just dev-browser-token`, hands
   the dev web token to a test browser; it reads the same
@@ -6848,8 +7682,27 @@ packet scope:
   the tree `scripts/dev-vaults.sh` removes whole on a reset. Validate with
   `node --test scripts/dev-*.test.mjs scripts/mcp-call.test.mjs
   scripts/proto.test.mjs`;
-  `dev-backend.test.mjs` runs the `justfile`'s stop recipes against stand-in
-  processes.
+  `dev-backend.test.mjs` runs the `justfile`'s stop and fixture recipes against
+  stand-in processes.
+  The dev ports, in the `justfile`, `scripts/dev-common.mjs` and `PROXY_PORT` in
+  `scripts/conformance.mjs`, stay below 32768, out of Linux's source ports
+  (#976); `dev-common.test.mjs` holds them there. `dev-start` gives the
+  backend's to it as `PORT` and to `frontend/vite.config.ts` as
+  `HATCHDOOR_DEV_BACKEND_PORT`.
+  `scripts/dev-index.mjs` (#976) picks the dev backend's `HATCHDOOR_CACHE_DB`,
+  one per fixture profile, and `HATCHDOOR_SETTINGS_FILE`, one for all. It copies
+  the backend's defaults from `src/config.rs` and `settings_file_path` in
+  `src/runtime_config.rs`, and counts rows of `vault_chunks` and
+  `vault_embedding_progress` and reads `embedder_id` from `metadata`, as
+  `src/cache/schema.rs` names them, to pick the index a new profile copies; a
+  renamed table means no copy, never a failure. `scripts/dev-vaults.sh` writes the same bytes on every
+  run, which is what lets a reset keep its embeddings. Validate both with
+  `node --test scripts/dev-vaults.test.mjs scripts/dev-backend.test.mjs`.
+  `scripts/dev-clean.mjs` (`just dev-clean`, and the size warning of
+  `dev-start`) reads the layout of Cargo's build folder to remove only this
+  workspace's output from one that lies outside the checkout. Validate with
+  `node --test scripts/dev-clean.test.mjs`, which builds two small projects,
+  after a Cargo release that changes that layout.
   `scripts/conformance.mjs`, started by `just conformance` (#617), runs the
   pinned MCP conformance suite against the dev server through a proxy that
   adds the bearer token, restarting the backend through `just

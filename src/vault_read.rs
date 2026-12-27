@@ -75,12 +75,23 @@ impl VaultScope {
     }
 }
 
+const DEFAULT_RECENT_LIMIT: usize = 5;
+
 /// The default and bounds every collection read applies to `limit`, shared so
-/// the two adapters cannot clamp differently. They mirror the legacy
-/// `/api/recently-modified` and `/api/search` behaviour the Vault-scoped routes
-/// replaced, and match the bounds the MCP tool schemas advertise.
+/// the two adapters cannot clamp differently, the web's recent list apart
+/// ([`web_recent_limit`]). They mirror the legacy `/api/recently-modified` and
+/// `/api/search` behaviour the Vault-scoped routes replaced, and match the
+/// bounds the MCP tool schemas advertise.
 pub(crate) fn clamp_recent_limit(limit: Option<usize>) -> usize {
-    limit.unwrap_or(5).clamp(1, 25)
+    limit.unwrap_or(DEFAULT_RECENT_LIMIT).clamp(1, 25)
+}
+
+/// The web's own bounds for the recent list (#850): the same default, and no
+/// upper bound, because Home grows its list until every Note in scope is on
+/// it. The tree read already answers with every Note in scope, so this gives a
+/// caller nothing more to ask for. The MCP tool keeps its limit of 25.
+pub(crate) fn web_recent_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(DEFAULT_RECENT_LIMIT).max(1)
 }
 
 pub(crate) fn clamp_search_limit(limit: Option<usize>) -> usize {
@@ -296,7 +307,7 @@ pub struct VaultReadProjection<T> {
 impl<T> VaultReadProjection<T> {
     /// The same envelope around `f(data)`, so a projection's freshness
     /// travels with whatever its data becomes.
-    fn map<U>(self, f: impl FnOnce(T) -> U) -> VaultReadProjection<U> {
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> VaultReadProjection<U> {
         VaultReadProjection {
             scope: self.scope,
             collection_revision: self.collection_revision,
@@ -521,6 +532,16 @@ pub struct VaultRecentNote {
     pub mtime_ns: i64,
 }
 
+/// The most recently modified Notes in scope, and how many there are to list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RecentNotes {
+    #[serde(flatten)]
+    pub projection: VaultReadProjection<Vec<VaultRecentNote>>,
+    /// The Notes in the Vaults that answered, whatever the limit: a Vault that
+    /// did not answer adds nothing, as it adds no rows.
+    pub total: usize,
+}
+
 /// Which layer surface a [`VaultReadCore`] is allowed to see.
 ///
 /// An ordinary instance browses `Everything`: layers demote a Note from the
@@ -684,10 +705,12 @@ impl AssetSurface {
 }
 
 /// An exact Note, the Markdown directory it was read from, and its Vault's
-/// asset surface, all from one control-block fetch and one index.
+/// index and asset surface, all from one control-block fetch.
 pub struct NoteDownload {
     pub note: VaultQualifiedNote,
     pub vault_root: std::path::PathBuf,
+    /// Finds the files the Note names. It knows files `assets` refuses.
+    pub index: crate::vault::VaultIndex,
     pub assets: AssetSurface,
 }
 
@@ -1060,6 +1083,17 @@ impl<'a> VaultReadCore<'a> {
         scope: VaultScope,
         limit: usize,
     ) -> Result<VaultReadProjection<Vec<VaultRecentNote>>, VaultReadError> {
+        Ok(self.recent_notes(scope, limit)?.projection)
+    }
+
+    /// [`Self::recently_modified`] with the total it was cut from (#850). The
+    /// order is modification time, then Vault, then slug, so a longer list
+    /// always opens with the shorter one.
+    pub fn recent_notes(
+        &self,
+        scope: VaultScope,
+        limit: usize,
+    ) -> Result<RecentNotes, VaultReadError> {
         let projection = self.collection(scope, |vault_id, _vault_name, snapshot| {
             snapshot
                 .notes
@@ -1081,13 +1115,17 @@ impl<'a> VaultReadCore<'a> {
                 .then_with(|| left.vault_id.cmp(&right.vault_id))
                 .then_with(|| left.slug.cmp(&right.slug))
         });
+        let total = notes.len();
         notes.truncate(limit);
-        Ok(VaultReadProjection {
-            scope: projection.scope,
-            collection_revision: projection.collection_revision,
-            partial: projection.partial,
-            participants: projection.participants,
-            data: notes,
+        Ok(RecentNotes {
+            projection: VaultReadProjection {
+                scope: projection.scope,
+                collection_revision: projection.collection_revision,
+                partial: projection.partial,
+                participants: projection.participants,
+                data: notes,
+            },
+            total,
         })
     }
 
@@ -1491,7 +1529,7 @@ impl<'a> VaultReadCore<'a> {
         };
         let content = crate::vault::read_note_text(&entry.path)
             .map_err(|error| note_read_error(vault_id, slug, error, "note_unreadable", false))?;
-        crate::vault::list_note_attachments(control.vault_path(), &index.layers, &entry, &content)
+        crate::vault::list_note_attachments(control.vault_path(), &index, &entry, &content)
             .map(Some)
             .map_err(|error| {
                 let error = crate::vault_mutation::write_operation_error(vault_id, error);
@@ -1605,6 +1643,7 @@ impl<'a> VaultReadCore<'a> {
             note: VaultQualifiedNote::new(vault_id, note),
             vault_root: control.vault_path().to_path_buf(),
             assets: AssetSurface::capture(self.surface, &index),
+            index,
         }))
     }
 
@@ -3228,6 +3267,37 @@ mod tests {
             serde_json::json!([
                 {"target": "Absent", "notes": [{"title": "Home", "slug": "home"}]},
                 {"target": "Gone.md", "notes": [{"title": "Home", "slug": "home"}]}
+            ])
+        );
+    }
+
+    #[test]
+    fn link_findings_name_an_embed_of_a_missing_note_and_no_attachment() {
+        let workspace = workspace(&[(
+            "Notes",
+            &[
+                (
+                    "Home.md",
+                    "![[Deleted#Part|200]] ![[Old/Gone.md]] ![[There]] ![[#Here]]\n\
+                     ![[missing.png]] ![[missing.pdf#page=2]] `![[Inline]]`",
+                ),
+                ("There.md", "# There"),
+            ],
+        )]);
+        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let result = reads
+            .find_link_problems(
+                workspace.vault_ids[0],
+                super::LinkFindingKind::BrokenLinks,
+                None,
+                None,
+            )
+            .expect("findings");
+        assert_eq!(
+            serde_json::to_value(&result.data.findings).unwrap(),
+            serde_json::json!([
+                {"target": "Deleted", "notes": [{"title": "Home", "slug": "home"}]},
+                {"target": "Old/Gone.md", "notes": [{"title": "Home", "slug": "home"}]}
             ])
         );
     }

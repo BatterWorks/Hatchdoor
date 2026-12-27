@@ -50,7 +50,10 @@ export type VaultReadProjection<T> = {
 
 export type VaultRuntimeErrorDetail =
   | { kind: "affected_paths"; paths: string[]; total: number }
-  | { kind: "local_commits_ahead"; ahead: number };
+  | { kind: "local_commits_ahead"; ahead: number }
+  /** With `vault_path_unavailable`: a managed Git Vault's repository is
+   * downloaded, and the folder it is kept in is not there. */
+  | { kind: "not_in_checkout" };
 
 export type VaultRuntimeError = {
   code: string;
@@ -383,6 +386,12 @@ export type ModifiedNote = {
   slug: string;
   relative_path: string;
   mtime_ns: number;
+};
+
+/** The `/recent` answer: its rows, and `total`, how many notes the Vaults that
+ * answered hold. The rows are the first `limit` of those. */
+export type RecentNotesProjection = VaultReadProjection<ModifiedNote[]> & {
+  total: number;
 };
 
 export type ReadPrefs = {

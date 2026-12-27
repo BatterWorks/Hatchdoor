@@ -56,7 +56,18 @@ export function StartupGate({
   const deciding =
     discoveryLoading || (statusExpected && status === null && !connectionIssue);
   if (deciding) {
-    return <div className="startup-shell" aria-busy="true" />;
+    // An empty page for as long as the first answers take: on a slow link
+    // that was three seconds of blank paper, with nothing to say the app
+    // was coming (#844). The line fades in late, so a quick start shows no
+    // flash of it.
+    return (
+      <div className="startup-shell" aria-busy="true">
+        <div className="hotbar" aria-hidden="true" />
+        <p className="startup-deciding" role="status">
+          Loading your Vaults…
+        </p>
+      </div>
+    );
   }
 
   const shouldGate =

@@ -3,10 +3,12 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+use crate::vault::markdown_links::note_dir;
 use crate::vault::types::{NoteEntry, VaultIndex};
 use crate::vault::{BoundedReadError, LayerMap, open_without_blocking};
 
-use super::assets::{asset_reference_rewrite_plan, referenced_assets};
+use super::asset_reach::AssetReach;
+use super::assets::asset_reference_rewrite_plan;
 use super::canvas::{SkippedCanvas, canvas_rewrite_plan, split_rewritten};
 use super::fs_ops::{MutationJournal, atomic_create_bytes_with_before_commit, atomic_write_bytes};
 use super::intent::IntentLog;
@@ -18,21 +20,24 @@ use super::paths::{
     unique_trash_attachment_relative_path, vault_relative_file_path,
 };
 use super::rewrites::refuse_unrewritable;
-use super::types::{AttachmentInfo, AttachmentOutcome, MutationPhase, WriteError};
+use super::types::{
+    AssetMove, AttachmentInfo, AttachmentOutcome, MutationPhase, WriteError, moved_files,
+};
 
 /// The existing attachments `content`, the text of the note `entry` names,
-/// references. The caller reads the note, so it decides the bound (#636).
+/// references, each once and found as the app finds it (#908). The caller reads
+/// the note, so it decides the bound (#636).
 pub fn list_note_attachments(
     vault_root: &Path,
-    layers: &LayerMap,
+    index: &VaultIndex,
     entry: &NoteEntry,
     content: &str,
 ) -> Result<Vec<AttachmentInfo>, WriteError> {
-    let note_dir = entry.path.parent().unwrap_or(vault_root);
+    let reach = AssetReach::new(vault_root, index, &[]);
     let mut attachments = Vec::new();
     let mut seen = HashSet::new();
-    for relative_asset in referenced_assets(content) {
-        let path = note_dir.join(relative_asset);
+    for file in reach.files_referenced_in(content, note_dir(&entry.relative_path)) {
+        let path = vault_root.join(file);
         // The report below opens only a regular file (#736), so a reference
         // to a symbolic link, a FIFO or a folder is passed over, not refused.
         // One swapped for such a thing between here and the report fails the
@@ -45,10 +50,25 @@ pub fn list_note_attachments(
             continue;
         };
         if seen.insert(relative_path.clone()) {
-            attachments.push(attachment_info(vault_root, &path, layers)?);
+            attachments.push(attachment_info(vault_root, &path, &index.layers)?);
         }
     }
     Ok(attachments)
+}
+
+/// `content`, the text of the note at `note_path`, with every link the app
+/// shows or opens a file through made a Markdown link to the path `new_path`
+/// answers for that file. `new_path` is given the file's Vault-relative path,
+/// once for each link; on `None` the link stays as written. For a copy of the
+/// note that leaves the Vault with its files (#908).
+pub(crate) fn relink_note_files(
+    vault_root: &Path,
+    index: &VaultIndex,
+    note_path: &str,
+    content: &str,
+    new_path: impl FnMut(&str) -> Option<String>,
+) -> String {
+    AssetReach::new(vault_root, index, &[]).relink(content, note_dir(note_path), new_path)
 }
 
 pub fn import_attachment_bytes(
@@ -119,6 +139,7 @@ fn import_attachment_bytes_with_hook(
         rewritten_notes: 0,
         trashed_path: None,
         cleanup_warning: None,
+        moved_files: Vec::new(),
         affected_paths: vec![target_path],
     })
 }
@@ -225,7 +246,11 @@ pub fn delete_attachment(
     // Checked before the trash path is derived from it, so a refusal never
     // creates a trash folder for a file that is not going there.
     ensure_movable_attachment_path(vault_root, &source_path)?;
-    let trash_relative = unique_trash_attachment_relative_path(vault_root, source_relative_path)?;
+    let trash_relative = unique_trash_attachment_relative_path(
+        vault_root,
+        &normalize_attachment_relative_path(source_relative_path)?,
+        &[],
+    );
     // The trash folder is created by the move once its plan stands, so a
     // refused delete leaves none behind either (#360).
     let trash_path = vault_root.join(&trash_relative);
@@ -263,12 +288,14 @@ fn move_attachment_by_paths_with_hook(
     ensure_movable_attachment_path(vault_root, source_path)?;
     ensure_movable_attachment_path(vault_root, target_path)?;
     let mut unrewritable = Vec::new();
+    let moves = [AssetMove {
+        source: source_path.to_path_buf(),
+        destination: target_path.to_path_buf(),
+    }];
     let mut rewrites = asset_reference_rewrite_plan(
-        vault_root,
+        &AssetReach::new(vault_root, index, &moves),
         index,
-        "",
-        source_path,
-        target_path,
+        |_| false,
         &[],
         &mut unrewritable,
     );
@@ -320,6 +347,7 @@ fn move_attachment_by_paths_with_hook(
         rewritten_notes,
         trashed_path,
         cleanup_warning,
+        moved_files: moved_files(vault_root, &moves),
         affected_paths,
     })
 }

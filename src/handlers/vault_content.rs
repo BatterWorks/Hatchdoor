@@ -245,9 +245,12 @@ pub async fn vault_scoped_note_download_handler(
                 return Ok(DownloadOutcome::NotFound);
             };
             // A demo zip carries only what the asset route would serve (#342).
-            let export = build_note_export(&download.vault_root, &download.note.note, |path| {
-                download.assets.admits(path)
-            });
+            let export = build_note_export(
+                &download.vault_root,
+                &download.index,
+                &download.note.note,
+                |path| download.assets.admits(path),
+            );
             Ok(match export {
                 Ok(export) => DownloadOutcome::Export(export),
                 Err(ExportError::TooLarge) => DownloadOutcome::TooLarge,

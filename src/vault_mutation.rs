@@ -27,13 +27,13 @@ use crate::cache::SqliteCache;
 use crate::git::{WriteOrigin, WriteRecord};
 use crate::runtime_config::ConfigSnapshot;
 use crate::vault::{
-    AttachmentOutcome, ExcludeMatcher, LayerMap, NoteEntry, SectionMode, TagDelete, TagDeleteError,
-    TagRename, TagRenameError, VaultIndex, WriteError, WriteOutcome, append_note, archive_note,
-    check_attachment_import_target, check_note_content_hash, create_note, delete_attachment,
-    delete_note, delete_tag, edit_note, import_attachment_bytes, move_attachment,
-    move_or_rename_note, normalize_attachment_relative_path, normalize_note_relative_path,
-    note_exists_conflict, note_target, rename_attachment, rename_tag, replace_section, update_note,
-    update_note_frontmatter,
+    AttachmentOutcome, ExcludeMatcher, LayerMap, MovedFile, NoteEntry, SectionMode, TagDelete,
+    TagDeleteError, TagRename, TagRenameError, VaultIndex, WriteError, WriteOutcome, append_note,
+    archive_note, check_attachment_import_target, check_note_content_hash, create_note,
+    delete_attachment, delete_note, delete_tag, edit_note, import_attachment_bytes,
+    move_attachment, move_or_rename_note, normalize_attachment_relative_path,
+    normalize_note_relative_path, note_exists_conflict, note_target, rename_attachment, rename_tag,
+    replace_section, undo_delete_note, update_note, update_note_frontmatter,
 };
 use crate::vault_error::VaultOperationError;
 use crate::vault_read::VaultReadCore;
@@ -95,8 +95,8 @@ impl NoteWriteOutcome {
 pub struct WriteCapabilities {
     pub mutate_capable: bool,
     pub vault_writable: bool,
-    /// Whether this Vault's filesystem can commit a conditional write as one
-    /// atomic exchange. `Some(false)` means writes still work but through the
+    /// Whether this Vault's filesystem can commit a save as one atomic
+    /// exchange. It does not speak for moves, which lose theirs on FAT (#911). `Some(false)` means writes still work but through the
     /// weaker check-then-rename path, which an editor outside Hatchdoor can
     /// race (ADR-26).
     ///
@@ -394,6 +394,18 @@ impl<'a> VaultMutationCore<'a> {
         target.delete_note(slug, expected_content_hash).await
     }
 
+    /// Take back a delete the web app made in this Vault, named by the
+    /// `trashed_path` it returned (ADR-11, #848).
+    pub async fn undo_delete(
+        &self,
+        vault_id: VaultId,
+        trashed_path: &str,
+    ) -> Result<NoteWriteOutcome, VaultOperationError> {
+        let target = self.open(vault_id)?;
+        let _guard = target.acquire_mutation().await?;
+        target.undo_delete(trashed_path).await
+    }
+
     /// Write one attachment's already-decoded bytes into this Vault. The
     /// caller's transport owns how those bytes arrived and enforces its own
     /// limit while reading them; `max_bytes` is the authoritative check on
@@ -591,6 +603,7 @@ pub fn write_operation_error(vault_id: VaultId, error: WriteError) -> VaultOpera
         WriteError::Conflict(message) => ("write_conflict", message, true),
         WriteError::InvalidInput(message) => ("invalid_write_input", message, false),
         WriteError::HeadingNotFound(message) => ("heading_not_found", message, false),
+        WriteError::UndoUnavailable(message) => ("undo_unavailable", message, false),
         WriteError::Io(message) => {
             // The only record of an I/O write failure used to be whatever the
             // client happened to log, which is how a whole filesystem being
@@ -628,6 +641,11 @@ pub fn write_operation_error(vault_id: VaultId, error: WriteError) -> VaultOpera
 trait RecordedWrite {
     /// Absolute paths this operation created, modified, or removed.
     fn affected_paths(&self) -> &[std::path::PathBuf];
+    /// The files other than notes this operation moved, which a deleted note's
+    /// Undo has to follow (#970).
+    fn moved_files(&self) -> &[MovedFile] {
+        &[]
+    }
     /// The path to record this write against, when the outcome names a
     /// better one than the caller did — a slug is lowercased, and a create
     /// carries the `.md` the record should not. `None` falls back to what the
@@ -638,6 +656,10 @@ trait RecordedWrite {
 impl RecordedWrite for WriteOutcome {
     fn affected_paths(&self) -> &[std::path::PathBuf] {
         &self.affected_paths
+    }
+
+    fn moved_files(&self) -> &[MovedFile] {
+        &self.moved_files
     }
 
     fn written_path(&self) -> Option<&str> {
@@ -651,6 +673,10 @@ impl RecordedWrite for WriteOutcome {
 impl RecordedWrite for AttachmentOutcome {
     fn affected_paths(&self) -> &[std::path::PathBuf] {
         &self.affected_paths
+    }
+
+    fn moved_files(&self) -> &[MovedFile] {
+        &self.moved_files
     }
 
     fn written_path(&self) -> Option<&str> {
@@ -1146,15 +1172,58 @@ impl VaultMutation {
         let vault_path = self.control.vault_path().to_path_buf();
         let expected_content_hash = expected_content_hash.to_string();
         let intent_log = self.control.intent_log();
+        // Only the web app offers an Undo, so only its deletes are kept: an
+        // agent clearing out a folder must not push a person's out.
+        let recent_deletes =
+            (self.origin == WriteOrigin::web()).then(|| self.control.recent_deletes());
         let outcome = self
             .run_write("delete", slug, move || {
-                delete_note(
+                let (outcome, undo) = delete_note(
                     &vault_path,
                     &index,
                     &entry,
                     &expected_content_hash,
                     Some(&intent_log),
-                )
+                )?;
+                if let Some(recent_deletes) = recent_deletes {
+                    recent_deletes.remember(undo);
+                }
+                Ok(outcome)
+            })
+            .await?;
+        Ok(NoteWriteOutcome::resolve(&layers, outcome))
+    }
+
+    /// Put a note the web app deleted back where it was, with the assets that
+    /// went with it (ADR-11, #848). `trashed_path` only looks up what this
+    /// server remembers of the delete; it is never opened as a path.
+    pub async fn undo_delete(
+        &self,
+        trashed_path: &str,
+    ) -> Result<NoteWriteOutcome, VaultOperationError> {
+        let recent_deletes = self.control.recent_deletes();
+        let undo = recent_deletes.find(trashed_path).ok_or_else(|| {
+            write_operation_error(
+                self.vault_id,
+                WriteError::UndoUnavailable(format!(
+                    "This delete can no longer be undone: it was undone already, or the server \
+                     has restarted or deleted many notes since. If the note is not back, look \
+                     for it in the trash at '{trashed_path}.md'."
+                )),
+            )
+        })?;
+        self.reject_noise_note_write(undo.relative_path())?;
+        let index = self.authoritative_index().await?;
+        let layers = index.layers.clone();
+        let vault_path = self.control.vault_path().to_path_buf();
+        let intent_log = self.control.intent_log();
+        let addressed = undo.relative_path().to_string();
+        let outcome = self
+            .run_write("undo delete", &addressed, move || {
+                let (outcome, undone) =
+                    undo_delete_note(&vault_path, &index, &undo, Some(&intent_log))?;
+                recent_deletes.mark_undone(undo.trashed_path(), undone);
+                Ok(outcome)
             })
             .await?;
         Ok(NoteWriteOutcome::resolve(&layers, outcome))
@@ -1670,6 +1739,7 @@ impl VaultMutation {
         let control = self.control.clone();
         let outcome = offload(move || {
             let outcome = op()?;
+            control.recent_deletes().follow_moves(outcome.moved_files());
             control.mark_snapshot_behind_write();
             Ok(outcome)
         })
@@ -1922,6 +1992,19 @@ mod tests {
 
         fn exists(&self, relative_path: &str) -> bool {
             self.vault_path.join(relative_path).exists()
+        }
+
+        /// What the Vault's own folder holds, dot-files included, sorted.
+        fn root_names(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(&self.vault_path)
+                .expect("read vault directory")
+                .map(|entry| {
+                    let name = entry.expect("vault entry").file_name();
+                    name.to_string_lossy().into_owned()
+                })
+                .collect();
+            names.sort();
+            names
         }
 
         /// Runs `probe` with this Vault's directory made read-only, restoring
@@ -2189,6 +2272,43 @@ mod tests {
         assert!(workspace.exists("90-archive/Home.md"));
     }
 
+    /// Undo has to find a picture wherever a later write took it, so every
+    /// write that moves one tells the deletes it is remembered by (#970).
+    #[tokio::test]
+    async fn undo_follows_a_picture_that_a_later_write_moved() {
+        let workspace = workspace(Fixture::new(&[
+            ("a/A.md", "![[pic.png]]\n"),
+            ("b/B.md", "![[pic.png]]\n"),
+            ("a/pic.png", "bytes"),
+        ]));
+        let (core, vault) = (workspace.core(), workspace.vault_id);
+        let delete = async |slug: &str, path: &str| {
+            core.delete_note(vault, slug, &hash(&workspace.read(path)))
+                .await
+                .expect("delete")
+                .trashed_path
+                .expect("trashed path")
+        };
+
+        let b = delete("b", "b/B.md").await;
+        let a = delete("a", "a/A.md").await;
+        core.undo_delete(vault, &a).await.expect("undo A");
+        core.move_note(vault, "a", "e", &hash(&workspace.read("a/A.md")))
+            .await
+            .expect("move A and its picture");
+        core.move_attachment(vault, "e/pic.png", "c/new.png")
+            .await
+            .expect("move the picture");
+        core.rename_attachment(vault, "c/new.png", "newer.png")
+            .await
+            .expect("rename the picture");
+        let undone = core.undo_delete(vault, &b).await.expect("undo B");
+
+        assert!(undone.quality_warnings.is_empty());
+        assert_eq!(workspace.read("e/A.md"), "![[newer.png]]\n");
+        assert_eq!(workspace.read("b/B.md"), "![[newer.png]]\n");
+    }
+
     #[tokio::test]
     async fn mutations_refuse_a_disabled_vault() {
         let workspace = workspace(Fixture::new(&[("Home.md", "# Home\n")]).disabled());
@@ -2357,6 +2477,203 @@ mod tests {
 
         assert_code(&error, "invalid_write_input");
         assert!(!workspace.vault_path.join("../escape.md").exists());
+    }
+
+    /// #878: the file system's own refusal reached the web app as "Internal
+    /// server error". The folder a refused note would have gone into is not
+    /// made either.
+    #[tokio::test]
+    async fn a_name_too_long_for_the_file_system_is_refused_and_writes_nothing() {
+        let workspace = workspace(Fixture::new(&[("Home.md", "# Home\n")]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+        let current = hash("# Home\n");
+        let long = "x".repeat(300);
+        let long_note = "The note name 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…' is too long. \
+                         Choose a shorter one.";
+        let long_folder = "The folder name 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…' is too long. \
+                           Choose a shorter one.";
+
+        let refusals = [
+            (
+                core.create_note(vault_id, &long, "# Long\n", false).await,
+                long_note,
+            ),
+            (
+                core.create_note(vault_id, &format!("New/{long}"), "# Long\n", false)
+                    .await,
+                long_note,
+            ),
+            (
+                core.create_note(vault_id, &format!("New/{long}/Note"), "# Long\n", false)
+                    .await,
+                long_folder,
+            ),
+            (
+                core.rename_note(vault_id, "home", &long, &current).await,
+                long_note,
+            ),
+            (
+                core.move_note(vault_id, "home", &format!("New/{long}"), &current)
+                    .await,
+                long_folder,
+            ),
+            (
+                core.move_rename_note(vault_id, "home", &format!("New/{long}"), &current)
+                    .await,
+                long_note,
+            ),
+        ];
+
+        for (outcome, sentence) in refusals {
+            let error = outcome.expect_err("a name this long must be refused");
+            assert_code(&error, "invalid_write_input");
+            assert_eq!(error.message, sentence);
+            assert!(!error.retryable);
+        }
+        assert_eq!(workspace.root_names(), ["Home.md"]);
+        assert_eq!(workspace.read("Home.md"), "# Home\n");
+    }
+
+    /// #878: Linux allows a file name 255 bytes, and a save's temporary file,
+    /// named after the note, went over that long before the note did.
+    #[tokio::test]
+    async fn a_name_the_file_system_just_accepts_can_be_created_edited_and_renamed() {
+        // Two bytes a letter, so a cut in the middle of one would show.
+        let longest = "\u{e9}".repeat(126);
+        let file = format!("{longest}.md");
+        assert_eq!(file.len(), 255);
+        let workspace = workspace(Fixture::new(&[("Home.md", "# Home\n")]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+
+        let created = core
+            .create_note(vault_id, &longest, "# Long\n", false)
+            .await
+            .expect("create");
+        let slug = created.slug.expect("slug");
+        core.append_to_note(vault_id, &slug, "more\n", &hash("# Long\n"))
+            .await
+            .expect("append");
+        assert_eq!(workspace.read(&file), "# Long\nmore\n");
+        assert_eq!(workspace.root_names(), ["Home.md", file.as_str()]);
+
+        core.move_rename_note(
+            vault_id,
+            "home",
+            &format!("Projects/{longest}"),
+            &hash("# Home\n"),
+        )
+        .await
+        .expect("move and rename");
+        assert_eq!(workspace.read(&format!("Projects/{file}")), "# Home\n");
+    }
+
+    #[tokio::test]
+    async fn a_name_one_byte_over_the_limit_is_refused_and_makes_no_folder() {
+        let over = format!("{}x", "\u{e9}".repeat(126));
+        assert_eq!(format!("{over}.md").len(), 256);
+        let workspace = workspace(Fixture::new(&[]));
+        let error = workspace
+            .core()
+            .create_note(
+                workspace.vault_id,
+                &format!("New/{over}"),
+                "# Long\n",
+                false,
+            )
+            .await
+            .expect_err("one byte over must be refused");
+        assert_code(&error, "invalid_write_input");
+        assert!(workspace.root_names().is_empty());
+    }
+
+    /// Linux takes a path of 4,095 bytes. The folder is there already in the
+    /// first case, so only the name is new, and it is not what is too long.
+    #[tokio::test]
+    async fn a_path_too_long_as_a_whole_is_not_blamed_on_a_name() {
+        let workspace = workspace(Fixture::new(&[]));
+        let mut deep = String::new();
+        while workspace.vault_path.as_os_str().len() + deep.len() < 4085 {
+            let room = 4085 - workspace.vault_path.as_os_str().len() - deep.len();
+            deep.push('/');
+            deep.push_str(&"d".repeat(room.clamp(2, 200) - 1));
+        }
+        let deep = deep.trim_start_matches('/');
+        std::fs::create_dir_all(workspace.vault_path.join(deep)).expect("deep folder");
+        let missing = vec!["m".repeat(200); 21].join("/");
+
+        for folder in [deep, missing.as_str()] {
+            let error = workspace
+                .core()
+                .create_note(
+                    workspace.vault_id,
+                    &format!("{folder}/Meeting notes"),
+                    "# Deep\n",
+                    false,
+                )
+                .await
+                .expect_err("a path this long must be refused");
+            assert_code(&error, "invalid_write_input");
+            assert_eq!(
+                error.message,
+                "The note's folders and name are too long together. \
+                 Choose a shorter name, or a folder that is less deep."
+            );
+        }
+        // Only the folder made above, and none of the missing ones.
+        assert_eq!(workspace.root_names(), [deep.split('/').next().unwrap()]);
+    }
+
+    #[tokio::test]
+    async fn an_attachment_with_the_longest_name_can_be_deleted_twice() {
+        let longest = format!("{}.png", "x".repeat(251));
+        let workspace = workspace(Fixture::new(&[]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+
+        let mut trashed = Vec::new();
+        for bytes in [b"first".to_vec(), b"second".to_vec()] {
+            core.import_attachment(vault_id, &longest, bytes, 1024, false)
+                .await
+                .expect("import");
+            let deleted = core
+                .delete_attachment(vault_id, &longest)
+                .await
+                .expect("delete");
+            trashed.push(deleted.trashed_path.expect("trashed path"));
+        }
+
+        assert_eq!(workspace.read(&trashed[0]), "first");
+        assert_eq!(workspace.read(&trashed[1]), "second");
+        assert!(trashed[1].ends_with("-2.png"), "{}", trashed[1]);
+    }
+
+    /// The second delete adds a number to the name in the trash, which has to
+    /// fit there too.
+    #[tokio::test]
+    async fn a_note_with_the_longest_name_can_be_deleted_twice() {
+        let longest = "\u{e9}".repeat(126);
+        let workspace = workspace(Fixture::new(&[]));
+        let core = workspace.core();
+        let vault_id = workspace.vault_id;
+
+        let mut trashed = Vec::new();
+        for content in ["first\n", "second\n"] {
+            let created = core
+                .create_note(vault_id, &longest, content, false)
+                .await
+                .expect("create");
+            let deleted = core
+                .delete_note(vault_id, &created.slug.expect("slug"), &hash(content))
+                .await
+                .expect("delete");
+            trashed.push(deleted.trashed_path.expect("trashed path"));
+        }
+
+        assert_eq!(workspace.read(&format!("{}.md", trashed[0])), "first\n");
+        assert_eq!(workspace.read(&format!("{}.md", trashed[1])), "second\n");
+        assert!(trashed[1].ends_with("-2"), "{}", trashed[1]);
     }
 
     #[tokio::test]
@@ -2910,6 +3227,170 @@ mod tests {
         assert!(outcome.trashed_path.is_some());
         assert_eq!(outcome.layer, None);
         assert!(!workspace.exists("Home.md"));
+    }
+
+    impl Workspace {
+        /// Delete a note as the web app does and return its `trashed_path`.
+        async fn web_delete(&self, slug: &str, content: &str) -> String {
+            self.core()
+                .delete_note(self.vault_id, slug, &hash(content))
+                .await
+                .expect("delete")
+                .trashed_path
+                .expect("trashed path")
+        }
+    }
+
+    #[tokio::test]
+    async fn undo_delete_restores_the_note_once_as_a_write_of_its_own() {
+        let workspace = workspace(Fixture::new(&[
+            ("wiki/.hatchdoor-layer", "wiki\n"),
+            ("wiki/Plan.md", "# Plan\n"),
+            ("Home.md", "[[Plan]]\n"),
+        ]));
+        let trashed = workspace.web_delete("plan", "# Plan\n").await;
+        assert_eq!(workspace.read("Home.md"), "[[Plan]]\n");
+        let deleted = workspace.pending_writes();
+        assert_eq!(deleted.len(), 1);
+
+        let outcome = workspace
+            .core()
+            .undo_delete(workspace.vault_id, &trashed)
+            .await
+            .expect("undo");
+
+        assert_eq!(workspace.read("wiki/Plan.md"), "# Plan\n");
+        assert_eq!(outcome.slug.as_deref(), Some("plan"));
+        assert_eq!(outcome.relative_path.as_deref(), Some("wiki/Plan"));
+        assert_eq!(outcome.layer.as_deref(), Some("wiki"));
+        let batch = workspace.pending_writes();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].op, "undo delete");
+        assert_eq!(batch[0].target, "wiki/Plan");
+        assert_eq!(batch[0].origin, crate::git::WriteOrigin::web());
+
+        let again = workspace
+            .core()
+            .undo_delete(workspace.vault_id, &trashed)
+            .await
+            .expect_err("already undone");
+        assert_code(&again, "undo_unavailable");
+        assert!(!again.retryable);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_undo_can_be_tried_again_once_the_old_path_is_free() {
+        let workspace = workspace(Fixture::new(&[("Home.md", "# Home\n")]));
+        let trashed = workspace.web_delete("home", "# Home\n").await;
+        std::fs::write(workspace.vault_path.join("Home.md"), "taken\n").expect("occupy");
+
+        let blocked = workspace
+            .core()
+            .undo_delete(workspace.vault_id, &trashed)
+            .await
+            .expect_err("the old path is taken");
+        assert_code(&blocked, "write_conflict");
+        assert!(blocked.message.contains("'Home.md'"), "{blocked:?}");
+        assert!(
+            blocked.message.contains("'.hatchdoor-trash/Home.md'"),
+            "{blocked:?}"
+        );
+        assert_eq!(workspace.read("Home.md"), "taken\n");
+
+        std::fs::remove_file(workspace.vault_path.join("Home.md")).expect("make room");
+        workspace
+            .core()
+            .undo_delete(workspace.vault_id, &trashed)
+            .await
+            .expect("undo");
+        assert_eq!(workspace.read("Home.md"), "# Home\n");
+    }
+
+    /// The path a caller sends is only looked up, so nothing it can spell
+    /// moves a file this server did not trash for the web app.
+    #[tokio::test]
+    async fn undo_delete_takes_only_what_the_web_app_deleted_on_this_server() {
+        let workspace = workspace(Fixture::new(&[
+            ("Home.md", "# Home\n"),
+            (".hatchdoor-trash/Old.md", "from before a restart\n"),
+        ]));
+        let by_agent = workspace
+            .summarized("clean up")
+            .delete_note("home", &hash("# Home\n"))
+            .await
+            .expect("an agent's delete")
+            .trashed_path
+            .expect("trashed path");
+
+        for asked in [
+            by_agent.as_str(),
+            ".hatchdoor-trash/Old",
+            "../outside",
+            "/etc/passwd",
+            "",
+        ] {
+            let error = workspace
+                .core()
+                .undo_delete(workspace.vault_id, asked)
+                .await
+                .expect_err(asked);
+            assert_code(&error, "undo_unavailable");
+            assert!(
+                error.message.contains(&format!("'{asked}.md'")),
+                "{error:?}"
+            );
+        }
+        assert!(workspace.exists(".hatchdoor-trash/Home.md"));
+        assert!(workspace.exists(".hatchdoor-trash/Old.md"));
+        assert!(!workspace.exists("Home.md"));
+    }
+
+    #[tokio::test]
+    async fn only_the_latest_twenty_deletes_can_be_undone() {
+        let names: Vec<String> = (0..21).map(|number| format!("n{number}")).collect();
+        let files: Vec<(String, &str)> = names
+            .iter()
+            .map(|name| (format!("{name}.md"), "body\n"))
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, c)| (p.as_str(), *c)).collect();
+        let workspace = workspace(Fixture::new(&files));
+        let mut trashed = Vec::new();
+        for name in &names {
+            trashed.push(workspace.web_delete(name, "body\n").await);
+        }
+
+        let error = workspace
+            .core()
+            .undo_delete(workspace.vault_id, &trashed[0])
+            .await
+            .expect_err("the oldest is forgotten");
+        assert_code(&error, "undo_unavailable");
+        for path in &trashed[1..] {
+            workspace
+                .core()
+                .undo_delete(workspace.vault_id, path)
+                .await
+                .expect("still remembered");
+        }
+    }
+
+    /// Emptying the trash by hand frees a name the next delete takes again.
+    #[tokio::test]
+    async fn an_undo_names_the_latest_delete_that_used_a_place_in_the_trash() {
+        let workspace = workspace(Fixture::new(&[("Home.md", "first\n")]));
+        let first = workspace.web_delete("home", "first\n").await;
+        std::fs::remove_dir_all(workspace.vault_path.join(".hatchdoor-trash")).expect("empty");
+        std::fs::write(workspace.vault_path.join("Home.md"), "second\n").expect("new note");
+        let second = workspace.web_delete("home", "second\n").await;
+        assert_eq!(first, second);
+
+        workspace
+            .core()
+            .undo_delete(workspace.vault_id, &second)
+            .await
+            .expect("undo");
+
+        assert_eq!(workspace.read("Home.md"), "second\n");
     }
 
     #[tokio::test]

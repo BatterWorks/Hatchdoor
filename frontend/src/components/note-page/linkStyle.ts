@@ -22,14 +22,19 @@ export function linkStyleOf(vault: VaultSummary | undefined): VaultLinkStyle {
 
 /**
  * A path made safe for a Markdown link destination, encoding only what would
- * break the link: whitespace and control characters, `%`, `#`, brackets and
- * parentheses. Mirrors `encode_link_path` in `src/vault/markdown_links.rs`,
- * which the rename rewriter writes with, so both write the same bytes.
+ * break the link: whitespace and control characters, `%`, `#`, `?`, brackets
+ * and parentheses, the `|` that ends a table cell, and the colon of a path
+ * such as `Re: x/a.md`, which reads as an address otherwise. Mirrors
+ * `encode_link_path` in `src/vault/markdown_links.rs`, which the rename
+ * rewriter writes with, so both write the same bytes.
  */
 export function encodeLinkPath(path: string): string {
   let out = "";
+  const breaksTheLink = /^[a-z][a-z0-9+.-]*:/i.test(path)
+    ? /[\s\p{Cc}%#?|<>[\]():]/u
+    : /[\s\p{Cc}%#?|<>[\]()]/u;
   for (const char of path) {
-    if (/[\s\p{Cc}%#[\]()]/u.test(char)) {
+    if (breaksTheLink.test(char)) {
       for (const byte of new TextEncoder().encode(char)) {
         out += `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
       }
@@ -40,9 +45,17 @@ export function encodeLinkPath(path: string): string {
   return out;
 }
 
-/** Link text that cannot end the link early or open a code span. */
+/** Link text that cannot end the link or its table cell early, open a code
+ * span or make the link a footnote. */
 export function escapeLinkText(text: string): string {
-  return text.replace(/[\\[\]`]/g, "\\$&");
+  return text.replace(/[\\[\]`|^]/g, "\\$&");
+}
+
+/** Whether a wikilink can hold `name`: none of the characters that end or break
+ * one (#982). Mirrors `breaks_a_note_wikilink` in
+ * `src/vault/write/rewrites.rs`. */
+export function fitsWikilink(name: string): boolean {
+  return !/[#^|[\]\p{Cc}]/u.test(name);
 }
 
 function folderOf(path: string): string[] {
@@ -138,7 +151,8 @@ export function noteCandidateResolves(
 /**
  * The text autocomplete inserts for the note titled `title` at `targetPath`
  * (Vault-relative, `.md` included), linked from the note at `fromNotePath`.
- * `vaultNotePaths` is every note in the Vault, for the `shortest` path form.
+ * `vaultNotePaths` is every note in the Vault, for the `shortest` path form. A
+ * title no wikilink can hold gets a Markdown link in a wikilink Vault too.
  */
 export function noteLinkText(
   linkStyle: VaultLinkStyle,
@@ -147,7 +161,7 @@ export function noteLinkText(
   fromNotePath: string,
   vaultNotePaths: string[],
 ): string {
-  if (linkStyle.style === "wikilink") {
+  if (linkStyle.style === "wikilink" && fitsWikilink(title)) {
     return `[[${title}]]`;
   }
   const path = markdownLinkPath(

@@ -464,6 +464,7 @@ fn write_error_message(error: &WriteError) -> &str {
         WriteError::Conflict(message)
         | WriteError::InvalidInput(message)
         | WriteError::HeadingNotFound(message)
+        | WriteError::UndoUnavailable(message)
         | WriteError::Io(message) => message,
         WriteError::LinkRewriteUnsupported(_) => "a linking note cannot be rewritten",
     }

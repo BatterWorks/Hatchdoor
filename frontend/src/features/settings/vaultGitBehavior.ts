@@ -128,20 +128,31 @@ export function buildSourceForBehavior(
 /** The three identity-bearing fields the plaque's affordance opens into
  * fields, applied to whichever source `buildSourceForBehavior` produced.
  * `repository_path` (an existing-Git Vault's own folder) is never edited
- * here — it is the identity fact the plaque states, not a choice. */
+ * here — it is the identity fact the plaque states, not a choice.
+ * `pollMinutes` is `null` for an interval nobody edited: `base` keeps its own
+ * seconds, which the API allows to be more than this page can show (#880). */
 export function withIdentityFields(
   base: VaultSource,
   fields: {
     repositoryUrl: string;
     branch: string;
     subdirectory: string;
-    pollMinutes: number;
+    pollMinutes: number | null;
   },
 ): VaultSource {
   if (base.type === "local") return base;
   const branch = fields.branch.trim() || undefined;
   const vault_subdirectory = fields.subdirectory.trim() || undefined;
-  const poll_interval_secs = clampPollMinutes(String(fields.pollMinutes)) * 60;
+  // The floor only moves an interval saved under Local history, the one
+  // behaviour the registry holds to no minimum. The ceiling only moves one
+  // JavaScript cannot hold exactly, which the server could refuse.
+  const poll_interval_secs =
+    fields.pollMinutes === null
+      ? Math.min(
+          Number.MAX_SAFE_INTEGER,
+          Math.max(MIN_POLL_MINUTES * 60, base.poll_interval_secs),
+        )
+      : clampPollMinutes(String(fields.pollMinutes)) * 60;
   if (base.type === "managed_git") {
     return {
       ...base,
@@ -161,9 +172,22 @@ export function withIdentityFields(
   };
 }
 
+/** A folder within the repository the way the registry stores it
+ * (`normalize_relative_subdirectory`): no doubled or trailing slash. A path it
+ * refuses, one that starts with `/` or `./`, is left alone for it to refuse. */
+export function normalizeSubdirectory(raw: string): string {
+  const path = raw.trim();
+  if (/^\.?(\/|$)/.test(path)) return path;
+  return path
+    .split("/")
+    .filter((part) => part !== "" && part !== ".")
+    .join("/");
+}
+
 /** The fields `src/vault_registry.rs`'s `same_source_identity` compares —
- * everything but `mode` and `poll_interval_secs`. Two sources with the same
- * identity never need the Vault paused or a confirmation to move between. */
+ * everything but `mode` and `poll_interval_secs`, with the folder as it is
+ * stored. Two sources with the same identity never need the Vault paused or a
+ * confirmation to move between. */
 function sourceIdentity(source: VaultSource): readonly unknown[] {
   if (source.type === "local") return ["local", source.path];
   if (source.type === "existing_git")
@@ -172,13 +196,13 @@ function sourceIdentity(source: VaultSource): readonly unknown[] {
       source.repository_path,
       source.repository_url ?? null,
       source.branch ?? null,
-      source.vault_subdirectory ?? null,
+      normalizeSubdirectory(source.vault_subdirectory ?? "") || null,
     ];
   return [
     "managed_git",
     source.repository_url,
     source.branch ?? null,
-    source.vault_subdirectory ?? null,
+    normalizeSubdirectory(source.vault_subdirectory ?? "") || null,
   ];
 }
 
@@ -251,6 +275,22 @@ const UNSUPPORTED_FILE_NAMES = {
   files: true,
   sentence: () =>
     "Hatchdoor committed everything else, but left out the files below because their names are not valid UTF-8 text. They are still on disk. Rename them, then press Try again.",
+};
+
+/** Issue #969: committed around, like the ones above. */
+const UNREADABLE_FILES = {
+  label: "cannot open files",
+  tier: "warn" as const,
+  files: true,
+  sentence: () =>
+    "Hatchdoor committed everything else, but it is not allowed to open the files or folders below, or the disk failed. It left them as they were last committed, and deleted nothing. Let it read them again, then press Try again.",
+};
+const NESTED_REPOSITORY = {
+  label: "repository inside the Vault",
+  tier: "warn" as const,
+  files: true,
+  sentence: () =>
+    "Hatchdoor committed everything else, but left out the folders below because Git treats each one as a repository of its own. Their files are still on disk. Move them out of this Vault, or make them ordinary folders, then press Try again.",
 };
 
 /** Issue #121's nine failures, verbatim from its resolution: "the
@@ -366,8 +406,22 @@ const GIT_FAILURE_COPY: Record<
     sentence: () =>
       "This Vault's remote has no branch with the name set above, so nothing was downloaded. Nothing was lost. Correct the branch name, or create the branch on your Git host, then press Try again.",
   },
+  // Issues #863 and #890. One code covers a file left out of a commit, one
+  // the checkout holds and one only the remote holds. The list of files does
+  // not say which it is, and a restart drops it, so the sentence covers all.
+  managed_git_file_too_large: {
+    label: "file too large",
+    tier: "error",
+    files: true,
+    sentence: () =>
+      "This sync met a file of 2 GiB or more, which Hatchdoor cannot sync. Nothing was lost. If you added or changed it in this Vault, Hatchdoor left it out and committed the rest: move it out of the repository or make it smaller. If a commit already holds it at that size, pull and push in the checkout with Git itself. If only the remote holds it, take it out of the repository's history. Then press Try again.",
+  },
   managed_git_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
   existing_git_local_history_unsupported_file_names: UNSUPPORTED_FILE_NAMES,
+  managed_git_unreadable_files: UNREADABLE_FILES,
+  existing_git_local_history_unreadable_files: UNREADABLE_FILES,
+  managed_git_nested_repository: NESTED_REPOSITORY,
+  existing_git_local_history_nested_repository: NESTED_REPOSITORY,
   // Issue #678. The Vault's own `.git` is gone; Hatchdoor no longer falls
   // back to a repository that happens to enclose the folder.
   existing_git_local_history_repository_missing: {
@@ -458,6 +512,8 @@ const RECOVERY_FAILURE_COPY: Record<
     "The remote rejected this Vault's sign-in, so nothing was published. Check the token under Sign-in.",
   managed_git_remote_unreachable: () =>
     "Hatchdoor could not reach the remote, so nothing was published. Try again in a moment.",
+  managed_git_file_too_large: () =>
+    "The branch would carry a file of 2 GiB or more, which Hatchdoor cannot read, so nothing was published. Push it from the checkout with Git itself.",
   capability_unavailable: () =>
     "This Vault's sync was no longer stopped on a conflict, so there was nothing to publish.",
 };

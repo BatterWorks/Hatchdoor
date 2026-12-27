@@ -309,16 +309,16 @@ version you are running.
 The image is published on [Docker Hub](https://hub.docker.com/r/battermanz/hatchdoor):
 
 ```text
-battermanz/hatchdoor:latest          # also version tags, e.g. 2.11.0
+battermanz/hatchdoor:latest          # also version tags, e.g. 2.12.0
 ```
 
 The runtime image is **distroless and rootless**. It is built on
 `gcr.io/distroless/cc-debian13:nonroot`, ships no shell or package manager, and
 runs as an unprivileged `nonroot` user. Hatchdoor also runs unchanged under
 Podman (rootless included), from the same image and tags; swap `docker` /
-`docker compose` for `podman` / `podman compose`. The older `podman-latest` and
-`podman-<version>` tags name the same image and will soon stop receiving new
-versions.
+`docker compose` for `podman` / `podman compose`. The old `podman-latest` and
+`podman-<version>` tags stopped at 2.11.0 and get no new versions: drop the
+`podman-` prefix from an `image:` line that still has it.
 
 Docker Compose mounts:
 
@@ -349,6 +349,8 @@ truth.
 - Hatchdoor scans `.md` files under the vault while excluding built-in and
   configured noise paths (including `.hatchdoor-trash`).
 - Delete actions move notes, and the assets kept inside their own folder, into `.hatchdoor-trash`.
+  Links to a deleted note stay as written. In the web app, Undo brings the note back
+  until you dismiss the notice or Hatchdoor restarts.
 - Archive actions move notes under `HATCHDOOR_ARCHIVE_PREFIX`.
 - Browser write actions are available only when the vault is writable.
 - MCP is disabled by default.
@@ -445,6 +447,10 @@ history, Pull-only, or Two-way on that Vault's Settings page. Merge conflicts
 are always kept for human resolution; Hatchdoor never force-checks out over
 uncommitted manual vault edits.
 
+Git sync has a limit of 2 GiB per file. A Two-way Vault leaves new or changed
+files that large on disk and syncs the rest. A fresh download can fail even
+if you deleted the file later, because Git downloads the history too.
+
 See [How to set up a Git-backed
 Vault](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0bcb3def/n/how-to-set-up-a-git-backed-vault)
 for setup, and
@@ -460,7 +466,8 @@ both down cleanly, and `just --list` shows the rest (`dev-status`,
 `dev-clean`, `prod-check`). See the `justfile` for what each recipe does. Build
 artifacts are shared through the primary checkout across linked worktrees;
 explicit `CARGO_TARGET_DIR`, `CARGO_HOME`, and `HATCHDOOR_TMPDIR` values can
-override the portable defaults.
+override the portable defaults. In a build folder outside the checkout, which
+other projects may share, `just dev-clean` removes only Hatchdoor's own output.
 
 Otherwise, build the frontend once:
 
@@ -483,7 +490,8 @@ when your copy is older.
 
 By default, local source runs bind to `127.0.0.1:42824` and start with no
 Vaults. Add one in Settings, or with `POST /api/v1/vaults`. For a ready-made
-set of development Vaults, use `just dev-start` instead (see `AGENTS.md`).
+set of development Vaults, use `just dev-start` instead (see `AGENTS.md`); its
+backend listens on `127.0.0.1:24824`.
 
 For frontend dev mode:
 

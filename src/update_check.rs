@@ -12,7 +12,7 @@
 //! without a restart. A demo instance never starts the task at all.
 //!
 //! The request itself sits behind [`FetchLatest`], so tests replace it and
-//! never reach the network.
+//! never contact GitHub.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -293,11 +293,16 @@ struct GithubRelease {
 /// The real request: one `GET` to GitHub's latest-release API with the
 /// `Hatchdoor` user-agent and nothing else of the instance's.
 pub fn github_latest_release() -> FetchLatest {
-    Arc::new(|| {
+    latest_release_at(LATEST_RELEASE_URL)
+}
+
+pub(crate) fn latest_release_at(url: &'static str) -> FetchLatest {
+    Arc::new(move || {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .tls_config(
                 ureq::tls::TlsConfig::builder()
                     .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
                     .build(),
             )
             .timeout_global(Some(REQUEST_TIMEOUT))
@@ -305,7 +310,7 @@ pub fn github_latest_release() -> FetchLatest {
             .build()
             .into();
         let mut response = agent
-            .get(LATEST_RELEASE_URL)
+            .get(url)
             .header("Accept", "application/vnd.github+json")
             .call()
             .map_err(|error| error.to_string())?;

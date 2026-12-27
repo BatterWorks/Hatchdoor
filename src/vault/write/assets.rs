@@ -1,18 +1,28 @@
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use crate::cache::parse::{content_hash, for_non_code_line, parse_fence_marker};
-use crate::vault::markdown_links::percent_decode;
+use crate::cache::parse::content_hash;
+use crate::vault::markdown_links::{
+    DefinedLabels, DestinationSyntax, FileDestination, decode_destination, encode_link_path,
+    encode_property_link_path, file_destinations, note_dir, percent_decode,
+};
 use crate::vault::paths::split_wikilink_asset_body;
 use crate::vault::types::{NoteEntry, VaultIndex};
+use crate::vault::wikilinks::{WrittenWikilink, wikilinks};
 
-use super::fs_ops::read_existing_note;
+use super::asset_reach::AssetReach;
+use super::fs_ops::{bounded_vault_path, read_existing_note};
 use super::paths::{
-    ensure_existing_path_inside_root, is_markdown_path, is_trashed_path, relative_link_target,
+    ensure_existing_path_inside_root, is_markdown_path, is_trashed_path,
     resolve_reference_inside_root, same_existing_path, unique_trash_attachment_relative_path,
     vault_relative_dir,
 };
-use super::rewrites::{RewriteBase, non_utf8_note, planned_base, rewrite_base_or_read};
+use super::rewrites::{
+    LinkPlace, RewriteBase, alias_from_suffix, markdown_link, needs_space_before, non_utf8_note,
+    planned_base, rewrite_base_or_read,
+};
 use super::types::{AssetMove, TextRewrite, UnrewritableNote, WriteError};
 
 /// Plan which assets travel with a moving note and every reference rewrite
@@ -28,7 +38,7 @@ pub(super) fn asset_move_plan(
     index: &VaultIndex,
     moved_entry: &NoteEntry,
     destination_note: &Path,
-    allow_trash_collision: bool,
+    to_trash: bool,
     baseline_rewrites: &[TextRewrite],
     unrewritable: &mut Vec<UnrewritableNote>,
 ) -> Result<(Vec<AssetMove>, Vec<TextRewrite>), WriteError> {
@@ -56,7 +66,7 @@ pub(super) fn asset_move_plan(
     // first also keeps a refusal side-effect-free, since an earlier reference
     // would otherwise have had its destination folder created by the time a
     // later one is found to point out of the Vault.
-    let mut resolved = Vec::new();
+    let mut named = Vec::new();
     let mut seen = HashSet::new();
     for relative_asset in referenced_assets(&content) {
         if !seen.insert(relative_asset.clone()) {
@@ -70,8 +80,13 @@ pub(super) fn asset_move_plan(
                 relative_asset.display()
             )));
         };
-        resolved.push((relative_asset, source_relative));
+        named.push(source_relative);
     }
+    // Every other form the app shows a file in only adds to those (#905).
+    named.extend(
+        AssetReach::new(vault_root, index, &[])
+            .files_named_in(&content, note_dir(&moved_entry.relative_path)),
+    );
 
     // A root note's own folder is the whole Vault, so the folder rule alone
     // would send every asset it references along with it, including ones
@@ -81,11 +96,13 @@ pub(super) fn asset_move_plan(
         AssetsUsedElsewhere::collect(vault_root, index, &moved_entry.slug, baseline_rewrites)
     });
 
-    let mut moves = Vec::new();
-    let mut rewrites = Vec::new();
-    let mut stationary: HashMap<PathBuf, String> = HashMap::new();
-    for (relative_asset, source_relative) in resolved {
+    let mut moves: Vec<AssetMove> = Vec::new();
+    for source_relative in named {
         let source_asset = vault_root.join(&source_relative);
+        // One file is one move, however many ways the note spells it (#873).
+        if moves.iter().any(|asset| asset.source == source_asset) {
+            continue;
+        }
         if !source_asset.exists() || !source_asset.is_file() {
             continue;
         }
@@ -96,7 +113,7 @@ pub(super) fn asset_move_plan(
         // An asset travels with the note only when it already lives inside the
         // note's own folder. One kept elsewhere - the shared attachments folder
         // of the usual Obsidian layout - stays put, and the moving note's own
-        // reference is repointed at it from the destination instead. Scattering
+        // reference follows it from the destination instead. Scattering
         // such a folder across the Vault on an ordinary note move was the
         // decided-against behaviour in #225.
         let used_by_another_note = used_elsewhere
@@ -108,20 +125,19 @@ pub(super) fn asset_move_plan(
             source_relative.strip_prefix(&own_folder_prefix)
         };
         let Some(own_folder_relative) = own_folder_relative else {
-            if let Some(target) = relative_link_target(vault_root, destination_note, &source_asset)
-            {
-                stationary.insert(relative_asset, target);
-            }
             continue;
         };
-        let destination_asset = if allow_trash_collision {
-            // Trashing a note: the destination lives under .hatchdoor-trash and
-            // may already hold an asset of the same relative path from an earlier
-            // delete. Relocate to a unique name rather than failing the delete.
+        let destination_asset = if to_trash {
+            // Trashing a note: the asset keeps its path under .hatchdoor-trash,
+            // as the note does, so the trashed copy still shows it and both can
+            // be carried back by hand (#873). The trash may already hold that
+            // name from an earlier delete. Relocate to a unique name rather
+            // than failing the delete.
             vault_root.join(unique_trash_attachment_relative_path(
                 vault_root,
-                own_folder_relative,
-            )?)
+                &source_relative,
+                &moves,
+            ))
         } else {
             destination_dir.join(own_folder_relative)
         };
@@ -137,86 +153,90 @@ pub(super) fn asset_move_plan(
         if same_existing_path(&source_asset, &destination_asset) {
             continue;
         }
-        if !allow_trash_collision && destination_asset.exists() {
+        if !to_trash && destination_asset.exists() {
             return Err(WriteError::Conflict(format!(
-                "Destination asset already exists: {}",
-                destination_asset.display()
+                "Destination asset already exists: '{}'",
+                bounded_vault_path(vault_root, &destination_asset)
             )));
         }
         moves.push(AssetMove {
-            source: source_asset.clone(),
-            destination: destination_asset.clone(),
+            source: source_asset,
+            destination: destination_asset,
         });
-        let mut baseline = baseline_rewrites.to_vec();
-        baseline.extend(rewrites.clone());
-        rewrites.extend(asset_reference_rewrite_plan(
-            vault_root,
-            index,
-            &moved_entry.slug,
-            &source_asset,
-            &destination_asset,
-            &baseline,
-            unrewritable,
-        ));
     }
-    // The moving note is excluded from `asset_reference_rewrite_plan` because a
-    // reference to an asset travelling with it stays valid. A reference to an
-    // asset left behind does not, so the exclusion is narrowed to exactly the
-    // travelling ones and the rest are repointed here. The rewrite is keyed to
-    // the note's destination path: by the time rewrites are applied, the note
-    // itself has already moved there.
-    if !stationary.is_empty() {
-        // The backlink planner keys the note's own self-link rewrite to that
-        // same destination path (#254), and the merge keeps only the last
-        // entry per path, so this composes onto whatever is already planned
-        // for the note instead of appending a rewrite that would discard it.
-        // The locally accumulated rewrites are consulted first, because they
-        // are applied after the baseline.
-        let planned = planned_base(destination_note, &rewrites)
-            .or_else(|| planned_base(destination_note, baseline_rewrites));
-        // No plan yet for the note: its body is the one already read above,
-        // from the source path the move will carry to `destination_note`
-        // untouched, so that read is also the on-disk original this rewrite
-        // must commit against.
-        let base = planned.unwrap_or_else(|| RewriteBase {
-            original_hash: content_hash(&content),
-            content: content.clone(),
-            utf8: true,
+
+    let reach = AssetReach::new(vault_root, index, &moves);
+    let mut rewrites = Vec::new();
+    if !moves.is_empty() {
+        rewrites = asset_reference_rewrite_plan(
+            &reach,
+            index,
+            |entry| entry.slug == moved_entry.slug,
+            baseline_rewrites,
+            unrewritable,
+        );
+    }
+    // The moving note's own references are read from the folder it leaves and
+    // have to work from the one it goes to. The rewrite is keyed to the note's
+    // destination path: by the time rewrites are applied, the note itself has
+    // already moved there. The backlink planner keys the note's own self-link
+    // rewrite to that same path (#254), and the merge keeps only the last
+    // entry per path, so this composes onto whatever is already planned for
+    // the note instead of appending a rewrite that would discard it.
+    let base = planned_base(destination_note, baseline_rewrites).unwrap_or_else(|| RewriteBase {
+        // No plan yet for the note: its body is the one already read
+        // above, from the source path the move will carry to
+        // `destination_note` untouched, so that read is also the on-disk
+        // original this rewrite must commit against.
+        original_hash: content_hash(&content),
+        content: content.clone(),
+        utf8: true,
+    });
+    let rewritten = reach.follow(
+        &base.content,
+        note_dir(&moved_entry.relative_path),
+        &vault_relative_dir(vault_root, destination_dir).unwrap_or_default(),
+    );
+    if rewritten != base.content {
+        rewrites.push(TextRewrite {
+            path: destination_note.to_path_buf(),
+            original_hash: base.original_hash,
+            content: rewritten,
         });
-        let rewritten = transform_asset_references(&base.content, |target| {
-            stationary
-                .get(target)
-                .cloned()
-                .unwrap_or_else(|| target.to_string_lossy().into_owned())
-        });
-        if rewritten != base.content {
-            rewrites.push(TextRewrite {
-                path: destination_note.to_path_buf(),
-                original_hash: base.original_hash,
-                content: rewritten,
-            });
-        }
     }
     Ok((moves, rewrites))
 }
 
-pub(super) fn referenced_assets(content: &str) -> Vec<PathBuf> {
+/// The path, from the note's own folder, that every plainly written link or
+/// embed in a note's prose names. A Markdown destination counts as written and
+/// percent-decoded.
+///
+/// It reads fewer forms than the app shows: no path from the Vault root, name
+/// alone, `<...>`, link definition or suffix such as `#page=3`. The travel plan
+/// adds those from [`AssetReach::files_named_in`].
+fn referenced_assets(content: &str) -> Vec<PathBuf> {
     let mut assets = Vec::new();
-    for_each_reference_target(content, |target| {
-        if let Some(asset) = asset_path_from_target(target) {
-            assets.push(asset);
+    for reference in written_references(content) {
+        match reference {
+            WrittenReference::Wikilink(link) => {
+                assets.extend(asset_path_from_target(
+                    split_wikilink_asset_body(link.body).0,
+                ));
+            }
+            WrittenReference::Markdown(file)
+                if file.syntax != DestinationSyntax::Definition && !file.destination.angle =>
+            {
+                let target = &content[file.destination.span];
+                assets.extend(asset_path_from_target(target));
+                let decoded = percent_decode(target);
+                if decoded != target {
+                    assets.extend(asset_path_from_target(&decoded));
+                }
+            }
+            WrittenReference::Markdown(_) => {}
         }
-    });
+    }
     assets
-}
-
-/// Every Markdown link or embed target and every wikilink target in a note's
-/// prose, as written, `|` suffixes stripped.
-fn for_each_reference_target(content: &str, mut visit: impl FnMut(&str)) {
-    for_non_code_line(content, |line| {
-        visit_markdown_targets(line, &mut visit);
-        visit_wiki_targets(line, &mut visit);
-    });
 }
 
 /// The files the Vault's other notes reference, for deciding which of a root
@@ -226,8 +246,8 @@ fn for_each_reference_target(content: &str, mut visit: impl FnMut(&str)) {
 /// note's own folder, a path from the Vault root (with or without a leading
 /// `/`), and a bare name found anywhere in the Vault. A bare name the index
 /// cannot resolve, such as a video's, counts for every file of that name, so
-/// an unresolved form errs towards leaving an asset where it is. A Markdown
-/// target counts as written and percent-decoded, and in its `<...>` form.
+/// an unresolved form errs towards leaving an asset where it is. Every reading
+/// [`visit_asset_references`] offers counts, for the same reason.
 struct AssetsUsedElsewhere {
     files: HashSet<PathBuf>,
     bare_names: HashSet<String>,
@@ -264,13 +284,10 @@ impl AssetsUsedElsewhere {
             };
             let note_dir = entry.path.parent().unwrap_or(vault_root);
             let note_dir_relative = vault_relative_dir(vault_root, note_dir).unwrap_or_default();
-            for_non_code_line(&base.content, |line| {
-                let mut visit = |target: &str| {
-                    used.record(vault_root, index, note_dir, &note_dir_relative, target);
-                };
-                visit_markdown_targets(line, &mut visit);
-                visit_angle_markdown_targets(line, &mut visit);
-                visit_wiki_targets(line, &mut visit);
+            visit_asset_references(&base.content, |reference| {
+                let target = reference.target;
+                used.record(vault_root, index, note_dir, &note_dir_relative, target);
+                false
             });
         }
         used
@@ -284,8 +301,6 @@ impl AssetsUsedElsewhere {
         note_dir_relative: &str,
         target: &str,
     ) {
-        let target = target.trim();
-        let target = target.split(['?', '#']).next().unwrap_or(target);
         let decoded = percent_decode(target);
         self.record_form(vault_root, index, note_dir, note_dir_relative, target);
         if decoded != target {
@@ -343,262 +358,302 @@ impl AssetsUsedElsewhere {
     }
 }
 
-/// Repoint every other note's reference to `source_asset` at
-/// `destination_asset`.
+/// Every rewrite the moves in `reach` ask of the notes that stay where they
+/// are, leaving out those `skip` names.
 ///
 /// A note that cannot be read is skipped. A note that is not valid UTF-8 is
-/// skipped when it holds no reference to the asset and added to
-/// `unrewritable` when it does, for the caller to refuse the operation
-/// (#360).
+/// skipped when nothing in it would change and added to `unrewritable` when
+/// something would, for the caller to refuse the operation (#360).
 pub(super) fn asset_reference_rewrite_plan(
-    vault_root: &Path,
+    reach: &AssetReach<'_>,
     index: &VaultIndex,
-    moved_slug: &str,
-    source_asset: &Path,
-    destination_asset: &Path,
+    skip: impl Fn(&NoteEntry) -> bool,
     baseline_rewrites: &[TextRewrite],
     unrewritable: &mut Vec<UnrewritableNote>,
 ) -> Vec<TextRewrite> {
     let mut rewrites = Vec::new();
     for entry in index.ordered_entries() {
-        if entry.slug == moved_slug {
+        if skip(&entry) {
             continue;
         }
         let Some(base) = rewrite_base_or_read(&entry.path, baseline_rewrites) else {
             continue;
         };
-        let content = base.content;
-        let rewritten = transform_asset_references(&content, |target| {
-            let note_dir = entry.path.parent().unwrap_or(vault_root);
-            let resolved = note_dir.join(target);
-            if !same_existing_path(&resolved, source_asset) {
-                return target.to_string_lossy().into_owned();
-            }
-            relative_link_target(vault_root, &entry.path, destination_asset)
-                .unwrap_or_else(|| target.to_string_lossy().into_owned())
-        });
-        if rewritten != content && !base.utf8 {
-            unrewritable.push(non_utf8_note(&entry.relative_path));
-        } else if rewritten != content {
+        let folder = note_dir(&entry.relative_path);
+        let rewritten = reach.follow(&base.content, folder, folder);
+        if rewritten == base.content {
+            continue;
+        }
+        if base.utf8 {
             rewrites.push(TextRewrite {
                 path: entry.path,
                 original_hash: base.original_hash,
                 content: rewritten,
             });
+        } else {
+            unrewritable.push(non_utf8_note(&entry.relative_path));
         }
     }
     rewrites
 }
 
-fn transform_asset_references<F>(content: &str, transform_target: F) -> String
-where
-    F: Fn(&Path) -> String,
-{
+/// One reading of a file reference in a note's prose.
+pub(super) struct FileReference<'a> {
+    /// The path it names in this reading, with any leading `/`.
+    pub(super) target: &'a str,
+    pub(super) syntax: ReferenceSyntax,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReferenceSyntax {
+    /// `[[file.pdf]]`.
+    Wikilink,
+    /// `![[file.png]]`.
+    Embed,
+    /// `![](file.png)`.
+    MarkdownImage,
+    /// `[text](file.pdf)`.
+    MarkdownLink,
+    /// `[label]: file.png`.
+    Definition,
+}
+
+/// What to write in place of a file reference.
+pub(super) enum NewReference {
+    /// The reference as it is, byte for byte.
+    Keep,
+    /// The same kind of link, to this path. It stays byte for byte when the
+    /// path is the target it already has.
+    Path(String),
+    /// A Markdown link to this path, whatever kind it was: a wikilink becomes
+    /// one, with its alias, or else its target, for the text.
+    Markdown(String),
+}
+
+/// `content` with each file reference in its prose replaced by what
+/// `new_target` answers for it, `None` being a file it does not know.
+///
+/// A reference is offered in one reading after another until one is known:
+/// without what follows the file name, such as `#page=3`, which is kept, and
+/// then whole, for a file with a `#` in its name. A Markdown one is offered
+/// decoded, as the app reads it, before it is offered as written. A new
+/// Markdown path is written encoded, since a plain space or parenthesis would
+/// end the link.
+pub(super) fn transform_asset_references(
+    content: &str,
+    new_target: impl Fn(&FileReference<'_>) -> Option<NewReference>,
+) -> String {
+    let labels = DefinedLabels::of(content);
     let mut out = String::with_capacity(content.len());
-    let mut fenced_marker: Option<(u8, usize)> = None;
-    for line in content.split_inclusive('\n') {
-        let (line_body, line_ending) = line
-            .strip_suffix('\n')
-            .map(|body| (body, "\n"))
-            .unwrap_or((line, ""));
-        let trimmed = line_body.trim_start();
-        if let Some((marker, min_len)) = fenced_marker {
-            if let Some((close_marker, close_len)) = parse_fence_marker(trimmed)
-                && close_marker == marker
-                && close_len >= min_len
-            {
-                fenced_marker = None;
+    let mut done = 0usize;
+    let mut last_link_end = None;
+    for reference in written_references(content) {
+        let (span, replacement) = match reference {
+            WrittenReference::Markdown(file) => {
+                let span = file.destination.span.clone();
+                (span, rewritten_destination(content, &file, &new_target))
             }
-            out.push_str(line_body);
-            out.push_str(line_ending);
-            continue;
+            WrittenReference::Wikilink(link) => {
+                let span = link.span.clone();
+                let start = span.start - usize::from(link.embed);
+                let behind_a_link = last_link_end == Some(start);
+                last_link_end = Some(span.end);
+                if span.start < done {
+                    continue;
+                }
+                let before = if link.line.start >= done {
+                    Cow::Borrowed(&content[link.line.start..start])
+                } else {
+                    let line_at = out.rfind('\n').map_or(0, |end| end + 1);
+                    Cow::Owned([&out[line_at..], &content[done..start]].concat())
+                };
+                let rewritten = rewritten_wikilink(
+                    content,
+                    &link,
+                    &before,
+                    behind_a_link,
+                    &labels,
+                    &new_target,
+                );
+                (span, rewritten)
+            }
+        };
+        // One can stand in the text or the destination of another.
+        if let Some(replacement) = replacement
+            && span.start >= done
+        {
+            out.push_str(&content[done..span.start]);
+            out.push_str(&replacement);
+            done = span.end;
         }
-        if let Some(marker) = parse_fence_marker(trimmed) {
-            fenced_marker = Some(marker);
-            out.push_str(line_body);
-            out.push_str(line_ending);
-            continue;
-        }
-        out.push_str(&transform_asset_references_in_line(
-            line_body,
-            &transform_target,
-        ));
-        out.push_str(line_ending);
     }
+    out.push_str(&content[done..]);
     out
 }
 
-fn transform_asset_references_in_line<F>(line: &str, transform_target: &F) -> String
-where
-    F: Fn(&Path) -> String,
-{
-    transform_non_inline_code_segments(line, |plain| {
-        transform_asset_references_in_plain_line(plain, transform_target)
+/// A place in a note's prose where a file can be named.
+enum WrittenReference<'a> {
+    Wikilink(WrittenWikilink<'a>),
+    Markdown(FileDestination),
+}
+
+impl WrittenReference<'_> {
+    fn start(&self) -> usize {
+        match self {
+            Self::Wikilink(link) => link.span.start,
+            Self::Markdown(file) => file.destination.span.start,
+        }
+    }
+}
+
+/// Every place in the prose of `content` where a file can be named, in order.
+fn written_references(content: &str) -> Vec<WrittenReference<'_>> {
+    let mut found: Vec<_> = file_destinations(content)
+        .into_iter()
+        .map(WrittenReference::Markdown)
+        .chain(
+            wikilinks(content)
+                .into_iter()
+                .map(WrittenReference::Wikilink),
+        )
+        .collect();
+    found.sort_by_key(WrittenReference::start);
+    found
+}
+
+/// Show `visit` each file reference in the prose of `content`, in the readings
+/// [`transform_asset_references`] offers, until it answers `true` for one: that
+/// is the reading the reference has.
+pub(super) fn visit_asset_references(content: &str, visit: impl FnMut(&FileReference<'_>) -> bool) {
+    let visit = RefCell::new(visit);
+    transform_asset_references(content, |reference| {
+        (visit.borrow_mut())(reference).then_some(NewReference::Keep)
+    });
+}
+
+/// What to write in place of the destination of `file`, or `None` when it stays.
+fn rewritten_destination(
+    content: &str,
+    file: &FileDestination,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+) -> Option<String> {
+    let syntax = match file.syntax {
+        DestinationSyntax::Link => ReferenceSyntax::MarkdownLink,
+        DestinationSyntax::Image => ReferenceSyntax::MarkdownImage,
+        DestinationSyntax::Definition => ReferenceSyntax::Definition,
+    };
+    let encode = if file.in_properties && syntax != ReferenceSyntax::Definition {
+        encode_property_link_path
+    } else {
+        encode_link_path
+    };
+    let written = &content[file.destination.span.clone()];
+    new_destination(written, syntax, new_target, |path| {
+        encode(path, file.destination.angle)
     })
 }
 
-fn transform_asset_references_in_plain_line<F>(line: &str, transform_target: &F) -> String
-where
-    F: Fn(&Path) -> String,
-{
-    let markdown_rewritten = transform_markdown_asset_references_in_line(line, transform_target);
-    transform_wiki_asset_references_in_line(&markdown_rewritten, transform_target)
-}
-
-fn transform_non_inline_code_segments<F>(line: &str, transform_plain: F) -> String
-where
-    F: Fn(&str) -> String,
-{
-    let chars: Vec<char> = line.chars().collect();
-    let mut out = String::with_capacity(line.len());
-    let mut plain = String::new();
-    let mut idx = 0usize;
-    let mut inline_marker_len = 0usize;
-    while idx < chars.len() {
-        if chars[idx] == '`' {
-            if inline_marker_len == 0 && !plain.is_empty() {
-                out.push_str(&transform_plain(&plain));
-                plain.clear();
-            }
-            let mut marker_len = 1usize;
-            while idx + marker_len < chars.len() && chars[idx + marker_len] == '`' {
-                marker_len += 1;
-            }
-            for _ in 0..marker_len {
-                out.push('`');
-            }
-            if inline_marker_len == 0 {
-                inline_marker_len = marker_len;
-            } else if marker_len == inline_marker_len {
-                inline_marker_len = 0;
-            }
-            idx += marker_len;
-            continue;
-        }
-        if inline_marker_len == 0 {
-            plain.push(chars[idx]);
-        } else {
-            out.push(chars[idx]);
-        }
-        idx += 1;
-    }
-    if !plain.is_empty() {
-        out.push_str(&transform_plain(&plain));
-    }
-    out
-}
-
-fn transform_markdown_asset_references_in_line<F>(line: &str, transform_target: &F) -> String
-where
-    F: Fn(&Path) -> String,
-{
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(start) = rest.find("](") {
-        out.push_str(&rest[..start + 2]);
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find(')') else {
-            out.push_str(rest);
-            return out;
-        };
-        let body = &rest[..end];
-        out.push_str(&transform_markdown_asset_body(body, transform_target));
-        out.push(')');
-        rest = &rest[end + 1..];
-    }
-    out.push_str(rest);
-    out
-}
-
-fn transform_markdown_asset_body<F>(body: &str, transform_target: &F) -> String
-where
-    F: Fn(&Path) -> String,
-{
-    let leading = body.len() - body.trim_start().len();
-    let trimmed_start = &body[leading..];
-    let target_len = trimmed_start
-        .find(char::is_whitespace)
-        .unwrap_or(trimmed_start.len());
-    let target = &trimmed_start[..target_len];
-    let Some(asset) = asset_path_from_target(target) else {
-        return body.to_string();
+/// What to write in place of the Markdown destination `raw`, suffix included.
+fn new_destination(
+    raw: &str,
+    syntax: ReferenceSyntax,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+    encode: impl Fn(&str) -> String,
+) -> Option<String> {
+    let (NewReference::Path(path) | NewReference::Markdown(path), suffix) =
+        changed_target(raw, syntax, new_target)?
+    else {
+        return None;
     };
-    let mut out = String::new();
-    out.push_str(&body[..leading]);
-    out.push_str(&transform_target(&asset));
-    out.push_str(&trimmed_start[target_len..]);
-    out
+    Some(format!("{}{suffix}", encode(&path)))
 }
 
-fn transform_wiki_asset_references_in_line<F>(line: &str, transform_target: &F) -> String
-where
-    F: Fn(&Path) -> String,
-{
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(start) = rest.find("[[") {
-        out.push_str(&rest[..start + 2]);
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find("]]") else {
-            out.push_str(rest);
-            return out;
-        };
-        let body = &rest[..end];
-        out.push_str(&transform_wiki_asset_body(body, transform_target));
-        out.push_str("]]");
-        rest = &rest[end + 2..];
+/// What `new_target` makes of the reference `raw`, and the suffix of `raw` to
+/// keep behind it, or `None` when it names no file or stays as it is.
+fn changed_target<'a>(
+    raw: &'a str,
+    syntax: ReferenceSyntax,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+) -> Option<(NewReference, &'a str)> {
+    let raw = raw.trim();
+    let (path, suffix) = raw.split_at(raw.find(['?', '#']).unwrap_or(raw.len()));
+    let whole = (!suffix.is_empty()).then_some((raw, ""));
+    for (written, suffix) in std::iter::once((path, suffix)).chain(whole) {
+        let decoded = matches!(
+            syntax,
+            ReferenceSyntax::MarkdownImage
+                | ReferenceSyntax::MarkdownLink
+                | ReferenceSyntax::Definition
+        )
+        .then(|| decode_destination(written));
+        for target in decoded.as_deref().into_iter().chain([written]) {
+            if names_a_file(target)
+                && let Some(new_target) = new_target(&FileReference { target, syntax })
+            {
+                let stays = match &new_target {
+                    NewReference::Keep => true,
+                    NewReference::Path(path) => path == target,
+                    NewReference::Markdown(_) => false,
+                };
+                return (!stays).then_some((new_target, suffix));
+            }
+        }
     }
-    out.push_str(rest);
-    out
+    None
 }
 
-fn transform_wiki_asset_body<F>(body: &str, transform_target: &F) -> String
-where
-    F: Fn(&Path) -> String,
-{
-    let (target, suffix) = split_wikilink_asset_body(body);
-    let Some(asset) = asset_path_from_target(target) else {
-        return body.to_string();
+/// Whether `target` reads as a file in the Vault: a path from the note's
+/// folder or, with one leading `/`, from the Vault root.
+fn names_a_file(target: &str) -> bool {
+    asset_path_from_target(target.strip_prefix('/').unwrap_or(target)).is_some()
+}
+
+/// What to write in place of `link`, whose `!` stays where it is, or `None` when
+/// it stays. `before` is what its line says up to it, or to its `!`, once
+/// rewritten.
+///
+/// A wikilink stays as written where only a Markdown link would reach the file
+/// and that would break the YAML of a property (#982): see [`LinkPlace`].
+fn rewritten_wikilink(
+    content: &str,
+    link: &WrittenWikilink<'_>,
+    before: &str,
+    behind_a_link: bool,
+    labels: &DefinedLabels<'_>,
+    new_target: &impl Fn(&FileReference<'_>) -> Option<NewReference>,
+) -> Option<String> {
+    let syntax = if link.embed {
+        ReferenceSyntax::Embed
+    } else {
+        ReferenceSyntax::Wikilink
     };
-    format!("{}{suffix}", transform_target(&asset))
-}
-
-fn visit_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
-    let mut rest = line;
-    while let Some(start) = rest.find("](") {
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find(')') else {
-            break;
-        };
-        visit(rest[..end].split_whitespace().next().unwrap_or("").trim());
-        rest = &rest[end + 1..];
-    }
-}
-
-/// The `[text](<path with spaces>)` form CommonMark allows, which
-/// [`visit_markdown_targets`] cuts at the first space.
-fn visit_angle_markdown_targets(line: &str, visit: &mut impl FnMut(&str)) {
-    let mut rest = line;
-    while let Some(start) = rest.find("](<") {
-        rest = &rest[start + 3..];
-        let Some(end) = rest.find('>') else {
-            break;
-        };
-        visit(&rest[..end]);
-        rest = &rest[end + 1..];
-    }
-}
-
-fn visit_wiki_targets(line: &str, visit: &mut impl FnMut(&str)) {
-    let mut rest = line;
-    while let Some(start) = rest.find("[[") {
-        rest = &rest[start + 2..];
-        let Some(end) = rest.find("]]") else {
-            break;
-        };
-        let (target, _) = split_wikilink_asset_body(&rest[..end]);
-        visit(target);
-        rest = &rest[end + 2..];
+    let after = &content[link.span.end..link.line.end];
+    let place = LinkPlace::of(link.in_properties, before, after);
+    let (target, after_target) = split_wikilink_asset_body(link.body);
+    match changed_target(target, syntax, new_target)? {
+        (NewReference::Path(path), suffix) if place.holds_wikilink_to(&path) => {
+            Some(format!("[[{path}{suffix}{after_target}]]"))
+        }
+        // An embed's `!` is already out, so it comes out as an image.
+        (NewReference::Path(path) | NewReference::Markdown(path), suffix)
+            if place.takes_markdown() =>
+        {
+            let text = alias_from_suffix(after_target).unwrap_or(target);
+            let written = markdown_link(&place.read(text), &path, suffix, place);
+            // Behind an embed's `!` the brackets are a picture's.
+            let space = !link.embed
+                && !behind_a_link
+                && needs_space_before(before, &written, place, labels);
+            Some(if space {
+                format!(" {written}")
+            } else {
+                written
+            })
+        }
+        // Nothing changes, so the author's spacing around it survives, as
+        // in a note link (#626): `[[ Plan v1.2 ]]` looks like a file from
+        // here.
+        _ => None,
     }
 }
 

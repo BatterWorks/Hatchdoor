@@ -1,6 +1,6 @@
 use schemars::JsonSchema;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteOutcome {
@@ -10,10 +10,19 @@ pub struct WriteOutcome {
     pub quality_warnings: Vec<String>,
     pub rewritten_notes: usize,
     pub moved_assets: usize,
+    /// Every file this operation moved, the note's own aside.
+    pub moved_files: Vec<MovedFile>,
     pub trashed_path: Option<String>,
     /// Absolute paths created, modified, or removed by this operation
     /// (primary file, rewritten backlink notes, moved assets, rename source).
     pub affected_paths: Vec<std::path::PathBuf>,
+}
+
+/// A file other than a note that a write moved, by its Vault-relative paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedFile {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, JsonSchema)]
@@ -32,12 +41,14 @@ pub struct AttachmentOutcome {
     pub rewritten_notes: usize,
     pub trashed_path: Option<String>,
     pub cleanup_warning: Option<String>,
+    /// The move this operation made, if it made one.
+    pub moved_files: Vec<MovedFile>,
     /// Absolute paths created, modified, or removed by this operation.
     pub affected_paths: Vec<std::path::PathBuf>,
 }
 
-/// A note that links to what an operation is moving, renaming or deleting,
-/// but whose link cannot be rewritten in place, and why.
+/// A note that links to a note or file an operation is moving or renaming, or
+/// to an attachment on its way to the trash, but whose link cannot be rewritten in place, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnrewritableNote {
     pub relative_path: String,
@@ -51,10 +62,13 @@ pub enum WriteError {
     /// No body heading matches the requested section. Nothing was written.
     HeadingNotFound(String),
     Io(String),
-    /// Every note, in path order, whose link to the subject of a move, rename
-    /// or delete would have to change but cannot be rewritten. Nothing was
-    /// written (#360).
+    /// Every note, in path order, whose link to a note or file that moves, an
+    /// attachment going to the trash included, would have to change but cannot
+    /// be rewritten. Nothing was written (#360).
     LinkRewriteUnsupported(Vec<UnrewritableNote>),
+    /// A delete can no longer be undone: what it put in the trash is gone or
+    /// changed. Nothing was written, and trying again cannot help (#848).
+    UndoUnavailable(String),
 }
 
 impl WriteError {
@@ -94,6 +108,22 @@ pub(super) struct TextRewrite {
 pub(super) struct AssetMove {
     pub(super) source: PathBuf,
     pub(super) destination: PathBuf,
+}
+
+pub(super) fn moved_files(vault_root: &Path, moves: &[AssetMove]) -> Vec<MovedFile> {
+    let relative = |path: &Path| {
+        path.strip_prefix(vault_root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
+    };
+    moves
+        .iter()
+        .map(|asset| MovedFile {
+            from: relative(&asset.source),
+            to: relative(&asset.destination),
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

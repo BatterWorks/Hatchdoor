@@ -254,6 +254,229 @@ describe("deriveVaultSlot", () => {
     });
   });
 
+  describe("a Vault whose folder is not there (#845)", () => {
+    const missing = (overrides: Partial<VaultSummary>): VaultSummary => ({
+      ...unavailableVault("Alpha"),
+      activation_error: {
+        code: "vault_path_unavailable",
+        message:
+          "Vault path '/srv/notes' is unavailable: No such file or directory (os error 2)",
+        retryable: true,
+      },
+      ...overrides,
+    });
+    const gitSource = {
+      branch: "main",
+      mode: "two_way" as const,
+      poll_interval_secs: 300,
+    };
+
+    it("names the folder and what to check", () => {
+      const vault = missing({ source: { type: "local", path: "/srv/notes" } });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        word: "unavailable",
+        sentence:
+          "Hatchdoor can't find this Vault's folder: /srv/notes. Check that it still exists and that the server can reach it, then press Try again.",
+      });
+    });
+
+    it("names the subfolder an existing Git checkout keeps its notes in", () => {
+      const vault = missing({
+        source: {
+          ...gitSource,
+          type: "existing_git",
+          repository_path: "/srv/repo/",
+          vault_subdirectory: "notes",
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: expect.stringContaining(
+          "can't find this Vault's folder: /srv/repo/notes. Check",
+        ),
+      });
+    });
+
+    it("says a Git Vault that was never cloned is not downloaded yet", () => {
+      const vault = missing({
+        source: {
+          ...gitSource,
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+        },
+        git: "unavailable",
+        git_error: {
+          code: "managed_git_remote_unreachable",
+          message: "remote unreachable",
+          retryable: true,
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        word: "unavailable",
+        sentence:
+          "This Vault's notes haven't been downloaded from Git yet. Check its Git address and sign-in, then press Try again.",
+      });
+    });
+
+    const managed = (
+      overrides: Partial<VaultSummary>,
+      subdirectory?: string,
+    ): VaultSummary =>
+      missing({
+        source: {
+          ...gitSource,
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+          vault_subdirectory: subdirectory,
+        },
+        ...overrides,
+      });
+    const NOT_IN_REPOSITORY =
+      "This Vault's folder is not in the downloaded Git repository. Check the subfolder in this Vault's settings.";
+
+    it("says a Git Vault's first download is running, with nothing to check or press (#867)", () => {
+      const vault = managed({ git: "pending" });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence:
+          "This Vault's notes are being downloaded from Git for the first time.",
+      });
+    });
+
+    it("says the subfolder is not there when a pull removed it (#867)", () => {
+      const vault = managed({ git: "ready" }, "notes");
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: NOT_IN_REPOSITORY,
+      });
+    });
+
+    it("says the same when the first download was refused for it (#867)", () => {
+      const refused = {
+        git: "unavailable" as const,
+        git_error: {
+          code: "managed_git_validation_failed",
+          message: "managed checkout failed validation",
+          retryable: false,
+        },
+      };
+      expect(
+        deriveVaultSlot(managed(refused, "notes"), undefined),
+      ).toMatchObject({ sentence: NOT_IN_REPOSITORY });
+      // Without a subfolder there is none to check.
+      expect(deriveVaultSlot(managed(refused), undefined)).toMatchObject({
+        sentence: expect.stringContaining("haven't been downloaded"),
+      });
+    });
+
+    it("does not call a folder it cannot open never downloaded (#968)", () => {
+      const message = "Vault directory is not readable: Permission denied";
+      for (const git of ["pending", "unavailable"] as const) {
+        const vault = {
+          ...managed({ git }, "notes"),
+          activation_error: {
+            code: "vault_path_unreadable",
+            message,
+            retryable: true,
+          },
+        };
+        expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+          sentence: message,
+        });
+      }
+    });
+
+    describe("with its repository downloaded and its subfolder gone (#968)", () => {
+      const gone = (overrides: Partial<VaultSummary>) => {
+        const vault = managed(overrides, "notes");
+        return {
+          ...vault,
+          activation_error: {
+            ...vault.activation_error!,
+            detail: { kind: "not_in_checkout" as const },
+          },
+        };
+      };
+
+      it.each([
+        "managed_git_remote_unreachable",
+        "managed_git_authentication_failed",
+        "managed_git_branch_not_found",
+        "managed_git_checkout_busy",
+        "managed_git_validation_failed",
+      ])("says so whatever stopped the last sync: %s", (code) => {
+        const git_error = { code, message: "sync failed", retryable: true };
+        expect(
+          deriveVaultSlot(gone({ git: "unavailable", git_error }), undefined),
+        ).toMatchObject({ word: "unavailable", sentence: NOT_IN_REPOSITORY });
+      });
+
+      it("does not call the next sync a first download", () => {
+        expect(
+          deriveVaultSlot(gone({ git: "pending" }), undefined),
+        ).toMatchObject({ sentence: NOT_IN_REPOSITORY });
+      });
+
+      it("still says a Vault with a subfolder was never downloaded when it was not", () => {
+        for (const code of [
+          "managed_git_remote_unreachable",
+          "managed_git_authentication_failed",
+        ]) {
+          const git_error = { code, message: "sync failed", retryable: true };
+          expect(
+            deriveVaultSlot(
+              managed({ git: "unavailable", git_error }, "notes"),
+              undefined,
+            ),
+          ).toMatchObject({
+            sentence: expect.stringContaining("haven't been downloaded"),
+          });
+        }
+      });
+    });
+
+    it("keeps the server's message for a downloaded Git Vault with no subfolder", () => {
+      const vault = managed({ git: "ready" });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: vault.activation_error?.message,
+      });
+    });
+
+    it("keeps the server's message for a path holding a null byte", () => {
+      const message = "Vault path '/srv/no\\0tes' contains a null byte";
+      const vault = missing({
+        source: { type: "local", path: "/srv/notes" },
+        activation_error: {
+          code: "vault_path_unavailable",
+          message,
+          retryable: false,
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: message,
+      });
+    });
+
+    it("keeps the server's message for a code with no wording here", () => {
+      const message = "Vault path '/srv/notes' is not a directory";
+      const vault = missing({
+        source: { type: "local", path: "/srv/notes" },
+        activation_error: {
+          code: "vault_path_not_directory",
+          message,
+          retryable: false,
+        },
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence: message,
+      });
+    });
+
+    it("names no folder to a demo's reader", () => {
+      const vault = missing({ source: { type: "local", path: "/srv/notes" } });
+      expect(deriveVaultSlot(vault, undefined, true)).toMatchObject({
+        sentence: "This Vault should be answering and is not.",
+      });
+    });
+  });
+
   it("ranks unavailable above every other condition", () => {
     const vault: VaultSummary = {
       ...conflictVault("Alpha"),

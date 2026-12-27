@@ -92,6 +92,7 @@ impl SqliteCache {
             let conn = self.connection()?;
             wipe_schema(&conn)?;
             create_schema(&conn, embedder.embedding_dim())?;
+            self.close_match.forget_vaults();
             return Ok(());
         }
         // A cache is opened before the model is known, at the built-in
@@ -110,6 +111,7 @@ impl SqliteCache {
             let conn = self.connection()?;
             wipe_schema(&conn)?;
             create_schema(&conn, embedder.embedding_dim())?;
+            self.close_match.forget_vaults();
             return Ok(());
         }
         self.migrate_if_behind(embedder.embedding_dim())
@@ -253,6 +255,7 @@ impl SqliteCache {
                     "SQLite cache migration failed; wiping cache for full rebuild"
                 );
                 wipe_schema(&conn)?;
+                self.close_match.forget_vaults();
                 create_schema(&conn, embedding_dim)
             }
         }

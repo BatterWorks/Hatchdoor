@@ -326,6 +326,10 @@ impl Embedder for FastembedEmbedder {
             .map_err(|error| format!("failed tokenizing text: {error}"))
     }
 
+    fn close_match_measured(&self) -> bool {
+        self.document_format == DocumentFormat::GemmaRetrievalV1
+    }
+
     fn doc_prefix(&self) -> String {
         self.doc_prefix.to_string()
     }

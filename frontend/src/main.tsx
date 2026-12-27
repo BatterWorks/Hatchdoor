@@ -1,12 +1,13 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router-dom";
+import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { registerSW } from "virtual:pwa-register";
 import "katex/dist/katex.min.css";
 import "./index.css";
 import App from "./App";
 import { takeSignInMarker } from "./api/proxySignIn";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
+import { LeaveGuardProvider } from "./app/LeaveGuard";
 import { isAppReloadHeld, whenAppReloadReleased } from "./lib/reloadGuard";
 import { clearLegacyNoteScopedBrowserState } from "./lib/storage";
 import { collectLegacyHeldDrafts } from "./lib/writeDrafts";
@@ -62,13 +63,25 @@ registerSW({
   },
 });
 
+// One catch-all route: the app keeps drawing its own routes inside. The
+// router is this kind, and not the plain one, because only it can hold a
+// navigation back while a page asks about unsaved changes (#844).
+const router = createBrowserRouter([
+  {
+    path: "*",
+    element: (
+      <LeaveGuardProvider>
+        <App />
+      </LeaveGuardProvider>
+    ),
+  },
+]);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     {/* A render that throws degrades to a message, never a blank page (#339). */}
     <AppErrorBoundary>
-      <BrowserRouter>
-        <App />
-      </BrowserRouter>
+      <RouterProvider router={router} />
     </AppErrorBoundary>
   </StrictMode>,
 );

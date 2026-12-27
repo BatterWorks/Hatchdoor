@@ -6,10 +6,15 @@
  * record in the "Managed outside this page" plaque below it.
  */
 
-import { Fragment, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+
+import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 
 import { apiFetch } from "../../api/api";
+import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
+import { StateBlock } from "../../components/ui";
+import { useRunningSave } from "../../hooks/useRunningSave";
 import {
   CONTEXTUAL_HELP,
   ContextualHelpLink,
@@ -23,8 +28,10 @@ import type {
 import {
   discardHeldDraft,
   listHeldDrafts,
+  onDraftHeld,
   type HeldDraft,
 } from "../../lib/writeDrafts";
+import { refreshVaultCollection } from "../../vaults";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
@@ -55,14 +62,24 @@ type UsageReportStatus = {
 };
 
 type Consequence = "reindex";
-type Confirmation = {
-  consequence: Consequence;
+type PendingSave = {
   updates: Record<string, string>;
   /** Every consequence already accepted for this same save, so accepting a
    * second one (e.g. a downgrade onto a vault that also needs fresh local
    * history) does not forget the first (issue #57). */
   confirm: Consequence[];
+  /** Whether a refusal may open the section it is about: it may for "Save and
+   * leave", whose settings can belong to a section off screen (#881). */
+  opensSection: boolean;
 };
+type Confirmation = PendingSave & { consequence: Consequence };
+
+/** What came of a save. A refusal lists the settings the server named, if it
+ * named any. */
+type SaveOutcome =
+  | { state: "saved" }
+  | { state: "needs-confirmation"; confirmation: Confirmation }
+  | { state: "refused"; keys: string[] };
 
 /** These legacy instance settings describe one Vault. Their controls move to
  * that Vault's page; #149 supplies the detailed Git behaviour and sign-in UI.
@@ -358,7 +375,10 @@ export function SettingsPage({
   );
   useEffect(() => {
     if (autoOpenCreation) {
-      navigate(location.pathname, { replace: true, state: null });
+      navigate(location.pathname + location.search, {
+        replace: true,
+        state: null,
+      });
     }
     // Only ever runs once, right after the initial render consumed the
     // navigation state above — location/navigate are stable across
@@ -366,17 +386,26 @@ export function SettingsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [settings, setSettings] = useState<Setting[]>([]);
+  // Why the settings did not load. While it is set `settings` is empty for
+  // want of an answer, so nothing here may count it or read it as "all set in
+  // .env" (#845).
+  const [loadFailure, setLoadFailure] = useState<ReadFailure | null>(null);
   const [lastAgent, setLastAgent] = useState<LastAgentConnection | null>(null);
   const [usageReport, setUsageReport] = useState<UsageReportStatus | null>(
     null,
   );
   const [externalSearchModel, setExternalSearchModel] =
     useState<ExternalSearchModel | null>(null);
-  const [active, setActive] = useState<SectionId>("notes");
-  const [showDrafts, setShowDrafts] = useState(false);
   const [heldDrafts, setHeldDrafts] = useState<HeldDraft[]>(() =>
     listHeldDrafts(),
   );
+  // The note page this one was opened from can hold a draft as it goes away,
+  // or a moment later (#974).
+  useEffect(() => {
+    const refresh = () => setHeldDrafts(listHeldDrafts());
+    refresh();
+    return onDraftHeld(refresh);
+  }, []);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [banner, setBanner] = useState<string | null>(null);
@@ -387,8 +416,48 @@ export function SettingsPage({
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [replacing, setReplacing] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [selectedVaultId, setSelectedVaultId] = useState<string | null>(null);
+  const [runningSave, trackSave] = useRunningSave();
+  const saving = runningSave !== null;
+  // The open page is in the address (`?page=layout`, `?vault=<id>`), so Back
+  // steps through the pages opened, a reload stays put and a page can be
+  // linked (#844, chosen 2026-12-23). It was component state on one address:
+  // Back left Settings altogether. A query, not a longer path, because the
+  // server answers `/settings` alone as a page it knows.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const pageParam = searchParams.get("page");
+  const selectedVaultId = searchParams.get("vault");
+  const active: SectionId =
+    SECTIONS.find((item) => item.id === pageParam)?.id ?? "notes";
+  const showDrafts =
+    !selectedVaultId && pageParam === "drafts" && heldDrafts.length > 0;
+  // Below 900px the index stacks above the page it opens, so choosing a row
+  // changed nothing on screen (#844): bring the opened page into view.
+  const indexRef = useRef<HTMLElement>(null);
+  const revealOpenedPage = () => {
+    if (!window.matchMedia?.("(max-width: 900px)")?.matches) {
+      return;
+    }
+    const reveal = () =>
+      indexRef.current?.nextElementSibling?.scrollIntoView?.({
+        block: "start",
+      });
+    requestAnimationFrame(reveal);
+    // And once more when the page has its height: a Vault's page arrives
+    // after a read, and the first scroll stopped where the short page ended,
+    // with the heading at the foot of the screen.
+    window.setTimeout(reveal, 350);
+  };
+
+  // A page opened by its address (a link from the sidebar, a reload, Back)
+  // gets the same treatment as one opened by a tap on its row: on a phone
+  // it used to sit below the fold, under the whole index. Plain `/settings`
+  // names no page and stays at the top, unless the settings did not load: the
+  // reason stands where the page would (#845).
+  const openedByAddress = selectedVaultId ?? pageParam;
+  useEffect(() => {
+    if ((openedByAddress || loadFailure) && !loading) revealOpenedPage();
+    // `revealOpenedPage` reads refs and the viewport only.
+  }, [openedByAddress, loadFailure, loading]);
 
   const handleDiscardHeldDraft = (id: string) => {
     discardHeldDraft(id);
@@ -397,19 +466,17 @@ export function SettingsPage({
     // Recovery is a migration artefact, not a standing feature: once the
     // last held draft is dealt with, the section withdraws for good.
     if (next.length === 0) {
-      setShowDrafts(false);
+      setSearchParams({}, { replace: true });
     }
   };
 
   const load = async () => {
-    const response = await apiFetch("/api/settings");
-    if (!response.ok) throw new Error("Settings could not be loaded.");
-    const payload = (await response.json()) as {
+    const payload = await readJson<{
       settings: Setting[];
       last_agent?: LastAgentConnection | null;
       usage_report?: UsageReportStatus;
       external_search_model?: ExternalSearchModel;
-    };
+    }>("/api/settings", "Settings could not be loaded");
     setSettings(payload.settings);
     setLastAgent(payload.last_agent ?? null);
     setExternalSearchModel(payload.external_search_model ?? null);
@@ -420,17 +487,33 @@ export function SettingsPage({
     setReplacing({});
   };
 
-  useEffect(() => {
-    void load()
+  const loadPage = () =>
+    load()
+      .then(() => setLoadFailure(null))
       .catch((error: unknown) =>
-        setBanner(
-          error instanceof Error
-            ? error.message
-            : "Settings could not be loaded.",
-        ),
+        setLoadFailure(asReadFailure(error, "Settings could not be loaded.")),
       )
       .finally(() => setLoading(false));
+
+  useEffect(() => {
+    void loadPage();
+    // Once, on opening the page; Try again asks again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const loadFailureSentence = loadFailure?.serverAway
+    ? "These settings could not be loaded because the server can't be reached."
+    : "Settings could not be loaded.";
+
+  // The Vault list beside the settings goes missing with them, and says
+  // nothing of its own while the server is away.
+  const tryAgain = () => {
+    // The loading screen replaces the whole page, a Vault's fields with it, so
+    // an open Vault stays on screen while the settings are read (#854).
+    if (!selectedVaultId) setLoading(true);
+    if (loadFailure?.serverAway) void refreshVaultCollection();
+    void loadPage();
+  };
 
   const section = useMemo(
     () => SECTIONS.find((item) => item.id === active)!,
@@ -487,11 +570,11 @@ export function SettingsPage({
     setReplacing((old) => withoutKeys(old, sectionKeys));
   };
 
-  const send = async (
-    updates: Record<string, string>,
-    confirm: Consequence[] = [],
-  ) => {
-    setSaving(true);
+  const sentValue = (key: string, draft: string) =>
+    key.includes("BYTES") ? fromMb(draft) : draft;
+
+  const send = async (pending: PendingSave): Promise<SaveOutcome> => {
+    const { updates, confirm } = pending;
     setErrors({});
     setBanner(null);
     setBusy(null);
@@ -507,16 +590,17 @@ export function SettingsPage({
         confirmation_required?: Consequence;
       };
       if (response.status === 409 && payload.confirmation_required) {
-        setConfirmation({
-          consequence: payload.confirmation_required,
-          updates,
-          confirm,
-        });
-        return;
+        return {
+          state: "needs-confirmation",
+          confirmation: {
+            ...pending,
+            consequence: payload.confirmation_required,
+          },
+        };
       }
       if (response.status === 409) {
         setBusy(BUSY_MESSAGE);
-        return;
+        return { state: "refused", keys: [] };
       }
       if (!response.ok) {
         const fields = payload.fields ?? [];
@@ -538,33 +622,97 @@ export function SettingsPage({
             ? general.join(" ")
             : (payload.error ?? "Nothing was saved."),
         );
-        return;
+        return {
+          state: "refused",
+          keys: fields.flatMap((field) => field.key ?? []),
+        };
       }
       const sentKeys = new Set(Object.keys(updates));
       setSettings(payload.settings ?? settings);
       if (payload.last_agent !== undefined) setLastAgent(payload.last_agent);
       if (payload.usage_report) setUsageReport(payload.usage_report);
-      setDrafts((old) => withoutKeys(old, sentKeys));
+      // A password generated meanwhile is not the one that was sent.
+      setDrafts((old) =>
+        Object.fromEntries(
+          Object.entries(old).filter(
+            ([key, draft]) => sentValue(key, draft) !== updates[key],
+          ),
+        ),
+      );
       setRevealed((old) => withoutKeys(old, sentKeys));
       setReplacing((old) => withoutKeys(old, sentKeys));
-      setSaved("Saved");
+      // Unless a password was generated meanwhile, whose note still holds.
+      setSaved((note) => note ?? "Saved");
+      return { state: "saved" };
     } catch {
       setBanner("Settings could not be saved. Try again.");
-    } finally {
-      setSaving(false);
+      return { state: "refused", keys: [] };
     }
+  };
+
+  /** What the page does about a save that did not go through: asks for the
+   * consent it needs, or opens the section that shows why it was refused. That
+   * is the first with a setting the server named or, when it named none, with a
+   * setting that was sent. `null` when there is nothing to do, as when the page
+   * on screen shows the reason already. A Vault's page and the unsaved drafts
+   * never do (#881). */
+  const answerTo = (
+    outcome: SaveOutcome,
+    { updates, opensSection }: PendingSave,
+  ): (() => void) | null => {
+    if (outcome.state === "saved") return null;
+    if (outcome.state === "needs-confirmation")
+      return () => setConfirmation(outcome.confirmation);
+    if (!opensSection) return null;
+    const { keys } = outcome;
+    const concerns = (id: SectionId, among: string[]) =>
+      among.some((key) => COPY[key]?.section === id);
+    const onSection = !selectedVaultId && !showDrafts;
+    if (onSection && (keys.length === 0 || concerns(active, keys))) return null;
+    const among = keys.length > 0 ? keys : Object.keys(updates);
+    const target = SECTIONS.find((item) => concerns(item.id, among));
+    return target ? () => setSearchParams({ page: target.id }) : null;
+  };
+
+  // The history entry on screen, for a save answered after the reader moved on.
+  const entryRef = useRef<string | null>(null);
+  useEffect(() => {
+    entryRef.current = location.key;
+    return () => {
+      entryRef.current = null;
+    };
+  }, [location.key]);
+
+  // `answerTo` as the page stands now, for a refusal that comes in later.
+  const latestAnswerTo = useRef(answerTo);
+  useEffect(() => {
+    latestAnswerTo.current = answerTo;
+  });
+
+  /** What a move out of Settings, made while a save runs, hears of it: when the
+   * save did not go through, the reader stays and gets to see why. */
+  const answerToMove = (outcome: SaveOutcome, pending: PendingSave) =>
+    outcome.state === "saved" ||
+    (() =>
+      latestAnswerTo.current(outcome, { ...pending, opensSection: true })?.());
+
+  /** A save the page sends itself. */
+  const sendFromPage = (pending: PendingSave) => {
+    const run = async (): Promise<LeaveSaveAnswer> => {
+      const outcome = await send(pending);
+      const asks = outcome.state === "needs-confirmation";
+      if (asks || entryRef.current === location.key)
+        answerTo(outcome, pending)?.();
+      return asks ? false : answerToMove(outcome, pending);
+    };
+    void trackSave(run());
   };
 
   const save = () => {
     const updates = Object.fromEntries(
       editable
         .filter((item) => drafts[item.key] !== undefined)
-        .map((item) => [
-          item.key,
-          item.key.includes("BYTES")
-            ? fromMb(drafts[item.key])
-            : drafts[item.key],
-        ]),
+        .map((item) => [item.key, sentValue(item.key, drafts[item.key])]),
     );
     if (Object.keys(updates).length === 0) return;
     const rebuilds = editable.some(
@@ -575,10 +723,45 @@ export function SettingsPage({
       // server: nicer UX, but the server remains the authority (issue #57) —
       // the save still carries "reindex" in `confirm`, and an API caller that
       // skips this dialog still gets refused with `409` by the server.
-      setConfirmation({ consequence: "reindex", updates, confirm: [] });
+      setConfirmation({
+        consequence: "reindex",
+        updates,
+        confirm: [],
+        opensSection: false,
+      });
       return;
     }
-    void send(updates);
+    sendFromPage({ updates, confirm: [], opensSection: false });
+  };
+
+  // Every section's unsaved rows, for the question asked on the way out of
+  // Settings: the page's own Save names one section, and leaving drops all.
+  const unsavedRows = settings.filter(
+    (item) => !item.locked && drafts[item.key] !== undefined,
+  );
+  const saveEverything = async (
+    opensSection: boolean,
+  ): Promise<LeaveSaveAnswer> => {
+    const updates = Object.fromEntries(
+      unsavedRows.map((item) => [
+        item.key,
+        sentValue(item.key, drafts[item.key]),
+      ]),
+    );
+    const pending = { updates, confirm: [], opensSection };
+    if (unsavedRows.some((item) => item.class === "reindex")) {
+      // Stay, and show what this save sets off before anything is sent.
+      return () => setConfirmation({ ...pending, consequence: "reindex" });
+    }
+    const sent = send(pending);
+    // Back to a Vault's page meanwhile lets this move go, and the next one has
+    // to know of the save.
+    void trackSave(sent.then((outcome) => answerToMove(outcome, pending)));
+    const outcome = await sent;
+    // Back to another section can have changed the page meanwhile.
+    return (
+      latestAnswerTo.current(outcome, pending) ?? outcome.state === "saved"
+    );
   };
 
   const generateMcpToken = async () => {
@@ -792,17 +975,35 @@ export function SettingsPage({
     );
   }
 
+  const unsavedMessage =
+    unsavedRows.length === 1
+      ? "One setting you changed is not saved yet."
+      : `${unsavedRows.length} settings you changed are not saved yet.`;
+
   return (
     <div className="settings-page">
+      {/* The router holds one guard at a time, so an open Vault's page has it
+          and asks about these too (#854). */}
+      {selectedVaultId ? null : (
+        <LeaveGuard
+          when={unsavedRows.length > 0}
+          message={unsavedMessage}
+          // Another page of Settings keeps the changes: they wait there.
+          keepsWork={(next, current) => next.pathname === current.pathname}
+          runningSave={runningSave}
+          onSave={() => saveEverything(true)}
+        />
+      )}
       <div className="settings-layout">
-        <aside className="settings-index">
+        <aside className="settings-index" ref={indexRef}>
           <VaultSettingsIndex
             selectedVaultId={selectedVaultId}
             onSelectVault={(vaultId) => {
-              setShowDrafts(false);
-              setSelectedVaultId(vaultId);
+              setSearchParams({ vault: vaultId });
+              revealOpenedPage();
             }}
             autoOpenCreation={autoOpenCreation}
+            serverAwaySaid={loadFailure?.serverAway}
           />
           <p className="settings-index-group">This server</p>
           <nav aria-label="Settings sections">
@@ -812,8 +1013,8 @@ export function SettingsPage({
                 className="settings-index-item"
                 data-active={showDrafts}
                 onClick={() => {
-                  setSelectedVaultId(null);
-                  setShowDrafts(true);
+                  setSearchParams({ page: "drafts" });
+                  revealOpenedPage();
                 }}
               >
                 <span className="settings-index-title">Unsaved drafts</span>
@@ -832,11 +1033,14 @@ export function SettingsPage({
                   key={item.id}
                   type="button"
                   className="settings-index-item"
-                  data-active={!showDrafts && item.id === active}
+                  // A Vault's page is open instead while one is selected, and
+                  // the row lit up beside it claimed two pages at once.
+                  data-active={
+                    !showDrafts && !selectedVaultId && item.id === active
+                  }
                   onClick={() => {
-                    setSelectedVaultId(null);
-                    setShowDrafts(false);
-                    setActive(item.id);
+                    setSearchParams({ page: item.id });
+                    revealOpenedPage();
                   }}
                 >
                   <span className="settings-index-num">{item.number}</span>
@@ -844,15 +1048,32 @@ export function SettingsPage({
                   {dirty ? (
                     <span className="settings-dirty" aria-label="unsaved" />
                   ) : null}
-                  <span className="settings-index-count">
-                    {rows.filter((row) => !row.locked).length}/{rows.length}
-                  </span>
+                  {loadFailure ? null : (
+                    <span className="settings-index-count">
+                      {rows.filter((row) => !row.locked).length}/{rows.length}
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
           <div className="settings-index-foot">
-            {editableCount === 0 ? (
+            {loadFailure ? (
+              // A section's page says it in full, where its rows would be. A
+              // Vault's page and the drafts have rows of their own.
+              selectedVaultId || showDrafts ? (
+                <p>
+                  {loadFailureSentence}{" "}
+                  <button
+                    type="button"
+                    className="settings-link"
+                    onClick={tryAgain}
+                  >
+                    Try again
+                  </button>
+                </p>
+              ) : null
+            ) : editableCount === 0 ? (
               <p>
                 Every setting is set in <code>.env</code>. Nothing on this page
                 can be changed from here.
@@ -883,17 +1104,27 @@ export function SettingsPage({
             // Vault's page carries over to the next (#645).
             key={selectedVaultId}
             vaultId={selectedVaultId}
-            serverIdentity={{
-              name:
-                settings.find(
-                  (item) => item.key === "HATCHDOOR_GIT_AUTHOR_NAME",
-                )?.value ?? "",
-              email:
-                settings.find(
-                  (item) => item.key === "HATCHDOOR_GIT_AUTHOR_EMAIL",
-                )?.value ?? "",
+            serverIdentity={
+              loadFailure
+                ? null
+                : {
+                    name:
+                      settings.find(
+                        (item) => item.key === "HATCHDOOR_GIT_AUTHOR_NAME",
+                      )?.value ?? "",
+                    email:
+                      settings.find(
+                        (item) => item.key === "HATCHDOOR_GIT_AUTHOR_EMAIL",
+                      )?.value ?? "",
+                  }
+            }
+            otherUnsaved={{
+              count: unsavedRows.length,
+              message: unsavedMessage,
+              runningSave,
+              save: saveEverything,
             }}
-            onDisconnect={() => setSelectedVaultId(null)}
+            onDisconnect={() => setSearchParams({}, { replace: true })}
           />
         ) : showDrafts ? (
           <UnsavedDrafts
@@ -913,7 +1144,7 @@ export function SettingsPage({
                 <p className="settings-sec-blurb">
                   {section.blurb} <ContextualHelpLink to={section.manual} />
                 </p>
-                {active === "agents" ? (
+                {active === "agents" && !loadFailure ? (
                   <p className="settings-sec-blurb" data-testid="last-agent">
                     {lastAgent
                       ? `${lastAgent.name} connected ${
@@ -960,6 +1191,15 @@ export function SettingsPage({
               )}
             </div>
 
+            {loadFailure ? (
+              <StateBlock
+                tone="error"
+                title="Settings Unavailable"
+                description={loadFailureSentence}
+                actionLabel="Try again"
+                onAction={tryAgain}
+              />
+            ) : null}
             {banner ? (
               <div className="settings-notice settings-notice-err" role="alert">
                 {banner}
@@ -974,7 +1214,12 @@ export function SettingsPage({
               </div>
             ) : null}
 
-            <div className="settings-rows" data-empty={editable.length === 0}>
+            {/* A save drops the drafts it sent, so none is typed meanwhile. */}
+            <div
+              className="settings-rows"
+              data-empty={editable.length === 0}
+              inert={saving}
+            >
               {editable.map((setting, index) => {
                 const copy = COPY[setting.key];
                 const error = errors[setting.key];
@@ -1130,12 +1375,12 @@ export function SettingsPage({
               type="button"
               className="settings-btn settings-btn-hot"
               onClick={() => {
-                const pending = confirmation;
+                const { consequence, ...pending } = confirmation;
                 setConfirmation(null);
-                void send(pending.updates, [
-                  ...pending.confirm,
-                  pending.consequence,
-                ]);
+                sendFromPage({
+                  ...pending,
+                  confirm: [...pending.confirm, consequence],
+                });
               }}
             >
               Go ahead

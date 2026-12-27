@@ -1,6 +1,6 @@
 import { createContext, useEffect, useRef, useState } from "react";
 
-import { apiFetch } from "../../api/api";
+import { readJson } from "../../api/apiError";
 import type { VaultId, VaultReadProjection } from "../../types";
 
 // Saved queries (#275, ADR-21): a note's fenced `base` blocks, evaluated by the
@@ -236,17 +236,9 @@ export function useSavedQueries(
       );
       const done = (async () => {
         try {
-          const response = await apiFetch(`${notePath}/saved-queries`);
-          if (!response.ok) {
-            const body = (await response.json().catch(() => null)) as {
-              message?: string;
-            } | null;
-            throw new Error(
-              body?.message ?? `Saved queries failed (${response.status})`,
-            );
-          }
-          const json =
-            (await response.json()) as VaultReadProjection<SavedQueriesResponse>;
+          const json = await readJson<
+            VaultReadProjection<SavedQueriesResponse>
+          >(`${notePath}/saved-queries`, "Saved queries failed");
           const loaded = loadedRef.current;
           if (
             currentKeyRef.current !== key ||

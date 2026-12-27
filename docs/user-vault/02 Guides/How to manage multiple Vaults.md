@@ -24,6 +24,8 @@ Two Vaults cannot share notes, so a folder that is already a Vault, sits inside 
 
 **Settings** lists every Vault, running or paused. The rest of the app (the sidebar, search, the graph) shows only running Vaults. A paused Vault disappears from browsing and search but keeps its entry, its files and its history. If a Vault you know exists is missing from the sidebar, check in Settings whether it is paused before assuming something is wrong.
 
+Select a Vault in that list to open its own page, where you change its name, ignored files, archive folder, commit identity and Git settings. **Save Vault** can be pressed once a field differs from what is saved. If you leave the page with unsaved changes, Hatchdoor asks whether to save them, leave without saving or stay. It asks when you open another section of Settings or another Vault too. It does not ask when you reload or close the tab, and those changes are then lost.
+
 ## Pause and resume a Vault
 
 Open the Vault from the list in Settings and use **Pause Vault** or **Resume Vault** on its page. Pausing:

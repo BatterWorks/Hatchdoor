@@ -2,7 +2,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +55,7 @@ impl std::fmt::Debug for ManagedCheckoutRequest {
 /// A held, per-Vault ownership boundary for the managed checkout lifetime.
 pub struct ManagedCheckoutLease {
     vault_directory: PathBuf,
-    _lock_file: File,
+    lock_file: File,
 }
 
 /// A validated managed repository and its contained Vault root.
@@ -65,6 +65,12 @@ pub struct ManagedCheckout {
     pub vault_path: PathBuf,
     pub resolved_branch: String,
     pub reused: bool,
+    /// No folder is at `vault_path`, although everything else about this reused
+    /// checkout is as it should be: a commit on the remote removed the Vault's
+    /// subfolder, and a later one may put it back (#898). `vault_path` then
+    /// names where the folder would be, inside the repository. Never set on a
+    /// fresh clone, which is refused without its subfolder.
+    pub vault_folder_missing: bool,
 }
 
 /// Safe, credential-free checkout acquisition and reuse failures.
@@ -84,6 +90,10 @@ pub enum ManagedCheckoutError {
     /// than a transient remote failure, which would download the whole
     /// repository again on every backoff (#638).
     BranchNotFound,
+    /// The remote's history holds a file libgit2 refuses to download for its
+    /// size. Like `BranchNotFound`, it is found partway through a download
+    /// that every retry would repeat (#863).
+    FileTooLarge,
     ValidationFailed,
     /// The checkout could not be moved into, or back out of, the Vault's
     /// `retired-checkouts/` folder (#639). The string says why.
@@ -117,6 +127,9 @@ impl std::fmt::Display for ManagedCheckoutError {
                 "managed checkout could not be set aside: {reason}"
             );
         }
+        if *self == Self::FileTooLarge {
+            return formatter.write_str(&super::file_too_large_message(&[]));
+        }
         let message = match self {
             Self::StateDirectoryUnavailable => "managed checkout state directory is unavailable",
             Self::OwnershipUnavailable => "managed checkout is already owned by another process",
@@ -126,7 +139,7 @@ impl std::fmt::Display for ManagedCheckoutError {
             Self::AuthenticationFailed => "managed checkout authentication failed",
             Self::BranchNotFound => "managed checkout branch was not found on the remote",
             Self::ValidationFailed => "managed checkout validation failed",
-            Self::AtomicInstallFailed(_) | Self::SetAsideFailed(_) => {
+            Self::AtomicInstallFailed(_) | Self::SetAsideFailed(_) | Self::FileTooLarge => {
                 unreachable!("handled above")
             }
         };
@@ -153,11 +166,19 @@ impl ManagedCheckoutLease {
         lock_exclusively(&lock_file)?;
         Ok(Self {
             vault_directory,
-            _lock_file: lock_file,
+            lock_file,
         })
     }
 }
 
+impl Drop for ManagedCheckoutLease {
+    fn drop(&mut self) {
+        unlock(&self.lock_file);
+    }
+}
+
+/// Acquire this Vault's managed checkout, or reuse the one on disk. A reused
+/// checkout can come back with [`ManagedCheckout::vault_folder_missing`] set.
 pub fn acquire_or_reuse(
     lease: &ManagedCheckoutLease,
     request: &ManagedCheckoutRequest,
@@ -193,7 +214,8 @@ pub fn acquire_or_reuse(
 /// This is [`acquire_or_reuse`] with the acquisition half removed, and that
 /// removal is the point. Cloning talks to the remote; a commit turn must not
 /// (issue #267). Everything it does keep, the ownership check, the receipt
-/// comparison and `validate_checkout`, is local filesystem work.
+/// comparison and `validate_checkout`, is local filesystem work. It too can
+/// come back with [`ManagedCheckout::vault_folder_missing`] set.
 pub fn reuse_existing_checkout(
     lease: &ManagedCheckoutLease,
     request: &ManagedCheckoutRequest,
@@ -225,7 +247,9 @@ pub fn reuse_existing_checkout(
 /// older change may have left the two apart.
 ///
 /// `Ok(None)` means there is no checkout on disk. A checkout that is there
-/// but does not validate against its receipt is `ValidationFailed`.
+/// but does not validate against its receipt is `ValidationFailed`. A missing
+/// Vault folder is not that: it comes back as
+/// [`ManagedCheckout::vault_folder_missing`] (#898).
 pub fn reuse_recorded_checkout(
     lease: &ManagedCheckoutLease,
     state_directory: &Path,
@@ -449,8 +473,8 @@ fn clone_repository(
     Ok(())
 }
 
-/// Distinguish a refused sign-in and a missing branch from any other remote
-/// failure, so a caller waits for a configuration change instead of backing
+/// Distinguish a refused sign-in, a missing branch and a file over the size
+/// limit from any other remote failure, so a caller waits for a configuration change instead of backing
 /// off and retrying blindly.
 ///
 /// A clone asked for a branch the remote does not have fails looking up
@@ -463,6 +487,8 @@ fn classify_clone_error(
 ) -> ManagedCheckoutError {
     if super::sign_in_rejected(error, offers) {
         ManagedCheckoutError::AuthenticationFailed
+    } else if super::object_too_large(error) {
+        ManagedCheckoutError::FileTooLarge
     } else if branch_requested
         && error.code() == git2::ErrorCode::NotFound
         && error.class() == git2::ErrorClass::Reference
@@ -510,12 +536,21 @@ fn validate_checkout(
     if expected_branch.is_some_and(|branch| branch != resolved_branch) {
         return Err(ManagedCheckoutError::ValidationFailed);
     }
-    let vault_path = contained_vault_path(&repository_path, request.vault_subdirectory.as_deref())?;
+    let vault_subdirectory = request.vault_subdirectory.as_deref();
+    let missing = vault_subdirectory
+        .filter(|_| reused)
+        .and_then(|subdirectory| missing_vault_path(&repository_path, subdirectory));
+    let vault_folder_missing = missing.is_some();
+    let vault_path = match missing {
+        Some(vault_path) => vault_path,
+        None => contained_vault_path(&repository_path, vault_subdirectory)?,
+    };
     Ok(ManagedCheckout {
         repository_path,
         vault_path,
         resolved_branch,
         reused,
+        vault_folder_missing,
     })
 }
 
@@ -635,6 +670,38 @@ fn contained_vault_path(
         return Err(ManagedCheckoutError::ValidationFailed);
     }
     Ok(vault_path)
+}
+
+/// Where the Vault's subfolder would be, when there is nothing there, or a file
+/// in its place or in a parent folder's, and the part of its path that does
+/// exist stays inside the repository. `None` in every other case, a symbolic
+/// link that leads nowhere included: where that one points cannot be shown to
+/// be inside the repository.
+fn missing_vault_path(repository_path: &Path, vault_subdirectory: &Path) -> Option<PathBuf> {
+    let mut existing = repository_path.to_path_buf();
+    let mut components = vault_subdirectory.components();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        let next = existing.join(name);
+        let missing = match fs::symlink_metadata(&next) {
+            Ok(metadata) => metadata.is_file(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => return None,
+        };
+        if missing {
+            return components.try_fold(next, |path, component| match component {
+                Component::Normal(name) => Some(path.join(name)),
+                _ => None,
+            });
+        }
+        existing = next.canonicalize().ok()?;
+        if !existing.starts_with(repository_path) {
+            return None;
+        }
+    }
+    None
 }
 
 fn prepare_vault_directory(
@@ -802,7 +869,8 @@ fn is_safe_managed_repository_url(url: &str) -> bool {
     // Local remotes are test fixtures only. Production configuration reaches
     // this boundary through the same strict registry validator.
     #[cfg(test)]
-    return url.starts_with('/') && is_credential_free_remote_url(url);
+    return (url.starts_with('/') || url.starts_with("file:///"))
+        && is_credential_free_remote_url(url);
     #[cfg(not(test))]
     false
 }
@@ -840,6 +908,21 @@ fn lock_exclusively(lock_file: &File) -> Result<(), ManagedCheckoutError> {
 fn lock_exclusively(_lock_file: &File) -> Result<(), ManagedCheckoutError> {
     Ok(())
 }
+
+/// Releases the lock at once. Closing the file is not enough: a process that
+/// another thread is starting has a copy of it until its own program runs, and
+/// the lock would last as long as that copy (#975).
+#[cfg(unix)]
+fn unlock(lock_file: &File) {
+    // SAFETY: flock only observes the open file descriptor and does not retain it.
+    // A failure leaves the lock to go when the last copy is closed.
+    unsafe {
+        libc::flock(std::os::fd::AsRawFd::as_raw_fd(lock_file), libc::LOCK_UN);
+    }
+}
+
+#[cfg(not(unix))]
+fn unlock(_lock_file: &File) {}
 
 #[cfg(test)]
 mod tests {
@@ -900,6 +983,31 @@ mod tests {
             vault_subdirectory: None,
             credentials: None,
         }
+    }
+
+    #[test]
+    fn a_dropped_lease_is_free_although_a_starting_process_still_holds_a_copy_of_its_file() {
+        let root = tempdir().expect("temporary state");
+        let state_directory = root.path().to_path_buf();
+        let vault_id = VaultId::generate().expect("Vault ID");
+        let acquire = || ManagedCheckoutLease::acquire(state_directory.clone(), vault_id);
+        let lease = acquire().expect("lease");
+        // What a child process has from its fork until its program starts.
+        let copy = lease.lock_file.try_clone().expect("copy of the open file");
+        assert!(
+            matches!(acquire(), Err(ManagedCheckoutError::OwnershipUnavailable)),
+            "a held lease is refused"
+        );
+
+        drop(lease);
+
+        let next = acquire().expect("the dropped lease is free at once");
+        drop(copy);
+        assert!(
+            matches!(acquire(), Err(ManagedCheckoutError::OwnershipUnavailable)),
+            "the copy's end leaves the next lease held"
+        );
+        drop(next);
     }
 
     #[test]
@@ -1393,6 +1501,89 @@ mod tests {
         let error = acquire_or_reuse(&lease, &request).expect_err("no such branch");
 
         assert_eq!(error, ManagedCheckoutError::BranchNotFound);
+    }
+
+    /// The refusal comes partway through the download, so it must not read as
+    /// a passing network failure that every retry downloads again (#863).
+    #[test]
+    fn a_file_over_the_size_limit_is_reported_as_such_even_in_older_history() {
+        super::super::lower_object_limit();
+        let root = tempdir().expect("temporary state");
+        let remote = remote_with_default_branch(root.path(), "trunk");
+        {
+            let repository = Repository::open_bare(&remote).expect("remote");
+            let first = repository
+                .head()
+                .and_then(|head| head.peel_to_commit())
+                .expect("first commit");
+            let limit = usize::try_from(super::super::MAX_OBJECT_BYTES).expect("limit");
+            let large = repository.blob(&vec![0; limit + 1]).expect("large file");
+            let mut tree = repository.treebuilder(None).expect("tree builder");
+            tree.insert("big.bin", large, 0o100_644).expect("entry");
+            let with_file = repository
+                .find_tree(tree.write().expect("tree"))
+                .expect("tree");
+            let signature = Signature::now("Test", "test@example.test").expect("signature");
+            let commit = |message: &str, tree: &git2::Tree<'_>, parent: &git2::Commit<'_>| {
+                let id = repository
+                    .commit(
+                        Some("HEAD"),
+                        &signature,
+                        &signature,
+                        message,
+                        tree,
+                        &[parent],
+                    )
+                    .expect("commit");
+                repository.find_commit(id).expect("commit")
+            };
+            let added = commit("add", &with_file, &first);
+            commit("remove", &first.tree().expect("first tree"), &added);
+        }
+        // As a URL, because a clone from a plain path links the files instead
+        // of downloading them.
+        let vault_id = VaultId::generate().expect("Vault ID");
+        let state_directory = root.path().join("state");
+        fs::create_dir(&state_directory).expect("state directory");
+        let mut request = request(state_directory.clone(), vault_id, &remote);
+        request.repository_url = format!("file://{}", remote.display());
+        let lease =
+            ManagedCheckoutLease::acquire(state_directory.clone(), vault_id).expect("lease");
+
+        let error = acquire_or_reuse(&lease, &request).expect_err("a file over the limit");
+
+        assert_eq!(error, ManagedCheckoutError::FileTooLarge);
+        let vault_directory = state_directory.join("vaults").join(vault_id.to_string());
+        assert!(!vault_directory.join("repository").exists());
+    }
+
+    /// The same refusal has to survive the HTTPS transport's own errors.
+    #[test]
+    fn a_file_over_the_size_limit_is_reported_as_such_over_http() {
+        super::super::lower_object_limit();
+        let root = tempdir().expect("temporary remote");
+        let remote = remote_with_default_branch(root.path(), "trunk");
+        {
+            let repository = Repository::open_bare(&remote).expect("remote");
+            let limit = usize::try_from(super::super::MAX_OBJECT_BYTES).expect("limit");
+            let large = repository.blob(&vec![0; limit + 1]).expect("large file");
+            repository
+                .tag_lightweight(
+                    "large",
+                    &repository.find_object(large, None).expect("file"),
+                    false,
+                )
+                .expect("tag");
+        }
+        let server = super::super::test_http::Server::start(super::super::test_http::git_backend(
+            root.path().to_path_buf(),
+            super::super::test_http::basic("hatchdoor", "fake-token"),
+        ));
+
+        let error = clone_with_token(&format!("{}/remote.git", server.base), None)
+            .expect_err("a file over the limit");
+
+        assert_eq!(error, ManagedCheckoutError::FileTooLarge);
     }
 
     #[test]

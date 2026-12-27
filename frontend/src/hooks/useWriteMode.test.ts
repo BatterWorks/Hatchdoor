@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { useWriteMode } from "./useWriteMode";
+import { READ_ONLY_VAULT_MESSAGE, useWriteMode } from "./useWriteMode";
 
 afterEach(() => {
   cleanup();
@@ -134,4 +134,34 @@ it("dismisses for the visit when storage is blocked and shows the warning next l
     ),
   );
   storage.mockRestore();
+});
+
+it("keeps a dismissed warning away on a Vault that takes no writes, and says the Vault refused", async () => {
+  const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+    async () =>
+      new Response(
+        JSON.stringify({
+          vault_id: "vault-a",
+          enabled: false,
+          warnings: ["Vault path is not writable"],
+        }),
+      ),
+  );
+  const { result } = renderHook(() => useWriteMode("vault-a"));
+  // The server's sentence is replaced by a plain one.
+  await waitFor(() =>
+    expect(result.current.writeWarnings).toEqual([READ_ONLY_VAULT_MESSAGE]),
+  );
+  expect(result.current.writeRefused).toBe(true);
+  const calls = fetchSpy.mock.calls.length;
+  act(() => result.current.dismissWarnings());
+  act(() => result.current.recheck());
+  await waitFor(() =>
+    expect(fetchSpy.mock.calls.length).toBeGreaterThan(calls),
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(result.current.writeWarnings).toEqual([]);
+  expect(result.current.writeRefused).toBe(true);
 });

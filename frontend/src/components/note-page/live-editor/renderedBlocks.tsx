@@ -25,14 +25,20 @@ import { Decoration, WidgetType, type DecorationSet } from "@codemirror/view";
 import { MermaidDiagram } from "../RendererComponents";
 import { PdfPreview } from "../PdfPreview";
 import { SavedQueryBlock } from "../SavedQueryBlock";
-import { caretAwareField, caretTouches, treeSoFar } from "./focusState";
-import { assetsResolved } from "./imageWidgets";
+import {
+  caretAwareField,
+  caretTouches,
+  shownAsWritten,
+  treeSoFar,
+} from "./focusState";
+import { WIKILINK_OPEN } from "../../../lib/markdown";
+import { assetsResolved, type ResolveAssetSrc } from "./imageWidgets";
 import type { PortalRegistry } from "./widgetPortals";
 
 export type RenderedBlocksConfig = {
   portals: PortalRegistry;
   /** An attachment path as written, turned into something the browser can load. */
-  resolveAssetSrc: (raw: string) => string;
+  resolveAssetSrc: ResolveAssetSrc;
 };
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\s`]*)/;
@@ -45,7 +51,10 @@ const MATH_CLOSE = /^(.*?)\$\$\s*$/;
 // straight after the closing one.
 const MATH_INLINE =
   /(?<![\\$\w])\$(?![\s$])((?:\\.|[^$\\\n])*?)(?<!\s)\$(?![\w$])/g;
-const PDF_EMBED = /!\[\[([^\]|#]+\.pdf)(#[^\]|]*)?(?:\|([^\]]*))?\]\]/gi;
+const PDF_EMBED = new RegExp(
+  String.raw`!${WIKILINK_OPEN}([^\]|#]+\.pdf)(#[^\]|]*)?(?:\|([^\]]*))?\]\]`,
+  "gi",
+);
 
 /** Whether an embed target names a PDF; a `?`/`#` suffix addresses the viewer. */
 export function isPdfTarget(target: string): boolean {
@@ -202,44 +211,39 @@ type RenderedBlock = {
   reveals: boolean;
 };
 
-/** The backtick spans on a line, inside which nothing is math or an embed. */
-function codeSpans(text: string): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
-  for (const match of text.matchAll(/(`+)[^`]*?\1/g)) {
-    const from = match.index ?? 0;
-    spans.push([from, from + match[0].length]);
-  }
-  return spans;
-}
-
-function insideCode(spans: Array<[number, number]>, at: number): boolean {
-  return spans.some(([from, to]) => at >= from && at < to);
-}
-
-/** Which lines sit inside a fenced code block, by the editor's own parse. */
-function fencedLines(state: EditorState): {
+/** Which lines sit inside a code block, by the editor's own parse. */
+function codeLines(state: EditorState): {
+  code: Set<number>;
+  /** Those of `code` in a fence. */
   fenced: Set<number>;
   fences: Array<{ first: Line; last: Line; lang: string }>;
 } {
+  const code = new Set<number>();
   const fenced = new Set<number>();
   const fences: Array<{ first: Line; last: Line; lang: string }> = [];
   const tree = treeSoFar(state);
   tree.iterate({
     enter: (node) => {
-      if (node.name !== "FencedCode") {
+      if (node.name !== "FencedCode" && node.name !== "CodeBlock") {
         return;
       }
       const first = state.doc.lineAt(node.from);
       const last = state.doc.lineAt(node.to);
       for (let n = first.number; n <= last.number; n += 1) {
-        fenced.add(n);
+        code.add(n);
+        if (node.name === "FencedCode") {
+          fenced.add(n);
+        }
+      }
+      if (node.name === "CodeBlock") {
+        return false;
       }
       const lang = FENCE_OPEN.exec(first.text)?.[2] ?? "";
       fences.push({ first, last, lang: lang.toLowerCase() });
       return false;
     },
   });
-  return { fenced, fences };
+  return { code, fenced, fences };
 }
 
 function blocksIn(
@@ -247,7 +251,8 @@ function blocksIn(
   config: RenderedBlocksConfig,
 ): RenderedBlock[] {
   const found: RenderedBlock[] = [];
-  const { fenced, fences } = fencedLines(state);
+  const { code, fenced, fences } = codeLines(state);
+  const tree = treeSoFar(state);
 
   for (const { first, last, lang } of fences) {
     if (lang !== "mermaid" && lang !== "base") {
@@ -278,7 +283,7 @@ function blocksIn(
   while (n <= state.doc.lines) {
     const line = state.doc.line(n);
     n += 1;
-    if (fenced.has(line.number)) {
+    if (code.has(line.number)) {
       continue;
     }
     const whole = MATH_LINE.exec(line.text);
@@ -302,6 +307,8 @@ function blocksIn(
       let closed: Line | null = null;
       for (let m = line.number + 1; m <= state.doc.lines; m += 1) {
         const candidate = state.doc.line(m);
+        // Not at four spaces: this parser knows no formulas, and takes an
+        // indented line of one for code.
         if (fenced.has(m)) {
           break;
         }
@@ -327,9 +334,8 @@ function blocksIn(
       }
       continue;
     }
-    const spans = codeSpans(line.text);
     for (const match of line.text.matchAll(MATH_INLINE)) {
-      if (insideCode(spans, match.index ?? 0)) {
+      if (shownAsWritten(tree, line.from + (match.index ?? 0))) {
         continue;
       }
       const from = line.from + (match.index ?? 0);
@@ -343,7 +349,7 @@ function blocksIn(
       });
     }
     for (const match of line.text.matchAll(PDF_EMBED)) {
-      if (insideCode(spans, match.index ?? 0)) {
+      if (shownAsWritten(tree, line.from + (match.index ?? 0))) {
         continue;
       }
       const target = match[1].trim();
@@ -354,7 +360,7 @@ function blocksIn(
         decoration: Decoration.widget({
           widget: new PdfWidget(
             config.portals,
-            config.resolveAssetSrc(target + (match[2] ?? "")),
+            config.resolveAssetSrc(target + (match[2] ?? ""), "wikilink"),
             label,
           ),
           block: true,

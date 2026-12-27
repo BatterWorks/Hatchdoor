@@ -5,16 +5,10 @@
 
 import { createContext, isValidElement, type ReactNode } from "react";
 import type { List, ListItem, Parents, Root, RootContent } from "mdast";
-import {
-  fromMarkdown,
-  type Extension as FromMarkdownExtension,
-} from "mdast-util-from-markdown";
-import type { Extension as MicromarkExtension } from "micromark-util-types";
-import { unified, type Processor } from "unified";
 
-import { NOTE_SYNTAX_PLUGINS } from "../../lib/markdownSyntax";
 import { extractMarkdownHeadings } from "../../lib/noteHeadings";
 import type { VaultId } from "../../types";
+import { parseNoteTree } from "./noteTree";
 
 /** How deep embeds nest: a note's embed is level 1, an embed inside that 2. */
 export const MAX_EMBED_DEPTH = 3;
@@ -98,26 +92,6 @@ export function mayEmbed(
     !scope.chain.includes(slug) &&
     scope.chain.length <= MAX_EMBED_DEPTH
   );
-}
-
-/** remark-parse, built on the parser the syntax plugins already extend, so a
- * tree read here is the tree the renderer reads. */
-function remarkParseNote(this: Processor) {
-  // remark-parse reads these two lists; the syntax plugins fill them.
-  const data = this.data() as {
-    micromarkExtensions?: MicromarkExtension[];
-    fromMarkdownExtensions?: FromMarkdownExtension[];
-  };
-  this.parser = (document: string) =>
-    fromMarkdown(document, {
-      extensions: data.micromarkExtensions ?? [],
-      mdastExtensions: data.fromMarkdownExtensions ?? [],
-    });
-}
-
-function parseNoteTree(markdown: string): Root {
-  const processor = unified().use(remarkParseNote).use(NOTE_SYNTAX_PLUGINS);
-  return processor.runSync(processor.parse(markdown)) as Root;
 }
 
 /** The lines a heading's section spans, from the heading to the line before

@@ -2,7 +2,9 @@
 .search-overlay {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  /* Over the scope sheet and "On this page" (70), under the dialogs (80):
+     Ctrl+K opens Search over an open sheet (#972). */
+  z-index: 75;
   background: var(--overlay-bg);
   display: grid;
   place-items: start center;
@@ -268,6 +270,7 @@
   min-width: 0;
 }
 
+.search-no-close-match,
 .search-facet-empty {
   margin: 0.5rem 0 0;
   font-family: var(--font-sans);
@@ -447,8 +450,17 @@
 
 /* ── Highlight marks ────────────────────────────────────── */
 
+/* No side padding: a match inside a word pushed the rest of the word away,
+   so "backups" read "backup s" (#844). */
 .search-match {
   background: var(--highlight);
   color: var(--ink);
-  padding: 0 0.1rem;
+}
+
+/* On a touch screen the mode switch holds the 44px floor the design system
+   sets for mobile (#844). */
+@media (pointer: coarse) {
+  .search-mode button {
+    min-height: 2.75rem;
+  }
 }

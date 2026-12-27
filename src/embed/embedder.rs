@@ -85,6 +85,15 @@ pub trait Embedder: Send + Sync {
         false
     }
 
+    /// Whether the no-close-match rule (`search::close_match`) was measured
+    /// with this model and passed. Search leaves every other model's answers
+    /// unjudged. True for the built-in Gemma alone: with Nomic the rule told
+    /// 12 of 20 searches in other languages than English that notes the Vault
+    /// holds have no close match (#846).
+    fn close_match_measured(&self) -> bool {
+        false
+    }
+
     /// Complete document-side input for contextual embeddings. Most models use
     /// Hatchdoor's canonical title + heading + body representation with an
     /// optional task prefix; models with a trained document template can
@@ -203,6 +212,11 @@ impl Embedder for RuntimeEmbedder {
     fn last_failure_was_server_wide(&self) -> bool {
         self.active()
             .is_ok_and(|embedder| embedder.last_failure_was_server_wide())
+    }
+
+    fn close_match_measured(&self) -> bool {
+        self.active()
+            .is_ok_and(|embedder| embedder.close_match_measured())
     }
 
     fn document_input(&self, title: &str, heading_path: Option<&str>, body: &str) -> String {
@@ -334,6 +348,31 @@ mod tests {
         runtime.set(Arc::new(StubEmbedder::new(768)), false);
         assert_eq!(runtime.embed(&["hello".to_string()]).unwrap()[0].len(), 768);
         assert_eq!(runtime.query_prefix(), "search_query: ");
+    }
+
+    #[test]
+    fn runtime_embedder_passes_on_whether_close_matches_were_measured() {
+        struct Measured;
+        impl Embedder for Measured {
+            fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+                StubEmbedder::new(768).embed(texts)
+            }
+            fn embedding_dim(&self) -> usize {
+                768
+            }
+            fn token_count(&self, text: &str, special: bool) -> Result<usize, String> {
+                StubEmbedder::new(768).token_count(text, special)
+            }
+            fn close_match_measured(&self) -> bool {
+                true
+            }
+        }
+        let runtime = RuntimeEmbedder::new();
+        assert!(!runtime.close_match_measured(), "no model yet");
+        runtime.set(Arc::new(StubEmbedder::new(768)), false);
+        assert!(!runtime.close_match_measured());
+        runtime.set(Arc::new(Measured), true);
+        assert!(runtime.close_match_measured());
     }
 
     #[test]

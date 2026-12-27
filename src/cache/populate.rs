@@ -208,9 +208,11 @@ const OVERSIZED_NOTE_HASH: &str = "oversized";
 /// (#635): fences and headings follow the note's Section rule, and a stored
 /// fence keeps the note's own marker.
 const CHUNK_STORED_TEXT_SHAPE: &str = "native-fences";
-/// Reparse unchanged notes once after the BOM and bounded-YAML parser upgrade.
-/// Chunk hashes still reuse their vectors; this is not a model/schema change.
-const NOTE_METADATA_SHAPE: &str = "bounded-yaml-bom-v1";
+/// What reading a note's metadata and tags makes of its text. Bump when those
+/// rules change, so unchanged notes are parsed again once. Chunk hashes still
+/// reuse their vectors; this is not a model/schema change. `tags-by-block`
+/// (#982): a hashtag in a code block inside a quote or a list is not a tag.
+const NOTE_METADATA_SHAPE: &str = "tags-by-block";
 
 const FIRST_PROGRESS_LOG_AFTER: Duration = Duration::from_secs(10);
 const PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(60);

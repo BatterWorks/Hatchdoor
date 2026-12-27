@@ -171,6 +171,10 @@ export const SIGN_IN_TRIP_SCRIPT = `sign-in-trip.js?v=${createHash("sha256")
   .digest("hex")
   .slice(0, 12)}`;
 
+// The backend `npm run dev` asks: the one a plain `cargo run` starts, unless
+// `just dev-start` names the port of its own.
+const DEV_BACKEND = `http://127.0.0.1:${process.env.HATCHDOOR_DEV_BACKEND_PORT || "42824"}`;
+
 export default defineConfig({
   plugins: [
     react(),
@@ -260,11 +264,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://127.0.0.1:42824",
-      "/health": "http://127.0.0.1:42824",
-      "/vault-assets": "http://127.0.0.1:42824",
-      "/docs/": "http://127.0.0.1:42824",
-      "/llms.txt": "http://127.0.0.1:42824",
+      "/api": DEV_BACKEND,
+      "/health": DEV_BACKEND,
+      "/vault-assets": DEV_BACKEND,
+      "/docs/": DEV_BACKEND,
+      "/llms.txt": DEV_BACKEND,
     },
   },
   test: {

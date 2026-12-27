@@ -15,7 +15,7 @@ import { ROOT, ToolError } from "./proto-common.mjs";
 export const DEV_HOST = "127.0.0.1";
 // `backend_port` and `frontend_port` in the `justfile`; `dev-common.test.mjs`
 // fails when they drift apart.
-export const BACKEND_PORT = 42824;
+export const BACKEND_PORT = 24824;
 export const FRONTEND_PORT = 5173;
 
 export const DEV_DIR = path.join(ROOT, ".dev");
@@ -32,20 +32,34 @@ export function settingFrom(name, environment, envFileText) {
     return exported;
   }
   for (const line of (envFileText ?? "").split("\n")) {
-    const [key, ...rest] = line.trim().split("=");
-    if (key === name) {
-      return rest.join("=").trim().replace(/^(["'])(.*)\1$/, "$2");
+    const [key, ...rest] = line.trim().replace(/^export\s+/, "").split("=");
+    if (key.trim() === name) {
+      const value = rest.join("=").trim();
+      const quoted = /^(["'])(.*?)\1/.exec(value);
+      const text = quoted ? quoted[2] : value.replace(/(^|\s+)#.*$/, "");
+      return quoted?.[1] === "'"
+        ? text
+        : text.replace(
+            /\$(?:\{(\w+)\}|(\w+))/g,
+            (_, braced, bare) => environment[braced ?? bare] ?? "",
+          );
     }
   }
   return "";
 }
 
-// The same, read from this process and the checkout's `.env`.
+// The same, read from this process and the checkout's `.env`, or the nearest
+// one above it, where the backend looks when a worktree inside another checkout
+// has none.
 export function devSetting(name, root = ROOT, file = ".env") {
   let envFile = "";
   try {
     envFile = fs.readFileSync(path.join(root, file), "utf8");
   } catch {
+    const above = path.dirname(root);
+    if (file === ".env" && above !== root) {
+      return devSetting(name, above, file);
+    }
     // The environment may carry the setting alone.
   }
   return settingFrom(name, process.env, envFile);

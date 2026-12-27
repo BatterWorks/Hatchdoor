@@ -38,10 +38,10 @@ export function halvesFor({
   };
 }
 
-// A connection that came back to its own socket (#749). The dev backend's
-// port sits inside Linux's range of source ports, so while the backend is
-// still compiling, a probe to it can be handed that same port as its source
-// and connect to itself. Open, or closed normally and then in TIME-WAIT for
+// A connection that came back to its own socket (#749). A port inside the
+// machine's range of source ports, as the dev backend's was until #976 and can
+// still be where that range was widened, can be handed to a probe as its source
+// while the backend is still compiling, and the probe connects to itself. Open, or closed normally and then in TIME-WAIT for
 // about a minute, such a connection keeps the backend from binding the port.
 //
 // So the probe's connection is checked before anything is sent, and one that

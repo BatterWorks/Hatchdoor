@@ -1,8 +1,15 @@
 import { useState } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { useTreeMemory } from "../hooks/useTreeMemory";
 import { FolderTree } from "./Explorer";
 import type { ExplorerFolder } from "../types";
 
@@ -40,20 +47,27 @@ const TREE: ExplorerFolder = {
 function renderTree({
   initial = {},
   currentPath = "/",
+  frozenRecord = false,
 }: {
   initial?: Record<string, boolean>;
   currentPath?: string;
+  /** Stands in for a record that did not get the reader's change, as when the
+   * scope has changed since and brought its own. */
+  frozenRecord?: boolean;
 } = {}) {
   let latest = initial;
   function Wrapper({ path }: { path: string }) {
     const [expandedFolders, setExpandedFolders] = useState(initial);
     latest = expandedFolders;
+    const memory = useTreeMemory(path);
     return (
       <FolderTree
         root={TREE}
+        label="Notes"
+        memory={memory}
         currentPath={path}
         expandedFolders={expandedFolders}
-        onExpandedFoldersChange={setExpandedFolders}
+        onExpandedFoldersChange={frozenRecord ? () => {} : setExpandedFolders}
         writeEnabled={false}
         onCreateNoteInFolder={() => {}}
       />
@@ -75,44 +89,34 @@ function renderTree({
   return { ...utils, record: () => latest, openNote };
 }
 
-/** Lets queued `toggle` events and the renders they cause land. */
+/** Lets a click and the renders it causes land. */
 async function settle() {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 }
 
-/** A browser fires `toggle` for each <details> that mounts already open;
- * jsdom does not, so a test that mounts with a note open sends them itself. */
-async function fireMountToggles() {
-  for (const details of document.querySelectorAll("details")) {
-    if (details.open) {
-      details.dispatchEvent(new Event("toggle"));
-    }
-  }
-  await settle();
+function folder(path: string): HTMLElement {
+  return screen.getByTitle(path);
 }
 
-function folder(path: string): HTMLDetailsElement {
-  const details = screen.getByTitle(path).closest("details");
-  if (!details) throw new Error(`No folder ${path}`);
-  return details as HTMLDetailsElement;
+function isOpen(path: string): boolean {
+  return folder(path).getAttribute("aria-expanded") === "true";
 }
 
-/** Opens or closes a folder the way a click on its summary does: the element
- * changes state, then the browser (jsdom too) queues a `toggle` event. */
+/** Opens or closes a folder the way the reader does, by clicking its row. */
 async function setOpen(path: string, open: boolean) {
-  folder(path).open = open;
+  if (isOpen(path) !== open) {
+    fireEvent.click(folder(path));
+  }
   await settle();
 }
 
 /** Every folder the reader sees open must show its contents. */
 function expectNoOpenEmptyFolder() {
-  for (const details of document.querySelectorAll("details")) {
-    if (details.open) {
-      expect(
-        details.querySelector(":scope > ul.tree")?.children.length,
-        `open folder ${details.querySelector("summary")?.title} is empty`,
-      ).toBeGreaterThan(0);
-    }
+  for (const row of document.querySelectorAll('[aria-expanded="true"]')) {
+    expect(
+      row.nextElementSibling?.children.length,
+      `open folder ${row.getAttribute("title")} is empty`,
+    ).toBeGreaterThan(0);
   }
 }
 
@@ -154,7 +158,7 @@ describe("FolderTree nested folders (#305)", () => {
 
     await setOpen("homelab/hosts", false);
 
-    expect(folder("homelab").open).toBe(true);
+    expect(isOpen("homelab")).toBe(true);
     expect(screen.getByText("top note")).toBeInTheDocument();
     expect(screen.queryByText("h1 note")).toBeNull();
     expect(record()).toEqual({ homelab: true, "homelab/hosts": false });
@@ -165,16 +169,11 @@ describe("FolderTree nested folders (#305)", () => {
       initial: { archive: true },
       currentPath: `/v/${VAULT_ID}/n/h1`,
     });
-    // Both ancestors mount open, so a browser fires both toggles, back to
-    // back as one batch.
-    folder("homelab").dispatchEvent(new Event("toggle"));
-    folder("homelab/hosts").dispatchEvent(new Event("toggle"));
-    await settle();
 
     expect(record()).toEqual({ archive: true });
-    expect(folder("homelab").open).toBe(true);
-    expect(folder("homelab/hosts").open).toBe(true);
-    expect(folder("archive").open).toBe(true);
+    expect(isOpen("homelab")).toBe(true);
+    expect(isOpen("homelab/hosts")).toBe(true);
+    expect(isOpen("archive")).toBe(true);
     expect(screen.getByText("h1 note")).toBeInTheDocument();
     expectNoOpenEmptyFolder();
   });
@@ -188,28 +187,8 @@ describe("FolderTree nested folders (#305)", () => {
 
     renderTree({ initial: saved });
 
-    expect(folder("homelab/hosts").open).toBe(true);
+    expect(isOpen("homelab/hosts")).toBe(true);
     expect(screen.getByText("h1 note")).toBeInTheDocument();
-  });
-
-  it("never shows an open folder empty, even when the record does not follow the toggle", async () => {
-    render(
-      <MemoryRouter>
-        <FolderTree
-          root={TREE}
-          currentPath="/"
-          expandedFolders={{}}
-          onExpandedFoldersChange={() => {}}
-          writeEnabled={false}
-          onCreateNoteInFolder={() => {}}
-        />
-      </MemoryRouter>,
-    );
-
-    await setOpen("homelab", true);
-
-    expect(screen.getByText("top note")).toBeInTheDocument();
-    expectNoOpenEmptyFolder();
   });
 });
 
@@ -220,10 +199,9 @@ describe("FolderTree folders shown for the open note (#365)", () => {
 
   it("shows a deep note's folders without saving them", async () => {
     const { record } = renderTree({ currentPath: `/v/${VAULT_ID}/n/r1` });
-    await fireMountToggles();
 
     for (const path of DEEP_FOLDERS) {
-      expect(folder(path).open).toBe(true);
+      expect(isOpen(path)).toBe(true);
     }
     expect(screen.getByText("r1 note")).toBeInTheDocument();
     expect(record()).toEqual({});
@@ -234,13 +212,12 @@ describe("FolderTree folders shown for the open note (#365)", () => {
     const { record, openNote } = renderTree({
       currentPath: `/v/${VAULT_ID}/n/r1`,
     });
-    await fireMountToggles();
 
     await openNote("old");
 
-    expect(folder("homelab").open).toBe(false);
+    expect(isOpen("homelab")).toBe(false);
     expect(screen.queryByTitle("homelab/hosts")).toBeNull();
-    expect(folder("archive").open).toBe(true);
+    expect(isOpen("archive")).toBe(true);
     expect(record()).toEqual({});
     expectNoOpenEmptyFolder();
   });
@@ -252,8 +229,8 @@ describe("FolderTree folders shown for the open note (#365)", () => {
     await openNote("r1");
     await openNote("old");
 
-    expect(folder("homelab").open).toBe(true);
-    expect(folder("homelab/hosts").open).toBe(false);
+    expect(isOpen("homelab")).toBe(true);
+    expect(isOpen("homelab/hosts")).toBe(false);
     expect(screen.queryByTitle("homelab/hosts/rack")).toBeNull();
     expect(record()).toEqual({ homelab: true });
     expectNoOpenEmptyFolder();
@@ -263,13 +240,12 @@ describe("FolderTree folders shown for the open note (#365)", () => {
     const { record, openNote } = renderTree({
       currentPath: `/v/${VAULT_ID}/n/h1`,
     });
-    await fireMountToggles();
 
     await setOpen("homelab/hosts", false);
     // The same note again: a re-render must not reopen it.
     await openNote("h1");
 
-    expect(folder("homelab/hosts").open).toBe(false);
+    expect(isOpen("homelab/hosts")).toBe(false);
     expect(screen.queryByText("h1 note")).toBeNull();
     expect(record()).toEqual({ "homelab/hosts": false });
   });
@@ -278,13 +254,12 @@ describe("FolderTree folders shown for the open note (#365)", () => {
     const { record, openNote } = renderTree({
       currentPath: `/v/${VAULT_ID}/n/h1`,
     });
-    await fireMountToggles();
     await setOpen("homelab/hosts", false);
 
     await openNote("r1");
 
-    expect(folder("homelab/hosts").open).toBe(true);
-    expect(folder("homelab/hosts/rack").open).toBe(true);
+    expect(isOpen("homelab/hosts")).toBe(true);
+    expect(isOpen("homelab/hosts/rack")).toBe(true);
     expect(screen.getByText("r1 note")).toBeInTheDocument();
     expect(record()).toEqual({ "homelab/hosts": false });
     expectNoOpenEmptyFolder();
@@ -292,27 +267,37 @@ describe("FolderTree folders shown for the open note (#365)", () => {
 
   it("opens a closed folder again when the reader returns to the note it was closed at", async () => {
     const { openNote } = renderTree({ currentPath: `/v/${VAULT_ID}/n/top` });
-    await fireMountToggles();
     await setOpen("homelab", false);
 
     await openNote("old");
     await openNote("top");
 
-    expect(folder("homelab").open).toBe(true);
+    expect(isOpen("homelab")).toBe(true);
     expect(screen.getByText("top note")).toBeInTheDocument();
     expectNoOpenEmptyFolder();
+  });
+
+  it("keeps a folder closed that the record of another scope has open (#847)", async () => {
+    renderTree({
+      initial: { homelab: true },
+      currentPath: `/v/${VAULT_ID}/n/top`,
+      frozenRecord: true,
+    });
+
+    await setOpen("homelab", false);
+
+    expect(isOpen("homelab")).toBe(false);
   });
 
   it("leaves a closed folder closed when a note outside it opens", async () => {
     const { record, openNote } = renderTree({
       currentPath: `/v/${VAULT_ID}/n/top`,
     });
-    await fireMountToggles();
     await setOpen("homelab", false);
 
     await openNote("old");
 
-    expect(folder("homelab").open).toBe(false);
+    expect(isOpen("homelab")).toBe(false);
     expect(record()).toEqual({ homelab: false });
   });
 
@@ -320,14 +305,13 @@ describe("FolderTree folders shown for the open note (#365)", () => {
     const { record, openNote } = renderTree({
       currentPath: `/v/${VAULT_ID}/n/top`,
     });
-    await fireMountToggles();
     await setOpen("homelab", false);
     await setOpen("homelab", true);
 
     expect(record()).toEqual({ homelab: true });
     await openNote("old");
 
-    expect(folder("homelab").open).toBe(true);
+    expect(isOpen("homelab")).toBe(true);
     expect(record()).toEqual({ homelab: true });
     expectNoOpenEmptyFolder();
   });
@@ -338,10 +322,9 @@ describe("FolderTree folders shown for the open note (#365)", () => {
       initial: saved,
       currentPath: `/v/${VAULT_ID}/n/h1`,
     });
-    await fireMountToggles();
 
-    expect(folder("homelab").open).toBe(true);
-    expect(folder("homelab/hosts").open).toBe(true);
+    expect(isOpen("homelab")).toBe(true);
+    expect(isOpen("homelab/hosts")).toBe(true);
     expect(screen.getByText("h1 note")).toBeInTheDocument();
     expect(record()).toEqual(saved);
     expectNoOpenEmptyFolder();
@@ -373,17 +356,29 @@ describe("FolderTree canvas files (#579)", () => {
     ],
   };
 
+  function WithFiles({
+    expandedFolders,
+  }: {
+    expandedFolders: Record<string, boolean>;
+  }) {
+    return (
+      <FolderTree
+        root={WITH_FILES}
+        label="Notes"
+        memory={useTreeMemory(null)}
+        currentPath="/"
+        expandedFolders={expandedFolders}
+        onExpandedFoldersChange={() => {}}
+        writeEnabled={false}
+        onCreateNoteInFolder={() => {}}
+      />
+    );
+  }
+
   function renderWithFiles(expandedFolders: Record<string, boolean>) {
     render(
       <MemoryRouter>
-        <FolderTree
-          root={WITH_FILES}
-          currentPath="/"
-          expandedFolders={expandedFolders}
-          onExpandedFoldersChange={() => {}}
-          writeEnabled={false}
-          onCreateNoteInFolder={() => {}}
-        />
+        <WithFiles expandedFolders={expandedFolders} />
       </MemoryRouter>,
     );
   }
@@ -391,7 +386,7 @@ describe("FolderTree canvas files (#579)", () => {
   it("lists a canvas after the notes as a download, not a route", () => {
     renderWithFiles({});
 
-    const link = screen.getByRole("link", { name: "Plan.canvas" });
+    const link = screen.getByRole("treeitem", { name: "Plan.canvas" });
     expect(link).toHaveAttribute(
       "href",
       "/api/v1/vaults/vault-1/assets/Plan.canvas",
@@ -407,7 +402,7 @@ describe("FolderTree canvas files (#579)", () => {
     renderWithFiles({ boards: true });
 
     expect(
-      screen.getByRole("link", { name: "Road map.canvas" }),
+      screen.getByRole("treeitem", { name: "Road map.canvas" }),
     ).toHaveAttribute(
       "href",
       "/api/v1/vaults/vault-1/assets/boards/Road%20map.canvas",

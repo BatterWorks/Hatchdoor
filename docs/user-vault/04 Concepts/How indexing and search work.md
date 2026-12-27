@@ -22,7 +22,7 @@ Odd files cost only themselves:
 
 - A folder Hatchdoor may not open, such as a `lost+found` owned by another user, is skipped and logged. The rest of the Vault still reads, writes and indexes. Only a Vault folder that cannot be opened at all takes the Vault offline. Any other read error, such as a network share failing for a moment, still fails that indexing pass, which is retried, so notes do not drop out of search while the share recovers.
 - A file or folder whose name is not valid UTF-8 has no name Hatchdoor can address, so it is left out and logged. The write tools refuse such names too.
-- A note whose bytes are not valid UTF-8, such as a Latin-1 export from an older tool, stays listed in the tree, search, the graph and the statistics. Search and `find_text` read it with the bad bytes replaced. Opening it, reading its frontmatter, outline or sections, or downloading it is refused with `note_unreadable`, which retrying does not change, and editing it with `invalid_write_input`. Re-save it as UTF-8 to read or edit it.
+- A note whose bytes are not valid UTF-8, such as a Latin-1 export from an older tool, stays listed in the tree, search, the graph and the statistics. Search and `find_text` read it with the bad bytes replaced. Opening it, reading its frontmatter, outline or sections, or downloading it is refused with `note_unreadable`, which retrying does not change, and editing it with `invalid_write_input`. In the browser the note's page says that Hatchdoor can't read the file as text. Re-save it as UTF-8 to read or edit it.
 
 ## What happens when a note changes
 
@@ -59,6 +59,10 @@ Hatchdoor has two search modes, **Semantic** (the default) and **Keyword**, and 
 
 - **Semantic** embeds your query with the model that embedded your notes, then finds the closest vectors. It matches by meaning, so a query can find a note that never uses the query's words.
 - **Keyword** runs against SQLite's FTS5 full-text index, which ranks notes by the query words they contain. It matches any query word, not necessarily the whole string. Use `find_text` over MCP when you need every occurrence of one exact string.
+
+Semantic search always returns the nearest notes, however far away they are, so a full list does not mean that something matched. When nothing is really near, the search dialog says so above the results: "No close match. These are the nearest notes." It hides nothing and changes no order. To decide, Hatchdoor scores a few meaningless strings against each Vault and compares your best result with theirs. Read the line as a hint: now and then a note you wanted sits under it, and on a large Vault about three nonsense searches in ten still show no line.
+
+The line appears only with the built-in Gemma model, the one it was tested to work with. It stays away in Keyword mode, for a `#tag`, when a Vault you are looking at did not answer or is still being indexed for Semantic search, and for a second or two after Hatchdoor starts, while it scores the meaningless strings.
 
 Chinese, Japanese, Korean and Thai are written without spaces between words, so the keyword index cannot tell where one word ends. It stores every pair of neighbouring characters in those scripts instead, and searches for a word as its pairs in order. `本文` therefore finds `漢字が混ざった本文です`, and a single character such as `本` finds every note it appears in. The index does not know the language's words, so a query can also match where its characters meet across two words. A query word in these scripts uses its first 24 characters, which is enough to pin a phrase down. Text is compared in its composed Unicode form, so a Korean note saved with decomposed characters is found by a query typed normally.
 

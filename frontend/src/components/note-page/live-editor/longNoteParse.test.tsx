@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -94,8 +94,29 @@ describe("the tree the layers read (#783)", () => {
   });
 });
 
+describe("code written with four spaces in a long note (#985)", () => {
+  it("gets its slab once parsing reaches it", async () => {
+    const head = filler(3000);
+    const view = mountWithSlowParse(`${head}\n    last code\n`);
+    act(() =>
+      view.dispatch({
+        effects: EditorView.scrollIntoView(view.state.doc.length),
+      }),
+    );
+    await waitFor(
+      () =>
+        expect(
+          decorationsFrom(view, head.length).some(
+            ({ spec }) => spec.class === "cm-atomic-fenced-code",
+          ),
+        ).toBe(true),
+      { timeout: 10000 },
+    );
+  });
+});
+
 describe("layers in a note longer than the first parse (#783)", () => {
-  it("draws a callout, a diagram and an image past the first parse once parsing goes on", async () => {
+  it("draws a callout, a diagram, and images past the first parse once parsing goes on", async () => {
     const head = filler(3000);
     const tail = [
       "> [!note] Last callout",
@@ -106,6 +127,10 @@ describe("layers in a note longer than the first parse (#783)", () => {
       "```",
       "",
       "![Last image](pictures/last.png)",
+      "",
+      "![By reference][last]",
+      "",
+      "[last]: pictures/named.png",
       "",
     ].join("\n");
     const view = mountWithSlowParse(`${head}\n${tail}`);
@@ -130,6 +155,11 @@ describe("layers in a note longer than the first parse (#783)", () => {
         expect(
           specs.some(
             (spec) => spec.widget?.src === "/assets/pictures/last.png",
+          ),
+        ).toBe(true);
+        expect(
+          specs.some(
+            (spec) => spec.widget?.src === "/assets/pictures/named.png",
           ),
         ).toBe(true);
       },

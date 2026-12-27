@@ -71,7 +71,7 @@ export function setStoredUnfoldedVault(vaultId: VaultId | null): void {
 }
 
 // Vault id and folder path never collide with this separator: folder paths
-// are built from `/`-joined names (see Explorer.tsx's FolderNode), and Vault
+// are built from `/`-joined names (see Explorer.tsx's FolderContents), and Vault
 // ids are UUIDs, so U+0001 never appears in either half. Written as an escape
 // rather than a raw embedded byte so it survives formatting/copy-paste
 // legibly instead of vanishing into an invisible control character.

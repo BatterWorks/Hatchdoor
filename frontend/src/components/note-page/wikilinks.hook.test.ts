@@ -49,7 +49,9 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
     );
 
     await waitFor(() => {
-      expect(result.current.resolved).toContain("98_Attachments");
+      expect(result.current.assets.get("Some document.pdf")).toBe(
+        "98_Attachments/Some document.pdf",
+      );
     });
 
     expect(bodies[0]).toEqual({
@@ -58,7 +60,7 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
       note_path: "97_Notes/Some note.md",
     });
     expect(result.current.resolved).toBe(
-      "![Some document\\.pdf](/api/v1/vaults/vault-1/assets/98_Attachments/Some%20document.pdf)",
+      "![Some document\\.pdf](Some%20document.pdf)",
     );
   });
 
@@ -76,7 +78,12 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
       }),
     );
     expect(
-      cachedAssetHref(VAULT_ID, "report.pdf#page=2", "97_Notes/A.md"),
+      cachedAssetHref(
+        VAULT_ID,
+        "report.pdf#page=2",
+        "97_Notes/A.md",
+        "wikilink",
+      ),
     ).toBe("/api/v1/vaults/vault-1/assets/97_Notes/report.pdf#page=2");
     const { result } = renderHook(() =>
       useResolvedWikilinks(VAULT_ID, "![[report.pdf#page=2]]", "97_Notes/A.md"),
@@ -85,8 +92,76 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
       expect(result.current.resolvedFor).toBe("![[report.pdf#page=2]]");
     });
     expect(
-      cachedAssetHref(VAULT_ID, "report.pdf#page=2", "97_Notes/A.md"),
+      cachedAssetHref(
+        VAULT_ID,
+        "report.pdf#page=2",
+        "97_Notes/A.md",
+        "wikilink",
+      ),
     ).toBe("/api/v1/vaults/vault-1/assets/98_Attachments/report.pdf#page=2");
+  });
+
+  it("asks for a Markdown path decoded and hands the answers on (#907)", async () => {
+    const bodies: Array<{ asset_targets: string[] }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      return jsonResponse({
+        vault_id: VAULT_ID,
+        results: [],
+        asset_results: body.asset_targets.map((target: string) => ({
+          target,
+          path: target === "my pic.png" ? "enc/my pic.png" : null,
+        })),
+      });
+    });
+    const { result } = renderHook(() =>
+      useResolvedWikilinks(VAULT_ID, "![one](my%20pic.png)", "Encoded/A.md"),
+    );
+    await waitFor(() => {
+      expect(result.current.assets.get("my pic.png")).toBe("enc/my pic.png");
+    });
+    expect(bodies[0].asset_targets).toEqual(["my pic.png", "my%20pic.png"]);
+
+    const editorHref = (form: "markdown" | "wikilink") =>
+      cachedAssetHref(VAULT_ID, "my%20pic.png", "Encoded/A.md", form);
+    expect(editorHref("markdown")).toBe(
+      "/api/v1/vaults/vault-1/assets/enc/my%20pic.png",
+    );
+    // A wikilink holds the name itself, never an encoded one.
+    expect(editorHref("wikilink")).toBe(
+      "/api/v1/vaults/vault-1/assets/Encoded/my%2520pic.png",
+    );
+  });
+
+  it("splits what one note asks at the server's limit (#907)", async () => {
+    const sizes: number[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      sizes.push(body.targets.length + body.asset_targets.length);
+      return jsonResponse({
+        vault_id: VAULT_ID,
+        results: body.targets.map((target: string) => ({
+          target,
+          slug: "plan",
+          archived: false,
+        })),
+        asset_results: body.asset_targets.map((target: string) => ({
+          target,
+          path: `papers/${target}`,
+        })),
+      });
+    });
+    const links = Array.from({ length: 250 }, (_, n) => `[p](p${n}.pdf)`);
+    const markdown = ["[[Plan]]", ...links].join("\n");
+    const { result } = renderHook(() =>
+      useResolvedWikilinks(VAULT_ID, markdown, "Index.md"),
+    );
+    await waitFor(() => {
+      expect(result.current.assets.get("p249.pdf")).toBe("papers/p249.pdf");
+    });
+    expect(sizes).toEqual([200, 51]);
+    expect(result.current.resolved).toContain("[Plan](/v/vault-1/n/plan)");
   });
 
   it("does not reuse one note's asset resolution in a note at another depth", async () => {
@@ -112,14 +187,16 @@ describe("useResolvedWikilinks asset targets (#158)", () => {
       useResolvedWikilinks(VAULT_ID, "![[shot.png]]", "97_Notes/A.md"),
     );
     await waitFor(() => {
-      expect(first.result.current.resolved).toContain("97_Notes/shot.png");
+      expect(first.result.current.assets.get("shot.png")).toBe(
+        "97_Notes/shot.png",
+      );
     });
 
     const second = renderHook(() =>
       useResolvedWikilinks(VAULT_ID, "![[shot.png]]", "02_Spaces/B.md"),
     );
     await waitFor(() => {
-      expect(second.result.current.resolved).toContain(
+      expect(second.result.current.assets.get("shot.png")).toBe(
         "98_Attachments/shot.png",
       );
     });
@@ -335,18 +412,77 @@ describe("links into their own note (#727)", () => {
     expect(caret).toContain("/__missing__/");
   });
 
-  it("asks as written from a note whose path the server would cut short", async () => {
-    const bodies: unknown[] = [];
-    answerByPath("vault-self-hash", bodies);
+  // A wikilink to `C# basics` would be cut short at the `#`, so the note is
+  // asked for as a Markdown link asks, by its path (#982).
+  describe("from a note no wikilink can name", () => {
+    const path = "C# basics";
 
-    renderHook(() =>
-      useResolvedWikilinks("vault-self-hash", "[[#Setup]]", "C# basics.md"),
-    );
+    function answerByNoteLink(bodies: unknown[]) {
+      vi.spyOn(globalThis, "fetch").mockImplementation(
+        async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body)) as {
+            targets: string[];
+            note_link_targets?: string[];
+          };
+          bodies.push(body);
+          return jsonResponse({
+            vault_id: "any",
+            results: body.targets.map((target) => ({
+              target,
+              slug: null,
+              archived: false,
+            })),
+            asset_results: [],
+            note_link_results: (body.note_link_targets ?? []).map((target) => ({
+              target,
+              slug: target === "/C%23%20basics.md" ? "c-basics" : null,
+              archived: false,
+            })),
+          });
+        },
+      );
+    }
 
-    await waitFor(() => {
+    it("shows each link to a part of it", async () => {
+      const bodies: unknown[] = [];
+      answerByNoteLink(bodies);
+
+      const { result } = renderHook(() =>
+        useResolvedWikilinks(
+          `vault-hash-${path}`,
+          "[[#Setup]] [[#^id|b]] [x](/C%23%20basics.md)",
+          path,
+        ),
+      );
+
+      await waitFor(() => {
+        expect(result.current.resolved).toContain("c-basics");
+      });
+      const route = `/v/${encodeURIComponent(`vault-hash-${path}`)}/n/c-basics`;
+      expect(result.current.resolved).toBe(
+        `[Setup](${route}#setup) [b](${route}#^id) [x](${route})`,
+      );
       expect(bodies).toHaveLength(1);
+      expect(bodies[0]).toMatchObject({
+        targets: [],
+        note_link_targets: ["/C%23%20basics.md"],
+      });
     });
-    expect(bodies[0]).toMatchObject({ targets: ["#Setup"] });
+
+    it("answers the editor", async () => {
+      answerByNoteLink([]);
+      const answers = await resolveNoteTargets(`vault-hash-ed-${path}`, path, [
+        "#Setup",
+        "#^id",
+        "Other",
+      ]);
+      expect(answers.get("#^id")).toEqual(answers.get("#Setup"));
+      expect(answers.get("#Setup")).toEqual({
+        slug: "c-basics",
+        archived: false,
+      });
+      expect(answers.get("Other")).toBeNull();
+    });
   });
 
   it("answers the editor under the target as written", async () => {

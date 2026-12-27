@@ -1,3 +1,4 @@
+mod asset_reach;
 mod assets;
 mod attachments;
 mod canvas;
@@ -9,10 +10,12 @@ mod paths;
 mod rewrites;
 mod tags;
 mod types;
+mod undo;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use attachments::relink_note_files;
 pub use attachments::{
     check_attachment_import_target, delete_attachment, import_attachment_bytes,
     list_note_attachments, move_attachment, rename_attachment,
@@ -30,4 +33,7 @@ pub use tags::{
     NestedTag, TagDelete, TagDeleteError, TagDeleteNote, TagRename, TagRenameError, TagRenameNote,
     UnsupportedTagNote, delete_tag, rename_tag,
 };
-pub use types::{AttachmentInfo, AttachmentOutcome, UnrewritableNote, WriteError, WriteOutcome};
+pub use types::{
+    AttachmentInfo, AttachmentOutcome, MovedFile, UnrewritableNote, WriteError, WriteOutcome,
+};
+pub use undo::{DeleteUndo, RecentDeletes, UndoneDelete, undo_delete_note};

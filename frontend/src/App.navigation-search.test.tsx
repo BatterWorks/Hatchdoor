@@ -282,7 +282,7 @@ describe("App navigation/search", () => {
       expect(linksCalls).toBeGreaterThanOrEqual(2);
     });
     expect(
-      screen.getAllByRole("link", { name: "Project" }).length,
+      screen.getAllByRole("treeitem", { name: "Project" }).length,
     ).toBeGreaterThan(0);
   });
 
@@ -421,9 +421,10 @@ describe("App navigation/search", () => {
     );
 
     expect(await screen.findByText("Projects")).toBeInTheDocument();
-    const folderDetails = document.querySelector(".folder-item details");
-    expect(folderDetails).not.toBeNull();
-    expect(folderDetails).not.toHaveAttribute("open");
+    expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
   });
 
   it("opens the folder chain for the active note route", async () => {
@@ -497,9 +498,10 @@ describe("App navigation/search", () => {
     );
 
     expect(await screen.findByText("Projects")).toBeInTheDocument();
-    const folderDetails = document.querySelector(".folder-item details");
-    expect(folderDetails).not.toBeNull();
-    expect(folderDetails).toHaveAttribute("open");
+    expect(screen.getByRole("treeitem", { name: "Projects" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 
   it("shows recent notes after opening a note", async () => {

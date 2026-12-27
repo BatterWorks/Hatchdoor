@@ -182,6 +182,76 @@ and `paste` are unmaintained with no fix; KaTeX 0.16's low-severity advisory
 ESLint and Workbox, which pin the affected major versions. All three of the
 last are build and lint time only.
 
+## December 2026 update (#837)
+
+Checked on 2026-12-23 with `cargo audit`, which reported no vulnerability and
+eight warnings.
+
+Four were versions withdrawn from crates.io: `serde`, `serde_core` and
+`serde_derive` 1.0.229 and `pin-project-lite` 0.2.17. They moved to 1.0.230
+and 0.2.19, in the lockfile only.
+
+**Held: git2 0.22.** It fixes RUSTSEC-2026-0706, unsound code in
+`DiffBinaryFile::data()`, which Hatchdoor never calls, so `cargo audit` keeps
+naming `git2` 0.21 without Hatchdoor being exposed. The update also moves the
+vendored libgit2 from 1.9 to 2.0.0, released on 2026-12-19, and that changes
+Git sync. A backend built with each version ran the same script against a
+throwaway HTTPS remote. Clone, commit and push, pull, merge, conflict,
+recovery branch, refused push, refused sign-in, missing branch and Local
+history ended the same. These did not:
+
+- A remote that offers TLS 1.2 with older cipher suites only
+  (`ECDHE-RSA-AES256-SHA384` was tried) syncs with 0.21 and fails with
+  `managed_git_remote_unreachable` with 0.22.
+- Reading a Vault's status rewrites `.git/index`, where 0.21 leaves it alone.
+  `StatusOptions::update_index(false)` turns that off.
+- Repositories in Git's SHA-256 and reftable formats, which 0.21 refuses, open
+  and sync. `shallow_grafts` in `src/git/note_history.rs` would then need to
+  read SHA-256 commit IDs, or a shallow clone dates its notes wrongly.
+
+The maintainer decided on 2026-12-25 to stay on 0.21 for now (#865): older
+remotes keep syncing, and there is time for the first bugs in libgit2 2.0 to be
+found and fixed. #1012 asks the question again on 2027-02-01. Ask it sooner if
+Hatchdoor is exposed to a flaw that no `git2` 0.21 or `libgit2-sys` 0.18 release
+fixes, or when libgit2 2.1 comes out: libgit2 gives security fixes to its latest
+two minor versions only, so 1.9 stops getting them then.
+
+Until then, take each 1.9 security fix as a lockfile update of `libgit2-sys`
+0.18. `cargo audit` can miss these, as it did not name 1.9.8, so check the
+libgit2 and `libgit2-sys` releases by hand.
+
+**libgit2 1.9.8 (#863).** A security release, published on 2026-12-15. It came
+in through `libgit2-sys` 0.18.9, in the lockfile only. In every
+case tried with ordinary files, a backend built with 1.9.7 and one built with
+1.9.8 ended the same way: clone, commit and push, pull, merge, conflict, recovery
+branch, refused push, refused sign-in, missing branch and Local history.
+
+One fix changes what Hatchdoor can sync. To stop a remote from exhausting
+memory, 1.9.8 refuses any object of 2 GiB or more, both in a download and when
+reading it back out of a local pack. With 1.9.7 such a file synced. Left alone,
+1.9.8 made a clone fail as a passing network error and start again every
+minute, and a rename on the remote removed the file from the checkout before
+failing to write it back. Hatchdoor now checks sizes before a sync writes to the
+checkout and reports `managed_git_file_too_large` (`src/git/mod.rs`,
+`MAX_OBJECT_BYTES`). A Two-way Vault also leaves a changed file over that size
+out of its commits, so that it never pushes one it could not download again
+(#890). The library's limit stays at its default. A libgit2 update
+that moves the limit or rewords its errors has to move that constant and
+`object_too_large` with it.
+
+Three more warnings stay. Each says that a package is no longer maintained,
+none names a flaw, and no maintained release exists to move to:
+
+| Package | Advisory | Brought in by | What would let it go |
+| --- | --- | --- | --- |
+| chrono 0.4.45 | RUSTSEC-2026-0543 | Hatchdoor itself, `rmcp` and `schemars` | Moving Hatchdoor's dates to `jiff` or `time`, and `rmcp` and `schemars` dropping it too |
+| paste 1.0.15 | RUSTSEC-2024-0436 | `tokenizers` 0.22 and 0.23, `pulp` and `rav1e` under the `image` package FastEmbed uses, and, in the `eval` build only, the `gemm` packages under `candle-core` | All of those replacing it upstream |
+| unsafe-libyaml 0.2.11 | RUSTSEC-2024-0449 | `serde_yaml_ng` 0.10.0, its newest release, which reads and writes note properties | Another YAML package, or a `serde_yaml_ng` release built on a different parser |
+
+Replacing `chrono` or `serde_yaml_ng` is a change of its own: the YAML package
+decides how note properties are read and written. No ignore list hides these
+warnings, so `cargo audit` keeps printing them.
+
 ## Upstream references
 
 - [Vite 8 migration guide](https://vite.dev/guide/migration.html)
@@ -191,3 +261,6 @@ last are build and lint time only.
 - [text-splitter documentation](https://docs.rs/crate/text-splitter/latest)
 - [rusqlite releases](https://github.com/rusqlite/rusqlite/releases)
 - [zip changelog](https://github.com/zip-rs/zip2/blob/main/CHANGELOG.md)
+- [git2 changelog](https://github.com/rust-lang/git2-rs/blob/master/CHANGELOG.md)
+- [libgit2 1.9.8 release](https://github.com/libgit2/libgit2/releases/tag/v1.9.8)
+- [libgit2 2.0.0 release](https://github.com/libgit2/libgit2/releases/tag/v2.0.0)

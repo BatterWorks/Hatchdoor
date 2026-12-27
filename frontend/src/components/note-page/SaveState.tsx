@@ -12,9 +12,14 @@ import type { AutosaveStatus } from "../../hooks/useNoteAutosave";
 export function SaveState({
   status,
   savedAt,
+  unsaved = false,
 }: {
   status: AutosaveStatus;
   savedAt: Date | null;
+  /** The text on screen differs from the note on disk. Said during the
+   * pause before a save goes out, when the line used to say nothing or
+   * still showed the last "Saved" time over newer text (#844). */
+  unsaved?: boolean;
 }) {
   if (status === "conflict" || status === "error") {
     return <span className="save-state is-error">Not saving</span>;
@@ -22,6 +27,10 @@ export function SaveState({
 
   if (status === "saving") {
     return <span className="save-state">Saving…</span>;
+  }
+
+  if (unsaved && status !== "saved") {
+    return <span className="save-state">Unsaved</span>;
   }
 
   if (status === "saved" && savedAt) {
