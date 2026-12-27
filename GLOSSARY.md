@@ -64,6 +64,10 @@ _Avoid_: Remote vault, Git repository as vault
 The one folder on the server under which Hatchdoor looks for folders to turn into vaults, set by the operator when Hatchdoor is installed. The folder picker lists what is under it and can make a new, empty folder there; Hatchdoor shows and creates nothing outside it. A vault added by typing its path, or cloned by Hatchdoor from a Git remote, may live elsewhere. The mount may itself be one vault, or a parent folder holding several.
 _Avoid_: Vault root (that is one vault's own top folder), data folder, notes folder
 
+**State folder**:
+The folder on the server where an instance keeps the records it cannot rebuild from the notes: the list of its Vaults, its settings, and, from 3.0, its people, groups, grants, agent keys and activity record. It holds secrets, is backed up together with the notes, and may never contain a Vault. Distinct from the cache folder, whose search data Hatchdoor rebuilds and which may be deleted.
+_Avoid_: Data folder, config folder, database
+
 **Degraded vault**:
 A usable local vault with an impaired supporting capability, such as Git
 synchronization or indexing. The impairment is reported explicitly without
@@ -162,8 +166,12 @@ A person who manages the other people on an instance and can reach every Vault. 
 _Avoid_: Superuser, root, owner (an owner holds one Vault, an admin the instance)
 
 **Home folder**:
-The folder on the server that belongs to one person, made when that person is added. A person adds Vaults only inside it, either empty under a name they choose or cloned from a Git address, and never points Hatchdoor at any other folder.
+The folder on the server that belongs to one person, made when that person is added. A person adds Vaults only inside it, either empty under a name they choose or cloned from a Git address, and never points Hatchdoor at any other folder. It is named after the sign-in name the person was added under and keeps that name if the person is renamed.
 _Avoid_: Personal Vault (a home folder holds Vaults, it is not one), user directory
+
+**People folder**:
+The one folder on the server that holds every home folder, set by the operator and kept apart from the Vault mount and from the state folder. An instance without one still runs, but only an admin can add a Vault to it.
+_Avoid_: Users folder, home (a home folder is one person's)
 
 **Owner**:
 The person a Vault belongs to: the one whose home folder holds it, or the admin who added it from a folder elsewhere on the server. The owner and the admin decide who else is granted that Vault. A Vault whose owner was removed has no owner, and any admin manages it.
