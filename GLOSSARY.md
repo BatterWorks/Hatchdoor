@@ -197,6 +197,18 @@ _Avoid_: Identity provider, IdP, SSO provider, OIDC provider, external login
 An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them.
 _Avoid_: Magic link, activation code, temporary password, token
 
+**Second step**:
+What a person gives after their password to finish signing in: a six-digit code from an authenticator app. Every person has one unless an admin has let the people who are not admins choose, and an admin always has one. Signing in through the outside sign-in service with a passkey, or with that service's own second step, counts as having given it.
+_Avoid_: 2FA, MFA, two-factor, TOTP, one-time password
+
+**Sign-in**:
+One browser or device signed in as a person, from the moment they sign in until it ends: when they sign out, when its time runs out, or when the person or an admin ends it from elsewhere. A person sees their sign-ins as a list of devices.
+_Avoid_: Session, login, token, cookie
+
+**Trusted proxy**:
+A program in front of an instance, such as a reverse proxy or a tunnel, that an admin has named so the instance believes what it reports about each visitor: the address they arrive from and whether they used HTTPS. An instance with none named believes nothing a request says about where it comes from.
+_Avoid_: Real IP, forwarded headers, proxy trust
+
 **Agent key**:
 A secret a person makes on an instance and pastes into one agent app, so that the agent's requests count as that person's. Each key has a name, a key level and the Vaults it reaches: every Vault its person can reach, or the ones the person picked. A key never reaches further than its person. It stops working when it is cancelled, when its end date passes, or when its person is removed.
 _Avoid_: API key, token, MCP token (the one shared secret before 3.0), password
