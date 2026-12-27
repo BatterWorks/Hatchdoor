@@ -12,11 +12,11 @@ Agents read this page with `read_docs` and the page name `whats-new`.
 ## v2.12.0 - 2026-12-27
 
 - **Action needed:** If you use `battermanz/hatchdoor:podman-latest`, switch to `battermanz/hatchdoor:latest` to keep getting updates.
-- If you delete a note by mistake in the web app, choose **Undo** in the notice to bring it back.
+- **Action needed:** If Git sync says "file too large", see [[How to troubleshoot common problems]] for what to do about files of 2 GiB or more.
+- If you delete a note by mistake, choose **Undo** in the notice to bring it back with its attachments.
 - Links to a deleted note stay in your other notes and work again when you restore it.
 - Open a link to a missing note to create it with the name already filled in.
-- The sidebar opens the folders leading to the note you’re reading.
-- As you scroll, **On this page** highlights the section you’re in.
+- The sidebar shows where the note is, and **On this page** follows you as you scroll.
 
 ## v2.11.0 - 2026-12-19
 

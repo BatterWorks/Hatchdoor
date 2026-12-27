@@ -349,7 +349,8 @@ truth.
 - Hatchdoor scans `.md` files under the vault while excluding built-in and
   configured noise paths (including `.hatchdoor-trash`).
 - Delete actions move notes, and the assets kept inside their own folder, into `.hatchdoor-trash`.
-  Links to a deleted note stay as written, and the web app can undo a delete until the server restarts.
+  Links to a deleted note stay as written. In the web app, Undo brings the note back
+  until you dismiss the notice or Hatchdoor restarts.
 - Archive actions move notes under `HATCHDOOR_ARCHIVE_PREFIX`.
 - Browser write actions are available only when the vault is writable.
 - MCP is disabled by default.
@@ -445,6 +446,10 @@ Versioning is configured per Vault, not per server: choose No Git, Local
 history, Pull-only, or Two-way on that Vault's Settings page. Merge conflicts
 are always kept for human resolution; Hatchdoor never force-checks out over
 uncommitted manual vault edits.
+
+Git sync has a limit of 2 GiB per file. A Two-way Vault leaves new or changed
+files that large on disk and syncs the rest. A fresh download can fail even
+if you deleted the file later, because Git downloads the history too.
 
 See [How to set up a Git-backed
 Vault](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0bcb3def/n/how-to-set-up-a-git-backed-vault)
