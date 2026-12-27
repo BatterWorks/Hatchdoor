@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.12.0 - 2026-12-27
 
 ### Added
 - In Reading and Editing, **On this page** marks the section you're reading as you scroll. A screen reader announces the current section too. On a phone, the list opens with that section in view. [#861]
