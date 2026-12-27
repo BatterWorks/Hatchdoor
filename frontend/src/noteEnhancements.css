@@ -345,3 +345,16 @@
     scroll-margin-top: calc(3px + 131px + env(safe-area-inset-top));
   }
 }
+
+.note-toc .note-toc-link[aria-current="location"],
+.toc-sheet .toc-sheet-row[aria-current="location"] {
+  box-shadow: inset 3px 0 var(--hot);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.note-toc .note-toc-link:focus-visible,
+.toc-sheet .toc-sheet-row:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}

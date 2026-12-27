@@ -464,7 +464,14 @@ function renderHeading(
   const hidden = hiddenHeadingLine !== undefined && line === hiddenHeadingLine;
   return createElement(
     tag,
-    hidden ? { id, className: "note-heading-duplicate", hidden: true } : { id },
+    hidden
+      ? { id, className: "note-heading-duplicate", hidden: true }
+      : {
+          id,
+          "data-outline-line": headingIdsBySourceLine?.has(line)
+            ? line
+            : undefined,
+        },
     children,
   );
 }

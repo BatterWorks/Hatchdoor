@@ -2470,7 +2470,11 @@ describe("NotePage reading chrome (#530)", () => {
     }
   }
 
-  function mockNote(vaultId: string, resolveBatch: () => Promise<Response>) {
+  function mockNote(
+    vaultId: string,
+    resolveBatch: () => Promise<Response>,
+    extra = "",
+  ) {
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async (input: RequestInfo | URL) => {
         const url = String(input);
@@ -2488,7 +2492,8 @@ describe("NotePage reading chrome (#530)", () => {
               title: "Home",
               slug: "home",
               relative_path: "Home",
-              content: "---\ntags: [a]\n---\n\n# Home\n\nBody\n\n## Role\n",
+              content:
+                "---\ntags: [a]\n---\n\n# Home\n\nBody\n\n## Role\n" + extra,
               content_hash: "hash",
               layer: null,
             },
@@ -2510,6 +2515,119 @@ describe("NotePage reading chrome (#530)", () => {
     expect(
       screen.queryByText(/source and rendered lines don.t line up/),
     ).not.toBeInTheDocument();
+  });
+
+  it("tracks repeated headings in both directions and includes a short last section", async () => {
+    mockNote(
+      "vault-1",
+      async () => jsonResponse({ vault_id: "vault-1", results: [] }),
+      "\n### Role\n\n## Role 2\n\n## Root\n\n## End",
+    );
+    const { container: pane } = renderNote("vault-1", { writeEnabled: false });
+    pane.className = "note-pane";
+    pane.id = "root";
+    Object.defineProperties(pane, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 1000 },
+    });
+    const toc = await screen.findByRole("navigation", {
+      name: "Table of contents",
+    });
+    const rows = toc.querySelectorAll("button");
+    await screen.findByRole("heading", { name: "End" });
+    vi.spyOn(
+      HTMLHeadingElement.prototype,
+      "getBoundingClientRect",
+    ).mockImplementation(function (this: HTMLHeadingElement) {
+      const index = [...pane.querySelectorAll(".note-body :is(h2,h3)")].indexOf(
+        this,
+      );
+      return new DOMRect(
+        0,
+        [100, 300, 400, 500, 900][index] - pane.scrollTop,
+        100,
+        24,
+      );
+    });
+    const check = async (top: number, index: number) => {
+      fireEvent.scroll(pane, { target: { scrollTop: top } });
+      await waitFor(() =>
+        expect([...toc.querySelectorAll('[aria-current="location"]')]).toEqual(
+          index < 0 ? [] : [rows[index]],
+        ),
+      );
+    };
+    vi.spyOn(toc, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 180, 100),
+    );
+    vi.spyOn(rows[1], "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 120, 180, 30),
+    );
+    await check(100, 0);
+    await check(310, 1);
+    expect(toc.scrollTop).toBe(50);
+    toc.scrollTop = 0;
+    fireEvent.scroll(toc);
+    fireEvent.scroll(pane, { target: { scrollTop: 320 } });
+    await new Promise(requestAnimationFrame);
+    expect(toc.scrollTop).toBe(0);
+    await check(400, 2);
+    expect(
+      pane.querySelector(".note-toc-mobile [aria-current]"),
+    ).toHaveTextContent("Role 2");
+    await check(500, 3);
+    await check(600, 4);
+    await check(200, 0);
+    await check(0, -1);
+    const first = screen.getByRole("heading", { name: "Role", level: 2 });
+    first.style.scrollMarginTop = "80px";
+    first.scrollIntoView = () => {
+      fireEvent.scroll(pane, { target: { scrollTop: 20 } });
+    };
+    fireEvent.click(rows[0]);
+    await waitFor(() =>
+      expect(rows[0]).toHaveAttribute("aria-current", "location"),
+    );
+    expect(pane.scrollTop).toBe(20);
+    await check(0, -1);
+    await check(20, -1);
+    await new Promise(requestAnimationFrame);
+    expect(toc.querySelector("[aria-current]")).toBeNull();
+    // At the landing position the browser has no distance to scroll.
+    first.scrollIntoView = vi.fn();
+    fireEvent.click(rows[0]);
+    await waitFor(() =>
+      expect(rows[0]).toHaveAttribute("aria-current", "location"),
+    );
+  });
+
+  it("tracks editor lines away from the caret as headings change", async () => {
+    mockNote("vault-1", async () =>
+      jsonResponse({ vault_id: "vault-1", results: [] }),
+    );
+    const { container: pane } = renderNote("vault-1");
+    pane.className = "note-pane";
+    const view = EditorView.findFromDOM(await screen.findByRole("textbox"))!;
+    const toc = screen.getByRole("navigation", { name: "Table of contents" });
+    const lastLine = () => view.state.doc.line(view.state.doc.lines - 1);
+    vi.spyOn(view, "lineBlockAtHeight").mockImplementation(() =>
+      view.lineBlockAt(lastLine().from),
+    );
+    fireEvent.scroll(pane);
+    const current = () =>
+      toc.querySelector('[aria-current="location"]')?.textContent;
+    await waitFor(() => expect(current()).toBe("Role"));
+    function replace(text: string) {
+      const { from, to } = lastLine();
+      act(() => view.dispatch({ changes: { from, to, insert: text } }));
+    }
+    replace("## New");
+    await waitFor(() => expect(current()).toBe("New"));
+    replace("## New\n### Next");
+    await waitFor(() => expect(current()).toBe("Next"));
+    replace("Text");
+    await waitFor(() => expect(current()).toBe("New"));
+    expect(view.state.selection.main.head).toBe(0);
   });
 
   it("draws the title once and lists only the headings under it", async () => {

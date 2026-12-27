@@ -40,6 +40,10 @@ From the keyboard, press `Tab` until you reach the folder tree. It takes you to 
 
 Moving around never opens a note: that waits until you press `Enter`.
 
+## Find your place in a note
+
+In Reading and Editing, **On this page** lists the note's headings. Select one to jump to it. As you scroll, a vertical line and bold text mark the section you're reading. The introduction has no mark. On a phone, open **On this page** in the top bar to see the current section.
+
 ## Search
 
 Select **Search** in the top bar, or press `/` anywhere outside a text field.

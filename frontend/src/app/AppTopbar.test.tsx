@@ -685,14 +685,29 @@ describe("AppTopbar On this page chip (#530)", () => {
       isMobile: true,
       vaults: [THREE_VAULTS[0]],
       tocHeadings: headings,
+      currentHeading: 5,
       onJumpToHeading,
     });
     const chip = screen.getByRole("button", { name: /On this page/ });
     expect(chip).toHaveTextContent("2");
+    const closed = screen.getByRole("dialog", { hidden: true });
+    const target = within(closed).getByText("Ports").closest("button")!;
+    vi.spyOn(closed, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 390, 300),
+    );
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 400, 390, 46),
+    );
+    chip.focus();
     fireEvent.click(chip);
     const sheet = screen.getByRole("dialog", { name: "On this page" });
     expect(sheet).toHaveAttribute("data-open", "true");
-    fireEvent.click(within(sheet).getByRole("button", { name: "Ports" }));
+    const ports = within(sheet).getByRole("button", { name: "Ports" });
+    expect(ports).toHaveAttribute("aria-current", "location");
+    expect(sheet.scrollTop).toBe(146);
+    expect(chip).toHaveFocus();
+    expect(sheet.querySelectorAll("[aria-current]")).toHaveLength(1);
+    fireEvent.click(ports);
     expect(onJumpToHeading).toHaveBeenCalledExactlyOnceWith("ports");
     expect(sheet).toHaveAttribute("data-open", "false");
   });

@@ -5043,7 +5043,9 @@ Settings, and Help below 920px through `onToggleHelp`, since the phone's top
 bar has no Help slot); Changed on disk is a folding section of the list
 (`CHANGES_COLLAPSED_KEY`, folded unless `"0"`). Below 920px the meta row also
 carries an "On this page" chip when the open note has headings
-(`tocHeadings`, fed by `NotePage`'s `onHeadingsChange`), which opens a sheet
+(`tocHeadings`, fed by `NotePage`'s `onHeadingsChange`). The optional
+`currentHeading` comes from `onCurrentHeadingChange` and reveals that row
+when the sheet opens (#861). The chip opens a sheet
 of them in the scope sheet's own shell; a pick navigates to the heading's
 fragment, which the note page's own fragment jump follows. Before the tree ever
 renders, `main.tsx` calls `lib/writeDrafts.ts`'s `collectLegacyHeldDrafts`
@@ -6390,7 +6392,13 @@ A note whose first heading is an H1 equal to its title, with nothing but
 blank lines before it, keeps that heading in the file and the DOM but does
 not draw or list it (#530): `lib/noteHeadings.ts`'s `duplicateTitleHeadingLine`
 names the line, `createNoteMarkdownComponents`' `hiddenHeadingLine` option
-renders it `hidden`, and both tables of contents list `visibleHeadings`,
+renders it `hidden`. In Reading and Editing, `dom.ts` tracks the
+current heading by rendered position or the editor's top line (#861).
+The shell and both local lists identify it by source line, because
+different headings can share an anchor. Reading uses `data-outline-line`
+on the note's own listed headings.
+`dom.ts` reveals its row within the desktop list and phone sheet without
+scrolling the note. Both tables of contents list `visibleHeadings`,
 which `NotePage` also reports through `onHeadingsChange` for the shell's
 phone chip. `NoteLinksPanel` renders after the body in §05's section-head
 grammar, and neither it nor `NoteProperties` renders while the editor is
@@ -6650,7 +6658,9 @@ editor-toolbar syntax check, #572), Markdown/heading/search/state tests,
 - `frontend/src/components/note-page/frontmatter.ts`
 - `frontend/src/components/note-page/linkStyle.ts`
 
-**Public contract:** write capability discovery and operations, editor/action
+**Public contract:** The live editor's `topLine("exact")` reports the line at
+the pane edge for the outline (#861). The default keeps the jump margin
+for switching views. Other contracts include write capability discovery and operations, editor/action
 components (`NoteActionsDialog` hands focus back on close to whatever held it
 when it opened, #648), note-action/write-mode hooks, local draft behavior, client path
 validation, upload normalization, frontmatter editing, conflict display,
