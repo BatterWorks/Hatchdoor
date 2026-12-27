@@ -12,7 +12,7 @@ Agents read this page with `read_docs` and the page name `whats-new`.
 ## v2.12.0 - 2026-12-27
 
 - **Action needed:** If you use `battermanz/hatchdoor:podman-latest`, switch to `battermanz/hatchdoor:latest` to keep getting updates.
-- **Action needed:** If Git sync says "file too large", see [[How to troubleshoot common problems]] for what to do about files of 2 GiB or more.
+- **Action needed:** If Git sync says "file too large", follow the steps for files of 2 GiB or more. [[How to troubleshoot common problems#Git sync is failing]]
 - If you delete a note by mistake, choose **Undo** in the notice to bring it back with its attachments.
 - Links to a deleted note stay in your other notes and work again when you restore it.
 - Open a link to a missing note to create it with the name already filled in.
