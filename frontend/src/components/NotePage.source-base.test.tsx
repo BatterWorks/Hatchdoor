@@ -543,7 +543,7 @@ describe("Source and the page's own saves (#990)", () => {
     expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
   });
 
-  it("keeps a draft of text put back while a newer save is out", async () => {
+  it("keeps text put back during a save until the background write lands", async () => {
     const server = serve();
     const { router } = open();
     await type("Mine.\n");
@@ -552,14 +552,12 @@ describe("Source and the page's own saves (#990)", () => {
     const release = hold(server);
     await type("Newer.\n");
     await type("Mine.\n");
-    // Another note, which drops what waits behind the save.
     await act(() => router.navigate("/v/v/n/other"));
+    expect(loadNoteDraft("v", "Plan")?.content).toBe("Mine.\n");
     await release();
-    expect(server.content).toBe("Newer.\n");
-    expect(loadNoteDraft("v", "Plan")).toMatchObject({
-      content: "Mine.\n",
-      baseContentHash: server.hash,
-    });
+    expect(server.writes).toEqual(["Mine.\n", "Newer.\n", "Mine.\n"]);
+    expect(server.content).toBe("Mine.\n");
+    expect(loadNoteDraft("v", "Plan")).toBeNull();
   });
 
   it("keeps a draft of saved text typed again after loading the disk's", async () => {

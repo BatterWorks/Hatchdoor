@@ -545,13 +545,13 @@ describe("a reply for the note just left (#658)", () => {
     expect(save).toHaveBeenLastCalledWith("b text", "b-1");
   });
 
-  it("drops an idle pause left by the note just left", async () => {
+  it("finishes an idle pause for the note just left", async () => {
     const save = vi.fn().mockResolvedValue({ content_hash: "x" });
     const { hook } = twoNotes(save);
     act(() => hook.result.current.touch("a typing"));
     hook.rerender({ noteKey: "b", baseHash: "b-1" });
     await act(async () => vi.advanceTimersByTime(5000));
-    expect(save).not.toHaveBeenCalled();
+    expect(save.mock.calls).toEqual([["a typing", "a-1"]]);
     expect(hook.result.current.hasUnsaved()).toBe(false);
   });
 });
@@ -603,6 +603,21 @@ describe("a return to the note whose save is still out (#803)", () => {
     visited.hook.rerender({ noteKey: "a#2", noteId: "a", baseHash: "a-1" });
     return visited;
   }
+
+  it("finishes a pending edit even when a restored visit leaves again (#940)", async () => {
+    const { save, replies } = held();
+    const { hook } = await returnMidSave(save);
+    act(() => hook.result.current.commitRestored("a text"));
+    act(() => hook.result.current.touch("a latest"));
+    hook.rerender({ noteKey: "b#3", noteId: "b", baseHash: "b-1" });
+    await act(async () => replies[0]({ content_hash: "a-2" }));
+    expect(save.mock.calls).toEqual([
+      ["a text", "a-1"],
+      ["a latest", "a-2"],
+    ]);
+    await act(async () => replies[1]({ content_hash: "a-3" }));
+    expect(hook.result.current.status).toBe("idle");
+  });
 
   // `hashAfterSaves` (#990): what a write made outside autosave goes against.
   it("names the hash a write goes against once every save out is answered", async () => {

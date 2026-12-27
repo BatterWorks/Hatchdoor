@@ -239,13 +239,11 @@ describe("leaving a note with the caret still in it (#901)", () => {
     },
   );
 
-  // Text typed behind a save still out stays held for its note, which sends it
-  // on the next visit (#695). It must be that note's, whatever opened next.
   it.each([
     ["vault-a/README", "vault-a", "README.md"],
     ["vault-b/Other", "vault-b", "Other.md"],
   ])(
-    "holds text typed behind an earlier save for its own note, leaving for %s",
+    "saves text typed behind an earlier save for its own note, leaving for %s",
     async (other, otherVault, otherPath) => {
       const server = serve(notes());
       let apply = () => {};
@@ -259,11 +257,9 @@ describe("leaving a note with the caret still in it (#901)", () => {
       await act(() => router.navigate(-1));
       expect(await editor()).toHaveTextContent("The same text.");
       await act(async () => apply());
-      expect(loadNoteDraft("vault-b", "README.md")?.content).toBe(TYPED);
       expect(loadNoteDraft(otherVault, otherPath)).toBeNull();
-
-      await act(() => router.navigate(1));
-      expect(await screen.findByText(RESTORED)).toBeInTheDocument();
+      expect(loadNoteDraft("vault-b", "README.md")).toBeNull();
+      expect(server.writes).toBe(2);
       await waitFor(() =>
         expect(server.files["vault-b/README"].content).toBe(TYPED),
       );
