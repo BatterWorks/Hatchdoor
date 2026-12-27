@@ -9,6 +9,15 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.12.0 - 2026-12-27
+
+- **Action needed:** If you use `battermanz/hatchdoor:podman-latest`, switch to `battermanz/hatchdoor:latest` to keep getting updates.
+- **Action needed:** If Git sync says "file too large", follow the steps for files of 2 GiB or more. [[How to troubleshoot common problems#Git sync is failing]]
+- If you delete a note by mistake, choose **Undo** in the notice to bring it back with its attachments.
+- Links to a deleted note stay in your other notes and work again when you restore it.
+- Open a link to a missing note to create it with the name already filled in.
+- The sidebar shows where the note is, and **On this page** follows you as you scroll.
+
 ## v2.11.0 - 2026-12-19
 
 - You can use a search model on another server. This is off by default. If you turn it on, Hatchdoor sends your notes and searches to that server.
