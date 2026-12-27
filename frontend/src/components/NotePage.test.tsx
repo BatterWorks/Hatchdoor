@@ -2131,6 +2131,30 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
     expect(homePuts[1].expected_content_hash).toBe("home-saved");
   });
 
+  it("keeps a replacement draft when a save answers in Settings (#940)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    mockTwoNotes(disk);
+    const held = holdHomeSave(disk);
+    renderWithNav(<Link to="/settings">Settings</Link>);
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Home edited.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(held.sent).toBe(true));
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    const replacement = {
+      ...loadNoteDraft("vault-1", "home.md")!,
+      writer: { tab: "another", visit: 2 },
+      baseContentHash: "home-0",
+    };
+    saveNoteDraft("vault-1", "home.md", replacement);
+    await act(async () => held.release(false));
+    expect(disk.home.content).toBe("Home edited.\n");
+    expect(loadNoteDraft("vault-1", "home.md")).toEqual(replacement);
+  });
+
   /** Home's first save goes out and is held; more typing queues behind it;
    * then the page moves to other before that save comes back (#695). */
   async function leaveHomeWithNewerEdit(
@@ -2149,7 +2173,7 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
     return held;
   }
 
-  it("moves the held newer edit onto a late save of the note just left (#695)", async () => {
+  it("finishes the queued edit after a late save of the note just left (#695)", async () => {
     const disk = {
       home: { content: "Home body.\n", hash: "home-1" },
       other: { content: "Other body.\n", hash: "other-1" },
@@ -2159,11 +2183,8 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
     expect(loadNoteDraft("vault-1", "home.md")?.baseContentHash).toBe("home-1");
 
     await act(async () => held.release(false));
-    await waitFor(() => expect(disk.home.content).toBe("Home edited.\n"));
-    expect(loadNoteDraft("vault-1", "home.md")).toMatchObject({
-      content: "Home edited twice.\n",
-      baseContentHash: "home-saved",
-    });
+    await waitFor(() => expect(disk.home.content).toBe("Home edited twice.\n"));
+    expect(loadNoteDraft("vault-1", "home.md")).toBeNull();
 
     fireEvent.click(screen.getByRole("link", { name: "Back home" }));
     await screen.findByText("Home edited twice.");
@@ -2183,12 +2204,19 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
       relativePath: "home.md",
       content: "Edit from another tab.\n",
       baseContentHash: "home-0",
+      writer: { tab: "another", visit: 1 },
       savedAt: Date.now(),
     });
 
+    expect(listHeldDrafts().map((draft) => draft.content)).toContain(
+      "Home edited twice.\n",
+    );
     await act(async () => held.release(false));
-    await waitFor(() => expect(disk.home.content).toBe("Home edited.\n"));
+    await waitFor(() => expect(disk.home.content).toBe("Home edited twice.\n"));
     expect(loadNoteDraft("vault-1", "home.md")?.baseContentHash).toBe("home-0");
+    expect(listHeldDrafts().map((draft) => draft.content)).not.toContain(
+      "Home edited twice.\n",
+    );
 
     fireEvent.click(screen.getByRole("link", { name: "Back home" }));
     await screen.findByText(/has changed since/);
@@ -2207,7 +2235,7 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
     saveNoteDraft("vault-1", "home.md", { ...own, baseContentHash: "home-0" });
 
     await act(async () => held.release(false));
-    await waitFor(() => expect(disk.home.content).toBe("Home edited.\n"));
+    await waitFor(() => expect(disk.home.content).toBe("Home edited twice.\n"));
     expect(loadNoteDraft("vault-1", "home.md")).toMatchObject({
       content: "Home edited twice.\n",
       baseContentHash: "home-0",

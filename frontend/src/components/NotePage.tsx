@@ -1897,10 +1897,11 @@ export function NotePage({
    * the generic "could not reach the vault" banner. */
   const refuseSaveFor = useCallback(
     (sentFor: string, error: unknown) => {
-      const left = sentFor !== currentNoteKeyRef.current;
+      const left =
+        !onScreenRef.current || sentFor !== currentNoteKeyRef.current;
       const noNote = isNoteNotFoundError(error);
       if (
-        (left || !onScreenRef.current) &&
+        left &&
         (noNote || isNoteMovedError(error)) &&
         openPathAtRender !== undefined
       ) {
@@ -2010,7 +2011,8 @@ export function NotePage({
       // Captured with this render, so a reply landing after the user opened
       // another note still names the note it was for (#658).
       const savedFor = noteKey;
-      const stillOpen = savedFor === currentNoteKeyRef.current;
+      const sameVisit = savedFor === currentNoteKeyRef.current;
+      const stillOpen = sameVisit && onScreenRef.current;
       if (stillOpen) {
         // Also reached for a save an earlier visit sent and this one took
         // over (#803), which its own `save` never saw.
@@ -2045,7 +2047,19 @@ export function NotePage({
       // Cleared for the file the server wrote, which a reply landing after
       // navigation still names correctly (#627).
       if (result.relative_path) {
-        clearNoteDraft(vaultId, result.relative_path, savedContent, writer);
+        // A background reply can match the text of a different draft (#940).
+        const stored = loadNoteDraft(vaultId, result.relative_path);
+        if (
+          stillOpen ||
+          !stored ||
+          (stored.baseContentHash === sentAgainst &&
+            stored.writer?.tab === writer.tab &&
+            stored.writer.visit === writer.visit)
+        ) {
+          clearNoteDraft(vaultId, result.relative_path, savedContent, writer);
+        } else {
+          dropMovedCopy(vaultId, result.relative_path, writer, savedContent);
+        }
         // Typing that continued during this save is based on our own write,
         // not a displaced edit from another visit. Advance that local copy's
         // base too, without archiving an ordinary intermediate keystroke.
@@ -2067,7 +2081,7 @@ export function NotePage({
           // the hash this save replaced (#695).
           const leftKey = noteDraftKey(vaultId, result.relative_path);
           const draft = storedCopyOf(
-            stillOpen
+            sameVisit
               ? lastWrittenDraftRef.current
               : leftDraftsRef.current.get(leftKey),
             vaultId,

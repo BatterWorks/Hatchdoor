@@ -34,7 +34,17 @@ export type SaveOutcome = {
 
 /** A visit of a note, as the hook tells one from another: a token it makes
  * itself, since the page's own key can repeat on a fresh mount (#807). */
-type Visit = object;
+type Visit = {
+  hash: string;
+  queued: string | null;
+  restored: boolean;
+};
+
+const newVisit = (hash: string): Visit => ({
+  hash,
+  queued: null,
+  restored: false,
+});
 
 /** A note's save loop still out, and the visit that started it. */
 type OutSave = {
@@ -140,7 +150,6 @@ export function useNoteAutosave({
   const [status, setStatus] = useState<AutosaveStatus>("idle");
   const [savedAt, setSavedAt] = useState<Date | null>(null);
 
-  const hashRef = useRef(baseHash);
   // Each write bumps the vault revision twice, and a bump from write N can land
   // after write N+1 is confirmed, so recognising only the newest hash reports
   // divergence that never happened.
@@ -154,7 +163,7 @@ export function useNoteAutosave({
   // The visit open now, replaced when the note changes, so a send still out
   // can tell its visit has been left. An unmount keeps it: the loop running
   // then drains its queue as before, and `unmountedRef` says it was left (#807).
-  const visitRef = useRef<Visit>({});
+  const visitRef = useRef(newVisit(baseHash));
   // Each note's save loop still out (`out`), so a save still out for the
   // note just left neither holds this one's edits back nor drains them into
   // its own send, and a return to that note can wait for it; and how a
@@ -163,15 +172,6 @@ export function useNoteAutosave({
   const [ownSaves] = useState(createNoteSaves);
   const savesRef = useRef(givenSaves ?? ownSaves);
   savesRef.current = givenSaves ?? ownSaves;
-  // The visit waiting on an earlier visit's save of the same note (#803).
-  const takingOverRef = useRef<Visit | null>(null);
-  // The visit whose text was restored from the note's held draft, and so
-  // carries every edit an earlier visit sent (#803). Only such a visit may
-  // take over the hash an earlier save produced: one showing the note as it
-  // was read does not hold that save's edit, and writing it on that hash
-  // would erase the edit without a word.
-  const restoredRef = useRef<Visit | null>(null);
-  const queuedRef = useRef<string | null>(null);
   const stoppedRef = useRef(false);
   const unsavedRef = useRef(false);
   const callbacksRef = useRef({ save, flushSave, onSaved });
@@ -189,18 +189,17 @@ export function useNoteAutosave({
       return;
     }
     noteKeyRef.current = noteKey;
-    visitRef.current = {};
+    visitRef.current = newVisit(baseHash);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     pendingRef.current = null;
-    queuedRef.current = null;
     unsavedRef.current = false;
     stoppedRef.current = false;
-    hashRef.current = baseHash;
     ownHashesRef.current = new Set([baseHash]);
     setStatus("idle");
+    setSavedAt(null);
   }, [noteKey, noteId, baseHash]);
 
   // Set while the page is unmounted (#807). A save loop already running goes
@@ -216,12 +215,11 @@ export function useNoteAutosave({
 
   /** A save of this visit is out, or one of an earlier visit it waits on. */
   const savingThisVisit = () =>
-    savesRef.current.out.get(noteIdRef.current)?.visit === visitRef.current ||
-    takingOverRef.current === visitRef.current;
+    savesRef.current.out.get(noteIdRef.current)?.visit === visitRef.current;
 
   useEffect(() => {
     if (!unsavedRef.current && !savingThisVisit()) {
-      hashRef.current = baseHash;
+      visitRef.current.hash = baseHash;
       ownHashesRef.current.add(baseHash);
     }
   }, [baseHash]);
@@ -232,53 +230,6 @@ export function useNoteAutosave({
       timerRef.current = null;
     }
   };
-
-  /**
-   * Carry on from the save an earlier visit of this note ended with (#803),
-   * returning the text this visit still has to send, or null. When this
-   * visit's text was restored from the held draft and that save's loop wrote
-   * over the version this visit read, its hash is this visit's too, booked
-   * through this visit's `onSaved`, so a newer edit is written
-   * after it rather than beside it against the version it replaced. The same
-   * text again is not sent twice: written, it is saved; refused, sending it
-   * again would be refused the same way, so it stays unsaved here and in the
-   * draft, as a refusal for a note you left always leaves it (#658).
-   */
-  const carryOn = useCallback(
-    (ended: SaveOutcome | null, next: string | null): string | null => {
-      if (restoredRef.current !== visitRef.current) {
-        return next;
-      }
-      if (ended?.ok) {
-        const hash = hashOver(ended, hashRef.current);
-        if (!hash) {
-          return next;
-        }
-        const heldBefore = hashRef.current;
-        hashRef.current = hash;
-        ownHashesRef.current.add(hash);
-        callbacksRef.current.onSaved?.(ended.result, ended.content, heldBefore);
-        if (next !== ended.content) {
-          return next;
-        }
-        unsavedRef.current = pendingRef.current !== null;
-        setStatus(unsavedRef.current ? "idle" : "saved");
-        if (!unsavedRef.current) setSavedAt(new Date());
-        return null;
-      }
-      if (
-        ended &&
-        isConflictError(ended.error) &&
-        hashRef.current === ended.sentAgainst &&
-        next === ended.content
-      ) {
-        setStatus("idle");
-        return null;
-      }
-      return next;
-    },
-    [],
-  );
 
   const write = useCallback(
     // `sendFirst` is the unload send (#330), used for this write only: anything
@@ -293,7 +244,7 @@ export function useNoteAutosave({
       // newest one rather than dropping it: dropping loses the edit outright
       // and still reports "Saved".
       if (savingThisVisit()) {
-        queuedRef.current = next;
+        visitRef.current.queued = next;
         return;
       }
       // An earlier visit of this note left a save out, or one that answered
@@ -301,38 +252,15 @@ export function useNoteAutosave({
       const id = noteIdRef.current;
       const saves = savesRef.current;
       const earlier = saves.out.get(id);
-      if (earlier) {
-        const waiting = visitRef.current;
-        queuedRef.current = next;
-        takingOverRef.current = waiting;
-        setStatus("saving");
-        const ended = await earlier.settled;
-        if (takingOverRef.current === waiting) {
-          takingOverRef.current = null;
-        }
-        if (
-          visitRef.current !== waiting ||
-          stoppedRef.current ||
-          unmountedRef.current
-        ) {
-          return;
-        }
-        saves.left.delete(id);
-        next = carryOn(ended, queuedRef.current);
-        queuedRef.current = null;
-        // Nothing has awaited since the wait ended, so no other send of this
-        // visit can have started: this one goes out as an ordinary write.
-        sendFirst = undefined;
-      } else if (saves.left.has(id)) {
-        const ended = saves.left.get(id)!;
-        saves.left.delete(id);
-        next = carryOn(ended, next);
-      }
-      if (next === null) {
-        return;
-      }
-
       const visit = visitRef.current;
+      const { save, onSaved } = callbacksRef.current;
+      const active = () => visitRef.current === visit && !unmountedRef.current;
+      const finish = () => {
+        if (!active()) return;
+        unsavedRef.current = pendingRef.current !== null;
+        setStatus(unsavedRef.current ? "idle" : "saved");
+        if (!unsavedRef.current) setSavedAt(new Date());
+      };
       const wroteOver: string[] = [];
       let landed: SaveOutcome | null = null;
       let settle: (landed: SaveOutcome | null) => void = () => {};
@@ -342,14 +270,49 @@ export function useNoteAutosave({
           settle = resolve;
         }),
       };
+      // Register before waiting. A second quick return must wait for this
+      // visit's edits too, even if it leaves before the first reply (#940).
       saves.out.set(id, mine);
-      const { save, onSaved } = callbacksRef.current;
       try {
+        if (earlier || saves.left.has(id)) {
+          visit.queued = next;
+          if (earlier) setStatus("saving");
+          const ended = earlier ? await earlier.settled : saves.left.get(id)!;
+          saves.left.delete(id);
+          next = visit.queued;
+          visit.queued = null;
+          if (earlier) sendFirst = undefined;
+          // Only a restored draft includes the earlier visit's edits.
+          const hash = visit.restored && hashOver(ended, visit.hash);
+          if (hash && ended?.ok) {
+            landed = ended;
+            const previous = visit.hash;
+            visit.hash = hash;
+            wroteOver.push(...ended.wroteOver);
+            if (active()) ownHashesRef.current.add(hash);
+            onSaved?.(ended.result, ended.content, previous);
+            if (next === ended.content) next = null;
+          } else if (
+            visit.restored &&
+            ended &&
+            !ended.ok &&
+            isConflictError(ended.error) &&
+            visit.hash === ended.sentAgainst &&
+            next === ended.content
+          ) {
+            if (active()) setStatus("idle");
+            return;
+          }
+          if (next === null) {
+            finish();
+            return;
+          }
+        }
         let current: string | null = next;
         let send = sendFirst ?? save;
-        while (current !== null && !stoppedRef.current) {
-          setStatus("saving");
-          const sentAgainst = hashRef.current;
+        while (current !== null) {
+          if (active()) setStatus("saving");
+          const sentAgainst = visit.hash;
           wroteOver.push(sentAgainst);
           try {
             const result = await send(current, sentAgainst);
@@ -360,16 +323,9 @@ export function useNoteAutosave({
               sentAgainst,
               wroteOver: [...wroteOver],
             };
-            if (visitRef.current !== visit) {
-              // The page has moved on. The note this was for still books it
-              // (its draft, through the closure captured above); the open
-              // note's hash and queue are not this send's to touch.
-              onSaved?.(result, current, sentAgainst);
-              return;
-            }
             if (result?.content_hash) {
-              hashRef.current = result.content_hash;
-              ownHashesRef.current.add(result.content_hash);
+              visit.hash = result.content_hash;
+              if (active()) ownHashesRef.current.add(result.content_hash);
             }
             onSaved?.(result, current, sentAgainst);
           } catch (error) {
@@ -389,37 +345,33 @@ export function useNoteAutosave({
             } else if (!isRefusedWrite(error)) {
               landed = { ...landed, newerUnanswered: true };
             }
-            if (visitRef.current !== visit) {
+            if (!active()) {
               // Refused for the note just left: its draft stays held for its
               // next visit, and the open note keeps saving.
               return;
             }
             stoppedRef.current = true;
-            queuedRef.current = null;
+            visitRef.current.queued = null;
             setStatus(isConflictError(error) ? "conflict" : "error");
             return;
           }
 
           send = save;
-          current = queuedRef.current;
-          queuedRef.current = null;
-          if (current === null) {
-            unsavedRef.current = pendingRef.current !== null;
-            setStatus(unsavedRef.current ? "idle" : "saved");
-            if (!unsavedRef.current) setSavedAt(new Date());
-          }
+          current = visit.queued;
+          visit.queued = null;
+          if (current === null) finish();
         }
       } finally {
         if (saves.out.get(id) === mine) {
           saves.out.delete(id);
         }
-        if (landed && (visitRef.current !== visit || unmountedRef.current)) {
+        if (landed && !active() && !saves.out.has(id)) {
           saves.left.set(id, landed);
         }
         settle(landed);
       }
     },
-    [enabled, carryOn],
+    [enabled],
   );
 
   /** A unit was committed: write now. */
@@ -438,7 +390,7 @@ export function useNoteAutosave({
    * from a save that visit left out (#803). */
   const commitRestored = useCallback(
     (next: string) => {
-      restoredRef.current = visitRef.current;
+      visitRef.current.restored = true;
       commit(next);
     },
     [commit],
@@ -455,6 +407,14 @@ export function useNoteAutosave({
     pendingRef.current = null;
     void write(value);
   }, [write]);
+
+  // A table cell can leave without an editor blur. Flush before the next
+  // visit installs its callbacks, including when the page unmounts (#940).
+  const leaveRef = useRef(flushNow);
+  useLayoutEffect(() => {
+    leaveRef.current = flushNow;
+  }, [flushNow]);
+  useLayoutEffect(() => () => leaveRef.current(), [noteKey]);
 
   /** Still typing inside one unit: flush after the idle pause. */
   const touch = useCallback(
@@ -486,13 +446,13 @@ export function useNoteAutosave({
   const discard = useCallback(() => {
     clearTimer();
     pendingRef.current = null;
-    queuedRef.current = null;
+    visitRef.current.queued = null;
     unsavedRef.current = false;
   }, []);
 
   /** Wait for this note's save still out, queue included, and return the hash
    * a write based on `hash` goes against then (#990). It follows a save only
-   * by `carryOn`'s rule: this visit sent it, or restored the text it wrote.
+   * by the takeover rule: this visit sent it, or restored the text it wrote.
    * Over any other save the hash stays, so the write is refused rather than
    * erasing an edit this visit does not show. */
   const hashAfterSaves = useCallback(async (hash: string): Promise<string> => {
@@ -504,7 +464,7 @@ export function useNoteAutosave({
         return hash;
       }
       const ended = await out.settled;
-      if (out.visit === visit || restoredRef.current === visit) {
+      if (out.visit === visit || visit.restored) {
         hash = hashOver(ended, hash) ?? hash;
       }
     }
@@ -542,7 +502,7 @@ export function useNoteAutosave({
 
   const resume = useCallback((hash: string, saved = false) => {
     stoppedRef.current = false;
-    hashRef.current = hash;
+    visitRef.current.hash = hash;
     ownHashesRef.current.add(hash);
     // `saved`: the caller has just written the note itself, as the Source
     // editor's Save does, so the page says so the way an autosave would. A
@@ -561,12 +521,12 @@ export function useNoteAutosave({
     // both available and more correct than a second send racing the first.
     const flush = (terminating: boolean) => {
       const { flushSave } = callbacksRef.current;
-      // `pendingRef` first, then `queuedRef`: `commit` clears the pending
+      // `pendingRef` first, then the queue: `commit` clears the pending
       // pause, so whenever both hold something the pending one is the later
       // snapshot of the whole document and already contains the queued edit.
       // Taking only `pendingRef`, as this used to, dropped an edit that
       // `write` had parked behind an in-flight save (#330).
-      const value = pendingRef.current ?? queuedRef.current;
+      const value = pendingRef.current ?? visitRef.current.queued;
       if (value === null) {
         return;
       }
@@ -587,14 +547,14 @@ export function useNoteAutosave({
         enabled &&
         !stoppedRef.current
       ) {
-        queuedRef.current = value;
-        void flushSave(value, hashRef.current).catch(() => {
+        visitRef.current.queued = value;
+        void flushSave(value, visitRef.current.hash).catch(() => {
           // Nothing can be reported to a page that is already gone.
         });
         return;
       }
 
-      queuedRef.current = null;
+      visitRef.current.queued = null;
       // Routed through `write` rather than sent beside it, so the result is
       // booked the way every other save is: a page that was only hidden keeps
       // a current hash, a live save state, and its `onSaved` (#330). One that

@@ -6860,10 +6860,12 @@ ordinary sender: a fetch started while the document is being torn down is
 cancelled with it. It is one send, not a side channel — the hook books its
 outcome like any other save, so a tab that was only hidden comes back with a
 current hash rather than conflicting on the next keystroke. That flush now
-takes `pendingRef ?? queuedRef`, so an edit parked behind an in-flight save
+takes the pending text before the queued text, so an edit parked behind an in-flight save
 leaves with the page too. The hook also takes a `noteKey` (#658): its hash, stopped
 flag, queue, idle pause and status belong to that one note, a new key starts
-them afresh, and a save still out for the previous key neither holds the new
+them afresh. Leaving flushes the pending pause into that visit’s own queue,
+which finishes against its own last confirmed hash (#940). A save still out
+for the previous key neither holds the new
 note's edits back nor drains them, while its reply reaches only the `onSaved`
 captured for its own note; `NotePage`'s `onSaved` and its refusal notices act
 only while the note they were sent for is open, except that a late successful
@@ -6881,8 +6883,8 @@ erasing the save's edit;
 address afresh. The hook tells visits apart by a token of its own, since
 `NotePage`'s key restarts on a fresh mount; `NotePage` hands every mount one
 `saves` record (`createNoteSaves()`) and its per-address fresh-open count,
-both kept at module level. After an unmount the save loop already running
-finishes its queue and starts nothing new, and a return through Settings or
+both kept at module level. On unmount the same departure flush runs,
+and a return through Settings or
 search carries on from how it ended, from any version that loop wrote over
 (#807). `onSaved` then names the version the return held as `sentAgainst`.
 `NotePage`'s `loadNote` also reads `saves` to learn what the Vault holds when

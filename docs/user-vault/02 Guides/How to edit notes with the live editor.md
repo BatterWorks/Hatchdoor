@@ -64,7 +64,9 @@ There is no Save button in the editor. An edit saves when you leave the editor, 
 - **Saved HH:MM**: the current text is on disk.
 - **Not saving**: saving has stopped. See below.
 
-If a save fails, Hatchdoor sends the edit again by itself: when your browser reports that the connection is back, and five times by the clock over about three minutes. It does not when the note was deleted or has a new address, since sending it again could only fail; see below.
+When you open another note, Hatchdoor finishes saving the note you left in the background. This includes text you just typed in a table cell and changes you made while an earlier save was still running. If the save fails, your browser keeps the draft for your next visit.
+
+If a save fails while the note is open, Hatchdoor sends the edit again by itself: when your browser reports that the connection is back, and five times by the clock over about three minutes. It does not when the note was deleted or has a new address, since sending it again could only fail; see below.
 
 Hatchdoor writes the note exactly as you typed it, with the file's own line endings. Nothing reformats it.
 
