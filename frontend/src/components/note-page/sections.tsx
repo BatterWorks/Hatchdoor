@@ -5,6 +5,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { revealHeadingRow } from "./dom";
 import { Link } from "react-router-dom";
 
 import { normalizeTags, type FrontmatterValue } from "../../lib/markdown";
@@ -449,9 +450,11 @@ function NoteLinksList({
 
 export function NoteTocDesktop({
   headings,
+  current,
   onJump,
 }: {
   headings: NoteHeading[];
+  current?: number;
   onJump: (id: string) => void;
 }) {
   if (headings.length === 0) {
@@ -463,10 +466,16 @@ export function NoteTocDesktop({
       <p className="note-toc-title">On this page</p>
       <ul>
         {headings.map((heading) => (
-          <li key={heading.id}>
+          <li key={heading.sourceLine}>
             <button
               type="button"
               className="note-toc-link"
+              ref={
+                current === heading.sourceLine ? revealHeadingRow : undefined
+              }
+              aria-current={
+                current === heading.sourceLine ? "location" : undefined
+              }
               data-level={heading.level}
               onClick={() => onJump(heading.id)}
             >
@@ -481,9 +490,11 @@ export function NoteTocDesktop({
 
 export function NoteTocMobile({
   headings,
+  current,
   onJump,
 }: {
   headings: NoteHeading[];
+  current?: number;
   onJump: (id: string) => void;
 }) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -505,10 +516,13 @@ export function NoteTocMobile({
       </summary>
       <ul>
         {headings.map((heading) => (
-          <li key={`mobile-${heading.id}`}>
+          <li key={heading.sourceLine}>
             <button
               type="button"
               className="note-toc-link"
+              aria-current={
+                current === heading.sourceLine ? "location" : undefined
+              }
               data-level={heading.level}
               onClick={() => jumpFromMobileToc(heading.id)}
             >

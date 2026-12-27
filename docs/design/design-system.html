@@ -1153,6 +1153,12 @@
   .toc-link:hover { background: var(--paper-2); color: var(--ink); }
   .toc-link[data-level="2"] { padding-left: 0.6rem; }
   .toc-link[data-level="3"] { padding-left: 1rem; color: var(--muted); }
+  .toc .toc-link[aria-current="location"] {
+    box-shadow: inset 3px 0 var(--hot);
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .toc .toc-link:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 
   /* Body & blocks */
   /* Capped by the column: see the Reading measure note in §10. */
@@ -2326,12 +2332,13 @@
       <div class="tag-row"><span class="key">.links-panel</span><span class="key">.links-summary</span><span class="key">.links-count</span><span class="key">.links-body</span><span class="key">.links-grid</span><span class="key">.links-list</span><span class="key">.ty-broken</span></div>
 
       <h3 class="doc-sub">Table of contents (desktop aside)</h3>
+      <p class="blurb">In Reading and Editing, the current section has a 3px inset line in <code>--hot</code> and bold text in <code>--ink</code> (#861, option A). The folded list and phone sheet use the same mark. Only that button has <code>aria-current="location"</code>. Keyboard focus stays independent. The introduction has no mark.</p>
       <div class="stage">
         <nav class="toc">
           <p class="toc-title">On this page</p>
           <ul>
             <li><button class="toc-link" data-level="2">What the trees showed</button></li>
-            <li><button class="toc-link" data-level="3">Reinette</button></li>
+            <li><button class="toc-link" data-level="3" aria-current="location">Reinette</button></li>
             <li><button class="toc-link" data-level="3">The Bramleys</button></li>
             <li><button class="toc-link" data-level="2">Notes on pruning</button></li>
             <li><button class="toc-link" data-level="3">A reminder for next year</button></li>

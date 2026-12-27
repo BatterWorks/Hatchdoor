@@ -130,6 +130,7 @@ function VaultWorkspace({
   const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [activeNote, setActiveNote] = useState<ActiveNoteMeta | null>(null);
   // The open note's headings, for the phone's "On this page" chip (#530).
+  const [currentHeading, setCurrentHeading] = useState<number>();
   const [noteHeadings, setNoteHeadings] = useState<NoteHeading[]>([]);
   const [recentNotes, setRecentNotes] = useState<RecentNote[]>(() =>
     getStoredRecentNotes(),
@@ -1069,6 +1070,7 @@ function VaultWorkspace({
         // landing redirect) but is not what is on screen (#530).
         activeNote={onNoteRoute ? activeNote : null}
         pageName={pageName(location.pathname)}
+        currentHeading={currentHeading}
         tocHeadings={onNoteRoute ? noteHeadings : []}
         onJumpToHeading={(id) =>
           // Replace, like the desktop TOC's own jump: a heading pick is not
@@ -1368,6 +1370,7 @@ function VaultWorkspace({
                   <NotePage
                     noteWidth={noteWidth}
                     onActiveNoteChange={setActiveNote}
+                    onCurrentHeadingChange={setCurrentHeading}
                     onHeadingsChange={setNoteHeadings}
                     onTagSelect={openSearchForTag}
                     propertiesCollapsedStorageKey={

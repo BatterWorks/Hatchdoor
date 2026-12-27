@@ -97,7 +97,7 @@ export type LiveEditorHandle = {
   scrollToLine: (line: number) => void;
   /** The 1-based body line at the top of the pane, or null before the
    * editor exists. */
-  topLine: () => number | null;
+  topLine: (edge?: "exact") => number | null;
   /** Centre the n-th search hit, and whether there is one. `currentHit` is
    * what marks it. */
   scrollToHit: (index: number) => boolean;
@@ -535,7 +535,7 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
             }),
           });
         },
-        topLine: () => {
+        topLine: (edge) => {
           const view = viewRef.current;
           if (!view) {
             return null;
@@ -545,7 +545,11 @@ export const LiveEditor = forwardRef<LiveEditorHandle, LiveEditorProps>(
           // margin above its line, so a point nearer the edge named the
           // line before it and each round trip between the views crept
           // one heading up.
-          const block = view.lineBlockAtHeight(paneTop - view.documentTop + 48);
+          const height = paneTop - view.documentTop;
+          if (edge === "exact" && height < -1) return null;
+          const block = view.lineBlockAtHeight(
+            height + (edge === "exact" ? 1 : 48),
+          );
           return view.state.doc.lineAt(block.from).number;
         },
         scrollToHit: (index) => {

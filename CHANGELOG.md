@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- In Reading and Editing, **On this page** marks the section you're reading as you scroll. A screen reader announces the current section too. On a phone, the list opens with that section in view. [#861]
 - When nothing in your notes is close to a semantic search, the search dialog now says so above the results: "No close match. These are the nearest notes." Every result still shows, in the same order. The web app compares the best result with how near meaningless words get in the same Vault, so on a large Vault some nonsense still passes for a match. It works with the built-in Gemma search model only; with Nomic or an external search model, search is unchanged. The web search answer gains an optional `close_match` field, and MCP answers are the same as before. [#846]
 - The sidebar's folder tree works from the keyboard. Up and Down move between rows, Right opens a folder or steps into it, Left closes it or steps out, Home and End go to the first and last row, and Enter opens the note. Tab enters the tree once, where every row was a stop, and a screen reader hears how deep each row is and whether a folder is open. [#847]
 - Deleting a note in the web app can be undone. The notice that says the note is in the trash has an Undo button, with no time limit, which puts the note back where it was with the attachments that went with it and opens it. It never overwrites anything: when another file has taken the old place it changes nothing and says which. Undo is gone once you close the notice or Hatchdoor restarts; the note is then still in the Vault's `.hatchdoor-trash` folder. In a Vault that keeps Git history the undo is recorded like any other change. The HTTP API has it as `POST /api/v1/vaults/{vault_id}/undo-delete`. [#848]
@@ -155,6 +156,7 @@
 [#848]: https://github.com/BatterWorks/Hatchdoor/issues/848
 [#847]: https://github.com/BatterWorks/Hatchdoor/issues/847
 [#846]: https://github.com/BatterWorks/Hatchdoor/issues/846
+[#861]: https://github.com/BatterWorks/Hatchdoor/issues/861
 [#845]: https://github.com/BatterWorks/Hatchdoor/issues/845
 [#844]: https://github.com/BatterWorks/Hatchdoor/issues/844
 [#707]: https://github.com/BatterWorks/Hatchdoor/issues/707

@@ -102,7 +102,11 @@ import {
   uploadNoteAttachment,
   type NoteAttachmentUpload,
 } from "./note-page/attachmentDrop";
-import { jumpToHeading, scrollElementIntoView } from "./note-page/dom";
+import {
+  jumpToHeading,
+  scrollElementIntoView,
+  useCurrentHeading,
+} from "./note-page/dom";
 import {
   LiveEditor,
   type LiveEditorHandle,
@@ -356,6 +360,7 @@ function sameElements(a: Element[], b: Element[]): boolean {
 export function NotePage({
   onActiveNoteChange,
   onHeadingsChange,
+  onCurrentHeadingChange,
   onTagSelect,
   propertiesCollapsedStorageKey,
   vaultRevision,
@@ -373,6 +378,7 @@ export function NotePage({
   landedEntriesRef,
 }: {
   onActiveNoteChange: (meta: ActiveNoteMeta | null) => void;
+  onCurrentHeadingChange?: (line?: number) => void;
   /** The open note's headings as the table of contents lists them (#530),
    * for the shell's phone "On this page" chip; `[]` when none or no note. */
   onHeadingsChange?: (headings: NoteHeading[]) => void;
@@ -1664,20 +1670,6 @@ export function NotePage({
     [error, tailArmed],
   );
 
-  // The space has to be in the DOM before the scroll, or the jump clamps short.
-  // In the editor a heading is a line, not an element, so the editor scrolls.
-  const jumpToHeadingWithTail = useCallback((id: string) => {
-    setTailArmed(true);
-    window.requestAnimationFrame(() => {
-      const line = headingLinesRef.current.get(id);
-      if (liveEditorRef.current && line !== undefined) {
-        liveEditorRef.current.scrollToLine(line);
-      } else {
-        jumpToHeading(id);
-      }
-    });
-  }, []);
-
   // `note` can still be the one read for the address just left, which would
   // go out under this address's Vault (#871).
   useEffect(() => {
@@ -1729,9 +1721,25 @@ export function NotePage({
     () => new URLSearchParams(location.search).get("m"),
     [location.search],
   );
+  const inlineEditingEnabled = writeEnabled && !isEditing && !!note;
+  const liveEditingEnabled = inlineEditingEnabled && !readingView;
+  // The editor owns its text until blur. Keep only the outline of that
+  // text here, and discard it when the underlying note changes.
+  const [draftOutline, setDraftOutline] = useState<{
+    key: string;
+    base: string;
+    headings: NoteHeading[];
+    hidden: number | undefined;
+  }>();
+  const draft =
+    liveEditingEnabled &&
+    draftOutline?.key === noteKey &&
+    draftOutline.base === visibleBody
+      ? draftOutline
+      : undefined;
   const tocHeadings = useMemo(
-    () => extractMarkdownHeadings(visibleBody),
-    [visibleBody],
+    () => draft?.headings ?? extractMarkdownHeadings(visibleBody),
+    [visibleBody, draft],
   );
   headingLinesRef.current = new Map(
     tocHeadings.map(({ id, sourceLine }) => [id, sourceLine]),
@@ -1742,8 +1750,11 @@ export function NotePage({
   // neither drawn nor listed. Only the first heading qualifies, and only
   // when nothing but blank lines precede it.
   const hiddenHeadingLine = useMemo(
-    () => duplicateTitleHeadingLine(visibleBody, tocHeadings, note?.title),
-    [visibleBody, tocHeadings, note?.title],
+    () =>
+      draft
+        ? draft.hidden
+        : duplicateTitleHeadingLine(visibleBody, tocHeadings, note?.title),
+    [visibleBody, tocHeadings, note?.title, draft],
   );
   const visibleHeadings = useMemo(
     () =>
@@ -1766,8 +1777,38 @@ export function NotePage({
   );
   // Properties and the live editor both save through autosave; the editor
   // itself is the body unless the reader asked for the rendered page.
-  const inlineEditingEnabled = writeEnabled && !isEditing && !!note;
-  const liveEditingEnabled = inlineEditingEnabled && !readingView;
+  const { currentHeading, markJump } = useCurrentHeading(
+    visibleHeadings,
+    settling ? null : readingBody,
+    liveEditorRef,
+    liveEditingEnabled,
+    noteKey,
+  );
+  // The space has to be in the DOM before the scroll, or the jump clamps short.
+  // In the editor a heading is a line, not an element, so the editor scrolls.
+  const jumpToHeadingWithTail = useCallback(
+    (id: string) => {
+      setTailArmed(true);
+      window.requestAnimationFrame(() => {
+        const line = headingLinesRef.current.get(id);
+        markJump(line);
+        if (liveEditorRef.current && line !== undefined) {
+          liveEditorRef.current.scrollToLine(line);
+        } else {
+          jumpToHeading(id);
+        }
+      });
+    },
+    [markJump],
+  );
+
+  useLayoutEffect(() => {
+    onCurrentHeadingChange?.(currentHeading);
+  }, [currentHeading, onCurrentHeadingChange]);
+  useLayoutEffect(
+    () => () => onCurrentHeadingChange?.(undefined),
+    [onCurrentHeadingChange],
+  );
   const renderedMarkdown = markdown;
 
   // Evaluated for the reading view and the live editor alike, since both
@@ -2524,8 +2565,24 @@ export function NotePage({
   const handleEditorChange = (body: string) => {
     markDirty();
     handleInProgressChange(composeContent(latestContentRef.current, body));
+    const text = hideComments(body);
+    const headings = extractMarkdownHeadings(text);
+    const hidden = duplicateTitleHeadingLine(text, headings, note?.title);
+    if (
+      hidden !== hiddenHeadingLine ||
+      headings.length !== tocHeadings.length ||
+      headings.some(
+        (h, i) =>
+          h.sourceLine !== tocHeadings[i].sourceLine ||
+          h.level !== tocHeadings[i].level ||
+          h.text !== tocHeadings[i].text,
+      )
+    ) {
+      setDraftOutline({ key: noteKey, base: visibleBody, headings, hidden });
+    }
   };
   const handleEditorCommit = (body: string) => {
+    setDraftOutline(undefined);
     handleInlineChange(composeContent(latestContentRef.current, body));
   };
   // The body is the editor's newest: `note` lags behind text that reached the
@@ -2715,8 +2772,7 @@ export function NotePage({
       if (from === "editing") {
         line = liveEditorRef.current?.topLine() ?? null;
       } else {
-        // The Reading view carries no line numbers: the last heading at or
-        // above the top of the pane stands for the place.
+        // The last heading near the top stands for the place in Reading.
         for (const [id, headingLine] of headingLinesRef.current) {
           const top = document.getElementById(id)?.getBoundingClientRect().top;
           if (top !== undefined && top <= paneTop + 120) {
@@ -2766,6 +2822,7 @@ export function NotePage({
     };
     const goToLine = (line: number): boolean => {
       if (liveEditingEnabled) {
+        markJump(line);
         liveEditorRef.current?.scrollToLine(line);
         return liveEditorRef.current !== null;
       }
@@ -2780,6 +2837,7 @@ export function NotePage({
       }
       const heading = target ? document.getElementById(target) : null;
       if (heading?.closest(".note-body")) {
+        markJump(targetLine);
         heading.scrollIntoView({ block: "start" });
         return true;
       }
@@ -2803,7 +2861,7 @@ export function NotePage({
       }
     }, 50);
     return () => window.clearInterval(id);
-  }, [liveEditingEnabled]);
+  }, [liveEditingEnabled, markJump]);
 
   // A wikilink carrying a heading arrives as a fragment. The browser used to
   // resolve it on its own, back when following one meant loading the page
@@ -3742,6 +3800,7 @@ export function NotePage({
             scope row carries them as a chip (#530). */}
         <NoteTocMobile
           headings={visibleHeadings}
+          current={currentHeading}
           onJump={jumpToHeadingWithTail}
         />
         {heldDraftsPresent && !heldDraftsBannerDismissed && !demoMode ? (
@@ -3901,6 +3960,7 @@ export function NotePage({
 
       <NoteTocDesktop
         headings={visibleHeadings}
+        current={currentHeading}
         onJump={jumpToHeadingWithTail}
       />
     </div>

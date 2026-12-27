@@ -22,6 +22,7 @@ import {
   SearchIcon,
   TocIcon,
 } from "../components/icons";
+import { revealHeadingRow } from "../components/note-page/dom";
 import type { NoteHeading } from "../lib/noteHeadings";
 import { VaultAggregateSlot, VaultSlot } from "./vaultSlot";
 import { deriveVaultSlot, scopeName } from "./vaultSlotLogic";
@@ -99,6 +100,7 @@ type TopbarProps = {
   demoMode?: boolean;
   /** The open note's headings (#530). Below 920px they become an "On this
    * page" chip in the meta row, which opens a sheet of them. */
+  currentHeading?: number;
   tocHeadings?: NoteHeading[];
   onJumpToHeading?: (id: string) => void;
 };
@@ -137,6 +139,7 @@ export function AppTopbar({
   scopeFocusRequestId,
   onRestoreScopeFocus,
   demoMode = false,
+  currentHeading,
   tocHeadings = [],
   onJumpToHeading = () => {},
 }: TopbarProps) {
@@ -872,10 +875,20 @@ export function AppTopbar({
                 <p className="toc-sheet-title">On this page</p>
                 <ul className="scope-sheet-list">
                   {tocHeadings.map((heading) => (
-                    <li key={heading.id}>
+                    <li key={heading.sourceLine}>
                       <button
                         type="button"
                         className="scope-row toc-sheet-row"
+                        ref={
+                          tocSheetOpen && currentHeading === heading.sourceLine
+                            ? revealHeadingRow
+                            : undefined
+                        }
+                        aria-current={
+                          currentHeading === heading.sourceLine
+                            ? "location"
+                            : undefined
+                        }
                         data-level={heading.level}
                         tabIndex={tocSheetOpen ? 0 : -1}
                         onClick={() => {
