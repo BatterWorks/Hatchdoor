@@ -190,8 +190,12 @@ The short name a person types, with their password, to sign in to an instance. T
 _Avoid_: Username, login, handle, email
 
 **Outside sign-in service**:
-A separate program, run by whoever runs the instance, where people sign in once for several apps and which then vouches for them to Hatchdoor. An admin may connect one to an instance. It lets in only people an admin has already added, and a person who uses it needs no password of their own on the instance.
+A separate program, run by whoever runs the instance, where people sign in once for several apps and which then vouches for them to Hatchdoor. An admin may connect one to an instance. It lets in only people an admin has already added, and a person who uses it needs no password of their own on the instance. It says who someone is and can ask the instance to sign them out, and nothing more: groups, admins and sign-in names are kept on the instance, and a person removed at the service is still a person on the instance.
 _Avoid_: Identity provider, IdP, SSO provider, OIDC provider, external login
+
+**Tie**:
+The lasting link between one person and one account at the outside sign-in service, made once by the person signing in there. It belongs to the service it was made with and opens nothing for any other, so it waits unused while that service is not the one connected. One account is tied to one person at most. The person or an admin can remove it.
+_Avoid_: Linked account, connection, mapping, federated identity
 
 **One-time link**:
 An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them. A reset link is made for a person who can no longer sign in, by an admin or by a command run on the server.
