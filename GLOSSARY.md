@@ -194,8 +194,8 @@ A separate program, run by whoever runs the instance, where people sign in once 
 _Avoid_: Identity provider, IdP, SSO provider, OIDC provider, external login
 
 **One-time link**:
-An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them.
-_Avoid_: Magic link, activation code, temporary password, token
+An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them. A reset link is made for a person who can no longer sign in, by an admin or by a command run on the server.
+_Avoid_: Magic link, activation code, temporary password, recovery link, token
 
 **Second step**:
 What a person gives after their password to finish signing in: a six-digit code from an authenticator app. Every person has one unless an admin has let the people who are not admins choose, and an admin always has one. Signing in through the outside sign-in service with a passkey, or with that service's own second step, counts as having given it.
