@@ -210,7 +210,7 @@ One browser or device signed in as a person, from the moment they sign in until 
 _Avoid_: Session, login, token, cookie
 
 **Trusted proxy**:
-A program in front of an instance, such as a reverse proxy or a tunnel, that an admin has named so the instance believes what it reports about each visitor: the address they arrive from and whether they used HTTPS. An instance with none named believes nothing a request says about where it comes from.
+A program in front of an instance, such as a reverse proxy or a tunnel, that an admin has named so the instance believes what it reports about each request: the address it arrives from and whether it used HTTPS. An instance with none named believes nothing a request says about where it comes from.
 _Avoid_: Real IP, forwarded headers, proxy trust
 
 **Agent key**:
@@ -236,3 +236,15 @@ _Avoid_: Author (a Git commit's author is the Vault's commit identity), user, or
 **Activity record**:
 The lasting record an instance keeps of actions that are not note edits, such as sharing a Vault, changing its Git settings, adding a person or making an agent key, each with its actor. An admin reads all of it, an owner the entries about their own Vaults, and a person the entries about themselves. A note edit is recorded in its Vault's Git history instead, when the Vault has one.
 _Avoid_: Audit log, activity feed, event log, history (a Vault's history is its Git history)
+
+**Demo instance** (working name):
+An instance its operator has switched, on the server, to be open to anyone without signing in. Nobody signs in to it and nothing in it can be changed. What it shows depends on its demo person: with one, the whole app as that person sees it, and with none, the notes of its Vaults and nothing else. It is the one kind of instance that may have no people.
+_Avoid_: Public instance, read-only mode, showcase
+
+**Visitor** (working name):
+Someone who reaches an instance and is not signed in. On a demo instance a visitor sees what the demo person sees. On any other instance a visitor gets the sign-in page and nothing else.
+_Avoid_: Guest, anonymous user, public user
+
+**Demo person** (working name):
+The one person on file whose view every visitor of a demo instance gets, picked by an admin. Visitors see that person's Vaults, settings and agent keys and can change none of them. The people a demo instance shows are ordinary people with invented names, and the demo person is one of them.
+_Avoid_: Demo account, persona, guest, stand-in
