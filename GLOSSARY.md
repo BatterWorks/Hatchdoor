@@ -206,7 +206,7 @@ The lasting link between one person and one account at the outside sign-in servi
 _Avoid_: Linked account, connection, mapping, federated identity
 
 **Way in**:
-How a person signs in: their password, or their tie to the outside sign-in service. A person has at least one and can never remove their own last one.
+How a person signs in: their password, or their tie to the outside sign-in service. A person gets their first one when they open their invite link, and can never remove their own last one.
 _Avoid_: Credential, login method, authentication factor (the second step is not a way in)
 
 **One-time link**:
