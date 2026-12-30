@@ -98,6 +98,84 @@
   font-size: 0.82rem;
 }
 
+.field-input.access-digits {
+  max-width: 14rem;
+  padding: 0.5rem 0.8rem;
+  font: 500 1.6rem var(--font-mono);
+  letter-spacing: 0.35em;
+}
+
+.access-digits::placeholder {
+  color: var(--tertiary);
+}
+
+/* What to do on the phone, in order. */
+.access-todo {
+  display: grid;
+  gap: 1.1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: todo;
+}
+
+.access-todo > li {
+  position: relative;
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+  padding-left: 1.9rem;
+  font-size: 0.94rem;
+  counter-increment: todo;
+}
+
+.access-todo > li::before {
+  content: counter(todo);
+  position: absolute;
+  top: 0.05rem;
+  left: 0;
+  font: 700 0.85rem var(--font-mono);
+  color: var(--hot);
+}
+
+.access-todo .field {
+  width: 100%;
+}
+
+.access-todo .help-link {
+  font-size: 0.82rem;
+}
+
+/* Dark on light in both themes: some cameras read no other way. */
+.access-scan {
+  display: block;
+  width: 11rem;
+  height: 11rem;
+  border: 1px solid var(--rule-strong);
+  background: var(--code-ink);
+}
+
+.access-scan path {
+  fill: var(--code-surface);
+}
+
+.access-key {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.8rem;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: 1px dashed var(--rule-strong);
+  background: var(--paper-2);
+}
+
+.access-key code {
+  font: 0.86rem var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .access-tick {
   display: flex;
   gap: 0.65rem;
@@ -122,6 +200,7 @@
 }
 
 .ui-button.access-submit {
+  box-sizing: border-box;
   width: 100%;
   min-height: 2.75rem;
 }
@@ -149,4 +228,11 @@
 /* Around the app, only so that it can be made inert under the sign-in page. */
 .app-under-sign-in {
   display: contents;
+}
+
+/* The sign-in ended: the note is not for whoever looks at the screen now. */
+.app-under-sign-in.is-hidden,
+/* The app draws these on the body. */
+body:has(.access-page) > :is(.modal-backdrop, .cm-atomic-table-menu) {
+  visibility: hidden;
 }

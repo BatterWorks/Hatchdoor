@@ -9,7 +9,9 @@ import {
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { notifyUnauthorized } from "./api/api";
 import { App as RootApp, VaultApp as App } from "./App";
+import { holdAppReload, resetAppReloadHolds } from "./lib/reloadGuard";
 import type { StartupStatus } from "./startup/useStartupStatus";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
 
@@ -83,7 +85,10 @@ function mockServer(overrides: Partial<Server> = {}): Server {
       }
       if (url === "/api/v1/sign-in") {
         server.signedOut = false;
-        return jsonResponse({ state: "signed_in" });
+        return jsonResponse({
+          state: "signed_in",
+          person: { sign_in_name: "lotte", admin: true },
+        });
       }
       if (server.signedOut && !url.endsWith("/api/startup-status")) {
         // Marked, as the real server marks its own refusals (#812).
@@ -187,6 +192,7 @@ function mockServer(overrides: Partial<Server> = {}): Server {
 
 afterEach(() => {
   cleanup();
+  resetAppReloadHolds();
   window.localStorage.clear();
   vi.restoreAllMocks();
 });
@@ -344,6 +350,45 @@ describe("signing in to the whole app (#1034)", () => {
       await screen.findByRole("heading", { level: 2, name: "Home" }),
     ).toBeVisible();
     expect(screen.queryByLabelText("Sign-in name")).not.toBeInTheDocument();
+  });
+});
+
+describe("a sign-in that ends over an edit (#1035)", () => {
+  const searchOpens = async (opens: boolean) => {
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      expect(
+        screen.queryByRole("dialog", { name: "Search notes" }) !== null,
+      ).toBe(opens);
+    });
+  };
+
+  it("keeps the app's shortcuts still while the sign-in page is over it", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "lotte");
+    mockServer();
+    render(
+      <MemoryRouter initialEntries={[NOTE_ROUTE]}>
+        <RootApp />
+      </MemoryRouter>,
+    );
+    await screen.findByRole("heading", { level: 2, name: "Home" });
+    await searchOpens(true);
+    fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Search notes" }),
+      ).not.toBeInTheDocument(),
+    );
+    holdAppReload("note:other", true, {
+      note: "Home",
+      person: "lotte",
+      savesItself: true,
+    });
+    act(() => notifyUnauthorized());
+    await screen.findByRole("heading", { name: "Sign in again" });
+    await searchOpens(false);
   });
 });
 

@@ -32,8 +32,10 @@ getrandom = "0.4"
 ignore = "0.4"
 libc = "0.2"
 notify = "8"
+# The code to scan with an authenticator app (ADR-58). No dependencies.
+qrcodegen = "1.8"
 # SHA-256 for checking model files against the digests `model_setup.rs`
-# ships (#643). Already compiled through ureq's rustls; this only makes the edge direct.
+# ships (#643), and the codes of an authenticator app. Already compiled through ureq's rustls; this only makes the edge direct.
 ring = "0.17"
 rmcp = { version = "=3.9.0", features = ["server", "transport-streamable-http-server"] }
 rusqlite = { version = "0.41", features = ["bundled", "hooks"] }
@@ -53,7 +55,7 @@ tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 # unconditionally, so the second copy is still compiled by a default build.
 tokenizers-fe = { package = "tokenizers", version = "0.22", default-features = false, features = ["onig"], optional = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
-tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-stream = { version = "0.1", features = ["sync", "time"] }
 tower-http = { version = "0.7", features = ["fs", "trace"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
@@ -152,6 +154,8 @@ adler2 = { opt-level = 2 }
 [dev-dependencies]
 openssl = "0.10"
 jsonschema = { version = "0.60", default-features = false }
+# Reads a drawn code back, as a phone's camera would.
+rqrr = { version = "0.11", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util", "time"] }
 tower = { version = "0.5", features = ["util"] }

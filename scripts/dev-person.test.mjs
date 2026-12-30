@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { TEST_PERSON, devSignIn, personFile, reset } from "./dev-person.mjs";
+import { TEST_PERSON, codeAt, devSignIn, personFile, reset } from "./dev-person.mjs";
 import {
   FAKE_TOKEN,
   fakePeople,
@@ -34,6 +34,12 @@ async function withBackend(people, check) {
 
 const kept = (devDir) => JSON.parse(fs.readFileSync(personFile(devDir), "utf8"));
 
+test("the codes are those of RFC 6238", () => {
+  const key = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+  assert.equal(codeAt(key, 59_000), "287082");
+  assert.equal(codeAt(key, 1_111_111_109_000), "081804");
+});
+
 test("the test person sets up an instance nobody has, and signs in after that", async () => {
   const people = fakePeople();
   await withBackend(people, async (at) => {
@@ -42,12 +48,33 @@ test("the test person sets up an instance nobody has, and signs in after that", 
     const person = kept(at.devDir);
     assert.equal(person.sign_in_name, TEST_PERSON);
     assert.equal(person.password, people.password);
+    assert.equal(person.authenticator_key, people.key);
     assert.equal(fs.statSync(personFile(at.devDir)).mode & 0o777, 0o600);
 
+    // The sign-in they have serves the next helper.
     people.asked.length = 0;
     assert.equal((await devSignIn(at)).value, FAKE_TOKEN);
-    assert.deepEqual(people.asked, ["/api/v1/session", "/api/v1/sign-in"]);
+    assert.deepEqual(people.asked, ["/api/v1/session"]);
     assert.deepEqual(kept(at.devDir), person);
+
+    // Once it has ended they sign in again, with a code not used yet.
+    const { sign_in: _, ...signedOut } = person;
+    fs.writeFileSync(personFile(at.devDir), JSON.stringify(signedOut));
+    assert.equal((await devSignIn(at)).value, FAKE_TOKEN);
+    assert.ok(people.asked.includes("/api/v1/sign-in"));
+    assert.deepEqual(kept(at.devDir), person);
+  });
+});
+
+test("a test person from before codes adds one", async () => {
+  const people = fakePeople({ state: "signed_out", password: "older" });
+  await withBackend(people, async (at) => {
+    fs.writeFileSync(
+      personFile(at.devDir),
+      JSON.stringify({ sign_in_name: TEST_PERSON, password: "older" }),
+    );
+    assert.equal((await devSignIn(at)).value, FAKE_TOKEN);
+    assert.equal(kept(at.devDir).authenticator_key, people.key);
   });
 });
 
@@ -132,9 +159,11 @@ test("dev-wait signs the test person up and prints no secret", async () => {
 
       const run = await wait();
       assert.equal(run.status, 0, run.stderr);
-      assert.match(run.stdout, /dev-tester can sign in; the password is in .*test-person\.json/);
+      assert.match(run.stdout, /dev-tester can sign in; the password and the authenticator key are in .*test-person\.json/);
       const said = run.stdout + run.stderr;
-      assert.ok(!said.includes(FAKE_TOKEN) && !said.includes(people.password));
+      for (const secret of [FAKE_TOKEN, people.password, people.key]) {
+        assert.ok(!said.includes(secret));
+      }
 
       // The server is up whoever set it up, so this is said and no failure.
       fs.rmSync(personFile(devDir));

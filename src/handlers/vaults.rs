@@ -30,6 +30,7 @@
 //! `handlers/vault_write.rs` (#101).
 
 use std::convert::Infallible;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
@@ -39,7 +40,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
-use tokio_stream::wrappers::WatchStream;
+use tokio_stream::wrappers::{IntervalStream, WatchStream};
 use tracing::error;
 
 use crate::app_state::AppState;
@@ -386,6 +387,13 @@ fn collection_revision_event(event: &VaultCollectionRevisionEvent) -> Event {
         .data(data)
 }
 
+/// How often an open event stream asks whether its sign-in still stands.
+const SIGN_IN_ASKED_EVERY: Duration = if cfg!(test) {
+    Duration::from_millis(20)
+} else {
+    Duration::from_secs(60)
+};
+
 /// `GET /api/v1/vaults/events` (SSE) — one authenticated collection-wide
 /// invalidation stream. Carries `collection_revision`, the affected Vault
 /// IDs, and a broad change category; carries no Note content. A subscriber
@@ -393,11 +401,12 @@ fn collection_revision_event(event: &VaultCollectionRevisionEvent) -> Event {
 /// value) still learns the current revision and should refetch broadly.
 ///
 /// The sign-in it was opened with is asked again before each event, and the
-/// stream ends when that sign-in has (ADR-58 decision 3). A demo has none to
-/// ask.
+/// stream ends when that sign-in has (ADR-58 decision 3). It is also asked
+/// every minute, so that a page left open hears it when nothing changes. A
+/// demo has none to ask.
 ///
-/// The stream also ends when the server starts shutting down: graceful shutdown waits for it, so without that one open browser tab
-/// kept the process alive until the supervisor killed it (#353). The browser's
+/// The stream also ends when the server starts shutting down: graceful
+/// shutdown waits for it, so without that one open browser tab kept the process alive until the supervisor killed it (#353). The browser's
 /// `EventSource` reconnects on its own once the server is back.
 pub async fn vault_collection_events_handler(
     State(state): State<AppState>,
@@ -409,10 +418,14 @@ pub async fn vault_collection_events_handler(
         .collect();
     let people = state.people.clone();
     let demo = state.demo_mode;
+    let stands = move || demo || people.stands(&sign_ins);
+    let run_out = {
+        let stands = stands.clone();
+        IntervalStream::new(tokio::time::interval(SIGN_IN_ASKED_EVERY))
+            .filter_map(move |_| (!stands()).then_some(None))
+    };
     let revisions = WatchStream::new(VaultCollectionManagement::new(&state).subscribe_revisions())
-        .map(move |event| {
-            (demo || people.stands(&sign_ins)).then(|| Ok(collection_revision_event(&event)))
-        });
+        .map(move |event| stands().then(|| Ok(collection_revision_event(&event))));
     let shutdown = state.shutdown.clone();
     let shutting_down = tokio_stream::once(()).then(move |()| {
         let shutdown = shutdown.clone();
@@ -421,8 +434,8 @@ pub async fn vault_collection_events_handler(
             None
         }
     });
-    Sse::new(revisions.merge(shutting_down).map_while(|event| event))
-        .keep_alive(KeepAlive::default())
+    let events = revisions.merge(run_out).merge(shutting_down);
+    Sse::new(events.map_while(|event| event)).keep_alive(KeepAlive::default())
 }
 
 #[cfg(test)]

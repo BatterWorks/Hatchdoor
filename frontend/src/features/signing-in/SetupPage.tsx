@@ -19,10 +19,16 @@ import {
   PasswordField,
   SubmitButton,
 } from "./AccessBox";
+import { AddAuthenticator } from "./AddAuthenticator";
+import { isWholeCode, NOT_A_CODE } from "./digits";
+import { missingChars, passwordHint, tooShort } from "./passwordRules";
 import { DamagedPage } from "./SignInPage";
-import { checkSetupCode, finishSetup, type SetupLink } from "./signInApi";
-
-const MIN_PASSWORD_CHARS = 8;
+import {
+  checkSetupCode,
+  finishSetup,
+  type NewAuthenticator,
+  type SetupLink,
+} from "./signInApi";
 
 /**
  * `/setup#<code>`, which a setup link opens. The code sits behind the `#`,
@@ -94,9 +100,13 @@ function SetupPage({
   onSignedIn: () => void;
   onDeadLink: () => void;
 }) {
-  const [onPassword, setOnPassword] = useState(false);
+  const [step, setStep] = useState<"name" | "password" | "phone">("name");
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [authenticator, setAuthenticator] = useState<NewAuthenticator | null>(
+    null,
+  );
+  const [digits, setDigits] = useState("");
   const [keep, setKeep] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -104,58 +114,133 @@ function SetupPage({
   const unanswered = useRef(false);
   const nameField = useRef<HTMLInputElement>(null);
   const passwordField = useRef<HTMLInputElement>(null);
+  const digitsField = useRef<HTMLInputElement>(null);
 
-  const askForName = (message: string | null) => {
+  const goTo = (next: typeof step, message: string | null = null) => {
     setError(message);
-    setOnPassword(false);
-    nameField.current?.focus();
+    setStep(next);
+    setDigits("");
+  };
+
+  // Not while an answer is on its way, which says itself where to go.
+  const back = (to: typeof step) => {
+    if (!busy) {
+      goTo(to);
+    }
   };
 
   const takeName = (event: FormEvent) => {
     event.preventDefault();
     const typed = name.trim();
-    if (typed === "") {
-      askForName("Pick a sign-in name first.");
-    } else if (/\s/.test(typed)) {
-      askForName("A sign-in name has no spaces.");
-    } else {
-      setError(null);
-      setOnPassword(true);
+    const wrong =
+      typed === ""
+        ? "Pick a sign-in name first."
+        : /\s/.test(typed)
+          ? "A sign-in name has no spaces."
+          : null;
+    goTo(wrong ? "name" : "password", wrong);
+    if (wrong) {
+      nameField.current?.focus();
     }
   };
 
-  const finish = async (event: FormEvent) => {
-    event.preventDefault();
-    if (missingChars(password) > 0) {
-      setError(`Use at least ${MIN_PASSWORD_CHARS} characters.`);
-      passwordField.current?.focus();
-      return;
-    }
+  /** Ask the server, with the digits once there are any. */
+  const send = async (typed?: { digits: string; key: string }) => {
     setError(null);
     setBusy(true);
-    const refused = await finishSetup(code, { name, password, keep });
-    if (refused === null) {
+    const { refused } = await finishSetup(code, {
+      name: name.trim(),
+      password,
+      keep,
+      ...typed,
+    });
+    if (!refused) {
       onSignedIn();
       return;
     }
     setBusy(false);
-    if (refused.code === null) {
+    if (refused.code === null && typed) {
       unanswered.current = true;
     }
-    if (refused.code === "setup_link_dead") {
+    if (refused.code === "authenticator_setup_needed") {
+      // Going back and forth keeps the key their app may hold already, unless
+      // it carries another name.
+      const fresh = refused.authenticator ?? null;
+      const nameIn = (address?: string) => address?.split("?")[0];
+      setAuthenticator((had) =>
+        had && nameIn(had.address) === nameIn(fresh?.address) ? had : fresh,
+      );
+      goTo("phone");
+    } else if (refused.code === "setup_link_dead") {
       // After a lost answer the app knows better what comes next: the sign-in
       // page, once there is somebody to sign in as.
       (unanswered.current ? onSignedIn : onDeadLink)();
     } else if (refused.field === "sign_in_name") {
-      askForName(refused.message);
+      goTo("name", refused.message);
+    } else if (refused.field === "password") {
+      goTo("password", refused.message);
+      passwordField.current?.focus();
     } else {
       setError(refused.message);
+      if (refused.code === "wrong_authenticator_code") {
+        setDigits("");
+        digitsField.current?.focus();
+      }
     }
   };
 
-  if (!onPassword) {
+  const takePassword = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    if (missingChars(password) > 0) {
+      setError(tooShort());
+      passwordField.current?.focus();
+      return;
+    }
+    void send();
+  };
+
+  const finish = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !authenticator) {
+      return;
+    }
+    if (!isWholeCode(digits)) {
+      setError(NOT_A_CODE);
+      digitsField.current?.focus();
+      return;
+    }
+    void send({ digits, key: authenticator.key });
+  };
+
+  if (step === "phone" && authenticator) {
     return (
-      <AccessPage key="name" step="Step 1 of 2" title="Set up this Hatchdoor">
+      <AccessPage
+        key="phone"
+        step="Step 3 of 3"
+        title="Add a code from your phone"
+        takesFocus
+        footLink={{ label: "Back", onClick: () => back("password") }}
+      >
+        <form onSubmit={finish} noValidate>
+          <AccessError message={error} />
+          <AddAuthenticator
+            authenticator={authenticator}
+            digits={digits}
+            onDigits={setDigits}
+            digitsRef={digitsField}
+          />
+          <KeepSignedIn checked={keep} onChange={setKeep} />
+          <SubmitButton busy={busy}>Finish setup</SubmitButton>
+        </form>
+      </AccessPage>
+    );
+  }
+  if (step === "name") {
+    return (
+      <AccessPage key="name" step="Step 1 of 3" title="Set up this Hatchdoor">
         <p className="access-text">
           You opened the setup link, so you become the first admin. An admin
           adds the other people and changes the settings.
@@ -176,11 +261,11 @@ function SetupPage({
   return (
     <AccessPage
       key="password"
-      step="Step 2 of 2"
+      step="Step 2 of 3"
       title="Choose a password"
-      footLink={{ label: "Back", onClick: () => askForName(null) }}
+      footLink={{ label: "Back", onClick: () => back("name") }}
     >
-      <form onSubmit={(event) => void finish(event)} noValidate>
+      <form onSubmit={takePassword} noValidate>
         <AccessError message={error} />
         {/* For a password manager, which saves the two together. */}
         <input
@@ -199,27 +284,10 @@ function SetupPage({
           autoFocus
           hint={passwordHint(password)}
         />
-        <KeepSignedIn checked={keep} onChange={setKeep} />
-        <SubmitButton busy={busy}>Finish setup</SubmitButton>
+        <SubmitButton busy={busy}>Next</SubmitButton>
       </form>
     </AccessPage>
   );
-}
-
-/** Counted as the server counts them. */
-function missingChars(password: string): number {
-  return MIN_PASSWORD_CHARS - [...password.normalize("NFC")].length;
-}
-
-function passwordHint(password: string): string {
-  const missing = missingChars(password);
-  const now =
-    password === ""
-      ? "A few words in a row work well."
-      : missing > 0
-        ? `${missing} more to go.`
-        : "Long enough.";
-  return `At least ${MIN_PASSWORD_CHARS} characters. ${now}`;
 }
 
 function DeadSetupLinkPage() {

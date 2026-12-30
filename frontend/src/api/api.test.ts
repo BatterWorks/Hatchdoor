@@ -30,6 +30,23 @@ describe("apiFetch", () => {
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it("says when nobody is at the page", async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("ok"));
+    const said = async () => {
+      await apiFetch("/api/v1/vaults", { headers: { Accept: "text/plain" } });
+      const headers = new Headers(fetchSpy.mock.calls.at(-1)?.[1]?.headers);
+      expect(headers.get("Accept")).toBe("text/plain");
+      return headers.get("X-Hatchdoor-Unattended");
+    };
+    window.dispatchEvent(new Event("pointerdown"));
+    expect(await said()).toBeNull();
+    vi.advanceTimersByTime(11 * 60_000);
+    expect(await said()).toBe("1");
+  });
+
   it("aborts requests that never settle", async () => {
     vi.useFakeTimers();
     vi.spyOn(globalThis, "fetch").mockImplementation(

@@ -14,7 +14,7 @@ import {
 
 import ReactMarkdown from "react-markdown";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { apiFetch } from "../api/api";
+import { apiFetch, onSignedInAgain } from "../api/api";
 import { asReadFailure, readJson, type ReadFailure } from "../api/apiError";
 import rehypeKatex from "rehype-katex";
 
@@ -26,6 +26,7 @@ import {
   vaultBehindFailure,
 } from "../app/vaultSlotLogic";
 import { DEFAULT_NOTE_WIDTH, type NoteWidth } from "../features/settings";
+import { lastSignedInAs } from "../features/signing-in";
 import { parseFrontmatter, stripVaultNoteLinks } from "../lib/markdown";
 import {
   duplicateTitleHeadingLine,
@@ -2202,6 +2203,8 @@ export function NotePage({
       return;
     }
     window.addEventListener("online", retryAutosave);
+    // The same for a save that was refused because the sign-in had ended.
+    const stopListening = onSignedInAgain(retryAutosave);
     const delay = AUTOSAVE_RETRY_DELAYS_MS[autosaveRetriesRef.current];
     const id =
       delay === undefined
@@ -2212,6 +2215,7 @@ export function NotePage({
           }, delay);
     return () => {
       window.removeEventListener("online", retryAutosave);
+      stopListening();
       if (id !== null) {
         window.clearTimeout(id);
       }
@@ -2444,10 +2448,40 @@ export function NotePage({
       editorFocused ||
       autosave.status === "saving" ||
       saving);
+  // The note's title while text of it is not in the Vault. The caret alone, or
+  // Source with nothing changed, holds the reload and has nothing to keep.
+  const unsavedIn =
+    note &&
+    (inlineDirty ||
+      autosave.status === "saving" ||
+      saving ||
+      (isEditing && !isSameText(draftContent, note.content)))
+      ? note.title
+      : null;
+  // Another tab can sign somebody else in while it waits.
+  const hasUnsaved = unsavedIn !== null;
+  const unsavedBy = useMemo(
+    () => (hasUnsaved ? lastSignedInAs() : null),
+    [hasUnsaved],
+  );
+  const savesItself =
+    !isEditing &&
+    !noteMoved &&
+    !resendIsPointless &&
+    !autosaveDemoRefusal &&
+    autosave.status !== "conflict";
+  // Released in an effect of its own: a hold that only changes must not let go
+  // in between, or a reload that waits for it runs.
   useEffect(() => {
-    holdAppReload(`note:${noteKey}`, reloadHeld);
-    return () => holdAppReload(`note:${noteKey}`, false);
-  }, [noteKey, reloadHeld]);
+    holdAppReload(
+      `note:${noteKey}`,
+      reloadHeld,
+      unsavedIn === null
+        ? null
+        : { note: unsavedIn, person: unsavedBy, savesItself },
+    );
+  }, [noteKey, reloadHeld, unsavedIn, unsavedBy, savesItself]);
+  useEffect(() => () => holdAppReload(`note:${noteKey}`, false), [noteKey]);
 
   useEffect(() => {
     latestContentRef.current = note?.content ?? "";

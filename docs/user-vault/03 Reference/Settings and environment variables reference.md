@@ -35,7 +35,7 @@ Hatchdoor reads these once, when it starts. The Compose file already sets most o
 
 ## Web access (environment-only)
 
-The browser needs no setting here: people sign in with a name and a password, which no variable holds (see [[The security model#Signing in]]). `HATCHDOOR_WEB_BEARER_TOKEN`, the shared web token of Hatchdoor 2.x, does nothing any more.
+The browser needs no setting here: people sign in with a name, a password and a code from their phone, which no variable holds (see [[The security model#Signing in]]). `HATCHDOOR_WEB_BEARER_TOKEN`, the shared web token of Hatchdoor 2.x, does nothing any more.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

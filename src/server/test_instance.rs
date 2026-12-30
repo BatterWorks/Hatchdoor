@@ -24,6 +24,7 @@ use tower::ServiceExt;
 use super::{InstanceStart, RunningInstance, StartRefused, begin_shutdown, start_instance};
 use crate::clock::Clock;
 use crate::embed::external::fake_server::FakeServer;
+use crate::people::code_shown;
 
 /// A clock standing still at 2027-01-15T08:00:00Z until the test advances it.
 /// Pass the same one to a second start, and time goes on over the restart.
@@ -37,6 +38,8 @@ const LOCAL_CALLER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST)
 /// The first admin [`TestInstance::set_up`] makes.
 pub(crate) const FIRST_ADMIN: &str = "Robin";
 pub(crate) const FIRST_PASSWORD: &str = "three brown foxes";
+/// The key in their authenticator app.
+pub(crate) const FIRST_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
 /// A started instance. The folder it runs over is laid out like the deployed
 /// `/data`: `state/` holds the Vault registry and everything beside it,
@@ -45,6 +48,7 @@ pub(crate) struct TestInstance {
     /// The assembled router, its requests arriving from this machine.
     pub(crate) app: Router,
     instance: RunningInstance,
+    clock: Clock,
 }
 
 /// The settings an instance over `data` starts with, spelled as environment
@@ -117,6 +121,7 @@ impl TestInstance {
         Ok(Self {
             app: arriving_from(LOCAL_CALLER, &instance.app),
             instance,
+            clock: clock.clone(),
         })
     }
 
@@ -157,6 +162,8 @@ impl TestInstance {
                     "code": setup_code(data, "setup-link.txt"),
                     "sign_in_name": FIRST_ADMIN,
                     "password": FIRST_PASSWORD,
+                    "authenticator_key": FIRST_KEY,
+                    "authenticator_code": self.code(),
                     "keep_signed_in": true,
                 }),
             ))
@@ -164,6 +171,18 @@ impl TestInstance {
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
         sign_in_cookie_of(&response)
+    }
+
+    /// What the first admin's authenticator app shows now.
+    pub(crate) fn code(&self) -> String {
+        code_shown(FIRST_KEY, self.clock.now())
+    }
+
+    /// The next code it shows. One counts once, so this waits for it: a
+    /// stopped clock goes on by 30 seconds.
+    pub(crate) fn next_code(&self) -> String {
+        self.clock.advance(Duration::from_secs(30));
+        self.code()
     }
 
     /// The same router with every request arriving from `address`.
@@ -402,8 +421,12 @@ mod tests {
             .collect()
     }
 
-    fn sign_in_body() -> serde_json::Value {
-        serde_json::json!({"sign_in_name": FIRST_ADMIN, "password": FIRST_PASSWORD})
+    fn sign_in_body(instance: &TestInstance) -> serde_json::Value {
+        serde_json::json!({
+            "sign_in_name": FIRST_ADMIN,
+            "password": FIRST_PASSWORD,
+            "authenticator_code": instance.next_code(),
+        })
     }
 
     #[tokio::test]
@@ -416,7 +439,7 @@ mod tests {
         for address in ["192.168.1.20:50001", "[2001:db8::7]:50002"] {
             let response = instance
                 .app_from(address.parse().expect("address"))
-                .oneshot(post_json("/api/v1/sign-in", sign_in_body()))
+                .oneshot(post_json("/api/v1/sign-in", sign_in_body(&instance)))
                 .await
                 .expect("response");
             assert_eq!(response.status(), StatusCode::OK);
@@ -439,6 +462,7 @@ mod tests {
             .await
             .expect("start");
         started.set_up(data.path()).await;
+        let body = sign_in_body(&started).to_string();
         let TestInstance { instance, .. } = started;
         let server = instance.listener.local_addr().expect("server address");
         let state = instance.state.clone();
@@ -450,7 +474,6 @@ mod tests {
             .bind("127.0.0.2:0".parse().expect("address"))
             .expect("bind");
         let mut connection = socket.connect(server).await.expect("connect");
-        let body = sign_in_body().to_string();
         connection
             .write_all(
                 format!(

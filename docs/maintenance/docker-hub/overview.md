@@ -78,7 +78,7 @@ Start it:
 docker compose up -d
 ```
 
-The first start writes a one-time setup link to a file. Read it with `sudo cat data/state/setup-link.txt`, open it in your browser, and choose a sign-in name and a password. The link works once, for 24 hours; `docker compose exec hatchdoor /app/hatchdoor --setup-link` prints a fresh one.
+The first start writes a one-time setup link to a file. Read it with `sudo cat data/state/setup-link.txt`, open it in your browser, choose a sign-in name and a password, and scan the code it shows with an authenticator app on your phone. The link works once, for 24 hours; `docker compose exec hatchdoor /app/hatchdoor --setup-link` prints a fresh one.
 
 Then pick a search model. A fresh install has no Vaults: the setup checklist that opens next walks you through adding your notes folder and connecting your agent. From then on, open `http://localhost:42824` and sign in.
 

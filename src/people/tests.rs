@@ -16,7 +16,7 @@ use crate::clock::Clock;
 use crate::config::log_capture::CapturedLogs;
 use crate::server::fresh_setup_link;
 use crate::server::test_instance::{
-    FIRST_ADMIN, FIRST_PASSWORD, TestInstance, environment, post_json, setup_code,
+    FIRST_ADMIN, FIRST_KEY, FIRST_PASSWORD, TestInstance, environment, post_json, setup_code,
     sign_in_cookie_of, stopped_clock,
 };
 
@@ -63,13 +63,15 @@ async fn session(app: &Router, cookie: Option<&str>) -> Value {
     body(get(app, "/api/v1/session", cookie).await).await
 }
 
-async fn finish_setup(app: &Router, code: &str) -> Response {
+async fn finish_setup(instance: &TestInstance, code: &str) -> Response {
     let request = json!({
         "code": code,
         "sign_in_name": FIRST_ADMIN,
         "password": FIRST_PASSWORD,
+        "authenticator_key": FIRST_KEY,
+        "authenticator_code": instance.code(),
     });
-    send(app, post_json("/api/v1/setup", request)).await
+    send(&instance.app, post_json("/api/v1/setup", request)).await
 }
 
 async fn check_setup(app: &Router, code: &str) -> StatusCode {
@@ -77,13 +79,15 @@ async fn check_setup(app: &Router, code: &str) -> StatusCode {
     send(app, request).await.status()
 }
 
-async fn sign_in(app: &Router, name: &str, password: &str, keep: bool) -> Response {
+/// Sign in with the next code of the first admin's app, 30 seconds from now.
+async fn sign_in(instance: &TestInstance, name: &str, password: &str, keep: bool) -> Response {
     let request = json!({
         "sign_in_name": name,
         "password": password,
+        "authenticator_code": instance.next_code(),
         "keep_signed_in": keep,
     });
-    send(app, post_json("/api/v1/sign-in", request)).await
+    send(&instance.app, post_json("/api/v1/sign-in", request)).await
 }
 
 fn state_file(data: &TempDir, name: &str) -> std::path::PathBuf {
@@ -151,7 +155,7 @@ async fn a_fresh_start_writes_a_setup_link_and_the_log_names_its_file() {
         status(&instance.app, GUARDED, None).await,
         StatusCode::UNAUTHORIZED
     );
-    let early = sign_in(&instance.app, FIRST_ADMIN, FIRST_PASSWORD, false).await;
+    let early = sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await;
     assert_eq!(early.status(), StatusCode::CONFLICT);
     assert_eq!(body(early).await["code"], "not_set_up");
     instance.stop().await;
@@ -186,7 +190,7 @@ async fn the_setup_link_works_for_24_hours() {
     );
     clock.advance(Duration::from_secs(1));
     assert_eq!(check_setup(&instance.app, &code).await, StatusCode::GONE);
-    let late = finish_setup(&instance.app, &code).await;
+    let late = finish_setup(&instance, &code).await;
     assert_eq!(late.status(), StatusCode::GONE);
     assert_eq!(body(late).await["code"], "setup_link_dead");
     instance.stop().await;
@@ -216,13 +220,13 @@ async fn a_script_finishes_the_setup_once_and_is_signed_in() {
     let code = setup_code(data.path(), "setup-link.txt");
 
     for wrong in ["", "not-the-code"] {
-        let refused = finish_setup(&instance.app, wrong).await;
+        let refused = finish_setup(&instance, wrong).await;
         assert_eq!(refused.status(), StatusCode::GONE, "{wrong:?}");
     }
     // Both arrive before either is done.
     let (one, other) = tokio::join!(
-        finish_setup(&instance.app, &code),
-        finish_setup(&instance.app, &code)
+        finish_setup(&instance, &code),
+        finish_setup(&instance, &code)
     );
     let (won, lost) = if one.status() == StatusCode::OK {
         (one, other)
@@ -260,7 +264,7 @@ async fn a_script_finishes_the_setup_once_and_is_signed_in() {
     .expect("put the link back");
     assert_eq!(check_setup(&instance.app, &code).await, StatusCode::GONE);
     assert_eq!(
-        finish_setup(&instance.app, &code).await.status(),
+        finish_setup(&instance, &code).await.status(),
         StatusCode::GONE
     );
     instance.stop().await;
@@ -276,17 +280,233 @@ async fn a_name_or_password_that_will_not_do_leaves_the_link_working() {
         ("two words", FIRST_PASSWORD, "sign_in_name"),
         ("a/b", FIRST_PASSWORD, "sign_in_name"),
         (FIRST_ADMIN, "seven 7", "password"),
+        (FIRST_ADMIN, "Football", "password"),
     ] {
-        let request = json!({"code": code, "sign_in_name": name, "password": password});
+        let request = json!({
+            "code": code,
+            "sign_in_name": name,
+            "password": password,
+            "authenticator_key": FIRST_KEY,
+            "authenticator_code": instance.code(),
+        });
         let refused = send(&instance.app, post_json("/api/v1/setup", request)).await;
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
         let refused = body(refused).await;
         assert_eq!(refused["field"], field, "{refused}");
     }
     assert_eq!(
-        finish_setup(&instance.app, &code).await.status(),
+        finish_setup(&instance, &code).await.status(),
         StatusCode::OK
     );
+    instance.stop().await;
+}
+
+/// What the page or a script gets when the password is right and the second
+/// step is missing.
+async fn asked_for(app: &Router, uri: &str, request: Value) -> Value {
+    let refused = send(app, post_json(uri, request)).await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.headers()["x-hatchdoor-auth"], "required");
+    assert_eq!(refused.headers()["cache-control"], "no-store");
+    assert!(!refused.headers().contains_key("set-cookie"));
+    body(refused).await
+}
+
+/// Setting up without a browser: the first request brings a key, the second
+/// one sends it back with the code an app shows for it.
+#[tokio::test]
+async fn setup_cannot_be_finished_without_a_working_code() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let instance = start(&data, &clock).await;
+    let link = setup_code(data.path(), "setup-link.txt");
+    let request = |more: Value| {
+        let mut request = json!({
+            "code": link,
+            "sign_in_name": FIRST_ADMIN,
+            "password": FIRST_PASSWORD,
+        });
+        let more = more.as_object().expect("fields").clone();
+        request.as_object_mut().expect("request").extend(more);
+        request
+    };
+    let app = &instance.app;
+    let asked = asked_for(app, "/api/v1/setup", request(json!({}))).await;
+    assert_eq!(asked["code"], "authenticator_setup_needed");
+    let key = asked["authenticator"]["key"].as_str().expect("a key");
+    assert_eq!(
+        asked["authenticator"]["address"],
+        format!("otpauth://totp/Hatchdoor:Robin?secret={key}&issuer=Hatchdoor")
+    );
+    let rows = asked["authenticator"]["scan"].as_array().expect("rows");
+    assert!(rows.len() >= 21);
+
+    let code = super::code_shown(key, clock.now());
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for (more, answer) in [
+        (
+            json!({"authenticator_code": code}),
+            "authenticator_setup_needed",
+        ),
+        (
+            json!({"authenticator_key": key}),
+            "authenticator_setup_needed",
+        ),
+        (
+            json!({"authenticator_key": key, "authenticator_code": wrong}),
+            "wrong_authenticator_code",
+        ),
+        (
+            json!({"authenticator_key": FIRST_KEY, "authenticator_code": code}),
+            "wrong_authenticator_code",
+        ),
+    ] {
+        let refused = asked_for(app, "/api/v1/setup", request(more)).await;
+        assert_eq!(refused["code"], answer);
+    }
+    let short = request(json!({"authenticator_key": "ABC", "authenticator_code": code}));
+    let short = send(app, post_json("/api/v1/setup", short)).await;
+    assert_eq!(short.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body(short).await["field"], "authenticator_key");
+    assert_eq!(session(app, None).await, json!({"state": "not_set_up"}));
+
+    let right = request(json!({"authenticator_key": key, "authenticator_code": code}));
+    let done = send(app, post_json("/api/v1/setup", right)).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    instance.stop().await;
+}
+
+#[tokio::test]
+async fn a_right_password_opens_nothing_without_a_code_that_was_not_used() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let instance = start(&data, &clock).await;
+    instance.set_up(data.path()).await;
+    let app = &instance.app;
+    let request = |more: Value| {
+        let mut request = json!({"sign_in_name": FIRST_ADMIN, "password": FIRST_PASSWORD});
+        let more = more.as_object().expect("fields").clone();
+        request.as_object_mut().expect("request").extend(more);
+        request
+    };
+    let asked = asked_for(app, "/api/v1/sign-in", request(json!({}))).await;
+    assert_eq!(asked["code"], "authenticator_code_needed");
+    assert!(asked.get("authenticator").is_none(), "no key goes out");
+
+    // A key of their own does not stand in for the one on file.
+    let other = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+    let theirs = super::code_shown(other, clock.now());
+    let code = instance.next_code();
+    for more in [
+        json!({"authenticator_code": theirs}),
+        json!({"authenticator_code": theirs, "authenticator_key": other}),
+        json!({"authenticator_code": ""}),
+        json!({"authenticator_code": &code[..5]}),
+    ] {
+        let refused = asked_for(app, "/api/v1/sign-in", request(more)).await;
+        assert_eq!(refused["code"], "wrong_authenticator_code");
+    }
+    // Nor does a right code tell that the password was wrong.
+    let wrong = json!({
+        "sign_in_name": FIRST_ADMIN,
+        "password": "three brown fox",
+        "authenticator_code": code,
+    });
+    let refused = asked_for(app, "/api/v1/sign-in", wrong).await;
+    assert_eq!(refused["code"], "wrong_name_or_password");
+
+    // Two arrive at once with the same code, and one gets in.
+    let send_it = || {
+        let request = request(json!({"authenticator_code": code}));
+        send(app, post_json("/api/v1/sign-in", request))
+    };
+    let (one, other) = tokio::join!(send_it(), send_it());
+    let mut statuses = [one.status(), other.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::UNAUTHORIZED]);
+    instance.stop().await;
+
+    // A restart does not make it good again.
+    let instance = start(&data, &clock).await;
+    let again = request(json!({"authenticator_code": code}));
+    let refused = asked_for(&instance.app, "/api/v1/sign-in", again).await;
+    assert_eq!(refused["code"], "wrong_authenticator_code");
+    assert!(
+        refused["error"]
+            .as_str()
+            .expect("words")
+            .contains("used already")
+    );
+    instance.stop().await;
+}
+
+/// As an instance looks that was set up before codes, or on which an admin
+/// took a lost phone's code away.
+#[tokio::test]
+async fn someone_without_a_code_adds_one_at_sign_in_and_reaches_nothing_before() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let instance = start(&data, &clock).await;
+    let cookie = instance.set_up(data.path()).await;
+    instance.stop().await;
+    let edit = |file: &str, change: fn(&mut Value)| {
+        let file = state_file(&data, file);
+        let mut contents = serde_json::from_slice(&std::fs::read(&file).expect("file")).unwrap();
+        change(&mut contents);
+        std::fs::write(&file, contents.to_string()).expect("write");
+    };
+    edit("people.json", |people| {
+        let person = people["people"][0].as_object_mut().expect("person");
+        person.remove("authenticator").expect("an authenticator");
+    });
+    edit("sign-ins.json", |sign_ins| {
+        let sign_in = sign_ins["sign_ins"][0].as_object_mut().expect("sign-in");
+        sign_in.remove("second_step").expect("a second step");
+    });
+    let instance = start(&data, &clock).await;
+    let app = &instance.app;
+    let signed_out = json!({"state": "signed_out"});
+    assert_eq!(session(app, Some(&cookie)).await, signed_out);
+
+    let name = json!({"sign_in_name": "robin", "password": FIRST_PASSWORD});
+    let asked = asked_for(app, "/api/v1/sign-in", name).await;
+    assert_eq!(asked["code"], "authenticator_setup_needed");
+    let key = asked["authenticator"]["key"].as_str().expect("a key");
+    let address = asked["authenticator"]["address"].as_str().expect("address");
+    assert!(address.contains(":Robin?"), "{address}");
+    let attempt = |code: &str| {
+        json!({
+            "sign_in_name": "robin",
+            "password": FIRST_PASSWORD,
+            "authenticator_key": key,
+            "authenticator_code": code,
+        })
+    };
+    let code = super::code_shown(key, clock.now());
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    let refused = asked_for(app, "/api/v1/sign-in", attempt(wrong)).await;
+    assert_eq!(refused["code"], "wrong_authenticator_code");
+    assert_eq!(activity(&data).len(), 1, "nothing happened yet");
+
+    let done = send(app, post_json("/api/v1/sign-in", attempt(&code))).await;
+    assert_eq!(done.status(), StatusCode::OK);
+    let new = sign_in_cookie_of(&done);
+    assert_eq!(status(app, GUARDED, Some(&new)).await, StatusCode::OK);
+    // The older sign-in was made without a code, and stays worth nothing.
+    assert_eq!(session(app, Some(&cookie)).await, signed_out);
+    let actions: Vec<Value> = activity(&data)
+        .into_iter()
+        .map(|entry| entry["action"].clone())
+        .collect();
+    assert_eq!(
+        actions,
+        ["setup_finished", "authenticator_added", "signed_in"]
+    );
+
+    // From now on the new code is the one that is asked for.
+    let name = json!({"sign_in_name": "robin", "password": FIRST_PASSWORD});
+    let asked = asked_for(app, "/api/v1/sign-in", name).await;
+    assert_eq!(asked["code"], "authenticator_code_needed");
     instance.stop().await;
 }
 
@@ -327,7 +547,7 @@ async fn the_command_prints_a_fresh_link_and_ends_the_one_before() {
         "the command leaves the server's file alone"
     );
     assert_eq!(
-        finish_setup(&instance.app, &third).await.status(),
+        finish_setup(&instance, &third).await.status(),
         StatusCode::OK
     );
 
@@ -409,12 +629,12 @@ async fn a_wrong_name_a_wrong_password_and_a_removed_person_get_one_answer() {
         (FIRST_ADMIN, "three brown fox"),
         ("", ""),
     ] {
-        answers.push(sign_in(&instance.app, name, password, false).await);
+        answers.push(sign_in(&instance, name, password, false).await);
     }
     // Capitals do not matter in a name, and they do in a password.
-    let other_case = sign_in(&instance.app, "ROBIN", FIRST_PASSWORD, false).await;
+    let other_case = sign_in(&instance, "ROBIN", FIRST_PASSWORD, false).await;
     assert_eq!(other_case.status(), StatusCode::OK);
-    answers.push(sign_in(&instance.app, FIRST_ADMIN, "Three brown foxes", false).await);
+    answers.push(sign_in(&instance, FIRST_ADMIN, "Three brown foxes", false).await);
     instance.stop().await;
 
     let file = state_file(&data, "people.json");
@@ -423,7 +643,7 @@ async fn a_wrong_name_a_wrong_password_and_a_removed_person_get_one_answer() {
     people["people"][0]["removed_at"] = json!("2027-01-15T08:00:00Z");
     std::fs::write(&file, people.to_string()).expect("remove the person");
     let instance = start(&data, &stopped_clock()).await;
-    answers.push(sign_in(&instance.app, FIRST_ADMIN, FIRST_PASSWORD, false).await);
+    answers.push(sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await);
     assert_eq!(
         status(&instance.app, GUARDED, Some(&cookie)).await,
         StatusCode::UNAUTHORIZED,
@@ -464,9 +684,9 @@ async fn the_sign_in_is_a_cookie_no_script_reads_and_a_restart_keeps_it() {
             .expect("cookie")
             .to_string()
     };
-    let kept = sign_in(&instance.app, FIRST_ADMIN, FIRST_PASSWORD, true).await;
+    let kept = sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, true).await;
     let lasting = set_cookie(&kept);
-    let passing = set_cookie(&sign_in(&instance.app, FIRST_ADMIN, FIRST_PASSWORD, false).await);
+    let passing = set_cookie(&sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await);
     for cookie in [&lasting, &passing] {
         assert!(cookie.contains("; HttpOnly"), "{cookie}");
         assert!(cookie.contains("; SameSite=Lax"), "{cookie}");
@@ -512,13 +732,14 @@ async fn a_sign_in_ends_by_itself() {
     let clock = stopped_clock();
     let instance = start(&data, &clock).await;
     instance.set_up(data.path()).await;
-    let sign_in = |keep| {
-        let app = instance.app.clone();
-        async move { sign_in_cookie_of(&sign_in(&app, FIRST_ADMIN, FIRST_PASSWORD, keep).await) }
+    let sign_in = async |keep| {
+        sign_in_cookie_of(&sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, keep).await)
     };
     let kept = sign_in(true).await;
-    let passing = sign_in(false).await;
+    let kept_at = clock.now();
     let forgotten = sign_in(false).await;
+    let passing = sign_in(false).await;
+    let second = Duration::from_secs(1);
     let ask = async |cookie: &str| status(&instance.app, GUARDED, Some(cookie)).await;
 
     // Used every 23 hours, one that is not kept goes on.
@@ -527,14 +748,63 @@ async fn a_sign_in_ends_by_itself() {
         assert_eq!(ask(&passing).await, StatusCode::OK);
     }
     assert_eq!(ask(&forgotten).await, StatusCode::UNAUTHORIZED);
+    clock.advance(DAY - second);
+    assert_eq!(ask(&passing).await, StatusCode::OK);
     clock.advance(DAY);
     assert_eq!(ask(&passing).await, StatusCode::UNAUTHORIZED);
 
     // One that is kept needs no use, and ends 30 days after it was made.
-    clock.advance(27 * DAY);
+    let age = clock.now().duration_since(kept_at).expect("age");
+    clock.advance(30 * DAY - age - second);
     assert_eq!(ask(&kept).await, StatusCode::OK);
-    clock.advance(DAY);
+    clock.advance(second);
     assert_eq!(ask(&kept).await, StatusCode::UNAUTHORIZED);
+    instance.stop().await;
+}
+
+#[test]
+fn a_refusal_shown_in_a_log_or_a_test_hides_the_new_key() {
+    let offered = super::NewAuthenticator::for_person("robin").expect("offered");
+    let key = offered.key.text();
+    let shown = format!(
+        "{:?}",
+        super::Refused::AuthenticatorNeeded(Box::new(offered))
+    );
+    assert!(shown.contains("AuthenticatorNeeded"), "{shown}");
+    assert!(!shown.contains(&key) && !shown.contains("otpauth"));
+}
+
+/// A tab nobody looks at goes on asking by itself, and that is no use.
+#[tokio::test]
+async fn a_page_left_open_does_not_keep_a_sign_in_going() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let instance = start(&data, &clock).await;
+    instance.set_up(data.path()).await;
+    let cookie = sign_in_cookie_of(&sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await);
+    let ask = async |uri: &str, name: &str, value: &str| {
+        let request = Request::get(uri)
+            .header("cookie", &cookie)
+            .header(name, value)
+            .body(Body::empty())
+            .expect("request");
+        let response = instance.app.clone().oneshot(request).await;
+        response.expect("answer").status()
+    };
+    let unattended = ("x-hatchdoor-unattended", "1");
+    let stream = ("accept", "text/event-stream");
+    clock.advance(23 * HOUR);
+    for (uri, (name, value)) in [(GUARDED, unattended), ("/api/v1/vaults/events", stream)] {
+        assert_eq!(ask(uri, name, value).await, StatusCode::OK, "{uri}");
+    }
+    clock.advance(HOUR);
+    for (uri, (name, value)) in [(GUARDED, unattended), ("/api/v1/vaults/events", stream)] {
+        assert_eq!(
+            ask(uri, name, value).await,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
     instance.stop().await;
 }
 
@@ -546,8 +816,7 @@ async fn a_restart_does_not_end_a_sign_in_in_use() {
     let clock = stopped_clock();
     let instance = start(&data, &clock).await;
     instance.set_up(data.path()).await;
-    let cookie =
-        sign_in_cookie_of(&sign_in(&instance.app, FIRST_ADMIN, FIRST_PASSWORD, false).await);
+    let cookie = sign_in_cookie_of(&sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await);
     clock.advance(20 * HOUR);
     assert_eq!(
         status(&instance.app, GUARDED, Some(&cookie)).await,
@@ -652,11 +921,16 @@ async fn the_record_and_the_log_have_the_setup_and_every_sign_in_and_no_secret()
     let instance = start(&data, &stopped_clock()).await;
     let code = setup_code(data.path(), "setup-link.txt");
     let first = instance.set_up(data.path()).await;
-    sign_in(&instance.app, FIRST_ADMIN, "a wrong password", false).await;
+    sign_in(&instance, FIRST_ADMIN, "a wrong password", false).await;
     let app = instance.app_from("[::ffff:192.168.1.20]:50001".parse().expect("address"));
+    let used = instance.next_code();
     let mut request = post_json(
         "/api/v1/sign-in",
-        json!({"sign_in_name": FIRST_ADMIN, "password": FIRST_PASSWORD}),
+        json!({
+            "sign_in_name": FIRST_ADMIN,
+            "password": FIRST_PASSWORD,
+            "authenticator_code": used,
+        }),
     );
     let device = "Mozilla/5.0 (X11; Linux) \u{202e}Firefox";
     request.headers_mut().insert(
@@ -706,14 +980,25 @@ async fn the_record_and_the_log_have_the_setup_and_every_sign_in_and_no_secret()
     let mut everything = contents_under(data.path());
     everything.push(("the log".into(), logs.lines().join("\n").into_bytes()));
     let value = |cookie: &str| cookie.split_once('=').expect("cookie").1.to_string();
-    for secret in [FIRST_PASSWORD, &code, &value(&first), &value(&second)] {
+    for secret in [
+        FIRST_PASSWORD,
+        &code,
+        &value(&first),
+        &value(&second),
+        FIRST_KEY,
+    ] {
         for (path, contents) in &everything {
-            assert!(
-                !holds(contents, secret),
-                "{} holds a secret",
-                path.display()
-            );
+            // The authenticator key is one Hatchdoor has to use as it is, so
+            // the people file keeps it, for its own account only (ADR-61).
+            let allowed = secret == FIRST_KEY && path.ends_with("state/people.json");
+            assert_eq!(holds(contents, secret), allowed, "{}", path.display());
         }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let file = std::fs::metadata(state_file(&data, "people.json")).expect("people");
+        assert_eq!(file.permissions().mode() & 0o777, 0o600);
     }
 }
 
@@ -767,7 +1052,7 @@ async fn damaged_people_files_let_nobody_in_and_are_left_alone() {
             StatusCode::UNAUTHORIZED,
             "{what}"
         );
-        let refused = sign_in(&instance.app, FIRST_ADMIN, FIRST_PASSWORD, false).await;
+        let refused = sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await;
         assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "{what}");
         assert!(!state.join("setup-link.txt").exists(), "{what}");
         fresh_setup_link(&environment(data.path(), &[])).expect_err(what);
@@ -784,7 +1069,7 @@ async fn a_setup_that_cannot_be_recorded_did_not_happen() {
     let code = setup_code(data.path(), "setup-link.txt");
     // A folder where the activity record belongs.
     std::fs::create_dir(state_file(&data, "activity.jsonl")).expect("in the way");
-    let failed = finish_setup(&instance.app, &code).await;
+    let failed = finish_setup(&instance, &code).await;
     assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         session(&instance.app, None).await,
@@ -792,7 +1077,7 @@ async fn a_setup_that_cannot_be_recorded_did_not_happen() {
     );
     std::fs::remove_dir(state_file(&data, "activity.jsonl")).expect("out of the way");
     assert_eq!(
-        finish_setup(&instance.app, &code).await.status(),
+        finish_setup(&instance, &code).await.status(),
         StatusCode::OK
     );
     assert_eq!(activity(&data).len(), 1);
@@ -973,7 +1258,7 @@ async fn the_event_stream_ends_with_the_sign_in_it_was_opened_with() {
     let data = data_folder();
     let instance = start(&data, &stopped_clock()).await;
     let cookie = instance.set_up(data.path()).await;
-    let other = sign_in_cookie_of(&sign_in(&instance.app, FIRST_ADMIN, FIRST_PASSWORD, true).await);
+    let other = sign_in_cookie_of(&sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, true).await);
     let open = async |cookie: &str| {
         let response = get(&instance.app, "/api/v1/vaults/events", Some(cookie)).await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -1015,6 +1300,30 @@ async fn the_event_stream_ends_with_the_sign_in_it_was_opened_with() {
     let next = tokio::time::timeout(soon, standing.next()).await;
     let next = next.expect("an event").expect("still open").expect("bytes");
     assert!(holds(&next, "vault-collection-revision"));
+    instance.stop().await;
+}
+
+/// A page left open hears that its sign-in ended by itself, so it can hide
+/// the note, although nothing in the collection changes.
+#[tokio::test]
+async fn the_event_stream_ends_when_the_sign_in_runs_out() {
+    use tokio_stream::StreamExt;
+
+    let data = data_folder();
+    let clock = stopped_clock();
+    let instance = start(&data, &clock).await;
+    instance.set_up(data.path()).await;
+    let cookie = sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await;
+    let cookie = sign_in_cookie_of(&cookie);
+    let response = get(&instance.app, "/api/v1/vaults/events", Some(&cookie)).await;
+    let mut events = response.into_body().into_data_stream();
+    let first = events.next().await.expect("an event").expect("bytes");
+    assert!(holds(&first, "vault-collection-revision"));
+    let while_it_stands = tokio::time::timeout(Duration::from_millis(200), events.next());
+    while_it_stands.await.expect_err("the stream stays open");
+    clock.advance(DAY);
+    let next = tokio::time::timeout(Duration::from_secs(10), events.next()).await;
+    assert!(next.expect("the stream ends").is_none());
     instance.stop().await;
 }
 

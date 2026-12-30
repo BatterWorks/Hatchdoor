@@ -1,20 +1,42 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import type { HeldEdit } from "../../lib/reloadGuard";
 import { CONTEXTUAL_HELP } from "../help";
 import {
   AccessError,
   AccessPage,
+  DigitsField,
   KeepSignedIn,
   ManualLink,
   NameField,
   PasswordField,
   SubmitButton,
 } from "./AccessBox";
-import { readSession, signIn, type Session } from "./signInApi";
+import { AddAuthenticator } from "./AddAuthenticator";
+import { isWholeCode, NOT_A_CODE } from "./digits";
+import {
+  readSession,
+  signIn,
+  type NewAuthenticator,
+  type Person,
+  type Session,
+} from "./signInApi";
+
+/** An edit that waits under the page while its writer signs in again. */
+export type KeptEdit = HeldEdit & { person: string };
 
 /** Shown when Hatchdoor itself refused a request for want of a sign-in: the
  * sign-in page, or why there is nobody to sign in as. */
-export function SignedOutPage({ onSignedIn }: { onSignedIn: () => void }) {
+export function SignedOutPage({
+  kept,
+  onSignedIn,
+  onSomeoneElse,
+}: {
+  kept: KeptEdit | null;
+  onSignedIn: (person: Person) => void;
+  /** Whoever signs in next is not the writer of `kept`. */
+  onSomeoneElse: () => void;
+}) {
   const [state, setState] = useState<Session["state"] | null>(null);
   const signedIn = useRef(onSignedIn);
   useEffect(() => {
@@ -34,7 +56,7 @@ export function SignedOutPage({ onSignedIn }: { onSignedIn: () => void }) {
         // when the server is away.
         setState(session?.state ?? "signed_out");
         if (session?.state === "signed_in") {
-          signedIn.current();
+          signedIn.current(session.person);
         }
       });
     };
@@ -55,78 +77,258 @@ export function SignedOutPage({ onSignedIn }: { onSignedIn: () => void }) {
     case "damaged":
       return <DamagedPage />;
     default:
-      return <SignInPage onSignedIn={onSignedIn} />;
+      return (
+        <SignInPage
+          kept={kept}
+          onSignedIn={onSignedIn}
+          onSomeoneElse={onSomeoneElse}
+        />
+      );
   }
 }
 
-function SignInPage({ onSignedIn }: { onSignedIn: () => void }) {
-  const [name, setName] = useState("");
+type Step =
+  | { at: "password" }
+  | { at: "digits" }
+  | { at: "phone"; authenticator: NewAuthenticator };
+
+function SignInPage({
+  kept,
+  onSignedIn,
+  onSomeoneElse,
+}: {
+  kept: KeptEdit | null;
+  onSignedIn: (person: Person) => void;
+  onSomeoneElse: () => void;
+}) {
+  const [step, setStep] = useState<Step>({ at: "password" });
+  const [typedName, setTypedName] = useState("");
   const [password, setPassword] = useState("");
+  const [digits, setDigits] = useState("");
   const [keep, setKeep] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const nameField = useRef<HTMLInputElement>(null);
   const passwordField = useRef<HTMLInputElement>(null);
+  const digitsField = useRef<HTMLInputElement>(null);
+  const name = kept ? kept.person : typedName.trim();
 
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (name.trim() === "" || password === "") {
-      setError("Type your sign-in name and your password.");
-      (name.trim() === "" ? nameField : passwordField).current?.focus();
+  const goTo = (next: Step, message: string | null = null) => {
+    setError(message);
+    setStep(next);
+    setDigits("");
+    setHelpOpen(false);
+  };
+
+  const someoneElse = () => {
+    // The answer on its way may sign this browser in as the first person.
+    if (busy) {
       return;
     }
-    setError(null);
-    setBusy(true);
-    const refused = await signIn({ name, password, keep });
-    if (refused === null) {
-      onSignedIn();
-      return;
-    }
-    setBusy(false);
-    setError(refused.message);
-    if (refused.code === "wrong_name_or_password") {
-      setPassword("");
-      passwordField.current?.focus();
+    goTo({ at: "password" });
+    setTypedName("");
+    setPassword("");
+    if (kept) {
+      onSomeoneElse();
     }
   };
 
+  /** Ask the server, with the digits once there are any. */
+  const send = async (typed?: { digits: string; key?: string }) => {
+    setError(null);
+    setBusy(true);
+    const answer = await signIn({ name, password, keep, ...typed });
+    if (!answer.refused) {
+      onSignedIn(answer.person);
+      return;
+    }
+    setBusy(false);
+    const { code, message, authenticator } = answer.refused;
+    switch (code) {
+      case "authenticator_code_needed":
+        goTo({ at: "digits" });
+        break;
+      case "authenticator_setup_needed":
+        if (authenticator) {
+          goTo({ at: "phone", authenticator });
+        }
+        break;
+      case "wrong_authenticator_code":
+        setError(message);
+        setDigits("");
+        digitsField.current?.focus();
+        break;
+      case "wrong_name_or_password":
+        goTo({ at: "password" }, message);
+        setPassword("");
+        passwordField.current?.focus();
+        break;
+      default:
+        setError(message);
+    }
+  };
+
+  const takePassword = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    if (name === "" || password === "") {
+      setError(
+        kept
+          ? "Type your password."
+          : "Type your sign-in name and your password.",
+      );
+      (name === "" ? nameField : passwordField).current?.focus();
+      return;
+    }
+    void send();
+  };
+
+  const takeDigits = (typed: string) => {
+    if (busy) {
+      return;
+    }
+    if (!isWholeCode(typed)) {
+      setError(NOT_A_CODE);
+      digitsField.current?.focus();
+      return;
+    }
+    const key = step.at === "phone" ? step.authenticator.key : undefined;
+    void send({ digits: typed, key });
+  };
+  const submitDigits = (event: FormEvent) => {
+    event.preventDefault();
+    takeDigits(digits);
+  };
+
+  const help = helpOpen ? <WaysBackIn /> : null;
+  const helpLink = (label: string) => ({
+    label: helpOpen ? "Close this" : label,
+    onClick: () => setHelpOpen((open) => !open),
+  });
+
+  if (step.at === "digits") {
+    return (
+      <AccessPage
+        key="digits"
+        title="The code from your phone"
+        footLink={helpLink("Lost your phone?")}
+        otherLink={{ label: "Sign in as someone else", onClick: someoneElse }}
+      >
+        <p className="access-text">
+          Open your authenticator app and type the six digits it shows for
+          Hatchdoor.
+        </p>
+        <form onSubmit={submitDigits} noValidate>
+          <AccessError message={error} />
+          <DigitsField
+            value={digits}
+            onChange={(typed) => {
+              setDigits(typed);
+              // The sixth one sends the code.
+              if (isWholeCode(typed) && typed !== digits) {
+                takeDigits(typed);
+              }
+            }}
+            inputRef={digitsField}
+            autoFocus
+          />
+          <SubmitButton busy={busy}>Sign in</SubmitButton>
+        </form>
+        {help}
+      </AccessPage>
+    );
+  }
+  if (step.at === "phone") {
+    return (
+      <AccessPage key="phone" title={`One more thing, ${name}`} takesFocus>
+        <p className="access-text">
+          Your password is right, but you haven't added your phone yet.
+        </p>
+        <form onSubmit={submitDigits} noValidate>
+          <AccessError message={error} />
+          <AddAuthenticator
+            authenticator={step.authenticator}
+            digits={digits}
+            onDigits={setDigits}
+            digitsRef={digitsField}
+          />
+          <KeepSignedIn checked={keep} onChange={setKeep} />
+          <SubmitButton busy={busy}>Sign in</SubmitButton>
+        </form>
+      </AccessPage>
+    );
+  }
   return (
     <AccessPage
-      title="Sign in"
-      footLink={{
-        label: helpOpen ? "Close this" : "Can't sign in?",
-        onClick: () => setHelpOpen((open) => !open),
-      }}
+      key={kept ? "again" : "password"}
+      title={kept ? "Sign in again" : "Sign in"}
+      footLink={
+        kept
+          ? { label: `Not ${kept.person}?`, onClick: someoneElse }
+          : helpLink("Can't sign in?")
+      }
     >
-      <form onSubmit={(event) => void submit(event)} noValidate>
+      {kept ? (
+        <p className="access-text">
+          Your sign-in ended, {kept.person}. What you were writing in{" "}
+          <b>{kept.note}</b> is kept on this device and{" "}
+          {kept.savesItself
+            ? "saves once you're back in."
+            : "is there once you're back in."}
+        </p>
+      ) : null}
+      <form onSubmit={takePassword} noValidate>
         <AccessError message={error} />
-        <NameField value={name} onChange={setName} inputRef={nameField} />
+        {kept ? (
+          // For a password manager, which fills in the password of this name.
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value={kept.person}
+            readOnly
+            hidden
+          />
+        ) : (
+          <NameField
+            value={typedName}
+            onChange={setTypedName}
+            inputRef={nameField}
+          />
+        )}
         <PasswordField
           value={password}
           onChange={setPassword}
           inputRef={passwordField}
+          autoFocus={kept !== null}
         />
         <KeepSignedIn checked={keep} onChange={setKeep} />
         <SubmitButton busy={busy}>Sign in</SubmitButton>
       </form>
-      {helpOpen ? (
-        <div className="access-more">
-          <p>
-            <b>Forgot your password, or lost the phone with your codes?</b> Ask
-            an admin of this Hatchdoor. They can send you a link to choose a new
-            password, or clear the lost phone so you can add a new one.
-          </p>
-          <p>
-            <b>You are the admin and there is nobody to ask?</b> Run a command
-            on the server. It prints a link that lets you back in.{" "}
-            <ManualLink to={CONTEXTUAL_HELP.gettingBackIn}>
-              How to get back in
-            </ManualLink>
-          </p>
-        </div>
-      ) : null}
+      {help}
     </AccessPage>
+  );
+}
+
+function WaysBackIn() {
+  return (
+    <div className="access-more">
+      <p>
+        <b>Forgot your password, or lost the phone with your codes?</b> Ask an
+        admin of this Hatchdoor. They can send you a link to choose a new
+        password, or clear the lost phone so you can add a new one.
+      </p>
+      <p>
+        <b>You are the admin and there is nobody to ask?</b> Run a command on
+        the server. It prints a link that lets you back in.{" "}
+        <ManualLink to={CONTEXTUAL_HELP.gettingBackIn}>
+          How to get back in
+        </ManualLink>
+      </p>
+    </div>
   );
 }
 

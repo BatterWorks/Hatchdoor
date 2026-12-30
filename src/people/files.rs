@@ -10,6 +10,8 @@ use std::time::SystemTime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use super::authenticator::Authenticator;
+
 pub const PEOPLE_FILE: &str = "people.json";
 pub const SIGN_INS_FILE: &str = "sign-ins.json";
 
@@ -28,6 +30,10 @@ pub struct Person {
     pub removed_at: Option<String>,
     /// None at all for a person who was added and never signed in.
     pub ways_in: Vec<WayIn>,
+    /// The second step. It opens nothing without a way in, and it holds the
+    /// one secret here that is no fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authenticator: Option<Authenticator>,
 }
 
 impl Person {
@@ -62,6 +68,10 @@ pub struct SignIn {
     pub made_at: String,
     pub last_used_at: String,
     pub way_in: String,
+    /// Whether the second step was given too. One from before there was one
+    /// says nothing, which counts as no.
+    #[serde(default)]
+    pub second_step: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

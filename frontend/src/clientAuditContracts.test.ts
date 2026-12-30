@@ -86,7 +86,7 @@ describe("client audit launch contracts", () => {
     expect(mainSource).toContain("isAppReloadHeld");
     expect(mainSource).toContain("onNeedReload");
     expect(mainSource).toMatch(
-      /onNeedReload\(\)\s*{\s*whenAppReloadReleased\(\(\)\s*=>\s*window\.location\.reload\(\)\)/s,
+      /onNeedReload\(\)\s*{\s*whenAppReloadReleased\(\(\)\s*=>\s*{\s*noteOwnReload\(\);\s*window\.location\.reload\(\);\s*}\)/s,
     );
     expect(mainSource).not.toMatch(
       /onNeedRefresh\(\)\s*{\s*window\.location\.reload\(\)/s,

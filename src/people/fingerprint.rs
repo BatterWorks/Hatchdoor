@@ -12,18 +12,9 @@ use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use unicode_normalization::UnicodeNormalization;
 
-/// The fewest characters a password has.
-pub const MIN_PASSWORD_CHARS: usize = 8;
-
 /// The same letters typed on two keyboards can arrive in two encodings.
-fn normalized(password: &str) -> String {
+pub fn normalized(password: &str) -> String {
     password.nfc().collect()
-}
-
-/// Characters as a person counts them, near enough: one per code point once
-/// accents are joined to their letter.
-pub fn password_length(password: &str) -> usize {
-    normalized(password).chars().count()
 }
 
 /// Argon2id with the library's defaults, which are OWASP's recommended ones
@@ -86,6 +77,5 @@ mod tests {
     fn an_accent_typed_two_ways_is_one_password() {
         let fingerprint = of_password("caf\u{e9} noir").expect("fingerprint");
         assert!(password_matches("cafe\u{301} noir", Some(&fingerprint)));
-        assert_eq!(password_length("cafe\u{301}"), 4);
     }
 }

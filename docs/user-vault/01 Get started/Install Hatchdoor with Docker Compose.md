@@ -99,12 +99,13 @@ http://localhost:42824/setup#a-long-random-code
 Open it in your browser. If you open Hatchdoor at another address, such as `http://192.168.1.20:42824`, put that address in place of the part before `/setup`. Then choose:
 
 1. **A sign-in name.** Short, without spaces. Other people on this Hatchdoor will see it.
-2. **A password** of at least 8 characters. A few words in a row work well.
+2. **A password** of at least 8 characters. A few words in a row work well. A password that many people use, such as `password123`, is refused.
+3. **A code from your phone.** Open an authenticator app on your phone. Any of them works, such as Aegis, 2FAS or Google Authenticator, and on an iPhone the Passwords app does it too. Scan the square code on the page with it, then type the six digits the app shows. If you are doing this on the phone itself, press **Open my authenticator app** instead, or copy the key and paste it in the app.
 
-**Finish setup** signs you in, and the link stops working. From then on every browser asks for that sign-in name and password. Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it you sign in again after closing the browser, or after a day without using Hatchdoor.
+**Finish setup** signs you in, and the link stops working. From then on every browser asks for that sign-in name and password, and then for the six digits your app shows at that moment. Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it you sign in again after closing the browser, or after a day without using Hatchdoor.
 
 > [!warning]
-> Keep the password somewhere safe, such as a password manager. Hatchdoor stores no copy it could show you, and this version cannot reset a forgotten one. See [[How to troubleshoot common problems#You cannot sign in]].
+> Keep the password somewhere safe, such as a password manager, and turn on your authenticator app's own backup if it has one. Hatchdoor cannot show you either of them again, and this version cannot reset a forgotten password or a lost phone. See [[How to troubleshoot common problems#You cannot sign in]].
 
 This password is for your browser. It is not the password you will give an agent later; that one is made separately in Settings.
 
@@ -161,7 +162,7 @@ In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data model
 
 It may still break, and it can carry unfinished features. A nightly may also store its Vault list or its settings in a way an older release cannot read, so make a backup before you switch.
 
-Nightlies already sign people in the way Hatchdoor 3.0 will, with a name and a password, and ignore the web token. An install that comes from 2.x opens on a page that says it isn't set up yet, and you set it up with its [[#Open the setup link|setup link]]. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` line in `.env`, because 2.x needs it if you go back.
+Nightlies already sign people in the way Hatchdoor 3.0 will, with a name, a password and a code from an authenticator app, and ignore the web token. An install that comes from 2.x opens on a page that says it isn't set up yet, and you set it up with its [[#Open the setup link|setup link]]. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` line in `.env`, because 2.x needs it if you go back.
 
 The commands below use the default folders. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
 

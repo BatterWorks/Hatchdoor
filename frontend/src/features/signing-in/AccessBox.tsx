@@ -1,26 +1,50 @@
-import { useEffect, useId, useState, type ReactNode, type Ref } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 
 import { Brand, ThemeCycler } from "../../components/Brand";
 import { UiButton } from "../../components/ui";
 import { useHelp, type HelpLocation } from "../help";
+import { onlyDigits } from "./digits";
+
+type FootLink = { label: string; onClick: () => void };
 
 /** The page every part of signing in is drawn on: the brand, one box, and a
  * line of text links under it. */
 export function AccessPage({
   title,
   step,
+  takesFocus = false,
   children,
   footLink,
+  otherLink,
 }: {
   title: string;
-  /** "Step 1 of 2", on a setup page. */
+  /** "Step 1 of 3", on a setup page. */
   step?: string;
+  /** The title takes the focus when no field did, on a page that comes after
+   * another one. */
+  takesFocus?: boolean;
   children: ReactNode;
   /** The text link at the left, under the box. */
-  footLink?: { label: string; onClick: () => void };
+  footLink?: FootLink;
+  /** The one at the right, in place of Help. */
+  otherLink?: FootLink;
 }) {
   const { openHelp } = useHelp();
   const titleId = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (takesFocus && document.activeElement === document.body) {
+      heading.current?.focus();
+    }
+  }, [takesFocus]);
+  const right = otherLink ?? { label: "Help", onClick: () => openHelp() };
   useEffect(() => {
     // Whatever note was open, its title goes from the tab with it.
     const before = document.title;
@@ -36,7 +60,9 @@ export function AccessPage({
         <Brand />
         <div className="modal-panel access-box">
           {step ? <p className="access-step">{step}</p> : null}
-          <h2 id={titleId}>{title}</h2>
+          <h2 id={titleId} ref={heading} tabIndex={takesFocus ? -1 : undefined}>
+            {title}
+          </h2>
           {children}
         </div>
         <div className="access-foot">
@@ -51,12 +77,8 @@ export function AccessPage({
           ) : (
             <span />
           )}
-          <button
-            type="button"
-            className="help-link"
-            onClick={() => openHelp()}
-          >
-            Help
+          <button type="button" className="help-link" onClick={right.onClick}>
+            {right.label}
           </button>
         </div>
       </div>
@@ -186,6 +208,41 @@ export function PasswordField({
           {hint}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/** The six digits an authenticator app shows. */
+export function DigitsField({
+  value,
+  onChange,
+  inputRef,
+  autoFocus = false,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  inputRef?: Ref<HTMLInputElement>;
+  autoFocus?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label className="field-label" htmlFor={id}>
+        Six digits
+      </label>
+      <input
+        ref={inputRef}
+        id={id}
+        className="field-input access-digits"
+        type="text"
+        name="one-time-code"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        placeholder="000000"
+        autoFocus={autoFocus}
+        value={value}
+        onChange={(event) => onChange(onlyDigits(event.target.value))}
+      />
     </div>
   );
 }

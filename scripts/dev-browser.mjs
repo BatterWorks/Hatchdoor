@@ -20,6 +20,9 @@
 // screen, and sets the theme asked for. `open` returns the page only once the
 // app has drawn. The sizes are the ones `just proto-new` captures at.
 //
+// Every helper shares the one sign-in kept in `.dev/test-person.json`, so a
+// check that signs out ends it for a browser another script has open too.
+//
 // The sign-in goes straight into the browser as a cookie no page can read, so
 // it passes through no tool call and no transcript.
 
