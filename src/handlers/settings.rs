@@ -648,6 +648,7 @@ mod tests {
             demo_analytics: None,
             runtime_config: RuntimeConfig::for_tests(),
             startup: crate::startup::StartupTracker::ready(),
+            clock: Default::default(),
             transfer_links: Default::default(),
             vault_mount_root: Default::default(),
             instance_versions: Default::default(),

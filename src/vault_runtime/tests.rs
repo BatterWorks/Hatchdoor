@@ -2519,7 +2519,7 @@ async fn restart_reconstruction_arms_managed_git_polling_and_leaves_local_vaults
     std::fs::write(vault_path.join("Home.md"), "# Home").expect("note");
 
     // A fresh process: new collection runtime, coordinator, and scheduler,
-    // reconstructing from the registry exactly as `server::run_server` does.
+    // reconstructing from the registry exactly as `server::start_instance` does.
     let collection = VaultCollectionRuntime::new();
     let (coordinator, _worker) = VaultWorkCoordinator::new();
     let managed_git = ManagedGitScheduler::without_durable_state(coordinator.clone());

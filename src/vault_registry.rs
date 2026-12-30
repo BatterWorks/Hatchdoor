@@ -42,13 +42,13 @@ pub(crate) const DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS: u64 = 24 * 60 * 60;
 /// `ManagedGitScheduler` and share its backoff bound.
 const MIN_MANAGED_GIT_POLL_INTERVAL_SECS: u64 = 60;
 
-/// Resolve the registry location, honoring the `HATCHDOOR_VAULT_REGISTRY_PATH`
-/// override. A blank value is treated as unset so an empty `.env` entry cannot
-/// silently point the registry at the process working directory.
-fn default_registry_path() -> PathBuf {
-    std::env::var("HATCHDOOR_VAULT_REGISTRY_PATH")
-        .ok()
-        .map(|value| value.trim().to_string())
+/// Resolve the registry location from the value of
+/// `HATCHDOOR_VAULT_REGISTRY_PATH`. A blank value is treated as unset so an
+/// empty `.env` entry cannot silently point the registry at the process
+/// working directory.
+fn configured_registry_path(configured: Option<&str>) -> PathBuf {
+    configured
+        .map(str::trim)
         .filter(|value| !value.is_empty())
         .map_or_else(|| PathBuf::from(DEFAULT_VAULT_REGISTRY_PATH), PathBuf::from)
 }
@@ -766,11 +766,12 @@ pub struct VaultRegistryStore {
 
 impl VaultRegistryStore {
     /// The container layout owns `/data`, but a bare `cargo run` on a
-    /// developer host has no writable `/data`. `HATCHDOOR_VAULT_REGISTRY_PATH`
-    /// relocates the registry so local dev can exercise the Vault collection;
-    /// unset (the deployed case) keeps `DEFAULT_VAULT_REGISTRY_PATH`.
-    pub fn at_default_path() -> Self {
-        Self::new(default_registry_path())
+    /// developer host has no writable `/data`. `configured`, the value of
+    /// `HATCHDOOR_VAULT_REGISTRY_PATH`, relocates the registry so local dev
+    /// can exercise the Vault collection; unset (the deployed case) keeps
+    /// `DEFAULT_VAULT_REGISTRY_PATH`.
+    pub fn at_configured_path(configured: Option<&str>) -> Self {
+        Self::new(configured_registry_path(configured))
     }
 
     pub fn new(path: impl Into<PathBuf>) -> Self {

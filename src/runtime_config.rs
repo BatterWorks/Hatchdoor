@@ -6,7 +6,6 @@
 //! them an immutable view even when a concurrent settings save succeeds.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -158,17 +157,23 @@ impl ConfigSnapshot {
     }
 }
 
-/// Environment values captured once at startup.
+/// The live settings' environment values, taken once at startup.
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
     values: BTreeMap<String, String>,
 }
 
 impl Environment {
-    pub fn capture<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
+    /// The values `variables` holds for the keys of `defaults`.
+    pub fn of_live_settings(
+        variables: &BTreeMap<String, String>,
+        defaults: &BTreeMap<String, String>,
+    ) -> Self {
         Self::from_values(
-            keys.into_iter()
-                .filter_map(|key| env::var(key).ok().map(|value| (key.to_string(), value))),
+            variables
+                .iter()
+                .filter(|(key, _)| defaults.contains_key(*key))
+                .map(|(key, value)| (key.clone(), value.clone())),
         )
     }
 
@@ -365,16 +370,8 @@ pub struct RuntimeConfig {
 }
 
 impl RuntimeConfig {
-    /// Capture the process environment while building the initial runtime
-    /// snapshot. Call this once during startup, never from a request path.
-    pub fn load_from_process(
-        settings_path: impl Into<PathBuf>,
-        defaults: BTreeMap<String, String>,
-    ) -> Result<Self, String> {
-        let environment = Environment::capture(defaults.keys().map(String::as_str));
-        Self::load(settings_path, environment, defaults)
-    }
-
+    /// Build the initial runtime snapshot. Call this once during startup,
+    /// never from a request path.
     pub fn load(
         settings_path: impl Into<PathBuf>,
         environment: Environment,

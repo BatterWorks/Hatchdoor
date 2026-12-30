@@ -82,7 +82,9 @@ that production inventory are still checked for stale paths and duplicates.
 - `src/tests.rs` (Linux HTTPS checks across the three outbound clients)
 - `src/main.rs`
 - `src/server.rs`
+- `src/server/test_instance.rs` (tests only)
 - `src/app_state.rs`
+- `src/clock.rs`
 - `src/config.rs`
 - `src/startup.rs`
 - `src/vault_runtime.rs`
@@ -115,20 +117,43 @@ that production inventory are still checked for stale paths and duplicates.
   key `settings.json` still stores (#644);
   they no longer hold the instance in a restricted recovery mode (#427), and
   no startup check parses them, so no value of one can stop a start.
+- `start_instance` (`server.rs`, #1033) is the one way an instance starts, in
+  production and in tests. It takes an `InstanceStart`: the environment
+  variables, the models folder, the clock, and the two outside requests
+  (`FetchLatest`, `SendReport`). `InstanceStart::from_process` reads the
+  process environment once, for `run_server`; only `TZ`
+  (`vault_read/query.rs`) and `HF_ENDPOINT` (the model download) are still
+  read from the process itself. A refused start is logged and returned as
+  `StartRefused`, and `run_server` turns it into exit code 1. The port is
+  bound before the router and `start_instance`'s own background tasks are
+  made, since both outlive a refusal. `RunningInstance::serve` answers
+  requests until `begin_shutdown`, then waits for background work.
+- Every served request carries the address of its connection as
+  `ConnectInfo<SocketAddr>` (`serve_until_shutdown`). No rule reads it yet;
+  whether a proxy's word replaces it is ADR-58's decision 9.
+- `clock.rs` holds `Clock` (`AppState::clock`), the moment for transfer links,
+  the update check, the usage report and the last-agent record. Outside tests
+  it is the system clock and cannot be set. Its header lists what does not
+  read it (waits, rate limits, the managed-Git countdown, note dates). A new
+  rule with a deadline reads this clock, never `SystemTime::now`.
+- `server/test_instance.rs` is the seam for a rule stated from outside:
+  `TestInstance::start` over a prepared data folder (`start_indexed` where a
+  tool reads Vault content) on a clock the test moves, and `app_from` an
+  address, through the one router that holds the web API and `/mcp`.
 - `AppState` carries shared runtime state. Every field has a production
   reader, and each is one of: collection runtime (`vault_registry`, `vaults`,
   `vault_work`, `managed_git`, `startup_sqlite`, `embedder`,
   `runtime_embedder`, `mcp_tools_changed`), startup or posture
   (`model_setup`, `model_setup_started`,
   `web_auth_enabled`, `demo_mode`, `demo_analytics`, `startup`), live configuration
-  (`runtime_config`), folder listing (`vault_mount_root`, the configured
+  (`runtime_config`), the moment (`clock`), folder listing (`vault_mount_root`, the configured
   `VAULT_PATH`), instance state (`instance_versions`, the version record
-  `run_server` takes once from `instance_state` after
+  `start_instance` takes once from `instance_state` after
   `vault_migration::prepare_registry`, with whether the install existed read
   before that step can write a registry, so a refused start records nothing,
   and `agent_connections`, the last MCP client log loaded from the same store, written by `mcp/adapter.rs` and read
   by `handlers/settings.rs`), the usage report (`usage_report`, the one owner
-  of that section of the same store, which `run_server` reconciles with the
+  of that section of the same store, which `start_instance` reconciles with the
   setting once at startup, ADR-45), or process lifecycle (`shutdown`).
 - `record_web_activity` (ADR-45) is the one middleware that tells the usage
   report a web request arrived. `build_router` layers it inside the web-token
@@ -192,7 +217,7 @@ that production inventory are still checked for stale paths and duplicates.
   definition store and activated per-Vault control blocks to later shared-core
   adapters. `AppState::vault_work` and
   `AppState::managed_git` expose the same background-work coordinator and
-  managed-Git scheduler `run_server()` wires into the one dispatch loop, so an
+  managed-Git scheduler `start_instance()` wires into the one dispatch loop, so an
   HTTP adapter (`handlers/vaults.rs`) can reconcile a registry mutation into
   live runtime effects and request an immediate Git or Index turn through the
   same coordinator lanes. The same loop dispatches each Index turn through the
@@ -430,7 +455,7 @@ that production inventory are still checked for stale paths and duplicates.
   quiet window that later events restart, bounded by a fixed ceiling
   (`WATCH_MAX_DEBOUNCE`): a sustained write burst reports intent no later than
   that ceiling after its window opened, instead of deferring it until the burst
-  stops (#229). `run_server()`
+  stops (#229). `start_instance()`
   coalesces those intents through the shared `VaultWorkCoordinator` as Index
   requests. It is the only watcher: the transitional single-Vault adapter is
   gone with the rest of the legacy lane (#185). An event flagged `Rescan`
@@ -458,7 +483,7 @@ that production inventory are still checked for stale paths and duplicates.
   the write's mutation guard. A write is therefore indexed, committed and
   reported stale in the meantime whether or not a watcher exists or saw it
   (#324); the coordinator coalesces the two reports of one change.
-- The one dispatch loop in `run_server()` takes each turn the coordinator
+- The one dispatch loop in `start_instance()` takes each turn the coordinator
   admits and runs it, and then its `publish_outcome`, on a task of its own
   through `vault_executor::VaultWorkExecutor`. It drops the turn only after
   publishing, so the next turn in that lane cannot race the outcome (see the
@@ -551,7 +576,7 @@ specific field, route, startup phase, or integration being changed. Adding an
 - Cache refresh preserves the disposable-read-model contract (ADR-01/06).
 - The runtime image cannot assume a shell (ADR-12).
 
-**Validation:** `cargo test server`, `cargo test app_state`,
+**Validation:** `cargo test server`, `cargo test test_instance`, `cargo test app_state`,
 `cargo test config`, `cargo test startup`, `cargo test model_setup`,
 `cargo test vault_runtime`, `cargo test vault_executor`,
 `cargo test vault_watcher`, followed by the full backend checks.
@@ -1352,13 +1377,14 @@ so a failed check shows no banner). `status` reports `update_available` only whi
 the stored version is newer than the running base version.
 
 **Consumers:** runtime composition spawns it with the live configuration,
-the instance state store and `github_latest_release`, never in demo mode;
+the instance state store, the instance's clock and `github_latest_release`,
+never in demo mode;
 `src/handlers/settings.rs` serves `status` as the settings response's
 `update_check`, read from the store beside the registry; the frontend Update
 banner reads that field.
 
 **Consumed dependencies:** Live configuration foundation (the setting, read
-per tick), Instance state (`InstanceStateStore`, `base_version`),
+per tick), the instance's `Clock`, Instance state (`InstanceStateStore`, `base_version`),
 `config::version_string`, `ureq` (ADR-39, native TLS with system trust,
 including `SSL_CERT_FILE` on Linux).
 
@@ -1476,7 +1502,8 @@ query-only token elsewhere. A test reads every `withAccessToken` call in
 
 **Owned paths:** `src/transfer_link.rs`.
 
-**Public contract:** `TransferLinks` (one instance in `AppState`), with `key`,
+**Public contract:** `TransferLinks` (one instance in `AppState`, built by
+`with_clock` on the instance's clock), with `key`,
 `mint_download`, `mint_upload`, `mint_note_replace`, `verify_download`,
 `redeem_upload`, and `redeem_note_upload`; `SigningKey`, `MintedLink`, `Grant`,
 `RedeemedLink`, `NoteUploadRule`, `LinkRefusal` (and its stable `code`s), `LINK_LIFETIME`,
@@ -1504,8 +1531,8 @@ Since #570 (ADR-49) `mint_upload` and `mint_note_replace` take the asking client
 form's named target through `link_path`; `src/auth.rs` redacts
 `SIGNATURE_PARAM` from the request trace span.
 
-**Consumed dependencies:** `RuntimeConfig::value_revision` for the MCP token's
-revision, `vault_read::encode_relative_path` for the per-segment path encoding,
+**Consumed dependencies:** `Clock` for the moment a link expires,
+`RuntimeConfig::value_revision` for the MCP token's revision, `vault_read::encode_relative_path` for the per-segment path encoding,
 and `auth::constant_time_eq`.
 
 **Coordination paths:** `src/app_state.rs` (the field), `src/lib.rs`,
@@ -1584,7 +1611,7 @@ Settings page shows the report text, the install ID and the time of the last
 report.
 
 **Consumed dependencies:** Live configuration foundation (the setting, read
-on every reconcile and every tick), `ureq` as already compiled in (ADR-39),
+on every reconcile and every tick), the instance's `Clock`, `ureq` as already compiled in (ADR-39),
 the collector endpoint (the maintainer's infrastructure, set up outside this
 repository), Instance state (`InstanceStateStore`, `base_version`, and
 `VersionRecord`, whose `fresh_install` tells `take_notice` an upgraded install

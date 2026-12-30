@@ -2,6 +2,7 @@
 //! checks, and the `serve` run loop. Kept in the library (rather than the binary
 //! root) so the HTTP surface is reachable from integration tests.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,6 +14,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
+use tokio::task::JoinHandle;
 use tower_http::classify::{
     ClassifiedResponse, ClassifyResponse, MakeClassifier, NeverClassifyEos,
     ServerErrorsFailureClass,
@@ -27,6 +29,7 @@ use crate::auth::{
     require_web_or_live_mcp_read_token, require_web_or_live_mcp_token, require_web_token,
 };
 use crate::cache::{ModelFiles, SqliteCache};
+use crate::clock::Clock;
 use crate::config::AppConfig;
 use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
@@ -55,8 +58,13 @@ use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
     CacheIntegrity, GEMMA_REVISION, ModelSetup, NOMIC_REVISION, SelectedModel,
 };
-use crate::runtime_config::{RuntimeConfig, live_settings_defaults, settings_file_path};
+use crate::runtime_config::{
+    Environment, RuntimeConfig, live_settings_defaults, settings_file_path,
+};
 use crate::startup::StartupTracker;
+use crate::transfer_link::TransferLinks;
+use crate::update_check::FetchLatest;
+use crate::usage_report::SendReport;
 use crate::vault_executor::VaultWorkExecutor;
 use crate::vault_migration::prepare_registry;
 use crate::vault_registry::{VaultRegistryState, VaultRegistryStore};
@@ -306,8 +314,7 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
     let mcp_body_limit = McpConfig::maximum_request_body_limit();
     // ADR-45: added to each group below before its web-token layer, so the
     // token check runs first.
-    let web_activity =
-        axum::middleware::from_fn_with_state(state.usage_report.clone(), record_web_activity);
+    let web_activity = axum::middleware::from_fn_with_state(state.clone(), record_web_activity);
 
     let model_setup = Router::new()
         .route("/api/model/accept-gemma", post(accept_gemma_handler))
@@ -722,6 +729,12 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
             ServeDir::new("frontend/dist")
                 .fallback(get(spa_not_found_handler).with_state(state.clone())),
         );
+    // Can go once a rule reads the caller's address and shows it in an answer.
+    #[cfg(test)]
+    let web = web.route(
+        test_instance::CALLER_ADDRESS_PATH,
+        get(test_instance::caller_address),
+    );
     let web = if tokenless {
         web.layer(axum::middleware::from_fn_with_state(
             state.runtime_config.clone(),
@@ -1427,11 +1440,12 @@ async fn reject_demo_mutation(
 /// and sees it just the same on an install with no token. It keeps the day
 /// and nothing about the request, and does nothing while the report is off.
 async fn record_web_activity(
-    State(usage_report): State<Arc<crate::usage_report::UsageReport>>,
+    State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
-    if usage_report.observe_web_request(std::time::SystemTime::now()) {
+    let usage_report = state.usage_report;
+    if usage_report.observe_web_request(state.clock.now()) {
         tokio::task::spawn_blocking(move || usage_report.save());
     }
     next.run(request).await
@@ -1459,26 +1473,125 @@ fn record_instance_start(
     record
 }
 
-pub async fn run_server() {
-    let mut config = AppConfig::from_env().unwrap_or_else(|e| {
-        error!("Configuration error: {e}");
-        std::process::exit(1);
-    });
+/// What an instance starts from.
+pub struct InstanceStart {
+    /// Its environment variables: every setting, where its state folder is
+    /// included. Two are still read from the process itself: `TZ`, which
+    /// dates a saved query's `today()`, and `HF_ENDPOINT`, by the child that
+    /// downloads a model.
+    pub environment: BTreeMap<String, String>,
+    /// The folder its search models live in.
+    pub models_dir: std::path::PathBuf,
+    /// The moment, for the rules `clock.rs` names.
+    pub clock: Clock,
+    /// Asks for the latest release, when the update check is on (ADR-39).
+    pub fetch_latest: FetchLatest,
+    /// Sends the usage report, when it is on (ADR-45).
+    pub send_report: SendReport,
+}
 
-    let settings_file_override = std::env::var("HATCHDOOR_SETTINGS_FILE").ok();
-    let runtime_config = RuntimeConfig::load_from_process(
-        settings_file_path(&config.cache_db_path, settings_file_override.as_deref()),
-        live_settings_defaults(),
-    )
-    .unwrap_or_else(|e| {
-        error!("Settings configuration error: {e}");
+impl InstanceStart {
+    /// The instance this process runs: its environment, the deployed models
+    /// folder, the system clock and the real outside addresses.
+    pub fn from_process() -> Self {
+        Self {
+            environment: std::env::vars().collect(),
+            models_dir: ModelSetup::default_models_dir(),
+            clock: Clock::default(),
+            fetch_latest: crate::update_check::github_latest_release(),
+            send_report: crate::usage_report::collector(),
+        }
+    }
+}
+
+/// A start Hatchdoor refused. The log already says why, in the same words.
+#[derive(Debug)]
+pub struct StartRefused {
+    pub reason: String,
+}
+
+/// Log why a start is refused.
+fn refuse_start(reason: String) -> StartRefused {
+    error!("{reason}");
+    StartRefused { reason }
+}
+
+/// An instance [`start_instance`] started: its state folder is prepared, its
+/// background work runs and its port is bound. It answers requests on that
+/// port once [`RunningInstance::serve`] runs.
+pub struct RunningInstance {
+    state: AppState,
+    app: Router,
+    listener: tokio::net::TcpListener,
+    /// Ends by itself once the instance stops.
+    cache_recovery_task: JoinHandle<()>,
+    /// Ends by itself once the instance stops and its last turn is done.
+    dispatch_task: JoinHandle<()>,
+    /// Stopped once the instance has: timers and listeners with nothing left
+    /// to do.
+    background_tasks: Vec<JoinHandle<()>>,
+}
+
+/// Start stopping an instance: no new background work, and
+/// [`RunningInstance::serve`] returns once open requests are answered.
+fn begin_shutdown(state: &AppState) {
+    state.vault_work.shutdown();
+    state.shutdown.trigger();
+}
+
+/// Run the instance this process was started for until it is told to stop.
+pub async fn run_server() {
+    let Ok(instance) = start_instance(InstanceStart::from_process()).await else {
         std::process::exit(1);
+    };
+    let shutdown_task = tokio::spawn({
+        let state = instance.state.clone();
+        async move {
+            shutdown_signal().await;
+            begin_shutdown(&state);
+        }
     });
+    if let Err(e) = instance.serve().await {
+        error!("Server error: {e}");
+        std::process::exit(1);
+    }
+    if let Err(error) = shutdown_task.await {
+        error!(%error, "Server shutdown task exited unexpectedly");
+    }
+}
+
+/// Start an instance from `start`. A refusal is logged, and leaves on disk
+/// what the steps before it had written.
+pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, StartRefused> {
+    let InstanceStart {
+        environment,
+        models_dir,
+        clock,
+        fetch_latest,
+        send_report,
+    } = start;
+    let mut config = AppConfig::from_environment(&environment)
+        .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
+
+    let settings_path = settings_file_path(
+        &config.cache_db_path,
+        environment
+            .get("HATCHDOOR_SETTINGS_FILE")
+            .map(String::as_str),
+    );
+    let live_defaults = live_settings_defaults();
+    let runtime_config = RuntimeConfig::load(
+        settings_path.clone(),
+        Environment::of_live_settings(&environment, &live_defaults),
+        live_defaults,
+    )
+    .map_err(|e| refuse_start(format!("Settings configuration error: {e}")))?;
     // Named before any refusal below, so an operator whose start fails for
     // another reason still sees which `.env` lines do nothing (#644).
-    let environment_keys = std::env::vars()
+    let environment_keys = environment
+        .iter()
         .filter(|(_, value)| !value.trim().is_empty())
-        .map(|(key, _)| key)
+        .map(|(key, _)| key.clone())
         .collect::<Vec<_>>();
     if let Some(message) = legacy_environment_warning(&environment_keys) {
         warn!("{message}");
@@ -1501,24 +1614,23 @@ pub async fn run_server() {
     }
     config
         .apply_runtime_snapshot(&startup_snapshot)
-        .unwrap_or_else(|e| {
-            error!("Application settings configuration error: {e}");
-            std::process::exit(1);
-        });
+        .map_err(|e| refuse_start(format!("Application settings configuration error: {e}")))?;
 
     let mcp_config = McpConfig::from_snapshot(&startup_snapshot)
         .and_then(|config| {
             config.validate()?;
             Ok(config)
         })
-        .unwrap_or_else(|e| {
-            error!("MCP configuration error: {e}");
-            std::process::exit(1);
-        });
+        .map_err(|e| refuse_start(format!("MCP configuration error: {e}")))?;
 
     // Only the registry's location is read here; nothing is written to it
     // before the refusals below have passed.
-    let state_dir = VaultRegistryStore::at_default_path()
+    let vault_registry = VaultRegistryStore::at_configured_path(
+        environment
+            .get("HATCHDOOR_VAULT_REGISTRY_PATH")
+            .map(String::as_str),
+    );
+    let state_dir = vault_registry
         .path()
         .parent()
         .filter(|directory| !directory.as_os_str().is_empty())
@@ -1532,8 +1644,7 @@ pub async fn run_server() {
         config.demo_mode,
         &state_dir,
     ) {
-        error!("{message}");
-        std::process::exit(1);
+        return Err(refuse_start(message));
     }
 
     // ADR-55: one warning naming what is wrong, never the values, and the
@@ -1547,16 +1658,13 @@ pub async fn run_server() {
     };
 
     if let Err(message) = check_demo_mode_posture(config.demo_mode, mcp_config.enabled) {
-        error!("{message}");
-        std::process::exit(1);
+        return Err(refuse_start(message));
     }
 
     // The registry fences its own state directory off Vault roots; the cache
     // directory and the settings file's directory are instance state too, so
     // no Vault may contain or sit inside them either (#325).
-    let settings_path =
-        settings_file_path(&config.cache_db_path, settings_file_override.as_deref());
-    let vault_registry = VaultRegistryStore::at_default_path().with_reserved_directories(
+    let vault_registry = vault_registry.with_reserved_directories(
         [config.cache_db_path.as_path(), settings_path.as_path()]
             .into_iter()
             .filter_map(std::path::Path::parent)
@@ -1580,11 +1688,8 @@ pub async fn run_server() {
     // ADR-40: a start with no registry writes an empty one, whatever
     // `VAULT_PATH` holds; an install from 2.4.x or earlier refuses instead,
     // before this start is recorded, so a refusal writes nothing.
-    let registry_state =
-        prepare_registry(&vault_registry, &runtime_config).unwrap_or_else(|error| {
-            error!("Vault registry startup failed: {error}");
-            std::process::exit(1);
-        });
+    let registry_state = prepare_registry(&vault_registry, &runtime_config)
+        .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?;
     let instance_state =
         crate::instance_state::InstanceStateStore::beside_registry(vault_registry.path());
     let instance_versions = Arc::new(record_instance_start(&instance_state, existing_install));
@@ -1604,19 +1709,14 @@ pub async fn run_server() {
     if let VaultRegistryState::Ready(snapshot) = &registry_state
         && let Err(message) = check_demo_mode_registry_posture(config.demo_mode, snapshot)
     {
-        error!("{message}");
-        std::process::exit(1);
+        return Err(refuse_start(message));
     }
 
-    let sqlite = Arc::new(
-        SqliteCache::open(&config.cache_db_path, 768).unwrap_or_else(|e| {
-            error!(
-                cache_db_path = %config.cache_db_path.display(),
-                "SQLite cache startup failed: {e}"
-            );
-            std::process::exit(1);
-        }),
-    );
+    let sqlite = Arc::new(SqliteCache::open(&config.cache_db_path, 768).map_err(|e| {
+        let reason = format!("SQLite cache startup failed: {e}");
+        error!(cache_db_path = %config.cache_db_path.display(), "{reason}");
+        StartRefused { reason }
+    })?);
 
     for warning in &config.external_search_model_warnings {
         warn!("{warning}");
@@ -1631,10 +1731,8 @@ pub async fn run_server() {
             model.url()
         );
     }
-    let model_setup = Arc::new(
-        ModelSetup::new(ModelSetup::default_models_dir())
-            .with_external(config.external_search_model.clone()),
-    );
+    let model_setup =
+        Arc::new(ModelSetup::new(models_dir).with_external(config.external_search_model.clone()));
     let selected_model = model_setup.selected();
     let selected_model = initial_model_for_startup(config.demo_mode, selected_model);
     let runtime_embedder = Arc::new(RuntimeEmbedder::new());
@@ -1694,7 +1792,6 @@ pub async fn run_server() {
         startup.set_downloading(startup_model_name(selected_model), None, None);
     }
     let commit_cooldown = Arc::new(crate::git::CommitCooldown::new());
-    let shutdown_vaults = vaults.clone();
     let state = AppState {
         vault_registry,
         vaults,
@@ -1712,7 +1809,8 @@ pub async fn run_server() {
         demo_analytics,
         runtime_config,
         startup,
-        transfer_links: Default::default(),
+        transfer_links: Arc::new(TransferLinks::with_clock(clock.clone())),
+        clock,
         vault_mount_root: match &config.vault_source {
             VaultSource::Local { vault_path } => vault_path.clone(),
         },
@@ -1722,17 +1820,26 @@ pub async fn run_server() {
         shutdown: Default::default(),
     };
 
+    // Bound before the router and the tasks below are made: they run until
+    // shutdown, so a port already in use would leave them behind.
+    let addr = config
+        .socket_addr()
+        .map_err(|e| refuse_start(format!("Address error: {e}")))?;
+
+    info!(
+        host = %config.host,
+        port = config.port,
+        vault_source = ?config.vault_source.kind(),
+        cache_db_path = %config.cache_db_path.display(),
+        "Hatchdoor starting"
+    );
+    info!("Hatchdoor listening on http://{addr}");
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| refuse_start(format!("Failed to bind: {e}")))?;
+
     let web_bearer_token = config.web_bearer_token.clone().map(Arc::from);
     let app = build_router(state.clone(), web_bearer_token);
-    let shutdown_task = tokio::spawn({
-        let vault_work = vault_work.clone();
-        let shutdown = state.shutdown.clone();
-        async move {
-            shutdown_signal().await;
-            vault_work.shutdown();
-            shutdown.trigger();
-        }
-    });
 
     // The one global consumer of `vault_work`/`vault_worker`. It takes each
     // turn the coordinator admits and runs it on its own task through the
@@ -1804,15 +1911,16 @@ pub async fn run_server() {
             crate::update_check::UpdateChecker::new(
                 state.runtime_config.clone(),
                 instance_state,
-                crate::update_check::github_latest_release(),
+                fetch_latest,
             ),
+            state.clock.clone(),
             state.shutdown.clone(),
         )
     });
     // ADR-45: the opt-in daily usage report. Like the update check, the task
     // reads the setting on every tick and a demo instance never starts it.
     let usage_report_task = crate::usage_report::spawn(
-        crate::usage_report::Reporter::new(state.clone(), crate::usage_report::collector()),
+        crate::usage_report::Reporter::new(state.clone(), send_report),
         config.demo_mode,
         state.shutdown.clone(),
     );
@@ -1823,26 +1931,6 @@ pub async fn run_server() {
         vault_work.clone(),
         crate::git::COMMIT_COOLDOWN_TICK_INTERVAL,
     );
-
-    let addr = config.socket_addr().unwrap_or_else(|e| {
-        error!("Address error: {e}");
-        std::process::exit(1);
-    });
-
-    info!(
-        host = %config.host,
-        port = config.port,
-        vault_source = ?config.vault_source.kind(),
-        cache_db_path = %config.cache_db_path.display(),
-        "Hatchdoor starting"
-    );
-    info!("Hatchdoor listening on http://{addr}");
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .unwrap_or_else(|e| {
-            error!("Failed to bind: {e}");
-            std::process::exit(1);
-        });
 
     // Filesystem watching belongs to each Vault's own runtime
     // (`vault_runtime.rs` spawns one cancellable `VaultWatcherHandle` per
@@ -1856,38 +1944,55 @@ pub async fn run_server() {
         spawn_model_startup(state.clone(), selected_model);
     }
 
-    serve_until_shutdown(listener, app, state.shutdown.clone())
-        .await
-        .unwrap_or_else(|e| {
-            error!("Server error: {e}");
-            std::process::exit(1);
-        });
+    let background_tasks = [
+        scheduler_tick_task,
+        local_probe_task,
+        commit_cooldown_tick_task,
+        startup_settle_task,
+    ]
+    .into_iter()
+    .chain(update_check_task)
+    .chain(usage_report_task)
+    .chain(watcher_index_task)
+    .collect();
+    Ok(RunningInstance {
+        state,
+        app,
+        listener,
+        cache_recovery_task,
+        dispatch_task,
+        background_tasks,
+    })
+}
 
-    shutdown_vaults.shutdown(&vault_work).await;
-    // The scheduler's own timer has nothing left to protect once the
-    // coordinator has stopped accepting work; the dispatch loop drains and
-    // exits on its own now that `shutdown()` above reached quiescence.
-    scheduler_tick_task.abort();
-    local_probe_task.abort();
-    commit_cooldown_tick_task.abort();
-    startup_settle_task.abort();
-    if let Some(task) = update_check_task {
-        task.abort();
-    }
-    if let Some(task) = usage_report_task {
-        task.abort();
-    }
-    if let Some(task) = watcher_index_task {
-        task.abort();
-    }
-    if let Err(error) = cache_recovery_task.await {
-        error!(%error, "SQLite cache recovery waiter exited unexpectedly");
-    }
-    if let Err(error) = dispatch_task.await {
-        error!(%error, "Vault background work dispatch loop exited unexpectedly");
-    }
-    if let Err(error) = shutdown_task.await {
-        error!(%error, "Server shutdown task exited unexpectedly");
+impl RunningInstance {
+    /// Answer requests until the instance is told to stop, then wait for its
+    /// background work to reach a safe point.
+    pub async fn serve(self) -> std::io::Result<()> {
+        let Self {
+            state,
+            app,
+            listener,
+            cache_recovery_task,
+            dispatch_task,
+            background_tasks,
+        } = self;
+        serve_until_shutdown(listener, app, state.shutdown.clone()).await?;
+
+        state.vaults.shutdown(&state.vault_work).await;
+        // The scheduler's own timer has nothing left to protect once the
+        // coordinator has stopped accepting work; the dispatch loop drains and
+        // exits on its own now that `shutdown()` above reached quiescence.
+        for task in background_tasks {
+            task.abort();
+        }
+        if let Err(error) = cache_recovery_task.await {
+            error!(%error, "SQLite cache recovery waiter exited unexpectedly");
+        }
+        if let Err(error) = dispatch_task.await {
+            error!(%error, "Vault background work dispatch loop exited unexpectedly");
+        }
+        Ok(())
     }
 }
 
@@ -1908,6 +2013,9 @@ async fn serve_until_shutdown(
     app: Router,
     shutdown: crate::app_state::ShutdownSignal,
 ) -> std::io::Result<()> {
+    // Each request carries the address it came from, as
+    // `ConnectInfo<SocketAddr>`: the peer's own, whatever its headers say.
+    let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move { shutdown.wait().await })
         .await
@@ -2025,6 +2133,9 @@ fn request_commit_for_change(
         coordinator.request(vault_id, VaultWorkKind::Commit);
     }
 }
+
+#[cfg(test)]
+pub(crate) mod test_instance;
 
 #[cfg(test)]
 mod tests {
@@ -2820,6 +2931,7 @@ mod tests {
             demo_analytics: None,
             runtime_config: crate::runtime_config::RuntimeConfig::for_tests(),
             startup: StartupTracker::ready(),
+            clock: Default::default(),
             transfer_links: Default::default(),
             vault_mount_root: tmp.path().join("mount"),
             instance_versions: Default::default(),
@@ -2908,6 +3020,7 @@ mod tests {
             demo_analytics: None,
             runtime_config,
             startup: StartupTracker::ready(),
+            clock: Default::default(),
             transfer_links: Default::default(),
             vault_mount_root: Default::default(),
             instance_versions: Default::default(),
@@ -4016,7 +4129,7 @@ mod tests {
     /// One MCP tool call over the real router, answered as its JSON-RPC
     /// message. The `host` header is what a link built from the arriving
     /// request uses as its address.
-    async fn mcp_tool_call(
+    pub(super) async fn mcp_tool_call(
         app: &Router,
         token: &str,
         name: &str,

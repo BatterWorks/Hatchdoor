@@ -3,6 +3,7 @@ pub mod app_state;
 pub mod auth;
 pub mod cache;
 pub mod chunk;
+pub mod clock;
 pub mod config;
 pub mod docs_bundle;
 pub mod embed;
