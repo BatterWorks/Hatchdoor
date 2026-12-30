@@ -96,7 +96,9 @@ that production inventory are still checked for stale paths and duplicates.
 
 - `lib.rs` exposes the application modules to the main binary and auxiliary
   binaries.
-- `main.rs` selects serve, model-prefetch, model-fetch, and
+- `main.rs` selects serve, model-prefetch, model-fetch, setup-link
+  (`--setup-link`, printed by `server::fresh_setup_link`: the link alone on
+  standard output, everything else on standard error) and
   container-healthcheck modes. Model-fetch (`--fetch-model <gemma|nomic>
   <models dir>`, `model_setup::run_fetch_child`) is the child process model
   setup starts and watches; it is never started by hand.
@@ -104,12 +106,11 @@ that production inventory are still checked for stale paths and duplicates.
   constructs `AppState`, builds routes, and starts background work. Once a
   built-in model has loaded, `learn_close_match` has it embed Search's
   meaningless strings in the background (#846). It starts
-  and joins Vault work execution's signal-driven cache-recovery waiter (#633). Unsafe
-  public startup without web authentication remains a refusal. Its recovery
-  token never reaches the log (#629): `check_web_auth_posture` saves it as one
-  `.env` line to `NEW_WEB_TOKEN_FILE` (`new-web-token.env`) beside the Vault
-  registry, mode 0600, reuses a valid file an earlier refusal left, and names
-  the file in the error. Per-Vault variables left in the environment
+  and joins Vault work execution's signal-driven cache-recovery waiter (#633). An
+  instance starts on any address without a credential set (ADR-59). While
+  nobody has set it up, `start_instance` offers a setup link once the port is
+  bound and logs the name of its file, never the link.
+  Per-Vault variables left in the environment
   (`HATCHDOOR_EXCLUDE`, `HATCHDOOR_GIT_*` except the still-live
   `HATCHDOOR_GIT_AUTHOR_NAME`/`_EMAIL`, #687) are named in one startup warning,
   logged right after the settings load and before any startup refusal, followed
@@ -129,10 +130,12 @@ that production inventory are still checked for stale paths and duplicates.
   made, since both outlive a refusal. `RunningInstance::serve` answers
   requests until `begin_shutdown`, then waits for background work.
 - Every served request carries the address of its connection as
-  `ConnectInfo<SocketAddr>` (`serve_until_shutdown`). No rule reads it yet;
-  whether a proxy's word replaces it is ADR-58's decision 9.
+  `ConnectInfo<SocketAddr>` (`serve_until_shutdown`). The activity record
+  keeps it (`handlers::people::CallerOf`). Whether a proxy's word replaces it
+  is ADR-58's decision 9.
 - `clock.rs` holds `Clock` (`AppState::clock`), the moment for transfer links,
-  the update check, the usage report and the last-agent record. Outside tests
+  the update check, the usage report, the last-agent record, setup links and
+  sign-ins. Outside tests
   it is the system clock and cannot be set. Its header lists what does not
   read it (waits, rate limits, the managed-Git countdown, note dates). A new
   rule with a deadline reads this clock, never `SystemTime::now`.
@@ -145,8 +148,8 @@ that production inventory are still checked for stale paths and duplicates.
   `vault_work`, `managed_git`, `startup_sqlite`, `embedder`,
   `runtime_embedder`, `mcp_tools_changed`), startup or posture
   (`model_setup`, `model_setup_started`,
-  `web_auth_enabled`, `demo_mode`, `demo_analytics`, `startup`), live configuration
-  (`runtime_config`), the moment (`clock`), folder listing (`vault_mount_root`, the configured
+  `demo_mode`, `demo_analytics`, `startup`), live configuration
+  (`runtime_config`), the moment (`clock`), who can sign in (`people`), folder listing (`vault_mount_root`, the configured
   `VAULT_PATH`), instance state (`instance_versions`, the version record
   `start_instance` takes once from `instance_state` after
   `vault_migration::prepare_registry`, with whether the install existed read
@@ -156,11 +159,10 @@ that production inventory are still checked for stale paths and duplicates.
   of that section of the same store, which `start_instance` reconciles with the
   setting once at startup, ADR-45), or process lifecycle (`shutdown`).
 - `record_web_activity` (ADR-45) is the one middleware that tells the usage
-  report a web request arrived. `build_router` layers it inside the web-token
-  check of the five route groups that check alone protects (model setup,
-  settings, `vaults_v1`, folders, What's new and the app manual address), so
-  it runs only for a request that was let in and runs the same on an install
-  with no token. The asset and attachment routes are left out because the MCP
+  report a web request arrived. `build_router` layers it inside the sign-in
+  check of the route groups that check alone protects (model setup,
+  settings, `vaults_v1`, folders and What's new), so it runs only for a
+  request that was let in. The asset and attachment routes are left out because the MCP
   token opens them too.
 - `refuse_framing` (#702) is the outermost middleware inside the trace layer,
   over every route, `/mcp` and the fallback included. Every response carries
@@ -1401,98 +1403,160 @@ nothing is downloaded or installed. Tests use only local fixtures.
 **Validation:** `cargo test update_check`, `cargo test outbound_https_trust` on Linux, `cargo test handlers::settings`,
 followed by the full backend checks.
 
+### People and access
+
+**Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
+people programme extend it: codes and password rules (#1035), the "You" page
+(#1036), adding people (#1037), access to Vaults (#1039), agent keys (#1042).
+
+**Kind:** core/security. The fifth core beside those of ADR-19.
+
+**Owned paths:**
+
+- `src/people/mod.rs`
+- `src/people/activity.rs`
+- `src/people/actor.rs`
+- `src/people/files.rs`
+- `src/people/fingerprint.rs`
+- `src/people/setup_link.rs`
+- `src/people/sign_in_name.rs`
+- `src/people/tests.rs`
+
+**Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
+`offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
+`sign_out`), `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
+`Credentials`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` for the command on
+the server. On disk, in the state folder: `people.json` and `sign-ins.json`
+(versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
+line, only ever added to), `setup-link.txt` and `setup-link-fresh.txt`, all mode
+0600, and the `people` section of `instance.json`, which says the people files
+were written once.
+
+`actor` is the one place that turns a presented credential into an `Actor`,
+and nothing outside the module can build one. A door hands over what it was
+given and maps the answer; it decides nothing. Every change is made together
+with its activity record entry, which is also a log line (`Activity: ...`).
+
+A setup link works once and for 24 hours, and only while nobody is on file. The
+server writes `setup-link.txt` and the command `setup-link-fresh.txt`, so the
+two programs never write one file; the command's link is the one that counts for
+as long as it works. A sign-in ends 30 days after it was made, and after a day
+without use when the person did not ask to stay signed in. Its last use is
+saved at most every ten minutes.
+
+**Consumers:** runtime composition (`AppState::people`, `--setup-link`), Web
+authentication, and `src/handlers/people.rs`.
+
+**Consumed dependencies:** `clock::Clock`, `InstanceStateStore` (the `people`
+section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
+`instance_state::is_invisible_format` for the sign-in name,
+`instance_state::clean_line` for the device, `auth::generate_bearer_token` for a
+code, `argon2`, `blake3`, `getrandom`, `unicode-normalization` and `chrono`.
+
+**Invariants:** no password and no sign-in code on disk or in a log, only
+fingerprints (Argon2id for a password, BLAKE3 for a random code); the setup link
+is the one secret kept readable, and never logged. A wrong name, a wrong
+password and a removed person get one answer after the same work. Damaged or
+missing people files are never overwritten and let nobody in: files gone after
+they were first written are damage, not a fresh install. Wrong guesses are not
+in the activity record. A demo reads and writes none of these files. The module
+answers from memory; the server is the only writer of the people files.
+The module takes its own slow work off the async threads (ADR-19): a password
+check, four at a time whether or not its caller still waits, and every write.
+No request waits for a write: changes queue behind a lock of their own, and the
+one every request takes is held only to read or swap what is in memory. A
+sign-out ends the sign-in also when the disk refuses the change.
+
+**Coordination paths:** `src/server.rs`, `src/app_state.rs`, `src/auth.rs`,
+`src/handlers/people.rs`, `src/main.rs`, and `scripts/dev-person.mjs`, which
+copies the file names, the cookie's name and the `people` section.
+
+**Validation:** `cargo test people`, router tests, `node --test
+scripts/dev-person.test.mjs`.
+
 ### Web authentication
 
 **Kind:** infrastructure/security.
 
 **Owned paths:** `src/auth.rs`.
 
-**Public contract:** `WebToken`, `WebOrLiveMcpToken`, `require_web_token`,
-`require_web_or_live_mcp_token`, `require_web_or_live_mcp_read_token`, and
-`require_local_host_and_origin`, plus the crate-internal `bearer_credential` and
-`presented_bearer`, the one parser of `Authorization: Bearer` for every web gate
-and `/mcp` (scheme matched case-insensitively, any spaces or tabs after it), and
-`request_is_authorized(request, token)`, the web-token check
-those middlewares share, which the public manual routes (`src/handlers/docs.rs`)
-use to decide whether a caller may see private pages without gating the route. Both
-attachment middlewares bind the MCP token from the current runtime snapshot
+**Public contract:** the guards in front of the web routes. `require_sign_in`
+lets a signed-in person through and puts their `Actor` among the request's
+extensions. `require_sign_in_or_live_mcp_token` (attachment upload) and
+`require_sign_in_or_live_mcp_read_token` (asset read) also take the MCP bearer
+token. `refuse_changes_from_other_sites` stands in front of all of them.
+`actor_of` answers who a request's cookie belongs to, for the public manual
+routes (`src/handlers/docs.rs`), which show private pages without gating the
+route, and for `GET /api/v1/session`. Crate-internal: `presented_sign_ins`,
+`sign_in_cookie` and `signed_out_cookie`, the one reader and the writers of the
+cookie `hatchdoor_sign_in_<mark>` (`HttpOnly`, `SameSite=Lax`, `Path=/`; ADR-58
+decision 10, whose `Secure` form is #1045's). The mark is the start of the first
+person's ID, because cookies ignore the port and two instances can share a host
+name. Also `bearer_credential` and
+`presented_bearer`, the one parser of `Authorization: Bearer`, for `/mcp` and
+the two attachment guards (scheme matched case-insensitively, any spaces or
+tabs after it). A sign-in travels in the cookie alone, never in a header of
+its own or an address.
+
+Every authentication `401` Hatchdoor sends carries `X-Hatchdoor-Auth: required`
+(`AUTH_REQUIRED_HEADER`), which a refused sign-in (`src/handlers/people.rs`), the
+private manual pages and MCP's token gate (`src/mcp/auth.rs`) reuse, so the web
+app can tell its own refusals from a sign-in proxy's `401` (#812). A `401`
+without it is never Hatchdoor's.
+
+Both attachment guards bind the MCP token from the current runtime snapshot
 instead of retaining a token captured at startup, so disabling MCP at runtime
-immediately revokes that credential; web-token admission is independent of MCP
-state in both. Every authentication `401` Hatchdoor sends carries
-`X-Hatchdoor-Auth: required` (`AUTH_REQUIRED_HEADER`), which the private
-manual pages (`src/handlers/docs.rs`) and MCP's token gate (`src/mcp/auth.rs`)
-reuse, so the web app can tell its own refusals from a sign-in proxy's `401`
-(#812). A `401` without it is never Hatchdoor's.
+immediately revokes that credential; a sign-in is independent of MCP state in
+both. The upload guard accepts the MCP token only while MCP *and* MCP writes
+are enabled, so a write-mode disable revokes upload capability. The asset-read
+guard accepts it whenever MCP is enabled, so that `get_attachment`'s default
+`download_url` is fetchable by the client that holds it (#176).
 
-The upload middleware accepts the MCP token only while MCP *and* MCP writes are
-enabled, so a write-mode disable revokes upload capability. With no web token
-configured it admits every request, like the rest of the web API: the MCP
-token can only add access to a gated route, never start demanding one, so
-setting it up cannot 401 the browser's paste-to-upload (#327). The asset-read
-middleware accepts it whenever MCP is enabled, so that `get_attachment`'s
-default `download_url` is fetchable by the client that holds it (#176).
-
-Admission on the MCP token is **not** equivalent to admission on the web token,
-and two constraints carried by the read middleware are what keep it from
-widening that credential's reach. Over `/mcp` an MCP client reading attachment
+Admission on the MCP token is **not** equivalent to a sign-in, and two
+constraints carried by the read guard are what keep it from widening that
+credential's reach. Over `/mcp` an MCP client reading attachment
 bytes is bounded by `HATCHDOOR_MCP_MAX_BASE64_BYTES` and by #171's tool quota
 and concurrency caps; the asset route's own bound is far larger (64 MiB) and it
 sits outside the `/mcp` transport, so an unconstrained `download_url` would be a
 way around both. Therefore an MCP-admitted request (a) spends the same quota and
 concurrency budget as a tool call, against the *same* `RateLimiter` instance the
-transport uses — obtained via `HatchdoorMcpTransport::limiter`, so the two
-channels share one budget rather than getting one each — answering `429` with
-`Retry-After` when exhausted, and (b) carries the `McpAssetRead` request
+transport uses, obtained via `HatchdoorMcpTransport::limiter`, answering `429`
+with `Retry-After` when exhausted, and (b) carries the `McpAssetRead` request
 extension, which `vault_content.rs`'s asset handler reads to apply
 `max_base64_bytes` as the response ceiling before the file is buffered. A
-web-token request carries no extension and keeps the route's own bound.
+signed-in request carries no such extension and keeps the route's own bound.
+The MCP token is header-only on both, keeping it out of the request trace span.
 
-The read middleware keeps `require_web_token`'s `access_token` query fallback
-for the *web* token alone, since the browser reaches assets through `<img>` tags
-and download navigations; the MCP token is header-only, keeping it out of the
-request trace span. It is layered on exactly the condition `vaults_v1` uses — a
-web token configured, and not demo mode — so a deployment with no web token
-keeps serving assets openly and enabling MCP never demands a credential the
-browser has never held.
+`refuse_changes_from_other_sites` is layered over every route except `/mcp`
+outside demo mode. It answers `403` to anything but `GET`, `HEAD` and `OPTIONS`
+that another website asks for: `Sec-Fetch-Site` decides when it is sent
+(`same-origin` and `none` pass), else `Origin`, which has to be the request's
+own address or `HATCHDOOR_PUBLIC_URL`'s, read live. A request with neither
+header passes and still needs a credential.
 
-**Consumers:** `server.rs`, protected HTTP routes, and `mcp/auth.rs`
-(`presented_bearer`).
+**Consumers:** `server.rs`, protected HTTP routes, `src/handlers/people.rs`,
+`src/handlers/docs.rs`, and `mcp/auth.rs` (`presented_bearer`).
 
-**Consumed dependencies:** live runtime configuration and `McpConfig` parsing
-for per-request attachment authorization and for the token-less guard's
-`HATCHDOOR_PUBLIC_URL` and `HATCHDOOR_MCP_ALLOWED_ORIGINS`;
-`mcp::auth::is_allowed_origin` for that guard's Origin allow-list.
+**Consumed dependencies:** People and access (`PeopleAccess::actor`), live
+runtime configuration and `McpConfig` parsing for per-request attachment
+authorization and for `HATCHDOOR_PUBLIC_URL`.
 
 **Coordination paths:** `src/server.rs`, `src/config.rs`, frontend
-`frontend/src/api/api.ts`, and any route whose authentication requirements
-change.
+`frontend/src/api/api.ts`, `scripts/dev-person.mjs`, and any route whose
+authentication requirements change.
 
 `RateLimiter::admit_tool_call` is the one admission sequence (concurrency,
 then quota) for a tool call's worth of work outside `/mcp`, shared by the
 asset-read guard and transfer-link downloads, and `too_many_requests` is their
 shared `429`.
-`redact_query_token` redacts a transfer link's `signature` as well as the web
-token's `access_token`, so neither reaches the request trace span (ADR-27).
-Transfer links are redeemed on their own routes, not through these guards.
+`redact_query_token` redacts a transfer link's `signature`, and the
+`access_token` of an address kept from 2.x, so neither reaches the request
+trace span (ADR-27). Transfer links are redeemed on their own routes, not
+through these guards.
 
-`require_local_host_and_origin` (#629) is what protects an instance with no web
-token, which ADR-07 allows on loopback only. `build_router` layers it over every
-route except `/mcp` when no web token is configured and demo mode is off. It
-reads the live snapshot per request and answers `403` when the `Host` is not
-`localhost`, `127.0.0.1` or `[::1]` (any port) or `HATCHDOOR_PUBLIC_URL`'s host,
-and when a request other than `GET`/`HEAD`/`OPTIONS` carries an `Origin` that
-is neither the request's own, the public URL's, nor one
-`mcp::auth::is_allowed_origin` accepts from `HATCHDOOR_MCP_ALLOWED_ORIGINS`, or
-carries no `Origin` and `Sec-Fetch-Site: cross-site`. A request with no `Host`
-cannot come from a browser and passes.
-
-**Invariants:** constant-time token comparison, no token logging, and deliberate
-query-parameter fallback for browser contexts that cannot set headers (ADR-08),
-accepted only on `GET` requests to `QUERY_TOKEN_ROUTES` (assets, note download,
-the event stream; #703). `request_is_authorized` applies the list, so every
-guard using it, the asset-read guard and the docs routes included, refuses a
-query-only token elsewhere. A test reads every `withAccessToken` call in
-`frontend/src` and fails when one builds an address outside the list.
+**Invariants:** a guard decides nothing about a person: it asks People and
+access. Constant-time token comparison, no credential in a log, no credential
+in an address other than a transfer link's.
 
 **Validation:** `cargo test auth` and server/router tests.
 
@@ -1778,7 +1842,7 @@ checklist (#419) reuses.
 
 **Coordination paths:** `src/lib.rs`, `src/app_state.rs`
 (`vault_mount_root`), `src/server.rs` (the route with both methods, its
-web-token gate and demo refusal, and the field from `AppConfig::vault_source`),
+sign-in gate and demo refusal, and the field from `AppConfig::vault_source`),
 `src/handlers/mod.rs`, `src/vault_registry.rs` (the widened check).
 
 **Invariants:** the listing is read-only: it opens no file and writes nothing.
@@ -4146,6 +4210,7 @@ vault_runtime`.
 - `src/handlers/downloads.rs`
 - `src/handlers/folders.rs`
 - `src/handlers/link_preview.rs`
+- `src/handlers/people.rs`
 - `src/handlers/settings.rs`
 - `src/handlers/spa.rs`
 - `src/handlers/transfer.rs`
@@ -4161,7 +4226,14 @@ behavior — and nothing else. `demo_analytics.rs` answers
 `GET /api/v1/demo/analytics` (ADR-55, #823) with `{"umami": {"script",
 "website_id"}}` or `{"umami": null}` from `AppState::demo_analytics`, with
 `Cache-Control: no-store`; `server.rs` mounts it in demo mode only, so a
-regular install answers that address with a bare `404`. The one non-handler seam this module used to export
+regular install answers that address with a bare `404`. `people.rs` (#1034)
+serves `GET /api/v1/session`, `POST /api/v1/setup/check`, `POST
+/api/v1/setup`, `POST /api/v1/sign-in` and `POST /api/v1/sign-out`: open routes,
+16 KiB a body, `Cache-Control: no-store`, at most four password checks at a
+time, and refusals as `{code, error, field?}` with the codes
+`wrong_name_or_password`, `not_set_up`, `setup_link_dead`, `unusable`,
+`people_files_damaged` and `internal_error`. `server.rs` leaves them out in demo
+mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
 now belong to the read core (`src/vault_read/assets.rs`), which applies
@@ -4186,9 +4258,9 @@ ignored. The upload is written with the origin `WriteOrigin::mcp` of the client 
 request: MCP disabled refuses every link (`mcp_disabled`), write mode off every
 upload (`mcp_write_disabled`), and a link that does not verify is `403` with
 `transfer_link_invalid`, `transfer_link_expired`, or `transfer_link_spent`. The
-routes sit outside the bearer and web-token guards, which they leave unchanged.
+routes sit outside the bearer and sign-in guards, which they leave unchanged.
 `folders.rs` serves `GET /api/v1/folders?path=` over the folder listing on the
-blocking pool, behind the web token when one is configured and refused with
+blocking pool, behind a sign-in and refused with
 `403 demo_read_only` in demo mode; its refusals are `400 folder_outside_root`,
 `404 folder_not_found` and `422 folder_unreadable` (ADR-41). The same route
 takes `POST` (#494, ADR-44) with `{parent, name}`, unknown fields refused, and
@@ -4196,10 +4268,10 @@ answers `201` with the new `FolderEntry`; its refusals are `400
 folder_name_invalid`, `400 folder_outside_root`, `404 folder_mount_not_found`,
 `404 folder_parent_not_found`, `409 folder_name_taken`, `409
 folder_inside_vault`, `422 folder_not_writable` and `503
-folder_vaults_unknown`, under the same web-token
-gate and demo refusal.
-`whats_new.rs` serves `GET /api/v1/whats-new` (ADR-42) behind the web token
-when one is configured and refused with `403 demo_read_only` in demo mode,
+folder_vaults_unknown`, under the same
+sign-in gate and demo refusal.
+`whats_new.rs` serves `GET /api/v1/whats-new` (ADR-42) behind a sign-in
+and refused with `403 demo_read_only` in demo mode,
 because it names the running version (ADR-38 decision 6). It answers
 `no-store` JSON: `version` (`config::version_string`), `previous_version`,
 `fresh_install` (true only while the instance runs the version it was freshly
@@ -4236,8 +4308,8 @@ one is set. A save reconciles `AppState::usage_report`
 before it answers, so the response to the save that turns the report on
 already carries the new install ID. MCP enablement and its bearer token validate together
 against one prospective snapshot, so an invalid combination saves nothing and
-reports field errors. Its candidate-token and capability-safe secret-reveal
-endpoints are `no-store`; the ordinary settings document never exposes secret
+reports field errors. Its candidate-token
+endpoint is `no-store`; the ordinary settings document never exposes secret
 values. A save whose consequence needs consent (a reindex, initializing local
 history, or downgrading away from remote versioning) is refused with `409` and
 a machine-readable `confirmation_required` consequence — the server is the
@@ -4342,8 +4414,8 @@ a `note_link_results` array shaped like `results` and resolved by path from
 wikilinks only sees exactly what it saw before, and the batch cap counts all
 three target lists), `GET .../assets/{*path}` (serving both embedded
 assets and imported attachments, which share one containment rule; mounted
-outside `vaults_v1`'s web-token-only gate, under
-`require_web_or_live_mcp_read_token`, so `get_attachment`'s advertised
+outside `vaults_v1`'s sign-in-only gate, under
+`require_sign_in_or_live_mcp_read_token`, so `get_attachment`'s advertised
 `download_url` is fetchable with the MCP credential), and `GET
 .../stats/detail` (#137's rich per-Vault statistics report). Every route but
 the last always inspects the requested Vault's authoritative Markdown
@@ -4406,15 +4478,14 @@ the retired `/api/attachment` route), and `GET .../write-capabilities`, whose
 payload is `{vault_id, enabled, atomic_compare_and_swap, atomic_swap_warning_index, warnings}`. The
 `atomic_compare_and_swap` field and one matching `warnings` sentence say that
 this Vault's filesystem saves without the atomic swap (ADR-26, #345); that
-sentence is this surface's own wording, like the web-auth warning beside it.
+sentence is this surface's own wording.
 `atomic_swap_warning_index` identifies that sentence by its zero-based position
 in `warnings`, or is null when absent (#834). Since
 #186 every one of those routes has ADR-19's shape: it parses its path
 and body, calls `VaultMutationCore` once, and maps the typed outcome or the
 structured `VaultOperationError` onto a status code — including this surface's
 own sanitizing of a `write_failed` message into the generic internal error,
-and its own operator-facing `warnings` on the capabilities route, which fold
-in the instance's web-auth posture the core knows nothing about. No route here
+and its own operator-facing `warnings` on the capabilities route. No route here
 holds gating, locking, index-build, entry-lookup, marker or noise refusal,
 archive-prefix, or write-error-translation logic; each of those steps has
 exactly one implementation, in `vault_mutation.rs`, shared with the MCP write
@@ -4492,20 +4563,14 @@ out when it is empty; no request header is read. The picture is
 `/llms.txt`, mounted outside every auth layer and in demo mode. Wikilinks
 become links relative to the address asked for; an unknown page is a
 plain-text `404`. A private page (`private: true` in its frontmatter) answers
-only a caller holding the web token, `401` otherwise, and is left out of the
+only somebody who is signed in, `401` otherwise, and is left out of the
 index, search and its links' destinations for anyone else and out of
-`llms.txt` always; with no web token configured it is never served there.
-`docs.rs` also exports `app_docs_page_handler` (#582), which `src/server.rs`
-mounts at `GET /api/v1/docs/<page>.md` beside the What's new route and under
-its guard (the web token when one is configured, `403 demo_read_only` in demo
-mode). It answers the same body and content type as the public address, with
-private pages served and linked, and its links still point at the public
-addresses. It is how Help reads a private page on an instance with no web
-token.
+`llms.txt` always.
 
 **Consumed dependencies:** `AppState`, HTTP wire types, vault reads,
-`vault/write`, Search, cache queries, Git status, auth (`docs.rs` uses
-`auth::request_is_authorized` to tell whether a caller holds the web token),
+`vault/write`, Search, cache queries, Git status, auth (`docs.rs` and
+`people.rs` use `auth::actor_of` to tell who a caller is), People and access
+(`people.rs` only),
 the Bundled manual (`docs.rs` only), `chunk::normalize::strip_frontmatter`
 (`link_preview.rs` only), `mcp::config::parse_public_url` (`settings.rs` and
 `spa.rs`), `vault_management::parse_vault_id` (the Vault-scoped handlers and
@@ -4858,8 +4923,7 @@ set stays narrowed to `2026-07-28` + `2025-11-25` (ADR-17). Per-request security
 ordering is preserved across the swap: enabled check → token-configured check →
 Origin allowlist → constant-time bearer compare → protocol-version header.
 The bearer credential is parsed by `auth::presented_bearer`, shared with the web
-gates, so the scheme name is case-insensitive (#629). `is_allowed_origin` is also
-consumed by `auth::require_local_host_and_origin`, the token-less web guard.
+gates, so the scheme name is case-insensitive (#629).
 The MCP bearer token is accepted by the multipart attachment endpoint only while
 MCP *and* MCP write mode are both live-enabled, checked per request; token
 changes, write enablement, Origins, and attachment limits apply to the next
@@ -5134,7 +5198,7 @@ when it takes over. `main.tsx` calls `takeSignInMarker` before
 the router reads the address, and `AppSession` in `App.tsx` answers a sign-in
 proxy's refusal: one trip to the marked address, or the sign-in prompt when
 the page is back from a trip that is still refused or an edit holds reloads.
-Hatchdoor's own refusal opens the token prompt and wins over a proxy's. The
+Hatchdoor's own refusal opens the sign-in page and wins over a proxy's. The
 manifest's splash
 colours are the dark theme's, since the manifest has no light/dark form.
 Both those and `index.html`'s two `theme-color` tags come from `--bg` in
@@ -5393,10 +5457,10 @@ reloaded.
 
 The stream must not die quietly (#646). A browser closes an `EventSource`
 for good when a reconnect answers anything but 200, as a reverse proxy's 502
-during a restart or a 401 after a token change does; the store then reopens it
-with a fresh `withAccessToken` URL after a backoff of 1 s doubling to 30 s,
+during a restart or a 401 after a sign-in ended does; the store then reopens it
+after a backoff of 1 s doubling to 30 s,
 and reads the collection again through `apiFetch`, so a 401 reaches the app's
-token prompt, or a sign-in proxy's refusal its sign-in trip (#812). Every reopen after the first, a `visibilitychange` back to
+sign-in page, or a sign-in proxy's refusal its sign-in trip (#812). Every reopen after the first, a `visibilitychange` back to
 visible and an `online` event also read it again; the last two reopen a
 closed stream at once. Collection and count reads are numbered when sent, and
 an answer is dropped once a later-sent read of the same kind has published.
@@ -5442,13 +5506,12 @@ the client and then owned locally.
 - `frontend/src/api/apiError.ts`
 - `frontend/src/api/proxySignIn.ts`
 - `frontend/src/components/SignInPrompt.tsx`
-- `frontend/src/components/TokenPrompt.tsx`
 
 **Shared path:** `frontend/src/types.ts`.
 
-**Contract and responsibility:** authenticated/time-bounded fetch, unauthorized
-notification, tokenized asset/download/SSE URLs, error extraction, login prompt
-(whose "Where do I find my token?" and "Help" links open the Help reader, #417),
+**Contract and responsibility:** same-origin, time-bounded fetch (the browser
+adds the sign-in cookie itself, and no code here can read it), unauthorized
+notification, error extraction,
 the sign-in marker and sign-in prompt for a proxy in front of Hatchdoor (#812),
 and cross-capability TypeScript representations of backend payloads. A feature
 may own its wire types when all consumers go through that feature's public
@@ -5486,12 +5549,17 @@ the marker's and the message's names, which `proxySignIn.test.ts` holds. The mar
 note, which counts once and for a minute, covers a proxy that returns without
 the query, and the marker alone still guards with site data blocked. An
 admitted request does not end the trip, since a proxy may admit some paths
-and refuse others. `SignInPrompt` offers "Try sign-in again" and "Enter web
-token", because a proxy that strips the marker header makes Hatchdoor's own
+and refuse others. `SignInPrompt` offers "Try sign-in again" and "Sign in to
+Hatchdoor", because a proxy that strips the marker header makes Hatchdoor's own
 `401` look like the proxy's; its help link is `CONTEXTUAL_HELP.signInRequired`.
 
-The login prompt has no stylesheet of its own (#547). The sign-in prompt has
-none either and uses the login prompt's rules. It is built from Shared UI: `UiButton`, and the `.modal-backdrop`, `.modal-panel`, `.field-input` and `.modal-actions` rules in `App.css`, so a change to any of those reaches it. Its three own rules (`.modal-backdrop.token-prompt`, `.token-prompt-lede`, `.token-prompt-help`) sit beside them in `App.css`. Its `z-index: 1000` is one below `.help-panel.is-above-dialogs` in `help.css`, because Help opens over the prompt; change the two together.
+The sign-in prompt has no stylesheet of its own. It is built from Shared UI:
+`UiButton`, and the `.modal-backdrop`, `.modal-panel` and `.modal-actions` rules
+in `App.css`, so a change to any of those reaches it. Its own rules
+(`.modal-backdrop.sign-in-prompt` and the `.sign-in-prompt-*` ones) sit beside
+them in `App.css`. Its `z-index: 1000` is one below
+`.help-panel.is-above-dialogs` in `help.css`, because Help opens over the
+prompt; change the two together.
 
 **Consumers:** almost every data-backed frontend capability.
 
@@ -5499,20 +5567,57 @@ none either and uses the login prompt's rules. It is built from Shared UI: `UiBu
 new field. Contract changes must list the backend serializer and all frontend
 consumers. New feature-local types should remain local unless genuinely shared.
 
-**Invariants:** preserve bearer/header behavior and the deliberate query-token
-fallback (ADR-08), used only for addresses on the server's `QUERY_TOKEN_ROUTES`
-(`src/auth.rs`, #703): `withAccessToken` takes a literal URL so a Rust test can
-check each call. Never log or render tokens. When the browser refuses to
-store the web token, `setToken` keeps it in page memory, prefers it over any
-older stored token, and returns `false`; a caller must then apply it without a
-page reload, which would forget it (Unlock remounts the app in place). The
+**Invariants:** no credential in an address, in storage or in page memory. The
 unauthorized notification fires only for a refusal answering a request sent
-with the token still current, so answers in flight from before an Unlock
+since the last sign-in (`noteSignedIn`), so answers in flight from before it
 cannot lock the new session (#339).
 
 **Validation:** API/error tests, affected feature/consumer tests, and typecheck.
 `clientAuditContracts.test.ts` audits UI, PWA, and CSS source contracts; it does
 not verify Rust-to-TypeScript wire compatibility.
+
+### Signing in
+
+**Status:** Added by #1034. #1036 replaces the small page under Settings.
+
+**Kind:** product capability/adapter.
+
+**Owned paths:**
+
+- `frontend/src/features/signing-in/index.ts`
+- `frontend/src/features/signing-in/signInApi.ts`
+- `frontend/src/features/signing-in/AccessBox.tsx`
+- `frontend/src/features/signing-in/SignInPage.tsx`
+- `frontend/src/features/signing-in/SetupPage.tsx`
+- `frontend/src/features/signing-in/YourSignIn.tsx`
+- `frontend/src/features/signing-in/signing-in.css`
+
+**Public contract:** `SignedOutPage`, what a browser that is not signed in sees
+(the sign-in page, "This Hatchdoor isn't set up yet" or "Nobody can sign in
+right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
+that a setup link opens; `YourSignIn`, the "Your sign-in" page in Settings with
+"Sign out". `signInApi.ts` is the one client of the sign-in routes and owns
+their wire types.
+
+**Consumers:** `App.tsx` (the first two) and
+`features/settings/SettingsPage.tsx` (the third).
+
+**Consumed dependencies:** `api/api.ts`, Shared UI and `components/Brand.tsx`,
+and the Help reader's links.
+
+**Invariants:** the setup code stays behind the `#` of the address, travels in a
+request's body, and leaves the address bar once the setup is finished. A
+password is held in the form's own state and nowhere else. The screens follow
+section 38 of the design system. When a sign-in ends while a note holds an
+unsaved edit, `App.tsx` keeps the app mounted under the page, `inert`, so that
+the edit is still there after signing in; otherwise the app starts over.
+
+**Coordination paths:** `App.tsx`, `App.css` (which imports the stylesheet),
+`src/handlers/people.rs`, and the manual headings that
+`features/help/contextualLinks.ts` names.
+
+**Validation:** `App.startup-auth.test.tsx`, `YourSignIn.test.tsx`,
+`App.proxy-sign-in.test.tsx`, and full frontend checks.
 
 ### Startup and model setup UI
 
@@ -5611,7 +5716,7 @@ component below the hook consumes. A folder's optional `files` (#579,
 ADR-53) are its Obsidian canvases, stamped with the Vault like its notes;
 `FolderTree` lists each after the folder's notes as a `.file-link` row with
 `CanvasIcon` in the index's column. The row is a plain download link to the
-asset route, built with `withAccessToken`, and never a route of the app. The sidebar is three zones — the
+asset route, never a route of the app. The sidebar is three zones — the
 shell-owned Scope zone, a scrolling nav, and a fixed footer holding the rail
 of whole-vault destinations beside the create action (#530) — and
 `.explorer-nav` is the scroll container the shell restores scroll position
@@ -5874,7 +5979,7 @@ Feature tests:
 
 **Public contract:** `frontend/src/features/help/index.ts` is the only public
 TS/TSX entry point. `HelpProvider` (props `demoMode`, `signedOut` while the
-token prompt is up, which lifts the panel above it, and
+sign-in page is up, which lifts the panel above it, and
 `onOpenSetupChecklist`, #419, which adds a "Setup checklist" card to Home
 that closes Help and calls it) owns whether Help is open,
 the page it shows and the pages behind Back, and mounts the panel. `useHelp()`
@@ -5902,12 +6007,10 @@ to the right under the topbar, the screen underneath keeps its width, full
 width covers the work area, and below 920px it is full screen. Escape closes it
 unless a dialog above it owns the key, and focus returns to where it was. Pages
 come from `/docs/<page>.md` and search from `/docs/search`, through plain
-`fetch` with the web token attached when one is stored, never `apiFetch`: a
-401 there means a private page, not a lost session, so it must not raise the
-token prompt. A page the public address refuses with 401 is asked for once
-more at `/api/v1/docs/<page>.md` (#582), the same way; a 401 or 403 there
-means a private page too, which is what a signed-out reader and demo mode
-get. Only a 401 marked `X-Hatchdoor-Auth: required` counts: an unmarked one
+`fetch`, never `apiFetch`: a 401 there means a private page, not a lost
+session, so it must not bring up the sign-in page. The browser sends the
+sign-in cookie along, so somebody who is signed in reads private pages at the
+same address. Only a 401 marked `X-Hatchdoor-Auth: required` counts: an unmarked one
 came from a sign-in proxy in front of Hatchdoor and reads as a failed load
 (#812). Links resolve against the page's own `/docs/` address and stay
 inside Help; other links open in a new tab. Pages render through
@@ -5915,8 +6018,7 @@ inside Help; other links open in a new tab. Pages render through
 through `hideComments`, so a comment is hidden in a page and in a search
 excerpt the way it is on the note page (#573).
 
-**Consumed dependencies:** the public manual routes and the app manual
-address (`src/handlers/docs.rs`),
+**Consumed dependencies:** the public manual routes (`src/handlers/docs.rs`),
 `types.ts`'s `VaultSummary` (whose `activation`, `git`, `search` and `*_error`
 codes `vaultConditionHelp` and `gitConsoleHelp` read, including ADR-30's
 `managed_git_conflict`), the shared `test/fixtures/vaults.ts` builders (tests
@@ -5933,8 +6035,8 @@ styles, and Shared UI's `.state-block` and `.icon-button`.
 **Coordination paths:** `App.tsx` (mounts `HelpProvider` in `AppSession`, wires
 the topbar, and passes `onOpenSetupChecklist` while signed in and not in demo
 mode), `App.css`, `app/AppTopbar.tsx` (the `?` button on wide screens and
-the first `…` menu item on phones), `components/TokenPrompt.tsx` (its two
-Help links) and `components/SignInPrompt.tsx` (its "How does this work?" and
+the first `…` menu item on phones), `features/signing-in/` (the Help links of its
+pages) and `components/SignInPrompt.tsx` (its "How does this work?" and
 "Help" links, #812). The contextual links (#423) sit in `App.tsx` (No Vaults Yet, Vaults
 Unavailable and the registry recovery screens), `startup/StartupGate.tsx` (the
 model choice), `features/settings/SettingsPage.tsx` (each section head, and the
@@ -5947,9 +6049,8 @@ passing a `CONTEXTUAL_HELP` entry and nothing else. The What's new pop-up
 reads one entry without opening it: `usageReport.page` names the line its
 usage report switch sits on (ADR-48), so renaming that page moves the switch.
 
-**Invariants:** Help never fetches or shows Vault content, and its one
-`/api/` route is the app manual address, tried only after a public address
-refused a page; it never needs the web token for a public page; a `base`
+**Invariants:** Help never fetches or shows Vault content, and calls no `/api/`
+route; it needs no sign-in for a public page; a `base`
 block renders as its
 source. Heading ids inside Help carry a `help-` prefix so they never collide
 with the note open underneath.
@@ -6225,8 +6326,8 @@ it in `ResolvedAssetsContext`. `NoteFiles.tsx` draws a picture and a link to a
 PDF or a canvas from them through `markdownAssetHref`, from the note's folder where nothing
 answered, so every form the server resolves works: root-anchored, bare-name,
 reference-style, in a wrapped link. The Markdown itself keeps these paths as
-written, and a wikilink's path goes into it as a path (#970), because an asset
-address carries the web token and a rewritten line
+written, and a wikilink's path goes into it as a path (#970), because a
+rewritten line
 can be code or plain text on the page. `noteTree.ts` holds the parser the page
 draws from (`parseNoteTree`) and `readNoteSpans`, which finds the code, math and
 HTML in a note, so `rewriteWikilinks` leaves them as written, and where the
@@ -7302,8 +7403,7 @@ the Vault disabled or `confirm_identity_change`, since `mode` and
 `poll_interval_secs` sit outside source identity. This page also presents
 server-provided setting metadata at `/settings`, keeps copy and section
 layout in the browser, confirms saves that rebuild indexing, generates an MCP
-token candidate without persisting it, reveals an MCP secret only when it
-grants the authenticated viewer no new capability, PATCHes only the active
+token candidate without persisting it, never shows a saved secret, PATCHes only the active
 section's changed keys to `/api/settings` before replacing its state with the
 complete response, and shows no instance-wide status console: #183 retired
 the **Search index** and **Versioning** consoles, their two-second polling of
@@ -7314,7 +7414,8 @@ settings page is where that information lives now.
 When `GET /api/v1/vaults` reports `recovery` (the registry file itself is
 unreadable, #150), `VaultSettingsIndex.tsx` replaces its whole `Vaults`
 group with the same documented error block `App.tsx`'s note-pane shows,
-omitting `Add a Vault`; `This server` is a separate group and keeps working.
+omitting `Add a Vault`; `You` (#1034, the page `?page=you`, drawn by `features/signing-in`'s
+`YourSignIn`) and `This server` are separate groups and keep working.
 
 `VaultCreation.tsx`'s `VaultCreationDialog` (issue #153) is the one creation
 flow both `Add a Vault` entry points open: the settings index's own button
@@ -7509,6 +7610,7 @@ frontend typecheck, then full frontend checks.
 
 **Paths:**
 
+- `frontend/src/components/Brand.tsx`
 - `frontend/src/components/ui.tsx`
 - `frontend/src/components/icons.tsx`
 - `frontend/src/components/iconPaths.ts`
@@ -7520,7 +7622,9 @@ frontend typecheck, then full frontend checks.
 - `frontend/src/styles/ui-common.css`
 - `frontend/src/styles/responsive.css`
 
-**Contract and responsibility:** shared primitives, global tokens/base rules,
+**Contract and responsibility:** shared primitives, the mark with the wordmark
+and the theme button of the pages outside the app's own frame (`Brand.tsx`, for
+the model-setup gate and the sign-in pages), global tokens/base rules,
 style aggregation, topbar/shell styles, and cross-feature responsive overrides.
 The tokens in `base.css` are governed by
 [`docs/design/design-system.html`](../design/design-system.html), which is
@@ -7677,17 +7781,20 @@ packet scope:
   `shellcheck .claude/cloud-prepare.sh` and
   `node --test scripts/cloud-prepare.test.mjs`, which holds the flags equal.
 - `scripts/**`: repository validation and maintenance tooling.
-  `scripts/dev-browser-token.py`, started by `just dev-browser-token`, hands
-  the dev web token to a test browser; it reads the same
-  `HATCHDOOR_WEB_BEARER_TOKEN` the backend does and the `localStorage` key
-  `TOKEN_KEY` in `frontend/src/api/api.ts`. `scripts/proto-new.mjs` and
+  `scripts/dev-person.mjs` (#1034) is who the dev helpers sign in as: it sets a
+  dev instance nobody has set up as `dev-tester`, with the setup link in
+  `.dev/state`, keeps the password in `.dev/test-person.json` (mode 0600), and
+  takes everybody off again for `just dev-people-reset`. It copies the sign-in
+  routes, the cookie's name, and the people and setup-link file names of
+  `src/people/`. `scripts/dev-browser-sign-in.mjs`, started by `just
+  dev-browser-sign-in`, answers the dev frontend's own pages with that person's
+  cookie, on a port of its own. `scripts/proto-new.mjs` and
   `scripts/proto-serve.mjs`, started by `just proto-new` and `just proto-serve`
   (#602), capture the dev instance's screens as a static prototype and serve
-  it; the capture reads the same token and `TOKEN_KEY`, plus `THEME_KEY` in
+  it; the capture signs in the same way and reads `THEME_KEY` in
   `frontend/src/app/constants.ts`, `SEEN_VERSION_KEY` in
-  `frontend/src/features/whats-new/whatsNew.ts`, the `access_token` query
-  parameter `withAccessToken` adds in `frontend/src/api/api.ts` (cut from
-  every captured page) and the 920px mobile layout in `frontend/src/App.tsx`,
+  `frontend/src/features/whats-new/whatsNew.ts` and the 920px mobile layout in
+  `frontend/src/App.tsx`,
   copying those names, so renaming one means editing `scripts/proto-new.mjs`
   too. It drives `playwright-core` from the frontend's dev dependencies and
   the Chrome on the path, or the one `HATCHDOOR_DEV_BROWSER` names. Validate
@@ -7698,8 +7805,8 @@ packet scope:
   and `scripts/dev-browser.mjs`, the signed-in browser a Playwright script
   imports, which also holds the sign-in `proto-new` uses. They share
   `scripts/dev-common.mjs`: the dev ports, which a test holds equal to the
-  `justfile`'s, the `.env` reading, and the scrubbing that keeps a token out
-  of everything printed. Every address is built from `127.0.0.1`, so none
+  `justfile`'s, the `.env` reading, and the scrubbing that keeps a sign-in
+  or a token out of everything printed. Every address is built from `127.0.0.1`, so none
   can reach a deployed instance. They copy from the server the MCP handshake
   and `/mcp` path, `/health`, `/api/v1/vaults`, `/api/v1/vaults/{id}/tree`
   and `/api/v1/vaults/{id}/notes/{slug}` with its `relative_path`, the
@@ -7750,9 +7857,9 @@ packet scope:
   the image from the checkout with Docker, loads it into rootless Podman and
   follows the README Quick Start there. It copies the deploy guide's API calls (`/api/model/decline-gemma`,
   `/api/settings`, `/api/v1/vaults`, `/ready`, `/api/startup-status`, MCP
-  `list_vaults` and `search_notes`) and expects the refused first start to
-  leave `HATCHDOOR_WEB_BEARER_TOKEN=` in `data/state/new-web-token.env`
-  (`NEW_WEB_TOKEN_FILE` in `src/server.rs`). The docs-freshness table pairs it
+  `list_vaults` and `search_notes`) and finishes the setup with the
+  link in `data/state/setup-link.txt` and the one `hatchdoor --setup-link` prints.
+  The docs-freshness table pairs it
   with the README and both install guides. The release checklist
   (`CHECKLIST_ITEMS` in `scripts/release-common.mjs`) asks for a pass. It has
   no unit test; validate by running it.

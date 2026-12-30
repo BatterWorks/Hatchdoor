@@ -25,8 +25,8 @@ use tracing::{error, info, warn};
 
 use crate::app_state::AppState;
 use crate::auth::{
-    AssetReadTokens, WebOrLiveMcpToken, WebToken, require_local_host_and_origin,
-    require_web_or_live_mcp_read_token, require_web_or_live_mcp_token, require_web_token,
+    AssetReaders, SignInOrLiveMcpToken, refuse_changes_from_other_sites, require_sign_in,
+    require_sign_in_or_live_mcp_read_token, require_sign_in_or_live_mcp_token,
 };
 use crate::cache::{ModelFiles, SqliteCache};
 use crate::clock::Clock;
@@ -35,14 +35,14 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    MAX_IN_MEMORY_UPLOAD_BYTES, app_docs_page_handler, create_folder_handler, create_vault_handler,
-    demo_analytics_handler, demo_read_only_response, disable_vault_handler,
+    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, check_setup_handler, create_folder_handler,
+    create_vault_handler, demo_analytics_handler, demo_read_only_response, disable_vault_handler,
     disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
-    enable_vault_handler, generate_mcp_token_handler, get_settings_handler, health_handler,
-    list_folders_handler, list_vaults_handler, patch_settings_handler,
-    publish_recovery_branch_handler, refresh_vault_handler, retry_vault_handler,
-    reveal_mcp_token_handler, reveal_web_token_handler, spa_index_handler, spa_not_found_handler,
-    spa_note_handler, sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
+    enable_vault_handler, finish_setup_handler, generate_mcp_token_handler, get_settings_handler,
+    health_handler, list_folders_handler, list_vaults_handler, patch_settings_handler,
+    publish_recovery_branch_handler, refresh_vault_handler, retry_vault_handler, session_handler,
+    sign_in_handler, sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
+    sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
     vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
     vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
     vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
@@ -58,6 +58,7 @@ use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
     CacheIntegrity, GEMMA_REVISION, ModelSetup, NOMIC_REVISION, SelectedModel,
 };
+use crate::people::PeopleAccess;
 use crate::runtime_config::{
     Environment, RuntimeConfig, live_settings_defaults, settings_file_path,
 };
@@ -72,12 +73,6 @@ use crate::vault_runtime::{VaultCollectionRuntime, VaultRuntime, VaultSource};
 #[cfg(test)]
 use crate::vault_work::VaultWorkError;
 use crate::vault_work::{VaultWorkCoordinator, VaultWorkKind};
-
-/// Hosts that only accept connections from the local machine. Binding to any
-/// other address exposes the port to the network.
-fn is_loopback_host(host: &str) -> bool {
-    matches!(host.trim(), "127.0.0.1" | "::1" | "[::1]" | "localhost")
-}
 
 async fn shutdown_signal() {
     let ctrl_c = async {
@@ -99,89 +94,6 @@ async fn shutdown_signal() {
 
     #[cfg(not(unix))]
     ctrl_c.await;
-}
-
-/// Refuse to serve mutating routes unauthenticated on a public interface. A
-/// non-loopback bind with no web token would let anyone on the network
-/// create/overwrite/delete vault notes, guarded only by a log line.
-///
-/// The refusal hands the operator a ready token, but never through the log
-/// (ADR-08), where it would outlive the start in container logs and any log
-/// shipper (#629). It is saved to [`NEW_WEB_TOKEN_FILE`] in `state_dir`,
-/// readable by its owner only, and the message names that file. A file left by
-/// an earlier refused start is reused, so a restart loop offers one token.
-pub fn check_web_auth_posture(
-    host: &str,
-    has_web_token: bool,
-    demo_mode: bool,
-    state_dir: &std::path::Path,
-) -> Result<(), String> {
-    if demo_mode {
-        return Ok(());
-    }
-    if !is_loopback_host(host) && !has_web_token {
-        let next_step = match save_new_web_token(state_dir) {
-            Ok(path) => format!(
-                "A new token is saved in {path}: add the line in that file to .env, then \
-                 restart. With the shipped compose.yaml that file is data/state/{NEW_WEB_TOKEN_FILE} \
-                 next to it.",
-                path = path.display()
-            ),
-            Err(error) => format!(
-                "Could not save a new token ({error}). Set HATCHDOOR_WEB_BEARER_TOKEN in .env \
-                 to a long random value, for example from `openssl rand -hex 32`, then restart."
-            ),
-        };
-        return Err(format!(
-            "HOST={host} is non-loopback but HATCHDOOR_WEB_BEARER_TOKEN is unset: refusing to \
-             start unauthenticated on a public interface. {next_step} Or bind to 127.0.0.1. \
-             For a read-only public demo, set HATCHDOOR_DEMO_MODE=true."
-        ));
-    }
-    Ok(())
-}
-
-/// The file a refused start leaves its generated web token in, as one
-/// `HATCHDOOR_WEB_BEARER_TOKEN=...` line ready for `.env`.
-pub(crate) const NEW_WEB_TOKEN_FILE: &str = "new-web-token.env";
-
-const NEW_WEB_TOKEN_KEY: &str = "HATCHDOOR_WEB_BEARER_TOKEN=";
-
-/// Save a generated web token to `state_dir`, or keep the one an earlier
-/// refused start saved there, and return the file's path.
-fn save_new_web_token(state_dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let path = state_dir.join(NEW_WEB_TOKEN_FILE);
-    if let Ok(existing) = std::fs::read_to_string(&path)
-        && existing
-            .trim()
-            .strip_prefix(NEW_WEB_TOKEN_KEY)
-            .is_some_and(|token| !token.trim().is_empty())
-    {
-        return Ok(path);
-    }
-    let token = crate::auth::generate_bearer_token()?;
-    std::fs::create_dir_all(state_dir)
-        .map_err(|error| format!("could not create {}: {error}", state_dir.display()))?;
-    match std::fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("could not replace {}: {error}", path.display())),
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options
-        .open(&path)
-        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
-    std::io::Write::write_all(
-        &mut file,
-        // The leading newline keeps `cat file >> .env` from joining the
-        // token onto a last line that lacks one.
-        format!("\n{NEW_WEB_TOKEN_KEY}{token}\n").as_bytes(),
-    )
-    .map_err(|error| format!("could not write {}: {error}", path.display()))?;
-    Ok(path)
 }
 
 /// Refuse a demo start whose operator has MCP configured. The registry check
@@ -302,7 +214,7 @@ fn initial_model_for_startup(demo_mode: bool, selected: SelectedModel) -> Select
 /// small default limit.
 const ATTACHMENT_MULTIPART_OVERHEAD: u64 = 64 * 1024;
 
-pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Router {
+pub fn build_router(state: AppState) -> Router {
     // This is only an outer DoS guard. The upload handler binds the current
     // runtime snapshot and enforces the operator-selected limit precisely.
     let attachment_body_limit = MAX_IN_MEMORY_UPLOAD_BYTES
@@ -312,58 +224,55 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
     // token/origin, binds its live snapshot, and reapplies the method-aware
     // limit before collecting a request.
     let mcp_body_limit = McpConfig::maximum_request_body_limit();
-    // ADR-45: added to each group below before its web-token layer, so the
-    // token check runs first.
+    // ADR-58: every group below asks for a sign-in, except on a demo, which
+    // publishes its reads to anyone and refuses the rest (ADR-63).
+    let sign_in = axum::middleware::from_fn_with_state(state.people.clone(), require_sign_in);
+    // ADR-45: added to each group below before its sign-in layer, so the
+    // sign-in is checked first.
     let web_activity = axum::middleware::from_fn_with_state(state.clone(), record_web_activity);
 
     let model_setup = Router::new()
         .route("/api/model/accept-gemma", post(accept_gemma_handler))
         .route("/api/model/decline-gemma", post(decline_gemma_handler))
         .route("/api/model/retry", post(retry_model_setup_handler))
-        .layer(web_activity.clone());
-    let model_setup = match web_bearer_token.clone() {
-        Some(token) => model_setup.layer(axum::middleware::from_fn_with_state(
-            WebToken(token),
-            require_web_token,
-        )),
-        None => model_setup,
-    };
-    let model_setup = model_setup.layer(axum::middleware::from_fn_with_state(
-        state.clone(),
-        reject_demo_model_setup,
-    ));
+        .layer(web_activity.clone())
+        .layer(sign_in.clone())
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            reject_demo_model_setup,
+        ));
 
     // Settings deliberately do not exist in demo mode, rather than existing
     // and refusing writes. They are operator controls, not demo content.
     let settings = if state.demo_mode {
         Router::new()
     } else {
-        let settings = Router::new()
+        Router::new()
             .route(
                 "/api/settings",
                 get(get_settings_handler).patch(patch_settings_handler),
             )
             .route(
-                "/api/settings/web-token/reveal",
-                post(reveal_web_token_handler),
-            )
-            .route(
                 "/api/settings/mcp-token/generate",
                 post(generate_mcp_token_handler),
             )
-            .route(
-                "/api/settings/mcp-token/reveal",
-                post(reveal_mcp_token_handler),
-            )
-            .layer(Extension(web_bearer_token.clone()))
-            .layer(web_activity.clone());
-        match web_bearer_token.clone() {
-            Some(token) => settings.layer(axum::middleware::from_fn_with_state(
-                WebToken(token),
-                require_web_token,
-            )),
-            None => settings,
-        }
+            .layer(web_activity.clone())
+            .layer(sign_in.clone())
+    };
+
+    // How someone comes to have a sign-in, so no sign-in guards them. A demo
+    // has neither page, and answers these like any unknown API path.
+    let people = if state.demo_mode {
+        Router::new()
+    } else {
+        Router::new()
+            .route("/api/v1/session", get(session_handler))
+            .route("/api/v1/setup/check", post(check_setup_handler))
+            .route("/api/v1/setup", post(finish_setup_handler))
+            .route("/api/v1/sign-in", post(sign_in_handler))
+            .route("/api/v1/sign-out", post(sign_out_handler))
+            .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
+            .route("/setup", get(spa_index_handler))
     };
 
     // MCP remains reachable during initial setup. It advertises the full stable
@@ -536,60 +445,48 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
                 get(vault_scope_search_handler),
             )
             .layer(web_activity.clone());
-        // #109: demo mode publishes every enabled Vault's reads
-        // unauthenticated even when this instance also has
-        // `HATCHDOOR_WEB_BEARER_TOKEN` configured. Gating the whole group
-        // behind `require_web_token` here would intercept an unauthenticated
-        // demo request with a bare `401` before the mutation-specific
-        // `demo_guard` (`reject_demo_mutation`) already layered on individual
-        // routes above ever runs, which must be the one to answer mutations
-        // with the stable `403 demo_read_only` refusal.
-        match web_bearer_token.clone() {
-            Some(token) if !state.demo_mode => vaults_v1.layer(
-                axum::middleware::from_fn_with_state(WebToken(token), require_web_token),
-            ),
-            Some(_) | None => vaults_v1,
+        // #109: on a demo an unauthenticated request must reach the
+        // mutation-specific `demo_guard` (`reject_demo_mutation`) already
+        // layered on individual routes above, which answers mutations with
+        // the stable `403 demo_read_only` refusal, never a bare `401`.
+        if state.demo_mode {
+            vaults_v1
+        } else {
+            vaults_v1.layer(sign_in.clone())
         }
     };
 
-    // Vault-scoped asset reads sit outside `vaults_v1`'s web-token-only auth for
+    // Vault-scoped asset reads sit outside `vaults_v1`'s sign-in-only auth for
     // the same reason the upload route below does, in the opposite direction:
     // `get_attachment`'s default response is a `download_url` pointing here
     // (#176), and an MCP client holding only the MCP bearer token could not
-    // fetch it while this route accepted the web token alone. Read-only MCP
-    // already exposes the same bytes through `encoding: "base64"`, so accepting
-    // the MCP credential here widens no capability. The web token still works,
-    // including as an `access_token` query parameter, which is how the browser's
-    // `<img>` tags and download navigations reach it.
+    // fetch it while this route accepted a browser's credential alone.
+    // Read-only MCP already exposes the same bytes through
+    // `encoding: "base64"`, so accepting the MCP credential here widens no
+    // capability.
     let vault_assets = Router::new().route(
         "/api/v1/vaults/{vault_id}/assets/{*path}",
         get(vault_scoped_asset_handler),
     );
-    // Gated on exactly the condition `vaults_v1` uses above, and for the same
-    // two reasons: a deployment with no web token configured serves this route
-    // openly (enabling MCP must not suddenly demand a credential the browser
-    // has never had), and #109's demo mode publishes reads unauthenticated,
-    // with asset visibility decided by the handler's own layer rules rather
-    // than by this token check.
-    let vault_assets = match web_bearer_token.clone() {
-        Some(token) if !state.demo_mode => {
-            vault_assets.layer(axum::middleware::from_fn_with_state(
-                AssetReadTokens {
-                    web: token,
-                    runtime_config: state.runtime_config.clone(),
-                    limiter: mcp_transport.limiter(),
-                },
-                require_web_or_live_mcp_read_token,
-            ))
-        }
-        Some(_) | None => vault_assets,
+    // Open on a demo, as `vaults_v1` is: asset visibility is decided there by
+    // the handler's own layer rules.
+    let vault_assets = if state.demo_mode {
+        vault_assets
+    } else {
+        vault_assets.layer(axum::middleware::from_fn_with_state(
+            AssetReaders {
+                people: state.people.clone(),
+                runtime_config: state.runtime_config.clone(),
+                limiter: mcp_transport.limiter(),
+            },
+            require_sign_in_or_live_mcp_read_token,
+        ))
     };
 
-    // Vault-scoped attachment upload sits outside `vaults_v1`'s web-token-only
+    // Vault-scoped attachment upload sits outside `vaults_v1`'s sign-in-only
     // auth, mirroring the legacy `/api/attachment` route it replaces: an MCP
-    // agent that already holds the MCP bearer token can use it directly,
-    // without provisioning the separate web token just for this one route. It
-    // still accepts the web token too, since the web UI's paste-to-upload flow
+    // agent that already holds the MCP bearer token can use it directly. It
+    // accepts a sign-in too, since the web UI's paste-to-upload flow
     // hits the same endpoint. #109: mounted in demo mode too, like the rest of
     // this router, but gated by `reject_demo_mutation` since it is a content
     // mutation.
@@ -601,24 +498,24 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
     );
     // #109: same reasoning as `vaults_v1` above. This route is a content
     // mutation, so demo mode must answer with `403 demo_read_only` from the
-    // route's own `demo_guard` layer rather than a bare `401` from the token
+    // route's own `demo_guard` layer rather than a bare `401` from the
     // gate that would otherwise wrap the whole subrouter first.
     let vault_attachment = if state.demo_mode {
         vault_attachment
     } else {
         vault_attachment.layer(axum::middleware::from_fn_with_state(
-            WebOrLiveMcpToken {
-                web: web_bearer_token.clone(),
+            SignInOrLiveMcpToken {
+                people: state.people.clone(),
                 runtime_config: state.runtime_config.clone(),
             },
-            require_web_or_live_mcp_token,
+            require_sign_in_or_live_mcp_token,
         ))
     };
 
     // Transfer links (ADR-27): an agent that holds neither the MCP token nor
     // the server's address downloads or uploads one file through a link an
     // MCP call minted. Deliberately outside both guards above: the link's own
-    // signature is the credential, and the bearer and web-token admission
+    // signature is the credential, and the bearer and sign-in admission
     // those guards perform must not change. The handlers re-read the live
     // configuration per request and share the transport's limiter, so a
     // download spends the same budget an MCP-admitted asset read does.
@@ -635,22 +532,18 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
 
     // ADR-41: the folders under the Vault mount, for the folder picker, and
     // ADR-44: the one new, empty folder a person may make there. An operator
-    // surface, so demo mode refuses both with `demo_read_only` before the
-    // token check could answer, and otherwise they sit behind the web token
-    // like the rest of the API.
+    // surface, so demo mode refuses both with `demo_read_only`, and otherwise
+    // they sit behind the sign-in like the rest of the API.
     let folders = Router::new()
         .route(
             "/api/v1/folders",
             get(list_folders_handler).post(create_folder_handler),
         )
         .layer(web_activity.clone());
-    let folders = match web_bearer_token.clone() {
-        _ if state.demo_mode => folders.layer(demo_guard.clone()),
-        Some(token) => folders.layer(axum::middleware::from_fn_with_state(
-            WebToken(token),
-            require_web_token,
-        )),
-        None => folders,
+    let folders = if state.demo_mode {
+        folders.layer(demo_guard.clone())
+    } else {
+        folders.layer(sign_in.clone())
     };
 
     // ADR-55: what a demo counts its visits with. The address exists in demo
@@ -663,31 +556,21 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
 
     // ADR-42: the version record and the release highlights up to the
     // running version. The answer names the running version, so it sits
-    // behind the web token, and demo mode refuses it like the folder listing
-    // (ADR-38 decision 6). The manual's private pages, What's new among them,
-    // share that guard at an app address for Help (#582): with no web token
-    // configured the public `/docs/` addresses never serve them.
+    // behind the sign-in, and demo mode refuses it like the folder listing
+    // (ADR-38 decision 6).
     let version_routes = Router::new()
         .route("/api/v1/whats-new", get(whats_new_handler))
-        .route("/api/v1/docs/{*path}", get(app_docs_page_handler))
         .layer(web_activity);
-    let version_routes = match web_bearer_token.clone() {
-        _ if state.demo_mode => version_routes.layer(demo_guard.clone()),
-        Some(token) => version_routes.layer(axum::middleware::from_fn_with_state(
-            WebToken(token),
-            require_web_token,
-        )),
-        None => version_routes,
+    let version_routes = if state.demo_mode {
+        version_routes.layer(demo_guard.clone())
+    } else {
+        version_routes.layer(sign_in)
     };
 
     // ADR-38: the bundled manual as public plain Markdown and `llms.txt`.
     // Outside every auth layer and mounted in demo mode too, like `/health`;
-    // the web token only decides whether private pages are served.
-    let docs = docs_router(web_bearer_token.clone());
-    // #629: with no web token (a loopback bind, ADR-07) the Host and Origin
-    // checks are all that keep other websites out. `/mcp` is merged after this
-    // layer: it requires its own token and keeps its own Origin check (ADR-09).
-    let tokenless = web_bearer_token.is_none() && !state.demo_mode;
+    // a sign-in only decides whether private pages are served.
+    let docs = docs_router(state.people.clone());
 
     let web = Router::new()
         .route("/health", get(health_handler))
@@ -696,6 +579,7 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
         .merge(docs)
         .merge(model_setup)
         .merge(settings)
+        .merge(people)
         .merge(vaults_v1)
         .merge(vault_assets)
         .merge(vault_attachment)
@@ -729,28 +613,23 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
             ServeDir::new("frontend/dist")
                 .fallback(get(spa_not_found_handler).with_state(state.clone())),
         );
-    // Can go once a rule reads the caller's address and shows it in an answer.
-    #[cfg(test)]
-    let web = web.route(
-        test_instance::CALLER_ADDRESS_PATH,
-        get(test_instance::caller_address),
-    );
-    let web = if tokenless {
+    // A demo has no cookie another site could make use of.
+    let web = if state.demo_mode {
+        web
+    } else {
         web.layer(axum::middleware::from_fn_with_state(
             state.runtime_config.clone(),
-            require_local_host_and_origin,
+            refuse_changes_from_other_sites,
         ))
-    } else {
-        web
     };
 
     web.merge(mcp)
         .layer(axum::middleware::from_fn(refuse_framing))
         .layer(
             TraceLayer::new(MakeFailureClassifier)
-                // Custom span so the URI logged never contains the raw web token
-                // that `<img>`/download URLs may carry as ?access_token=..., nor
-                // a transfer link's ?signature=...
+                // Custom span so the URI logged never contains a transfer
+                // link's ?signature=..., nor the ?access_token=... of an
+                // address kept from 2.x.
                 .make_span_with(|request: &axum::http::Request<axum::body::Body>| {
                     tracing::info_span!(
                         "request",
@@ -843,8 +722,7 @@ impl ClassifyResponse for FailureClassifier {
 }
 
 /// The request URI as the trace span records it: the path, and the query with
-/// every credential redacted (`auth::redact_query_token`), so neither the web
-/// token's `access_token` nor a transfer link's `signature` reaches a log.
+/// every credential redacted (`auth::redact_query_token`).
 fn traced_uri(uri: &axum::http::Uri) -> String {
     match uri.query() {
         Some(query) => format!("{}?{}", uri.path(), crate::auth::redact_query_token(query)),
@@ -1435,10 +1313,9 @@ async fn reject_demo_mutation(
 }
 
 /// ADR-45: note that a web request arrived, for the usage report's
-/// `web_active_7d`. Layered inside the web-token check of each route group
-/// that check protects, so it sees a request only once it has been let in,
-/// and sees it just the same on an install with no token. It keeps the day
-/// and nothing about the request, and does nothing while the report is off.
+/// `web_active_7d`. Layered inside each route group's sign-in check, so it
+/// sees a request only once it has been let in. It keeps the day and nothing
+/// about the request, and does nothing while the report is off.
 async fn record_web_activity(
     State(state): State<AppState>,
     request: Request,
@@ -1539,6 +1416,57 @@ fn begin_shutdown(state: &AppState) {
     state.shutdown.trigger();
 }
 
+/// The command that prints a fresh setup link: `hatchdoor --setup-link`.
+pub const SETUP_LINK_FLAG: &str = "--setup-link";
+
+/// What a setup link starts with: the address people use, when the operator
+/// named it, or this machine's own.
+fn setup_link_address(public_url: Option<&str>, port: u16) -> String {
+    public_url.map_or_else(|| format!("http://localhost:{port}"), str::to_string)
+}
+
+/// Make a fresh setup link for the instance `environment` describes, which
+/// ends the one before it. The running server reads it when someone opens it.
+pub fn fresh_setup_link(environment: &BTreeMap<String, String>) -> Result<String, String> {
+    let config = AppConfig::from_environment(environment)?;
+    if config.demo_mode {
+        return Err("A public demo has no setup. Turn HATCHDOOR_DEMO_MODE off first.".to_string());
+    }
+    let live_defaults = live_settings_defaults();
+    let settings = RuntimeConfig::load(
+        settings_file_path(
+            &config.cache_db_path,
+            environment
+                .get("HATCHDOOR_SETTINGS_FILE")
+                .map(String::as_str),
+        ),
+        Environment::of_live_settings(environment, &live_defaults),
+        live_defaults,
+    )?;
+    let public_url = McpConfig::from_snapshot(&settings.snapshot())?.public_url;
+    let registry = VaultRegistryStore::at_configured_path(
+        environment
+            .get("HATCHDOOR_VAULT_REGISTRY_PATH")
+            .map(String::as_str),
+    );
+    crate::people::print_fresh_setup_link(
+        &state_directory(&registry),
+        &setup_link_address(public_url.as_deref(), config.port),
+    )
+}
+
+/// The state folder: the one the Vault registry is in.
+fn state_directory(registry: &VaultRegistryStore) -> std::path::PathBuf {
+    registry
+        .path()
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map_or_else(
+            || std::path::PathBuf::from("."),
+            std::path::Path::to_path_buf,
+        )
+}
+
 /// Run the instance this process was started for until it is told to stop.
 pub async fn run_server() {
     let Ok(instance) = start_instance(InstanceStart::from_process()).await else {
@@ -1630,23 +1558,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
             .get("HATCHDOOR_VAULT_REGISTRY_PATH")
             .map(String::as_str),
     );
-    let state_dir = vault_registry
-        .path()
-        .parent()
-        .filter(|directory| !directory.as_os_str().is_empty())
-        .map_or_else(
-            || std::path::PathBuf::from("."),
-            std::path::Path::to_path_buf,
-        );
-    if let Err(message) = check_web_auth_posture(
-        &config.host,
-        config.web_bearer_token.is_some(),
-        config.demo_mode,
-        &state_dir,
-    ) {
-        return Err(refuse_start(message));
-    }
-
+    let state_dir = state_directory(&vault_registry);
     // ADR-55: one warning naming what is wrong, never the values, and the
     // demo counts nothing.
     let demo_analytics = match &config.demo_analytics {
@@ -1692,6 +1604,14 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?;
     let instance_state =
         crate::instance_state::InstanceStateStore::beside_registry(vault_registry.path());
+    // ADR-61 decision 8: the people files are written before the start is
+    // recorded. A demo leaves them alone (ADR-63).
+    let people = if config.demo_mode {
+        PeopleAccess::of_a_demo(clock.clone())
+    } else {
+        PeopleAccess::open(&state_dir, &instance_state, clock.clone())
+            .map_err(|error| refuse_start(format!("People and access startup failed: {error}")))?
+    };
     let instance_versions = Arc::new(record_instance_start(&instance_state, existing_install));
     // One store for every section, so their writes share its lock (#426).
     let agent_connections = Arc::new(crate::instance_state::AgentConnectionLog::load(
@@ -1804,7 +1724,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         runtime_embedder,
         model_setup,
         model_setup_started: Arc::new(AtomicBool::new(false)),
-        web_auth_enabled: config.web_bearer_token.is_some(),
+        people,
         demo_mode: config.demo_mode,
         demo_analytics,
         runtime_config,
@@ -1838,8 +1758,25 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         .await
         .map_err(|e| refuse_start(format!("Failed to bind: {e}")))?;
 
-    let web_bearer_token = config.web_bearer_token.clone().map(Arc::from);
-    let app = build_router(state.clone(), web_bearer_token);
+    // Once the instance answers, so that a start that failed names no link.
+    let port = listener
+        .local_addr()
+        .map_or(config.port, |addr| addr.port());
+    let link_address = setup_link_address(mcp_config.public_url.as_deref(), port);
+    match state.people.offer_setup_link(&link_address) {
+        Ok(Some(file)) => warn!(
+            "Nobody has set up this Hatchdoor yet. The link that does is in the file {}: open \
+             it within 24 hours. {SETUP_LINK_FLAG} prints a fresh one.",
+            file.display()
+        ),
+        Ok(None) => {}
+        Err(error) => {
+            return Err(refuse_start(format!(
+                "No setup link could be made: {error}"
+            )));
+        }
+    }
+    let app = build_router(state.clone());
 
     // The one global consumer of `vault_work`/`vault_worker`. It takes each
     // turn the coordinator admits and runs it on its own task through the
@@ -2425,7 +2362,7 @@ mod tests {
     /// the process running until the supervisor killed it.
     #[tokio::test]
     async fn graceful_shutdown_ends_an_open_collection_events_stream() {
-        let (app, _tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, state) = app_for_tests_with_state();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -2440,99 +2377,6 @@ mod tests {
             .expect("shutdown must not wait on an open events subscriber")
             .expect("server task")
             .expect("serve");
-    }
-
-    #[test]
-    fn web_auth_posture_refuses_public_bind_without_token() {
-        // Non-loopback host with no web token must refuse to start, and the
-        // refusal must not carry the generated token (#629).
-        for host in ["0.0.0.0", "192.168.1.50", "::"] {
-            let state = tempfile::TempDir::new().expect("temp dir");
-            let error = check_web_auth_posture(host, false, false, state.path())
-                .expect_err("public bind rejected");
-
-            assert!(error.contains(&format!("HOST={host}")));
-            let file = state.path().join(NEW_WEB_TOKEN_FILE);
-            assert!(error.contains(&file.display().to_string()), "{error}");
-            let saved = std::fs::read_to_string(&file).expect("token file");
-            let token = saved
-                .trim()
-                .strip_prefix("HATCHDOOR_WEB_BEARER_TOKEN=")
-                .expect("one .env line");
-            assert_eq!(token.len(), 43);
-            assert!(
-                token
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-            );
-            assert!(!error.contains(token), "the token must stay out of the log");
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = std::fs::metadata(&file)
-                    .expect("metadata")
-                    .permissions()
-                    .mode();
-                assert_eq!(mode & 0o777, 0o600);
-            }
-        }
-        // A token makes any host acceptable.
-        let state = tempfile::TempDir::new().expect("temp dir");
-        assert!(check_web_auth_posture("0.0.0.0", true, false, state.path()).is_ok());
-        // Every loopback spelling accepted without a token has a corresponding
-        // structurally valid listener address (covered in config tests).
-        for host in ["127.0.0.1", "localhost", "::1", "[::1]"] {
-            assert!(
-                check_web_auth_posture(host, false, false, state.path()).is_ok(),
-                "{host}"
-            );
-        }
-        assert!(
-            !state.path().join(NEW_WEB_TOKEN_FILE).exists(),
-            "an accepted start saves no token"
-        );
-    }
-
-    #[test]
-    fn web_auth_posture_offers_the_same_token_across_refused_restarts() {
-        let state = tempfile::TempDir::new().expect("temp dir");
-        let nested = state.path().join("not-yet-created");
-        let first = check_web_auth_posture("0.0.0.0", false, false, &nested).expect_err("refused");
-        let file = nested.join(NEW_WEB_TOKEN_FILE);
-        let saved = std::fs::read_to_string(&file).expect("token file");
-        let second = check_web_auth_posture("0.0.0.0", false, false, &nested).expect_err("refused");
-        assert_eq!(first, second);
-        assert_eq!(std::fs::read_to_string(&file).expect("token file"), saved);
-
-        // An empty or foreign file is replaced with a fresh token.
-        std::fs::write(&file, "").expect("blank it");
-        check_web_auth_posture("0.0.0.0", false, false, &nested).expect_err("refused");
-        assert!(
-            std::fs::read_to_string(&file)
-                .expect("token file")
-                .starts_with("\nHATCHDOOR_WEB_BEARER_TOKEN="),
-            "a leading newline keeps `>> .env` from joining two lines"
-        );
-    }
-
-    #[test]
-    fn web_auth_posture_explains_a_token_it_could_not_save() {
-        let state = tempfile::TempDir::new().expect("temp dir");
-        // A file where the state directory should be makes saving impossible.
-        let blocked = state.path().join("blocked");
-        std::fs::write(&blocked, "").expect("file");
-        let error = check_web_auth_posture("0.0.0.0", false, false, &blocked.join("state"))
-            .expect_err("refused");
-        assert!(error.contains("Could not save a new token"), "{error}");
-        assert!(error.contains("openssl rand -hex 32"), "{error}");
-        assert!(!error.contains("HATCHDOOR_WEB_BEARER_TOKEN="), "{error}");
-    }
-
-    #[test]
-    fn web_auth_posture_allows_public_bind_in_demo_mode() {
-        let state = tempfile::TempDir::new().expect("temp dir");
-        assert!(check_web_auth_posture("0.0.0.0", false, true, state.path()).is_ok());
-        assert!(check_web_auth_posture("::", false, true, state.path()).is_ok());
     }
 
     #[test]
@@ -2725,6 +2569,7 @@ mod tests {
 
     use crate::cache::SqliteCache;
     use crate::embed::{Embedder, StubEmbedder};
+    use crate::people::TEST_COOKIE;
 
     use crate::config::log_capture::CapturedLogs;
 
@@ -2782,10 +2627,10 @@ mod tests {
 
     #[tokio::test]
     async fn cache_recovery_requeues_every_active_vault_and_preserves_markdown() {
-        let (_, tmp, mut state, mut worker) = app_for_tests_with_worker(None, false);
+        let (_, tmp, mut state, mut worker) = app_for_tests_with_worker(false);
         state.startup_sqlite =
             Arc::new(SqliteCache::open(tmp.path().join("cache.sqlite3"), 384).unwrap());
-        let app = build_router(state.clone(), None);
+        let app = signed_in(build_router(state.clone()));
         let mut ids = Vec::new();
         for (revision, name) in ["First", "Second"].into_iter().enumerate() {
             let root = tmp.path().join(name);
@@ -2865,22 +2710,53 @@ mod tests {
             .unwrap();
     }
 
+    /// `app` with every request signed in as the state's one admin, unless the
+    /// test gave it a credential of its own.
+    fn signed_in(app: Router) -> Router {
+        app.layer(axum::middleware::from_fn(
+            |mut request: Request<Body>, next: Next| async move {
+                let headers = request.headers_mut();
+                if !headers.contains_key("cookie") && !headers.contains_key("authorization") {
+                    headers.insert("cookie", HeaderValue::from_static(TEST_COOKIE));
+                }
+                next.run(request).await
+            },
+        ))
+    }
+
+    /// `credential` where a request carries it: a sign-in as a cookie, the
+    /// MCP token as a header.
+    fn with_credential(
+        request: axum::http::request::Builder,
+        credential: &str,
+    ) -> axum::http::request::Builder {
+        if credential == TEST_COOKIE {
+            request.header("cookie", credential)
+        } else {
+            request.header("authorization", format!("Bearer {credential}"))
+        }
+    }
+
     fn app_for_tests() -> (Router, TempDir) {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         (app, tmp)
     }
 
-    fn app_for_tests_with_web_auth(
-        web_bearer_token: Option<Arc<str>>,
-    ) -> (Router, TempDir, AppState) {
-        app_for_tests_with_web_auth_and_demo_mode(web_bearer_token, false)
+    /// Every request is signed in.
+    fn app_for_tests_with_state() -> (Router, TempDir, AppState) {
+        let (router, tmp, state) = gated_app_for_tests();
+        (signed_in(router), tmp, state)
     }
 
-    fn app_for_tests_with_web_auth_and_demo_mode(
-        web_bearer_token: Option<Arc<str>>,
-        demo_mode: bool,
-    ) -> (Router, TempDir, AppState) {
-        let (router, tmp, state, _worker) = app_for_tests_with_worker(web_bearer_token, demo_mode);
+    /// A request is signed in only when the test says so, with
+    /// [`TEST_COOKIE`].
+    fn gated_app_for_tests() -> (Router, TempDir, AppState) {
+        let (router, tmp, state, _worker) = app_for_tests_with_worker(false);
+        (router, tmp, state)
+    }
+
+    fn demo_app_for_tests() -> (Router, TempDir, AppState) {
+        let (router, tmp, state, _worker) = app_for_tests_with_worker(true);
         (router, tmp, state)
     }
 
@@ -2889,7 +2765,6 @@ mod tests {
     /// turns a route *newly* requested has to drain the ones Vault creation
     /// already queued first.
     fn app_for_tests_with_worker(
-        web_bearer_token: Option<Arc<str>>,
         demo_mode: bool,
     ) -> (
         Router,
@@ -2926,7 +2801,7 @@ mod tests {
             runtime_embedder: Arc::new(RuntimeEmbedder::new()),
             model_setup: Arc::new(ModelSetup::new(tmp.path().join("models"))),
             model_setup_started: Arc::new(AtomicBool::new(true)),
-            web_auth_enabled: web_bearer_token.is_some(),
+            people: crate::people::PeopleAccess::for_tests(),
             demo_mode,
             demo_analytics: None,
             runtime_config: crate::runtime_config::RuntimeConfig::for_tests(),
@@ -2940,12 +2815,7 @@ mod tests {
             shutdown: Default::default(),
         };
 
-        (
-            build_router(state.clone(), web_bearer_token),
-            tmp,
-            state,
-            vault_worker,
-        )
+        (build_router(state.clone()), tmp, state, vault_worker)
     }
 
     /// Run every turn already sitting in the coordinator's queue to completion,
@@ -2960,24 +2830,12 @@ mod tests {
         {}
     }
 
-    fn app_for_tests_with_state() -> (Router, TempDir, AppState) {
-        app_for_tests_with_web_auth(None)
-    }
-
-    fn app_for_tests_with_web_and_mcp_auth(
-        web_bearer_token: Option<Arc<str>>,
-        mcp_bearer_token: Option<String>,
-    ) -> (Router, TempDir) {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            web_bearer_token,
-            mcp_bearer_token,
-            true,
-        );
+    fn app_for_tests_with_mcp_auth(mcp_bearer_token: Option<String>) -> (Router, TempDir) {
+        let (app, tmp, _state) = app_for_tests_with_mcp_auth_and_write_mode(mcp_bearer_token, true);
         (app, tmp)
     }
 
-    fn app_for_tests_with_web_and_mcp_auth_and_write_mode(
-        web_bearer_token: Option<Arc<str>>,
+    fn app_for_tests_with_mcp_auth_and_write_mode(
         mcp_bearer_token: Option<String>,
         mcp_write_enabled: bool,
     ) -> (Router, TempDir, AppState) {
@@ -3015,7 +2873,7 @@ mod tests {
             runtime_embedder: Arc::new(RuntimeEmbedder::new()),
             model_setup: Arc::new(ModelSetup::new(tmp.path().join("models"))),
             model_setup_started: Arc::new(AtomicBool::new(true)),
-            web_auth_enabled: web_bearer_token.is_some(),
+            people: crate::people::PeopleAccess::for_tests(),
             demo_mode: false,
             demo_analytics: None,
             runtime_config,
@@ -3029,7 +2887,7 @@ mod tests {
             shutdown: Default::default(),
         };
 
-        (build_router(state.clone(), web_bearer_token), tmp, state)
+        (build_router(state.clone()), tmp, state)
     }
 
     fn attachment_upload_request(
@@ -3060,12 +2918,12 @@ mod tests {
                 format!("multipart/form-data; boundary={boundary}"),
             );
         if let Some(token) = token {
-            builder = builder.header("authorization", format!("Bearer {token}"));
+            builder = with_credential(builder, token);
         }
         builder.body(Body::from(body)).expect("request")
     }
 
-    fn tokenless_request(method: &str, uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
+    fn request_with_headers(method: &str, uri: &str, headers: &[(&str, &str)]) -> Request<Body> {
         let mut builder = Request::builder().method(method).uri(uri);
         for (name, value) in headers {
             builder = builder.header(*name, *value);
@@ -3074,96 +2932,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tokenless_instance_refuses_a_host_that_is_not_this_machine() {
-        // #629 G1-01: a DNS-rebinding page sends its own name as Host.
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
-        for host in [
-            "rebind.attacker.example:42824",
-            "rebind.attacker.example",
-            "127.0.0.1.attacker.example",
-            "192.168.1.20:42824",
-        ] {
-            let response = app
-                .clone()
-                .oneshot(tokenless_request(
-                    "GET",
-                    "/api/v1/vaults",
-                    &[("host", host)],
-                ))
-                .await
-                .expect("response");
-            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
-        }
-        // A Host that is not text is refused, never skipped.
-        let mut request = tokenless_request("GET", "/api/v1/vaults", &[]);
-        request.headers_mut().insert(
-            header::HOST,
-            axum::http::HeaderValue::from_bytes(b"\xffevil").expect("opaque header"),
-        );
-        let response = app.clone().oneshot(request).await.expect("response");
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        for host in [
-            "127.0.0.1:42824",
-            "localhost:5173",
-            "LOCALHOST",
-            "[::1]:42824",
-            "127.0.0.1",
-        ] {
-            let response = app
-                .clone()
-                .oneshot(tokenless_request(
-                    "GET",
-                    "/api/v1/vaults",
-                    &[("host", host)],
-                ))
-                .await
-                .expect("response");
-            assert_eq!(response.status(), StatusCode::OK, "{host}");
+    async fn an_instance_answers_under_whatever_name_it_was_reached_by() {
+        // ADR-58 decision 10: a page under another name gets no cookie to use,
+        // so the name decides nothing.
+        let (app, _tmp, _state) = gated_app_for_tests();
+        for host in ["192.168.1.20:42824", "notes.example.com", "[::1]:42824"] {
+            for (cookie, expected) in [
+                (Some(TEST_COOKIE), StatusCode::OK),
+                (None, StatusCode::UNAUTHORIZED),
+            ] {
+                let mut request = Request::builder()
+                    .uri("/api/v1/vaults")
+                    .header("host", host);
+                if let Some(cookie) = cookie {
+                    request = with_credential(request, cookie);
+                }
+                let response = app
+                    .clone()
+                    .oneshot(request.body(Body::empty()).expect("request"))
+                    .await
+                    .expect("response");
+                assert_eq!(response.status(), expected, "{host}");
+            }
         }
     }
 
     #[tokio::test]
-    async fn tokenless_instance_accepts_its_public_url_host() {
-        let (app, _tmp, state) = app_for_tests_with_web_auth(None);
-        state
-            .runtime_config
-            .save([(
-                "HATCHDOOR_PUBLIC_URL".to_string(),
-                "https://Notes.example.com/hatchdoor".to_string(),
-            )])
-            .expect("save public URL");
-        let response = app
-            .clone()
-            .oneshot(tokenless_request(
-                "GET",
-                "/api/v1/vaults",
-                &[("host", "notes.example.com")],
-            ))
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
-        let response = app
-            .oneshot(tokenless_request(
-                "GET",
-                "/api/v1/vaults",
-                &[("host", "other.example.com")],
-            ))
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    }
-
-    #[tokio::test]
-    async fn tokenless_instance_refuses_a_cross_site_upload_and_writes_nothing() {
+    async fn a_cross_site_upload_is_refused_and_writes_nothing() {
         // #629 G1-01: a cross-site multipart form needs no rebinding at all.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let root = tmp.path().join("attachments");
         let vault_id = create_vault_with_files(&app, "Attachments", &root, &[], 0).await;
 
         for (name, value) in [
             ("origin", "https://evil.example"),
             ("origin", "null"),
+            // Another program on the same machine is another site, though
+            // the MCP allow-list holds it.
+            ("origin", "http://localhost:3000"),
             ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-site", "same-site"),
         ] {
             let mut request = attachment_upload_request(&vault_id, "evil.png", None);
             request.headers_mut().insert(
@@ -3180,6 +2988,7 @@ mod tests {
         assert!(!root.join("evil.png").exists(), "nothing is written");
 
         // The same upload from the app's own page, or from curl, still works.
+        // The dev server's page has another address than the backend behind it.
         for origin in [
             Some("http://127.0.0.1:42824"),
             Some("http://localhost:5173"),
@@ -3207,8 +3016,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tokenless_instance_refuses_a_cross_site_model_setup_post() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+    async fn a_cross_site_model_setup_post_is_refused() {
+        let (app, _tmp, _state) = app_for_tests_with_state();
         for path in [
             "/api/model/accept-gemma",
             "/api/model/decline-gemma",
@@ -3216,7 +3025,7 @@ mod tests {
         ] {
             let response = app
                 .clone()
-                .oneshot(tokenless_request(
+                .oneshot(request_with_headers(
                     "POST",
                     path,
                     &[
@@ -3231,79 +3040,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_configured_web_token_or_demo_mode_skips_the_host_check() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
-        let response = app
-            .oneshot(tokenless_request(
-                "GET",
-                "/api/v1/vaults",
-                &[
-                    ("host", "notes.example.com"),
-                    ("authorization", "Bearer web-secret"),
-                ],
-            ))
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
-
-        let (app, _tmp, _state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
-        let response = app
-            .oneshot(tokenless_request(
-                "GET",
-                "/api/v1/vaults",
-                &[("host", "demo.example.com")],
-            ))
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn the_web_api_accepts_the_bearer_scheme_in_any_case() {
-        // #629 G1-03: RFC 7235 makes the scheme name case-insensitive.
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
-        for (header, expected) in [
-            ("Bearer web-secret", StatusCode::OK),
-            ("bearer web-secret", StatusCode::OK),
-            ("BEARER web-secret", StatusCode::OK),
-            ("Bearer  web-secret", StatusCode::OK),
-            ("Bearer\tweb-secret", StatusCode::OK),
-            ("bearer wrong-secret", StatusCode::UNAUTHORIZED),
-            ("Basic web-secret", StatusCode::UNAUTHORIZED),
-            ("Bearerweb-secret", StatusCode::UNAUTHORIZED),
-        ] {
-            let response = app
-                .clone()
-                .oneshot(tokenless_request(
-                    "GET",
-                    "/api/v1/vaults",
-                    &[("authorization", header)],
-                ))
-                .await
-                .expect("response");
-            assert_eq!(response.status(), expected, "{header:?}");
-            if expected == StatusCode::UNAUTHORIZED {
-                assert_eq!(response.headers()["x-hatchdoor-auth"], "required");
-                assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
-            } else {
-                assert!(!response.headers().contains_key("x-hatchdoor-auth"));
-            }
-        }
-    }
-
-    #[tokio::test]
     async fn attachment_route_accepts_either_web_or_mcp_token() {
-        let (app, tmp) = app_for_tests_with_web_and_mcp_auth(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-        );
-        let vault_id = create_vault_with_files_using_token(
+        let (app, tmp) = app_for_tests_with_mcp_auth(Some("mcp-secret".to_string()));
+        let vault_id = create_vault_with_files_as(
             &app,
             "Attachments",
             &tmp.path().join("attachments"),
             &[],
             0,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
 
@@ -3329,16 +3074,16 @@ mod tests {
             .expect("response");
         assert_eq!(wrong_token.status(), StatusCode::UNAUTHORIZED);
 
-        let with_web_token = app
+        let signed_in_upload = app
             .clone()
             .oneshot(attachment_upload_request(
                 &vault_id,
-                "Attachments/via-web-token.png",
-                Some("web-secret"),
+                "Attachments/signed-in.png",
+                Some(TEST_COOKIE),
             ))
             .await
             .expect("response");
-        assert_eq!(with_web_token.status(), StatusCode::OK);
+        assert_eq!(signed_in_upload.status(), StatusCode::OK);
 
         let with_mcp_token = app
             .oneshot(attachment_upload_request(
@@ -3357,18 +3102,15 @@ mod tests {
         // keeps working here: audit finding X-F01 made an MCP disable (or a
         // write-mode disable) an immediate revocation of that credential's
         // upload capability. The gate lives in `auth.rs`.
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
-        let vault_id = create_vault_with_files_using_token(
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
+        let vault_id = create_vault_with_files_as(
             &app,
             "Attachments",
             &tmp.path().join("attachments"),
             &[],
             0,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
 
@@ -3391,102 +3133,32 @@ mod tests {
         let web_response = app
             .oneshot(attachment_upload_request(
                 &vault_id,
-                "Attachments/via-web-token.png",
-                Some("web-secret"),
+                "Attachments/signed-in.png",
+                Some(TEST_COOKIE),
             ))
             .await
             .expect("response");
         assert_eq!(web_response.status(), StatusCode::OK);
         assert!(
             tmp.path()
-                .join("attachments/Attachments/via-web-token.png")
+                .join("attachments/Attachments/signed-in.png")
                 .exists()
         );
     }
 
     #[tokio::test]
-    async fn attachment_route_open_when_no_token_configured() {
-        let (app, tmp) = app_for_tests_with_web_and_mcp_auth(None, None);
-        let vault_id =
-            create_vault_with_files(&app, "Attachments", &tmp.path().join("attachments"), &[], 0)
-                .await;
-
-        let response = app
-            .oneshot(attachment_upload_request(
-                &vault_id,
-                "Attachments/open.png",
-                None,
-            ))
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    /// #327: a deployment with no web token serves the upload route openly,
-    /// and a live MCP bearer token must not change that. Before the fix the
-    /// gate counted the MCP token as "a credential is configured" and 401'd
-    /// the browser's paste-to-upload, which has no MCP token to send.
-    #[tokio::test]
-    async fn attachment_route_stays_open_with_an_mcp_token_but_no_web_token() {
-        for write_enabled in [true, false] {
-            let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-                None,
-                Some("mcp-secret".to_string()),
-                write_enabled,
-            );
-            let vault_id = create_vault_with_files(
-                &app,
-                "Attachments",
-                &tmp.path().join("attachments"),
-                &[],
-                0,
-            )
-            .await;
-
-            let response = app
-                .oneshot(attachment_upload_request(
-                    &vault_id,
-                    "Attachments/browser-paste.png",
-                    None,
-                ))
-                .await
-                .expect("response");
-            assert_eq!(
-                response.status(),
-                StatusCode::OK,
-                "MCP writes {write_enabled}: an unauthenticated browser upload stays open"
-            );
-            assert!(
-                tmp.path()
-                    .join("attachments/Attachments/browser-paste.png")
-                    .exists()
-            );
-        }
-    }
-
-    #[tokio::test]
     async fn mcp_settings_apply_atomically_and_rotate_attachment_authorization() {
-        // A web token is configured: with none, the attachment route is open
-        // whatever the MCP settings say (#327), and there would be no MCP
-        // authorization to rotate.
-        let (app, tmp, state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
+        let (app, tmp, state) = gated_app_for_tests();
         let vault_root = tmp.path().join("mcp-attachments");
-        let vault_id = create_vault_with_files_using_token(
-            &app,
-            "Mcp",
-            &vault_root,
-            &[],
-            0,
-            Some("web-secret"),
-        )
-        .await;
+        let vault_id =
+            create_vault_with_files_as(&app, "Mcp", &vault_root, &[], 0, Some(TEST_COOKIE)).await;
 
         let invalid = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -3511,7 +3183,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -3588,7 +3260,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -3619,7 +3291,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -3648,7 +3320,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -3701,7 +3373,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -3733,7 +3405,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .method("PATCH")
                     .header("content-type", "application/json")
                     .body(Body::from(
@@ -3774,18 +3446,15 @@ mod tests {
     /// snapshot on every request, not once at startup.
     #[tokio::test]
     async fn attachment_route_accepts_the_mcp_token_only_while_mcp_and_writes_are_live() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
-        let vault_id = create_vault_with_files_using_token(
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
+        let vault_id = create_vault_with_files_as(
             &app,
             "Attachments",
             &tmp.path().join("attachments"),
             &[],
             0,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
         let upload = |name: &'static str| {
@@ -3848,26 +3517,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asset_route_accepts_a_read_only_mcp_token_and_the_web_token_in_either_position() {
+    async fn asset_route_accepts_a_read_only_mcp_token_and_a_sign_in() {
         // #176: `get_attachment`'s default response is a download_url pointing
         // at this route, so the MCP credential must be able to fetch it —
         // including in read-only mode, since the same bytes are already
-        // reachable through that tool's base64 encoding. The web token keeps
-        // both positions because the browser reaches assets through `<img>`
-        // tags that cannot set headers.
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        // reachable through that tool's base64 encoding.
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let vault_root = tmp.path().join("assets-auth");
-        let vault_id = create_vault_with_files_using_token(
+        let vault_id = create_vault_with_files_as(
             &app,
             "Assets",
             &vault_root,
             &[("Home.md", "# Home\n\n![[diagram.png]]\n")],
             0,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
         std::fs::write(vault_root.join("diagram.png"), b"not-really-a-png")
@@ -3879,7 +3543,7 @@ mod tests {
             async move {
                 let mut request = Request::builder().uri(uri);
                 if let Some(token) = header {
-                    request = request.header("authorization", format!("Bearer {token}"));
+                    request = with_credential(request, token);
                 }
                 app.oneshot(request.body(Body::empty()).expect("request"))
                     .await
@@ -3892,11 +3556,11 @@ mod tests {
             fetch(Some("not-a-real-token"), "").await.status(),
             StatusCode::UNAUTHORIZED
         );
-        assert_eq!(fetch(Some("web-secret"), "").await.status(), StatusCode::OK);
+        assert_eq!(fetch(Some(TEST_COOKIE), "").await.status(), StatusCode::OK);
         assert_eq!(
-            fetch(None, "?access_token=web-secret").await.status(),
-            StatusCode::OK,
-            "the web token must still work in the query position for <img> tags"
+            fetch(None, "?access_token=test-sign-in").await.status(),
+            StatusCode::UNAUTHORIZED,
+            "no credential works from an address"
         );
 
         // The point of the change: write mode is off, and the MCP token still
@@ -3921,12 +3585,9 @@ mod tests {
         // HATCHDOOR_MCP_MAX_BASE64_BYTES, enforced by get_attachment's base64
         // encoding. The download_url that same tool advertises points here, at a
         // route whose own bound is far larger, so without this clamp the URL
-        // would be a way around the setting. The web token is unaffected.
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        // would be a way around the setting. A sign-in is unaffected.
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         state
             .runtime_config
             .save([(
@@ -3936,13 +3597,13 @@ mod tests {
             .expect("save a small base64 ceiling");
 
         let vault_root = tmp.path().join("assets-ceiling");
-        let vault_id = create_vault_with_files_using_token(
+        let vault_id = create_vault_with_files_as(
             &app,
             "Assets",
             &vault_root,
             &[("Home.md", "# Home\n")],
             0,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
         std::fs::write(vault_root.join("small.png"), b"12345678").expect("write small");
@@ -3953,9 +3614,7 @@ mod tests {
             let uri = format!("/api/v1/vaults/{vault_id}/assets/{name}");
             async move {
                 app.oneshot(
-                    Request::builder()
-                        .uri(uri)
-                        .header("authorization", format!("Bearer {token}"))
+                    with_credential(Request::builder().uri(uri), token)
                         .body(Body::empty())
                         .expect("request"),
                 )
@@ -3978,9 +3637,9 @@ mod tests {
         assert_eq!(json_body(refused).await["code"], "asset_too_large");
 
         assert_eq!(
-            fetch("big.png", "web-secret").await.status(),
+            fetch("big.png", TEST_COOKIE).await.status(),
             StatusCode::OK,
-            "the web token keeps the route's own larger bound"
+            "a sign-in keeps the route's own larger bound"
         );
     }
 
@@ -3989,19 +3648,16 @@ mod tests {
         // Without this the download_url would be an unmetered second channel:
         // a credential rate-limited on /mcp could pull attachment bytes here
         // without limit. The limiter instance is shared with the transport.
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let vault_root = tmp.path().join("assets-quota");
-        let vault_id = create_vault_with_files_using_token(
+        let vault_id = create_vault_with_files_as(
             &app,
             "Assets",
             &vault_root,
             &[("Home.md", "# Home\n")],
             0,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
         std::fs::write(vault_root.join("diagram.png"), b"bytes").expect("write attachment");
@@ -4011,9 +3667,7 @@ mod tests {
             let uri = format!("/api/v1/vaults/{vault_id}/assets/diagram.png");
             async move {
                 app.oneshot(
-                    Request::builder()
-                        .uri(uri)
-                        .header("authorization", format!("Bearer {token}"))
+                    with_credential(Request::builder().uri(uri), token)
                         .body(Body::empty())
                         .expect("request"),
                 )
@@ -4034,61 +3688,24 @@ mod tests {
         );
 
         assert_eq!(
-            fetch("web-secret").await.status(),
+            fetch(TEST_COOKIE).await.status(),
             StatusCode::OK,
-            "the web token is not on the MCP quota"
+            "a sign-in is not on the MCP quota"
         );
-    }
-
-    #[tokio::test]
-    async fn asset_route_stays_open_with_no_web_token_even_once_mcp_is_enabled() {
-        // Enabling MCP in Settings must not start demanding a credential the
-        // browser has never had: a deployment with no web token configured
-        // served assets openly before, and still does.
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            None,
-            Some("mcp-secret".to_string()),
-            false,
-        );
-        let vault_root = tmp.path().join("assets-open");
-        let vault_id = create_vault_with_files_using_token(
-            &app,
-            "Assets",
-            &vault_root,
-            &[("Home.md", "# Home\n")],
-            0,
-            None,
-        )
-        .await;
-        std::fs::write(vault_root.join("diagram.png"), b"bytes").expect("write attachment");
-
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri(format!("/api/v1/vaults/{vault_id}/assets/diagram.png"))
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn asset_route_stops_accepting_the_mcp_token_the_moment_mcp_is_disabled() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let vault_root = tmp.path().join("assets-revocation");
-        let vault_id = create_vault_with_files_using_token(
+        let vault_id = create_vault_with_files_as(
             &app,
             "Assets",
             &vault_root,
             &[("Home.md", "# Home\n")],
             0,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
         std::fs::write(vault_root.join("diagram.png"), b"bytes").expect("write attachment");
@@ -4249,13 +3866,13 @@ mod tests {
         revision: u64,
     ) -> (String, std::path::PathBuf) {
         let vault_root = tmp.path().join(name);
-        let vault_id = create_vault_with_files_using_token(
+        let vault_id = create_vault_with_files_as(
             app,
             name,
             &vault_root,
             &[("Home.md", "# Home\n")],
             revision,
-            Some("web-secret"),
+            Some(TEST_COOKIE),
         )
         .await;
         (vault_id, vault_root)
@@ -4269,11 +3886,8 @@ mod tests {
     async fn a_download_link_from_get_attachment_alone_fetches_the_file_byte_for_byte() {
         // The #310 failure: a 1.5 MB manual in the Vault that an agent holding
         // no token and no server address could not get out.
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Manuals", 0).await;
         let manual: Vec<u8> = (0..1_514_342_u32)
             .map(|index| (index.wrapping_mul(2_654_435_761) >> 24) as u8)
@@ -4313,11 +3927,8 @@ mod tests {
     /// form that repeats the original spelling still names the link's target.
     #[tokio::test]
     async fn a_dot_slash_path_mints_links_a_client_can_redeem() {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Dotted", 0).await;
         std::fs::create_dir_all(vault_root.join("Media")).expect("dir");
         std::fs::write(vault_root.join("Media/a shot.png"), b"png bytes").expect("png");
@@ -4367,11 +3978,8 @@ mod tests {
     /// as the proxy would after stripping TLS.
     #[tokio::test]
     async fn links_minted_behind_a_proxy_use_its_forwarded_origin_and_still_redeem() {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Proxied", 0).await;
         std::fs::write(vault_root.join("manual.pdf"), b"%PDF-1.7 bytes").expect("pdf");
 
@@ -4462,11 +4070,8 @@ mod tests {
     /// A configured public address wins over anything a proxy forwards.
     #[tokio::test]
     async fn the_public_address_wins_over_forwarded_headers() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Pinned", 0).await;
         std::fs::write(vault_root.join("clip.png"), b"png").expect("png");
         state
@@ -4499,11 +4104,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_download_link_is_refused_for_any_other_path_or_vault_and_once_revoked() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "First", 0).await;
         let (other_id, other_root) = transfer_vault(&app, &tmp, "Second", 1).await;
         std::fs::write(vault_root.join("a.png"), b"a").expect("a");
@@ -4563,11 +4165,8 @@ mod tests {
     async fn a_download_link_keeps_the_mcp_byte_ceiling_and_spends_the_tool_quota() {
         // A cheaper transport, not a larger allowance: the same ceiling and
         // the same budget as an MCP-admitted read of the asset route.
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         state
             .runtime_config
             .save([(
@@ -4625,11 +4224,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_download_link_reaches_nothing_get_attachment_would_refuse() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            false,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), false);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Contained", 0).await;
         std::fs::write(tmp.path().join("outside.png"), b"secret").expect("outside");
         std::fs::create_dir_all(vault_root.join(".obsidian")).expect("config dir");
@@ -4678,11 +4274,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_link_from_create_upload_link_alone_writes_its_target_once() {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Uploads", 0).await;
         // At the size limit exactly (10 MiB by default).
         let payload = vec![7_u8; crate::mcp::config::DEFAULT_MAX_ATTACHMENT_BYTES as usize];
@@ -4724,11 +4317,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_link_is_refused_for_another_target_and_while_writes_are_off() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Targets", 0).await;
         let mint = |target: &str| {
             state
@@ -4828,11 +4418,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_existing_target_is_refused_when_minted_and_again_when_redeemed() {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Existing", 0).await;
         std::fs::write(vault_root.join("taken.png"), b"old").expect("taken");
         let create = |target: &'static str, overwrite: bool| {
@@ -4906,11 +4493,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_link_keeps_the_attachment_size_limit() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         state
             .runtime_config
             .save([(
@@ -4941,7 +4525,7 @@ mod tests {
     /// ADR-49: a write through the web API is recorded with the `web` origin.
     #[tokio::test]
     async fn a_write_through_the_web_api_has_the_web_origin() {
-        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, state) = app_for_tests_with_state();
         let vault_id =
             create_vault_with_files(&app, "Notes", &tmp.path().join("notes"), &[], 0).await;
         let created = app
@@ -4975,11 +4559,8 @@ mod tests {
     /// for the link, exactly as if that client had written over MCP.
     #[tokio::test]
     async fn an_upload_through_a_link_has_the_origin_of_the_client_that_asked_for_it() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Origin", 0).await;
         let ledger = state
             .vaults
@@ -5011,11 +4592,8 @@ mod tests {
     /// adds no line, as on every other write tool.
     #[tokio::test]
     async fn an_upload_through_a_link_writes_under_the_summary_it_was_minted_with() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Summaries", 0).await;
         let ledger = state
             .vaults
@@ -5129,11 +4707,8 @@ mod tests {
     #[tokio::test]
     async fn a_note_upload_link_imports_a_markdown_file_whole() {
         // The #303 failure: a 599-line file that arrived 594 lines long.
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Imports", 0).await;
         let report: String = (1..=599)
             .map(|line| format!("- gap item {line}\n"))
@@ -5189,11 +4764,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_note_upload_refuses_what_create_note_refuses_and_writes_nothing() {
-        let (app, tmp, state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Refusals", 0).await;
 
         for (target, bytes) in [
@@ -5234,11 +4806,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_creating_note_link_never_replaces_a_note() {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Creating", 0).await;
 
         let refused = mint_upload_link(&app, &vault_id, "Home.md", false, None).await;
@@ -5261,11 +4830,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_replacing_note_link_writes_only_under_the_current_hash() {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Replacing", 0).await;
         let home = vault_root.join("Home.md");
         let current = crate::cache::parse::content_hash("# Home\n");
@@ -5319,11 +4885,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_replacing_note_link_with_a_changed_hash_or_rule_is_invalid() {
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from("web-secret")),
-            Some("mcp-secret".to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some("mcp-secret".to_string()), true);
         let (vault_id, vault_root) = transfer_vault(&app, &tmp, "Tamper", 0).await;
         let current = crate::cache::parse::content_hash("# Home\n");
         let url =
@@ -5386,16 +4949,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mcp_token_candidate_is_not_persisted_and_reveal_requires_equal_capability() {
-        let (app, _tmp, state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
+    async fn an_mcp_token_candidate_is_not_persisted() {
+        let (app, _tmp, state) = gated_app_for_tests();
 
         let candidate = app
-            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/api/settings/mcp-token/generate")
                     .method("POST")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -5416,68 +4978,6 @@ mod tests {
                 .value,
             ""
         );
-
-        let saved = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/settings")
-                    .method("PATCH")
-                    .header("authorization", "Bearer web-secret")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"updates":{"HATCHDOOR_MCP_ENABLED":"true","HATCHDOOR_MCP_BEARER_TOKEN":"web-secret"}}"#,
-                    ))
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(saved.status(), StatusCode::OK);
-
-        let reveal = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/settings/mcp-token/reveal")
-                    .method("POST")
-                    .header("authorization", "Bearer web-secret")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(reveal.status(), StatusCode::OK);
-        assert_eq!(reveal.headers()["cache-control"], "no-store");
-
-        let rotated = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/api/settings")
-                    .method("PATCH")
-                    .header("authorization", "Bearer web-secret")
-                    .header("content-type", "application/json")
-                    .body(Body::from(
-                        r#"{"updates":{"HATCHDOOR_MCP_BEARER_TOKEN":"mcp-secret"}}"#,
-                    ))
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(rotated.status(), StatusCode::OK);
-
-        let hidden = app
-            .oneshot(
-                Request::builder()
-                    .uri("/api/settings/mcp-token/reveal")
-                    .method("POST")
-                    .header("authorization", "Bearer web-secret")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
     }
 
     /// Perform the legacy initialize handshake against the real `/mcp`
@@ -5533,7 +5033,7 @@ mod tests {
                 ),
             ])
             .expect("configure write-enabled MCP");
-        let app = build_router(state, None);
+        let app = signed_in(build_router(state));
         let session_id = initialize_mcp_session(&app, "mcp-secret").await;
         let body = format!(
             r#"{{"jsonrpc":"2.0","id":1,"method":"ping","params":{{"padding":"{}"}}}}"#,
@@ -5575,7 +5075,7 @@ mod tests {
                 ),
             ])
             .expect("configure read-only MCP");
-        let app = build_router(state, None);
+        let app = signed_in(build_router(state));
         let body = vec![b' '; crate::mcp::config::MAX_ORDINARY_MCP_REQUEST_BYTES as usize + 1];
         let response = app
             .oneshot(
@@ -5623,26 +5123,22 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
-    /// ADR-38: the public manual routes answer without a token on an
-    /// instance that has one, and serve the bundled manual and nothing else:
-    /// no Vault name or path, no setting, no token.
+    /// ADR-38: the public manual routes answer without a sign-in, and serve
+    /// the bundled manual and nothing else:
+    /// no Vault name or path, no setting, no credential.
     #[tokio::test]
     async fn public_manual_routes_answer_without_a_token_and_reveal_nothing_of_the_instance() {
-        let web_token = "docs-route-web-token";
         let mcp_token = "docs-route-mcp-token";
-        let (app, tmp, _state) = app_for_tests_with_web_and_mcp_auth_and_write_mode(
-            Some(Arc::from(web_token)),
-            Some(mcp_token.to_string()),
-            true,
-        );
+        let (app, tmp, _state) =
+            app_for_tests_with_mcp_auth_and_write_mode(Some(mcp_token.to_string()), true);
         let vault_root = tmp.path().join("zanzibar-private-notes");
-        create_vault_with_files_using_token(
+        create_vault_with_files_as(
             &app,
             "Zanzibar Private Notes",
             &vault_root,
             &[("Qwyzzle.md", "# Qwyzzle\n\nThe git launch plan.\n")],
             0,
-            Some(web_token),
+            Some(TEST_COOKIE),
         )
         .await;
 
@@ -5650,7 +5146,6 @@ mod tests {
             "Zanzibar".to_string(),
             vault_root.to_string_lossy().into_owned(),
             tmp.path().to_string_lossy().into_owned(),
-            web_token.to_string(),
             mcp_token.to_string(),
             "Qwyzzle".to_string(),
         ];
@@ -5683,7 +5178,7 @@ mod tests {
             }
         }
 
-        // The Vault routes beside them still want the token.
+        // The Vault routes beside them still want a sign-in.
         let response = app
             .clone()
             .oneshot(
@@ -5699,26 +5194,24 @@ mod tests {
 
     #[tokio::test]
     async fn public_manual_routes_answer_in_demo_mode() {
-        for web_token in [None, Some(Arc::from("demo-web-token"))] {
-            let (app, _tmp, _state) = app_for_tests_with_web_auth_and_demo_mode(web_token, true);
-            for uri in [
-                "/llms.txt",
-                "/docs/index.md",
-                "/docs/deploy.md",
-                "/docs/search?q=git",
-            ] {
-                let response = app
-                    .clone()
-                    .oneshot(
-                        Request::builder()
-                            .uri(uri)
-                            .body(Body::empty())
-                            .expect("request"),
-                    )
-                    .await
-                    .expect("response");
-                assert_eq!(response.status(), StatusCode::OK, "{uri}");
-            }
+        let (app, _tmp, _state) = demo_app_for_tests();
+        for uri in [
+            "/llms.txt",
+            "/docs/index.md",
+            "/docs/deploy.md",
+            "/docs/search?q=git",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
         }
     }
 
@@ -5793,7 +5286,7 @@ mod tests {
     }
 
     async fn demo_analytics_answer(state: AppState) -> Response {
-        build_router(state, None)
+        signed_in(build_router(state))
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/demo/analytics")
@@ -5808,7 +5301,7 @@ mod tests {
     /// every page load, and the policy every response carries is unchanged.
     #[tokio::test]
     async fn a_counting_demo_names_its_umami_script_to_the_app() {
-        let (_app, _tmp, mut state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (_app, _tmp, mut state) = demo_app_for_tests();
         state.demo_analytics = Some(crate::config::DemoAnalytics {
             script: "https://counter.example.com/script.js".to_string(),
             website_id: "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b".to_string(),
@@ -5833,7 +5326,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_demo_without_a_counter_says_so() {
-        let (_app, _tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (_app, _tmp, state) = demo_app_for_tests();
         let response = demo_analytics_answer(state).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
@@ -5846,7 +5339,7 @@ mod tests {
     /// somehow on the state, and the policy is the one every response carries.
     #[tokio::test]
     async fn outside_demo_mode_there_is_no_analytics_address() {
-        let (_app, _tmp, mut state) = app_for_tests_with_web_auth(None);
+        let (_app, _tmp, mut state) = app_for_tests_with_state();
         state.demo_analytics = Some(crate::config::DemoAnalytics {
             script: "https://counter.example.com/script.js".to_string(),
             website_id: "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b".to_string(),
@@ -5895,7 +5388,7 @@ mod tests {
             .startup
             .runtime()
             .set_unavailable("vault_unreadable", "Vault could not be read.");
-        let app = build_router(state, None);
+        let app = signed_in(build_router(state));
 
         for path in ["/health", "/api/startup-status"] {
             let response = app
@@ -5970,7 +5463,7 @@ mod tests {
         // the gate, but the registry still requires
         // `repository_path` to be a real Git working checkout to accept an
         // `existing_git` source at all.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let repository_path = tmp.path().join("pull-only-repo");
         std::fs::create_dir_all(&repository_path).expect("create repo directory");
         git2::Repository::init(&repository_path).expect("init git repo");
@@ -6065,7 +5558,7 @@ mod tests {
                 tokens_total: 20_000,
                 elapsed_seconds: 20,
             });
-        let app = build_router(state, None);
+        let app = signed_in(build_router(state));
 
         for path in ["/health", "/api/startup-status"] {
             let response = app
@@ -6107,7 +5600,7 @@ mod tests {
                 tokens_total: 20_000,
                 elapsed_seconds: 20,
             });
-        let response = build_router(state, None)
+        let response = signed_in(build_router(state))
             .oneshot(
                 Request::builder()
                     .uri("/api/startup-status")
@@ -6134,7 +5627,7 @@ mod tests {
     async fn ready_endpoint_changes_only_after_startup_completes() {
         let (_app, _tmp, state) = app_for_tests_with_state();
         state.startup.set_scanning();
-        let app = build_router(state.clone(), None);
+        let app = signed_in(build_router(state.clone()));
         let before = app
             .clone()
             .oneshot(
@@ -6164,7 +5657,7 @@ mod tests {
     async fn ready_probe_answered_not_ready_logs_no_error_or_warning() {
         let (_app, _tmp, state) = app_for_tests_with_state();
         state.startup.set_scanning();
-        let app = build_router(state, None);
+        let app = signed_in(build_router(state));
         let logs = CapturedLogs::default();
         let response = {
             // Debug, so the capture also holds the line every answered request
@@ -6202,7 +5695,7 @@ mod tests {
     async fn ready_probe_exemption_leaves_other_server_errors_logged_as_errors() {
         // The same status the readiness probe answers with, from a route that
         // is not the probe: a Vault whose directory has gone missing.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("materializing");
         let vault_id = create_vault_with_files(&app, "Materializing", &vault_root, &[], 0).await;
         std::fs::remove_dir_all(&vault_root).expect("remove vault directory");
@@ -6230,7 +5723,7 @@ mod tests {
     }
 
     async fn ready_status(state: &AppState) -> StatusCode {
-        build_router(state.clone(), None)
+        signed_in(build_router(state.clone()))
             .oneshot(
                 Request::builder()
                     .uri("/ready")
@@ -6243,7 +5736,7 @@ mod tests {
     }
 
     async fn startup_state(state: &AppState) -> String {
-        let response = build_router(state.clone(), None)
+        let response = signed_in(build_router(state.clone()))
             .oneshot(
                 Request::builder()
                     .uri("/api/startup-status")
@@ -6342,7 +5835,8 @@ mod tests {
     /// out of it: `/ready` stays 200 while that Vault indexes (#453, #326).
     #[tokio::test]
     async fn ready_endpoint_stays_ready_when_the_first_vault_is_added() {
-        let (app, tmp, state, mut worker) = app_for_tests_with_worker(None, false);
+        let (app, tmp, state, mut worker) = app_for_tests_with_worker(false);
+        let app = signed_in(app);
         state.startup.set_downloading("search model", None, None);
         finish_model_setup(&state);
         assert_eq!(ready_status(&state).await, StatusCode::OK);
@@ -6423,7 +5917,7 @@ mod tests {
                 settled: false,
             }],
         );
-        let readiness = build_router(state, None)
+        let readiness = signed_in(build_router(state))
             .oneshot(
                 Request::builder()
                     .uri("/ready")
@@ -6437,7 +5931,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_resolve_batch_marks_archived_notes() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("archiving");
         let vault_id = create_vault_with_files(
             &app,
@@ -6485,7 +5979,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_resolve_batch_resolves_obsidian_style_asset_targets() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("obsidian");
         let vault_id = create_vault_with_files(
             &app,
@@ -6537,7 +6031,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_resolve_batch_resolves_markdown_note_links_by_path() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("markdown");
         let vault_id = create_vault_with_files(
             &app,
@@ -6592,7 +6086,7 @@ mod tests {
         // shared `json_rejection_response` from `vaults.rs`, which used to
         // flatten every JSON rejection to 400, losing a length-limit
         // rejection's real 413.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id =
             create_vault_with_files(&app, "Notes", &tmp.path().join("notes"), &[], 0).await;
         let big_targets: Vec<String> = std::iter::repeat_n("x".repeat(64), 60_000).collect();
@@ -6612,8 +6106,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn web_token_guards_api_routes_but_not_health_or_spa() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("secret-token")));
+    async fn a_sign_in_guards_api_routes_but_not_health_or_spa() {
+        let (app, _tmp, _state) = gated_app_for_tests();
         let guarded_route = "/api/v1/vaults/00000000-0000-4000-8000-000000000000/notes/home";
 
         let no_token = app
@@ -6642,15 +6136,15 @@ mod tests {
             .expect("response");
         assert_eq!(model_setup_without_token.status(), StatusCode::UNAUTHORIZED);
 
-        // Authorized but the Vault does not exist: proves the token gate was
-        // satisfied rather than short-circuiting before the handler ran.
+        // Authorized but the Vault does not exist: proves the sign-in was
+        // accepted rather than short-circuiting before the handler ran.
         let with_header = app
             .clone()
             .oneshot(
                 Request::builder()
                     .uri(guarded_route)
                     .method("GET")
-                    .header("authorization", "Bearer secret-token")
+                    .header("cookie", TEST_COOKIE)
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -6662,14 +6156,13 @@ mod tests {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("{guarded_route}?access_token=secret-token"))
+                    .uri(format!("{guarded_route}?access_token=test-sign-in"))
                     .method("GET")
                     .body(Body::empty())
                     .expect("request"),
             )
             .await
             .expect("response");
-        // #703: an ordinary JSON read takes the header only.
         assert_eq!(with_query.status(), StatusCode::UNAUTHORIZED);
 
         let health = app
@@ -6698,70 +6191,43 @@ mod tests {
         assert_ne!(root.status(), StatusCode::UNAUTHORIZED);
     }
 
-    /// #703: the web token rides in `?access_token=` only on the routes the
-    /// browser reaches without a header (`QUERY_TOKEN_ROUTES`); everywhere else
-    /// a query-only token gets `401`, and the header works on every route.
+    /// ADR-58: no address carries a credential any more, not on the routes the
+    /// browser reaches without a header either, and the shared token of 2.x
+    /// opens nothing.
     #[tokio::test]
-    async fn the_query_token_works_on_the_header_less_routes_only() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("secret-token")));
+    async fn no_route_takes_a_credential_from_the_address_or_the_old_token() {
+        let (app, _tmp, _state) = gated_app_for_tests();
         let vault = "00000000-0000-4000-8000-000000000000";
-        let send = |method: &'static str, uri: String, header: bool| {
-            let app = app.clone();
-            async move {
-                let mut request = Request::builder().method(method).uri(uri);
-                if header {
-                    request = request.header("authorization", "Bearer secret-token");
-                }
-                app.oneshot(request.body(Body::empty()).expect("request"))
-                    .await
-                    .expect("response")
-                    .status()
-            }
-        };
-
-        let allowed = [
-            format!("/api/v1/vaults/{vault}/assets/diagram.png"),
-            format!("/api/v1/vaults/{vault}/notes/home/download"),
-            "/api/v1/vaults/events".to_string(),
-        ];
-        let refused = [
-            ("POST", format!("/api/v1/vaults/{vault}/notes")),
-            ("PUT", format!("/api/v1/vaults/{vault}/notes/home")),
-            ("POST", "/api/settings/web-token/reveal".to_string()),
+        for (method, uri) in [
+            ("GET", format!("/api/v1/vaults/{vault}/assets/diagram.png")),
+            ("GET", format!("/api/v1/vaults/{vault}/notes/home/download")),
+            ("GET", "/api/v1/vaults/events".to_string()),
             ("GET", format!("/api/v1/vaults/{vault}/notes/home")),
+            ("PUT", format!("/api/v1/vaults/{vault}/notes/home")),
             ("GET", "/api/settings".to_string()),
-        ];
-
-        for uri in &allowed {
-            let status = send("GET", format!("{uri}?access_token=secret-token"), false).await;
-            assert_ne!(status, StatusCode::UNAUTHORIZED, "query token on GET {uri}");
-            // The token is still checked there.
-            let wrong = send("GET", format!("{uri}?access_token=wrong"), false).await;
-            assert_eq!(
-                wrong,
-                StatusCode::UNAUTHORIZED,
-                "wrong query token on GET {uri}"
-            );
-        }
-        for (method, uri) in &refused {
-            let status = send(method, format!("{uri}?access_token=secret-token"), false).await;
-            assert_eq!(
-                status,
-                StatusCode::UNAUTHORIZED,
-                "query token on {method} {uri}"
-            );
-        }
-        for (method, uri) in allowed
-            .iter()
-            .map(|uri| ("GET", uri.clone()))
-            .chain(refused.iter().cloned())
-        {
-            let status = send(method, uri.clone(), true).await;
-            assert_ne!(
-                status,
-                StatusCode::UNAUTHORIZED,
-                "header token on {method} {uri}"
-            );
+        ] {
+            let send = |uri: String, cookie: Option<&'static str>, bearer: Option<&'static str>| {
+                let mut request = Request::builder().method(method).uri(uri);
+                if let Some(cookie) = cookie {
+                    request = request.header("cookie", cookie);
+                }
+                if let Some(bearer) = bearer {
+                    request = request.header("authorization", format!("Bearer {bearer}"));
+                }
+                let app = app.clone();
+                async move {
+                    app.oneshot(request.body(Body::empty()).expect("request"))
+                        .await
+                        .expect("response")
+                        .status()
+                }
+            };
+            let in_address = send(format!("{uri}?access_token=test-sign-in"), None, None).await;
+            assert_eq!(in_address, StatusCode::UNAUTHORIZED, "address: {uri}");
+            let in_header = send(uri.clone(), None, Some("test-sign-in")).await;
+            assert_eq!(in_header, StatusCode::UNAUTHORIZED, "header: {uri}");
+            let in_cookie = send(uri.clone(), Some(TEST_COOKIE), None).await;
+            assert_ne!(in_cookie, StatusCode::UNAUTHORIZED, "cookie: {uri}");
         }
     }
 
@@ -6790,8 +6256,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn settings_routes_require_web_auth_and_are_absent_in_demo_mode() {
-        let (protected, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
+    async fn settings_routes_require_a_sign_in_and_are_absent_in_demo_mode() {
+        let (protected, _tmp, _state) = gated_app_for_tests();
         let unauthenticated = protected
             .clone()
             .oneshot(
@@ -6808,7 +6274,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/settings")
-                    .header("authorization", "Bearer web-secret")
+                    .header("cookie", TEST_COOKIE)
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -6826,7 +6292,7 @@ mod tests {
                 .oneshot(
                     Request::builder()
                         .uri(path)
-                        .header("authorization", "Bearer web-secret")
+                        .header("cookie", TEST_COOKIE)
                         .body(Body::empty())
                         .expect("request"),
                 )
@@ -6849,7 +6315,7 @@ mod tests {
         assert_eq!(startup_status.status(), StatusCode::OK);
         assert_eq!(startup_status.headers()["cache-control"], "no-store");
 
-        let (demo, _tmp, _) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (demo, _tmp, _) = demo_app_for_tests();
         for path in [
             "/api/settings",
             "/api/index-status",
@@ -6880,7 +6346,8 @@ mod tests {
     /// proven in `handlers::settings::tests`.
     #[tokio::test]
     async fn reindex_settings_require_confirmation_and_persist_over_the_collection_lane() {
-        let (app, tmp, state, mut worker) = app_for_tests_with_worker(None, false);
+        let (app, tmp, state, mut worker) = app_for_tests_with_worker(false);
+        let app = signed_in(app);
         let vault_id = create_vault_with_files(
             &app,
             "Reindexed",
@@ -6963,7 +6430,8 @@ mod tests {
     /// reindex is queued, and no repository is created.
     #[tokio::test]
     async fn saving_a_retired_setting_is_refused_and_stores_nothing() {
-        let (app, tmp, state, mut worker) = app_for_tests_with_worker(None, false);
+        let (app, tmp, state, mut worker) = app_for_tests_with_worker(false);
+        let app = signed_in(app);
         let vault_root = tmp.path().join("retired");
         let vault_id =
             create_vault_with_files(&app, "Retired", &vault_root, &[("Home.md", "# Home\n")], 0)
@@ -7026,7 +6494,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_write_capabilities_route_reports_enabled() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id =
             create_vault_with_files(&app, "Writable", &tmp.path().join("writable"), &[], 0).await;
         let response = app
@@ -7052,22 +6520,9 @@ mod tests {
             payload["atomic_compare_and_swap"], true,
             "an ordinary filesystem commits a save in one step (#345)"
         );
-        assert!(
-            payload["warnings"]
-                .as_array()
-                .expect("warnings")
-                .iter()
-                .any(|warning| warning.as_str().unwrap_or("").contains("unauthenticated"))
-        );
-        assert!(
-            payload["warnings"]
-                .as_array()
-                .expect("warnings")
-                .iter()
-                .all(|warning| !warning
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("cannot swap two files")),
+        assert_eq!(
+            payload["warnings"],
+            serde_json::json!([]),
             "and says nothing about a weakness it does not have"
         );
     }
@@ -7077,7 +6532,7 @@ mod tests {
     /// the sentence, are part of the contract (#345).
     #[tokio::test]
     async fn vault_scoped_write_capabilities_route_reports_a_degraded_filesystem() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("degraded");
         let vault_id = create_vault_with_files(&app, "Degraded", &vault_root, &[], 0).await;
         crate::rename_flags::force_unsupported_for_tests(&vault_root);
@@ -7100,9 +6555,9 @@ mod tests {
             "the Vault is still writable, just not atomically"
         );
         assert_eq!(payload["atomic_compare_and_swap"], false);
-        assert_eq!(payload["atomic_swap_warning_index"], 1);
+        assert_eq!(payload["atomic_swap_warning_index"], 0);
         assert!(
-            payload["warnings"][1]
+            payload["warnings"][0]
                 .as_str()
                 .unwrap_or("")
                 .contains("cannot swap two files in one step")
@@ -7110,15 +6565,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vault_scoped_write_capabilities_requires_web_token() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("secret-token")));
-        let vault_id = create_vault_with_files_using_token(
+    async fn vault_scoped_write_capabilities_requires_a_sign_in() {
+        let (app, tmp, _state) = gated_app_for_tests();
+        let vault_id = create_vault_with_files_as(
             &app,
             "Writable",
             &tmp.path().join("writable"),
             &[],
             0,
-            Some("secret-token"),
+            Some(TEST_COOKIE),
         )
         .await;
 
@@ -7141,7 +6596,7 @@ mod tests {
                 Request::builder()
                     .uri(format!("/api/v1/vaults/{vault_id}/write-capabilities"))
                     .method("GET")
-                    .header("authorization", "Bearer secret-token")
+                    .header("cookie", TEST_COOKIE)
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -7156,7 +6611,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_mode_hides_model_selection_endpoints() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, _tmp, _state) = demo_app_for_tests();
         let response = app
             .oneshot(
                 Request::builder()
@@ -7172,7 +6627,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_write_capabilities_reports_disabled_for_read_only_vault() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("read-only");
         let vault_id = create_vault_with_files(&app, "ReadOnly", &vault_root, &[], 0).await;
         let original_permissions = std::fs::metadata(&vault_root)
@@ -7229,7 +6684,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_uploads_attachment_into_vault() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("attachments");
         let vault_id = create_vault_with_files(&app, "Attachments", &vault_root, &[], 0).await;
         let boundary = "hatchdoor-test-boundary";
@@ -7282,7 +6737,7 @@ mod tests {
         // within that, but exceeds axum's built-in 2 MB body limit — without an
         // explicit DefaultBodyLimit the framework rejects it before the handler
         // (and its real size check) ever runs.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("big-attachments");
         let vault_id = create_vault_with_files(&app, "BigAttachments", &vault_root, &[], 0).await;
         let boundary = "hatchdoor-test-boundary";
@@ -7359,7 +6814,7 @@ mod tests {
     async fn vault_scoped_note_read_carries_frontmatter_metadata() {
         // The mapping proof that the HTTP read serialises the metadata the
         // read core fills (#521); the three cases are asserted at the core.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id = create_vault_with_files(
             &app,
             "Notes",
@@ -7414,7 +6869,7 @@ mod tests {
         // The mapping proof for `write_conflict`, which every hash-checked
         // route shares; the concurrency rule itself is asserted at the
         // mutation core (`vault_mutation.rs`).
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id = create_vault_with_files(
             &app,
             "Notes",
@@ -7479,7 +6934,7 @@ mod tests {
         // #627: the wire proof for `expected_relative_path`. `a/Plan` sorts
         // first, so it holds `plan`; a write meant for `z/Plan` sent to that
         // slug is refused rather than landing in `a/Plan`.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let notes = tmp.path().join("notes");
         let vault_id = create_vault_with_files(
             &app,
@@ -7546,7 +7001,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_update_note_rejects_payload_missing_expected_hash() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id = create_vault_with_files(
             &app,
             "Notes",
@@ -7579,7 +7034,7 @@ mod tests {
         // A JSON write body over axum's 2 MB limit is a length-limit rejection
         // (413), not a malformed-body one (400). write_payload must preserve the
         // rejection's real status for clients/proxies that key off status codes.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id =
             create_vault_with_files(&app, "Notes", &tmp.path().join("notes"), &[], 0).await;
         let big = "x".repeat(3 * 1024 * 1024);
@@ -7604,7 +7059,7 @@ mod tests {
         // create/edit-Vault and resolve-batch, used to flatten every JSON
         // rejection to 400, losing a length-limit rejection's real 413 —
         // unlike note-mutation routes' own `write_payload`, proven above.
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, _state) = app_for_tests_with_state();
         let big = "x".repeat(3 * 1024 * 1024);
         let body = serde_json::json!({
             "expected_registry_revision": 0,
@@ -7634,7 +7089,7 @@ mod tests {
         // core's interface (`vault_mutation.rs`), for every primitive. This
         // is the route's mapping proof: `noise_excluded_write` reaches the
         // client as a `400` with its code intact, and nothing was written.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("noise-archive");
         std::fs::create_dir_all(&vault_root).expect("create vault directory");
         std::fs::write(vault_root.join("Home.md"), "# Home\n").expect("write note");
@@ -7689,7 +7144,7 @@ mod tests {
     async fn a_rename_a_non_utf8_backlink_cannot_follow_is_refused_with_its_own_code() {
         // #360: the refusal reaches an HTTP caller as a 409 under its own
         // code, naming the note, rather than as a sanitized internal error.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let root = tmp.path().join("latin1");
         std::fs::create_dir_all(&root).expect("vault directory");
         std::fs::write(root.join("Latin1.md"), b"[[Target]] caf\xe9").expect("latin-1 note");
@@ -7732,7 +7187,7 @@ mod tests {
         // What each mutation does to the Vault is asserted at the mutation
         // core (`vault_mutation.rs`); what this proves is that each route
         // reaches it and shapes its outcome into the documented body.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id =
             create_vault_with_files(&app, "Lifecycle", &tmp.path().join("lifecycle"), &[], 0).await;
 
@@ -7890,7 +7345,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_undo_delete_restores_a_deleted_note_and_says_when_it_cannot() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("undo");
         let vault_id = create_vault_with_files(
             &app,
@@ -7975,7 +7430,7 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_unscoped_api_routes_are_absent() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, _state) = app_for_tests_with_state();
         let get_routes = [
             "/api/tree",
             "/api/vault-events",
@@ -8107,7 +7562,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_discovery_is_reachable_at_zero_vaults() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, _state) = app_for_tests_with_state();
 
         let response = app
             .oneshot(
@@ -8128,8 +7583,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vaults_v1_requires_web_token_when_configured() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("secret")));
+    async fn vaults_v1_requires_a_sign_in() {
+        let (app, _tmp, _state) = gated_app_for_tests();
 
         let unauthorized = app
             .clone()
@@ -8148,7 +7603,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/vaults")
-                    .header("authorization", "Bearer secret")
+                    .header("cookie", TEST_COOKIE)
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -8176,7 +7631,7 @@ mod tests {
         // collection event stream) must stay reachable with no token at all
         // — unlike the old #101-era posture where this entire group was
         // absent (404) in demo mode.
-        let (app, _tmp, _state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, _tmp, _state) = demo_app_for_tests();
 
         let discovery = app
             .clone()
@@ -8212,7 +7667,7 @@ mod tests {
         // the same way — must refuse before touching the registry rather
         // than being absent, so a demo client gets a clear structured reason
         // rather than the ambiguity of a 404.
-        let (app, _tmp, _state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, _tmp, _state) = demo_app_for_tests();
         let vault_id = "00000000-0000-4000-8000-000000000000";
 
         let create = app
@@ -8273,7 +7728,7 @@ mod tests {
         // /api/v1/vaults`) is publicly browsable end-to-end — listed by
         // discovery, exact-readable by content — while its content mutations
         // still refuse with `demo_read_only`.
-        let (app, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, tmp, state) = demo_app_for_tests();
         let vault_path = tmp.path().join("demo-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
         std::fs::write(vault_path.join("Home.md"), "# Home\n\ndemo content\n").expect("write note");
@@ -8423,7 +7878,7 @@ mod tests {
         // absolute path, no exclusion list, no archive folder, no commit
         // author, no runtime error text (whose messages embed paths), and no
         // disabled definition. Everything a visitor browses with stays.
-        let (app, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, tmp, state) = demo_app_for_tests();
         let published_root = tmp.path().join("published-vault");
         let withheld_root = tmp.path().join("withheld-vault");
         for root in [&published_root, &withheld_root] {
@@ -8515,8 +7970,7 @@ mod tests {
         // The authenticated projection is unchanged: an ordinary instance still
         // states the source its Settings page edits, and still lists a disabled
         // definition.
-        let (ordinary_app, ordinary_tmp, ordinary_state) =
-            app_for_tests_with_web_auth_and_demo_mode(None, false);
+        let (ordinary_app, ordinary_tmp, ordinary_state) = app_for_tests_with_state();
         let ordinary_root = ordinary_tmp.path().join("ordinary-vault");
         let disabled_root = ordinary_tmp.path().join("disabled-vault");
         for root in [&ordinary_root, &disabled_root] {
@@ -8566,7 +8020,7 @@ mod tests {
         // toggle, so a demoted Note is not reachable by fetch, links, resolve,
         // download, or any layer selector, and its existence cannot be
         // inferred from the tree, graph, recent list, or statistics.
-        let (app, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, tmp, state) = demo_app_for_tests();
         let vault_root = tmp.path().join("layered-vault");
         std::fs::create_dir_all(vault_root.join("sources")).expect("create layer directory");
         std::fs::write(
@@ -8669,7 +8123,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_mode_serves_only_assets_on_its_readable_surface() {
-        let (demo, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (demo, tmp, state) = demo_app_for_tests();
         let vault_root = tmp.path().join("layered-assets");
         std::fs::create_dir_all(vault_root.join("sources")).expect("create layer directory");
         std::fs::write(vault_root.join("Home.md"), "# Home\n\n![[visible.png]]\n")
@@ -8709,7 +8163,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_mode_asset_surface_excludes_noise_and_honours_nested_layer_markers() {
-        let (demo, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (demo, tmp, state) = demo_app_for_tests();
         let vault_root = tmp.path().join("complete-asset-surface");
         for directory in ["sources/nested", ".trash", "private"] {
             std::fs::create_dir_all(vault_root.join(directory)).expect("create asset directory");
@@ -8797,7 +8251,7 @@ mod tests {
     async fn demo_mode_note_download_bundles_only_assets_on_its_readable_surface() {
         // #342: the download route must refuse exactly what the asset route
         // refuses, so a demo zip never carries bytes `/assets/...` answers 404.
-        let (demo, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (demo, tmp, state) = demo_app_for_tests();
         let vault_root = tmp.path().join("download-surface");
         for directory in ["sources", "private"] {
             std::fs::create_dir_all(vault_root.join(directory)).expect("create asset directory");
@@ -8901,7 +8355,7 @@ mod tests {
 
     #[tokio::test]
     async fn ordinary_mode_note_download_still_bundles_assets_under_demoted_layers() {
-        let (app, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, false);
+        let (app, tmp, state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("ordinary-download");
         std::fs::create_dir_all(vault_root.join("sources")).expect("create layer directory");
         std::fs::write(
@@ -8932,7 +8386,7 @@ mod tests {
 
     #[tokio::test]
     async fn ordinary_mode_retains_access_to_assets_under_demoted_layers() {
-        let (app, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, false);
+        let (app, tmp, state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("ordinary-layered-assets");
         std::fs::create_dir_all(vault_root.join("sources")).expect("create layer directory");
         std::fs::create_dir_all(vault_root.join(".trash")).expect("create noise directory");
@@ -8967,7 +8421,7 @@ mod tests {
         // The other half of the #109 clamp: an authenticated operator's
         // instance keeps the established layer semantics, where demoting
         // removes a Note from the default *search* surface only.
-        let (app, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, false);
+        let (app, tmp, state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("layered-vault");
         std::fs::create_dir_all(vault_root.join("sources")).expect("create layer directory");
         std::fs::write(vault_root.join("Home.md"), "# Home\n\nbasalt weathering\n")
@@ -9014,15 +8468,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn demo_mode_with_web_token_configured_reads_stay_open_and_mutations_stay_403_not_401() {
-        // #109 finding 2: a `HATCHDOOR_WEB_BEARER_TOKEN` configured alongside
-        // demo mode must not turn public demo reads into `401`, and must not
-        // let the token gate intercept a mutation before
-        // `reject_demo_mutation` can answer with the required `403
-        // demo_read_only` — regardless of whether a request presents no
-        // token, the wrong token, or the configured one.
-        let (app, tmp, state) =
-            app_for_tests_with_web_auth_and_demo_mode(Some(Arc::from("secret")), true);
+    async fn demo_mode_reads_stay_open_and_mutations_stay_403_not_401() {
+        // #109 finding 2: people on file must not turn public demo reads into
+        // `401`, nor let the sign-in gate answer a mutation before
+        // `reject_demo_mutation` can, whether a request presents nothing, a
+        // wrong token or a sign-in.
+        let (app, tmp, state) = demo_app_for_tests();
         let vault_path = tmp.path().join("demo-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
         std::fs::write(vault_path.join("Home.md"), "# Home\n\ndemo content\n").expect("write note");
@@ -9077,15 +8528,15 @@ mod tests {
 
         // Content mutations: unauthenticated, wrong-token, and
         // correctly-authenticated requests must all still get the stable
-        // `403 demo_read_only` refusal, never a `401` from the token gate
+        // `403 demo_read_only` refusal, never a `401` from the sign-in gate
         // running ahead of it.
-        for token in [None, Some("wrong-token"), Some("secret")] {
+        for token in [None, Some("wrong-token"), Some(TEST_COOKIE)] {
             let mut builder = Request::builder()
                 .uri(format!("/api/v1/vaults/{vault_id}/notes/home"))
                 .method("PUT")
                 .header("content-type", "application/json");
             if let Some(token) = token {
-                builder = builder.header("authorization", format!("Bearer {token}"));
+                builder = with_credential(builder, token);
             }
             let response = app
                 .clone()
@@ -9144,7 +8595,7 @@ mod tests {
         // The attachment upload route follows the same rule as the other
         // content mutations above, including when it presents a wrong token.
         let vault_id = vault_id.to_string();
-        for token in [None, Some("wrong-token"), Some("secret")] {
+        for token in [None, Some("wrong-token"), Some(TEST_COOKIE)] {
             let response = app
                 .clone()
                 .oneshot(attachment_upload_request(
@@ -9165,7 +8616,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_create_lists_the_new_vault_with_optimistic_concurrency() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("second-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
 
@@ -9243,7 +8694,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_enable_disable_disconnect_lifecycle() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("lifecycle-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
         let created = app
@@ -9334,7 +8785,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_disable_waits_for_an_active_foreground_mutation() {
-        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("lifecycle-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
         let created = app
@@ -9385,7 +8836,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_edit_identity_change_requires_disabled_then_confirmation() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let first_path = tmp.path().join("identity-first");
         let second_path = tmp.path().join("identity-second");
         std::fs::create_dir_all(&first_path).expect("first vault directory");
@@ -9494,7 +8945,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_sync_and_retry_require_a_managed_git_source() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("local-only");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
         let created = app
@@ -9544,7 +8995,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_refresh_enqueues_one_enabled_vault_without_inline_indexing() {
-        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("refreshable");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
         std::fs::write(vault_path.join("Home.md"), "# Home\n").expect("write note");
@@ -9602,7 +9053,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_refresh_reports_capability_and_coordinator_unavailability() {
-        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, state) = app_for_tests_with_state();
         let unavailable_path = tmp.path().join("unavailable");
         std::fs::create_dir_all(&unavailable_path).expect("create vault directory");
         let unavailable_snapshot = state
@@ -9731,7 +9182,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_malformed_vault_id_is_a_structured_bad_request() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, _state) = app_for_tests_with_state();
         let response = app
             .oneshot(
                 Request::builder()
@@ -9748,7 +9199,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_enable_without_a_revision_query_is_a_structured_bad_request() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("no-query-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
         let created = app
@@ -9789,7 +9240,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_discovery_reports_registry_recovery_without_crashing() {
-        let (app, _tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, state) = app_for_tests_with_state();
         std::fs::create_dir_all(state.vault_registry.path().parent().unwrap())
             .expect("registry directory");
         std::fs::write(state.vault_registry.path(), b"not valid json").expect("corrupt registry");
@@ -9818,7 +9269,7 @@ mod tests {
         // so the recovery arm must carry the demo posture rather than
         // sending the browser back to guessing at exactly the moment it has
         // least to go on.
-        let (app, _tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, _tmp, state) = demo_app_for_tests();
         std::fs::create_dir_all(state.vault_registry.path().parent().unwrap())
             .expect("registry directory");
         std::fs::write(state.vault_registry.path(), b"not valid json").expect("corrupt registry");
@@ -9842,7 +9293,7 @@ mod tests {
     /// its field, and the confirmed Start with no Vaults route is gone.
     #[tokio::test]
     async fn vaults_v1_discovery_has_no_legacy_migration_recovery() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, _state) = app_for_tests_with_state();
 
         let response = app
             .clone()
@@ -9884,7 +9335,11 @@ mod tests {
         // of how many Vaults the collection holds, on both an ordinary
         // instance and a demo one.
         for demo_mode in [false, true] {
-            let (app, tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, demo_mode);
+            let (app, tmp, state) = if demo_mode {
+                demo_app_for_tests()
+            } else {
+                app_for_tests_with_state()
+            };
             let mut expected_revision = 0;
             for name in ["Alpha", "Beta"] {
                 let vault_path = tmp.path().join(name);
@@ -9940,7 +9395,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_events_route_is_not_shadowed_by_the_vault_id_wildcard() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, _state) = app_for_tests_with_state();
         let response = app
             .oneshot(
                 Request::builder()
@@ -9956,7 +9411,7 @@ mod tests {
 
     #[tokio::test]
     async fn vaults_v1_events_stream_reports_the_affected_vault_and_category() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_path = tmp.path().join("event-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
 
@@ -10043,8 +9498,8 @@ mod tests {
     }
 
     /// Like `create_vault_with_files`, for fixtures where `/api/v1/vaults`
-    /// itself requires a web bearer token.
-    async fn create_vault_with_files_using_token(
+    /// itself needs a sign-in.
+    async fn create_vault_with_files_as(
         app: &Router,
         name: &str,
         root: &std::path::Path,
@@ -10063,7 +9518,7 @@ mod tests {
             .method("POST")
             .header("content-type", "application/json");
         if let Some(token) = token {
-            builder = builder.header("authorization", format!("Bearer {token}"));
+            builder = with_credential(builder, token);
         }
         let created = app
             .clone()
@@ -10083,7 +9538,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_note_and_links_stay_within_the_requested_vault_for_duplicate_slugs() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let first = create_vault_with_files(
             &app,
             "First",
@@ -10166,7 +9621,7 @@ mod tests {
     #[tokio::test]
     async fn vault_scoped_note_reports_structured_errors_for_unknown_disabled_and_malformed_vaults()
     {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id = create_vault_with_files(
             &app,
             "Lifecycle",
@@ -10246,7 +9701,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_saved_queries_evaluate_the_notes_blocks_and_map_not_found() {
-        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("saved-queries");
         std::fs::create_dir_all(vault_root.join("subscriptions")).expect("create folder");
         std::fs::write(
@@ -10329,7 +9784,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_resolve_and_resolve_batch_scope_to_one_vault() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let first = create_vault_with_files(
             &app,
             "First",
@@ -10408,7 +9863,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_asset_retains_containment_and_vault_scoped_download_serves_export() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let first = create_vault_with_files(
             &app,
             "First",
@@ -10434,7 +9889,26 @@ mod tests {
             .expect("response");
         assert_eq!(asset.status(), StatusCode::OK);
         assert_eq!(asset.headers()["content-type"], "image/png");
-        assert_eq!(asset.headers()["cache-control"], "private, max-age=3600");
+        assert_eq!(asset.headers()["cache-control"], "private, no-cache");
+        let tag = asset.headers()["etag"].clone();
+        for (known, status) in [
+            (tag.clone(), StatusCode::NOT_MODIFIED),
+            (HeaderValue::from_static("\"another\""), StatusCode::OK),
+        ] {
+            let again = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/vaults/{first}/assets/diagram.png"))
+                        .header("if-none-match", known)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(again.status(), status);
+            assert_eq!(again.headers()["etag"], tag);
+        }
 
         let traversal = app
             .clone()
@@ -10489,7 +9963,7 @@ mod tests {
     async fn unresolvable_asset_paths_are_caller_errors_and_downloads_keep_unicode_names() {
         // #647: these answered `500 internal_error`, and a note's download
         // name lost every non-ASCII letter.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault = create_vault_with_files(
             &app,
             "Unicode",
@@ -10558,7 +10032,7 @@ mod tests {
         // report the same retryable `vault_read_unavailable` code an exact
         // note read would for the identical underlying condition, not a
         // non-retryable 500 surfaced by an unchecked filesystem error.
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_root = tmp.path().join("materializing");
         let first = create_vault_with_files(&app, "Materializing", &vault_root, &[], 0).await;
         std::fs::remove_dir_all(&vault_root).expect("remove vault directory");
@@ -10579,8 +10053,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vault_scoped_routes_require_web_token_when_configured() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("secret")));
+    async fn vault_scoped_routes_require_a_sign_in() {
+        let (app, tmp, _state) = gated_app_for_tests();
         let vault_path = tmp.path().join("token-vault");
         std::fs::create_dir_all(&vault_path).expect("create vault directory");
 
@@ -10600,14 +10074,14 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/vaults/00000000-0000-4000-8000-000000000000/notes/home")
-                    .header("authorization", "Bearer secret")
+                    .header("cookie", TEST_COOKIE)
                     .body(Body::empty())
                     .expect("request"),
             )
             .await
             .expect("response");
-        // Authorized but the Vault does not exist: proves the token gate was
-        // satisfied rather than short-circuiting before the handler ran.
+        // Authorized but the Vault does not exist: proves the sign-in was
+        // accepted rather than short-circuiting before the handler ran.
         assert_eq!(authorized.status(), StatusCode::NOT_FOUND);
     }
 
@@ -10618,8 +10092,7 @@ mod tests {
         // structured `vault_not_found` body, not a generic router/static-file
         // 404) rather than the old #101-era posture where this whole group
         // was absent.
-        let (demo_app, _demo_tmp, _demo_state) =
-            app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (demo_app, _demo_tmp, _demo_state) = demo_app_for_tests();
         let demo_response = demo_app
             .oneshot(
                 Request::builder()
@@ -10639,7 +10112,7 @@ mod tests {
         // Every content-mutation, attachment-upload, and write-capability
         // route in `vault_write.rs` (#109) must refuse before touching the
         // Vault's Markdown, rather than being absent.
-        let (app, _tmp, _state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (app, _tmp, _state) = demo_app_for_tests();
         let vault_id = "00000000-0000-4000-8000-000000000000";
 
         for (method, uri) in [
@@ -10723,7 +10196,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scope_tree_stats_graph_group_data_per_vault_for_all_scope() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let first_root = tmp.path().join("first");
         let first = create_vault_with_files(
             &app,
@@ -10839,7 +10312,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scoped_stats_detail_returns_the_rich_report_for_exactly_one_vault() {
-        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, state) = app_for_tests_with_state();
         let root = tmp.path().join("first");
         let vault_id = create_vault_with_files(
             &app,
@@ -10891,7 +10364,7 @@ mod tests {
     /// longer answer has to open with the shorter one and reach every Note.
     #[tokio::test]
     async fn vault_scope_recent_serves_every_note_and_counts_the_vaults_that_answered() {
-        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, state) = app_for_tests_with_state();
         let mut roots = Vec::new();
         for (revision, (name, count)) in [("First", 30), ("Second", 10), ("Silent", 4)]
             .into_iter()
@@ -10968,7 +10441,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scope_recent_and_search_flatten_across_vaults_and_honour_one_scope() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let first_root = tmp.path().join("first");
         let first = create_vault_with_files(
             &app,
@@ -11074,7 +10547,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scope_zero_enabled_vaults_returns_a_complete_empty_envelope() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, _tmp, _state) = app_for_tests_with_state();
 
         for uri in [
             "/api/v1/vaults/all/tree",
@@ -11118,7 +10591,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scope_reports_structured_errors_for_invalid_scope_unknown_and_disabled_vault() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let vault_id = create_vault_with_files(
             &app,
             "Lifecycle",
@@ -11185,7 +10658,7 @@ mod tests {
 
     #[tokio::test]
     async fn vault_scope_search_validates_query_and_applies_layer_selection_independently() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let (app, tmp, _state) = app_for_tests_with_state();
         let layered_root = tmp.path().join("layered");
         let layered = create_vault_with_files(
             &app,
@@ -11288,9 +10761,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn vault_scope_routes_require_web_token_when_configured_and_reachable_unauthenticated_in_demo_mode()
-     {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("secret")));
+    async fn vault_scope_routes_require_a_sign_in_and_are_reachable_unauthenticated_in_demo_mode() {
+        let (app, _tmp, _state) = gated_app_for_tests();
 
         let unauthorized = app
             .clone()
@@ -11308,7 +10780,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/api/v1/vaults/all/tree")
-                    .header("authorization", "Bearer secret")
+                    .header("cookie", TEST_COOKIE)
                     .body(Body::empty())
                     .expect("request"),
             )
@@ -11319,8 +10791,7 @@ mod tests {
         // #109: one-or-all collection reads are pure reads, so they stay
         // reachable with no token at all in demo mode, unlike the old
         // #101-era posture where this whole group was absent (404).
-        let (demo_app, _demo_tmp, _demo_state) =
-            app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let (demo_app, _demo_tmp, _demo_state) = demo_app_for_tests();
         let demo_response = demo_app
             .oneshot(
                 Request::builder()
@@ -11418,12 +10889,14 @@ mod tests {
     /// directly because a demo instance refuses Vault creation. Returns the
     /// two Vault IDs, enabled first.
     async fn app_with_link_preview_vaults(
-        web_bearer_token: Option<Arc<str>>,
         demo_mode: bool,
     ) -> (Router, TempDir, AppState, String, String) {
         crate::handlers::serve_test_index(BUILT_PAGE);
-        let (app, tmp, state) =
-            app_for_tests_with_web_auth_and_demo_mode(web_bearer_token, demo_mode);
+        let (app, tmp, state) = if demo_mode {
+            demo_app_for_tests()
+        } else {
+            gated_app_for_tests()
+        };
         let public = tmp.path().join("public");
         std::fs::create_dir_all(public.join("sources")).expect("create layer directory");
         for (relative_path, contents) in [
@@ -11499,7 +10972,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_note_address_previews_the_note_at_the_public_address() {
-        let (app, _tmp, state, vault_id, _) = app_with_link_preview_vaults(None, true).await;
+        let (app, _tmp, state, vault_id, _) = app_with_link_preview_vaults(true).await;
         set_public_url(&state, "https://demo.example.com/");
 
         let (status, page) = get_page(&app, &format!("/v/{vault_id}/n/beacon-launch")).await;
@@ -11535,7 +11008,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_note_description_prefers_the_property_and_falls_back_to_the_general_one() {
-        let (app, _tmp, _state, vault_id, _) = app_with_link_preview_vaults(None, true).await;
+        let (app, _tmp, _state, vault_id, _) = app_with_link_preview_vaults(true).await;
 
         let (_, described) = get_page(&app, &format!("/v/{vault_id}/n/described")).await;
         assert!(described.contains(
@@ -11551,7 +11024,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_preview_without_a_public_address_names_no_host() {
-        let (app, _tmp, _state, vault_id, _) = app_with_link_preview_vaults(None, true).await;
+        let (app, _tmp, _state, vault_id, _) = app_with_link_preview_vaults(true).await;
         for uri in [
             format!("/v/{vault_id}/n/beacon-launch"),
             "/graph".to_string(),
@@ -11578,7 +11051,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_general_pages_carry_the_general_wording() {
-        let (app, _tmp, state, _, _) = app_with_link_preview_vaults(None, true).await;
+        let (app, _tmp, state, _, _) = app_with_link_preview_vaults(true).await;
         set_public_url(&state, "https://demo.example.com");
         for (uri, status, title) in [
             ("/", StatusCode::OK, "Hatchdoor"),
@@ -11610,7 +11083,7 @@ mod tests {
     #[tokio::test]
     async fn demo_preview_names_nothing_the_demo_read_refuses() {
         let (app, _tmp, _state, vault_id, disabled_vault_id) =
-            app_with_link_preview_vaults(None, true).await;
+            app_with_link_preview_vaults(true).await;
         for uri in [
             format!("/v/{vault_id}/n/no-such-note"),
             // A note on a demoted layer, which the demo does not serve.
@@ -11639,7 +11112,7 @@ mod tests {
 
     #[tokio::test]
     async fn demo_preview_escapes_a_hostile_title_and_description() {
-        let (app, _tmp, _state, vault_id, _) = app_with_link_preview_vaults(None, true).await;
+        let (app, _tmp, _state, vault_id, _) = app_with_link_preview_vaults(true).await;
         let slug = crate::vault::slugify("Rock & \"Roll\" <b>");
         let (status, page) = get_page(
             &app,
@@ -11663,27 +11136,23 @@ mod tests {
 
     #[tokio::test]
     async fn outside_demo_mode_the_page_is_the_built_file_byte_for_byte() {
-        for web_bearer_token in [None, Some(Arc::<str>::from("secret"))] {
-            let (app, _tmp, state, vault_id, _) =
-                app_with_link_preview_vaults(web_bearer_token.clone(), false).await;
-            set_public_url(&state, "https://notes.example.com");
-            for (uri, status) in [
-                ("/".to_string(), StatusCode::OK),
-                ("/graph".to_string(), StatusCode::OK),
-                ("/stats".to_string(), StatusCode::OK),
-                ("/settings".to_string(), StatusCode::OK),
-                (format!("/v/{vault_id}/n/beacon-launch"), StatusCode::OK),
-                (format!("/v/{vault_id}/n/no-such-note"), StatusCode::OK),
-                ("/nope".to_string(), StatusCode::NOT_FOUND),
-            ] {
-                // Without a web token the instance answers only its own names
-                // (#629), so the page is asked for at the public address.
-                assert_eq!(
-                    get_page_at(&app, &uri, "notes.example.com").await,
-                    (status, BUILT_PAGE.to_string()),
-                    "{uri} with token {web_bearer_token:?}"
-                );
-            }
+        let (app, _tmp, state, vault_id, _) = app_with_link_preview_vaults(false).await;
+        set_public_url(&state, "https://notes.example.com");
+        for (uri, status) in [
+            ("/".to_string(), StatusCode::OK),
+            ("/graph".to_string(), StatusCode::OK),
+            ("/stats".to_string(), StatusCode::OK),
+            ("/settings".to_string(), StatusCode::OK),
+            ("/setup".to_string(), StatusCode::OK),
+            (format!("/v/{vault_id}/n/beacon-launch"), StatusCode::OK),
+            (format!("/v/{vault_id}/n/no-such-note"), StatusCode::OK),
+            ("/nope".to_string(), StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(
+                get_page_at(&app, &uri, "notes.example.com").await,
+                (status, BUILT_PAGE.to_string()),
+                "{uri}"
+            );
         }
     }
 
@@ -11698,15 +11167,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_link_preview_picture_needs_no_token() {
-        // A chat app's fetcher holds no token. Whether the file is there to
+    async fn the_link_preview_picture_needs_no_sign_in() {
+        // A chat app's fetcher is never signed in. Whether the file is there to
         // serve depends on `frontend/dist` (see the canonical Note URL test
-        // above), so an unbuilt frontend pins only that no token was asked for.
+        // above), so an unbuilt frontend pins only that no sign-in was asked for.
         let built = std::path::Path::new("frontend/dist/link-preview.png").exists();
         for demo_mode in [true, false] {
-            let web_bearer_token = (!demo_mode).then(|| Arc::<str>::from("secret"));
-            let (app, _tmp, _state) =
-                app_for_tests_with_web_auth_and_demo_mode(web_bearer_token, demo_mode);
+            let (app, _tmp, _state) = if demo_mode {
+                demo_app_for_tests()
+            } else {
+                gated_app_for_tests()
+            };
             let response = app
                 .oneshot(
                     Request::builder()
@@ -11751,14 +11222,14 @@ mod tests {
     fn folders_request(query: &str, token: Option<&str>) -> Request<Body> {
         let mut request = Request::builder().uri(format!("/api/v1/folders{query}"));
         if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+            request = with_credential(request, token);
         }
         request.body(Body::empty()).expect("request")
     }
 
     #[tokio::test]
-    async fn folders_lists_the_vault_mount_behind_the_web_token() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
+    async fn folders_lists_the_vault_mount_behind_a_sign_in() {
+        let (app, tmp, _state) = gated_app_for_tests();
         let mount = tmp.path().join("mount");
         std::fs::create_dir_all(mount.join("Notes/Sub")).expect("mkdir");
         std::fs::write(mount.join("Notes/a.md"), "# a\n").expect("write");
@@ -11775,7 +11246,7 @@ mod tests {
 
         let response = app
             .clone()
-            .oneshot(folders_request("", Some("web-secret")))
+            .oneshot(folders_request("", Some(TEST_COOKIE)))
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
@@ -11797,7 +11268,7 @@ mod tests {
 
         let nested = app
             .clone()
-            .oneshot(folders_request("?path=Notes", Some("web-secret")))
+            .oneshot(folders_request("?path=Notes", Some(TEST_COOKIE)))
             .await
             .expect("response");
         assert_eq!(nested.status(), StatusCode::OK);
@@ -11814,7 +11285,7 @@ mod tests {
         ] {
             let response = app
                 .clone()
-                .oneshot(folders_request(query, Some("web-secret")))
+                .oneshot(folders_request(query, Some(TEST_COOKIE)))
                 .await
                 .expect("response");
             assert_eq!(response.status(), status, "{query}");
@@ -11836,20 +11307,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn folders_is_refused_in_demo_mode_with_or_without_a_token() {
-        for web_token in [None, Some(Arc::<str>::from("web-secret"))] {
-            let (app, tmp, _state) =
-                app_for_tests_with_web_auth_and_demo_mode(web_token.clone(), true);
-            std::fs::create_dir_all(tmp.path().join("mount/Notes")).expect("mkdir");
-            for token in [None, web_token.as_deref()] {
-                let response = app
-                    .clone()
-                    .oneshot(folders_request("", token))
-                    .await
-                    .expect("response");
-                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{token:?}");
-                assert_eq!(json_body(response).await["code"], "demo_read_only");
-            }
+    async fn folders_is_refused_in_demo_mode_with_or_without_a_sign_in() {
+        let (app, tmp, _state) = demo_app_for_tests();
+        std::fs::create_dir_all(tmp.path().join("mount/Notes")).expect("mkdir");
+        for token in [None, Some(TEST_COOKIE)] {
+            let response = app
+                .clone()
+                .oneshot(folders_request("", token))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{token:?}");
+            assert_eq!(json_body(response).await["code"], "demo_read_only");
         }
     }
 
@@ -11859,14 +11327,14 @@ mod tests {
             .uri("/api/v1/folders")
             .header("content-type", "application/json");
         if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+            request = with_credential(request, token);
         }
         request.body(Body::from(body.to_string())).expect("request")
     }
 
     #[tokio::test]
-    async fn folders_creates_one_folder_behind_the_web_token() {
-        let (app, tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
+    async fn folders_creates_one_folder_behind_a_sign_in() {
+        let (app, tmp, _state) = gated_app_for_tests();
         let mount = tmp.path().join("mount");
         std::fs::create_dir_all(mount.join("Notes")).expect("mkdir");
         let outside = tmp.path().join("outside");
@@ -11886,7 +11354,7 @@ mod tests {
 
         let response = app
             .clone()
-            .oneshot(create_folder_request(body.clone(), Some("web-secret")))
+            .oneshot(create_folder_request(body.clone(), Some(TEST_COOKIE)))
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -11913,7 +11381,7 @@ mod tests {
             .clone()
             .oneshot(create_folder_request(
                 serde_json::json!({"name": "Top"}),
-                Some("web-secret"),
+                Some(TEST_COOKIE),
             ))
             .await
             .expect("response");
@@ -11950,7 +11418,7 @@ mod tests {
         ] {
             let response = app
                 .clone()
-                .oneshot(create_folder_request(body.clone(), Some("web-secret")))
+                .oneshot(create_folder_request(body.clone(), Some(TEST_COOKIE)))
                 .await
                 .expect("response");
             assert_eq!(response.status(), status, "{body}");
@@ -11976,44 +11444,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn folders_creation_is_refused_in_demo_mode_with_or_without_a_token() {
-        for web_token in [None, Some(Arc::<str>::from("web-secret"))] {
-            let (app, tmp, _state) =
-                app_for_tests_with_web_auth_and_demo_mode(web_token.clone(), true);
-            std::fs::create_dir_all(tmp.path().join("mount")).expect("mkdir");
-            for token in [None, web_token.as_deref()] {
-                let response = app
-                    .clone()
-                    .oneshot(create_folder_request(
-                        serde_json::json!({"name": "New"}),
-                        token,
-                    ))
-                    .await
-                    .expect("response");
-                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{token:?}");
-                assert_eq!(json_body(response).await["code"], "demo_read_only");
-            }
-            assert!(!tmp.path().join("mount/New").exists());
+    async fn folders_creation_is_refused_in_demo_mode_with_or_without_a_sign_in() {
+        let (app, tmp, _state) = demo_app_for_tests();
+        std::fs::create_dir_all(tmp.path().join("mount")).expect("mkdir");
+        for token in [None, Some(TEST_COOKIE)] {
+            let response = app
+                .clone()
+                .oneshot(create_folder_request(
+                    serde_json::json!({"name": "New"}),
+                    token,
+                ))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{token:?}");
+            assert_eq!(json_body(response).await["code"], "demo_read_only");
         }
+        assert!(!tmp.path().join("mount/New").exists());
     }
 
     fn whats_new_request(token: Option<&str>) -> Request<Body> {
         let mut request = Request::builder().uri("/api/v1/whats-new");
         if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+            request = with_credential(request, token);
         }
         request.body(Body::empty()).expect("request")
     }
 
     #[tokio::test]
-    async fn whats_new_reports_the_version_record_behind_the_web_token() {
-        let (_app, _tmp, mut state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
+    async fn whats_new_reports_the_version_record_behind_a_sign_in() {
+        let (_app, _tmp, mut state) = gated_app_for_tests();
         state.instance_versions = Arc::new(crate::instance_state::VersionRecord {
             current: "2.8.0".into(),
             previous: Some("2.7.0".into()),
             fresh_install: None,
         });
-        let app = build_router(state, Some(Arc::from("web-secret")));
+        let app = build_router(state);
 
         for token in [None, Some("wrong")] {
             let response = app
@@ -12025,7 +11490,7 @@ mod tests {
         }
 
         let response = app
-            .oneshot(whats_new_request(Some("web-secret")))
+            .oneshot(whats_new_request(Some(TEST_COOKIE)))
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
@@ -12037,80 +11502,6 @@ mod tests {
         assert!(body["releases"].is_array());
     }
 
-    fn app_docs_request(token: Option<&str>) -> Request<Body> {
-        let mut request = Request::builder().uri("/api/v1/docs/whats-new.md");
-        if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
-        }
-        request.body(Body::empty()).expect("request")
-    }
-
-    #[tokio::test]
-    async fn the_app_docs_address_serves_whats_new_on_an_instance_with_no_web_token() {
-        let (app, _tmp, _state) = app_for_tests_with_state();
-        let response = app
-            .clone()
-            .oneshot(app_docs_request(None))
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            response.headers()["content-type"],
-            "text/markdown; charset=utf-8"
-        );
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .expect("body");
-        assert!(String::from_utf8_lossy(&body).starts_with("# What's new"));
-
-        // The public address keeps refusing it (ADR-38 decision 6).
-        let public = app
-            .oneshot(
-                Request::builder()
-                    .uri("/docs/whats-new.md")
-                    .body(Body::empty())
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
-        assert_eq!(public.status(), StatusCode::UNAUTHORIZED);
-    }
-
-    #[tokio::test]
-    async fn the_app_docs_address_needs_the_web_token_when_one_is_configured() {
-        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
-        for token in [None, Some("wrong")] {
-            let response = app
-                .clone()
-                .oneshot(app_docs_request(token))
-                .await
-                .expect("response");
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{token:?}");
-        }
-        let response = app
-            .oneshot(app_docs_request(Some("web-secret")))
-            .await
-            .expect("response");
-        assert_eq!(response.status(), StatusCode::OK);
-    }
-
-    #[tokio::test]
-    async fn the_app_docs_address_is_refused_in_demo_mode_with_or_without_a_token() {
-        for web_token in [None, Some(Arc::<str>::from("web-secret"))] {
-            let (app, _tmp, _state) =
-                app_for_tests_with_web_auth_and_demo_mode(web_token.clone(), true);
-            for token in [None, web_token.as_deref()] {
-                let response = app
-                    .clone()
-                    .oneshot(app_docs_request(token))
-                    .await
-                    .expect("response");
-                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{token:?}");
-                assert_eq!(json_body(response).await["code"], "demo_read_only");
-            }
-        }
-    }
-
     #[tokio::test]
     async fn whats_new_on_a_fresh_install_says_so() {
         let (_app, _tmp, mut state) = app_for_tests_with_state();
@@ -12119,7 +11510,7 @@ mod tests {
             previous: None,
             fresh_install: Some("2.8.0".into()),
         });
-        let response = build_router(state, None)
+        let response = signed_in(build_router(state))
             .oneshot(whats_new_request(None))
             .await
             .expect("response");
@@ -12138,7 +11529,7 @@ mod tests {
             previous: Some("2.8.0".into()),
             fresh_install: Some("2.8.0".into()),
         });
-        let response = build_router(state, None)
+        let response = signed_in(build_router(state))
             .oneshot(whats_new_request(None))
             .await
             .expect("response");
@@ -12148,19 +11539,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whats_new_is_refused_in_demo_mode_with_or_without_a_token() {
-        for web_token in [None, Some(Arc::<str>::from("web-secret"))] {
-            let (app, _tmp, _state) =
-                app_for_tests_with_web_auth_and_demo_mode(web_token.clone(), true);
-            for token in [None, web_token.as_deref()] {
-                let response = app
-                    .clone()
-                    .oneshot(whats_new_request(token))
-                    .await
-                    .expect("response");
-                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{token:?}");
-                assert_eq!(json_body(response).await["code"], "demo_read_only");
-            }
+    async fn whats_new_is_refused_in_demo_mode_with_or_without_a_sign_in() {
+        let (app, _tmp, _state) = demo_app_for_tests();
+        for token in [None, Some(TEST_COOKIE)] {
+            let response = app
+                .clone()
+                .oneshot(whats_new_request(token))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{token:?}");
+            assert_eq!(json_body(response).await["code"], "demo_read_only");
         }
     }
 
@@ -12234,10 +11622,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_web_request_let_in_by_the_token_counts_as_web_activity() {
-        let (_app, tmp, state) = app_for_tests_with_web_auth(Some(Arc::from("web-secret")));
+    async fn a_signed_in_web_request_counts_as_web_activity() {
+        let (_app, tmp, state) = gated_app_for_tests();
         let (state, store) = state_with_the_usage_report_on(state, &tmp);
-        let app = build_router(state, Some(Arc::from("web-secret")));
+        let app = build_router(state);
 
         // Neither a public route nor a refused request is web activity.
         let health = Request::builder().uri("/health").body(Body::empty());
@@ -12259,7 +11647,7 @@ mod tests {
         );
 
         let response = app
-            .oneshot(whats_new_request(Some("web-secret")))
+            .oneshot(whats_new_request(Some(TEST_COOKIE)))
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
@@ -12269,20 +11657,6 @@ mod tests {
             .expect("web activity recorded");
         // The request and this line can fall either side of midnight UTC.
         assert!(recorded <= today && recorded.len() == 10, "{recorded}");
-    }
-
-    #[tokio::test]
-    async fn a_web_request_counts_as_web_activity_on_an_install_with_no_token() {
-        let (_app, tmp, state) = app_for_tests_with_state();
-        let (state, store) = state_with_the_usage_report_on(state, &tmp);
-
-        let response = build_router(state, None)
-            .oneshot(whats_new_request(None))
-            .await
-            .expect("response");
-
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(recorded_web_day(&store).await.is_some());
     }
 
     #[tokio::test]
@@ -12307,7 +11681,7 @@ mod tests {
         state.usage_report.reconcile();
         assert!(store.section::<serde_json::Value>("usage_report").is_none());
 
-        let response = build_router(state, None)
+        let response = signed_in(build_router(state))
             .oneshot(whats_new_request(None))
             .await
             .expect("response");
@@ -12484,7 +11858,7 @@ mod tests {
             .decline_gemma()
             .expect("an earlier Nomic choice");
         state.model_setup_started.store(false, Ordering::Release);
-        let app = build_router(state.clone(), None);
+        let app = signed_in(build_router(state.clone()));
         for path in [
             "/api/model/accept-gemma",
             "/api/model/decline-gemma",

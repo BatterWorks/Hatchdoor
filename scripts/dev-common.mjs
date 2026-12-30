@@ -4,7 +4,8 @@
 //
 // The helpers are `just mcp-call` (`mcp-call.mjs`), `just dev-note`
 // (`dev-note.mjs`), `just dev-wait` (`dev-wait.mjs`) and the signed-in
-// browser for Playwright scripts (`dev-browser.mjs`).
+// browser for Playwright scripts (`dev-browser.mjs`). Who they sign in as is
+// in `dev-person.mjs`.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -20,12 +21,10 @@ export const FRONTEND_PORT = 5173;
 
 export const DEV_DIR = path.join(ROOT, ".dev");
 
-export const WEB_TOKEN_SETTING = "HATCHDOOR_WEB_BEARER_TOKEN";
 export const MCP_TOKEN_SETTING = "HATCHDOOR_MCP_BEARER_TOKEN";
 
 // One setting: the environment first, then a `KEY=value` file (`.env` unless
-// another is named), as the backend and
-// `scripts/dev-browser-token.py` find it. Empty when neither has it.
+// another is named), as the backend finds it. Empty when neither has it.
 export function settingFrom(name, environment, envFileText) {
   const exported = (environment[name] ?? "").trim();
   if (exported) {

@@ -13,6 +13,8 @@ categories = ["command-line-utilities", "web-programming::http-server"]
 [dependencies]
 ahash = "0.8"
 arc-swap = "1"
+# Slow, salted fingerprints for passwords (ADR-61).
+argon2 = "0.6"
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.23"
 blake3 = "1"
@@ -125,6 +127,9 @@ pulldown-cmark = { opt-level = 2 }
 unicode-segmentation = { opt-level = 2 }
 icu_segmenter = { opt-level = 2 }
 icu_collections = { opt-level = 2 }
+# Password fingerprints, slow on purpose.
+argon2 = { opt-level = 2 }
+blake2 = { opt-level = 2 }
 # Running the search models.
 fastembed = { opt-level = 2 }
 ort = { opt-level = 2 }

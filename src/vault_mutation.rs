@@ -88,9 +88,8 @@ impl NoteWriteOutcome {
 /// What one Vault currently permits a browser write surface to attempt: the
 /// Vault's own source/lifecycle capability, and whether its Markdown directory
 /// is writable on this filesystem. Both must hold for a write to be worth
-/// offering. The operator-facing wording each surface builds from this — the
-/// HTTP route's `warnings`, which also fold in the instance's web-auth posture
-/// — stays with that surface.
+/// offering. The operator-facing wording each surface builds from this, such as
+/// the HTTP route's `warnings`, stays with that surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteCapabilities {
     pub mutate_capable: bool,

@@ -4,7 +4,7 @@
 //! and `POST` on the same path uploads one file, each on the strength of the
 //! link's own signed query string rather than a bearer token. These routes sit
 //! beside the asset and attachment routes instead of inside their guards, so
-//! the bearer and web-token admission those guards perform is untouched.
+//! the bearer and sign-in admission those guards perform is untouched.
 //!
 //! A link is only as good as the live configuration that honours it. Every
 //! request re-reads the runtime snapshot: MCP disabled refuses every link, and
@@ -76,6 +76,7 @@ pub async fn download_transfer_handler(
             max_bytes: live.max_base64_bytes,
         })),
         Path((raw_vault_id, path)),
+        axum::http::HeaderMap::new(),
     )
     .await;
     drop(guard);

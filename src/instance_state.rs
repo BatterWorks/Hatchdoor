@@ -152,18 +152,25 @@ fn clean_agent_name(raw: &str) -> String {
 /// for a client that sent no usable name: `None` when nothing is left. The
 /// result is one line, which is what lets a commit trailer carry it (ADR-49).
 pub fn clean_client_name(raw: &str) -> Option<String> {
+    clean_line(raw, AGENT_NAME_MAX_CHARS)
+}
+
+/// `raw` as one line of at most `max_chars` characters with nothing invisible
+/// in it, or `None` when nothing is left. For text a caller sent that ends up
+/// in a record or a log.
+pub(crate) fn clean_line(raw: &str, max_chars: usize) -> Option<String> {
     let cleaned: String = raw
         .chars()
         .filter(|&character| !character.is_control() && !is_invisible_format(character))
         .collect();
-    let cleaned: String = cleaned.trim().chars().take(AGENT_NAME_MAX_CHARS).collect();
+    let cleaned: String = cleaned.trim().chars().take(max_chars).collect();
     let cleaned = cleaned.trim_end();
     (!cleaned.is_empty()).then(|| cleaned.to_string())
 }
 
 /// Zero-width, bidi, line-separator and tag characters, which render as
 /// nothing, break the line, or reorder the text around them.
-fn is_invisible_format(character: char) -> bool {
+pub(crate) fn is_invisible_format(character: char) -> bool {
     matches!(
         character,
         '\u{00AD}'

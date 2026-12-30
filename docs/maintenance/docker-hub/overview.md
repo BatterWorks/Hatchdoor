@@ -78,11 +78,11 @@ Start it:
 docker compose up -d
 ```
 
-The first start stops on purpose. Hatchdoor refuses to run without a web token, so it makes one and saves it in `data/state/new-web-token.env`, never in the log. Add it to `.env` with `sudo cat data/state/new-web-token.env >> .env`, then run `docker compose up -d` again. This time it stays running.
+The first start writes a one-time setup link to a file. Read it with `sudo cat data/state/setup-link.txt`, open it in your browser, and choose a sign-in name and a password. The link works once, for 24 hours; `docker compose exec hatchdoor /app/hatchdoor --setup-link` prints a fresh one.
 
-Open `http://localhost:42824`, enter the token, and pick a search model. A fresh install has no Vaults: the setup checklist that opens next walks you through adding your notes folder and connecting your agent.
+Then pick a search model. A fresh install has no Vaults: the setup checklist that opens next walks you through adding your notes folder and connecting your agent. From then on, open `http://localhost:42824` and sign in.
 
-With Podman, use `podman compose` and the same image, and with rootless Podman replace the `sudo chown` line with `podman unshare chown -R 65532:65532 data models`.
+With Podman, use `podman compose` and the same image, and with rootless Podman replace the `sudo chown` line with `podman unshare chown -R 65532:65532 data models` and `sudo cat` with `podman unshare cat`.
 
 The [GitHub README](https://github.com/BatterWorks/Hatchdoor#readme) covers MCP client setup, configuration and every environment variable.
 

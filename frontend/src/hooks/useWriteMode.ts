@@ -73,8 +73,8 @@ export function useWriteMode(
   // re-read brought a dismissed explanation back, on each note opened (#844).
   // Once dismissed it stays away for that Vault until the page is reloaded:
   // the note's Read-only badge keeps the fact in view. A warning on a Vault
-  // that does take writes ("Unauthenticated writes") is a risk, not a
-  // state, and keeps coming back as before.
+  // that does take writes is a risk, not a state, and keeps coming back as
+  // before.
   const dismissedMessages = useRef(new Set<string>());
   const [answeredFor, setAnsweredFor] = useState<VaultId | undefined>();
   const [writeNotice, setNotice] = useState<WriteNoticeState | null>(null);

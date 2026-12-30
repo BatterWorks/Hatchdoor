@@ -8,7 +8,9 @@ Find what you are seeing in the list below and jump to its section. Each section
 
 - Hatchdoor stops right after starting, or the container keeps restarting: [[#Hatchdoor won't start]]
 - The browser says "Vaults Unavailable": [[#The workspace says "Vaults Unavailable"]]
-- The browser asks for a token or password, and you don't know it: [[#The browser asks for a token you don't have]]
+- The browser says "This Hatchdoor isn't set up yet", or your setup link no longer works: [[#This Hatchdoor isn't set up yet]]
+- The browser asks for a sign-in name and a password, and yours don't work or you forgot them: [[#You cannot sign in]]
+- The browser says "Nobody can sign in right now": [[#Nobody can sign in right now]]
 - The browser says "Sign-in may be required": [[#Sign-in may be required]]
 - Your agent cannot connect, or gets "not found", "unauthorized" or "forbidden": [[#An agent can't connect over MCP]]
 - Your agent cannot download or upload a file: [[#An agent can't download or upload a file]]
@@ -28,12 +30,9 @@ Find what you are seeing in the list below and jump to its section. Each section
 
 ## Hatchdoor won't start
 
-On the very first start this is expected. Hatchdoor refuses to run until the browser has a password (the web token), so it makes one, saves it in its state folder, and stops. The log line starts `HOST=0.0.0.0 is non-loopback but HATCHDOOR_WEB_BEARER_TOKEN is unset: refusing to start unauthenticated on a public interface` and names the file that holds the token, `/data/state/new-web-token.env` inside the container.
+The log says why it stopped. Read its last lines with `docker compose logs`.
 
-Fix: with the shipped `compose.yaml` that file is `data/state/new-web-token.env` next to it. Add its line to `.env` with `sudo cat data/state/new-web-token.env >> .env`, then run `docker compose up -d` again.
-
-> [!note]
-> Docker restarts Hatchdoor after each refusal. Every attempt keeps the token already saved in the file, so it does not matter when you copy it. If the log says Hatchdoor could not save a token, the state folder is not writable by user `65532`: see step 3 of [[Install Hatchdoor with Docker Compose]], or set any long random value, such as the output of `openssl rand -hex 32`, as `HATCHDOOR_WEB_BEARER_TOKEN` in `.env` yourself.
+If the log says `could not write` or `Permission denied` about a file in `/data/state`, Hatchdoor's user `65532` cannot write to its state folder. Give it that folder, as step 3 of [[Install Hatchdoor with Docker Compose]] shows.
 
 If the log says `HATCHDOOR_MCP_ENABLED is set but HATCHDOOR_MCP_BEARER_TOKEN is missing`, you turned on agent access in `.env` without giving it a password. Either add `HATCHDOOR_MCP_BEARER_TOKEN` to `.env`, or remove `HATCHDOOR_MCP_ENABLED` from `.env` and turn agent access on in **Settings** instead (see [[Connect your agent]]), which is the usual way.
 
@@ -49,11 +48,29 @@ Fix: check that Hatchdoor is running (`docker compose ps`) and reachable from th
 
 When the server goes away while the app is open, what is already on screen stays. The sidebar, a note, Statistics or the graph opened after that says **Could not reach the Hatchdoor server** and offers **Try again**. Settings says that its settings could not be loaded, and **Changed on disk** says that it could not check for changed notes. Nothing is lost: press **Try again** once the server is back.
 
-## The browser asks for a token you don't have
+## This Hatchdoor isn't set up yet
 
-The browser asks for the web token, the password that protects Hatchdoor in the browser. You did not choose it: Hatchdoor made it on the first start, and you pasted it into `.env`. It is the value after `HATCHDOOR_WEB_BEARER_TOKEN=` in the `.env` file next to your `compose.yaml`. [[Install Hatchdoor with Docker Compose#Where do I find my token?]] has the details, including how to set a new one if it is lost.
+Nobody has chosen a sign-in name and a password on this Hatchdoor yet. The person who runs the server goes first, with a setup link. It is in the file `data/state/setup-link.txt` next to `compose.yaml`, or in `setup-link-fresh.txt` beside it when somebody made a fresh one. [[Install Hatchdoor with Docker Compose#Open the setup link]] shows how to read and open it.
 
-Don't confuse it with the MCP password, which only agents use. The web token signs in a browser; the MCP password connects an agent.
+"This setup link no longer works" means that the link was used already, is more than 24 hours old, or was replaced by a newer one. If you finished the setup, open Hatchdoor at its normal address and sign in. If nobody did, [[Install Hatchdoor with Docker Compose#Make a fresh setup link|make a fresh link]].
+
+If you did set Hatchdoor up and it now says it isn't, it is not looking at the state folder it used before. Check that `HOST_STATE_PATH` in `.env` and the `volumes` lines in `compose.yaml` still name that folder.
+
+## You cannot sign in
+
+**"That sign-in name and password don't go together."** One of the two is wrong, and Hatchdoor does not say which, so that nobody can use the page to find out who has an account. Check for a typing mistake: **Show** in the password field shows what you typed. Capital letters count in the password and not in the sign-in name.
+
+**Your password is not the MCP password.** The MCP password connects an agent. It does not open the browser.
+
+**You forgot your password.** This version has no way to reset it, and no copy that it could show you. The only way back is a backup of the state folder (`data/state`) from a time when you still knew the password. Stop Hatchdoor, put the `people.json` of that backup back, and start it again. A command on the server that prints a link to get back in comes with a later version. Your notes are plain files and stay readable without Hatchdoor.
+
+**You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it, a sign-in ends when you close the browser, or after a day without use. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
+
+## Nobody can sign in right now
+
+Hatchdoor could not read the files that say who can sign in, `people.json` and `sign-ins.json` in its state folder. It leaves them as they are and lets nobody in, rather than start over and let the next visitor become the admin. Your notes are not affected.
+
+The log has a line that starts `Nobody can sign in:` and names the file and what is wrong with it. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again.
 
 ## Sign-in may be required
 
@@ -61,11 +78,11 @@ Something in front of Hatchdoor refused the browser's request, and it was not Ha
 
 Choose **Try sign-in again** to go back to the proxy's sign-in page. It brings you back to the same address once you are signed in. If you have an unsaved edit, Hatchdoor asks first rather than leaving the page on its own.
 
-If the message keeps coming back after you sign in, the proxy is refusing requests it should let through. Check its access rules and its session. Also check that it passes Hatchdoor's `X-Hatchdoor-Auth` response header on unchanged: Hatchdoor marks its own refusals with it, and a refusal without it looks like the proxy's. **Enter web token** opens Hatchdoor's token prompt in the meantime.
+If the message keeps coming back after you sign in, the proxy is refusing requests it should let through. Check its access rules and its session. Also check that it passes Hatchdoor's `X-Hatchdoor-Auth` response header on unchanged: Hatchdoor marks its own refusals with it, and a refusal without it looks like the proxy's. **Sign in to Hatchdoor** opens Hatchdoor's own sign-in page in the meantime.
 
 ## An agent can't connect over MCP
 
-First check that agent access is on in **Settings** → **Agent access (MCP)**, and that the agent uses the MCP password from there, not the web token. If it still fails, the error the agent reports tells you which of these it is:
+First check that agent access is on in **Settings** → **Agent access (MCP)**, and that the agent uses the MCP password from there, not the password you sign in with. If it still fails, the error the agent reports tells you which of these it is:
 
 - **`404 Not Found` on `/mcp`, with an empty body**: MCP is disabled. Turn on **Let assistants connect (MCP)** in **Settings** → **Agent access (MCP)**. Read the body before acting on a `404`: an empty body means this, and a body with text means the next entry.
 - **`404 Not Found` whose body reads `Not Found: Session not found`**: MCP is on and the client got in, but the session it is quoting doesn't exist. Either it was never issued, it was issued before Hatchdoor last restarted, or it closed after five minutes with no request. The remedy belongs to the client: it has to run `initialize` again and use the session that comes back. If the agent connects through `mcp-remote` and, after a pause, only some of the calls it sends together fail this way, update `mcp-remote` to 0.20.1 or later. Older versions repeat only the first call after a session closes. If you cannot update, add `--keep-alive` to its arguments, which stops the session from going quiet. The calls that failed never ran, so it is safe to send them again.
@@ -294,7 +311,7 @@ If a table looks out of date right after you edit another note, the Vault's inde
 
 Hatchdoor refuses to be shown inside a frame on another page, such as a dashboard tile (Homarr, Heimdall), a Home Assistant iframe panel or a web page of your own. The browser shows an empty box or a message such as "refused to connect" in its place. This is on purpose, and there is no setting to turn it off.
 
-The reason is a trick called clickjacking. A malicious page can load your Hatchdoor in an invisible frame and line up its buttons under something you think you are clicking, so you change or delete notes without seeing it. That works best on an instance with no web token, such as one reached on `127.0.0.1`, which a page in your own browser can reach too. Every answer Hatchdoor sends now carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, which tell the browser never to draw it inside another page.
+The reason is a trick called clickjacking. A malicious page can load your Hatchdoor in an invisible frame and line up its buttons under something you think you are clicking, so you change or delete notes without seeing it. Your browser is signed in, so the clicks would count as yours. Every answer Hatchdoor sends now carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, which tell the browser never to draw it inside another page.
 
 Fix: open Hatchdoor in its own tab or window, or make the dashboard tile a link instead of an embedded frame. On a phone or tablet, installing it as an app from the browser menu gives it its own window.
 

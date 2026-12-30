@@ -9,7 +9,10 @@ import { takeSignInMarker } from "./api/proxySignIn";
 import { AppErrorBoundary } from "./app/AppErrorBoundary";
 import { LeaveGuardProvider } from "./app/LeaveGuard";
 import { isAppReloadHeld, whenAppReloadReleased } from "./lib/reloadGuard";
-import { clearLegacyNoteScopedBrowserState } from "./lib/storage";
+import {
+  clearLegacyNoteScopedBrowserState,
+  safeRemoveItem,
+} from "./lib/storage";
 import { collectLegacyHeldDrafts } from "./lib/writeDrafts";
 
 const SW_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
@@ -19,6 +22,8 @@ const SW_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 // reflect the migration, regardless of which route mounts first.
 collectLegacyHeldDrafts();
 clearLegacyNoteScopedBrowserState();
+// Hatchdoor 2.x kept its web token here, and nothing reads it any more.
+safeRemoveItem("hatchdoor_web_token");
 // Before the router reads the address: a page back from a sign-in proxy
 // (#812) drops the marker that sent it there and remembers the trip.
 takeSignInMarker();

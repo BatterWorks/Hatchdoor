@@ -6,6 +6,7 @@ mod docs;
 mod downloads;
 mod folders;
 mod link_preview;
+mod people;
 mod settings;
 mod spa;
 mod transfer;
@@ -17,15 +18,19 @@ mod whats_new;
 
 pub use api::health_handler;
 pub use demo_analytics::demo_analytics_handler;
-pub use docs::{app_docs_page_handler, docs_router};
+pub use docs::docs_router;
 pub use folders::{create_folder_handler, list_folders_handler};
+pub use people::{
+    BODY_LIMIT as PEOPLE_BODY_LIMIT, check_setup_handler, finish_setup_handler, session_handler,
+    sign_in_handler, sign_out_handler,
+};
 // No asset re-export: the contained-resource seam the MCP `get_attachment`
 // tool used to consume from here moved to the read core in #188, so no MCP
 // tool imports this module and `assets` is once again private to the HTTP
 // adapter.
 pub use settings::{
     MAX_IN_MEMORY_UPLOAD_BYTES, generate_mcp_token_handler, get_settings_handler,
-    patch_settings_handler, reveal_mcp_token_handler, reveal_web_token_handler,
+    patch_settings_handler,
 };
 #[cfg(test)]
 pub(crate) use spa::serve_test_index;

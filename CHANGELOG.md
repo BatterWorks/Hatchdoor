@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- People sign in to Hatchdoor with a sign-in name and a password. A fresh install writes a one-time setup link to `setup-link.txt` in its state folder and names that file in the log. Whoever opens the link chooses a sign-in name and a password and becomes the first admin. The link works once, for 24 hours, and `hatchdoor --setup-link`, run on the server, prints a fresh one until somebody has finished the setup. The sign-in is a cookie no page script can read. It lasts until the browser closes or a day passes without use, or 30 days with "Keep me signed in on this device". **Settings** has a new page, **Your sign-in**, with "Sign out". [#1034]
+- Scripts can set an install up and sign in without a browser: `GET /api/v1/session`, `POST /api/v1/setup/check`, `POST /api/v1/setup`, `POST /api/v1/sign-in` and `POST /api/v1/sign-out`. The manual's HTTP API reference describes them, and the page an agent installs Hatchdoor from uses them. [#1034]
+- Hatchdoor keeps an activity record, `activity.jsonl` in the state folder. It gets one line when the setup is finished and one for each sign-in, with the time, the person, the address and the browser. Each entry is a line in the log too. [#1034]
+
+### Changed
+- **Breaking:** the shared web token is gone. `HATCHDOOR_WEB_BEARER_TOKEN` does nothing any more, and neither an `Authorization: Bearer` header holding it nor `?access_token=` in an address opens the web app or the HTTP API. An install that comes from 2.x opens as one nobody has set up yet, with its Vaults and settings as they were, and is set up once with its setup link. A script that used the web token signs in and sends the cookie instead. Agents and their MCP password are not affected, and neither are transfer links or a public demo. [#1034]
+- An install starts without a web token on any address, where it used to stop and write `new-web-token.env`. A request from the server's own computer needs a sign-in like any other, where an install on `127.0.0.1` without a web token let it in. [#1034]
+- Hatchdoor refuses a change that another website sends through your browser, on every install but a demo, which takes no changes at all; before, only an install without a web token checked. If a proxy in front of Hatchdoor rewrites the `Host` header, set **Public address** so that your own changes are not refused. `HATCHDOOR_MCP_ALLOWED_ORIGINS` no longer lets a website send changes to the web API; it still decides for `/mcp`. [#1034]
+- A browser asks Hatchdoor before it shows an attachment it kept, so that attachments no longer open from its cache after signing out. One that did not change is not downloaded again. A demo is as it was. [#1034]
+- The manual's private pages, such as What's new, open for anyone who is signed in, at the same `/docs/` address as the others. `GET /api/v1/docs/<page>.md` is gone. [#1034]
+- **Settings** no longer shows the web token or the MCP password. `POST /api/settings/web-token/reveal` and `POST /api/settings/mcp-token/reveal` are gone. [#1034]
+
+[#1034]: https://github.com/BatterWorks/Hatchdoor/issues/1034
+
 ## v2.12.1 - 2026-12-30
 
 ### Added

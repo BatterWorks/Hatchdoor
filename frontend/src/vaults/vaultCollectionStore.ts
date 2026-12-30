@@ -1,4 +1,4 @@
-import { apiFetch, withAccessToken } from "../api/api";
+import { apiFetch } from "../api/api";
 import { ReadFailure, readJson, SERVER_UNREACHABLE } from "../api/apiError";
 import type {
   VaultDiscoveryResponse,
@@ -358,8 +358,7 @@ function closeStream(): void {
 }
 
 /** Reopen the stream after `delay`. The read that comes first goes through
- * `apiFetch`, so a server that now refuses the token raises the app's own
- * token prompt (an EventSource cannot see the status it was refused with). */
+ * `apiFetch`, so a sign-in that has ended raises the app's own sign-in page (an EventSource cannot see the status it was refused with). */
 function scheduleReconnect(delay: number): void {
   if (reconnectTimer !== null) {
     return;
@@ -376,8 +375,7 @@ function openRevisionStream({ reopened = false } = {}): void {
   if (!("EventSource" in window)) {
     return;
   }
-  // A fresh URL each time: the token may have changed since the last one.
-  const events = new EventSource(withAccessToken("/api/v1/vaults/events"));
+  const events = new EventSource("/api/v1/vaults/events");
   stream = events;
   // The first stream's first open needs no read: `start` has just made one.
   // A reopened stream's does. The read sent with the reopen may have met the
@@ -403,7 +401,7 @@ function openRevisionStream({ reopened = false } = {}): void {
     }
     // While `CONNECTING` the browser is retrying on its own. `CLOSED` means it
     // gave up for good: a reconnect answered with anything but 200, as a
-    // reverse proxy's 502 during a restart or a 401 after a token change is.
+    // reverse proxy's 502 during a restart or a 401 after a sign-in ended is.
     // Nothing else would ever reopen it, and the collection would stay as it
     // was until a reload (#646).
     if (events.readyState !== EventSource.CLOSED) {

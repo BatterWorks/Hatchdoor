@@ -127,10 +127,11 @@ test("the overview's quick start mounts what the install guide mounts", async ()
   );
 });
 
-test("the overview sets no placeholder web token", async () => {
+test("the overview says where the setup link is and sets no password", async () => {
   const overview = await read(OVERVIEW);
-  // The first start saves the token. A quick start that assigns one gets
-  // copied as it stands.
+  assert.match(overview, /data\/state\/setup-link\.txt/);
+  assert.match(overview, /\/app\/hatchdoor --setup-link/);
+  // A quick start that assigns a password gets copied as it stands.
   assert.doesNotMatch(overview, /change-?me/i);
-  assert.doesNotMatch(overview, /HATCHDOOR_WEB_BEARER_TOKEN=[\w-]/);
+  assert.doesNotMatch(overview, /HATCHDOOR_WEB_BEARER_TOKEN/);
 });

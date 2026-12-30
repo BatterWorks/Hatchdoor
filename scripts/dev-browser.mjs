@@ -15,31 +15,22 @@
 //     }
 //
 // `signedInBrowser` starts a headless browser with nothing remembered from an
-// earlier run: no stored view, theme, draft or last note. It signs in with
-// the dev web token, marks What's new as seen so its dialog never covers the
+// earlier run: no stored view, theme, draft or last note. It signs in as the
+// test person (`dev-person.mjs`), marks What's new as seen so its dialog never covers the
 // screen, and sets the theme asked for. `open` returns the page only once the
 // app has drawn. The sizes are the ones `just proto-new` captures at.
 //
-// The token is read here, from the environment or `.env`, and put straight
-// into the browser, so it passes through no tool call and no transcript.
-// `app.clean(text)` cuts it from page text a script is about to print.
+// The sign-in goes straight into the browser as a cookie no page can read, so
+// it passes through no tool call and no transcript.
 
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import {
-  DEV_HOST,
-  FRONTEND_PORT,
-  WEB_TOKEN_SETTING,
-  devSetting,
-  notAnswering,
-  scrubbed,
-} from "./dev-common.mjs";
+import { DEV_HOST, FRONTEND_PORT, notAnswering } from "./dev-common.mjs";
+import { browserCookies, devSignIn } from "./dev-person.mjs";
 import { ROOT, SIZES, THEMES, ToolError } from "./proto-common.mjs";
 
-// The keys the app reads its token and its theme from (`frontend/src/api/api.ts`
-// and `frontend/src/app/constants.ts`).
-const TOKEN_KEY = "hatchdoor_web_token";
+// The key the app reads its theme from (`frontend/src/app/constants.ts`).
 const THEME_KEY = "hatchdoor.theme";
 // What's new (`frontend/src/features/whats-new/whatsNew.ts`) opens over every
 // screen in a browser that has never seen a release. It belongs to the fresh
@@ -83,18 +74,17 @@ export function playwright() {
 }
 
 // What a fresh browser holds before the app first loads, as `[key, value]`
-// pairs for `localStorage`: the sign-in, the theme, and What's new as seen.
-// Nothing else, so no view or note is remembered.
-export function storedState({ token, theme }) {
+// pairs for `localStorage`: the theme, and What's new as seen. Nothing else,
+// so no view or note is remembered.
+export function storedState({ theme }) {
   return [
-    ...(token ? [[TOKEN_KEY, token]] : []),
     [THEME_KEY, theme],
     [SEEN_VERSION_KEY, SEEN_EVERYTHING],
   ];
 }
 
 // The browser context for one size and theme.
-export function contextOptions({ size, theme, token }) {
+export function contextOptions({ size, theme }) {
   const [width, height] = SIZES[size];
   // Phone and tablet are touch screens, which the app reads as
   // `(pointer: coarse)` to choose, for one, the editor's toolbar.
@@ -108,7 +98,6 @@ export function contextOptions({ size, theme, token }) {
     serviceWorkers: "block",
     reducedMotion: "reduce",
     colorScheme: theme,
-    extraHTTPHeaders: token ? { Authorization: `Bearer ${token}` } : {},
   };
 }
 
@@ -144,7 +133,7 @@ export async function signedInBrowser({
   size = "desktop",
   theme = "light",
   frontendPort = FRONTEND_PORT,
-  token = devSetting(WEB_TOKEN_SETTING),
+  signIn = devSignIn,
 } = {}) {
   if (!(size in SIZES) || !THEMES.includes(theme)) {
     throw new ToolError(
@@ -157,13 +146,13 @@ export async function signedInBrowser({
   } catch {
     throw new ToolError(notAnswering("dev frontend", origin));
   }
+  const cookies = browserCookies(await signIn(), origin);
   const browser = await playwright().chromium.launch({
     executablePath: chromePath(),
   });
   try {
-    const context = await browser.newContext(
-      contextOptions({ size, theme, token }),
-    );
+    const context = await browser.newContext(contextOptions({ size, theme }));
+    await context.addCookies(cookies);
     // Runs before the app's own scripts on every load, and writes on the
     // first one only, so what a check changes, such as the theme or signing
     // out, outlives a reload. The mark is in `localStorage`, which every tab
@@ -175,7 +164,7 @@ export async function signedInBrowser({
           localStorage.setItem(key, value);
         }
       }
-    }, storedState({ token, theme }));
+    }, storedState({ theme }));
     const page = await context.newPage();
     return {
       browser,
@@ -187,7 +176,6 @@ export async function signedInBrowser({
         await settle(page, origin + route);
         return page;
       },
-      clean: (text) => scrubbed(text, [token]),
       close: () => browser.close(),
     };
   } catch (error) {

@@ -34,7 +34,7 @@ use std::convert::Infallible;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -392,15 +392,27 @@ fn collection_revision_event(event: &VaultCollectionRevisionEvent) -> Event {
 /// that misses an intermediate advance (the channel keeps only the latest
 /// value) still learns the current revision and should refetch broadly.
 ///
-/// The stream ends when the server starts shutting down. Nothing else ends it,
-/// and graceful shutdown waits for it, so without that one open browser tab
+/// The sign-in it was opened with is asked again before each event, and the
+/// stream ends when that sign-in has (ADR-58 decision 3). A demo has none to
+/// ask.
+///
+/// The stream also ends when the server starts shutting down: graceful shutdown waits for it, so without that one open browser tab
 /// kept the process alive until the supervisor killed it (#353). The browser's
 /// `EventSource` reconnects on its own once the server is back.
 pub async fn vault_collection_events_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
+    let sign_ins: Vec<String> = crate::auth::presented_sign_ins(&state.people, &headers)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let people = state.people.clone();
+    let demo = state.demo_mode;
     let revisions = WatchStream::new(VaultCollectionManagement::new(&state).subscribe_revisions())
-        .map(|event| Some(Ok(collection_revision_event(&event))));
+        .map(move |event| {
+            (demo || people.stands(&sign_ins)).then(|| Ok(collection_revision_event(&event)))
+        });
     let shutdown = state.shutdown.clone();
     let shutting_down = tokio_stream::once(()).then(move |()| {
         let shutdown = shutdown.clone();

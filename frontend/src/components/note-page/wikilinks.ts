@@ -11,7 +11,7 @@ import {
   parseWikilinkTarget,
 } from "../../lib/markdown";
 import { blockAnchorId, fragmentAnchor } from "../../lib/noteHeadings";
-import { apiFetch, withAccessToken } from "../../api/api";
+import { apiFetch } from "../../api/api";
 import type { VaultId, VaultResolveBatchResponse } from "../../types";
 import {
   decodePercent,
@@ -186,9 +186,8 @@ function rootNoteLink(relativePath: string): string {
  * Markdown note link to the same in-app route a wikilink gets. What the page
  * shows as written, such as code, stays as it is.
  *
- * A file is named by its path, never by the address that serves it: that one
- * holds the web token, and whatever surrounds a link can turn it into text
- * (#970). {@link markdownAssetHref} finds the address once the Markdown is
+ * A file is named by its path, never by the address that serves it: whatever
+ * surrounds a link can turn it into text (#970). {@link markdownAssetHref} finds the address once the Markdown is
  * parsed.
  *
  * Line-count preserving by contract: the result always has exactly as many
@@ -902,9 +901,7 @@ function assetHref(
 /** The route serving the Vault file at `vaultPath`. */
 function assetUrl(vaultId: VaultId, vaultPath: string, suffix: string): string {
   const encoded = vaultPath.split("/").map(encodeURIComponent).join("/");
-  return withAccessToken(
-    `/api/v1/vaults/${encodeURIComponent(vaultId)}/assets/${encoded}${suffix}`,
-  );
+  return `/api/v1/vaults/${encodeURIComponent(vaultId)}/assets/${encoded}${suffix}`;
 }
 
 /**

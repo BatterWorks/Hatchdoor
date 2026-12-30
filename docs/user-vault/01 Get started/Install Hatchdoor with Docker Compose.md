@@ -4,7 +4,7 @@ tags: [type/tutorial, topic/installation]
 
 # Install Hatchdoor with Docker Compose
 
-This page gets Hatchdoor running on your computer. You create two small text files, run one command, copy a password from the output, and pick a search model. It takes about ten minutes plus the model download. You do not need to download Hatchdoor's source code.
+This page gets Hatchdoor running on your computer. You create two small text files, run one command, open a link that lets you choose a password, and pick a search model. It takes about ten minutes plus the model download. You do not need to download Hatchdoor's source code.
 
 You type the commands below in a terminal. On Linux and macOS that is the Terminal app. On Windows, use PowerShell or the WSL terminal.
 
@@ -60,7 +60,7 @@ HOST_VAULT_PATH=/absolute/path/to/your/markdown-vault
 
 For example `/home/alex/Notes` on Linux or `/Users/alex/Documents/Notes` on macOS. Hatchdoor can only see this folder and what is inside it. If you put several Vaults inside one parent folder, point `HOST_VAULT_PATH` at the parent and you can add each of them later.
 
-If you leave the line out, Hatchdoor uses a `vault` folder next to `compose.yaml`, which starts empty.
+If you leave the line out, Hatchdoor uses a `vault` folder next to `compose.yaml`, which starts empty. The `.env` file itself has to exist, even with nothing in it.
 
 ## 3. Prepare the data folders
 
@@ -74,48 +74,55 @@ sudo chown -R 65532:65532 data models
 
 Hatchdoor also needs to read your notes folder. It needs to write to it only if you want to edit notes in the browser or let an agent change them. On Linux, check that user `65532` can read (and, if you want, write) the folder. Don't change the owner of an existing notes folder without thinking about what else uses it.
 
-## 4. Start Hatchdoor and get your web token
-
-Start it:
+## 4. Start Hatchdoor
 
 ```bash
 docker compose up -d
 ```
 
-The first start stops on purpose. Hatchdoor refuses to run without a password for the browser, so it makes one for you and saves it in `data/state/new-web-token.env`. Add that file's line to `.env`:
+Give it a minute. `docker compose logs` then has a line that says nobody has set up this Hatchdoor yet, and names the file that holds the link to do it.
+
+## Open the setup link
+
+Whoever opens the setup link first becomes the admin of this Hatchdoor, so the link is not in the log. It is in a file on the computer that runs Hatchdoor:
 
 ```bash
-sudo cat data/state/new-web-token.env >> .env
+sudo cat data/state/setup-link.txt
 ```
 
-The file belongs to Hatchdoor's user `65532`, hence `sudo`. `.env` now ends with a line like this:
+The file belongs to Hatchdoor's user `65532`, hence `sudo`. Its last line is the link, which looks like this:
 
-```env
-HATCHDOOR_WEB_BEARER_TOKEN=a-long-random-value
+```text
+http://localhost:42824/setup#a-long-random-code
 ```
 
-Docker retries the start in the meantime, and every attempt keeps the same token, so there is only ever one. The token is not in `docker compose logs`: the log only names the file. Then start Hatchdoor again:
+Open it in your browser. If you open Hatchdoor at another address, such as `http://192.168.1.20:42824`, put that address in place of the part before `/setup`. Then choose:
 
-```bash
-docker compose up -d
-```
+1. **A sign-in name.** Short, without spaces. Other people on this Hatchdoor will see it.
+2. **A password** of at least 8 characters. A few words in a row work well.
 
-This time it stays running.
+**Finish setup** signs you in, and the link stops working. From then on every browser asks for that sign-in name and password. Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it you sign in again after closing the browser, or after a day without using Hatchdoor.
 
 > [!warning]
-> This is the **web token**, the password for your browser. It is not the password you will give an agent later; that one is made separately in Settings.
+> Keep the password somewhere safe, such as a password manager. Hatchdoor stores no copy it could show you, and this version cannot reset a forgotten one. See [[How to troubleshoot common problems#You cannot sign in]].
 
-## Where do I find my token?
+This password is for your browser. It is not the password you will give an agent later; that one is made separately in Settings.
 
-The browser asks for the web token the first time you open Hatchdoor, and again on any new browser or device. It is the value after `HATCHDOOR_WEB_BEARER_TOKEN=` in the `.env` file next to your `compose.yaml`, on the machine that runs Hatchdoor. Copy everything after the `=` sign and paste it into the prompt.
+## Make a fresh setup link
 
-If a browser is already signed in, **Settings** shows it too: choose **Show web access token** under the list of Vaults.
+A setup link works once, for 24 hours. If yours is older, or you lost it, run this in the folder with your `compose.yaml` while Hatchdoor is running:
 
-Lost it, or want a new one? Put any long random value after `HATCHDOOR_WEB_BEARER_TOKEN=` in `.env` and run `docker compose up -d`. Every browser then asks for the new token once.
+```bash
+docker compose exec hatchdoor /app/hatchdoor --setup-link
+```
+
+It prints a new link, good for another 24 hours, and the one before it stops working. The command also keeps the new link in `data/state/setup-link-fresh.txt`. The link in `setup-link.txt` no longer works then. Restarting Hatchdoor also writes a new link to `setup-link.txt`, but only when no link works any more.
+
+Once somebody has finished the setup, no setup link works and the command refuses to print one.
 
 ## Choose a search model
 
-Open `http://localhost:42824` in your browser and enter the web token. Hatchdoor first asks which search model to download. The model is what lets Hatchdoor find notes by meaning, not only by exact words.
+Once you are signed in, Hatchdoor asks which search model to download. The model is what lets Hatchdoor find notes by meaning, not only by exact words.
 
 | Choice | What you get |
 | --- | --- |
@@ -140,19 +147,21 @@ By default only the computer running Hatchdoor can open it. If an agent or brows
 Do not change `HOST: 0.0.0.0`. After saving the file, run `docker compose up -d` and open `http://<address-of-the-hatchdoor-computer>:42824` from the other device.
 
 > [!warning]
-> This lets every device on your network reach Hatchdoor, protected by the web token and the MCP password. Use it only on a network you trust. Never put Hatchdoor directly on the internet. If you need to reach it from outside, put it behind a service that adds its own sign-in and encryption, such as a VPN.
+> This lets every device on your network reach Hatchdoor, protected by your password and the MCP password. Use it only on a network you trust. Never put Hatchdoor directly on the internet. If you need to reach it from outside, put it behind a service that adds its own sign-in and encryption, such as a VPN.
 
 ## Using Podman instead of Docker
 
 Everything on this page works with Podman, with the same image. Use `podman` and `podman compose` wherever it says `docker` and `docker compose`.
 
-In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data models` in place of `sudo chown`. Do the same for a custom `HOST_CACHE_PATH`, `HOST_STATE_PATH` or `HOST_MODELS_PATH`.
+In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data models` in place of `sudo chown`. Do the same for a custom `HOST_CACHE_PATH`, `HOST_STATE_PATH` or `HOST_MODELS_PATH`. To read the setup link, use `podman unshare cat data/state/setup-link.txt` in place of `sudo cat`.
 
 ## Optional: try the nightly build
 
 `battermanz/hatchdoor:nightly` is the newest published build of Hatchdoor's development version, for people who want changes before the next release. It is one image for Docker and Podman, on amd64 and arm64. A build is published only after it has passed the test suite and run healthy on the maintainer's own instance. A night with no new or healthy build publishes nothing, and `nightly` stays where it was.
 
 It may still break, and it can carry unfinished features. A nightly may also store its Vault list or its settings in a way an older release cannot read, so make a backup before you switch.
+
+Nightlies already sign people in the way Hatchdoor 3.0 will, with a name and a password, and ignore the web token. An install that comes from 2.x opens on a page that says it isn't set up yet, and you set it up with its [[#Open the setup link|setup link]]. Leave the `HATCHDOOR_WEB_BEARER_TOKEN` line in `.env`, because 2.x needs it if you go back.
 
 The commands below use the default folders. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
 
@@ -202,7 +211,7 @@ A nightly says which build it is in its first log lines, such as `Hatchdoor 2.10
 
 ## Behind a reverse proxy
 
-If the proxy also signs people in, as Cloudflare Access or an SSO gateway does, pass Hatchdoor's `X-Hatchdoor-Auth` response header through unchanged. Hatchdoor marks its own refusals with it, so the browser can tell a request for the web token from a proxy session that has ended, and send you to sign in again. See [[How to troubleshoot common problems#Sign-in may be required]].
+If the proxy also signs people in, as Cloudflare Access or an SSO gateway does, pass Hatchdoor's `X-Hatchdoor-Auth` response header through unchanged. Hatchdoor marks its own refusals with it, so the browser can tell Hatchdoor's own sign-in from a proxy session that has ended, and send you to sign in with the proxy again. See [[How to troubleshoot common problems#Sign-in may be required]].
 
 Agents download and upload files through short-lived links that carry the server's address. Behind a proxy that adds HTTPS, Hatchdoor learns the address agents used from the proxy's `Forwarded` header, or its `X-Forwarded-Proto` and `X-Forwarded-Host` headers. Caddy, Traefik and Nginx Proxy Manager send them by default. Plain nginx and openresty need `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-Host $http_host;` (`$http_host` keeps a non-standard port, `$host` drops it) in the `location` block. If your proxy cannot send them, or serves Hatchdoor under a path such as `/notes`, set **Public address** in **Settings** → **Agent access (MCP)** instead.
 

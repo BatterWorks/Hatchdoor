@@ -1,0 +1,249 @@
+//! The people files: `people.json` and `sign-ins.json` in the state folder
+//! (ADR-61). Each is replaced whole in one step. Damage is never repaired
+//! here: a file that cannot be read lets nobody in and stays as it is.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub const PEOPLE_FILE: &str = "people.json";
+pub const SIGN_INS_FILE: &str = "sign-ins.json";
+
+/// The on-disk shape this build writes and understands.
+const SCHEMA_VERSION: u32 = 1;
+
+/// Everyone who was ever added. A removed person stays, because their name is
+/// never given to someone else (ADR-60 decision 4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: String,
+    pub sign_in_name: String,
+    pub admin: bool,
+    pub added_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<String>,
+    /// None at all for a person who was added and never signed in.
+    pub ways_in: Vec<WayIn>,
+}
+
+impl Person {
+    pub fn is_here(&self) -> bool {
+        self.removed_at.is_none()
+    }
+
+    pub fn password_fingerprint(&self) -> Option<&str> {
+        self.ways_in
+            .iter()
+            .map(|WayIn::Password { fingerprint }| fingerprint.as_str())
+            .next()
+    }
+}
+
+/// One way a person proves who they are. More kinds can join, such as
+/// passkeys.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WayIn {
+    Password { fingerprint: String },
+}
+
+/// One signed-in browser or script.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    /// Of the code in the cookie.
+    pub fingerprint: String,
+    pub person_id: String,
+    /// "Keep me signed in on this device".
+    pub keep: bool,
+    pub made_at: String,
+    pub last_used_at: String,
+    pub way_in: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Records {
+    pub people: Vec<Person>,
+    pub sign_ins: Vec<SignIn>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PeopleFile {
+    schema_version: u32,
+    people: Vec<Person>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SignInsFile {
+    schema_version: u32,
+    sign_ins: Vec<SignIn>,
+}
+
+/// What the state folder holds about people.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Loaded {
+    /// Neither file exists.
+    Missing,
+    Usable(Records),
+    /// The sentence names the file and what is wrong with it.
+    Damaged(String),
+}
+
+pub fn load(state_dir: &Path) -> Loaded {
+    let people = read::<PeopleFile>(&state_dir.join(PEOPLE_FILE));
+    let sign_ins = read::<SignInsFile>(&state_dir.join(SIGN_INS_FILE));
+    match (people, sign_ins) {
+        (Ok(None), Ok(None)) => Loaded::Missing,
+        (Ok(Some(people)), Ok(Some(sign_ins))) => Loaded::Usable(Records {
+            people: people.people,
+            sign_ins: sign_ins.sign_ins,
+        }),
+        (Err(damage), _) | (_, Err(damage)) => Loaded::Damaged(damage),
+        // Nobody is on file, so there is no sign-in to miss: a first start that
+        // was cut between its two writes.
+        (Ok(Some(people)), Ok(None)) if people.people.is_empty() => {
+            Loaded::Usable(Records::default())
+        }
+        (Ok(None), Ok(Some(_))) => Loaded::Damaged(missing(&state_dir.join(PEOPLE_FILE))),
+        (Ok(Some(_)), Ok(None)) => Loaded::Damaged(missing(&state_dir.join(SIGN_INS_FILE))),
+    }
+}
+
+/// The sentence for a file that has to be there and is not.
+pub fn missing(path: &Path) -> String {
+    format!("the people file '{}' is missing", path.display())
+}
+
+/// `None` when there is no such file.
+fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+    #[derive(Deserialize)]
+    struct Probe {
+        schema_version: u64,
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "the people file '{}' cannot be read: {error}",
+                path.display()
+            ));
+        }
+    };
+    // The place of the fault, never the text around it: these files hold
+    // fingerprints, and this sentence goes to the log.
+    let damaged = |error: serde_json::Error| {
+        format!(
+            "the people file '{}' is damaged at line {}, column {}",
+            path.display(),
+            error.line(),
+            error.column()
+        )
+    };
+    let probe: Probe = serde_json::from_slice(&bytes).map_err(damaged)?;
+    if probe.schema_version != u64::from(SCHEMA_VERSION) {
+        return Err(format!(
+            "the people file '{}' has format {}, and this Hatchdoor reads format {SCHEMA_VERSION}",
+            path.display(),
+            probe.schema_version
+        ));
+    }
+    serde_json::from_slice(&bytes).map(Some).map_err(damaged)
+}
+
+pub fn write_people(state_dir: &Path, people: &[Person]) -> Result<(), String> {
+    write_json(
+        &state_dir.join(PEOPLE_FILE),
+        &PeopleFile {
+            schema_version: SCHEMA_VERSION,
+            people: people.to_vec(),
+        },
+    )
+}
+
+pub fn write_sign_ins(state_dir: &Path, sign_ins: &[SignIn]) -> Result<(), String> {
+    write_json(
+        &state_dir.join(SIGN_INS_FILE),
+        &SignInsFile {
+            schema_version: SCHEMA_VERSION,
+            sign_ins: sign_ins.to_vec(),
+        },
+    )
+}
+
+fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let encoded = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("could not encode '{}': {error}", path.display()))?;
+    replace(path, &encoded, None)
+}
+
+/// Put `contents` in place of `path` in one step, readable by Hatchdoor's own
+/// account only. Written beside it and renamed over it, so a reader, a backup
+/// or the next start after a crash sees the old file or the new one, never
+/// half of one. The file belongs to the account `owned_like` belongs to, when
+/// that is given.
+pub fn replace(path: &Path, contents: &[u8], owned_like: Option<&Path>) -> Result<(), String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let failed = |error: std::io::Error| format!("could not write '{}': {error}", path.display());
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(failed)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let temporary: PathBuf = parent.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        // One left by a crash. It is removed and never written through: the
+        // name can be guessed, and `root` runs this too.
+        if let Err(error) = std::fs::remove_file(&temporary)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+        let mut file = options.open(&temporary)?;
+        #[cfg(unix)]
+        if let Some(like) = owned_like {
+            use std::os::unix::fs::MetadataExt;
+            let (wanted, now) = (std::fs::metadata(like)?, file.metadata()?);
+            if wanted.uid() != now.uid() {
+                std::os::unix::fs::fchown(&file, Some(wanted.uid()), Some(wanted.gid()))?;
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = owned_like;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)?;
+        // The new name is on the disk once its folder is. Windows has no such
+        // step.
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written.map_err(failed)
+}
+
+pub fn written_time(at: SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
+pub fn read_time(value: &str) -> Option<SystemTime> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(SystemTime::from)
+}

@@ -4,7 +4,7 @@ tags: [type/tutorial, topic/mcp]
 
 # Connect your agent
 
-In this step you let an AI agent, such as Claude Code or Codex, search and read your notes. Agents connect to Hatchdoor over MCP, the standard way agents talk to tools. Agent access is off until you turn it on, and it uses its own password, the MCP password, which is separate from the web token you sign in to the browser with. Your agent starts read-only: it can search and read, but cannot change anything.
+In this step you let an AI agent, such as Claude Code or Codex, search and read your notes. Agents connect to Hatchdoor over MCP, the standard way agents talk to tools. Agent access is off until you turn it on, and it uses its own password, the MCP password, which is separate from the password you sign in with in the browser. Your agent starts read-only: it can search and read, but cannot change anything.
 
 ## The quick way: the setup checklist
 
@@ -39,7 +39,7 @@ Configure your Streamable HTTP MCP client with your Hatchdoor address:
 http://localhost:42824/mcp
 ```
 
-For an agent client on another device, first follow [[Install Hatchdoor with Docker Compose#Optional: expose Hatchdoor to your LAN]]. Then replace `localhost` with the Hatchdoor server's address. Send this header using the MCP password, not the web token:
+For an agent client on another device, first follow [[Install Hatchdoor with Docker Compose#Optional: expose Hatchdoor to your LAN]]. Then replace `localhost` with the Hatchdoor server's address. Send this header using the MCP password, not your own password:
 
 ```text
 Authorization: Bearer <your-mcp-password>
@@ -135,7 +135,7 @@ Use Hatchdoor MCP in read-only mode. Start with list_vaults. Then search the Vau
 
 The agent should begin with `list_vaults`, use `search_notes`, and call `get_note` only after it has found the note. If it struggles, point it at [[How to work in a Vault as an agent]], which is written for agents.
 
-To check that the connection worked, open **Settings** → **Agent access (MCP)** in Hatchdoor. Once the agent has used a tool, the section names it and says how long ago, for example "Claude Code connected 2 minutes ago". If it still says "No agent has connected yet", the agent never got through: check the address, and that the client sends the MCP password and not the web token.
+To check that the connection worked, open **Settings** → **Agent access (MCP)** in Hatchdoor. Once the agent has used a tool, the section names it and says how long ago, for example "Claude Code connected 2 minutes ago". If it still says "No agent has connected yet", the agent never got through: check the address, and that the client sends the MCP password and not your own.
 
 Continue to [[Search and change notes with your agent]] when that read-only test works. If the agent cannot connect, [[How to troubleshoot common problems#An agent can't connect over MCP]] matches the error it reports to its cause.
 

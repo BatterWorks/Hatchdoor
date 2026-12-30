@@ -38,6 +38,7 @@ const FIXTURE_NOTES = [
   "docs/user-vault/03 Reference/Usage report reference.md",
   "docs/user-vault/03 Reference/Settings and environment variables reference.md",
   "docs/user-vault/04 Concepts/The security model.md",
+  "docs/user-vault/01 Get started/Understand where your data lives.md",
   "docs/user-vault/02 Guides/How to troubleshoot common problems.md",
   "docs/user-vault/02 Guides/How to upgrade Hatchdoor.md",
 ];
@@ -543,6 +544,17 @@ test("a usage report change names its reference page", async () => {
   const result = run(root);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Usage report reference\.md/);
+  assert.match(result.stderr, /The security model\.md/);
+});
+
+// #1034: who can sign in is a promise of the security page.
+test("a change to people and access names the security model", async () => {
+  const root = await fixture();
+  await write(root, "src/people/mod.rs", "// a new rule\n");
+  await commit(root, "people");
+
+  const result = run(root);
+  assert.equal(result.status, 1);
   assert.match(result.stderr, /The security model\.md/);
 });
 

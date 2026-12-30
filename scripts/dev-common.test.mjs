@@ -42,7 +42,7 @@ test("a setting comes from the environment first, then .env", () => {
     "x",
   );
   assert.equal(settingFrom("HATCHDOOR_MCP_BEARER_TOKEN", {}, env), "from=file");
-  assert.equal(settingFrom("HATCHDOOR_WEB_BEARER_TOKEN", {}, env), "");
+  assert.equal(settingFrom("HATCHDOOR_NOT_THERE", {}, env), "");
   // Forms the backend's own reader takes too.
   assert.equal(settingFrom("A", {}, "export A=/x/y.json # mine"), "/x/y.json");
   assert.equal(settingFrom("A", {}, "A='/x # y' # mine"), "/x # y");

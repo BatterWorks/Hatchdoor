@@ -10,7 +10,6 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App as RootApp, VaultApp as App } from "./App";
-import { clearToken } from "./api/api";
 import type { StartupStatus } from "./startup/useStartupStatus";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
 
@@ -58,10 +57,8 @@ type Server = {
   /** When set, writes and `write-capabilities` are refused `demo_read_only`
    * even though discovery has not reported demo mode yet. */
   refuseWrites: boolean;
-  /** When set, every request without this bearer token is refused 401, as a
-   * deployment with `HATCHDOOR_WEB_BEARER_TOKEN` does. Startup status stays
-   * public there too. */
-  requiredToken?: string;
+  /** Refuses every request but the startup status until someone signs in. */
+  signedOut?: boolean;
 };
 
 /** One Vault holding one note, `home`. `server` is live: flip its fields to
@@ -81,12 +78,14 @@ function mockServer(overrides: Partial<Server> = {}): Server {
     async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const method = init?.method ?? "GET";
-      if (
-        server.requiredToken &&
-        !url.endsWith("/api/startup-status") &&
-        new Headers(init?.headers).get("Authorization") !==
-          `Bearer ${server.requiredToken}`
-      ) {
+      if (url === "/api/v1/session") {
+        return jsonResponse({ state: "signed_out" });
+      }
+      if (url === "/api/v1/sign-in") {
+        server.signedOut = false;
+        return jsonResponse({ state: "signed_in" });
+      }
+      if (server.signedOut && !url.endsWith("/api/startup-status")) {
         // Marked, as the real server marks its own refusals (#812).
         return new Response(JSON.stringify({ error: "Unauthorized" }), {
           status: 401,
@@ -188,7 +187,6 @@ function mockServer(overrides: Partial<Server> = {}): Server {
 
 afterEach(() => {
   cleanup();
-  clearToken();
   window.localStorage.clear();
   vi.restoreAllMocks();
 });
@@ -326,51 +324,26 @@ describe("boot with site data blocked (#339)", () => {
   });
 });
 
-describe("unlock with site data blocked (#339)", () => {
-  it("unlocks in place when the browser refuses to store the token", async () => {
-    mockServer({ requiredToken: "secret-token" });
-    const reload = vi.fn();
-    const location = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: { ...location, reload },
+describe("signing in to the whole app (#1034)", () => {
+  it("opens the note the address names, without reloading the page", async () => {
+    mockServer({ signedOut: true });
+    render(
+      <MemoryRouter initialEntries={[NOTE_ROUTE]}>
+        <RootApp />
+      </MemoryRouter>,
+    );
+    fireEvent.change(await screen.findByLabelText("Sign-in name"), {
+      target: { value: "lotte" },
     });
-    const descriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
-    Object.defineProperty(window, "localStorage", {
-      configurable: true,
-      get() {
-        throw new DOMException("The operation is insecure.", "SecurityError");
-      },
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: "three brown foxes" },
     });
-    try {
-      render(
-        <MemoryRouter initialEntries={[NOTE_ROUTE]}>
-          <RootApp />
-        </MemoryRouter>,
-      );
-      fireEvent.change(await screen.findByPlaceholderText("Bearer token"), {
-        target: { value: "secret-token" },
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Unlock" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-      // A page reload would forget a token only this page holds.
-      expect(reload).not.toHaveBeenCalled();
-      expect(
-        await screen.findByRole("heading", { level: 2, name: "Home" }),
-      ).toBeVisible();
-      expect(
-        screen.queryByRole("dialog", { name: "Access token required" }),
-      ).not.toBeInTheDocument();
-    } finally {
-      cleanup();
-      Object.defineProperty(window, "location", {
-        configurable: true,
-        value: location,
-      });
-      if (descriptor) {
-        Object.defineProperty(window, "localStorage", descriptor);
-      }
-    }
+    expect(
+      await screen.findByRole("heading", { level: 2, name: "Home" }),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Sign-in name")).not.toBeInTheDocument();
   });
 });
 

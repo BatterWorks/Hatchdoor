@@ -2,7 +2,7 @@
 //! (ADR-41) and the one folder it may create (ADR-44).
 //!
 //! Both touch the filesystem, so they run on the blocking pool. The route is
-//! mounted behind the web token and refused in demo mode by `src/server.rs`;
+//! mounted behind the sign-in and refused in demo mode by `src/server.rs`;
 //! this adapter only parses the request and shapes the answer.
 
 use axum::Json;

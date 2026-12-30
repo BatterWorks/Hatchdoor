@@ -1,15 +1,16 @@
 use dotenvy::dotenv;
 use tracing::{error, info, warn};
 
-use hatchdoor::config::{init_logging, version_string};
+use hatchdoor::config::{init_logging, init_logging_beside_the_answer, version_string};
 use hatchdoor::embed::FastembedEmbedder;
-use hatchdoor::server::run_server;
+use hatchdoor::server::{SETUP_LINK_FLAG, fresh_setup_link, run_server};
 
 enum RunMode {
     Serve,
     PrefetchEmbedder,
     FetchModel,
     Healthcheck,
+    SetupLink,
     Unknown(String),
 }
 
@@ -19,6 +20,7 @@ fn parse_run_mode(args: &[String]) -> RunMode {
         Some("--prefetch-embedder") => RunMode::PrefetchEmbedder,
         Some(hatchdoor::model_setup::FETCH_MODEL_FLAG) => RunMode::FetchModel,
         Some("--healthcheck") => RunMode::Healthcheck,
+        Some(SETUP_LINK_FLAG) => RunMode::SetupLink,
         Some(other) => RunMode::Unknown(other.to_string()),
     }
 }
@@ -47,7 +49,12 @@ fn main() {
         // below, and neither `dotenv` nor anything before it starts one.
         unsafe { std::env::remove_var("HF_HOME") };
     }
-    init_logging();
+    let args: Vec<String> = std::env::args().collect();
+    let mode = parse_run_mode(&args);
+    match mode {
+        RunMode::SetupLink => init_logging_beside_the_answer(),
+        _ => init_logging(),
+    }
     if let Some(path) = ignored_hf_home {
         warn!(
             hf_home = %path.to_string_lossy(),
@@ -58,12 +65,11 @@ fn main() {
         .enable_all()
         .build()
         .expect("start the Tokio runtime")
-        .block_on(run())
+        .block_on(run(mode, &args))
 }
 
-async fn run() {
-    let args: Vec<String> = std::env::args().collect();
-    match parse_run_mode(&args) {
+async fn run(mode: RunMode, args: &[String]) {
+    match mode {
         RunMode::Serve => {
             info!("Hatchdoor {}", version_string());
             run_server().await
@@ -76,9 +82,29 @@ async fn run() {
             std::io::stdout(),
         )),
         RunMode::Healthcheck => run_healthcheck(),
+        RunMode::SetupLink => run_setup_link(),
         RunMode::Unknown(flag) => {
             error!("Unknown flag: {flag}");
             std::process::exit(2);
+        }
+    }
+}
+
+/// Print a fresh setup link, alone on standard output so that a script can
+/// read it, with what to know about it on standard error.
+fn run_setup_link() {
+    match fresh_setup_link(&std::env::vars().collect()) {
+        Ok(link) => {
+            eprintln!(
+                "Open this link in a browser within 24 hours to set up Hatchdoor. It works once, \
+                 and the link before it no longer works. If you open Hatchdoor at another \
+                 address, put that address in place of the part before /setup."
+            );
+            println!("{link}");
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
         }
     }
 }
@@ -143,6 +169,12 @@ mod tests {
             "nomic".to_string(),
         ];
         assert!(matches!(parse_run_mode(&args), RunMode::FetchModel));
+    }
+
+    #[test]
+    fn cli_recognises_the_setup_link_flag() {
+        let args = vec!["hatchdoor".to_string(), "--setup-link".to_string()];
+        assert!(matches!(parse_run_mode(&args), RunMode::SetupLink));
     }
 
     #[test]

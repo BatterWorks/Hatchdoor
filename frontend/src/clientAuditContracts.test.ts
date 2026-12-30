@@ -6,7 +6,7 @@ import graphPageSource from "./components/graph/GraphPage.tsx?raw";
 import notePageSource from "./components/NotePage.tsx?raw";
 import noteContentCss from "./styles/note-content.css?raw";
 import noteEditorSource from "./components/NoteEditor.tsx?raw";
-import tokenPromptSource from "./components/TokenPrompt.tsx?raw";
+import signingInCss from "./features/signing-in/signing-in.css?raw";
 import wikilinksSource from "./components/note-page/wikilinks.ts?raw";
 import mainSource from "./main.tsx?raw";
 import helpCss from "./features/help/help.css?raw";
@@ -323,11 +323,11 @@ describe("client audit launch contracts", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("keeps raw colours and radii out of the token prompt and the app stylesheet", () => {
+  it("keeps raw colours and radii out of the sign-in pages and the app stylesheet", () => {
     // Comments cite issues as "#547", which reads as a hex colour.
     const withoutComments = (source: string) =>
       source.replace(/\/\*[\s\S]*?\*\//g, "");
-    for (const source of [appCss, tokenPromptSource].map(withoutComments)) {
+    for (const source of [appCss, signingInCss].map(withoutComments)) {
       expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
       expect(source).not.toMatch(/\brgba?\(/);
       const radii = [

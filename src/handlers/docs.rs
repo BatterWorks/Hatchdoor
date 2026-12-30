@@ -1,16 +1,14 @@
 //! The bundled manual as plain Markdown at public addresses (ADR-38):
 //! `/docs/<page>.md`, `/docs/index.md`, `/docs/deploy.md`, `/docs/search` and
-//! `/llms.txt`. They need no token, so an agent's ordinary web fetch can read
-//! the manual of the instance in front of it.
+//! `/llms.txt`. They are open to anyone, so an agent's ordinary web fetch can
+//! read the manual of the instance in front of it.
 //!
 //! These routes read the bundled manual and nothing else: never a Vault, the
-//! registry, settings or a token. The one thing the web token changes is
-//! whether private pages are served (ADR-38 decision 6). A private page
-//! answers its address only with the token, never appears in `llms.txt`, and
-//! appears in the index and search only for a caller who sent it. With no web
-//! token configured there is nothing to send, so private pages stay hidden.
-
-use std::sync::Arc;
+//! registry or settings. The one thing a sign-in changes is whether private
+//! pages are served (ADR-38 decision 6). A private page answers its address
+//! only to someone signed in, never appears in `llms.txt`, and appears in the
+//! index and search only for them. Nobody signs in to a demo, so private
+//! pages stay hidden there.
 
 use axum::Router;
 use axum::extract::{Path, Query, Request, State};
@@ -19,8 +17,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use serde::{Deserialize, Serialize};
 
-use crate::auth::request_is_authorized;
 use crate::docs_bundle::{Manual, ManualPage};
+use crate::people::PeopleAccess;
 
 /// The agent deploy page, also served at the short address `/docs/deploy.md`
 /// that the docs and README advertise.
@@ -35,30 +33,27 @@ const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
 #[derive(Clone)]
 struct DocsState {
     manual: &'static Manual,
-    web_token: Option<Arc<str>>,
+    people: PeopleAccess,
 }
 
 impl DocsState {
-    /// Whether this caller sent the web token, which is what private pages
-    /// need. An instance with no web token reveals them to nobody here.
+    /// Whether this caller is signed in, which is what private pages need.
     fn reveals_private(&self, request: &Request) -> bool {
-        self.web_token
-            .as_ref()
-            .is_some_and(|token| request_is_authorized(request, token.as_bytes()))
+        crate::auth::actor_of(&self.people, request.headers()).is_some()
     }
 }
 
 /// The public manual routes over the bundled manual. The composition root
 /// mounts them outside every auth layer, demo mode included: they answer the
 /// same either way.
-pub fn docs_router<S>(web_token: Option<Arc<str>>) -> Router<S>
+pub fn docs_router<S>(people: PeopleAccess) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    router_for(crate::docs_bundle::manual(), web_token)
+    router_for(crate::docs_bundle::manual(), people)
 }
 
-fn router_for<S>(manual: &'static Manual, web_token: Option<Arc<str>>) -> Router<S>
+fn router_for<S>(manual: &'static Manual, people: PeopleAccess) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
@@ -66,7 +61,7 @@ where
         .route("/llms.txt", get(llms_txt_handler))
         .route("/docs/search", get(search_handler))
         .route("/docs/{*path}", get(page_handler))
-        .with_state(DocsState { manual, web_token })
+        .with_state(DocsState { manual, people })
 }
 
 /// `/docs/index.md`, `/docs/deploy.md` or `/docs/<page>.md`.
@@ -76,16 +71,6 @@ async fn page_handler(
     request: Request,
 ) -> Response {
     page_response(state.manual, &path, state.reveals_private(&request))
-}
-
-/// `GET /api/v1/docs/<page>.md`: the same page as `/docs/<page>.md`, private
-/// pages included, for Help in the signed-in app. With no web token
-/// configured the public address can never serve a private page, What's new
-/// among them, so Help asks here. `src/server.rs` gives it the What's new
-/// route's guard: the web token when one is configured, refused in demo mode.
-/// Its links point at the public addresses, the way Help resolves them.
-pub async fn app_docs_page_handler(Path(path): Path<String>) -> Response {
-    page_response(crate::docs_bundle::manual(), &path, true)
 }
 
 fn page_response(manual: &Manual, path: &str, reveals_private: bool) -> Response {
@@ -114,7 +99,7 @@ fn page_response(manual: &Manual, path: &str, reveals_private: bool) -> Response
                 crate::auth::AUTH_REQUIRED_HEADER,
                 (header::CONTENT_TYPE, PLAIN_TEXT),
             ],
-            "This page of the manual needs the web token.\n",
+            "This page of the manual is only for someone who is signed in to this Hatchdoor.\n",
         )
             .into_response();
     }
@@ -213,7 +198,7 @@ async fn search_handler(
         })
         .collect();
     let mut response = axum::Json(SearchResponse { results }).into_response();
-    vary_on_token(&mut response);
+    vary_on_sign_in(&mut response);
     response
 }
 
@@ -253,16 +238,16 @@ fn public_link(
 
 fn markdown_response(markdown: String) -> Response {
     let mut response = ([(header::CONTENT_TYPE, MARKDOWN)], markdown).into_response();
-    vary_on_token(&mut response);
+    vary_on_sign_in(&mut response);
     response
 }
 
-/// What a page, the index and search hold depends on the web token, so a
+/// What a page, the index and search hold depends on the sign-in, so a
 /// cache in front must not hand one caller's answer to another.
-fn vary_on_token(response: &mut Response) {
+fn vary_on_sign_in(response: &mut Response) {
     response
         .headers_mut()
-        .insert(header::VARY, HeaderValue::from_static("authorization"));
+        .insert(header::VARY, HeaderValue::from_static("cookie"));
 }
 
 fn not_found() -> Response {
@@ -277,14 +262,13 @@ fn not_found() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::people::TEST_COOKIE;
 
     use std::collections::{BTreeSet, VecDeque};
 
     use axum::body::{Body, to_bytes};
     use axum::http::Request as HttpRequest;
     use tower::ServiceExt;
-
-    const TOKEN: &str = "web-token";
 
     fn fixture_manual() -> &'static Manual {
         Box::leak(Box::new(Manual::from_sources(&[
@@ -303,22 +287,29 @@ mod tests {
         ])))
     }
 
-    fn fixture(web_token: Option<&str>) -> Router {
-        router_for(fixture_manual(), web_token.map(Arc::from))
+    fn fixture() -> Router {
+        router_for(fixture_manual(), PeopleAccess::for_tests())
     }
 
-    fn bundled(web_token: Option<&str>) -> Router {
-        docs_router(web_token.map(Arc::from))
+    fn a_demo() -> Router {
+        router_for(
+            fixture_manual(),
+            PeopleAccess::of_a_demo(Default::default()),
+        )
+    }
+
+    fn bundled() -> Router {
+        docs_router(PeopleAccess::for_tests())
     }
 
     async fn get_text(
         app: &Router,
         uri: &str,
-        token: Option<&str>,
+        cookie: Option<&str>,
     ) -> (StatusCode, String, Response) {
         let mut request = HttpRequest::builder().uri(uri);
-        if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
         }
         let response = app
             .clone()
@@ -393,8 +384,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_page_is_served_as_markdown_without_a_token() {
-        for app in [bundled(Some(TOKEN)), bundled(None)] {
+    async fn every_page_is_served_as_markdown_without_a_sign_in() {
+        let demo = docs_router(PeopleAccess::of_a_demo(Default::default()));
+        for app in [bundled(), demo] {
             for page in crate::docs_bundle::pages()
                 .iter()
                 .filter(|page| !page.private)
@@ -410,7 +402,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_link_from_llms_txt_reaches_a_page() {
-        let app = bundled(Some(TOKEN));
+        let app = bundled();
         let mut queue = VecDeque::from(["/llms.txt".to_string()]);
         let mut seen = BTreeSet::new();
         while let Some(address) = queue.pop_front() {
@@ -439,7 +431,7 @@ mod tests {
 
     #[tokio::test]
     async fn llms_txt_lists_the_deploy_page_first() {
-        let (status, body, response) = get_text(&bundled(None), "/llms.txt", None).await;
+        let (status, body, response) = get_text(&bundled(), "/llms.txt", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(content_type(&response), PLAIN_TEXT);
         assert!(body.starts_with("# Hatchdoor\n\n> "));
@@ -449,7 +441,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_deploy_alias_serves_the_agent_deploy_page() {
-        let app = bundled(None);
+        let app = bundled();
         let deploy = crate::docs_bundle::page(DEPLOY_PAGE).expect("the deploy page exists");
         let (status, body, _) = get_text(&app, "/docs/deploy.md", None).await;
         assert_eq!(status, StatusCode::OK);
@@ -464,7 +456,7 @@ mod tests {
 
     #[tokio::test]
     async fn links_are_relative_to_the_address_asked_for() {
-        let app = fixture(None);
+        let app = fixture();
         let (_, body, _) = get_text(&app, "/docs/guides/guide.md", None).await;
         assert!(body.contains("[Home](../home.md)"), "{body}");
         let (_, body, _) = get_text(&app, "/docs/home.md", None).await;
@@ -473,7 +465,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_index_is_home_then_every_page() {
-        let (status, body, response) = get_text(&fixture(None), "/docs/index.md", None).await;
+        let (status, body, response) = get_text(&fixture(), "/docs/index.md", None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(content_type(&response), MARKDOWN);
         assert!(body.starts_with("# Fixture manual"));
@@ -482,7 +474,7 @@ mod tests {
 
     #[tokio::test]
     async fn searching_git_finds_the_git_guide_first() {
-        let (status, body, _) = get_text(&bundled(None), "/docs/search?q=git", None).await;
+        let (status, body, _) = get_text(&bundled(), "/docs/search?q=git", None).await;
         assert_eq!(status, StatusCode::OK);
         let json: serde_json::Value = serde_json::from_str(&body).expect("json");
         assert_eq!(
@@ -495,7 +487,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_long_query_is_cut_to_its_first_200_characters() {
-        let app = fixture(None);
+        let app = fixture();
         let long = format!("{}%20guide", "x".repeat(MAX_QUERY_CHARS));
         let (_, body, _) = get_text(&app, &format!("/docs/search?q={long}"), None).await;
         let json: serde_json::Value = serde_json::from_str(&body).expect("json");
@@ -511,7 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_page_is_a_plain_404() {
-        let app = fixture(None);
+        let app = fixture();
         for uri in [
             "/docs/nowhere.md",
             "/docs/guides/guide",
@@ -525,16 +517,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_private_page_needs_the_web_token() {
-        let app = fixture(Some(TOKEN));
+    async fn a_private_page_needs_a_sign_in() {
+        let app = fixture();
         let (status, body, response) = get_text(&app, "/docs/guides/secret.md", None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert_eq!(response.headers()["x-hatchdoor-auth"], "required");
         assert!(!body.contains("9.9.9"));
-        let (status, _, _) = get_text(&app, "/docs/guides/secret.md", Some("wrong")).await;
+        let (status, _, _) = get_text(
+            &app,
+            "/docs/guides/secret.md",
+            Some("hatchdoor_sign_in_test-adm=wrong"),
+        )
+        .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
-        let (status, body, response) = get_text(&app, "/docs/guides/secret.md", Some(TOKEN)).await;
+        let (status, body, response) =
+            get_text(&app, "/docs/guides/secret.md", Some(TEST_COOKIE)).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("9.9.9"));
         assert_eq!(
@@ -548,7 +546,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_private_page_stays_out_of_every_public_listing() {
-        for app in [fixture(Some(TOKEN)), fixture(None)] {
+        for app in [fixture(), a_demo()] {
             for uri in [
                 "/llms.txt",
                 "/docs/index.md",
@@ -578,48 +576,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_web_token_brings_private_pages_into_the_index_and_search_but_not_llms_txt() {
-        let app = fixture(Some(TOKEN));
-        let (_, body, _) = get_text(&app, "/docs/index.md", Some(TOKEN)).await;
+    async fn a_sign_in_brings_private_pages_into_the_index_and_search_but_not_llms_txt() {
+        let app = fixture();
+        let (_, body, _) = get_text(&app, "/docs/index.md", Some(TEST_COOKIE)).await;
         assert!(body.contains("- [Secret](guides/secret.md)"), "{body}");
-        let (_, body, response) = get_text(&app, "/docs/search?q=version", Some(TOKEN)).await;
+        let (_, body, response) = get_text(&app, "/docs/search?q=version", Some(TEST_COOKIE)).await;
         assert!(body.contains("guides/secret"), "{body}");
         assert_eq!(
             response.headers().get(header::VARY).expect("vary"),
-            "authorization"
+            "cookie"
         );
-        let (_, body, _) = get_text(&app, "/docs/guides/guide.md", Some(TOKEN)).await;
+        let (_, body, _) = get_text(&app, "/docs/guides/guide.md", Some(TEST_COOKIE)).await;
         assert!(
             body.contains("[Secret > Inside](../guides/secret.md#inside)"),
             "{body}"
         );
-        let (_, body, _) = get_text(&app, "/llms.txt", Some(TOKEN)).await;
+        let (_, body, _) = get_text(&app, "/llms.txt", Some(TEST_COOKIE)).await;
         assert!(!body.contains("secret"), "{body}");
     }
 
     #[tokio::test]
-    async fn the_app_address_serves_a_private_page_as_the_public_one_does_with_the_token() {
-        let app = Router::new().route("/api/v1/docs/{*path}", get(app_docs_page_handler));
-        let (status, body, response) = get_text(&app, "/api/v1/docs/whats-new.md", None).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(content_type(&response), MARKDOWN);
-        assert_eq!(
-            response
-                .headers()
-                .get(header::CACHE_CONTROL)
-                .expect("cache control"),
-            "private, no-store"
-        );
-        // Same body, so its links resolve against the public addresses.
-        let (_, public, _) =
-            get_text(&bundled(Some(TOKEN)), "/docs/whats-new.md", Some(TOKEN)).await;
-        assert_eq!(body, public);
-    }
-
-    #[tokio::test]
-    async fn with_no_web_token_configured_a_private_page_is_never_served() {
-        let app = fixture(None);
-        for token in [None, Some(TOKEN)] {
+    async fn a_demo_never_serves_a_private_page() {
+        let app = a_demo();
+        for token in [None, Some(TEST_COOKIE)] {
             let (status, body, _) = get_text(&app, "/docs/guides/secret.md", token).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED);
             assert!(!body.contains("9.9.9"));

@@ -1,7 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { clearToken } from "../api/api";
 import {
   MODEL_SETUP_CONNECTION_ERROR,
   startupPollDelay,
@@ -11,7 +10,6 @@ import {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  clearToken();
   window.localStorage.clear();
 });
 

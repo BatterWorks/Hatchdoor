@@ -4,46 +4,68 @@ tags: [type/explanation, topic/security]
 
 # The security model
 
-The browser uses the web token, agents use the MCP password, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent only the MCP password, keep agent writes off until you need them, and never put Hatchdoor directly on the internet.
+People sign in with a name and a password, agents use the MCP password, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent only the MCP password, keep agent writes off until you need them, and never put Hatchdoor directly on the internet.
 
-The rest of this page is the detail. Hatchdoor has three separate secrets. Each protects a different boundary, and none stands in for another.
+The rest of this page is the detail. Hatchdoor has three separate kinds of secret. Each protects a different boundary, and none stands in for another.
 
 ## The three secrets
 
-| Secret | Protects | Configured as |
+| Secret | Protects | Where it is set |
 | --- | --- | --- |
-| **Web bearer token** | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | `HATCHDOOR_WEB_BEARER_TOKEN` |
-| **MCP bearer token** | Agent access via `/mcp`, further split into read and write | `HATCHDOOR_MCP_BEARER_TOKEN` |
+| **Your password** | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install |
+| **MCP bearer token** | Agent access via `/mcp`, further split into read and write | `HATCHDOOR_MCP_BEARER_TOKEN`, or **Settings** |
 | **Git HTTPS credentials** | Hatchdoor's own outbound connection to a Git remote | Per-Vault, entered in Settings or via `create_vault`/`edit_vault` |
 
 The first two decide who can reach Hatchdoor and what they can do. The third lets Hatchdoor prove who it is to a Git server. A leaked Git token lets someone push to your repository as Hatchdoor, and gives them no way into Hatchdoor.
 
-## Web bearer token
+## Signing in
 
-The web token guards the browser and the HTTP API: Settings, model setup, and every `/api/v1/vaults/...` route when a token is configured. Hatchdoor reads it from `Authorization: Bearer <token>` (the word `Bearer` in any case, followed by any number of spaces), or from an `access_token` query parameter where a header cannot be set, as in an `<img>` tag that points at an attachment. The query parameter works only for a `GET` of an attachment (`/api/v1/vaults/{vault_id}/assets/...`), a note download (`/api/v1/vaults/{vault_id}/notes/{slug}/download`) and the live update stream (`/api/v1/vaults/events`). Every other route answers `401` to it, so a link that leaks with the token in it, through browser history, a proxy log or a screenshot, can fetch a file but cannot change a note or reveal a token. It compares tokens in constant time, so the time an answer takes reveals nothing about how much of a guessed token was right.
+Every request to the web app and the HTTP API needs a sign-in: Settings, model setup, and every `/api/v1/vaults/...` route. A request from the computer Hatchdoor runs on is no exception. Behind a proxy on the same machine every visitor looks like that computer, so trusting it would let all of them in.
 
-> [!warning]
-> With a `HOST` that is not a loopback address and no web token, Hatchdoor refuses to start. It generates a token, saves it in `new-web-token.env` in its state folder (`data/state` with the shipped `compose.yaml`), and asks you to add that line to `.env`. The token never appears in the log, so it does not linger in `docker compose logs` or anywhere logs are shipped. You cannot skip this check. [[Install Hatchdoor with Docker Compose]] shows what it looks like.
+### The first admin
 
-Hatchdoor marks each `401` it sends for want of a token with `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor, such as Cloudflare Access, may refuse a request before Hatchdoor sees it. The browser asks for the web token only for a marked refusal, and otherwise sends you to sign in with the proxy. The proxy's sign-in and Hatchdoor's web token stay separate locks: passing one does not open the other.
+A fresh install has nobody on file, so nobody can sign in. At its start Hatchdoor writes a one-time **setup link** to `setup-link.txt` in its state folder, readable only by the user Hatchdoor runs as. The log names that file and never shows the link. Whoever opens the link chooses a sign-in name and a password and becomes the first admin. Being able to read that file is the proof that they run the server.
 
-### Running without a web token
+A link works once, for 24 hours, and only the newest one works. `hatchdoor --setup-link`, run on the server, prints a fresh one and keeps it in `setup-link-fresh.txt` beside the first file. Once somebody is on file, no setup link works and the command refuses to make one. Anyone who opens Hatchdoor without the link before that sees a page that says it isn't set up yet, and can read the manual.
 
-On a loopback address (`HOST=127.0.0.1`, the default outside Docker) the web token is optional. Without one, the browser and `curl` on the same computer reach everything with no password. A web page you visit in that browser must not, so Hatchdoor checks two headers on every request instead:
+### What a sign-in is
 
-- **The address the request was sent to (`Host`).** It must be `localhost`, `127.0.0.1` or `[::1]`, on any port, or the host of **Public address** (`HATCHDOOR_PUBLIC_URL`). Anything else gets `403`. This stops DNS rebinding, where a website points its own name at `127.0.0.1` and so becomes able to read and write your Vaults from your browser.
-- **The page that sent a change.** A request that changes something (anything but a read) is refused with `403` when its `Origin` is another website. Hatchdoor's own page, an origin on `HATCHDOOR_MCP_ALLOWED_ORIGINS` and Public address are accepted. With no `Origin`, a `Sec-Fetch-Site: cross-site` header is refused too. `curl` sends neither and is unaffected.
+After a correct name and password the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log.
 
-Neither check stops a website from showing Hatchdoor inside an invisible frame and lining its buttons up under something you think you are clicking (clickjacking): the clicks happen on Hatchdoor's own page, so they pass both checks. Every response therefore carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, with or without a web token, and the browser refuses to draw Hatchdoor inside any other page. A side effect is that Hatchdoor cannot be embedded in a dashboard or a Home Assistant panel; see [[How to troubleshoot common problems#Hatchdoor won't show inside another page]].
+A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in**, and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. It survives a restart of the server.
 
-Behind a proxy that forwards your own domain name to a token-less loopback Hatchdoor, set Public address to that address, or set a web token. Neither check runs once a web token is set, or in demo mode, and `/mcp` keeps its own Origin check described below.
+A wrong name, a wrong password and the name of somebody who was removed all get the same answer, and it takes about as long to give, so the sign-in page does not tell a stranger which names exist.
+
+### What is on disk
+
+The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code. The setup link is the one thing kept readable, because you have to read it there, and it is deleted when the setup is finished.
+
+If one of those files is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
+
+`activity.jsonl` in the same folder is the **activity record**. It gets one line when the setup is finished and one for each successful sign-in, with the time, the person, the address and the browser. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
+
+### Changes sent from another website
+
+A web page you visit must not be able to change your notes through the browser you are signed in with. Beside the cookie's own protection, Hatchdoor refuses a change (any request that is not a read) with `403` when the browser says that another website sent it:
+
+- When the browser sends `Sec-Fetch-Site`, only `same-origin` and `none` pass.
+- Otherwise, when it sends `Origin`, that must be the address the request was sent to, or **Public address** (`HATCHDOOR_PUBLIC_URL`).
+- A request with neither header does not come from a web page. `curl` is one, and it still needs a sign-in.
+
+If a proxy in front of Hatchdoor changes the `Host` header, set Public address, or your own changes can be refused. `/mcp` keeps its own Origin check, described below.
+
+That check does not stop a website from showing Hatchdoor inside an invisible frame and lining its buttons up under something you think you are clicking (clickjacking): the clicks happen on Hatchdoor's own page. Every response therefore carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, and the browser refuses to draw Hatchdoor inside any other page. A side effect is that Hatchdoor cannot be embedded in a dashboard or a Home Assistant panel; see [[How to troubleshoot common problems#Hatchdoor won't show inside another page]].
+
+### Behind a sign-in proxy
+
+Hatchdoor marks each `401` it sends for want of a sign-in with `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor, such as Cloudflare Access, may refuse a request before Hatchdoor sees it. The browser opens Hatchdoor's sign-in page only for a marked refusal, and otherwise sends you to sign in with the proxy. The two sign-ins stay separate locks: passing one does not open the other.
 
 ## MCP bearer token
 
-MCP has its own secret, checked independently of the web token. It is stricter than the web token in two ways:
+MCP has its own secret, checked independently of anyone's sign-in:
 
-- **MCP requires a token even to enable it at all.** With `HATCHDOOR_MCP_ENABLED` on and no `HATCHDOOR_MCP_BEARER_TOKEN`, Hatchdoor refuses to start. The web token can be left out on a loopback address. The MCP token never can.
-- **Read access needs the token too.** Read-only MCP still opens every Vault, through `search_notes`, `get_note`, `get_tree` and the rest, and it does not pass through the web token check. So the MCP token is required with write mode on or off.
+- **MCP requires a token even to enable it at all.** With `HATCHDOOR_MCP_ENABLED` on and no `HATCHDOOR_MCP_BEARER_TOKEN`, Hatchdoor refuses to start.
+- **Read access needs the token too.** Read-only MCP still opens every Vault, through `search_notes`, `get_note`, `get_tree` and the rest, and it does not pass through the sign-in check. So the MCP token is required with write mode on or off.
 
 Two switches apply on top of the token, each on its own:
 
@@ -56,26 +78,21 @@ MCP also checks the request's `Origin` header against an allow-list (`HATCHDOOR_
 
 ### Where the MCP token works outside `/mcp`
 
-Two HTTP routes accept the MCP bearer token as well as the web one, so an agent that holds only the MCP token can upload and download attachments without the web token. Both read the current settings on every request, so turning MCP off shuts them at once, with no restart:
+Two HTTP routes accept the MCP bearer token as well as a sign-in, so an agent that holds only the MCP token can upload and download attachments. Both read the current settings on every request, so turning MCP off shuts them at once, with no restart:
 
 | Route | Accepts the MCP token | Why that gate |
 | --- | --- | --- |
 | `POST /api/v1/vaults/{vault_id}/attachments` (upload) | while MCP **and** MCP writes are enabled | It writes. Turning write mode off has to close it, or the setting would mean nothing here. |
-| `GET /api/v1/vaults/{vault_id}/assets/{*path}` (download) | while MCP is enabled | It reads, so write mode does not matter. The MCP token gets less here than the web token does, as described below. |
+| `GET /api/v1/vaults/{vault_id}/assets/{*path}` (download) | while MCP is enabled | It reads, so write mode does not matter. The MCP token gets less here than a sign-in does, as described below. |
 
-The MCP token is header-only on both. Only the web token may ride in an `access_token` query parameter, because only the browser needs it to.
-
-These checks exist only on a deployment with a web token. With none, both routes are open to anyone who can reach the server, like the rest of the web API, and setting an MCP token does not change that. The MCP token only adds a way in. It never makes Hatchdoor ask the browser for a token it does not have.
+The MCP token travels only in the `Authorization` header on both, never in the address.
 
 On the download route the MCP token is held to the **same limits it has over `/mcp`**, so the URL is no way around them:
 
 - **Size.** It can read up to `HATCHDOOR_MCP_MAX_BASE64_BYTES` (5 MiB by default), the setting `get_attachment`'s base64 encoding is held to, and not the route's own, much larger limit. Base64 also stops at about 5.95 MiB, what one MCP reply can carry, so above that the URL is the only way to fetch a file, and still no further than the setting. An attachment over that returns `413`. Lower the setting and both paths follow.
 - **Rate.** The request spends the same per-token quota and concurrency budget an MCP tool call spends, drawn from the same counter, and gets `429` with `Retry-After` when it runs out. Fetching through the URL does not give a second allowance.
 
-A request with the **web** token is held to neither limit. It comes from the browser, which already has the whole Vault.
-
-> [!note]
-> On a deployment with no web token, the download route stays open as before. Turning MCP on never makes it ask for a token the browser does not have.
+A signed-in request is held to neither limit. It comes from the browser, which already has the whole Vault.
 
 ### Transfer links
 
@@ -87,26 +104,28 @@ So an authenticated MCP call can mint a **transfer link** instead. `get_attachme
 - **Five minutes.** Every link expires five minutes after it is made. The time is checked when a transfer starts, so a slow upload that started in time finishes.
 - **Revocable without a list.** Links are signed with a random key that lives only in memory and changes whenever the MCP password changes. So a restart or a password change ends every link already handed out. Each request also re-reads the live settings: MCP off refuses every link, and **Let assistants change notes** off refuses every upload link.
 - **No bigger allowance.** A download through a link spends the same rate quota and is held to the same `HATCHDOOR_MCP_MAX_BASE64_BYTES` ceiling as the MCP token on the download route above. An upload keeps `HATCHDOOR_MAX_ATTACHMENT_BYTES`. A link reaches only what `get_attachment` itself would return.
-- **Kept out of logs.** The link's signature is redacted from the server's request log like the web token.
+- **Kept out of logs.** The link's signature is redacted from the server's request log.
 
 A leaked link exposes one file, or one upload slot, for at most five minutes. A leaked MCP token exposes every Vault until you change it.
 
 Links are built on **Public address** (`HATCHDOOR_PUBLIC_URL`) when it is set. Otherwise they use the address the agent reached the server on: the scheme and host a proxy reports in `Forwarded`, else in `X-Forwarded-Proto` and `X-Forwarded-Host`, else `http` and the request's own `Host`. Hatchdoor trusts these headers from any sender, because the link goes back only to the caller who sent them, and reads them for nothing else. A value that is not `http`/`https` or not a plain host is ignored. Set the public address when your proxy sends none of these headers or serves Hatchdoor under a path.
 
 > [!note]
-> The web token and the MCP token have nothing to do with each other, on purpose. A leaked MCP token gives no access to Settings or the Web UI, and changing one token never forces you to change the other. Give an agent the MCP token and never the web token. An agent has no need for Settings.
+> Your password and the MCP token have nothing to do with each other, on purpose. A leaked MCP token gives no access to Settings or the Web UI, and changing one never forces you to change the other. Give an agent the MCP token and never your own password. An agent has no need for Settings.
 
 ## Git HTTPS credentials
 
 Each Vault's remote can have an HTTPS token that Hatchdoor signs in with when it fetches or pushes. The token is write-only: once saved, no read returns it, and Hatchdoor's own debug output hides it. An edit to a Vault says `keep`, `remove` or `replace` for the credential, so a stored token never has to be sent back to you and resent to survive the edit. [[HTTP API reference]] has the request shape.
 
-This token signs Hatchdoor in to the remote. It signs nobody in to Hatchdoor, and plays no part in the web token and MCP token checks above. Whoever holds it can do what the remote allows that token, and nothing in Hatchdoor.
+This token signs Hatchdoor in to the remote. It signs nobody in to Hatchdoor, and plays no part in the sign-in and MCP token checks above. Whoever holds it can do what the remote allows that token, and nothing in Hatchdoor.
 
-## What's open regardless of any token
+## What's open without signing in
 
-`/health`, `/ready`, and `/api/startup-status` are never gated by any token. They are liveness and readiness probes for tools that hold no token, such as a container orchestrator or a load balancer. They report whether the process is up and how indexing stands, never Vault content.
+`/health`, `/ready`, and `/api/startup-status` never need a sign-in or a token. They are liveness and readiness probes for tools that have neither, such as a container orchestrator or a load balancer. They report whether the process is up and how indexing stands, never Vault content.
 
-The manual is open too. Every instance serves this manual as plain Markdown at `/docs/<page>.md`, with an index at `/docs/index.md`, a word search at `/docs/search`, and an `llms.txt` list of pages, so an agent can read it with an ordinary web fetch. These addresses serve only the manual built into the running version. They never serve Vault content, Vault names or paths, settings or tokens, and you cannot turn them off. A page of the manual can be marked private: such a page answers only with the web token, and never shows up in `llms.txt`, the index or search for anyone without it. With no web token configured, these addresses never serve a private page at all. This is how a page that names the running version stays off the open addresses.
+The manual is open too. Every instance serves this manual as plain Markdown at `/docs/<page>.md`, with an index at `/docs/index.md`, a word search at `/docs/search`, and an `llms.txt` list of pages, so an agent can read it with an ordinary web fetch. These addresses serve only the manual built into the running version. They never serve Vault content, Vault names or paths, settings or tokens, and you cannot turn them off. A page of the manual can be marked private: such a page answers only somebody who is signed in, and never shows up in `llms.txt`, the index or search for anyone else. This is how a page that names the running version stays off the open addresses.
+
+The page and the routes for signing in are open as well, since they are how you come to have a sign-in. They say whether this Hatchdoor is set up, and nothing else about it.
 
 ## An external search model
 

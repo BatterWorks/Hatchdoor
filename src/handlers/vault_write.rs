@@ -716,8 +716,7 @@ pub(crate) fn attachment_outcome_response(
 /// `GET /api/v1/vaults/{vault_id}/write-capabilities`
 ///
 /// The core reports what the Vault itself permits; the operator-facing
-/// `warnings` are this surface's own, because only a browser client cares
-/// that the instance serves writes without web authentication.
+/// `warnings` are this surface's own.
 pub async fn vault_scoped_write_capabilities_handler(
     State(state): State<AppState>,
     Path(raw_vault_id): Path<String>,
@@ -734,11 +733,6 @@ pub async fn vault_scoped_write_capabilities_handler(
     };
 
     let mut warnings = Vec::new();
-    if capabilities.enabled() && !state.web_auth_enabled {
-        warnings.push(
-            "Frontend writes are enabled without requiring Hatchdoor web authentication; this is unauthenticated and should not be exposed to untrusted networks.".to_string(),
-        );
-    }
     if !capabilities.vault_writable {
         warnings
             .push("Vault path is not writable; browser write features are disabled.".to_string());

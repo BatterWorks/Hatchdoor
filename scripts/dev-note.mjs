@@ -25,8 +25,6 @@ import {
   DEV_DIR,
   DEV_HOST,
   FRONTEND_PORT,
-  WEB_TOKEN_SETTING,
-  devSetting,
   notAnswering,
   portFrom,
   runScrubbed,
@@ -34,6 +32,7 @@ import {
   standardInput,
   takeOption,
 } from "./dev-common.mjs";
+import { devSignIn, signInHeaders } from "./dev-person.mjs";
 import { ToolError } from "./proto-common.mjs";
 
 const DEFAULT_SECONDS = 120;
@@ -42,6 +41,9 @@ const USAGE =
   "   as in: just dev-note readonly draft.md '20-projects/Acceptance note.md'";
 
 export const PLACED_LIST = "placed-notes.txt";
+
+// The sign-in this run holds, kept here so nothing it prints can carry it.
+let signIn;
 
 // A note's extension, in any case, as the index reads it (#637, #766).
 const NOTE_EXTENSION = /\.md$/i;
@@ -289,14 +291,14 @@ async function main() {
   }
   const place = placeFrom(asPath, source, content);
 
-  const token = devSetting(WEB_TOKEN_SETTING);
   const origin = `http://${DEV_HOST}:${backendPort}`;
+  signIn = await devSignIn({ backendPort, devDir });
   // One reading of the dev server: its status and its JSON, if it sent any.
   const ask = async (route) => {
     let response;
     try {
       response = await fetch(origin + route, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: signInHeaders(signIn),
       });
     } catch {
       throw new ToolError(notAnswering("dev server", origin));
@@ -317,7 +319,7 @@ async function main() {
   };
 
   // Asked before anything is written, so nothing is placed when the server
-  // is down, refuses the token or does not know the Vault. A Vault still
+  // is down, refuses the sign-in or does not know the Vault. A Vault still
   // waiting for its first index answers with a refusal worth retrying, and
   // that one is waited out below.
   const treeRoute = `/api/v1/vaults/${encodeURIComponent(vault.id)}/tree`;
@@ -366,5 +368,5 @@ async function main() {
 }
 
 if (process.argv[1] === import.meta.filename) {
-  await runScrubbed(main, () => [devSetting(WEB_TOKEN_SETTING)]);
+  await runScrubbed(main, () => [signIn?.value]);
 }

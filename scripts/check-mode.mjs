@@ -64,6 +64,7 @@ export const MANUAL_RUST_TESTS = [
   "mcp::results::",
   "mcp::routes::",
   "mcp::tools::",
+  "people::",
 ];
 export const MANUAL_FRONTEND_TESTS = [
   "src/features/help/contextualLinks.test.ts",

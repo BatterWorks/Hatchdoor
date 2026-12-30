@@ -1,0 +1,98 @@
+//! The activity record (ADR-62): who did what, other than editing notes.
+//!
+//! `activity.jsonl` in the state folder, one JSON object per line, only ever
+//! added to. Every entry is also a log line. Wrong guesses are not in it.
+
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::actor::PersonRef;
+
+pub const ACTIVITY_FILE: &str = "activity.jsonl";
+
+/// One action. The names in it are the ones of that day.
+#[derive(Clone, Debug, Serialize)]
+pub struct Entry {
+    pub at: String,
+    pub action: Action,
+    /// Who did it.
+    pub actor: EntryPerson,
+    pub way_in: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    /// The first admin was made, and signed in by it.
+    SetupFinished,
+    SignedIn,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EntryPerson {
+    pub person_id: String,
+    pub sign_in_name: String,
+}
+
+impl From<&PersonRef> for EntryPerson {
+    fn from(person: &PersonRef) -> Self {
+        Self {
+            person_id: person.id.clone(),
+            sign_in_name: person.sign_in_name.clone(),
+        }
+    }
+}
+
+/// Add `entry` to the record in `state_dir`.
+pub fn append(state_dir: &Path, entry: &Entry) -> Result<(), String> {
+    let path = state_dir.join(ACTIVITY_FILE);
+    let mut line = serde_json::to_vec(entry)
+        .map_err(|error| format!("could not encode an activity record entry: {error}"))?;
+    line.push(b'\n');
+    (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).append(true).create(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&path)?;
+        // A crash can leave half a line at the end. Closing it keeps this
+        // entry on a line of its own.
+        if file.seek(SeekFrom::End(0))? > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0];
+            file.read_exact(&mut last)?;
+            if last != *b"\n" {
+                line.insert(0, b'\n');
+            }
+        }
+        file.write_all(&line)?;
+        file.sync_data()
+    })()
+    .map_err(|error: std::io::Error| {
+        format!(
+            "could not add to the activity record '{}': {error}",
+            path.display()
+        )
+    })
+}
+
+/// The same entry in the log.
+pub fn log(entry: &Entry) {
+    let what = match entry.action {
+        Action::SetupFinished => "setup finished",
+        Action::SignedIn => "signed in",
+    };
+    tracing::info!(
+        person = %entry.actor.sign_in_name,
+        way_in = entry.way_in,
+        address = entry.address.as_deref().unwrap_or("unknown"),
+        device = entry.device.as_deref().unwrap_or("unknown"),
+        "Activity: {what}"
+    );
+}

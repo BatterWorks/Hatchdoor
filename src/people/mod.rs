@@ -1,0 +1,750 @@
+//! People and access (ADR-58): who a request acts as.
+//!
+//! The one place that turns a presented credential into an [`Actor`], and
+//! that changes who can sign in. Every change here is made together with its
+//! activity record entry (ADR-62). A door (a web handler, a middleware, the
+//! command on the server) hands over what it was given and gets an answer
+//! back. It decides nothing itself.
+//!
+//! What is on file lives in the state folder (ADR-61): `files` for people and
+//! sign-ins, `setup_link` for the link a fresh instance waits on, `activity`
+//! for the record. The server reads the first two once, at its start, and is
+//! the only one that writes them.
+
+mod activity;
+mod actor;
+mod files;
+mod fingerprint;
+mod setup_link;
+mod sign_in_name;
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
+
+use tokio::sync::Semaphore;
+
+pub use actor::{Actor, PersonRef};
+
+use crate::clock::Clock;
+use crate::instance_state::InstanceStateStore;
+use activity::{Action, Entry};
+use files::{Loaded, Person, Records, SignIn, WayIn, read_time, written_time};
+
+/// How long a sign-in lasts at most, however much it is used (ADR-58
+/// decision 5).
+pub const LONGEST_SIGN_IN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long one lasts without being used, when the person did not ask to stay
+/// signed in.
+const LONGEST_PAUSE: Duration = Duration::from_secs(24 * 60 * 60);
+/// The moment of a sign-in's last use is saved this often at most, so a crash
+/// loses these minutes and a request seldom waits for the disk.
+const SAVE_USES_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// Checking a password takes 19 MiB and a processor for a moment, and anyone
+/// can ask for it. This many at a time; the others wait.
+const PASSWORD_CHECKS_AT_ONCE: usize = 4;
+
+/// The longest device description kept, in characters. Browsers send about
+/// 120.
+const DEVICE_MAX_CHARS: usize = 300;
+
+/// The section of the instance state file that says the people files were
+/// written here. From then on, files that are gone are damage and not a fresh
+/// install (ADR-61 decision 8).
+const WRITTEN_SECTION: &str = "people";
+
+/// Where this instance stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Nobody has set it up yet.
+    NotSetUp,
+    SetUp,
+    /// The people files cannot be read, so nobody gets in.
+    Damaged,
+}
+
+/// What a request says about where it comes from, for the activity record.
+#[derive(Clone, Debug, Default)]
+pub struct Caller {
+    pub address: Option<IpAddr>,
+    /// The browser's or script's own description of itself.
+    pub user_agent: Option<String>,
+}
+
+/// The name and password someone picks or signs in with, and whether they
+/// asked to stay signed in.
+pub struct Credentials {
+    pub sign_in_name: String,
+    pub password: String,
+    pub keep: bool,
+}
+
+/// A sign-in just made. The code is what the cookie carries, and exists
+/// nowhere else.
+pub struct NewSignIn {
+    pub code: String,
+    pub keep: bool,
+    pub actor: Actor,
+}
+
+/// What becomes of a change the disk does not take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unsaved {
+    /// None of it happened.
+    Undone,
+    /// It holds until a restart, or until a later change is saved with it.
+    Kept,
+}
+
+/// Why nobody was signed in, or no setup was finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// A wrong name, a wrong password or a removed person: one answer for all
+    /// three.
+    WrongNameOrPassword,
+    /// Nobody has set the instance up.
+    NotSetUp,
+    /// The setup link was used, has ended or never was one.
+    DeadSetupLink,
+    /// The chosen name or password will not do. The words say why.
+    Unusable {
+        field: &'static str,
+        message: &'static str,
+    },
+    /// The people files cannot be read.
+    Damaged,
+    /// The state folder did not take the change. The reason is for the log.
+    Failed(String),
+}
+
+/// Everything about people on one instance. Clones share it.
+#[derive(Clone)]
+pub struct PeopleAccess {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    /// `None` keeps everything in memory: a demo, which never reads the
+    /// people files or writes them (ADR-63), and a test's bare state.
+    state_dir: Option<PathBuf>,
+    clock: Clock,
+    /// What every request looks at, so nobody holds it during slow work.
+    on_file: Mutex<OnFile>,
+    /// Held through a change, its writes to the disk included, so that
+    /// changes come one after the other. Always taken before `on_file`.
+    changing: Mutex<()>,
+    password_checks: Arc<Semaphore>,
+}
+
+struct OnFile {
+    /// `None` when the files are damaged.
+    records: Option<Records>,
+    uses_saved_at: SystemTime,
+}
+
+impl PeopleAccess {
+    /// A demo's: nobody is on file, and nothing is read or written.
+    pub fn of_a_demo(clock: Clock) -> Self {
+        Self::holding(None, clock, Some(Records::default()))
+    }
+
+    fn holding(state_dir: Option<PathBuf>, clock: Clock, records: Option<Records>) -> Self {
+        let uses_saved_at = clock.now();
+        Self {
+            inner: Arc::new(Inner {
+                state_dir,
+                clock,
+                on_file: Mutex::new(OnFile {
+                    records,
+                    uses_saved_at,
+                }),
+                changing: Mutex::new(()),
+                password_checks: Arc::new(Semaphore::new(PASSWORD_CHECKS_AT_ONCE)),
+            }),
+        }
+    }
+
+    /// Read the people files in `state_dir`, or write empty ones on the first
+    /// start. Damage is logged, and the instance then lets nobody in. The
+    /// error is a state folder that takes no files.
+    pub fn open(
+        state_dir: &Path,
+        instance_state: &InstanceStateStore,
+        clock: Clock,
+    ) -> Result<Self, String> {
+        let written_before = instance_state
+            .section::<serde_json::Value>(WRITTEN_SECTION)
+            .is_some();
+        let records = match files::load(state_dir) {
+            Loaded::Usable(records) => {
+                // A first start that was cut between its two writes.
+                if !state_dir.join(files::SIGN_INS_FILE).exists() {
+                    files::write_sign_ins(state_dir, &records.sign_ins)?;
+                }
+                Ok(records)
+            }
+            Loaded::Missing if written_before => {
+                Err(files::missing(&state_dir.join(files::PEOPLE_FILE)))
+            }
+            Loaded::Missing => {
+                files::write_people(state_dir, &[])?;
+                files::write_sign_ins(state_dir, &[])?;
+                Ok(Records::default())
+            }
+            Loaded::Damaged(damage) => Err(damage),
+        };
+        if !written_before && records.is_ok() {
+            // Without the mark, a later start would take lost files for a
+            // fresh install. It is no reason to stop this one.
+            if let Err(error) = instance_state.write_section(
+                WRITTEN_SECTION,
+                &serde_json::json!({ "files_written_by": crate::config::version_string() }),
+            ) {
+                tracing::warn!("Could not record that the people files were written: {error}");
+            }
+        }
+        let records = records
+            .inspect_err(|damage| {
+                tracing::error!(
+                    "Nobody can sign in: {damage}. Hatchdoor leaves it as it is. Put back the \
+                     state folder from a backup, then restart."
+                );
+            })
+            .ok();
+        Ok(Self::holding(Some(state_dir.to_path_buf()), clock, records))
+    }
+
+    fn on_file(&self) -> MutexGuard<'_, OnFile> {
+        self.inner
+            .on_file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn standing(&self) -> Standing {
+        self.on_file().standing()
+    }
+
+    /// On an instance nobody has set up: the file with a setup link that
+    /// works, made now when there is none. `address` is what the link starts
+    /// with.
+    pub fn offer_setup_link(&self, address: &str) -> Result<Option<PathBuf>, String> {
+        let Some(state_dir) = &self.inner.state_dir else {
+            return Ok(None);
+        };
+        if self.standing() != Standing::NotSetUp {
+            return Ok(None);
+        }
+        let now = self.inner.clock.now();
+        if let Some(live) = setup_link::live_file(state_dir, now) {
+            return Ok(Some(live));
+        }
+        setup_link::write(state_dir, setup_link::FIRST_FILE, address, now)?;
+        Ok(Some(state_dir.join(setup_link::FIRST_FILE)))
+    }
+
+    /// Run `work` on a thread where it may wait for the disk or the processor.
+    async fn off_the_async_threads<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> Result<T, Refused> {
+        let people = self.clone();
+        // That thread has no log of its own to write an entry to.
+        let dispatch = tracing::dispatcher::get_default(tracing::Dispatch::clone);
+        tokio::task::spawn_blocking(move || {
+            tracing::dispatcher::with_default(&dispatch, || work(&people))
+        })
+        .await
+        .map_err(|error| Refused::Failed(format!("the work stopped: {error}")))
+    }
+
+    /// The same for work that checks or fingerprints a password. The turn goes
+    /// with the work: a caller who hangs up does not end it, so it has to
+    /// count until it is done.
+    async fn with_a_password_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, Refused> + Send + 'static,
+    ) -> Result<T, Refused> {
+        let turn = Arc::clone(&self.inner.password_checks)
+            .acquire_owned()
+            .await
+            .map_err(|error| Refused::Failed(error.to_string()))?;
+        self.off_the_async_threads(move |people| {
+            let _turn = turn;
+            work(people)
+        })
+        .await?
+    }
+
+    /// Whether `code`, from a setup link, still opens the setup.
+    pub async fn check_setup_code(&self, code: String) -> Result<(), Refused> {
+        self.off_the_async_threads(move |people| {
+            people.setup_code_is_good(people.standing(), &code)
+        })
+        .await?
+    }
+
+    fn setup_code_is_good(&self, standing: Standing, code: &str) -> Result<(), Refused> {
+        match (standing, &self.inner.state_dir) {
+            (Standing::Damaged, _) => Err(Refused::Damaged),
+            (Standing::SetUp, _) | (_, None) => Err(Refused::DeadSetupLink),
+            (Standing::NotSetUp, Some(state_dir)) => {
+                if setup_link::is_live(state_dir, code, self.inner.clock.now()) {
+                    Ok(())
+                } else {
+                    Err(Refused::DeadSetupLink)
+                }
+            }
+        }
+    }
+
+    /// Make the first admin and sign them in.
+    pub async fn finish_setup(
+        &self,
+        code: String,
+        chosen: Credentials,
+        caller: Caller,
+    ) -> Result<NewSignIn, Refused> {
+        self.with_a_password_turn(move |people| people.make_first_admin(&code, chosen, &caller))
+            .await
+    }
+
+    fn make_first_admin(
+        &self,
+        code: &str,
+        chosen: Credentials,
+        caller: &Caller,
+    ) -> Result<NewSignIn, Refused> {
+        self.setup_code_is_good(self.standing(), code)?;
+        let sign_in_name =
+            sign_in_name::accept(&chosen.sign_in_name).map_err(|error| Refused::Unusable {
+                field: "sign_in_name",
+                message: error.message(),
+            })?;
+        if fingerprint::password_length(&chosen.password) < fingerprint::MIN_PASSWORD_CHARS {
+            return Err(Refused::Unusable {
+                field: "password",
+                message: "Use at least 8 characters.",
+            });
+        }
+        let password = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
+        let person = Person {
+            id: new_id()?,
+            sign_in_name,
+            admin: true,
+            added_at: written_time(self.inner.clock.now()),
+            removed_at: None,
+            ways_in: vec![WayIn::Password {
+                fingerprint: password,
+            }],
+        };
+        let signed_in = self.sign_in_person(
+            &person,
+            chosen.keep,
+            caller,
+            Action::SetupFinished,
+            |records| {
+                // Asked again now that nobody else can change the answer: two
+                // people can have finished the same link's page at once.
+                self.setup_code_is_good(records.standing(), code)?;
+                records.people.push(person.clone());
+                Ok(())
+            },
+        )?;
+        if let Some(state_dir) = &self.inner.state_dir {
+            setup_link::end_all(state_dir);
+        }
+        Ok(signed_in)
+    }
+
+    /// Sign someone in with their name and password.
+    pub async fn sign_in(&self, given: Credentials, caller: Caller) -> Result<NewSignIn, Refused> {
+        self.with_a_password_turn(move |people| people.check_and_sign_in(&given, &caller))
+            .await
+    }
+
+    fn check_and_sign_in(
+        &self,
+        given: &Credentials,
+        caller: &Caller,
+    ) -> Result<NewSignIn, Refused> {
+        match self.standing() {
+            Standing::Damaged => return Err(Refused::Damaged),
+            Standing::NotSetUp => return Err(Refused::NotSetUp),
+            Standing::SetUp => {}
+        }
+        let key = sign_in_name::key(&given.sign_in_name);
+        let find = |records: &Records| {
+            records
+                .people
+                .iter()
+                .find(|person| person.is_here() && sign_in_name::key(&person.sign_in_name) == key)
+                .cloned()
+        };
+        let person = self.on_file().records.as_ref().and_then(find);
+        let fingerprint = person.as_ref().and_then(Person::password_fingerprint);
+        if !fingerprint::password_matches(&given.password, fingerprint) {
+            return Err(Refused::WrongNameOrPassword);
+        }
+        let person = person.ok_or(Refused::WrongNameOrPassword)?;
+        self.sign_in_person(&person, given.keep, caller, Action::SignedIn, |records| {
+            // The person can have changed while the password was checked.
+            if find(records).as_ref() == Some(&person) {
+                Ok(())
+            } else {
+                Err(Refused::WrongNameOrPassword)
+            }
+        })
+    }
+
+    /// Give `person` a sign-in, together with `also`, in one change with one
+    /// entry. Nothing happens when `also` refuses.
+    fn sign_in_person(
+        &self,
+        person: &Person,
+        keep: bool,
+        caller: &Caller,
+        action: Action,
+        also: impl FnOnce(&mut Records) -> Result<(), Refused>,
+    ) -> Result<NewSignIn, Refused> {
+        const WAY_IN: &str = "password";
+        let code = fingerprint::new_code().map_err(Refused::Failed)?;
+        let now = self.inner.clock.now();
+        let address = caller
+            .address
+            .map(|address| address.to_canonical().to_string());
+        let device = caller
+            .user_agent
+            .as_deref()
+            .and_then(|raw| crate::instance_state::clean_line(raw, DEVICE_MAX_CHARS));
+        let actor = Actor::person_signed_in(person_ref(person));
+        let entry = Entry {
+            at: written_time(now),
+            action,
+            actor: actor.person().into(),
+            way_in: WAY_IN,
+            address: address.clone(),
+            device: device.clone(),
+        };
+        self.change(Some(entry), Unsaved::Undone, |records| {
+            also(records)?;
+            records.sign_ins.push(SignIn {
+                fingerprint: fingerprint::of_code(&code),
+                person_id: person.id.clone(),
+                keep,
+                made_at: written_time(now),
+                last_used_at: written_time(now),
+                way_in: WAY_IN.to_string(),
+                address,
+                device,
+            });
+            Ok(())
+        })?;
+        Ok(NewSignIn { code, keep, actor })
+    }
+
+    /// What tells this instance's cookie from that of another Hatchdoor at
+    /// the same host name: cookies do not look at the port. `None` while
+    /// nobody is on file, when no sign-in exists either.
+    pub fn cookie_mark(&self) -> Option<String> {
+        let on_file = self.on_file();
+        // The first person stays on file for good, also once removed.
+        let first = on_file.records.as_ref()?.people.first()?;
+        Some(first.id.chars().take(8).collect())
+    }
+
+    /// Who the first of these codes that still is a sign-in belongs to. Counts
+    /// as a use of it.
+    pub fn actor(&self, codes: &[&str]) -> Option<Actor> {
+        let now = self.inner.clock.now();
+        let mut on_file = self.on_file();
+        let (sign_in, person) = codes
+            .iter()
+            .find_map(|code| on_file.records.as_ref()?.standing_sign_in(code, now))?;
+        let actor = Actor::person_signed_in(person_ref(person));
+        let records = on_file.records.as_mut()?;
+        records.sign_ins[sign_in].last_used_at = written_time(now);
+        let due = now
+            .duration_since(on_file.uses_saved_at)
+            .is_ok_and(|since| since >= SAVE_USES_EVERY);
+        if due {
+            on_file.uses_saved_at = now;
+            drop(on_file);
+            let people = self.clone();
+            // Nobody waits for it, and a failure is in the log.
+            tokio::task::spawn_blocking(move || people.save_uses());
+        }
+        Some(actor)
+    }
+
+    /// Whether one of these codes still is a sign-in, without that counting as
+    /// a use.
+    pub fn stands(&self, codes: &[String]) -> bool {
+        let now = self.inner.clock.now();
+        let on_file = self.on_file();
+        on_file.records.as_ref().is_some_and(|records| {
+            codes
+                .iter()
+                .any(|code| records.standing_sign_in(code, now).is_some())
+        })
+    }
+
+    fn save_uses(&self) {
+        let Some(state_dir) = &self.inner.state_dir else {
+            return;
+        };
+        let _changing = self.changing();
+        let sign_ins = self
+            .on_file()
+            .records
+            .as_ref()
+            .map(|records| records.sign_ins.clone());
+        if let Some(sign_ins) = sign_ins
+            && let Err(error) = files::write_sign_ins(state_dir, &sign_ins)
+        {
+            tracing::warn!("Could not save when sign-ins were last used: {error}");
+        }
+    }
+
+    /// End the sign-ins behind `codes`. They end even when the disk does not
+    /// take it: someone leaving a shared computer has to be able to.
+    pub async fn sign_out(&self, codes: Vec<String>) {
+        let ended = self
+            .off_the_async_threads(move |people| people.end_sign_ins(&codes))
+            .await;
+        if let Err(Refused::Failed(error)) = ended {
+            tracing::error!("A sign-out stopped: {error}");
+        }
+    }
+
+    fn end_sign_ins(&self, codes: &[String]) {
+        let fingerprints: Vec<String> = codes
+            .iter()
+            .map(|code| fingerprint::of_code(code))
+            .collect();
+        let stays = |sign_in: &SignIn| !fingerprints.contains(&sign_in.fingerprint);
+        let known = self
+            .on_file()
+            .records
+            .as_ref()
+            .is_some_and(|records| !records.sign_ins.iter().all(stays));
+        if !known {
+            return;
+        }
+        // A person ending their own sign-in is not on ADR-62's list, so it
+        // has no entry.
+        let saved = self.change(None, Unsaved::Kept, |records| {
+            records.sign_ins.retain(stays);
+            Ok(())
+        });
+        if let Err(Refused::Failed(error)) = saved {
+            tracing::error!(
+                "A sign-out ended the sign-in, but it could not be saved, so a restart before \
+                 the next saved change brings it back: {error}"
+            );
+        }
+    }
+
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.inner
+            .changing
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Make `change`, on disk first, with its activity record entry. When it
+    /// refuses, none of it happened. When any part of it cannot be written,
+    /// that is the answer, and `unsaved` says what becomes of it. Waits for the disk, so it runs off the async threads.
+    fn change(
+        &self,
+        entry: Option<Entry>,
+        unsaved: Unsaved,
+        change: impl FnOnce(&mut Records) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        let _changing = self.changing();
+        let before = self.on_file().records.clone().ok_or(Refused::Damaged)?;
+        let now = self.inner.clock.now();
+        let mut after = before.clone();
+        after.sign_ins.retain(|sign_in| !has_ended(sign_in, now));
+        change(&mut after)?;
+        let mut answer = Ok(());
+        if let Some(state_dir) = &self.inner.state_dir {
+            let written = (|| {
+                if after.people != before.people {
+                    files::write_people(state_dir, &after.people)?;
+                }
+                files::write_sign_ins(state_dir, &after.sign_ins)?;
+                match &entry {
+                    Some(entry) => activity::append(state_dir, entry),
+                    None => Ok(()),
+                }
+            })();
+            if let Err(error) = written {
+                let put_back = files::write_people(state_dir, &before.people)
+                    .and_then(|()| files::write_sign_ins(state_dir, &before.sign_ins));
+                if let Err(second) = put_back {
+                    tracing::error!("Could not put the people files back: {second}");
+                }
+                answer = Err(Refused::Failed(error));
+                if unsaved == Unsaved::Undone {
+                    return answer;
+                }
+            }
+        }
+        if let Some(entry) = &entry {
+            activity::log(entry);
+        }
+        let mut on_file = self.on_file();
+        // Requests went on meanwhile, and each was a use of its sign-in.
+        for sign_in in on_file.records.iter().flat_map(|records| &records.sign_ins) {
+            if let Some(kept) = after
+                .sign_ins
+                .iter_mut()
+                .find(|kept| kept.fingerprint == sign_in.fingerprint)
+            {
+                kept.last_used_at.clone_from(&sign_in.last_used_at);
+            }
+        }
+        on_file.records = Some(after);
+        on_file.uses_saved_at = now;
+        answer
+    }
+}
+
+impl OnFile {
+    fn standing(&self) -> Standing {
+        self.records
+            .as_ref()
+            .map_or(Standing::Damaged, Records::standing)
+    }
+}
+
+impl Records {
+    /// Someone removed still counts: only an instance that never had a person
+    /// is open to whoever holds a setup link.
+    fn standing(&self) -> Standing {
+        if self.people.is_empty() {
+            Standing::NotSetUp
+        } else {
+            Standing::SetUp
+        }
+    }
+
+    /// The sign-in behind `code`, by its place in the list, and whose it is.
+    fn standing_sign_in(&self, code: &str, now: SystemTime) -> Option<(usize, &Person)> {
+        let fingerprint = fingerprint::of_code(code);
+        let place = self
+            .sign_ins
+            .iter()
+            .position(|sign_in| sign_in.fingerprint == fingerprint && !has_ended(sign_in, now))?;
+        let person = self
+            .people
+            .iter()
+            .find(|person| person.id == self.sign_ins[place].person_id && person.is_here())?;
+        Some((place, person))
+    }
+}
+
+fn person_ref(person: &Person) -> PersonRef {
+    PersonRef {
+        id: person.id.clone(),
+        sign_in_name: person.sign_in_name.clone(),
+        admin: person.admin,
+    }
+}
+
+/// A sign-in whose dates cannot be read has ended.
+fn has_ended(sign_in: &SignIn, now: SystemTime) -> bool {
+    let older_than = |moment: &str, limit: Duration| {
+        read_time(moment).is_none_or(|moment| {
+            now.duration_since(moment)
+                .is_ok_and(|passed| passed >= limit)
+        })
+    };
+    older_than(&sign_in.made_at, LONGEST_SIGN_IN)
+        || (!sign_in.keep && older_than(&sign_in.last_used_at, LONGEST_PAUSE))
+}
+
+fn new_id() -> Result<String, Refused> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| Refused::Failed(format!("could not make a person's ID: {error}")))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// The command on the server that prints a fresh setup link, which ends the
+/// one before it. It writes a file of its own and none the server writes
+/// (ADR-58 decision 16), and refuses once anyone is on file.
+pub fn print_fresh_setup_link(state_dir: &Path, address: &str) -> Result<String, String> {
+    match files::load(state_dir) {
+        Loaded::Usable(records) if records.people.is_empty() => setup_link::write(
+            state_dir,
+            setup_link::FRESH_FILE,
+            address,
+            Clock::default().now(),
+        ),
+        Loaded::Usable(_) => Err(
+            "This Hatchdoor is already set up, so there is no setup link. Sign in, or ask an \
+             admin of it to add you."
+                .to_string(),
+        ),
+        Loaded::Missing => Err(format!(
+            "There are no people files in '{}'. Start Hatchdoor first: its first start writes \
+             them, and a setup link with them.",
+            state_dir.display()
+        )),
+        Loaded::Damaged(damage) => Err(format!(
+            "No setup link was made: {damage}. Put back the state folder from a backup, then \
+             restart Hatchdoor."
+        )),
+    }
+}
+
+#[cfg(test)]
+mod for_tests {
+    use super::*;
+
+    /// The cookie of the admin every bare test state is signed in as.
+    pub(crate) const TEST_COOKIE: &str = "hatchdoor_sign_in_test-adm=test-sign-in";
+
+    impl PeopleAccess {
+        /// One admin, already signed in with [`TEST_COOKIE`], in memory.
+        pub(crate) fn for_tests() -> Self {
+            let now = "2027-01-15T08:00:00Z".to_string();
+            let person = Person {
+                id: "test-admin".to_string(),
+                sign_in_name: "tester".to_string(),
+                admin: true,
+                added_at: now.clone(),
+                removed_at: None,
+                ways_in: Vec::new(),
+            };
+            let sign_in = SignIn {
+                fingerprint: fingerprint::of_code("test-sign-in"),
+                person_id: person.id.clone(),
+                keep: true,
+                // Later than any test runs, so it never ends.
+                made_at: "2999-01-01T00:00:00Z".to_string(),
+                last_used_at: now,
+                way_in: "password".to_string(),
+                address: None,
+                device: None,
+            };
+            Self::holding(
+                None,
+                Clock::default(),
+                Some(Records {
+                    people: vec![person],
+                    sign_ins: vec![sign_in],
+                }),
+            )
+        }
+    }
+}
+#[cfg(test)]
+pub(crate) use for_tests::TEST_COOKIE;
+
+#[cfg(test)]
+mod tests;

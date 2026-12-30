@@ -1,0 +1,152 @@
+/* The sign-in and setup pages: a small box on an empty page. See the design
+   system's "Sign-in pages" section. They sit over everything the app can
+   draw except Help, which they link to and which opens above them. */
+.access-page {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  overflow-y: auto;
+  padding: max(1.5rem, env(safe-area-inset-top)) 1rem
+    max(5rem, env(safe-area-inset-bottom));
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+}
+
+.access-page > .startup-theme {
+  position: absolute;
+  top: 0.8rem;
+  right: 0.8rem;
+  margin: 0;
+}
+
+.access-column {
+  display: grid;
+  gap: 1.1rem;
+  width: min(25rem, 100%);
+  margin: auto;
+}
+
+.access-column > .startup-brand {
+  justify-content: center;
+  margin: 0;
+}
+
+.modal-panel.access-box {
+  display: grid;
+  gap: 1rem;
+  width: 100%;
+  max-height: none;
+  overflow: visible;
+  padding: 1.4rem 1.4rem 1.5rem;
+  box-shadow: var(--shadow-soft);
+}
+
+.modal-panel.access-box h2 {
+  margin: 0;
+  text-wrap: balance;
+}
+
+.modal-panel.access-box form {
+  gap: 1rem;
+}
+
+.modal-panel.access-box p {
+  margin: 0;
+}
+
+.access-step {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--hot);
+}
+
+.access-text {
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.access-error {
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--err-border);
+  background: var(--err-bg);
+  color: var(--err-fg);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.access-hint {
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.access-password {
+  position: relative;
+}
+
+.access-password .field-input {
+  padding-right: 4rem;
+}
+
+.access-password .help-link {
+  position: absolute;
+  top: 50%;
+  right: 0.7rem;
+  transform: translateY(-50%);
+  font-size: 0.82rem;
+}
+
+.access-tick {
+  display: flex;
+  gap: 0.65rem;
+  align-items: flex-start;
+  font-size: 0.92rem;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.access-tick input {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin: 0.05rem 0 0;
+  accent-color: var(--hot);
+}
+
+.access-tick small {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.ui-button.access-submit {
+  width: 100%;
+  min-height: 2.75rem;
+}
+
+.access-more {
+  display: grid;
+  gap: 0.8rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.access-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 0.85rem;
+}
+
+.access-page .help-link {
+  text-align: left;
+}
+
+/* Around the app, only so that it can be made inert under the sign-in page. */
+.app-under-sign-in {
+  display: contents;
+}

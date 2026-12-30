@@ -19,26 +19,27 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | Surface | Auth |
 | --- | --- |
 | `/health`, `/ready`, `/api/startup-status` | None, always |
-| `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs the web token (if configured) |
-| `/api/model/*` | Web bearer token (if configured). **Absent (`404`) in demo mode** |
-| `/api/settings*` | Web bearer token (if configured). **Absent (`404`) in demo mode** |
+| `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs a sign-in |
+| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/sign-in`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
+| `/api/model/*` | A sign-in. **Absent (`404`) in demo mode** |
+| `/api/settings*` | A sign-in. **Absent (`404`) in demo mode** |
 | `/mcp` | Its own MCP bearer token, see [[Connect your agent]] |
-| `/api/v1/vaults/...` reads (`GET`) | Web bearer token if configured, **unauthenticated in demo mode** |
-| `/api/v1/vaults/...` writes and Vault control | Web bearer token if configured; **refused with `403 demo_read_only` in demo mode**. The route exists there, so the answer is never `404` |
-| `/api/v1/vaults/{vault_id}/attachments` (upload) | Web bearer token **or** a live MCP bearer token; same demo-mode refusal as other writes |
-| `/api/v1/folders` (`GET` and `POST`) | Web bearer token (if configured); **refused with `403 demo_read_only` in demo mode** |
-| `/api/v1/whats-new`, `/api/v1/docs/*` | Web bearer token (if configured); **refused with `403 demo_read_only` in demo mode** |
+| `/api/v1/vaults/...` reads (`GET`) | A sign-in, **none in demo mode** |
+| `/api/v1/vaults/...` writes and Vault control | A sign-in; **refused with `403 demo_read_only` in demo mode**. The route exists there, so the answer is never `404` |
+| `/api/v1/vaults/{vault_id}/attachments` (upload) | A sign-in **or** a live MCP bearer token; same demo-mode refusal as other writes |
+| `/api/v1/folders` (`GET` and `POST`) | A sign-in; **refused with `403 demo_read_only` in demo mode** |
+| `/api/v1/whats-new` | A sign-in; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/demo/analytics` | None. **Exists in demo mode only**; elsewhere it is a plain `404` |
 | `/api/v1/vaults/{vault_id}/transfers/{*path}` | No token: the transfer link's own signed query string is the credential, and only while MCP is enabled, see [[#Transfer links]] |
 
 > [!warning]
-> In demo mode the settings and model setup routes do not exist (`404`), and every Vault-scoped route does: reads are public, and writes and Vault control answer `403 demo_read_only`. A `404` on a `/api/v1/vaults/...` path does not mean the route is missing. Check the method and the mode first.
+> In demo mode the settings, model setup and sign-in routes do not exist (`404`, or `405` for a `POST`), and every Vault-scoped route does: reads are public, and writes and Vault control answer `403 demo_read_only`. A `404` on a `/api/v1/vaults/...` path does not mean the route is missing. Check the method and the mode first.
 
-The web bearer token is sent as `Authorization: Bearer <token>`. The word `Bearer` may be in any case. Three `GET` routes also take it as an `access_token` query parameter, for the browser's images, downloads and live updates, which cannot send a header: `/api/v1/vaults/{vault_id}/assets/{*path}`, `/api/v1/vaults/{vault_id}/notes/{slug}/download` and `/api/v1/vaults/events`. Every other route answers `401` to a token in the query.
+A sign-in is a cookie, which `POST /api/v1/sign-in` and `POST /api/v1/setup` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. The MCP bearer token is sent as `Authorization: Bearer <token>`, where the word `Bearer` may be in any case.
 
-Every authentication `401` Hatchdoor sends, the manual's private pages and `/mcp` included, carries `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor can answer `401` too: the web app asks for the web token only when the header is there, and otherwise sends the browser to sign in with the proxy. See [[How to troubleshoot common problems#Sign-in may be required]].
+Every authentication `401` Hatchdoor sends, the manual's private pages and `/mcp` included, carries `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor can answer `401` too: the web app opens its sign-in page only when the header is there, and otherwise sends the browser to sign in with the proxy. See [[How to troubleshoot common problems#Sign-in may be required]].
 
-With no web token configured (and not in demo mode), every route except `/mcp` answers `403` when the `Host` header is not `localhost`, `127.0.0.1` or `[::1]` (any port) or the host of `HATCHDOOR_PUBLIC_URL`, and when a request other than `GET`, `HEAD` or `OPTIONS` comes from another website: an `Origin` that is not the request's own, the public address's or one on `HATCHDOOR_MCP_ALLOWED_ORIGINS`, or no `Origin` and `Sec-Fetch-Site: cross-site`. See [[The security model#Running without a web token]].
+Outside demo mode, every route except `/mcp` answers `403` to a request other than `GET`, `HEAD` or `OPTIONS` that comes from another website: a `Sec-Fetch-Site` other than `same-origin` or `none`, or, without that header, an `Origin` that is neither the address the request was sent to nor `HATCHDOOR_PUBLIC_URL`'s. A request with neither header passes this check, so a script needs none of them. See [[The security model#Changes sent from another website]].
 
 Every response, on every route including `/mcp`, carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, so no page can show Hatchdoor in a frame. A response with a policy of its own, such as an SVG asset's `sandbox`, keeps it with `frame-ancestors 'none'` added: `sandbox; frame-ancestors 'none'`.
 
@@ -49,6 +50,34 @@ Every response, on every route including `/mcp`, carries `X-Frame-Options: DENY`
 | GET | `/health` | Liveness probe, also used by the container's own `--healthcheck`. Returns `200 ok` as plain text. |
 | GET | `/ready` | `200 ready` once the search model is set up and every active Vault's first index has settled, else `503 not ready`. A Vault that failed to index, or has no folder, counts as settled: its problem shows on that Vault (`GET /api/v1/vaults`), not here. An instance with no active Vaults is ready as soon as the model is set up. The exception is a Vault list that needs recovery (see [[Vault lifecycle states#Registry recovery]]): it stays `503` until the file is fixed. Once `200`, it stays `200` through later reindexing. |
 | GET | `/api/startup-status` | JSON legacy startup-progress snapshot (model download/index progress). While first-run indexing runs, `percent` and `eta_seconds` cover every active Vault, including ones still waiting their turn, and `percent` never goes down; the `notes_*`, `chunks_*` and `tokens_*` counters describe only the Vault indexing right now. While `downloading`, `step` is `download` as the model's files arrive (with `downloaded_bytes`, `total_bytes` and `percent`, per file) and `load` once they are on disk; a download that receives no data for 60 seconds, or runs past two hours, turns `failed` with a message saying so. With an external search model set in `.env`, `step` is `connect` while its server is reached, `model` is `the external search model`, and once the server has failed to answer `message` says so. This route needs no token, so it never names the server, the model or why it has not answered: `get_model_setup_status` and the log do. `Cache-Control: no-store`. |
+
+## Signing in
+
+Every body and answer is JSON, and every answer carries `Cache-Control: no-store`. A script signs in the same way a browser does and keeps the cookie, as `curl` does with `-c` and `-b`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"sign_in_name": "alex", "admin": true}}`. |
+| POST | `/api/v1/setup/check` | Whether a setup link still works, without using it up. Body: `{"code"}`, the part of the link after `#`. `204`, or `410 setup_link_dead`. |
+| POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. |
+| POST | `/api/v1/sign-in` | Sign in. Body: `{"sign_in_name", "password", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. |
+| POST | `/api/v1/sign-out` | End this sign-in, on the server too. `204`, also for a caller who was not signed in. |
+
+`keep_signed_in` is `false` unless sent. A sign-in lasts 30 days at most; one that is not kept also ends after a day without use.
+
+A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error`:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `401` | `wrong_name_or_password` | The name and the password don't go together. One answer for an unknown name, a wrong password and a removed person. |
+| `409` | `not_set_up` | Nobody has set this Hatchdoor up, so nobody can sign in. |
+| `410` | `setup_link_dead` | The setup link was used, is older than 24 hours, was replaced by a newer one, or somebody has finished the setup. |
+| `422` | `unusable` | The chosen name or password will not do. `field` is `sign_in_name` or `password`, and `error` says why. A password has at least 8 characters. |
+| `503` | `people_files_damaged` | The files that say who can sign in cannot be read. The log says which. |
+| `400`, `413`, `415`, `422` | `invalid_request` | The body is not the JSON this route reads, or is larger than 16 KiB. |
+| `500` | `internal_error` | The state folder did not take the change, so nothing happened. The log says why. |
+
+To set up a fresh install without a browser, read the link from `setup-link.txt` in the state folder, or have `hatchdoor --setup-link` print a fresh one, and send its code to `/api/v1/setup`. [[How to deploy Hatchdoor with an agent]] shows the commands.
 
 ## Manual
 
@@ -62,11 +91,7 @@ The manual built into the running version, as plain Markdown. These routes never
 | GET | `/docs/search?q=<words>` | JSON `{ "results": [{ "name", "title", "excerpt" }] }`, at most 5 pages, best first. The same word search as the MCP `search_docs` tool. Only the first 200 characters of `q` count. |
 | GET | `/llms.txt` | A plain-text list of every page in the [llms.txt](https://llmstxt.org) format, the deploy page first. |
 
-A page marked `private: true` in its frontmatter answers `/docs/<page>.md` only with the web token, `401` without it, and appears in the index and search only for a caller who sends the token. It never appears in `/llms.txt`. On an instance with no web token there is no token to send, so these routes never serve a private page. Signed-in Help and the MCP docs tools still serve them.
-
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/docs/<page>.md` | The same page as `/docs/<page>.md`, private pages included, for the signed-in browser app. It takes the web token when one is configured, needs nothing when none is, and answers `403 demo_read_only` in demo mode. Its links point at the `/docs/` addresses. Help reads a private page here after `/docs/<page>.md` refuses it, so [[What's new]] opens on an instance with no web token. |
+A page marked `private: true` in its frontmatter answers `/docs/<page>.md` only for somebody who is signed in, `401` otherwise, and appears in the index and search only for them. It never appears in `/llms.txt`. The MCP docs tools serve private pages too.
 
 ## Browser app
 
@@ -111,9 +136,7 @@ Server-wide instance configuration. Not present in demo mode (routes don't exist
 | --- | --- | --- |
 | GET | `/api/settings` | Every known setting: `key`, current `value` (secrets redacted), `configured`, `source`, `locked`, `class` (`instant`/`reindex`), `kind` (text/switch/secret/number/mode/choice). A switch's `value` is always `"true"` or `"false"`, the value Hatchdoor acts on, even when `.env` spells it `1`, `yes` or `on`. A choice's `value` is always one of its options in lower case, and the first option when `.env` names none of them; a save of anything else is refused. Beside the list, read-only `last_agent`: the last MCP client that called a tool, as `{"name": "Claude Code", "connected_at": "2026-10-03T09:00:00Z"}`, or `null` when no agent has connected yet. Also read-only `update_check`: `{"enabled": true, "checked_at": "2026-10-03T09:00:00Z", "update_available": {"version": "2.9.0", "release_url": "https://github.com/BatterWorks/Hatchdoor/releases/tag/v2.9.0"}}`, where `checked_at` is the last daily check (`null` before the first) and `update_available` is `null` unless the check is on and its last answer is newer than the running version (see [[How to upgrade Hatchdoor#Hear about new releases]]). Also read-only `usage_report`: `{"enabled": false, "install_id": null, "report": "{ ... }", "last_sent_at": null}`, where `report` is the exact usage report the next send would carry, as indented JSON text, `install_id` is `null` while the report is off, and `last_sent_at` is the time the last report got through, such as `"2026-10-07T09:00:00Z"`, or `null` while the report is off or before the first one (see [[Usage report reference]]). Also read-only `external_search_model`, only when one is set in `.env`: `{"model": "nomic-embed-text", "address": "http://localhost:11434/v1", "note": "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality."}`, never the key (see [[Settings and environment variables reference#External search model (environment-only)]]). |
 | PATCH | `/api/settings` | Update one or more settings. Body: `{"updates": {"KEY": "value", ...}, "confirm": ["reindex", ...]}`. |
-| POST | `/api/settings/web-token/reveal` | Returns the current web bearer token, `{"value": "..."}`. `404` if none is set. |
 | POST | `/api/settings/mcp-token/generate` | Returns a freshly generated candidate token, `{"value": "..."}`. Not saved or made live by this call alone. |
-| POST | `/api/settings/mcp-token/reveal` | Returns the live MCP bearer token, but only when it equals the caller's own web token, so seeing it grants no new access. `404` otherwise. |
 
 **`PATCH /api/settings` consequences.** A save that would reindex returns `409` with the machine-readable consequence `reindex` instead of applying. Resend the same request with that value added to `confirm` to proceed. `reindex` is the only consequence: the instance-wide `git_init` and `git_downgrade` consequences were retired along with the routes that reported on them, and per-Vault Git changes carry their own consequences on `/api/v1/vaults/{vault_id}`.
 
@@ -378,7 +401,7 @@ Keyword search uses only the first 8,192 bytes of `q`, cut between characters, a
 
 ## Vault-scoped mutations
 
-Content-changing routes. Web bearer token (if configured); refused with `403 demo_read_only` in demo mode rather than a bare `401`. Every mutation except create and `undo-delete` takes `expected_content_hash`, read from a prior `GET .../notes/{slug}`. A stale hash is rejected, so a save never overwrites an edit made in between.
+Content-changing routes. They need a sign-in, and are refused with `403 demo_read_only` in demo mode rather than a bare `401`. Every mutation except create and `undo-delete` takes `expected_content_hash`, read from a prior `GET .../notes/{slug}`. A stale hash is rejected, so a save never overwrites an edit made in between.
 
 That rejection is unconditional. What depends on the filesystem is the narrower race: on a Vault reporting `atomic_compare_and_swap: false`, a change landing between the hash check and the replacement is overwritten instead of reported, because the save is two steps there rather than one. Read `GET .../write-capabilities` to know which kind of Vault you are writing to. The field answers for saves: on a FAT32 disk with Linux 6.0 or later it is `true`, but a rename, move, archive or delete takes the two steps, and only the server log says so.
 
@@ -394,7 +417,7 @@ A slug can change hands. When a note with the same name appears in a folder that
 | PATCH | `/api/v1/vaults/{vault_id}/notes/{slug}/archive` | `{"expected_content_hash"}` | Move a note under the Vault's archive folder. |
 | DELETE | `/api/v1/vaults/{vault_id}/notes/{slug}` | `{"expected_content_hash"}` | Move a note to the Vault's trash. Links to it stay in the other notes as written. |
 | POST | `/api/v1/vaults/{vault_id}/undo-delete` | `{"trashed_path"}` | Take back a delete made with the route above. Send the `trashed_path` it returned, unchanged. |
-| POST | `/api/v1/vaults/{vault_id}/attachments` | `multipart/form-data`: `target_relative_path`, `file` | Import an attachment file. Accepts the web token **or** a live MCP bearer token, unlike other mutations, so an MCP agent can use it without being given a web token. |
+| POST | `/api/v1/vaults/{vault_id}/attachments` | `multipart/form-data`: `target_relative_path`, `file` | Import an attachment file. Accepts a sign-in **or** a live MCP bearer token, unlike other mutations, so an MCP agent can use it. |
 
 Creating, renaming or moving a note to a note name, folder name or path the file system finds too long is refused with `400 invalid_write_input`, and nothing is written. Most file systems take names of up to 255 bytes, `.md` included.
 

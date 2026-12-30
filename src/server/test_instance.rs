@@ -34,14 +34,9 @@ pub(crate) fn stopped_clock() -> Clock {
 /// Where a request comes from when the test does not say.
 const LOCAL_CALLER: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50_000);
 
-/// Answers with the address the request carries. The router serves it in tests
-/// only, beside `/health`: behind the layers every web route shares, and
-/// outside each group's own token check.
-pub(super) const CALLER_ADDRESS_PATH: &str = "/test/caller-address";
-
-pub(super) async fn caller_address(ConnectInfo(address): ConnectInfo<SocketAddr>) -> String {
-    address.to_string()
-}
+/// The first admin [`TestInstance::set_up`] makes.
+pub(crate) const FIRST_ADMIN: &str = "Robin";
+pub(crate) const FIRST_PASSWORD: &str = "three brown foxes";
 
 /// A started instance. The folder it runs over is laid out like the deployed
 /// `/data`: `state/` holds the Vault registry and everything beside it,
@@ -52,35 +47,67 @@ pub(crate) struct TestInstance {
     instance: RunningInstance,
 }
 
+/// The settings an instance over `data` starts with, spelled as environment
+/// variables. `settings` win over the folders and the free loopback port
+/// chosen here.
+pub(crate) fn environment(data: &Path, settings: &[(&str, &str)]) -> BTreeMap<String, String> {
+    let folder = |name: &str| data.join(name).display().to_string();
+    let mut all = BTreeMap::from([
+        (
+            "HATCHDOOR_VAULT_REGISTRY_PATH".to_string(),
+            folder("state/vaults.json"),
+        ),
+        (
+            "HATCHDOOR_CACHE_DB".to_string(),
+            folder("cache/hatchdoor-cache.sqlite3"),
+        ),
+        ("VAULT_PATH".to_string(), folder("vault")),
+        ("PORT".to_string(), "0".to_string()),
+    ]);
+    all.extend(
+        settings
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string())),
+    );
+    all
+}
+
+/// The code of the setup link in `file`, in the state folder of `data`.
+pub(crate) fn setup_code(data: &Path, file: &str) -> String {
+    let contents = std::fs::read_to_string(data.join("state").join(file)).expect("setup link");
+    let link = contents.lines().last().expect("a line with the link");
+    link.split_once("/setup#")
+        .expect("a setup link")
+        .1
+        .to_string()
+}
+
+/// A `POST` of `body` as JSON.
+pub(crate) fn post_json(uri: &str, body: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("host", "localhost")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request")
+}
+
+/// What a browser sends back after `response` signed it in.
+pub(crate) fn sign_in_cookie_of(response: &Response) -> String {
+    let set = response.headers()["set-cookie"].to_str().expect("cookie");
+    set.split(';').next().expect("name and value").to_string()
+}
+
 impl TestInstance {
-    /// Start over `data` as the test left it. `settings` are spelled as
-    /// environment variables and win over the folders and the free loopback
-    /// port chosen here.
+    /// Start over `data` as the test left it, with [`environment`]'s settings.
     pub(crate) async fn start(
         data: &Path,
         settings: &[(&str, &str)],
         clock: &Clock,
     ) -> Result<Self, StartRefused> {
-        let folder = |name: &str| data.join(name).display().to_string();
-        let mut all = BTreeMap::from([
-            (
-                "HATCHDOOR_VAULT_REGISTRY_PATH".to_string(),
-                folder("state/vaults.json"),
-            ),
-            (
-                "HATCHDOOR_CACHE_DB".to_string(),
-                folder("cache/hatchdoor-cache.sqlite3"),
-            ),
-            ("VAULT_PATH".to_string(), folder("vault")),
-            ("PORT".to_string(), "0".to_string()),
-        ]);
-        all.extend(
-            settings
-                .iter()
-                .map(|(key, value)| (key.to_string(), value.to_string())),
-        );
         let instance = start_instance(InstanceStart {
-            environment: all,
+            environment: environment(data, settings),
             models_dir: data.join("models"),
             clock: clock.clone(),
             fetch_latest: Arc::new(|| Err("no network in tests".to_string())),
@@ -118,6 +145,27 @@ impl TestInstance {
         Ok(instance)
     }
 
+    /// Finish the setup with the link in `data`, and return the cookie that
+    /// signs the first admin in.
+    pub(crate) async fn set_up(&self, data: &Path) -> String {
+        let response = self
+            .app
+            .clone()
+            .oneshot(post_json(
+                "/api/v1/setup",
+                serde_json::json!({
+                    "code": setup_code(data, "setup-link.txt"),
+                    "sign_in_name": FIRST_ADMIN,
+                    "password": FIRST_PASSWORD,
+                    "keep_signed_in": true,
+                }),
+            ))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        sign_in_cookie_of(&response)
+    }
+
     /// The same router with every request arriving from `address`.
     pub(crate) fn app_from(&self, address: SocketAddr) -> Router {
         arriving_from(address, &self.instance.app)
@@ -142,8 +190,7 @@ mod tests {
     use crate::vault_registry::{NewVaultDefinition, VaultId, VaultRegistryStore, VaultSource};
     use tempfile::TempDir;
 
-    const WEB_AND_MCP: &[(&str, &str)] = &[
-        ("HATCHDOOR_WEB_BEARER_TOKEN", "web-secret"),
+    const WITH_MCP: &[(&str, &str)] = &[
         ("HATCHDOOR_MCP_ENABLED", "true"),
         ("HATCHDOOR_MCP_BEARER_TOKEN", "mcp-secret"),
     ];
@@ -176,10 +223,10 @@ mod tests {
         (data, vault_id)
     }
 
-    fn get(uri: &str, token: Option<&str>) -> Request<Body> {
+    fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
         let mut request = Request::builder().uri(uri).header("host", "localhost");
-        if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
         }
         request.body(Body::empty()).expect("request")
     }
@@ -222,14 +269,15 @@ mod tests {
     #[tokio::test]
     async fn an_instance_starts_over_a_prepared_state_folder_and_records_the_start() {
         let (data, vault_id) = prepared_data_folder();
-        let instance = TestInstance::start(data.path(), WEB_AND_MCP, &stopped_clock())
+        let instance = TestInstance::start(data.path(), WITH_MCP, &stopped_clock())
             .await
             .expect("start");
+        let cookie = instance.set_up(data.path()).await;
 
         let listed = instance
             .app
             .clone()
-            .oneshot(get("/api/v1/vaults", Some("web-secret")))
+            .oneshot(get("/api/v1/vaults", Some(&cookie)))
             .await
             .expect("response");
         assert_eq!(listed.status(), StatusCode::OK);
@@ -250,31 +298,33 @@ mod tests {
         assert!(data.path().join("cache/hatchdoor-cache.sqlite3").exists());
 
         // The folder is good for another start, as after a restart.
-        let again = TestInstance::start(data.path(), WEB_AND_MCP, &stopped_clock())
+        let again = TestInstance::start(data.path(), WITH_MCP, &stopped_clock())
             .await
             .expect("second start");
         again.stop().await;
     }
 
     #[tokio::test]
-    async fn a_refused_start_says_why_and_leaves_only_its_own_file() {
+    async fn a_refused_start_says_why_and_leaves_nothing() {
         let data = TempDir::new_in("/tmp").expect("data folder");
-        let refused = TestInstance::start(data.path(), &[("HOST", "0.0.0.0")], &stopped_clock())
-            .await
-            .err()
-            .expect("a public address without a web token is refused");
+        let refused = TestInstance::start(
+            data.path(),
+            &[
+                ("HATCHDOOR_DEMO_MODE", "true"),
+                ("HATCHDOOR_MCP_ENABLED", "true"),
+                ("HATCHDOOR_MCP_BEARER_TOKEN", "mcp-secret"),
+            ],
+            &stopped_clock(),
+        )
+        .await
+        .err()
+        .expect("a demo with MCP on is refused");
         assert!(
-            refused.reason.starts_with("HOST=0.0.0.0 is non-loopback"),
+            refused.reason.starts_with("HATCHDOOR_DEMO_MODE=true is"),
             "{}",
             refused.reason
         );
-        assert_eq!(
-            files_under(data.path()),
-            [data
-                .path()
-                .join("state")
-                .join(crate::server::NEW_WEB_TOKEN_FILE)]
-        );
+        assert_eq!(files_under(data.path()), Vec::<std::path::PathBuf>::new());
     }
 
     #[tokio::test]
@@ -299,9 +349,10 @@ mod tests {
     async fn a_link_made_over_mcp_expires_when_the_moment_moves() {
         let (data, vault_id) = prepared_data_folder();
         let clock = stopped_clock();
-        let instance = TestInstance::start_indexed(data.path(), WEB_AND_MCP, &clock)
+        let instance = TestInstance::start_indexed(data.path(), WITH_MCP, &clock)
             .await
             .expect("start");
+        let cookie = instance.set_up(data.path()).await;
         let answer = mcp_tool_call(
             &instance.app,
             "mcp-secret",
@@ -331,12 +382,28 @@ mod tests {
         let settings = instance
             .app
             .clone()
-            .oneshot(get("/api/settings", Some("web-secret")))
+            .oneshot(get("/api/settings", Some(&cookie)))
             .await
             .expect("response");
         let settings = json(settings).await.to_string();
         assert!(settings.contains("2027-01-15T08:00:00Z"), "{settings}");
         instance.stop().await;
+    }
+
+    /// The addresses in the activity record of `data`, oldest first.
+    fn recorded_addresses(data: &Path) -> Vec<String> {
+        std::fs::read_to_string(data.join("state/activity.jsonl"))
+            .expect("activity record")
+            .lines()
+            .map(|line| {
+                let entry: serde_json::Value = serde_json::from_str(line).expect("entry");
+                entry["address"].as_str().expect("address").to_string()
+            })
+            .collect()
+    }
+
+    fn sign_in_body() -> serde_json::Value {
+        serde_json::json!({"sign_in_name": FIRST_ADMIN, "password": FIRST_PASSWORD})
     }
 
     #[tokio::test]
@@ -345,41 +412,52 @@ mod tests {
         let instance = TestInstance::start(data.path(), &[], &stopped_clock())
             .await
             .expect("start");
+        instance.set_up(data.path()).await;
         for address in ["192.168.1.20:50001", "[2001:db8::7]:50002"] {
             let response = instance
                 .app_from(address.parse().expect("address"))
-                .oneshot(get(CALLER_ADDRESS_PATH, None))
+                .oneshot(post_json("/api/v1/sign-in", sign_in_body()))
                 .await
                 .expect("response");
             assert_eq!(response.status(), StatusCode::OK);
-            assert_eq!(text(response).await, address);
         }
+        assert_eq!(
+            recorded_addresses(data.path()),
+            ["127.0.0.1", "192.168.1.20", "2001:db8::7"]
+        );
         instance.stop().await;
     }
 
     /// The same address reaches a handler outside a test, where the connection
-    /// supplies it.
+    /// supplies it, and a header that claims another one is not believed.
     #[tokio::test]
     async fn a_served_request_carries_the_address_of_its_connection() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let data = TempDir::new_in("/tmp").expect("data folder");
-        let TestInstance { instance, .. } = TestInstance::start(data.path(), &[], &stopped_clock())
+        let started = TestInstance::start(data.path(), &[], &stopped_clock())
             .await
             .expect("start");
+        started.set_up(data.path()).await;
+        let TestInstance { instance, .. } = started;
         let server = instance.listener.local_addr().expect("server address");
         let state = instance.state.clone();
         let serving = tokio::spawn(instance.serve());
 
-        let mut connection = tokio::net::TcpStream::connect(server)
-            .await
-            .expect("connect");
-        let own_address = connection.local_addr().expect("own address").to_string();
+        // Another loopback address than the one every test request gets.
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket
+            .bind("127.0.0.2:0".parse().expect("address"))
+            .expect("bind");
+        let mut connection = socket.connect(server).await.expect("connect");
+        let body = sign_in_body().to_string();
         connection
             .write_all(
                 format!(
-                    "GET {CALLER_ADDRESS_PATH} HTTP/1.1\r\nHost: localhost\r\n\
-                     X-Forwarded-For: 203.0.113.9\r\nConnection: close\r\n\r\n"
+                    "POST /api/v1/sign-in HTTP/1.1\r\nHost: localhost\r\n\
+                     Content-Type: application/json\r\nContent-Length: {}\r\n\
+                     X-Forwarded-For: 203.0.113.9\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
                 )
                 .as_bytes(),
             )
@@ -391,7 +469,7 @@ mod tests {
             .await
             .expect("answer");
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        assert!(answer.ends_with(&own_address), "{own_address}: {answer}");
+        assert_eq!(recorded_addresses(data.path()), ["127.0.0.1", "127.0.0.2"]);
 
         begin_shutdown(&state);
         serving.await.expect("serving task").expect("served");

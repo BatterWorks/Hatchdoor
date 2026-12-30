@@ -10,7 +10,6 @@ import {
   mediaName,
   pageOf,
   slugOf,
-  withoutToken,
 } from "./proto-new.mjs";
 import { fileFor } from "./proto-serve.mjs";
 
@@ -21,32 +20,14 @@ test("a path becomes a file name, and the root is home", () => {
 
 test("an image keeps its extension and loses its query in media/", () => {
   const name = mediaName(
-    "/api/v1/vaults/v1/assets/Media/a b.png?access_token=secret",
+    "/api/v1/vaults/v1/assets/Media/a b.png?w=2",
   );
   assert.match(name, /^api_v1_vaults_v1_assets_Media_a_b-[0-9a-f]{8}\.png$/);
-  assert.doesNotMatch(name, /secret|access_token/);
   assert.equal(name, mediaName("/api/v1/vaults/v1/assets/Media/a b.png"));
 });
 
 test("two images that make the same safe name stay two files", () => {
   assert.notEqual(mediaName("/a b.png"), mediaName("/a_b.png"));
-});
-
-test("a page loses every access_token, and one still holding it is refused", () => {
-  assert.equal(
-    withoutToken('<img src="/x.png?access_token=t0k&w=2">', "t0k"),
-    '<img src="/x.png?w=2">',
-  );
-  assert.equal(
-    withoutToken('<img src="/x.png?w=2&access_token=t0k">', "t0k"),
-    '<img src="/x.png?w=2">',
-  );
-  assert.equal(
-    withoutToken('<img src="/x.png?access_token=t0k">', "t0k"),
-    '<img src="/x.png">',
-  );
-  assert.throws(() => withoutToken("<p>t0k</p>", "t0k"), ToolError);
-  assert.equal(withoutToken("<p>plain</p>", ""), "<p>plain</p>");
 });
 
 test("a captured page links the shipped stylesheet and keeps its theme", () => {

@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { clearToken, onUnauthorized, setToken } from "../api/api";
+import { onUnauthorized } from "../api/api";
 import {
   collectionEnvelope,
   discoveryResponse,
@@ -23,7 +23,6 @@ afterEach(() => {
   resetVaultCollection();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  clearToken();
   onUnauthorized(null);
 });
 
@@ -635,8 +634,7 @@ function mutableServer(initial: VaultSummary[]) {
 }
 
 describe("the Vault collection client's stream recovery (#646)", () => {
-  it("reopens a stream the browser gave up on, after a backoff, with the current token", async () => {
-    setToken("before-restart");
+  it("reopens a stream the browser gave up on, after a backoff", async () => {
     const vault = healthyVault("Alpha");
     const server = mutableServer([vault]);
     const { result } = renderHook(() => useVaultCollection());
@@ -644,8 +642,7 @@ describe("the Vault collection client's stream recovery (#646)", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 
     // A reverse proxy answered 502 while the server restarted; meanwhile the
-    // Vault was renamed and the token rotated.
-    setToken("after-restart");
+    // Vault was renamed.
     server.vaults = [{ ...vault, name: "Beta" }];
     act(() => giveUp());
 
@@ -658,7 +655,7 @@ describe("the Vault collection client's stream recovery (#646)", () => {
       await vi.advanceTimersByTimeAsync(1);
     });
     expect(streams()).toHaveLength(2);
-    expect(latestStream().url).toContain("access_token=after-restart");
+    expect(latestStream().url).toBe("/api/v1/vaults/events");
     expect(result.current.vaults[0].name).toBe("Beta");
   });
 
@@ -719,10 +716,9 @@ describe("the Vault collection client's stream recovery (#646)", () => {
     expect(server.discoveryReads).toBe(before + 1);
   });
 
-  it("raises the app's token prompt when the server refuses the token on reconnect", async () => {
+  it("raises the app's sign-in page when the sign-in has ended on reconnect", async () => {
     const unauthorized = vi.fn();
     onUnauthorized(unauthorized);
-    setToken("rotated-away");
     const server = mutableServer([healthyVault("Alpha")]);
     const { result } = renderHook(() => useVaultCollection());
     await waitFor(() => expect(result.current.loading).toBe(false));
@@ -735,14 +731,12 @@ describe("the Vault collection client's stream recovery (#646)", () => {
     });
 
     expect(unauthorized).toHaveBeenCalledWith("hatchdoor");
-    // And it keeps trying, so a token fixed in place is picked up.
-    setToken("fixed-in-place");
+    // And it keeps trying, so a sign-in in another tab is picked up.
     act(() => giveUp());
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000);
     });
     expect(streams()).toHaveLength(3);
-    expect(latestStream().url).toContain("access_token=fixed-in-place");
   });
 
   it("reads again when a stream it reopened connects, in case the read sent with the reopen failed", async () => {

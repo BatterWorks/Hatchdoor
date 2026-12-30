@@ -32,8 +32,7 @@ function renderSettingsPage({ path = "/settings" } = {}) {
 
 vi.mock("../../api/api", () => ({
   apiFetch: vi.fn(),
-  // The Vault collection client opens the shared revision stream through this.
-  withAccessToken: (url: string) => url,
+  notifyUnauthorized: vi.fn(),
 }));
 const mockedApiFetch = vi.mocked(apiFetch);
 
@@ -695,10 +694,7 @@ describe("Settings page state after an action (#645)", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Generate" }));
     const field = screen.getByLabelText("MCP password");
     await vi.waitFor(() => expect(field).toHaveValue(CANDIDATE));
-    // A candidate is an unsaved edit, not a revealed saved password.
-    expect(
-      screen.queryByRole("button", { name: "Hide" }),
-    ).not.toBeInTheDocument();
+    // A candidate is an unsaved edit, not the saved password.
     expect(
       field.closest(".settings-row")!.querySelector('[aria-label="unsaved"]'),
     ).not.toBeNull();
@@ -716,9 +712,6 @@ describe("Settings page state after an action (#645)", () => {
     const field = await generateThenDiscard();
 
     expect(field).toHaveValue("");
-    expect(
-      screen.queryByRole("button", { name: "Hide" }),
-    ).not.toBeInTheDocument();
   });
 
   it("goes back to the masked saved password on Discard", async () => {
@@ -742,7 +735,6 @@ describe("Settings page state after an action (#645)", () => {
 
     expect(field).toHaveValue("••••••••••••••••");
     expect(field).toHaveAttribute("readonly");
-    expect(screen.getByRole("button", { name: "Show" })).toBeVisible();
   });
 
   it("keeps a typed Vault name through Pause, says it paused, and drops the notice on another Vault", async () => {
