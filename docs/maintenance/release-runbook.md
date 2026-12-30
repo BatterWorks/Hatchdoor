@@ -183,12 +183,6 @@ Every release adds a section to the manual's What's new page, `docs/user-vault/W
 
 `release-prepare` drafts the section from the changelog's Unreleased entries, one line per entry, with entries under a breaking-changes heading first as action needed. A section already on the page for the version is kept as written. Which lines a release shows is a judgment the maintainer approves, so the command never picks them. Most releases have more than six entries, so the first run usually refuses with `highlights` before `just check-full`, saying how many lines to cut. Cut and rewrite the section on the bump branch, commit, and run again: that run goes on to `just check-full` once. `cargo test whats_new`, which `just check-full` runs, checks the format the binary reads.
 
-### For the first release after 2.11.0
-
-The section must include this line, because that release is the first without the `podman-` tags (#707):
-
-- **Action needed:** the `podman-` image tags have stopped, so a Podman install still on `podman-latest` must change its `image:` line to `battermanz/hatchdoor:latest` to keep getting updates. [[How to upgrade Hatchdoor]]
-
 ## The release hook
 
 The build machines, the internal registry and the servers that run releases are not described in this repository. One executable outside it handles all of them. It lives in the maintainer's private repository and is not documented here. `release-publish` knows only this contract:

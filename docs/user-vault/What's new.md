@@ -11,8 +11,11 @@ Agents read this page with `read_docs` and the page name `whats-new`.
 
 ## v2.12.1 - 2026-12-30
 
-- The manual's upgrade guide says what Hatchdoor 3.0 will ask when it comes out: a sign-in name, a password and an authenticator code the first time you open it, an agent key for each agent within 30 days, and HTTPS in front of an install reached from the internet.
-- The manual's troubleshooting page explains why some of the calls an agent sends together through `mcp-remote` fail with "Session not found" after five quiet minutes.
+- **Action needed:** If you reach Hatchdoor from the internet, make sure that goes over HTTPS before you update to 3.0, the next major release. [[How to upgrade Hatchdoor#Before you update to 3.0]]
+- **Action needed:** Be ready to choose a sign-in name and a password and to set up an authenticator code the first time you open Hatchdoor 3.0. [[How to upgrade Hatchdoor#Before you update to 3.0]]
+- **Action needed:** After the update to 3.0, give each of your agents its own agent key within 30 days, because the shared MCP password then stops working. [[How to upgrade Hatchdoor#Before you update to 3.0]]
+- To stay on 2.x when 3.0 comes out, name version `2.12.1` in your `image:` line instead of `latest`. [[How to upgrade Hatchdoor#Stay on 2.x]]
+- If your agent connects through `mcp-remote` and some calls fail with "Session not found", update `mcp-remote` to 0.20.1 or later. [[How to troubleshoot common problems#An agent can't connect over MCP]]
 
 ## v2.12.0 - 2026-12-27
 
