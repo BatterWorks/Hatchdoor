@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "../../api/api";
 import { CONTEXTUAL_HELP, type ContextualHelp, helpLinkName } from "../help";
 import { HelpContext } from "../help/useHelp";
+import { refreshVaultCollection } from "../../vaults";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
 import {
   behaviorOptions,
@@ -317,23 +319,49 @@ describe("pure helpers", () => {
     expect(missingBranch.label).toBe("branch not found");
     expect(missingBranch.tier).toBe("error");
 
-    for (const code of [
-      "managed_git_unsupported_file_names",
-      "existing_git_local_history_unsupported_file_names",
+    const tooLarge = describeGitFailure({
+      code: "managed_git_file_too_large",
+      message: "Hatchdoor cannot sync a file of 2 GiB or more: video.mp4",
+      retryable: false,
+      detail: { kind: "affected_paths", paths: ["video.mp4"], total: 1 },
+    });
+    expect(tooLarge.label).toBe("file too large");
+    expect(tooLarge.tier).toBe("error");
+    expect(tooLarge.files).toEqual(["video.mp4"]);
+    expect(tooLarge.sentence).toContain("Nothing was lost");
+    expect(tooLarge.sentence).toContain("left it out and committed the rest");
+
+    const missingRepository = describeGitFailure({
+      code: "existing_git_local_history_repository_missing",
+      message:
+        "this Vault's Git repository is missing, so nothing was committed",
+      retryable: false,
+    });
+    expect(missingRepository.label).toBe("repository missing");
+    expect(missingRepository.tier).toBe("error");
+    expect(missingRepository.sentence).toContain("committed nothing");
+
+    for (const [reason, label, path] of [
+      [
+        "unsupported_file_names",
+        "unreadable file names",
+        "notes/caf\\xe9-latin1.md",
+      ],
+      ["unreadable_files", "cannot open files", "notes/private"],
+      ["nested_repository", "repository inside the Vault", "notes/project"],
     ]) {
-      const leftOut = describeGitFailure({
-        code,
-        message: "left out",
-        retryable: false,
-        detail: {
-          kind: "affected_paths",
-          paths: ["notes/caf\\xe9-latin1.md"],
-          total: 1,
-        },
-      });
-      expect(leftOut.label).toBe("unreadable file names");
-      expect(leftOut.tier).toBe("warn");
-      expect(leftOut.files).toEqual(["notes/caf\\xe9-latin1.md"]);
+      for (const lane of ["managed_git", "existing_git_local_history"]) {
+        const leftOut = describeGitFailure({
+          code: `${lane}_${reason}`,
+          message: "left out",
+          retryable: false,
+          detail: { kind: "affected_paths", paths: [path], total: 1 },
+        });
+        expect(leftOut.label).toBe(label);
+        expect(leftOut.tier).toBe("warn");
+        expect(leftOut.files).toEqual([path]);
+        expect(leftOut.sentence).toContain("committed everything else");
+      }
     }
 
     const unknown = describeGitFailure({
@@ -611,6 +639,11 @@ describe("VaultSettingsDetail — the Git behaviour control", () => {
 
     await screen.findByText(/nothing changed/i);
     expect(isRecoveryPending(VAULT_ID)).toBe(false);
+    // What was refused is still there to be put right (#854).
+    expect(
+      screen.getByRole("button", { name: "Local history" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Save Vault" })).toBeEnabled();
   });
 
   it("also reports nothing changed, with the server's own reason, when the pause step itself fails", async () => {
@@ -637,6 +670,86 @@ describe("VaultSettingsDetail — the Git behaviour control", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Go ahead" }));
 
     await screen.findByText(/nothing changed.*this vault is busy right now/i);
+  });
+
+  /** Runs an identity change whose pause or edit step the server refuses
+   * with `message`, and returns the alert the page then shows (#801). */
+  const refusedIdentityChange = async (
+    step: "pause" | "edit",
+    message: string,
+  ) => {
+    const refusal = () =>
+      new Response(JSON.stringify({ message }), {
+        status: 409,
+        headers: { "content-type": "application/json" },
+      });
+    mockDetail(baseVault({ type: "local", path: "/notes" }), {
+      extraRoutes:
+        step === "pause"
+          ? { [`/api/v1/vaults/${VAULT_ID}/disable POST`]: refusal }
+          : {
+              [`/api/v1/vaults/${VAULT_ID}/disable POST`]: () =>
+                json({ registry_revision: 4, collection_revision: 4 }),
+              [`/api/v1/vaults/${VAULT_ID} PATCH`]: refusal,
+              [`/api/v1/vaults/${VAULT_ID}/enable POST`]: () =>
+                json({
+                  vault: baseVault(
+                    { type: "local", path: "/notes" },
+                    { enabled: true },
+                  ),
+                  registry_revision: 5,
+                  collection_revision: 5,
+                }),
+            },
+    });
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+
+    await screen.findByRole("heading", { name: "Field notes" });
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save Vault" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Go ahead" }));
+
+    const alert = (await screen.findByText(/nothing changed/i)).closest(
+      '[role="alert"]',
+    );
+    expect(alert).not.toBeNull();
+    return alert?.textContent ?? "";
+  };
+
+  const SET_ASIDE_REFUSAL =
+    "Nothing changed: the Vault's current checkout could not be set aside, so it and its notes stay where they are. Permission denied.";
+
+  it("says Nothing changed once when the server's refusal already says it (#801)", async () => {
+    const shown = await refusedIdentityChange("edit", SET_ASIDE_REFUSAL);
+    expect(shown.match(/nothing changed/gi)).toHaveLength(1);
+    expect(shown).toBe(SET_ASIDE_REFUSAL);
+  });
+
+  it("says Nothing changed once when a refused pause already says it (#801)", async () => {
+    const shown = await refusedIdentityChange("pause", SET_ASIDE_REFUSAL);
+    expect(shown.match(/nothing changed/gi)).toHaveLength(1);
+    expect(shown).toBe(SET_ASIDE_REFUSAL);
+  });
+
+  it("puts Nothing changed in front of an edit refusal that does not say it (#801)", async () => {
+    expect(
+      await refusedIdentityChange(
+        "edit",
+        "Something about this edit was refused.",
+      ),
+    ).toBe("Nothing changed. Something about this edit was refused.");
+  });
+
+  it("puts Nothing changed in front of a pause refusal that does not say it (#801)", async () => {
+    expect(
+      await refusedIdentityChange("pause", "This Vault is busy right now."),
+    ).toBe("Nothing changed. This Vault is busy right now.");
   });
 
   it("rolls back and reports nothing changed, rather than hanging forever, when the edit step's request itself fails (network error, not just a bad response)", async () => {
@@ -868,6 +981,9 @@ describe("VaultSettingsDetail — sign-in", () => {
     );
 
     await screen.findByRole("heading", { name: "Field notes" });
+    fireEvent.change(screen.getByLabelText("Vault name"), {
+      target: { value: "Typed" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save Vault" }));
 
     await screen.findByText("Saved.");
@@ -949,14 +1065,15 @@ describe("VaultSettingsDetail — folder Try again (#641)", () => {
     expect(retried).toBe(1);
   });
 
-  it("shows the server's reason when the folder still cannot be read", async () => {
+  it("says in the same words that the folder is still missing (#845)", async () => {
     mockDetail(missingFolderVault(), {
       extraRoutes: {
         [`/api/v1/vaults/${VAULT_ID}/retry POST`]: () =>
           new Response(
             JSON.stringify({
               code: "vault_unavailable",
-              message: "Vault path '/notes' is unavailable: No such file",
+              message:
+                "Vault path '/notes' is unavailable: No such file (os error 2)",
               retryable: true,
             }),
             { status: 503, headers: { "content-type": "application/json" } },
@@ -973,8 +1090,9 @@ describe("VaultSettingsDetail — folder Try again (#641)", () => {
     await screen.findByRole("heading", { name: "Field notes" });
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Vault path '/notes' is unavailable: No such file",
+      "Hatchdoor can't find this Vault's folder: /notes.",
     );
+    expect(screen.queryByText(/os error/)).not.toBeInTheDocument();
   });
 
   it("offers no Try again on a healthy Local Vault", async () => {
@@ -992,6 +1110,139 @@ describe("VaultSettingsDetail — folder Try again (#641)", () => {
 });
 
 describe("VaultSettingsDetail — sync console", () => {
+  it("names the missing subfolder beside a sync that failed for another reason (#968)", async () => {
+    mockDetail(
+      baseVault(
+        {
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+          vault_subdirectory: "notes",
+          mode: "pull_only",
+          poll_interval_secs: 300,
+        },
+        {
+          git: "unavailable",
+          git_error: {
+            code: "managed_git_authentication_failed",
+            message: "managed checkout authentication failed",
+            retryable: false,
+          },
+          activation: "unavailable",
+          local_content: "unavailable",
+          activation_error: {
+            code: "vault_path_unavailable",
+            message: "No such file or directory (os error 2)",
+            retryable: true,
+            detail: { kind: "not_in_checkout" },
+          },
+        },
+      ),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Field notes" });
+    expect(
+      screen.getByText(
+        /^This Vault's folder is not in the downloaded Git repository\./,
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/haven't been downloaded/)).toBeNull();
+    expect(screen.getByText("sign-in failed")).toBeVisible();
+    expect(
+      screen.getByText(/^This Vault's remote rejected its sign-in\./),
+    ).toBeVisible();
+  });
+
+  it("does not call a sync still to come healthy (#968)", async () => {
+    mockDetail(
+      baseVault(
+        {
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+          vault_subdirectory: "notes",
+          mode: "two_way",
+          poll_interval_secs: 300,
+        },
+        {
+          git: "pending",
+          activation: "unavailable",
+          local_content: "unavailable",
+          activation_error: {
+            code: "vault_path_unavailable",
+            message: "No such file or directory (os error 2)",
+            retryable: true,
+            detail: { kind: "not_in_checkout" },
+          },
+        },
+      ),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Field notes" });
+    expect(screen.getByText("Syncing")).toBeVisible();
+    expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
+    expect(screen.queryByText("Downloading")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /^This Vault's folder is not in the downloaded Git repository\./,
+      ),
+    ).toBeVisible();
+  });
+
+  it("does not call a first download healthy (#867)", async () => {
+    mockDetail(
+      baseVault(
+        {
+          type: "managed_git",
+          repository_url: "https://git.example/notes.git",
+          mode: "pull_only",
+          poll_interval_secs: 300,
+        },
+        {
+          git: "pending",
+          activation: "unavailable",
+          local_content: "unavailable",
+          activation_error: {
+            code: "vault_path_unavailable",
+            message: "No such file or directory (os error 2)",
+            retryable: true,
+          },
+        },
+      ),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+    await screen.findByRole("heading", { name: "Field notes" });
+    expect(screen.getByText("Downloading")).toBeVisible();
+    expect(
+      screen.getByText(/^Sync starts once the first download is done\./),
+    ).toBeVisible();
+    expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /^This Vault's notes are being downloaded from Git for the first time\./,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Try again" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows a healthy console with a Sync now button for a working remote Vault", async () => {
     mockDetail(
       baseVault(
@@ -1977,10 +2228,9 @@ describe("VaultSettingsDetail — a registry that moved elsewhere (#338)", () =>
     fireEvent.click(screen.getByRole("button", { name: "Local history" }));
     fireEvent.click(screen.getByRole("button", { name: "Save Vault" }));
     fireEvent.click(await screen.findByRole("button", { name: "Go ahead" }));
-    await vi.waitFor(() =>
-      expect(screen.getByRole("button", { name: "Save Vault" })).toBeEnabled(),
-    );
     await screen.findByText(/saved|nothing changed/i);
+    // A refused change stays in the fields (#854); take it back by hand.
+    fireEvent.click(screen.getByRole("button", { name: "No Git" }));
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Renamed after" },
     });
@@ -2090,6 +2340,9 @@ describe("VaultSettingsDetail: a Vault disconnected elsewhere (#645)", () => {
     await screen.findByRole("heading", { name: "Field notes" });
 
     disconnectElsewhere(state);
+    fireEvent.change(screen.getByLabelText("Vault name"), {
+      target: { value: "Typed" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save Vault" }));
 
     expect(
@@ -2532,5 +2785,540 @@ describe("How does this work? links (#423)", () => {
     await screen.findByText("Vault Registry Unavailable");
     clickLinkIn(document.body, CONTEXTUAL_HELP.registryRecovery);
     expectOpened(CONTEXTUAL_HELP.registryRecovery);
+  });
+});
+
+describe("VaultSettingsDetail: Save Vault follows the fields (#854)", () => {
+  const LOCAL = { type: "local", path: "/notes" };
+  const REMOTE = {
+    type: "existing_git",
+    repository_path: "/notes",
+    repository_url: "https://example.test/notes.git",
+    branch: "main",
+    vault_subdirectory: "vault",
+    mode: "two_way",
+    poll_interval_secs: 3600,
+  };
+  const DEFINED = {
+    exclude_patterns: ["drafts/", "*.tmp"],
+    archive_folder: "Archive/",
+    commit_identity: { name: "Ada", email: "ada@example.test" },
+  };
+
+  const saveButton = () => screen.getByRole("button", { name: "Save Vault" });
+
+  async function open(vault: unknown) {
+    mockDetail(vault);
+    await show();
+  }
+
+  async function show() {
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+    await screen.findByLabelText("Vault name");
+  }
+
+  function type(label: string, value: string) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  }
+
+  it.each([
+    ["a local Vault", LOCAL, {}],
+    ["a read-only Vault", LOCAL, { local_content: "read_only" }],
+    ["a paused Vault", LOCAL, { enabled: false, activation: "disabled" }],
+    [
+      "an unavailable Vault",
+      LOCAL,
+      { activation: "unavailable", local_content: "unavailable" },
+    ],
+    ["a Git Vault with a sign-in", REMOTE, { credential_configured: true }],
+    [
+      // The API allows an interval the page's own field does not.
+      "a Vault checked once a week",
+      { ...REMOTE, poll_interval_secs: 604_800 },
+      {},
+    ],
+    [
+      // Left over from a remote behaviour, through the API.
+      "a Local history Vault that still holds a sign-in",
+      { ...REMOTE, mode: "local_history" },
+      { credential_configured: true },
+    ],
+  ])("is dark on opening %s", async (_name, source, overrides) => {
+    await open(baseVault(source, { ...DEFINED, ...overrides }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it.each([
+    ["Vault name", "Field notes", "Renamed", "  Field notes "],
+    [
+      "Ignore these files and folders",
+      "drafts/, *.tmp",
+      "drafts/",
+      "drafts/,*.tmp , ",
+    ],
+    ["Archive folder", "Archive/", "Old", " /Archive"],
+    ["Recorded as (name)", "Ada", "Grace", "Ada "],
+    ["Recorded as (email)", "ada@example.test", "", " ada@example.test"],
+    [
+      "Repository URL",
+      "https://example.test/notes.git",
+      "https://example.test/other.git",
+      "https://example.test/notes.git ",
+    ],
+    ["Branch", "main", "dev", " main"],
+    ["Folder within the repository", "vault", "", "vault/"],
+    ["Sync schedule in minutes", "60", "30", "060"],
+  ])(
+    "lights up for a changed %s, and goes dark when it is put back",
+    async (label, saved, changed, sameOnceSaved) => {
+      await open(baseVault(REMOTE, DEFINED));
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      expect(screen.getByLabelText(label)).toHaveDisplayValue(saved);
+
+      type(label, changed);
+      expect(saveButton()).toBeEnabled();
+      type(label, saved);
+      expect(saveButton()).toBeDisabled();
+      type(label, sameOnceSaved);
+      expect(saveButton()).toBeDisabled();
+      // Nor does the page announce a pause for a folder saved as it was.
+      expect(screen.queryByText(/round trip/)).not.toBeInTheDocument();
+    },
+  );
+
+  it("follows the Git behaviour there and back", async () => {
+    await open(baseVault(REMOTE));
+    fireEvent.click(screen.getByRole("button", { name: "Pull-only" }));
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "No Git" }));
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Two-way" }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it.each(["Archive folder", "Recorded as (name)"])(
+    "counts a blank typed into an empty %s, which the server refuses",
+    async (label) => {
+      await open(baseVault(LOCAL));
+      type(label, " ");
+      expect(saveButton()).toBeEnabled();
+    },
+  );
+
+  it("confirms against the revision a Pause still running left behind", async () => {
+    const vault = baseVault(LOCAL);
+    const disabled: string[] = [];
+    let paused: ((response: Response) => void) | undefined;
+    mockDetail(vault);
+    const usual = mockedApiFetch.getMockImplementation()!;
+    mockedApiFetch.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (!url.includes("/disable")) {
+        if (url.includes("/enable"))
+          return json({ vault, registry_revision: 9, collection_revision: 9 });
+        return usual(input, init);
+      }
+      disabled.push(url);
+      if (disabled.length === 1)
+        return new Promise<Response>((resolve) => (paused = resolve));
+      return json({ registry_revision: 8, collection_revision: 8 });
+    });
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Pause Vault" }));
+    await vi.waitFor(() => expect(paused).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+    fireEvent.click(saveButton());
+    await screen.findByRole("button", { name: "Go ahead" });
+    paused!(
+      json({
+        vault: { ...vault, enabled: false },
+        registry_revision: 7,
+        collection_revision: 7,
+      }),
+    );
+    await screen.findByText("This Vault is paused.");
+    fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+    await vi.waitFor(() => expect(disabled).toHaveLength(2));
+    expect(disabled[1]).toContain("expected_registry_revision=7");
+  });
+
+  it("counts a typed token and a sign-in taken away", async () => {
+    await open(baseVault(REMOTE, { credential_configured: true }));
+    type("Repository access token", "secret");
+    expect(saveButton()).toBeEnabled();
+    type("Repository access token", "");
+    expect(saveButton()).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "No sign-in" }));
+    expect(saveButton()).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Access token" }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("does not count an access token chosen but not typed, which saves nothing", async () => {
+    await open(baseVault(REMOTE));
+    fireEvent.click(screen.getByRole("button", { name: "Access token" }));
+    expect(saveButton()).toBeDisabled();
+  });
+
+  it("lights up when a weekly check is set to the page's longest", async () => {
+    await open(baseVault({ ...REMOTE, poll_interval_secs: 604_800 }));
+    type("Sync schedule in minutes", "1440");
+    expect(saveButton()).toBeEnabled();
+  });
+
+  it("goes dark after a save, and takes no typing while it runs", async () => {
+    const vault = baseVault(LOCAL);
+    let answer: ((response: Response) => void) | undefined;
+    mockDetail(vault, {
+      extraRoutes: {
+        [`/api/v1/vaults/${VAULT_ID} PATCH`]: () =>
+          new Promise<Response>((resolve) => (answer = resolve)),
+      },
+    });
+    await show();
+    type("Vault name", " Renamed ");
+    fireEvent.click(saveButton());
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    expect(saveButton()).toBeDisabled();
+    for (const label of ["Vault name", "Archive folder"])
+      expect(screen.getByLabelText(label).closest("[inert]")).not.toBeNull();
+    answer!(
+      json({
+        vault: { ...vault, name: "Renamed" },
+        registry_revision: 4,
+        collection_revision: 4,
+      }),
+    );
+
+    await screen.findByText("Saved.");
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Renamed");
+    expect(saveButton()).toBeDisabled();
+    await vi.waitFor(() =>
+      expect(document.querySelector("[inert]")).toBeNull(),
+    );
+  });
+
+  const IDENTITY_FIELDS = [
+    ["Repository URL", "https://example.test/notes.git"],
+    ["Branch", "main"],
+    ["Folder within the repository", "vault"],
+  ] as const;
+
+  function expectNoIdentityFields() {
+    for (const [label] of IDENTITY_FIELDS)
+      expect(screen.queryByLabelText(label)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Edit" }),
+    ).not.toBeInTheDocument();
+  }
+
+  it("shows what a Local history Vault holds as text, with nothing to edit (#880)", async () => {
+    await open(baseVault({ ...REMOTE, mode: "local_history" }));
+    expectNoIdentityFields();
+    for (const [, held] of IDENTITY_FIELDS)
+      expect(screen.getByText(held)).toBeInTheDocument();
+  });
+
+  it("names no repository, branch or folder a Local history Vault does not hold (#880)", async () => {
+    await open(
+      baseVault({
+        type: "existing_git",
+        repository_path: "/notes",
+        mode: "local_history",
+        poll_interval_secs: 86_400,
+      }),
+    );
+    expectNoIdentityFields();
+    for (const name of ["Repository", "Branch", "Folder"])
+      expect(screen.queryByText(name)).not.toBeInTheDocument();
+  });
+
+  it("takes the fields away on choosing Local history for a plain folder (#880)", async () => {
+    await open(baseVault(LOCAL));
+    fireEvent.click(screen.getByRole("button", { name: "Two-way" }));
+    type("Branch", "typed");
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+    expectNoIdentityFields();
+    expect(screen.queryByText("typed")).not.toBeInTheDocument();
+  });
+
+  it.each(["Pull-only", "Two-way"])(
+    "brings the saved values back when Local history gives way to %s (#880)",
+    async (behaviour) => {
+      await open(baseVault(REMOTE));
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      for (const [label] of IDENTITY_FIELDS) type(label, "typed");
+      fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+      expectNoIdentityFields();
+
+      fireEvent.click(screen.getByRole("button", { name: behaviour }));
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      for (const [label, saved] of IDENTITY_FIELDS)
+        expect(screen.getByLabelText(label)).toHaveValue(saved);
+    },
+  );
+
+  it("shows and restores what the Vault holds now, when it changed elsewhere under an unsaved Local history (#880)", async () => {
+    // Two-way when the page opened; an agent then saves it as Local history.
+    let vault = baseVault(REMOTE);
+    mockDetail(vault, {
+      extraRoutes: {
+        "/api/v1/vaults": () =>
+          json({
+            registry_revision: 3,
+            collection_revision: 3,
+            vaults: [vault],
+            demo_mode: false,
+          }),
+      },
+    });
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+
+    vault = baseVault({
+      ...REMOTE,
+      branch: "dev",
+      mode: "local_history",
+      poll_interval_secs: 604_800,
+    });
+    await act(() => refreshVaultCollection());
+    expect(await screen.findByText("dev")).toBeInTheDocument();
+    expect(screen.queryByText("main")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Two-way" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Branch")).toHaveValue("dev");
+    expect(screen.getByLabelText("Sync schedule in minutes")).toHaveValue(
+      10080,
+    );
+  });
+
+  async function savedInterval(
+    source: Record<string, unknown>,
+    change: () => void,
+  ) {
+    let patched: { source?: { poll_interval_secs?: number } } | undefined;
+    mockDetail(baseVault(source), { onPatch: (body) => (patched = body) });
+    await show();
+    change();
+    fireEvent.click(saveButton());
+    await screen.findByText("Saved.");
+    return patched?.source?.poll_interval_secs;
+  }
+
+  it.each([604_800, 90])(
+    "leaves a check interval of %i seconds alone when only the name changes (#880)",
+    async (seconds) => {
+      expect(
+        await savedInterval({ ...REMOTE, poll_interval_secs: seconds }, () =>
+          type("Vault name", "Renamed"),
+        ),
+      ).toBe(seconds);
+    },
+  );
+
+  it("sends an interval too large for the browser to hold exactly as one the server can read (#880)", async () => {
+    // The largest the registry stores, as `JSON.parse` reads it.
+    expect(
+      await savedInterval({ ...REMOTE, poll_interval_secs: 2 ** 64 }, () =>
+        type("Vault name", "Renamed"),
+      ),
+    ).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it.each([
+    ["1440", 86_400],
+    ["20000", 86_400],
+    ["0", 60],
+  ])(
+    "holds an interval typed as %s on a weekly Vault to the page's limits (#880)",
+    async (typed, seconds) => {
+      expect(
+        await savedInterval({ ...REMOTE, poll_interval_secs: 604_800 }, () =>
+          type("Sync schedule in minutes", typed),
+        ),
+      ).toBe(seconds);
+    },
+  );
+
+  it("sends an interval the server takes when a Local history Vault gets a remote (#880)", async () => {
+    // Local history never checks a remote, so the registry holds any interval.
+    expect(
+      await savedInterval(
+        { ...REMOTE, mode: "local_history", poll_interval_secs: 5 },
+        () => fireEvent.click(screen.getByRole("button", { name: "Two-way" })),
+      ),
+    ).toBe(60);
+  });
+
+  it("keeps the fields when the server refuses the save", async () => {
+    mockDetail(baseVault(LOCAL), {
+      extraRoutes: {
+        [`/api/v1/vaults/${VAULT_ID} PATCH`]: () =>
+          new Response(JSON.stringify({ message: "That name is taken." }), {
+            status: 409,
+          }),
+      },
+    });
+    await show();
+    type("Vault name", "Taken");
+    fireEvent.click(saveButton());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That name is taken.",
+    );
+    expect(screen.getByLabelText("Vault name")).toHaveValue("Taken");
+    expect(saveButton()).toBeEnabled();
+  });
+
+  describe("when the Vault changes elsewhere", () => {
+    let current: Record<string, unknown>;
+
+    async function openShared(vault: Record<string, unknown>) {
+      current = vault;
+      mockDetail(vault, {
+        extraRoutes: {
+          "/api/v1/vaults/all/stats": () => json({ data: [] }),
+        },
+      });
+      const usual = mockedApiFetch.getMockImplementation()!;
+      mockedApiFetch.mockImplementation(async (input, init) =>
+        String(input) === "/api/v1/vaults"
+          ? json({
+              registry_revision: 3,
+              collection_revision: 3,
+              vaults: [current],
+              demo_mode: false,
+            })
+          : usual(input, init),
+      );
+      await show();
+    }
+
+    let revision = 20;
+    function changeElsewhere(changes: Record<string, unknown>) {
+      current = { ...current, ...changes };
+      revision += 1;
+      for (const source of window.__hatchdoorEventSources) {
+        source.emit(
+          "vault-collection-revision",
+          JSON.stringify({ collection_revision: revision }),
+        );
+      }
+    }
+
+    it("shows the new values and stays dark with nothing edited", async () => {
+      await openShared(baseVault(REMOTE));
+      changeElsewhere({
+        name: "Renamed elsewhere",
+        source: { ...REMOTE, branch: "dev", mode: "pull_only" },
+        credential_configured: true,
+      });
+
+      await screen.findByRole("heading", { name: "Renamed elsewhere" });
+      expect(screen.getByLabelText("Vault name")).toHaveValue(
+        "Renamed elsewhere",
+      );
+      expect(saveButton()).toBeDisabled();
+      expect(screen.queryByText(/round trip/)).not.toBeInTheDocument();
+    });
+
+    it("keeps the edited field, and only that one", async () => {
+      await openShared(baseVault(LOCAL));
+      type("Archive folder", "Old");
+      changeElsewhere({ name: "Renamed elsewhere", archive_folder: "New/" });
+
+      await screen.findByRole("heading", { name: "Renamed elsewhere" });
+      expect(screen.getByLabelText("Archive folder")).toHaveValue("Old");
+      expect(screen.getByLabelText("Vault name")).toHaveValue(
+        "Renamed elsewhere",
+      );
+      // Unedited means equal to what the server holds now.
+      type("Archive folder", "New");
+      expect(saveButton()).toBeDisabled();
+    });
+
+    it("keeps a typed token when the saved one is removed", async () => {
+      await openShared(baseVault(REMOTE, { credential_configured: true }));
+      type("Repository access token", "secret");
+      changeElsewhere({ name: "Moved on", credential_configured: false });
+
+      await screen.findByRole("heading", { name: "Moved on" });
+      expect(screen.getByLabelText("Repository access token")).toHaveValue(
+        "secret",
+      );
+      expect(saveButton()).toBeEnabled();
+    });
+
+    it("stays dark when a chosen but empty token meets a Vault that lost its remote", async () => {
+      await openShared(baseVault(REMOTE));
+      fireEvent.click(screen.getByRole("button", { name: "Access token" }));
+      changeElsewhere({ name: "Moved on", source: LOCAL });
+
+      await screen.findByRole("heading", { name: "Moved on" });
+      expect(saveButton()).toBeDisabled();
+      expect(screen.getByRole("button", { name: "No Git" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    it("ends a save on what the server holds, not on a read sent before it", async () => {
+      await openShared(baseVault(LOCAL));
+      let answer: ((response: Response) => void) | undefined;
+      const usual = mockedApiFetch.getMockImplementation()!;
+      mockedApiFetch.mockImplementation(async (input, init) =>
+        init?.method === "PATCH"
+          ? new Promise<Response>((resolve) => (answer = resolve))
+          : usual(input, init),
+      );
+      type("Vault name", "Renamed");
+      fireEvent.click(saveButton());
+      await vi.waitFor(() => expect(answer).toBeDefined());
+      // Another field's record, read before the save landed.
+      const reads = () =>
+        mockedApiFetch.mock.calls.filter(
+          ([input]) => String(input) === "/api/v1/vaults",
+        ).length;
+      const before = reads();
+      changeElsewhere({ search: "indexing" });
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+      current = { ...current, name: "Renamed" };
+      const names: string[] = [];
+      const field = screen.getByLabelText<HTMLInputElement>("Vault name");
+      const watch = window.setInterval(() => names.push(field.value), 1);
+      answer!(
+        json({
+          vault: current,
+          registry_revision: 4,
+          collection_revision: 4,
+        }),
+      );
+      await screen.findByText("Saved.");
+      await vi.waitFor(() =>
+        expect(document.querySelector("[inert]")).toBeNull(),
+      );
+      window.clearInterval(watch);
+      expect(field).toHaveValue("Renamed");
+      expect(names).not.toContain("Field notes");
+      expect(saveButton()).toBeDisabled();
+    });
+
+    it("keeps an edited schedule when the Vault loses its remote", async () => {
+      await openShared(baseVault(REMOTE));
+      type("Sync schedule in minutes", "30");
+      changeElsewhere({ name: "Moved on", source: LOCAL });
+
+      await screen.findByRole("heading", { name: "Moved on" });
+      expect(screen.getByLabelText("Sync schedule in minutes")).toHaveValue(30);
+      expect(saveButton()).toBeEnabled();
+    });
   });
 });

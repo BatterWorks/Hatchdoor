@@ -5,7 +5,7 @@
 //!
 //! This is an HTTP adapter over already-implemented, already-unit-tested
 //! shared-core methods — [`crate::vault_read::VaultReadCore::{trees,
-//! statistics, graphs, recently_modified}`] and
+//! statistics, graphs, recent_notes}`] and
 //! [`crate::search::vault_scoped::VaultSearchCore::search`] — which already
 //! implement every one-or-all/partial/zero-Vault/grouped-vs-flattened
 //! behavior issue #62 and the wire-contract spec require. This file owns
@@ -36,8 +36,8 @@ use crate::handlers::vaults::query_rejection_response;
 use crate::search::SearchMode;
 use crate::search::vault_scoped::{VaultSearchCore, VaultSearchRequest};
 use crate::vault_read::{
-    BrowseSurface, OffloadedReadError, TreeScope, VaultReads, VaultScope, clamp_recent_limit,
-    clamp_search_limit, clamp_search_per_note_cap,
+    BrowseSurface, OffloadedReadError, TreeScope, VaultReads, VaultScope, clamp_search_limit,
+    clamp_search_per_note_cap, web_recent_limit,
 };
 
 // ---------------------------------------------------------------------------
@@ -84,7 +84,8 @@ fn read_error_response(error: OffloadedReadError) -> Response {
 /// Always the whole tree. `get_tree`'s folder, depth and note narrowing (#192)
 /// lives in the read core and is exposed on the agent surface only: the web
 /// explorer draws the entire tree and has nothing to pass. Wiring the route to
-/// them later is small.
+/// them later is small. This route alone asks for each folder's canvases,
+/// which the explorer lists as downloads (ADR-53).
 pub async fn vault_scope_tree_handler(
     State(state): State<AppState>,
     Path(raw_scope): Path<String>,
@@ -94,7 +95,15 @@ pub async fn vault_scope_tree_handler(
         Err(error) => return vault_read_error_response(error),
     };
     match VaultReads::new(&state)
-        .read(move |core| core.trees(scope, TreeScope::default()))
+        .read(move |core| {
+            core.trees(
+                scope,
+                TreeScope {
+                    include_files: true,
+                    ..TreeScope::default()
+                },
+            )
+        })
         .await
     {
         Ok(projection) => (StatusCode::OK, Json(projection)).into_response(),
@@ -140,7 +149,8 @@ pub async fn vault_scope_graph_handler(
 }
 
 /// `GET /api/v1/vaults/{scope}/recent?limit=..` — flattened across Vaults.
-/// Mirrors the legacy `/api/recently-modified` default/clamp (5, 1..25).
+/// `limit` defaults to 5 and has no upper bound, and `total` counts the Notes
+/// the rows were cut from, so Home can grow its list to all of them (#850).
 pub async fn vault_scope_recent_handler(
     State(state): State<AppState>,
     Path(raw_scope): Path<String>,
@@ -154,9 +164,9 @@ pub async fn vault_scope_recent_handler(
         Ok(query) => query,
         Err(error) => return query_rejection_response(error),
     };
-    let limit = clamp_recent_limit(query.limit);
+    let limit = web_recent_limit(query.limit);
     match VaultReads::new(&state)
-        .read(move |core| core.recently_modified(scope, limit))
+        .read(move |core| core.recent_notes(scope, limit))
         .await
     {
         Ok(projection) => (StatusCode::OK, Json(projection)).into_response(),
@@ -167,7 +177,8 @@ pub async fn vault_scope_recent_handler(
 /// `GET /api/v1/vaults/{scope}/search?q=..&mode=..&limit=..&per_note_cap=..&layers=..`
 /// — one global ranking across every usable participant, flattened across
 /// Vaults. Mirrors the legacy `/api/search` defaults/clamps (limit 10 max
-/// 50; per_note_cap 2, 1..10).
+/// 50; per_note_cap 2, 1..10). A judged semantic answer also carries
+/// `close_match`, which Vaults hold a close match (#846); MCP's does not.
 pub async fn vault_scope_search_handler(
     State(state): State<AppState>,
     Path(raw_scope): Path<String>,
@@ -197,7 +208,7 @@ pub async fn vault_scope_search_handler(
     // runtime, mirroring the legacy `search_handler`.
     let result = run_blocking(move || {
         let core = VaultSearchCore::new(&cache, &vaults, embedder.as_ref()).on_surface(surface);
-        Ok(core.search(request))
+        Ok(core.search_judged(request))
     })
     .await;
     match result {

@@ -4,9 +4,10 @@ name: Triage inbox
 # opened report sits in the inbox, so it gets `needs-triage` here rather than
 # relying on someone remembering.
 #
-# Only issues opened with no labels at all are touched. Tickets published by
-# tooling already arrive with their own state label (`ready-for-agent`), and a
-# second state label would contradict the first.
+# Only issues opened with no labels, or with nothing but `UI` and `no-cloud`, are
+# touched: those two describe the work and say nothing about its state. Tickets
+# published by tooling already arrive with their own state label
+# (`ready-for-agent`), and a second state label would contradict the first.
 
 on:
   issues:
@@ -18,7 +19,6 @@ permissions:
 jobs:
   needs-triage:
     name: needs-triage
-    if: ${{ github.event.issue.labels[0] == null }}
     runs-on: ubuntu-latest
     steps:
       - name: Label the new issue as needs-triage
@@ -26,4 +26,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number }}
-        run: gh issue edit "$NUMBER" --repo "$REPO" --add-label needs-triage
+          LABELS: ${{ toJSON(github.event.issue.labels.*.name) }}
+        run: |
+          if jq -e 'all(.[]; . == "UI" or . == "no-cloud")' <<<"$LABELS" >/dev/null; then
+            gh issue edit "$NUMBER" --repo "$REPO" --add-label needs-triage
+          fi

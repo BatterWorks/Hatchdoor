@@ -13,6 +13,7 @@ import type { VaultStatistics, VaultSummary } from "../types";
 import { useVaultCollection, useVaultProjection } from "./useVaultCollection";
 import {
   fetchRegistryRevision,
+  recheckVault,
   refreshVaultCollection,
   resetVaultCollection,
 } from "./vaultCollectionStore";
@@ -597,10 +598,22 @@ function mutableServer(initial: VaultSummary[]) {
       if (url.endsWith("/api/v1/vaults")) {
         server.discoveryReads += 1;
         if (server.discoveryStatus !== 200) {
+          // A 401 is marked as Hatchdoor's own, as the real server marks it
+          // (#812).
           return Promise.resolve(
-            jsonResponse(
-              { code: "unauthorized", message: "no", retryable: false },
-              server.discoveryStatus,
+            new Response(
+              JSON.stringify({
+                code: "unauthorized",
+                message: "no",
+                retryable: false,
+              }),
+              {
+                status: server.discoveryStatus,
+                headers:
+                  server.discoveryStatus === 401
+                    ? { "X-Hatchdoor-Auth": "required" }
+                    : undefined,
+              },
             ),
           );
         }
@@ -721,7 +734,7 @@ describe("the Vault collection client's stream recovery (#646)", () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
 
-    expect(unauthorized).toHaveBeenCalled();
+    expect(unauthorized).toHaveBeenCalledWith("hatchdoor");
     // And it keeps trying, so a token fixed in place is picked up.
     setToken("fixed-in-place");
     act(() => giveUp());
@@ -1050,5 +1063,56 @@ describe("the Vault collection client's registry revision", () => {
     );
 
     await expect(fetchRegistryRevision()).resolves.toBeNull();
+  });
+});
+
+describe("recheckVault (#867)", () => {
+  const source = {
+    type: "managed_git" as const,
+    repository_url: "https://git.example/notes.git",
+    mode: "pull_only" as const,
+    poll_interval_secs: 300,
+  };
+
+  /** Every request `recheckVault` sends for `vault`. */
+  async function sentFor(vault: VaultSummary, demoMode = false) {
+    const fetchMock = mockCollection([vault], { demoMode });
+    const { result } = renderHook(() => useVaultCollection());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    fetchMock.mockClear();
+    await act(async () => {
+      await recheckVault(vault);
+    });
+    return fetchMock.mock.calls.map(
+      ([url, init]) =>
+        `${init?.method ?? "GET"} ${String(url)
+          .replace(/^.*\/api\/v1\/vaults/, "")
+          .replace(vault.vault_id, "ID")}`,
+    );
+  }
+
+  it("has the server look at a folder it was given, then reads the list", async () => {
+    // The mock refuses the request itself, and the list is read all the same.
+    const sent = await sentFor(
+      healthyVault("Local", { source: { type: "local", path: "/srv/notes" } }),
+    );
+    expect(sent.slice(0, 2)).toEqual(["POST /ID/refresh", "GET "]);
+  });
+
+  it("asks for a sync of a folder Hatchdoor downloads", async () => {
+    const sent = await sentFor(
+      healthyVault("Git", { source, git: "unavailable" }),
+    );
+    expect(sent.slice(0, 2)).toEqual(["POST /ID/retry", "GET "]);
+  });
+
+  it("leaves a first download that is running alone, and only reads the list", async () => {
+    const sent = await sentFor(healthyVault("Git", { source, git: "pending" }));
+    expect(sent[0]).toBe("GET ");
+    expect(sent.join()).not.toContain("POST");
+  });
+
+  it("sends nothing on a demo", async () => {
+    expect(await sentFor(healthyVault("Demo", { source }), true)).toEqual([]);
   });
 });

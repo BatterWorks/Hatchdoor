@@ -12,6 +12,18 @@ export function UiButton({
   );
 }
 
+/** A shortcut that takes the platform's command key, written for the
+ * keyboard in use: "⌘K" on Apple hardware, "Ctrl+K" everywhere else, where
+ * the Mac symbol named a key the keyboard does not have (#844). */
+export function ShortcutKeys({ keys }: { keys: string }) {
+  const platform =
+    typeof navigator === "undefined"
+      ? ""
+      : navigator.platform || navigator.userAgent;
+  const apple = /Mac|iPhone|iPad|iPod/.test(platform);
+  return <>{apple ? `⌘${keys}` : `Ctrl+${keys}`}</>;
+}
+
 export function UiPanel({
   className,
   children,

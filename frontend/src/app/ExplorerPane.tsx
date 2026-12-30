@@ -22,6 +22,10 @@ import {
   SettingsIcon,
 } from "../components/icons";
 import { ExplorerSkeleton, StateBlock, UiButton } from "../components/ui";
+import type { HomeLinkState } from "../hooks/useChangedRows";
+import { useRevealOpenNote } from "../hooks/useRevealOpenNote";
+import { useTreeMemory, type TreeMemory } from "../hooks/useTreeMemory";
+import { pathToNoteIdentity } from "../lib/notePath";
 import { CHANGES_COLLAPSED_KEY } from "./constants";
 import { safeGetItem, safeSetItem } from "../lib/storage";
 import { describeMissingVaults } from "../lib/vaultParticipants";
@@ -40,6 +44,10 @@ import {
   setStoredUnfoldedVault,
   vaultFolderUpdate,
 } from "./vaultAccordion";
+import {
+  ALL_SIDEBAR_SECTIONS,
+  type SidebarSections,
+} from "../features/settings";
 import type {
   ExplorerFolder,
   ModifiedNote,
@@ -353,10 +361,12 @@ function VaultAccordion({
   currentPath,
   expandedFolders,
   onExpandedFoldersChange,
+  treeMemory,
   writeEnabled,
   onCreateNoteInFolder,
   treeAnswered,
   demoMode = false,
+  settingsEnabled = false,
 }: {
   vaults: VaultSummary[];
   vaultTrees: VaultTree[];
@@ -366,12 +376,16 @@ function VaultAccordion({
   currentPath: string;
   expandedFolders: Record<string, boolean>;
   onExpandedFoldersChange: (update: ExpandedFoldersUpdate) => void;
+  treeMemory: TreeMemory;
   writeEnabled: boolean;
   onCreateNoteInFolder: (folderPath: string, vaultId: VaultId) => void;
   /** Whether a tree read has answered for this scope. Before it has, a
    * Vault with no tree is simply not loaded yet; after, it did not answer. */
   treeAnswered: boolean;
   demoMode?: boolean;
+  /** Whether this session has a Settings page to send an unavailable Vault's
+   * head to. */
+  settingsEnabled?: boolean;
 }) {
   const treesByVault = new Map(
     vaultTrees.map((entry) => [entry.vault_id, entry.tree]),
@@ -398,13 +412,21 @@ function VaultAccordion({
               collapsible
               open={isOpen}
               disabled={!unfoldable}
+              linkTo={
+                !unfoldable && settingsEnabled
+                  ? `/settings?vault=${encodeURIComponent(vault.vault_id)}`
+                  : undefined
+              }
+              linkTitle={`${vault.name} is unavailable. Open its settings to see why.`}
               className="vault-accordion-head"
               onToggle={() => onUnfold(vault.vault_id)}
             />
             {isOpen && vaultTree ? (
               <FolderTree
                 root={vaultTree}
+                label={vault.name}
                 currentPath={currentPath}
+                memory={treeMemory}
                 expandedFolders={expandedFoldersForVault(
                   expandedFolders,
                   vault.vault_id,
@@ -513,6 +535,9 @@ type ExplorerPaneProps = {
   locationPathname: string;
   recentNotes: RecentNote[];
   modifiedNotes: ModifiedNote[];
+  modifiedNotesTotal: number;
+  /** Router state for the link from Changed on disk to Home's list (#850). */
+  moreModifiedNotesLinkState: HomeLinkState;
   modifiedNotesPartial: boolean;
   modifiedNotesMissingVaults: string[];
   modifiedNotesError: string | null;
@@ -547,6 +572,10 @@ type ExplorerPaneProps = {
   /** Given below 920px only (#530): the phone's top bar has no Help slot, so
    * the rail carries it as its last item. */
   onToggleHelp?: () => void;
+  /** Which of the two lists above the tree this instance shows (#684). A
+   * list switched off draws nothing at all; its stored fold is left alone
+   * for when it comes back. */
+  sections?: SidebarSections;
 };
 
 export function ExplorerPane({
@@ -559,6 +588,8 @@ export function ExplorerPane({
   locationPathname,
   recentNotes,
   modifiedNotes,
+  modifiedNotesTotal,
+  moreModifiedNotesLinkState,
   modifiedNotesPartial,
   modifiedNotesMissingVaults,
   modifiedNotesError,
@@ -588,6 +619,7 @@ export function ExplorerPane({
   startupProgress,
   demoMode = false,
   onToggleHelp,
+  sections = ALL_SIDEBAR_SECTIONS,
 }: ExplorerPaneProps) {
   // Local, not lifted: the shell already carries a large prop surface, and the
   // module map is explicit that this is a coordination seam rather than an
@@ -609,34 +641,74 @@ export function ExplorerPane({
   // default (note's own Vault, else the last persisted, else nothing) is
   // resolved once, off the URL and storage directly rather than `viewingVaultId`
   // (which depends on the open note's own content fetch and would race
-  // App.tsx's last-note redirect).
+  // App.tsx's last-note redirect). After that it follows the open note, once
+  // per note (#847), so a Vault the reader folds or swaps by hand stays that
+  // way until another note opens.
   const [unfoldedVaultId, setUnfoldedVaultId] = useState<VaultId | undefined>(
     undefined,
   );
   const initializedUnfoldRef = useRef(false);
+  // The note being read, which outlives a visit to Settings, Statistics or the
+  // graph: coming back from there is not opening another note. Home is
+  // leaving the note, so picking it again there opens it.
+  const [notePath, setNotePath] = useState<string | null>(null);
+  const nextNotePath = pathToNoteIdentity(locationPathname)
+    ? locationPathname
+    : locationPathname === "/"
+      ? null
+      : notePath;
+  if (nextNotePath !== notePath) {
+    setNotePath(nextNotePath);
+  }
+  const noteVaultId = notePath
+    ? pathToNoteIdentity(notePath)?.vaultId
+    : undefined;
+  const followedNoteRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (scope !== "all") {
       initializedUnfoldRef.current = true;
       setUnfoldedVaultId(scope);
       setStoredUnfoldedVault(scope);
+      // A note of another Vault has no row in this scope. Leaving it
+      // unfollowed is what shows it once the scope widens.
+      if (noteVaultId === undefined || noteVaultId === scope) {
+        followedNoteRef.current = notePath;
+      }
       return;
     }
-    if (initializedUnfoldRef.current || vaults.length === 0) {
+    if (vaults.length === 0) {
       return;
     }
-    initializedUnfoldRef.current = true;
-    const landingVaultId = resolveLandingVaultId(locationPathname);
-    const initial = resolveInitialUnfoldedVault(
-      landingVaultId,
-      getStoredUnfoldedVault(),
-      vaults,
-    );
-    setUnfoldedVaultId(initial);
-    if (initial) {
-      setStoredUnfoldedVault(initial);
+    const unfold = (vaultId: VaultId | undefined) => {
+      if (vaultId) {
+        setUnfoldedVaultId(vaultId);
+        setStoredUnfoldedVault(vaultId);
+      }
+    };
+    if (!initializedUnfoldRef.current) {
+      initializedUnfoldRef.current = true;
+      followedNoteRef.current = notePath;
+      unfold(
+        resolveInitialUnfoldedVault(
+          resolveLandingVaultId(locationPathname),
+          getStoredUnfoldedVault(),
+          vaults,
+        ),
+      );
+      return;
     }
-  }, [scope, vaults, locationPathname]);
+    if (followedNoteRef.current === notePath) {
+      return;
+    }
+    followedNoteRef.current = notePath;
+    const noteVault = vaults.find((vault) => vault.vault_id === noteVaultId);
+    if (noteVault && isVaultUnfoldable(noteVault)) {
+      unfold(noteVault.vault_id);
+    }
+  }, [scope, vaults, locationPathname, notePath, noteVaultId]);
+
+  const treeMemory = useTreeMemory(notePath);
 
   const handleUnfoldVault = (vaultId: VaultId) => {
     // Clicking the unfolded Vault folds it, leaving nothing unfolded — the
@@ -699,6 +771,14 @@ export function ExplorerPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tree, vaultTrees]);
 
+  useRevealOpenNote({
+    scrollRef: explorerScrollRef,
+    currentPath: locationPathname,
+    treeSettled: committedScope === scope && !loadingTree && !showTreeSkeleton,
+    recentNotes,
+    drawerOpen,
+  });
+
   const showAccordion = committedScope === "all" && vaults.length > 1;
   const narrowedVault =
     committedScope !== "all"
@@ -753,33 +833,40 @@ export function ExplorerPane({
           onScrollTopChange(event.currentTarget.scrollTop);
         }}
       >
-        <ChangesPanel
-          notes={modifiedNotes}
-          onNavigate={onCloseDrawer}
-          vaults={vaults}
-          scope={scope}
-          partial={modifiedNotesPartial}
-          missingVaultNames={modifiedNotesMissingVaults}
-          error={modifiedNotesError}
-          onRetry={onRetryModifiedNotes}
-          collapsed={changesCollapsed}
-          onToggleCollapsed={toggleChangesCollapsed}
-        />
+        {sections.changedOnDisk ? (
+          <ChangesPanel
+            notes={modifiedNotes}
+            total={modifiedNotesTotal}
+            moreLinkState={moreModifiedNotesLinkState}
+            onNavigate={onCloseDrawer}
+            vaults={vaults}
+            scope={scope}
+            partial={modifiedNotesPartial}
+            missingVaultNames={modifiedNotesMissingVaults}
+            error={modifiedNotesError}
+            onRetry={onRetryModifiedNotes}
+            collapsed={changesCollapsed}
+            onToggleCollapsed={toggleChangesCollapsed}
+          />
+        ) : null}
 
-        <RecentNotesList
-          notes={recentNotes}
-          onNavigate={onCloseDrawer}
-          collapsed={recentCollapsed}
-          onToggleCollapsed={() => onRecentCollapsedChange(!recentCollapsed)}
-          vaults={vaults}
-        />
+        {sections.recentlyViewed ? (
+          <RecentNotesList
+            notes={recentNotes}
+            onNavigate={onCloseDrawer}
+            collapsed={recentCollapsed}
+            onToggleCollapsed={() => onRecentCollapsedChange(!recentCollapsed)}
+            vaults={vaults}
+          />
+        ) : null}
 
         {showTreeSkeleton ? <ExplorerSkeleton /> : null}
         {!showTreeSkeleton && !loadingTree && treeError && !tree ? (
           <StateBlock
+            tone="error"
             title="Explorer Unavailable"
             description={treeError}
-            actionLabel="Retry"
+            actionLabel="Try again"
             onAction={onRefreshTree}
           />
         ) : null}
@@ -793,10 +880,12 @@ export function ExplorerPane({
             currentPath={locationPathname}
             expandedFolders={expandedFolders}
             onExpandedFoldersChange={onExpandedFoldersChange}
+            treeMemory={treeMemory}
             writeEnabled={writeEnabled}
             onCreateNoteInFolder={onCreateNoteInFolder}
             treeAnswered={treeAnswered}
             demoMode={demoMode}
+            settingsEnabled={settingsEnabled}
           />
         ) : (
           <>
@@ -832,7 +921,9 @@ export function ExplorerPane({
             {tree ? (
               <FolderTree
                 root={tree}
+                label="Notes"
                 currentPath={locationPathname}
+                memory={treeMemory}
                 expandedFolders={expandedFolders}
                 onExpandedFoldersChange={onExpandedFoldersChange}
                 writeEnabled={writeEnabled}

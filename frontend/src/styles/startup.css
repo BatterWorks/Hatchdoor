@@ -4,6 +4,25 @@
   color: var(--ink);
 }
 
+/* The line under the bar while the app finds out what to show. It arrives
+   late, so a quick start never shows it. */
+.startup-deciding {
+  margin: 0;
+  padding: 30vh var(--space-5) 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+  opacity: 0;
+  animation: startup-deciding-in 0.2s ease 0.7s forwards;
+}
+
+@keyframes startup-deciding-in {
+  to {
+    opacity: 1;
+  }
+}
+
 .startup-topbar {
   min-height: 70px;
   display: grid;

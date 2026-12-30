@@ -14,10 +14,12 @@ use crate::git::ManagedGitScheduler;
 use crate::startup::IndexingProgressSnapshot;
 use crate::vault_registry::{
     VaultDefinition, VaultGitMode, VaultId, VaultRegistrySnapshot, VaultRegistryStore,
-    VaultSource as RegistryVaultSource,
+    VaultSource as RegistryVaultSource, paths_overlap,
 };
 use crate::vault_watcher::{VaultWatcherHandle, spawn_vault_change_watcher};
-use crate::vault_work::{VaultWorkCoordinator, VaultWorkErrorDetail, VaultWorkKind};
+use crate::vault_work::{
+    ScheduleResult, VaultWorkCoordinator, VaultWorkErrorDetail, VaultWorkKind,
+};
 
 /// The server's own startup source. A Git-backed Vault is a registry Vault
 /// (`vault_registry::VaultSource`), acquired and synchronized per Vault; the
@@ -178,12 +180,20 @@ const MAX_REPORTED_SYNC_ERROR_PATHS: usize = 50;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VaultRuntimeErrorDetail {
-    /// Affected repository-relative paths for `managed_git_dirty_working_copy`
-    /// or `managed_git_conflict`, capped at
+    /// Affected repository-relative paths for the codes that name files:
+    /// `managed_git_dirty_working_copy`, `managed_git_conflict`,
+    /// `managed_git_operation_in_progress`, `managed_git_file_too_large` and
+    /// the `unsupported_file_names`, `unreadable_files` and `nested_repository`
+    /// ones of both lanes, capped at
     /// [`MAX_REPORTED_SYNC_ERROR_PATHS`] with `total` carrying the true count.
     AffectedPaths { paths: Vec<String>, total: usize },
     /// The local-commit count behind `managed_git_pull_only_local_commits`.
     LocalCommitsAhead { ahead: usize },
+    /// With `vault_path_unavailable`: a managed Git Vault's repository is
+    /// downloaded, and the folder it is kept in is not there. Without this
+    /// detail the same code on such a Vault means nothing was downloaded yet
+    /// (#968).
+    NotInCheckout,
 }
 
 impl From<&VaultWorkErrorDetail> for VaultRuntimeErrorDetail {
@@ -576,6 +586,17 @@ pub(crate) struct VaultWriteExclusion {
     /// nothing had changed.
     mutations_taken: Arc<AtomicU64>,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The mutation locks of retiring control blocks on a folder inside or
+    /// around this Vault's, which an old turn may still hold. Every
+    /// acquisition of `mutation_lock` first waits until each is free, so a
+    /// write here never runs beside an old turn rewriting files under the
+    /// same directory (#745, ADR-25). Waiting once per acquisition is enough:
+    /// a retired block admits no new mutation, so once its lock comes free
+    /// its turn has ended. Empty for almost every Vault. Only
+    /// `lock_mutation` waits for them: `blocking_retake_mutation_for_index`
+    /// always follows an acquisition that already did, and
+    /// `wait_for_mutation_safe_boundary` runs on a retired block.
+    waits_for: Arc<[Arc<tokio::sync::Mutex<()>>]>,
 }
 
 impl VaultWriteExclusion {
@@ -584,7 +605,35 @@ impl VaultWriteExclusion {
             mutation_lock: Arc::new(tokio::sync::Mutex::new(())),
             mutations_taken: Arc::new(AtomicU64::new(0)),
             refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            waits_for: Arc::from([]),
         }
+    }
+
+    /// This exclusion, also waiting for `others` before each acquisition.
+    /// Still the same exclusion (`is_same`), since the lock it hands out is.
+    fn also_waiting_for(self, others: &[Self]) -> Self {
+        let mut waits_for = self.waits_for.to_vec();
+        for other in others {
+            if !self.is_same(other)
+                && !waits_for
+                    .iter()
+                    .any(|lock| Arc::ptr_eq(lock, &other.mutation_lock))
+            {
+                waits_for.push(other.mutation_lock.clone());
+            }
+        }
+        Self {
+            waits_for: waits_for.into(),
+            ..self
+        }
+    }
+
+    /// Take the mutation lock once every lock it waits for is free.
+    async fn lock_mutation(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        for lock in self.waits_for.iter() {
+            drop(lock.clone().lock_owned().await);
+        }
+        self.mutation_lock.clone().lock_owned().await
     }
 
     /// Whether these two handles are the same exclusion, rather than two
@@ -597,10 +646,11 @@ impl VaultWriteExclusion {
 }
 
 /// What a replacement control block inherits from the block it replaces. All
-/// are `None` for a genuinely new Vault, which has no predecessor to inherit
-/// from, and for one re-enabled after its disable finished. One re-enabled
-/// while that disable still waits for its safe boundary inherits the
-/// retiring block's writes and exclusion only (#640).
+/// are `None` for a genuinely new Vault on a folder no retiring block holds,
+/// and for one re-enabled after its disable finished. One re-enabled while
+/// that disable still waits for its safe boundary inherits the retiring
+/// block's writes and exclusion only (#640); any other Vault activated on the
+/// folder of a retiring block inherits its exclusion alone (#681).
 #[derive(Default)]
 struct CarriedOverState {
     /// The retiring block's Git status, so an in-place edit does not force a
@@ -609,12 +659,60 @@ struct CarriedOverState {
     /// The retiring block's write ledger, so writes already on disk and still
     /// waiting for a commit keep their summaries across the rotation (#249).
     writes: Option<Arc<crate::git::WriteLedger>>,
+    /// The retiring block's undoable deletes, so editing a Vault's settings
+    /// does not take away an Undo still on someone's screen (#848).
+    deletes: Option<Arc<crate::vault::RecentDeletes>>,
     /// The retiring block's write exclusion, so an edit can never put two
     /// live mutexes on one Vault directory (#321).
     exclusion: Option<VaultWriteExclusion>,
     /// The retiring block's recovery-branch status, which describes a branch
     /// on the remote that an edit to this Vault does not move (ADR-30).
     recovery: Option<RecoveryBranchStatus>,
+}
+
+/// What a Vault activated on `vault_path` without a live predecessor inherits
+/// from the retiring blocks on that folder, since an old turn may still hold
+/// their exclusion. The newest block of the same Vault gives its exclusion,
+/// its write ledger (#640) and its undoable deletes (#848); failing that, the
+/// newest block of another Vault gives its exclusion only (#681). Nothing when no retiring block is on or
+/// around that folder, which gives the Vault a fresh exclusion.
+///
+/// Whatever it starts from, the exclusion also waits for every other retiring
+/// block on a folder equal to, inside or around this one (#745): an old turn
+/// there rewrites files under this Vault's folder too. One exclusion cannot be
+/// shared with several of them, so it waits for them instead. None of them is
+/// a live Vault's: a Vault's folder changes only while it is disabled, and
+/// the registry refuses a live Vault on a folder overlapping this one.
+fn carried_over_from_retiring(
+    retiring: &[VaultControlBlock],
+    vault_id: VaultId,
+    vault_path: &Path,
+) -> CarriedOverState {
+    let overlapping: Vec<VaultWriteExclusion> = retiring
+        .iter()
+        .filter(|runtime| paths_overlap(runtime.vault_path(), vault_path))
+        .map(VaultControlBlock::write_exclusion)
+        .collect();
+    let mut on_folder = retiring
+        .iter()
+        .rev()
+        .filter(|runtime| runtime.vault_path() == vault_path);
+    let same_vault = on_folder
+        .clone()
+        .find(|runtime| runtime.definition().vault_id() == vault_id);
+    let writes = same_vault.map(VaultControlBlock::write_ledger);
+    let deletes = same_vault.map(VaultControlBlock::recent_deletes);
+    let exclusion = match same_vault.or_else(|| on_folder.next()) {
+        Some(runtime) => runtime.write_exclusion(),
+        None if overlapping.is_empty() => return CarriedOverState::default(),
+        None => VaultWriteExclusion::fresh(),
+    };
+    CarriedOverState {
+        exclusion: Some(exclusion.also_waiting_for(&overlapping)),
+        writes,
+        deletes,
+        ..CarriedOverState::default()
+    }
 }
 
 /// Where a Vault's notes sit in its Git repository (#300).
@@ -657,6 +755,9 @@ pub struct VaultControlBlock {
     /// Lives here because those two are the only things that touch it and
     /// this is the one per-Vault handle both already hold.
     write_ledger: Arc<crate::git::WriteLedger>,
+    /// The web app's latest deletes in this Vault, for its Undo (#848). In
+    /// memory only: a restart forgets them (ADR-11).
+    recent_deletes: Arc<crate::vault::RecentDeletes>,
     /// When each of this Vault's notes first entered its Git history, walked
     /// once in the background and reused by every stats read until the
     /// branch moves (#300). A fresh block starts empty, which is right: a
@@ -768,7 +869,8 @@ fn resolved_vault_root(stored: PathBuf) -> PathBuf {
 }
 
 /// Say once, when a Vault's runtime is established, that its filesystem cannot
-/// commit a write as one atomic exchange.
+/// commit every write as one atomic exchange: none of them, or on FAT only the
+/// moves (#911).
 ///
 /// A Vault there is still writable, through the check-then-rename path the
 /// write layer falls back to, so this is not an error and does not stop
@@ -782,7 +884,18 @@ fn report_compare_and_swap_support(vault_id: VaultId, vault_path: &Path) -> bool
     use crate::rename_flags::{FlagSupport, RenameFlag, support};
 
     if support(vault_path, RenameFlag::Exchange) != FlagSupport::Unsupported {
-        return false;
+        if support(vault_path, RenameFlag::ExchangeWithFolder) != FlagSupport::Unsupported {
+            return false;
+        }
+        warn!(
+            vault_id = %vault_id,
+            path = %vault_path.display(),
+            "this Vault's filesystem lists a file wrongly after swapping it with a folder, as \
+             FAT does; a rename, move, archive or delete falls back to a non-atomic \
+             check-then-rename and is not protected against a note being changed outside \
+             Hatchdoor at that moment, while saves keep their compare-and-swap"
+        );
+        return true;
     }
     warn!(
         vault_id = %vault_id,
@@ -875,6 +988,7 @@ impl VaultControlBlock {
         let CarriedOverState {
             git: prior_git,
             writes: prior_writes,
+            deletes: prior_deletes,
             exclusion: prior_exclusion,
             recovery: prior_recovery,
         } = carried_over;
@@ -918,6 +1032,7 @@ impl VaultControlBlock {
             watching: watching.cloned(),
             snapshot_cache: snapshot_cache.cloned(),
             write_ledger: prior_writes.unwrap_or_else(|| Arc::new(crate::git::WriteLedger::new())),
+            recent_deletes: prior_deletes.unwrap_or_default(),
             note_history: Arc::new(crate::git::NoteHistory::default()),
             link_graph: Arc::new(Mutex::new(LinkGraphCache::new(
                 watching.map(|watching| watching.changes.subscribe()),
@@ -1010,6 +1125,11 @@ impl VaultControlBlock {
     /// control block there.
     pub fn write_ledger(&self) -> Arc<crate::git::WriteLedger> {
         Arc::clone(&self.write_ledger)
+    }
+
+    /// The deletes the web app can still undo in this Vault.
+    pub(crate) fn recent_deletes(&self) -> Arc<crate::vault::RecentDeletes> {
+        Arc::clone(&self.recent_deletes)
     }
 
     /// This Vault's cached Git history walk, for dating its notes.
@@ -1268,7 +1388,7 @@ impl VaultControlBlock {
         &self,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, VaultRuntimeError> {
         self.ensure_accepting_operations()?;
-        let guard = self.exclusion.mutation_lock.clone().lock_owned().await;
+        let guard = self.exclusion.lock_mutation().await;
         self.ensure_accepting_operations()?;
         Ok(guard)
     }
@@ -1322,6 +1442,12 @@ impl VaultControlBlock {
 
     pub fn is_accepting_operations(&self) -> bool {
         self.accepting_operations.load(Ordering::SeqCst)
+    }
+
+    /// Whether `other` is this same activation of the Vault, not one an edit
+    /// put in its place.
+    pub(crate) fn is_same_block(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.snapshot, &other.snapshot)
     }
 
     pub(crate) fn ensure_accepting_operations(&self) -> Result<(), VaultRuntimeError> {
@@ -1503,7 +1629,7 @@ impl VaultControlBlock {
             return false;
         }
         let was_active = self.snapshot().activation == VaultActivationStatus::Active;
-        let (status, error) = stat_local_content(&self.vault_path);
+        let (status, error) = stat_local_content(&self.definition, &self.vault_path);
         if self.set_local_content_status(status, error).is_err() {
             return false;
         }
@@ -1628,6 +1754,30 @@ impl VaultControlBlock {
         Ok(())
     }
 
+    /// Take the Git status `retired` ended with, for the replacement of a
+    /// control block about to be installed. Building this one read that status
+    /// and then stood up a watcher, seconds on a large Vault, in which a turn
+    /// may have reported to `retired` (#968). A turn that ends later finds
+    /// this block itself.
+    fn catch_up_git_status(&self, retired: &Self) {
+        let last = retired.snapshot();
+        let mut snapshot = self.write_snapshot();
+        if git_status_outlives_edit(
+            retired.definition.source(),
+            self.definition.source(),
+            last.git_error.is_some(),
+        ) {
+            snapshot.git = last.git;
+            snapshot.git_error = last.git_error;
+            snapshot.recovery_branch = last.recovery_branch;
+        } else {
+            snapshot.git = VaultGitStatus::Pending;
+            snapshot.git_error = None;
+            snapshot.recovery_branch = None;
+        }
+        snapshot.capabilities = collection_capabilities(&self.definition, &snapshot);
+    }
+
     /// Publish the outcome of a recovery-branch request, or clear it once
     /// the conflict it was about is gone (ADR-30).
     pub fn set_recovery_branch(
@@ -1662,7 +1812,7 @@ impl VaultControlBlock {
 
 #[derive(Clone)]
 enum VaultCollectionEntry {
-    Active(VaultControlBlock),
+    Active(Box<VaultControlBlock>),
     Disabled(Box<CollectionVaultSnapshot>),
 }
 
@@ -1733,13 +1883,19 @@ struct VaultCollectionState {
     /// what a collection read's `participants[].state` answers (#259).
     collection_revision: u64,
     vaults: BTreeMap<VaultId, VaultCollectionEntry>,
-    /// The control block of each Vault disabled while a turn or write may
-    /// still hold its write exclusion, kept until that disable's safe
-    /// boundary has passed. A Vault re-enabled before then inherits the
-    /// block's exclusion and write ledger, so a Resume during a pending Pause
-    /// never puts a second mutation lock on the directory the old Git turn
-    /// still holds (#640, ADR-25).
-    retiring: BTreeMap<VaultId, VaultControlBlock>,
+    /// Every control block a lifecycle replaced or removed (an edit, a
+    /// Pause, a disconnect), kept until that lifecycle's safe boundary has
+    /// passed, since a turn or write may hold its write exclusion until
+    /// then. A Vault activated on the folder of one of them before then
+    /// inherits its exclusion, and its write ledger too when it is the same
+    /// Vault re-enabled, so neither a Resume during a pending Pause (#640)
+    /// nor a new Vault added on the folder of a paused and disconnected one
+    /// (#681) puts a second mutation lock on a directory an old turn still
+    /// holds (ADR-25). A Vault activated on a folder inside or around one of
+    /// them waits for its lock before each of its own (#745). Kept by block
+    /// rather than by Vault ID: the Vault ID
+    /// may be gone from the collection while its old turn still runs.
+    retiring: Vec<VaultControlBlock>,
     /// Git-lane work (sync, commit, recovery) a lifecycle drained from a
     /// Vault's queue, re-requested when the Vault's replacement block is
     /// activated and dropped when the Vault ends up disabled or removed. A
@@ -1777,7 +1933,7 @@ impl VaultCollectionRuntime {
                 registry_revision: 0,
                 collection_revision: 0,
                 vaults: BTreeMap::new(),
-                retiring: BTreeMap::new(),
+                retiring: Vec::new(),
                 discarded_work: BTreeMap::new(),
             })),
             revisions,
@@ -1799,7 +1955,7 @@ impl VaultCollectionRuntime {
                 registry_revision: 0,
                 collection_revision: 0,
                 vaults: BTreeMap::new(),
-                retiring: BTreeMap::new(),
+                retiring: Vec::new(),
                 discarded_work: BTreeMap::new(),
             })),
             revisions,
@@ -1830,7 +1986,7 @@ impl VaultCollectionRuntime {
                 registry_revision: 0,
                 collection_revision: 0,
                 vaults: BTreeMap::new(),
-                retiring: BTreeMap::new(),
+                retiring: Vec::new(),
                 discarded_work: BTreeMap::new(),
             })),
             revisions,
@@ -1861,6 +2017,12 @@ impl VaultCollectionRuntime {
     /// The lock is then held only to install the result, and only if no other
     /// reconciliation installed a revision in between; if one did, this one's
     /// unadopted blocks are revoked and it starts over from what is live.
+    ///
+    /// Every block this replaces or removes goes into `retiring`, and only
+    /// `reconcile_and_reconstruct`'s lifecycle takes it out again, once its
+    /// safe boundary has passed (#681). A caller of this method alone keeps
+    /// those blocks there, so it suits only a collection's first install,
+    /// which retires nothing, or a test.
     pub fn reconcile(
         &self,
         registry: &VaultRegistryStore,
@@ -1917,24 +2079,26 @@ impl VaultCollectionRuntime {
             );
             if !retained {
                 previous_runtime.revoke();
+                if let Some(VaultCollectionEntry::Active(next_runtime)) = next.get(vault_id) {
+                    next_runtime.catch_up_git_status(previous_runtime);
+                }
             }
         }
 
-        // A Vault disabled here keeps its retiring block reachable until the
-        // disable's safe boundary has passed; one enabled here has taken
-        // whatever its retiring block carried.
+        // Every block replaced or removed here stays reachable until its
+        // lifecycle's safe boundary has passed, whatever happens to its Vault
+        // in between, so a later activation on its folder can find it.
         for (vault_id, entry) in &previous {
-            match (entry, next.get(vault_id)) {
-                (
-                    VaultCollectionEntry::Active(previous_runtime),
-                    Some(VaultCollectionEntry::Disabled(_)),
-                ) => {
-                    state.retiring.insert(*vault_id, previous_runtime.clone());
-                }
-                (_, Some(VaultCollectionEntry::Active(_)) | None) => {
-                    state.retiring.remove(vault_id);
-                }
-                _ => {}
+            let VaultCollectionEntry::Active(previous_runtime) = entry else {
+                continue;
+            };
+            let retained = matches!(
+                next.get(vault_id),
+                Some(VaultCollectionEntry::Active(next_runtime))
+                    if Arc::ptr_eq(&previous_runtime.snapshot, &next_runtime.snapshot)
+            );
+            if !retained {
+                state.retiring.push(previous_runtime.as_ref().clone());
             }
         }
 
@@ -1981,7 +2145,7 @@ impl VaultCollectionRuntime {
         registry: &VaultRegistryStore,
         snapshot: &VaultRegistrySnapshot,
         previous: &BTreeMap<VaultId, VaultCollectionEntry>,
-        retiring: &BTreeMap<VaultId, VaultControlBlock>,
+        retiring: &[VaultControlBlock],
         revision_publisher: &CollectionRevisionPublisher,
     ) -> BTreeMap<VaultId, VaultCollectionEntry> {
         let mut next = BTreeMap::new();
@@ -2008,7 +2172,9 @@ impl VaultCollectionRuntime {
                         // status (e.g. `Unavailable` mid-backoff from a real
                         // transient failure) the retiring control block
                         // actually had. See `activation_snapshot`'s doc
-                        // comment.
+                        // comment. `catch_up_git_status` starts it over at
+                        // install when the edit changed the Git mode in a way
+                        // it does not survive.
                         //
                         // The retiring block's pending write records move
                         // across for the same reason: they describe writes
@@ -2037,7 +2203,13 @@ impl VaultCollectionRuntime {
                         // fresh ones (#640), unless its folder changed while
                         // it was paused: the old turn's lock and commit belong
                         // to the old folder. Its Git status starts over, as
-                        // any re-enabled Vault's does.
+                        // any re-enabled Vault's does. A different Vault
+                        // activated on the folder of a retiring block that
+                        // has not passed its boundary, such as a new Vault
+                        // added where a paused one was disconnected, takes
+                        // that block's exclusion for the same reason, but
+                        // not its ledger, whose lines belong to the old
+                        // Vault's commit (#681).
                         let carried_over = match previous_entry {
                             Some(VaultCollectionEntry::Active(runtime)) => {
                                 let prior_snapshot = runtime.snapshot();
@@ -2048,23 +2220,17 @@ impl VaultCollectionRuntime {
                                     )),
                                     recovery: prior_snapshot.recovery_branch.clone(),
                                     writes: Some(runtime.write_ledger()),
+                                    deletes: Some(runtime.recent_deletes()),
                                     exclusion: Some(runtime.write_exclusion()),
                                 }
                             }
-                            Some(VaultCollectionEntry::Disabled(_)) => retiring
-                                .get(&vault_id)
-                                .filter(|runtime| runtime.vault_path() == vault_path.as_path())
-                                .map(|runtime| CarriedOverState {
-                                    writes: Some(runtime.write_ledger()),
-                                    exclusion: Some(runtime.write_exclusion()),
-                                    ..CarriedOverState::default()
-                                })
-                                .unwrap_or_default(),
-                            None => CarriedOverState::default(),
+                            Some(VaultCollectionEntry::Disabled(_)) | None => {
+                                carried_over_from_retiring(retiring, vault_id, &vault_path)
+                            }
                         };
                         #[cfg(test)]
                         observe_activation();
-                        VaultCollectionEntry::Active(VaultControlBlock::activate(
+                        VaultCollectionEntry::Active(Box::new(VaultControlBlock::activate(
                             definition,
                             vault_path,
                             registry.path().parent().unwrap_or_else(|| Path::new(".")),
@@ -2072,7 +2238,7 @@ impl VaultCollectionRuntime {
                             self.snapshot_cache.as_ref(),
                             revision_publisher.clone(),
                             carried_over,
-                        ))
+                        )))
                     }
                 }
             };
@@ -2174,8 +2340,24 @@ impl VaultCollectionRuntime {
             .collect::<Vec<_>>();
 
         let mut retirement_error = None;
-        for (vault_id, _) in &retired {
-            let discarded = coordinator.drain_vault(*vault_id);
+        let mut started_over = Vec::new();
+        for (vault_id, previous_runtime) in &retired {
+            let mut discarded = coordinator.drain_vault(*vault_id);
+            // The edit started this Vault's Git status over (#968). Its
+            // schedule goes with it, so the new mode syncs at once instead of
+            // republishing the old mode's last sync and waiting out its
+            // interval, and so does a request to publish a conflict's
+            // recovery branch, which the new mode has no conflict for.
+            let starts_git_over = active.get(vault_id).is_some_and(|runtime| {
+                runtime.definition().source().git_mode()
+                    != previous_runtime.definition().source().git_mode()
+                    && runtime.snapshot().git == VaultGitStatus::Pending
+            });
+            if starts_git_over {
+                // Also one an earlier edit, still under way, has kept.
+                discarded.extend(self.take_discarded_work(*vault_id));
+                discarded.retain(|kind| *kind != VaultWorkKind::Recovery);
+            }
             self.keep_discarded_work(*vault_id, discarded);
             // A Vault edited while it stays enabled is "retired" here only
             // because any definition change constructs a fresh
@@ -2189,7 +2371,8 @@ impl VaultCollectionRuntime {
             // requires disabling the Vault for first — so it would not be
             // simultaneously present in both `previously_active` and
             // `active` here) but wrong for a benign edit (interval, name,
-            // exclude patterns, mode, credentials) to a Vault that remains
+            // exclude patterns, credentials, a mode change its status
+            // survives) to a Vault that remains
             // enabled with the same managed-Git identity: skipping it here
             // lets the active loop below's `managed_git.activate` see the
             // still-tracked entry and update it in place — issue #97's
@@ -2204,8 +2387,12 @@ impl VaultCollectionRuntime {
                     .managed_git_poll_interval()
                     .is_some()
             });
-            if !still_active_managed_git {
+            if !still_active_managed_git || starts_git_over {
                 managed_git.deactivate(*vault_id);
+            }
+            if starts_git_over {
+                managed_git.forget_persisted_state(*vault_id);
+                started_over.push(*vault_id);
             }
         }
         drop(phase_guard);
@@ -2215,25 +2402,24 @@ impl VaultCollectionRuntime {
         for (vault_id, _) in &retired {
             coordinator.wait_for_vault_safe_boundary(*vault_id).await;
         }
-        // Past the boundary, nothing holds a disabled block's lock any more,
-        // so a later re-enable may start a fresh one. Only this lifecycle's
-        // own block is forgotten: a newer disable of the same Vault has
-        // installed its own.
-        {
-            let mut state = self
-                .state
-                .write()
-                .expect("Vault collection runtime poisoned");
-            for (vault_id, runtime) in &retired {
-                if state
-                    .retiring
-                    .get(vault_id)
-                    .is_some_and(|retiring| Arc::ptr_eq(&retiring.snapshot, &runtime.snapshot))
-                {
-                    state.retiring.remove(vault_id);
-                }
-            }
+        // Again, because a sync that was recording its outcome as the edit
+        // landed may have written the old mode's record back since (#968).
+        for vault_id in started_over {
+            managed_git.forget_persisted_state(vault_id);
         }
+        // Past the boundary, nothing holds a retired block's lock any more,
+        // so a later activation on its folder may start a fresh one. Only
+        // this lifecycle's own blocks are forgotten: a newer lifecycle keeps
+        // the blocks it retired until its own boundary.
+        self.state
+            .write()
+            .expect("Vault collection runtime poisoned")
+            .retiring
+            .retain(|retiring| {
+                !retired
+                    .iter()
+                    .any(|(_, runtime)| Arc::ptr_eq(&retiring.snapshot, &runtime.snapshot))
+            });
         // Reacquire only after every await. This makes the post-wait revision
         // fence, cache retirement/convergence, and new-work admission one
         // short phase: a newer lifecycle cannot slip between the fence and
@@ -2393,6 +2579,15 @@ impl VaultCollectionRuntime {
         coordinator: &VaultWorkCoordinator,
         managed_git: &ManagedGitScheduler,
     ) {
+        // A turn can bring a managed Vault's folder or take it away while this
+        // block is being built, and only a Git turn looks at it again (#968).
+        if matches!(
+            runtime.definition().source(),
+            RegistryVaultSource::ManagedGit { .. }
+        ) {
+            let (status, error) = stat_local_content(runtime.definition(), runtime.vault_path());
+            let _ = runtime.set_local_content_status(status, error);
+        }
         let snapshot = runtime.snapshot();
         if snapshot.activation == VaultActivationStatus::Active
             && matches!(
@@ -2513,6 +2708,25 @@ impl VaultCollectionRuntime {
         }
     }
 
+    /// Request `kind` for a Vault whose edit may still be under way: the
+    /// coordinator refuses work for a drained Vault, and the lifecycle that
+    /// drained it requests what is kept here once the edited Vault is active.
+    pub(crate) fn request_or_keep(
+        &self,
+        vault_id: VaultId,
+        kind: VaultWorkKind,
+        coordinator: &VaultWorkCoordinator,
+    ) {
+        if coordinator.request(vault_id, kind) != ScheduleResult::Rejected {
+            return;
+        }
+        self.keep_discarded_work(vault_id, vec![kind]);
+        // The Vault may have been reopened, and what was kept for it taken,
+        // between the refusal and the line above. Asking twice costs at most
+        // one extra turn at the Vault's next edit.
+        coordinator.request(vault_id, kind);
+    }
+
     fn take_discarded_work(&self, vault_id: VaultId) -> Vec<VaultWorkKind> {
         self.state
             .write()
@@ -2533,7 +2747,7 @@ impl VaultCollectionRuntime {
             .vaults
             .values()
             .filter_map(|entry| match entry {
-                VaultCollectionEntry::Active(runtime) => Some(runtime.clone()),
+                VaultCollectionEntry::Active(runtime) => Some(runtime.as_ref().clone()),
                 VaultCollectionEntry::Disabled(_) => None,
             })
             .collect::<Vec<_>>();
@@ -2553,7 +2767,7 @@ impl VaultCollectionRuntime {
             .read()
             .expect("Vault collection runtime poisoned");
         match state.vaults.get(&vault_id) {
-            Some(VaultCollectionEntry::Active(runtime)) => Some(runtime.clone()),
+            Some(VaultCollectionEntry::Active(runtime)) => Some(runtime.as_ref().clone()),
             Some(VaultCollectionEntry::Disabled(_)) | None => None,
         }
     }
@@ -2600,7 +2814,9 @@ impl VaultCollectionRuntime {
             .vaults
             .iter()
             .filter_map(|(vault_id, entry)| match entry {
-                VaultCollectionEntry::Active(runtime) => Some((*vault_id, runtime.clone())),
+                VaultCollectionEntry::Active(runtime) => {
+                    Some((*vault_id, runtime.as_ref().clone()))
+                }
                 VaultCollectionEntry::Disabled(_) => None,
             })
             .collect()
@@ -2693,6 +2909,26 @@ fn collection_snapshots(
         .collect()
 }
 
+/// Whether a Vault's Git status still describes it after an edit of its source
+/// from `before` to `after`, `failing` being whether that status is a failure.
+///
+/// An edit that keeps the Git mode, such as a rename or a new interval, keeps
+/// the status, so that it never forces a sync past a backoff (#97). Local
+/// history has no remote, so a sync says nothing about it, nor its commits
+/// about a sync. Pull-only and Two-way share a remote, and a healthy sync is
+/// healthy in both. A failure is not carried between them: one mode refuses
+/// commits the other pushes, and only one can be refused a push (#968).
+pub(crate) fn git_status_outlives_edit(
+    before: &RegistryVaultSource,
+    after: &RegistryVaultSource,
+    failing: bool,
+) -> bool {
+    before.git_mode() == after.git_mode()
+        || (!failing
+            && crate::git::source_syncs_remote(before)
+            && crate::git::source_syncs_remote(after))
+}
+
 /// `prior_git` carries a retiring control block's *actual* current Git
 /// status (and its paired error, if any) into a freshly constructed
 /// replacement for the *same* Vault — an in-place edit
@@ -2704,15 +2940,16 @@ fn collection_snapshots(
 /// for, bypassing whatever backoff a real transient failure had armed
 /// (issue #97's reopening finding 1 exists specifically to prevent that
 /// kind of forced immediate retry). `None` means "no prior control block to
-/// carry over" — a genuinely new Vault or one transitioning from disabled
-/// to enabled — where `Pending` (an immediate first sync) is correct.
+/// carry over", for a genuinely new Vault, one transitioning from disabled
+/// to enabled, or one whose Git mode changed as `git_status_outlives_edit`
+/// describes, where `Pending` (an immediate first sync) is correct.
 fn activation_snapshot(
     definition: &VaultDefinition,
     vault_path: &Path,
     snapshot_cache: Option<&SqliteCache>,
     prior_git: Option<(VaultGitStatus, Option<VaultRuntimeError>)>,
 ) -> CollectionVaultSnapshot {
-    let (local_content, activation_error) = stat_local_content(vault_path);
+    let (local_content, activation_error) = stat_local_content(definition, vault_path);
     let activation = if local_content == LocalContentStatus::Unavailable {
         VaultActivationStatus::Unavailable
     } else {
@@ -2794,10 +3031,11 @@ fn retained_snapshot_search_status(
 
 /// Stat `vault_path` and derive its current local-content availability. The
 /// single source of truth for that derivation: `activation_snapshot` uses it
-/// at `reconcile()` time, and `publish_local_content_after_git_success` uses
-/// it again after a managed-Git checkout materializes, so the two call sites
-/// can never drift on what "unavailable" means for a Vault path.
+/// at `reconcile()` time, and the Vault work executor uses it again after a
+/// managed-Git turn made the checkout or changed it, so the call sites can
+/// never drift on what "unavailable" means for a Vault path.
 pub(crate) fn stat_local_content(
+    definition: &VaultDefinition,
     vault_path: &Path,
 ) -> (LocalContentStatus, Option<VaultRuntimeError>) {
     match std::fs::metadata(vault_path) {
@@ -2816,6 +3054,29 @@ pub(crate) fn stat_local_content(
                 detail: None,
             }),
         ),
+        // Something is there that cannot be opened, for a refused permission
+        // say. A managed Vault without its folder reads as one still to be
+        // downloaded, which this is not (#968).
+        Err(error)
+            if matches!(definition.source(), RegistryVaultSource::ManagedGit { .. })
+                && !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+        {
+            (
+                LocalContentStatus::Unavailable,
+                Some(VaultRuntimeError {
+                    code: "vault_path_unreadable".to_string(),
+                    message: format!(
+                        "Vault directory '{}' is not readable: {error}",
+                        vault_path.display()
+                    ),
+                    retryable: true,
+                    detail: None,
+                }),
+            )
+        }
         Err(error) => (
             LocalContentStatus::Unavailable,
             Some(VaultRuntimeError {
@@ -2825,10 +3086,35 @@ pub(crate) fn stat_local_content(
                     vault_path.display()
                 ),
                 retryable: true,
-                detail: None,
+                detail: is_managed_checkout_downloaded(definition, vault_path)
+                    .then_some(VaultRuntimeErrorDetail::NotInCheckout),
             }),
         ),
     }
+}
+
+/// Whether `vault_path` leads into the checkout Hatchdoor keeps for this
+/// managed Git Vault, `vaults/<Vault ID>/repository`, and that checkout is on
+/// disk. A clone gets that name only once it is complete, so its presence is
+/// what "downloaded" means. A symbolic link by that name is not one: a sync
+/// refuses it.
+fn is_managed_checkout_downloaded(definition: &VaultDefinition, vault_path: &Path) -> bool {
+    if !matches!(definition.source(), RegistryVaultSource::ManagedGit { .. }) {
+        return false;
+    }
+    let checkout = managed_checkout_suffix(definition.vault_id());
+    vault_path
+        .ancestors()
+        .find(|path| path.ends_with(&checkout))
+        .and_then(|checkout| std::fs::symlink_metadata(checkout).ok())
+        .is_some_and(|checkout| checkout.is_dir())
+}
+
+/// The end of the path of the checkout Hatchdoor keeps for a managed Vault.
+pub(crate) fn managed_checkout_suffix(vault_id: VaultId) -> PathBuf {
+    Path::new("vaults")
+        .join(vault_id.to_string())
+        .join("repository")
 }
 
 fn directory_content_status(
@@ -2941,11 +3227,7 @@ fn collection_capabilities(
         snapshot.local_content,
         LocalContentStatus::ReadWrite | LocalContentStatus::ReadOnly
     );
-    let git_mode = match definition.source() {
-        RegistryVaultSource::Local { .. } => None,
-        RegistryVaultSource::ExistingGit { mode, .. }
-        | RegistryVaultSource::ManagedGit { mode, .. } => Some(*mode),
-    };
+    let git_mode = definition.source().git_mode();
     let pull_only = git_mode == Some(VaultGitMode::PullOnly);
     let source = definition.source();
     VaultCapabilities {

@@ -1,5 +1,6 @@
 mod api;
 mod assets;
+mod demo_analytics;
 pub mod diagnostics;
 mod docs;
 mod downloads;
@@ -15,6 +16,7 @@ pub(crate) mod vaults;
 mod whats_new;
 
 pub use api::health_handler;
+pub use demo_analytics::demo_analytics_handler;
 pub use docs::{app_docs_page_handler, docs_router};
 pub use folders::{create_folder_handler, list_folders_handler};
 // No asset re-export: the contained-resource seam the MCP `get_attachment`
@@ -43,8 +45,8 @@ pub use vault_write::{
     vault_scoped_archive_note_handler, vault_scoped_create_note_handler,
     vault_scoped_delete_note_handler, vault_scoped_move_note_handler,
     vault_scoped_move_rename_note_handler, vault_scoped_rename_note_handler,
-    vault_scoped_update_note_handler, vault_scoped_upload_attachment_handler,
-    vault_scoped_write_capabilities_handler,
+    vault_scoped_undo_delete_handler, vault_scoped_update_note_handler,
+    vault_scoped_upload_attachment_handler, vault_scoped_write_capabilities_handler,
 };
 pub(crate) use vaults::demo_read_only_response;
 pub use vaults::{

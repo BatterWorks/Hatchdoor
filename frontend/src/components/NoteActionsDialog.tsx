@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { useEffect, useRef, useState } from "react";
 
 import { UiButton } from "./ui";
@@ -9,7 +10,14 @@ import {
 } from "../lib/writeDrafts";
 
 /** The Vaults a note can be created in, in the order the picker lists them. */
-export type DialogVault = { vaultId: VaultId; name: string };
+export type DialogVault = {
+  vaultId: VaultId;
+  name: string;
+  /** False for a Vault that cannot take a new note now (read-only, or its
+   * folder is out of reach). It stays in the list, named and unselectable,
+   * so the writer sees why it is not on offer (#844). Absent means it can. */
+  writable?: boolean;
+};
 
 export type NoteActionDialogKind =
   "create" | "rename" | "move" | "archive" | "delete";
@@ -25,6 +33,16 @@ const DIALOG_TITLE: Record<NoteActionDialogKind, string> = {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Where the caret is in an editable `element`, or `null` when it is not. */
+function caretIn(element: HTMLElement): Range | null {
+  const selection = document.getSelection();
+  if (!element.isContentEditable || !selection?.rangeCount) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  return element.contains(range.startContainer) ? range.cloneRange() : null;
+}
+
 export function NoteActionsDialog({
   kind,
   error,
@@ -32,6 +50,9 @@ export function NoteActionsDialog({
   folderPathsByVault = {},
   initialVaultId,
   initialFolder = "",
+  initialName,
+  noteTitle = "",
+  noteFolder = "",
   onClose,
   onCreate,
   onRename,
@@ -41,6 +62,13 @@ export function NoteActionsDialog({
 }: {
   kind: NoteActionDialogKind;
   error: string | null;
+  /** Rename and delete: the title of the note they act on, so the rename
+   * field opens on the name being changed and the delete question names
+   * what it deletes (#844). */
+  noteTitle?: string;
+  /** Move: the folder the note is in now, where the picker starts. It used
+   * to start on the Vault root whatever the note's place (#844). */
+  noteFolder?: string;
   vaults?: DialogVault[];
   /** Each Vault's own folders. A Vault whose tree has not loaded is absent
    * rather than empty-listed; both offer the root and a new folder. */
@@ -50,6 +78,9 @@ export function NoteActionsDialog({
    * the only one it can move within. */
   initialVaultId?: VaultId;
   initialFolder?: string;
+  /** Create: the name a missing link asked for (#851). With one, the dialog
+   * starts from the link's values and leaves a stored draft alone. */
+  initialName?: string;
   onClose: () => void;
   onCreate: (vaultId: VaultId, relativePath: string) => void;
   onRename: (newTitle: string) => void;
@@ -69,8 +100,24 @@ export function NoteActionsDialog({
       document.activeElement !== document.body
         ? document.activeElement
         : null;
+    const caret = opener ? caretIn(opener) : null;
     return () => {
-      if (opener?.isConnected) opener.focus();
+      if (!opener?.isConnected) return;
+      // The page behind has not moved, and must not. The live editor is one
+      // tall field: focused as a plain element it scrolls to its top, and the
+      // browser puts the caret there too, so the editor does it itself (#851).
+      const editor = EditorView.findFromDOM(opener);
+      if (editor?.contentDOM === opener) {
+        editor.focus();
+      } else {
+        opener.focus({ preventScroll: true });
+        // A table cell in the editor is a small editable field of its own.
+        if (caret && opener.contains(caret.startContainer)) {
+          const selection = document.getSelection();
+          selection?.removeAllRanges();
+          selection?.addRange(caret);
+        }
+      }
     };
   }, []);
 
@@ -83,7 +130,11 @@ export function NoteActionsDialog({
     const focusable = () =>
       Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 
-    focusable()[0]?.focus();
+    // A dialog whose first button destroys something starts on the way out
+    // instead, so a stray Enter or Space cancels (#844).
+    (
+      root.querySelector<HTMLElement>("[data-initial-focus]") ?? focusable()[0]
+    )?.focus();
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -137,12 +188,18 @@ export function NoteActionsDialog({
             folderPathsByVault={folderPathsByVault}
             initialVaultId={initialVaultId}
             initialFolder={initialFolder}
+            initialName={initialName}
             onClose={onClose}
             onCreate={onCreate}
           />
         ) : null}
         {kind === "rename" ? (
-          <RenameForm error={error} onClose={onClose} onRename={onRename} />
+          <RenameForm
+            error={error}
+            noteTitle={noteTitle}
+            onClose={onClose}
+            onRename={onRename}
+          />
         ) : null}
         {kind === "move" ? (
           <MoveForm
@@ -150,6 +207,7 @@ export function NoteActionsDialog({
             folderPaths={
               initialVaultId ? (folderPathsByVault[initialVaultId] ?? []) : []
             }
+            noteFolder={noteFolder}
             onClose={onClose}
             onMove={onMove}
           />
@@ -158,7 +216,12 @@ export function NoteActionsDialog({
           <ArchiveForm error={error} onClose={onClose} onArchive={onArchive} />
         ) : null}
         {kind === "delete" ? (
-          <DeleteForm error={error} onClose={onClose} onDelete={onDelete} />
+          <DeleteForm
+            error={error}
+            noteTitle={noteTitle}
+            onClose={onClose}
+            onDelete={onDelete}
+          />
         ) : null}
       </section>
     </div>
@@ -243,6 +306,7 @@ function CreateForm({
   folderPathsByVault,
   initialVaultId,
   initialFolder,
+  initialName,
   onClose,
   onCreate,
 }: {
@@ -251,6 +315,7 @@ function CreateForm({
   folderPathsByVault: Record<VaultId, string[]>;
   initialVaultId?: VaultId;
   initialFolder: string;
+  initialName?: string;
   onClose: () => void;
   onCreate: (vaultId: VaultId, relativePath: string) => void;
 }) {
@@ -258,16 +323,28 @@ function CreateForm({
   // name wiped by a service-worker autoUpdate reload). Fall back to props.
   // A drafted Vault that has since been disabled is dropped rather than
   // preselected, since it can no longer be written to.
-  const [draft] = useState(() => loadCreateDraft());
-  const draftVaultId =
-    draft?.vaultId && vaults.some((vault) => vault.vaultId === draft.vaultId)
-      ? draft.vaultId
-      : undefined;
+  // A link's values win over it, and Cancel leaves it as it was for the next
+  // time the dialog opens on its own (#851). Creating the note clears it, as
+  // every create does.
+  const fromLink = initialName !== undefined;
+  const [draft] = useState(() => (fromLink ? null : loadCreateDraft()));
+  const canTake = (id: VaultId | undefined) =>
+    id !== undefined &&
+    vaults.some((vault) => vault.vaultId === id && vault.writable !== false);
+  const draftVaultId = canTake(draft?.vaultId) ? draft?.vaultId : undefined;
   const [vaultId, setVaultId] = useState<VaultId | "">(
-    draftVaultId ?? initialVaultId ?? vaults[0]?.vaultId ?? "",
+    draftVaultId ??
+      (canTake(initialVaultId) ? initialVaultId : undefined) ??
+      vaults.find((vault) => vault.writable !== false)?.vaultId ??
+      vaults[0]?.vaultId ??
+      "",
   );
-  const [folder, setFolder] = useState(draft?.folder ?? initialFolder);
-  const [name, setName] = useState(draft?.name ?? "");
+  // The folder offered belongs to the Vault asked for; on another Vault it
+  // would name a folder that Vault may not have.
+  const [folder, setFolder] = useState(
+    draft?.folder ?? (canTake(initialVaultId) ? initialFolder : ""),
+  );
+  const [name, setName] = useState(draft?.name ?? initialName ?? "");
 
   const vaultName = vaults.find((vault) => vault.vaultId === vaultId)?.name;
   const folderPaths = vaultId ? (folderPathsByVault[vaultId] ?? []) : [];
@@ -277,6 +354,9 @@ function CreateForm({
     folder: string;
     name: string;
   }) => {
+    if (fromLink) {
+      return;
+    }
     if (!next.folder && !next.name) {
       clearCreateDraft();
       return;
@@ -291,13 +371,22 @@ function CreateForm({
 
   return (
     <form
+      onKeyDown={(event) => {
+        // Enter still held from the link that opened this dialog would press
+        // Create in the filled-in form (#851).
+        if (event.key === "Enter" && event.repeat) {
+          event.preventDefault();
+        }
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (!vaultId) {
           return;
         }
         const trimmedFolder = folder.trim();
-        const trimmedName = name.trim();
+        // The line under the field promises "Untitled.md" for an empty
+        // name; submitting one used to create nothing and say nothing (#844).
+        const trimmedName = name.trim() || "Untitled";
         const relativePath = trimmedFolder
           ? `${trimmedFolder}/${trimmedName}`
           : trimmedName;
@@ -328,8 +417,14 @@ function CreateForm({
             }}
           >
             {vaults.map((vault) => (
-              <option key={vault.vaultId} value={vault.vaultId}>
-                {vault.name}
+              <option
+                key={vault.vaultId}
+                value={vault.vaultId}
+                disabled={vault.writable === false}
+              >
+                {vault.writable === false
+                  ? `${vault.name} (cannot take notes now)`
+                  : vault.name}
               </option>
             ))}
           </select>
@@ -356,6 +451,9 @@ function CreateForm({
           className="field-input"
           name="name"
           aria-label="Note name"
+          // Where typing starts: the dialog used to open on the Vault list,
+          // and a name typed straight away changed the Vault instead (#844).
+          data-initial-focus
           value={name}
           onChange={(event) => {
             setName(event.target.value);
@@ -374,7 +472,9 @@ function CreateForm({
       </p>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton type="submit">Create and open</UiButton>
+        <UiButton type="submit" className="is-primary">
+          Create and open
+        </UiButton>
         <UiButton type="button" className="close-note" onClick={onClose}>
           Cancel
         </UiButton>
@@ -385,10 +485,12 @@ function CreateForm({
 
 function RenameForm({
   error,
+  noteTitle,
   onClose,
   onRename,
 }: {
   error: string | null;
+  noteTitle: string;
   onClose: () => void;
   onRename: (newTitle: string) => void;
 }) {
@@ -410,11 +512,17 @@ function RenameForm({
           className="field-input"
           name="newTitle"
           aria-label="New title"
+          // Opens on the current title, selected: fixing a typo is an edit,
+          // and typing straight away still replaces the whole name.
+          defaultValue={noteTitle}
+          onFocus={(event) => event.currentTarget.select()}
         />
       </div>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton type="submit">Rename</UiButton>
+        <UiButton type="submit" className="is-primary">
+          Rename
+        </UiButton>
         <UiButton type="button" className="close-note" onClick={onClose}>
           Cancel
         </UiButton>
@@ -426,15 +534,21 @@ function RenameForm({
 function MoveForm({
   error,
   folderPaths,
+  noteFolder,
   onClose,
   onMove,
 }: {
   error: string | null;
   folderPaths: string[];
+  noteFolder: string;
   onClose: () => void;
   onMove: (targetFolder: string) => void;
 }) {
-  const [targetFolder, setTargetFolder] = useState("");
+  // Starts where the note is, when the list knows that folder; a folder the
+  // picker cannot show falls back to the root, as before.
+  const [targetFolder, setTargetFolder] = useState(() =>
+    folderPaths.includes(noteFolder) ? noteFolder : "",
+  );
   return (
     <form
       onSubmit={(event) => {
@@ -451,7 +565,9 @@ function MoveForm({
       />
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton type="submit">Move</UiButton>
+        <UiButton type="submit" className="is-primary">
+          Move
+        </UiButton>
         <UiButton type="button" className="close-note" onClick={onClose}>
           Cancel
         </UiButton>
@@ -486,10 +602,12 @@ function ArchiveForm({
 
 function DeleteForm({
   error,
+  noteTitle,
   onClose,
   onDelete,
 }: {
   error: string | null;
+  noteTitle: string;
   onClose: () => void;
   onDelete: () => void;
 }) {
@@ -497,12 +615,17 @@ function DeleteForm({
     <div>
       <h2>Delete note</h2>
       <p>
-        This moves the note to Hatchdoor trash using the current content hash.
+        This moves {noteTitle ? `"${noteTitle}"` : "the note"} to the hidden
+        .hatchdoor-trash folder in its Vault.
       </p>
+      {/* What happens elsewhere, said before rather than after (#844). */}
+      <p>Links to it stay in your other notes and show as missing.</p>
       {error ? <p className="note-editor-error">{error}</p> : null}
       <div className="modal-actions">
-        <UiButton onClick={onDelete}>Delete</UiButton>
-        <UiButton className="close-note" onClick={onClose}>
+        <UiButton className="is-destructive" onClick={onDelete}>
+          Delete
+        </UiButton>
+        <UiButton className="close-note" onClick={onClose} data-initial-focus>
           Cancel
         </UiButton>
       </div>

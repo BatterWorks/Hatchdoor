@@ -75,12 +75,23 @@ impl VaultScope {
     }
 }
 
+const DEFAULT_RECENT_LIMIT: usize = 5;
+
 /// The default and bounds every collection read applies to `limit`, shared so
-/// the two adapters cannot clamp differently. They mirror the legacy
-/// `/api/recently-modified` and `/api/search` behaviour the Vault-scoped routes
-/// replaced, and match the bounds the MCP tool schemas advertise.
+/// the two adapters cannot clamp differently, the web's recent list apart
+/// ([`web_recent_limit`]). They mirror the legacy `/api/recently-modified` and
+/// `/api/search` behaviour the Vault-scoped routes replaced, and match the
+/// bounds the MCP tool schemas advertise.
 pub(crate) fn clamp_recent_limit(limit: Option<usize>) -> usize {
-    limit.unwrap_or(5).clamp(1, 25)
+    limit.unwrap_or(DEFAULT_RECENT_LIMIT).clamp(1, 25)
+}
+
+/// The web's own bounds for the recent list (#850): the same default, and no
+/// upper bound, because Home grows its list until every Note in scope is on
+/// it. The tree read already answers with every Note in scope, so this gives a
+/// caller nothing more to ask for. The MCP tool keeps its limit of 25.
+pub(crate) fn web_recent_limit(limit: Option<usize>) -> usize {
+    limit.unwrap_or(DEFAULT_RECENT_LIMIT).max(1)
 }
 
 pub(crate) fn clamp_search_limit(limit: Option<usize>) -> usize {
@@ -216,7 +227,9 @@ impl VaultReadError {
             // no HTTP route runs one either.
             | "invalid_heading_selection"
             // `note_attachments` reads the Note through the write module's
-            // attachment lister, whose only failure on a read is I/O.
+            // attachment lister, which fails on I/O, or as a conflict when an
+            // attachment stops being a regular file mid-listing (#736); that
+            // one reaches the caller as a retryable `vault_unavailable`.
             | "write_failed" => self.code.as_str(),
             _ => "vault_unavailable",
         }
@@ -294,7 +307,7 @@ pub struct VaultReadProjection<T> {
 impl<T> VaultReadProjection<T> {
     /// The same envelope around `f(data)`, so a projection's freshness
     /// travels with whatever its data becomes.
-    fn map<U>(self, f: impl FnOnce(T) -> U) -> VaultReadProjection<U> {
+    pub(crate) fn map<U>(self, f: impl FnOnce(T) -> U) -> VaultReadProjection<U> {
         VaultReadProjection {
             scope: self.scope,
             collection_revision: self.collection_revision,
@@ -409,6 +422,23 @@ pub struct VaultExplorerFolder {
     pub truncated: bool,
     pub folders: Vec<VaultExplorerFolder>,
     pub notes: Vec<VaultExplorerNote>,
+    /// The files in this folder that are listed without being notes: its
+    /// Obsidian canvases, for the web explorer to offer as downloads
+    /// (ADR-53). Present only on a read that asked for them with
+    /// [`TreeScope::include_files`], which the agent surface never does, so
+    /// it is left out of that surface's schema and out of any payload where
+    /// it is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub files: Vec<VaultExplorerFile>,
+}
+
+/// A listed file that is not a note. `relative_path` is the Vault-relative
+/// path the asset route serves it at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema, Deserialize)]
+pub struct VaultExplorerFile {
+    pub name: String,
+    pub relative_path: String,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -441,6 +471,9 @@ pub struct TreeScope {
     pub max_depth: Option<u32>,
     /// Whether Notes appear at all. Folders and their counts always do.
     pub include_notes: bool,
+    /// Whether each folder lists its canvases (ADR-53). Off unless asked
+    /// for: only the web explorer shows them.
+    pub include_files: bool,
 }
 
 impl Default for TreeScope {
@@ -451,6 +484,7 @@ impl Default for TreeScope {
             folder: None,
             max_depth: None,
             include_notes: true,
+            include_files: false,
         }
     }
 }
@@ -496,6 +530,16 @@ pub struct VaultRecentNote {
     pub slug: String,
     pub relative_path: String,
     pub mtime_ns: i64,
+}
+
+/// The most recently modified Notes in scope, and how many there are to list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RecentNotes {
+    #[serde(flatten)]
+    pub projection: VaultReadProjection<Vec<VaultRecentNote>>,
+    /// The Notes in the Vaults that answered, whatever the limit: a Vault that
+    /// did not answer adds nothing, as it adds no rows.
+    pub total: usize,
 }
 
 /// Which layer surface a [`VaultReadCore`] is allowed to see.
@@ -661,10 +705,12 @@ impl AssetSurface {
 }
 
 /// An exact Note, the Markdown directory it was read from, and its Vault's
-/// asset surface, all from one control-block fetch and one index.
+/// index and asset surface, all from one control-block fetch.
 pub struct NoteDownload {
     pub note: VaultQualifiedNote,
     pub vault_root: std::path::PathBuf,
+    /// Finds the files the Note names. It knows files `assets` refuses.
+    pub index: crate::vault::VaultIndex,
     pub assets: AssetSurface,
 }
 
@@ -941,10 +987,15 @@ impl<'a> VaultReadCore<'a> {
     ) -> Result<VaultReadProjection<Vec<VaultTree>>, VaultReadError> {
         let projection =
             self.try_collection(scope, NoteBodies::Omit, |vault_id, vault_name, snapshot| {
+                let files = if tree_scope.include_files {
+                    self.listed_files(vault_id)
+                } else {
+                    Vec::new()
+                };
                 Ok(VaultTree {
                     vault_id,
                     vault_name: vault_name.to_string(),
-                    tree: tree_for(vault_id, snapshot, &tree_scope)?,
+                    tree: tree_for(vault_id, snapshot, &tree_scope, &files)?,
                 })
             })?;
 
@@ -963,6 +1014,29 @@ impl<'a> VaultReadCore<'a> {
             return Err(no_vault_has_folder(requested));
         }
         Ok(projection)
+    }
+
+    /// The Vault-relative paths of the canvases a tree lists for one Vault:
+    /// those its latest Index turn catalogued, so nothing excluded or noise,
+    /// and none under a layer this surface withholds. Empty before the first
+    /// turn has scanned the Vault, or when the Vault cannot be read: the
+    /// notes of the same tree come from a published snapshot and say so
+    /// themselves.
+    fn listed_files(&self, vault_id: VaultId) -> Vec<String> {
+        let Some(assets) = self
+            .control_block(vault_id)
+            .ok()
+            .and_then(|control| control.indexed_assets())
+        else {
+            return Vec::new();
+        };
+        assets
+            .asset_paths
+            .iter()
+            .filter(|path| is_listed_file(path))
+            .filter(|path| !self.surface.hides(assets.layers.layer_for(path)))
+            .cloned()
+            .collect()
     }
 
     pub fn statistics(
@@ -1009,6 +1083,17 @@ impl<'a> VaultReadCore<'a> {
         scope: VaultScope,
         limit: usize,
     ) -> Result<VaultReadProjection<Vec<VaultRecentNote>>, VaultReadError> {
+        Ok(self.recent_notes(scope, limit)?.projection)
+    }
+
+    /// [`Self::recently_modified`] with the total it was cut from (#850). The
+    /// order is modification time, then Vault, then slug, so a longer list
+    /// always opens with the shorter one.
+    pub fn recent_notes(
+        &self,
+        scope: VaultScope,
+        limit: usize,
+    ) -> Result<RecentNotes, VaultReadError> {
         let projection = self.collection(scope, |vault_id, _vault_name, snapshot| {
             snapshot
                 .notes
@@ -1030,13 +1115,17 @@ impl<'a> VaultReadCore<'a> {
                 .then_with(|| left.vault_id.cmp(&right.vault_id))
                 .then_with(|| left.slug.cmp(&right.slug))
         });
+        let total = notes.len();
         notes.truncate(limit);
-        Ok(VaultReadProjection {
-            scope: projection.scope,
-            collection_revision: projection.collection_revision,
-            partial: projection.partial,
-            participants: projection.participants,
-            data: notes,
+        Ok(RecentNotes {
+            projection: VaultReadProjection {
+                scope: projection.scope,
+                collection_revision: projection.collection_revision,
+                partial: projection.partial,
+                participants: projection.participants,
+                data: notes,
+            },
+            total,
         })
     }
 
@@ -1440,7 +1529,7 @@ impl<'a> VaultReadCore<'a> {
         };
         let content = crate::vault::read_note_text(&entry.path)
             .map_err(|error| note_read_error(vault_id, slug, error, "note_unreadable", false))?;
-        crate::vault::list_note_attachments(control.vault_path(), &index.layers, &entry, &content)
+        crate::vault::list_note_attachments(control.vault_path(), &index, &entry, &content)
             .map(Some)
             .map_err(|error| {
                 let error = crate::vault_mutation::write_operation_error(vault_id, error);
@@ -1554,6 +1643,7 @@ impl<'a> VaultReadCore<'a> {
             note: VaultQualifiedNote::new(vault_id, note),
             vault_root: control.vault_path().to_path_buf(),
             assets: AssetSurface::capture(self.surface, &index),
+            index,
         }))
     }
 
@@ -2002,8 +2092,19 @@ fn tree_for(
     vault_id: VaultId,
     snapshot: &VaultSnapshotRead,
     tree_scope: &TreeScope,
+    files: &[String],
 ) -> Result<VaultExplorerFolder, VaultReadError> {
     let mut root = FolderBuilder::default();
+    for relative_path in files {
+        let segments = relative_path.split('/').collect::<Vec<_>>();
+        let Some((name, folders)) = segments.split_last() else {
+            continue;
+        };
+        root.folder_at(folders).files.push(VaultExplorerFile {
+            name: (*name).to_string(),
+            relative_path: relative_path.clone(),
+        });
+    }
     for note in &snapshot.notes {
         let segments = note.relative_path.split('/').collect::<Vec<_>>();
         root.insert(
@@ -2022,6 +2123,15 @@ fn tree_for(
             .ok_or_else(|| folder_not_found(vault_id, requested))?,
     };
     Ok(folder.project(name, tree_scope.max_depth, tree_scope.include_notes))
+}
+
+/// Whether a catalogued asset is one a tree lists: an Obsidian canvas
+/// (ADR-53). Images and PDFs are reached through the notes that embed them.
+fn is_listed_file(relative_path: &str) -> bool {
+    std::path::Path::new(relative_path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("canvas"))
 }
 
 /// A tree read narrowed to a folder this Vault does not have.
@@ -2091,18 +2201,21 @@ fn graph_nodes(vault_id: VaultId, snapshot: &VaultSnapshotRead) -> Vec<VaultGrap
 struct FolderBuilder {
     folders: BTreeMap<String, FolderBuilder>,
     notes: Vec<VaultExplorerNote>,
+    files: Vec<VaultExplorerFile>,
 }
 
 impl FolderBuilder {
     fn insert(&mut self, segments: &[&str], note: VaultExplorerNote) {
-        let Some((head, tail)) = segments.split_first() else {
-            self.notes.push(note);
-            return;
-        };
-        self.folders
-            .entry((*head).to_string())
-            .or_default()
-            .insert(tail, note);
+        self.folder_at(segments).notes.push(note);
+    }
+
+    /// The folder `segments` below this one, made on the way down.
+    fn folder_at(&mut self, segments: &[&str]) -> &mut FolderBuilder {
+        let mut folder = self;
+        for segment in segments {
+            folder = folder.folders.entry((*segment).to_string()).or_default();
+        }
+        folder
     }
 
     /// The folder at a Vault-relative path, with the name the Vault spells it
@@ -2153,6 +2266,7 @@ impl FolderBuilder {
                 truncated: !self.folders.is_empty() || (include_notes && note_count > 0),
                 folders: Vec::new(),
                 notes: Vec::new(),
+                files: Vec::new(),
             };
         }
         let mut notes = if include_notes {
@@ -2172,6 +2286,8 @@ impl FolderBuilder {
                 .map(|(child_name, child)| child.project(child_name, child_depth, include_notes))
                 .collect(),
             notes,
+            // Already in path order, which within one folder is name order.
+            files: self.files.clone(),
         }
     }
 }
@@ -2514,11 +2630,11 @@ fn created_date(
     };
     match history {
         HistoryRead::Ready(first_adds) => {
-            // A snapshot note's path is Vault-relative and drops the `.md`
-            // its file, and so its history, carries.
+            // History knows the note by its file's name, extension spelled
+            // as on disk (#675), under the Vault's folder in the repository.
             let path = match prefix {
-                Some(prefix) => format!("{prefix}/{}.md", note.relative_path),
-                None => format!("{}.md", note.relative_path),
+                Some(prefix) => format!("{prefix}/{}", note.file_path()),
+                None => note.file_path(),
             };
             match first_adds.lookup(&path) {
                 FirstAdd::Known(created) => (created, None),
@@ -2716,6 +2832,7 @@ mod parsing_tests {
             title: slug.to_string(),
             slug: slug.to_string(),
             relative_path: slug.to_string(),
+            extension: "md".to_string(),
             size_bytes: 0,
             mtime_ns: 0,
             layer: layer.map(str::to_string),
@@ -2886,6 +3003,19 @@ mod parsing_tests {
         let note = dated_note("ideas/Idea", mtime(2026, 9, 18), None);
         let git = git_dating(
             ready(&[("notes/ideas/Idea.md", Some(mtime(2026, 4, 2)))]),
+            Some("notes"),
+        );
+
+        assert_eq!(created_date(&note, &git), (mtime(2026, 4, 2), None));
+    }
+
+    /// History knows a `.MD` note by its own file name (#675).
+    #[test]
+    fn a_git_vault_dates_a_note_by_the_case_its_extension_is_written_in() {
+        let mut note = dated_note("ideas/Upper", mtime(2026, 9, 18), None);
+        note.extension = "MD".to_string();
+        let git = git_dating(
+            ready(&[("notes/ideas/Upper.MD", Some(mtime(2026, 4, 2)))]),
             Some("notes"),
         );
 
@@ -3137,6 +3267,37 @@ mod tests {
             serde_json::json!([
                 {"target": "Absent", "notes": [{"title": "Home", "slug": "home"}]},
                 {"target": "Gone.md", "notes": [{"title": "Home", "slug": "home"}]}
+            ])
+        );
+    }
+
+    #[test]
+    fn link_findings_name_an_embed_of_a_missing_note_and_no_attachment() {
+        let workspace = workspace(&[(
+            "Notes",
+            &[
+                (
+                    "Home.md",
+                    "![[Deleted#Part|200]] ![[Old/Gone.md]] ![[There]] ![[#Here]]\n\
+                     ![[missing.png]] ![[missing.pdf#page=2]] `![[Inline]]`",
+                ),
+                ("There.md", "# There"),
+            ],
+        )]);
+        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let result = reads
+            .find_link_problems(
+                workspace.vault_ids[0],
+                super::LinkFindingKind::BrokenLinks,
+                None,
+                None,
+            )
+            .expect("findings");
+        assert_eq!(
+            serde_json::to_value(&result.data.findings).unwrap(),
+            serde_json::json!([
+                {"target": "Deleted", "notes": [{"title": "Home", "slug": "home"}]},
+                {"target": "Old/Gone.md", "notes": [{"title": "Home", "slug": "home"}]}
             ])
         );
     }
@@ -5191,6 +5352,91 @@ mod tests {
         )])
     }
 
+    /// #579, ADR-53: the web explorer's tree lists each folder's canvases,
+    /// a tree that did not ask lists none, and a demo withholds one under a
+    /// demoted layer.
+    #[test]
+    fn a_tree_lists_canvases_only_when_asked_and_only_on_its_surface() {
+        let workspace = workspace(&[(
+            "Boards",
+            &[
+                ("Home.md", "# Home"),
+                ("Top.canvas", "{}"),
+                ("Top.png", "not listed"),
+                ("plans/Roadmap.CANVAS", "{}"),
+                ("plans/Alpha.canvas", "{}"),
+                ("only-boards/Lone.canvas", "{}"),
+                ("sources/.hatchdoor-layer", "name: sources\n"),
+                ("sources/Hidden.canvas", "{}"),
+                (".obsidian/Noise.canvas", "{}"),
+            ],
+        )]);
+        let vault_id = workspace.vault_ids[0];
+        let index = VaultIndex::build(&workspace.vault_paths[0]).expect("index");
+        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let with_files = TreeScope {
+            include_files: true,
+            ..TreeScope::default()
+        };
+        let tree = |reads: &VaultReadCore, scope: &TreeScope| {
+            reads
+                .trees(VaultScope::One(vault_id), scope.clone())
+                .expect("tree")
+                .data
+                .remove(0)
+                .tree
+        };
+        fn listed(folder: &VaultExplorerFolder) -> Vec<String> {
+            let mut paths = folder
+                .files
+                .iter()
+                .map(|file| file.relative_path.clone())
+                .collect::<Vec<_>>();
+            for child in &folder.folders {
+                paths.extend(listed(child));
+            }
+            paths
+        }
+
+        // Before an Index turn has scanned the Vault there is nothing to list.
+        assert!(listed(&tree(&reads, &with_files)).is_empty());
+
+        reads
+            .control_block(vault_id)
+            .expect("control block")
+            .retain_indexed_assets(&index);
+
+        let full = tree(&reads, &with_files);
+        assert_eq!(
+            listed(&full),
+            vec![
+                "Top.canvas",
+                "only-boards/Lone.canvas",
+                "plans/Alpha.canvas",
+                "plans/Roadmap.CANVAS",
+                "sources/Hidden.canvas",
+            ]
+        );
+        assert_eq!(full.files[0].name, "Top.canvas");
+        // A folder holding only a canvas is a folder of the tree.
+        assert_eq!(child(&full, "only-boards").note_count, 0);
+
+        assert!(listed(&tree(&reads, &TreeScope::default())).is_empty());
+        let unasked = serde_json::to_value(tree(&reads, &TreeScope::default())).expect("json");
+        assert!(unasked.get("files").is_none(), "{unasked}");
+
+        let demo = reads.on_surface(BrowseSurface::DefaultOnly);
+        assert_eq!(
+            listed(&tree(&demo, &with_files)),
+            vec![
+                "Top.canvas",
+                "only-boards/Lone.canvas",
+                "plans/Alpha.canvas",
+                "plans/Roadmap.CANVAS",
+            ]
+        );
+    }
+
     fn read_tree(workspace: &Workspace, tree_scope: TreeScope) -> VaultExplorerFolder {
         let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
         reads
@@ -5573,6 +5819,7 @@ mod tests {
                 folder: Some("archive".to_string()),
                 max_depth: Some(1),
                 include_notes: false,
+                include_files: false,
             },
         );
         let year = child(&deeper, "2024");

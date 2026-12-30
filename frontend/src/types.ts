@@ -50,7 +50,10 @@ export type VaultReadProjection<T> = {
 
 export type VaultRuntimeErrorDetail =
   | { kind: "affected_paths"; paths: string[]; total: number }
-  | { kind: "local_commits_ahead"; ahead: number };
+  | { kind: "local_commits_ahead"; ahead: number }
+  /** With `vault_path_unavailable`: a managed Git Vault's repository is
+   * downloaded, and the folder it is kept in is not there. */
+  | { kind: "not_in_checkout" };
 
 export type VaultRuntimeError = {
   code: string;
@@ -199,6 +202,16 @@ export type WireExplorerFolder = {
   truncated?: boolean;
   folders: WireExplorerFolder[];
   notes: WireExplorerNote[];
+  /** The folder's Obsidian canvases, which the explorer lists as downloads
+   * (ADR-53). Left out of the payload when the folder has none. */
+  files?: WireExplorerFile[];
+};
+
+/** A listed file that is not a note. `relative_path` is the Vault-relative
+ * path the asset route serves it at. */
+export type WireExplorerFile = {
+  name: string;
+  relative_path: string;
 };
 
 /** A note as the tree sends it: not vault-qualified, because the enclosing
@@ -224,6 +237,15 @@ export type ExplorerFolder = {
   name: string;
   folders: ExplorerFolder[];
   notes: ExplorerNote[];
+  /** Absent when the folder holds no listed file. */
+  files?: ExplorerFile[];
+};
+
+/** A listed file stamped with its Vault, like `ExplorerNote`. */
+export type ExplorerFile = {
+  vault_id: VaultId;
+  name: string;
+  relative_path: string;
 };
 
 export type ExplorerNote = {
@@ -308,6 +330,9 @@ export type WriteCapabilities = {
    * outside editor can race; `null` means the filesystem could not be asked.
    * It answers for the filesystem, not for whether this Vault is writable. */
   atomic_compare_and_swap: boolean | null;
+  /** Zero-based index of the swap warning in warnings, or null if absent.
+   * Older servers omit this field. */
+  atomic_swap_warning_index?: number | null;
   warnings: string[];
 };
 
@@ -361,6 +386,12 @@ export type ModifiedNote = {
   slug: string;
   relative_path: string;
   mtime_ns: number;
+};
+
+/** The `/recent` answer: its rows, and `total`, how many notes the Vaults that
+ * answered hold. The rows are the first `limit` of those. */
+export type RecentNotesProjection = VaultReadProjection<ModifiedNote[]> & {
+  total: number;
 };
 
 export type ReadPrefs = {
@@ -512,6 +543,15 @@ export type MermaidApi = {
 export type LastAgentConnection = {
   name: string;
   connected_at: string;
+};
+
+/** The external search model the operator named in `.env` (ADR-56), as
+ * Settings shows it: its name, its address and the note that its quality is
+ * not vouched for. Never the key. */
+export type ExternalSearchModel = {
+  model: string;
+  address: string;
+  note: string;
 };
 
 /** How many Markdown notes a folder holds, counted recursively. `at_least`

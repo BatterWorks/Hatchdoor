@@ -9,6 +9,58 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.12.1 - 2026-12-30
+
+- **Action needed:** If you reach Hatchdoor from the internet, make sure that goes over HTTPS before you update to 3.0, the next major release. [[How to upgrade Hatchdoor#Before you update to 3.0]]
+- **Action needed:** Be ready to choose a sign-in name and a password and to set up an authenticator code the first time you open Hatchdoor 3.0. [[How to upgrade Hatchdoor#Before you update to 3.0]]
+- **Action needed:** After the update to 3.0, give each of your agents its own agent key within 30 days, because the shared MCP password then stops working. [[How to upgrade Hatchdoor#Before you update to 3.0]]
+- To stay on 2.x when 3.0 comes out, name version `2.12.1` in your `image:` line instead of `latest`. [[How to upgrade Hatchdoor#Stay on 2.x]]
+- If your agent connects through `mcp-remote` and some calls fail with "Session not found", update `mcp-remote` to 0.20.1 or later. [[How to troubleshoot common problems#An agent can't connect over MCP]]
+
+## v2.12.0 - 2026-12-27
+
+- **Action needed:** If you use `battermanz/hatchdoor:podman-latest`, switch to `battermanz/hatchdoor:latest` to keep getting updates.
+- **Action needed:** If Git sync says "file too large", follow the steps for files of 2 GiB or more. [[How to troubleshoot common problems#Git sync is failing]]
+- If you delete a note by mistake, choose **Undo** in the notice to bring it back with its attachments.
+- Links to a deleted note stay in your other notes and work again when you restore it.
+- Open a link to a missing note to create it with the name already filled in.
+- The sidebar shows where the note is, and **On this page** follows you as you scroll.
+
+## v2.11.0 - 2026-12-19
+
+- You can use a search model on another server. This is off by default. If you turn it on, Hatchdoor sends your notes and searches to that server.
+- When nothing has changed, Hatchdoor no longer rewrites the search cache.
+- If you dismiss the filesystem warning, it stays dismissed for that Vault in this browser.
+
+## v2.10.3 - 2026-12-02
+
+- Nothing changes for an install that does not run in demo mode, so this upgrade is optional.
+- A public demo can now count its visits with Umami, set with two environment variables. [[Settings and environment variables reference#Web access (environment-only)]]
+- A regular install ignores those two settings and never loads an outside script.
+
+## v2.10.2 - 2026-12-01
+
+- Behind a sign-in proxy such as Cloudflare Access, Hatchdoor now takes you to the proxy's sign-in page when its session has ended, instead of asking for Hatchdoor's web token. [[How to troubleshoot common problems#Sign-in may be required]]
+- Signing in again also works with a proxy whose login pages are on Hatchdoor's own address, such as oauth2-proxy, Authentik or Pomerium.
+- Editing a note's properties in the web app no longer turns a list such as `tags: [a, b]` into the single tag `a, b`. [[How to edit notes with the live editor#Properties]]
+- A note that bug already changed still reads `tags: a, b`, and counts as one tag until you put the brackets back by hand.
+- You can try changes before a release with the nightly image. [[Install Hatchdoor with Docker Compose#Optional: try the nightly build]]
+
+## v2.10.1 - 2026-11-25
+
+- Going back to a note while it is still saving no longer stops it saving with "Edits aren't saving. This note changed somewhere else."
+- Signing in through Cloudflare Access no longer ends on Hatchdoor's "Page Not Found" page in a browser that has opened Hatchdoor before.
+- Changing a managed Vault's repository, branch or folder now clones the new repository as soon as the Vault resumes, instead of up to a day later.
+
+## v2.10.0 - 2026-11-14
+
+- **Action needed:** Hatchdoor can no longer be shown inside another page, so a dashboard tile or Home Assistant iframe panel that embeds it must link to it instead.
+- **Action needed:** A script that passes the web token as `?access_token=` must send an `Authorization: Bearer` header instead, except for attachments, note downloads and the live update stream.
+- **Action needed:** Podman installs now use the same image as Docker, so switch an `image:` line on a `podman-` tag to the plain tag before those tags stop, three releases from now. [[Install Hatchdoor with Docker Compose]]
+- A note can now show another note's content inside it, the way Obsidian embeds do, and a link to a block opens the note at that paragraph.
+- Highlights can now be coloured the Obsidian way, such as `==🔴text==` for red.
+- Settings has a new Layout section that sets how wide notes run and can hide the Changed on disk and Recently viewed lists.
+
 ## v2.9.0 - 2026-10-27
 
 - A Git-backed Vault's history now says where each change came from, whether the web app, a named agent or an edit made outside Hatchdoor. [[How to set up a Git-backed Vault#Where each change came from]]

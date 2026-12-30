@@ -130,6 +130,7 @@ const SURFACES = [
     ],
     notes: [
       `${CONCEPTS}/How indexing and search work.md`,
+      `${REFERENCE}/Settings and environment variables reference.md`,
       `${GET_STARTED}/Search and change notes with your agent.md`,
       `${GUIDES}/How to troubleshoot common problems.md`,
     ],
@@ -251,6 +252,16 @@ const SURFACES = [
     notes: [`${REFERENCE}/MCP tools reference.md`],
   },
   {
+    id: "update-check",
+    label: "The opt-in update check",
+    paths: ["src/update_check.rs"],
+    notes: [
+      `${GUIDES}/How to upgrade Hatchdoor.md`,
+      `${REFERENCE}/Settings and environment variables reference.md`,
+      `${REFERENCE}/HTTP API reference.md`,
+    ],
+  },
+  {
     id: "usage-report",
     label: "The opt-in usage report (telemetry)",
     // ADR-45: the manual page lists every field the report carries, so a
@@ -312,7 +323,9 @@ const SHIPPED_PATHS = [
   "frontend/index.html",
   "frontend/public/",
   "frontend/package.json",
+  "frontend/package-lock.json",
   "Cargo.toml",
+  "Cargo.lock",
   "Dockerfile",
   "docker-compose.yml",
   ".env.example",
@@ -415,11 +428,15 @@ async function deadTableEntries() {
   return [...new Set(dead)].sort();
 }
 
+// A test file changes nothing a user sees, so it names no surface, the same
+// way it needs no changelog entry (#743).
 function touchedSurfaces(files) {
   return SURFACES.map((surface) => ({
     ...surface,
-    changedFiles: files.filter((file) =>
-      surface.paths.some((prefix) => matches(file, prefix)),
+    changedFiles: files.filter(
+      (file) =>
+        !isTestFile(file) &&
+        surface.paths.some((prefix) => matches(file, prefix)),
     ),
   })).filter((surface) => surface.changedFiles.length > 0);
 }

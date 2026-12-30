@@ -75,6 +75,8 @@ function defaultPaneProps(): Parameters<typeof ExplorerPane>[0] {
     locationPathname: `/v/${VAULT_ID}/n/home`,
     recentNotes: RECENT,
     modifiedNotes: MODIFIED,
+    modifiedNotesTotal: MODIFIED.length,
+    moreModifiedNotesLinkState: { changedRows: 31, era: "now" },
     modifiedNotesPartial: false,
     modifiedNotesMissingVaults: [],
     modifiedNotesError: null,
@@ -107,7 +109,13 @@ function defaultPaneProps(): Parameters<typeof ExplorerPane>[0] {
 function renderPane(
   overrides: Partial<Parameters<typeof ExplorerPane>[0]> = {},
 ) {
-  const props = { ...defaultPaneProps(), ...overrides };
+  const props = {
+    ...defaultPaneProps(),
+    ...(overrides.modifiedNotes
+      ? { modifiedNotesTotal: overrides.modifiedNotes.length }
+      : {}),
+    ...overrides,
+  };
 
   render(
     <MemoryRouter initialEntries={[`/v/${VAULT_ID}/n/home`]}>
@@ -146,9 +154,10 @@ function vaultTreeFor(vault: VaultSummary, folderName = "Journal"): VaultTree {
 }
 
 function accordionHeads() {
-  return screen
-    .getAllByRole("button")
-    .filter((button) => button.className.includes("vault-accordion-head"));
+  // A button, or a link for a Vault with nothing to unfold (#844).
+  return Array.from(
+    document.querySelectorAll<HTMLElement>(".vault-accordion-head"),
+  );
 }
 
 /** The accordion head for a given Vault name — never the Scope zone's row of
@@ -273,7 +282,7 @@ describe("ExplorerPane", () => {
       "active-note",
     );
 
-    const links = screen.getAllByRole("link", { name: "Home" });
+    const links = screen.getAllByRole("treeitem", { name: "Home" });
     const active = links.filter((link) =>
       link.className.includes("active-note"),
     );
@@ -304,7 +313,7 @@ describe("ExplorerPane", () => {
     ).toBeInTheDocument();
   });
 
-  it("shows fifteen changed notes and counts the rest (#341)", () => {
+  it("shows fifteen changed notes and links to the rest (#341, #850)", () => {
     const modifiedNotes: ModifiedNote[] = Array.from(
       { length: 25 },
       (_, index) => ({
@@ -315,18 +324,26 @@ describe("ExplorerPane", () => {
         mtime_ns: 100 - index,
       }),
     );
-    renderPane({ modifiedNotes });
+    // More are loaded than shown, as when Home's list was grown, and the
+    // total counts what neither holds.
+    const { onCloseDrawer } = renderPane({
+      modifiedNotes,
+      modifiedNotesTotal: 162,
+    });
 
     openChanges();
 
     const panel = screen.getByRole("region", {
       name: "Recently changed notes",
     });
-    expect(within(panel).getAllByRole("link")).toHaveLength(15);
+    expect(within(panel).getAllByRole("listitem")).toHaveLength(15);
     expect(within(panel).getByText("Changed 14")).toBeInTheDocument();
     expect(within(panel).queryByText("Changed 15")).not.toBeInTheDocument();
-    expect(within(panel).getByText("and 10 more")).toBeInTheDocument();
-    expect(within(panel).getByText("25")).toBeInTheDocument();
+    expect(within(panel).getByText("162")).toBeInTheDocument();
+    const more = within(panel).getByRole("link", { name: "and 147 more" });
+    expect(more).toHaveAttribute("href", "/");
+    fireEvent.click(more);
+    expect(onCloseDrawer).toHaveBeenCalled();
   });
 });
 
@@ -1094,10 +1111,28 @@ describe("ExplorerPane accordion (#142)", () => {
     expect(getStoredUnfoldedVault()).toBeNull();
   });
 
-  it("marks an unavailable Vault's head aria-disabled and refuses to unfold it", () => {
-    const vaults = [THREE_VAULTS[0], unavailableVault("Down"), THREE_VAULTS[2]];
+  it("sends an unavailable Vault's head to that Vault's Settings page (#844)", () => {
+    const down = unavailableVault("Down");
+    const vaults = [THREE_VAULTS[0], down, THREE_VAULTS[2]];
     const vaultTrees = vaults.map((vault) => vaultTreeFor(vault));
     renderPane({ vaults, vaultTrees, scope: "all", locationPathname: "/" });
+
+    const head = headFor("Down");
+    expect(head.tagName).toBe("A");
+    expect(head).toHaveAttribute("href", `/settings?vault=${down.vault_id}`);
+    expect(head).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("marks an unavailable Vault's head aria-disabled where there is no Settings page, and refuses to unfold it", () => {
+    const vaults = [THREE_VAULTS[0], unavailableVault("Down"), THREE_VAULTS[2]];
+    const vaultTrees = vaults.map((vault) => vaultTreeFor(vault));
+    renderPane({
+      vaults,
+      vaultTrees,
+      scope: "all",
+      locationPathname: "/",
+      settingsEnabled: false,
+    });
 
     const head = headFor("Down");
     expect(head).toHaveAttribute("aria-disabled", "true");
@@ -1168,42 +1203,29 @@ describe("ExplorerPane accordion (#142)", () => {
       locationPathname: `/v/${THREE_VAULTS[0].vault_id}/n/x`,
     });
 
-    // Alpha starts unfolded; open its "Journal" folder. jsdom does not
-    // implement <details>'s native click-to-toggle activation behavior, so
-    // the toggle is driven directly, same as a real browser's own toggle
-    // would reach FolderNode's onToggle handler.
-    const openJournal = () => {
-      const details = screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details") as HTMLDetailsElement;
-      details.open = true;
-      fireEvent(details, new Event("toggle"));
-    };
-    openJournal();
-    expect(
-      screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details"),
-    ).toHaveAttribute("open");
+    // Alpha starts unfolded; open its "Journal" folder.
+    fireEvent.click(screen.getByTitle("Journal"));
+    expect(screen.getByTitle("Journal")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
 
     // Switch to Gamma, whose own "Journal" starts closed (not shared).
     fireEvent.click(accordionHeads()[2]);
-    expect(
-      screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details"),
-    ).not.toHaveAttribute("open");
+    expect(screen.getByTitle("Journal")).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
 
     // Back to Alpha: its folder is still open.
     fireEvent.click(accordionHeads()[0]);
-    expect(
-      screen
-        .getByText("Journal", { selector: ".folder-label" })
-        .closest("details"),
-    ).toHaveAttribute("open");
+    expect(screen.getByTitle("Journal")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 
-  it("opens nested folders three deep inside an unfolded Vault and keeps them open across unfolding another Vault (#305)", async () => {
+  it("opens nested folders three deep inside an unfolded Vault and keeps them open across unfolding another Vault (#305)", () => {
     const vaultTrees = THREE_VAULTS.map((vault) => {
       const entry = vaultTreeFor(vault);
       entry.tree.folders[0].folders = [
@@ -1240,27 +1262,20 @@ describe("ExplorerPane accordion (#142)", () => {
       locationPathname: `/v/${THREE_VAULTS[0].vault_id}/n/x`,
     });
 
-    // Alpha starts unfolded. Folders open the way a click opens them: the
-    // element changes, and the browser (jsdom too) queues the `toggle` event
-    // React hands to FolderNode.
-    const openFolder = async (path: string) => {
-      const details = screen.getByTitle(path).closest("details");
-      if (!details) throw new Error(`No folder ${path}`);
-      details.open = true;
-      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    };
-    await openFolder("Journal");
-    await openFolder("Journal/Hosts");
-    await openFolder("Journal/Hosts/Rack");
+    // Alpha starts unfolded.
+    fireEvent.click(screen.getByTitle("Journal"));
+    fireEvent.click(screen.getByTitle("Journal/Hosts"));
+    fireEvent.click(screen.getByTitle("Journal/Hosts/Rack"));
     expect(screen.getByText("Alpha host")).toBeInTheDocument();
     expect(screen.getByText("Alpha rack")).toBeInTheDocument();
 
     fireEvent.click(headFor("Gamma"));
     fireEvent.click(headFor("Alpha"));
 
-    expect(
-      screen.getByTitle("Journal/Hosts").closest("details"),
-    ).toHaveAttribute("open");
+    expect(screen.getByTitle("Journal/Hosts")).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
     expect(screen.getByText("Alpha rack")).toBeInTheDocument();
   });
 
@@ -1308,26 +1323,22 @@ describe("ExplorerPane accordion (#142)", () => {
     );
     const settle = () =>
       act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-    const details = (path: string) =>
-      screen.getByTitle(path).closest("details") as HTMLDetailsElement;
+    const isOpen = (path: string) =>
+      screen.getByTitle(path).getAttribute("aria-expanded") === "true";
 
     const { rerender } = render(at(`${alpha.vault_id}-host`));
-    // A browser fires `toggle` for each <details> that mounts open.
-    for (const element of document.querySelectorAll("details")) {
-      if (element.open) element.dispatchEvent(new Event("toggle"));
-    }
     await settle();
 
-    expect(details("Journal").open).toBe(true);
-    expect(details("Journal/Hosts").open).toBe(true);
+    expect(isOpen("Journal")).toBe(true);
+    expect(isOpen("Journal/Hosts")).toBe(true);
     expect(record).toEqual({});
 
-    details("Journal/Hosts").open = false;
+    fireEvent.click(screen.getByTitle("Journal/Hosts"));
     await settle();
     rerender(at(`${alpha.vault_id}-host`));
     await settle();
 
-    expect(details("Journal/Hosts").open).toBe(false);
+    expect(isOpen("Journal/Hosts")).toBe(false);
     expect(record).toEqual({
       [`${alpha.vault_id}\u0001Journal/Hosts`]: false,
     });
@@ -1335,8 +1346,8 @@ describe("ExplorerPane accordion (#142)", () => {
     rerender(at(`${alpha.vault_id}-entry`));
     await settle();
 
-    expect(details("Journal").open).toBe(true);
-    expect(details("Journal/Hosts").open).toBe(false);
+    expect(isOpen("Journal")).toBe(true);
+    expect(isOpen("Journal/Hosts")).toBe(false);
     expect(record).toEqual({
       [`${alpha.vault_id}\u0001Journal/Hosts`]: false,
     });
@@ -1534,14 +1545,16 @@ describe("ExplorerPane folder subtrees", () => {
 
     expect(screen.getByText("10-topics")).toBeInTheDocument();
     expect(
-      screen.queryByRole("link", { name: "Finance" }),
+      screen.queryByRole("treeitem", { name: "Finance" }),
     ).not.toBeInTheDocument();
   });
 
   it("renders the notes of the folder holding the active note", () => {
     renderAt("finance");
 
-    expect(screen.getByRole("link", { name: "Finance" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("treeitem", { name: "Finance" }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -1571,6 +1584,21 @@ describe("Changed on disk tells a failed read apart from a quiet one (#334)", ()
 
 describe("Explorer tree tells the truth about a partial read (#334)", () => {
   afterEach(cleanup);
+
+  it("offers Try again under a tree that could not be read (#845)", () => {
+    const props = renderPane({
+      vaults: THREE_VAULTS,
+      scope: THREE_VAULTS[0].vault_id,
+      tree: null,
+      treeError: "Could not reach the Hatchdoor server.",
+    });
+
+    expect(
+      screen.getByText("Could not reach the Hatchdoor server."),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(props.onRefreshTree).toHaveBeenCalledTimes(1);
+  });
 
   it("names the Vaults the tree read left out in a trailing line under a narrowed tree", () => {
     renderPane({
@@ -1692,5 +1720,57 @@ describe("Single-Vault instances surface the Vault's health (#334)", () => {
 
     const notesHead = screen.getByText("Notes").closest(".side-head");
     expect(notesHead).not.toHaveClass("is-pinned");
+  });
+});
+
+describe("ExplorerPane sidebar switches (#684)", () => {
+  afterEach(cleanup);
+
+  const first = () =>
+    document.querySelector(".explorer-nav")?.firstElementChild ?? null;
+
+  it("shows both lists by default", () => {
+    renderPane();
+    expect(
+      screen.getByRole("button", { name: /^Changed on disk/ }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("recent-notes")).toBeInTheDocument();
+  });
+
+  it("draws nothing of Changed on disk when it is switched off, heading included", () => {
+    renderPane({ sections: { changedOnDisk: false, recentlyViewed: true } });
+    expect(
+      screen.queryByRole("button", { name: /^Changed on disk/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Recently changed notes" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("recent-notes")).toBeInTheDocument();
+  });
+
+  it("draws nothing of Recently viewed when it is switched off, heading included", () => {
+    renderPane({ sections: { changedOnDisk: true, recentlyViewed: false } });
+    expect(screen.queryByTestId("recent-notes")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /^Recently viewed/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /^Changed on disk/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("puts the tree first with both off, and leaves each list's stored fold alone", () => {
+    window.localStorage.setItem(CHANGES_COLLAPSED_KEY, "0");
+    renderPane({ sections: { changedOnDisk: false, recentlyViewed: false } });
+    expect(first()).not.toHaveClass("explorer-changes");
+    expect(first()).not.toHaveClass("recent-notes");
+    expect(screen.queryByTestId("recent-notes")).not.toBeInTheDocument();
+    expect(window.localStorage.getItem(CHANGES_COLLAPSED_KEY)).toBe("0");
+
+    cleanup();
+    renderPane();
+    expect(
+      screen.getByRole("button", { name: /^Changed on disk/ }),
+    ).toHaveAttribute("aria-expanded", "true");
   });
 });

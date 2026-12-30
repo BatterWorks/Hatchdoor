@@ -62,7 +62,7 @@ pub fn is_note_path(path: &Path) -> bool {
 /// way (#637). Any other error, such as a share's I/O error, fails the walk
 /// as before, so a passing fault is retried rather than read as notes
 /// disappearing. An unreadable Vault root is never skipped.
-pub(super) fn walk_error_costs_only_itself(error: &walkdir::Error) -> bool {
+pub(crate) fn walk_error_costs_only_itself(error: &walkdir::Error) -> bool {
     error.depth() > 0
         && error.io_error().is_some_and(|error| {
             matches!(
@@ -291,7 +291,7 @@ pub fn resolve_path_ladder<T>(
 /// result would escape the Vault root. Escaping is rejected rather than clamped:
 /// a clamped `../../secret.png` would silently resolve to a different file than
 /// the author wrote.
-fn join_vault_path(base_dir: &str, target: &str) -> Option<String> {
+pub(crate) fn join_vault_path(base_dir: &str, target: &str) -> Option<String> {
     let mut stack: Vec<&str> = base_dir
         .split('/')
         .filter(|part| !part.is_empty())
@@ -337,9 +337,13 @@ pub fn folder_distance(note_dir: &str, candidate: &str) -> usize {
 /// path the route would then refuse: a resolved embed that 404s is worse than
 /// an unresolved one, because it looks like a broken file rather than a
 /// broken link.
+///
+/// `canvas` is Obsidian's whiteboard file. It is served as a download and
+/// never drawn, and the catalogue is how a rename finds the canvases to
+/// repair (ADR-53).
 pub fn servable_asset_extensions() -> &'static [&'static str] {
     &[
-        "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "pdf",
+        "png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "bmp", "pdf", "canvas",
     ]
 }
 

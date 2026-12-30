@@ -1,4 +1,10 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import {
   StateBlock,
@@ -20,7 +26,7 @@ import type {
   VaultScope,
   VaultSummary,
 } from "../../types";
-import type { SearchResult, SearchSelection } from "./types";
+import type { CloseMatch, SearchResult, SearchSelection } from "./types";
 
 type NoteGroup = {
   vault_id: string;
@@ -128,17 +134,77 @@ function groupResults(results: SearchResult[]): NoteGroup[] {
   return Array.from(map.values());
 }
 
-function stripMarkdown(raw: string): string {
+type Fence = { char: string; length: number; nested: boolean };
+
+/** The fence marker `line` holds, read by the backend's rule (`fence_marker`
+ * in `src/chunk/normalize.rs`, the note's Section rule): a run of three or
+ * more backticks or tildes after at most three spaces of indentation, never a
+ * tab. */
+function fenceMarker(line: string): Fence | null {
+  const match = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+  return match
+    ? { char: match[1][0], length: match[1].length, nested: false }
+    : null;
+}
+
+// A block inside a list item or a callout opens behind its markers, where the
+// backend's rule sees no fence and leaves the block as written. These read
+// it the way `hideComments` does, so its code is dropped too: an opener
+// behind at least one quote or list marker, a closer behind quote markers and
+// indentation.
+const CONTAINER_PREFIX =
+  /^(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))+[ \t]*/;
+const QUOTE_PREFIX = /^(?:[ \t]*>)*[ \t]*/;
+const NESTED_OPENER = /^(?:(`{3,})[^`]*|(~{3,}).*)$/;
+
+function nestedOpener(line: string): Fence | null {
+  const prefix = CONTAINER_PREFIX.exec(line);
+  const match = prefix && NESTED_OPENER.exec(line.slice(prefix[0].length));
+  const run = match ? (match[1] ?? match[2]) : null;
+  return run ? { char: run[0], length: run.length, nested: true } : null;
+}
+
+function closesFence(line: string, open: Fence): boolean {
+  const marker = open.nested
+    ? fenceMarker(line.replace(QUOTE_PREFIX, ""))
+    : fenceMarker(line);
   return (
-    // Comments go first, by the note page's own rule (#573): it knows which
-    // `%%` sits in code, and the code markers are stripped below. A
-    // highlight shows its words without the signs (#572).
-    stripHighlights(hideComments(raw))
-      // Frontmatter at the top of a chunk, and any fenced block whole: a
-      // snippet that showed a Mermaid diagram's source read as noise (#530).
-      // An unterminated fence is cut from its opening to the end.
-      .replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "")
-      .replace(/```[\s\S]*?(?:```|$)/g, "")
+    marker !== null && marker.char === open.char && marker.length >= open.length
+  );
+}
+
+/** `text` without its fenced blocks, marker lines included. A block closes
+ * only on a run of its own character at least as long as its opener
+ * (`closes_fence`), so a block that shows a shorter fence stays one block;
+ * an unterminated block runs to the end. */
+function dropFencedBlocks(text: string): string {
+  const kept: string[] = [];
+  let open: Fence | null = null;
+  for (const line of text.split("\n")) {
+    if (open) {
+      if (closesFence(line, open)) open = null;
+      continue;
+    }
+    open = fenceMarker(line) ?? nestedOpener(line);
+    if (!open) kept.push(line);
+  }
+  return kept.join("\n");
+}
+
+function stripMarkdown(raw: string): string {
+  // Comments go first, by the note page's own rule (#573): it knows which
+  // `%%` sits in code, and the code markers are stripped below. A highlight
+  // shows its words without the signs (#572). Then frontmatter at the top of
+  // a chunk, and any fenced block whole, by the backend's fence rule (#668):
+  // a snippet that showed a Mermaid diagram's source read as noise (#530).
+  const prose = dropFencedBlocks(
+    stripHighlights(hideComments(raw)).replace(
+      /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/,
+      "",
+    ),
+  );
+  return (
+    prose
       .replace(/^#{1,6}\s+.*/gm, "")
       // A wikilink reads by its alias where it has one, else its target.
       .replace(/!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target, alias) =>
@@ -148,7 +214,8 @@ function stripMarkdown(raw: string): string {
       .replace(/\*([^*]+)\*/g, "$1")
       .replace(/__([^_]+)__/g, "$1")
       .replace(/_([^_]+)_/g, "$1")
-      .replace(/`([^`]+)`/g, "$1")
+      // Inline code by a run of any length: `` ```npm i``` `` keeps its words.
+      .replace(/(`+)([^`]+)\1/g, "$2")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
       .replace(/^\s*[-*+]\s+/gm, "")
       .replace(/^\s*\d+\.\s+/gm, "")
@@ -176,6 +243,7 @@ export function SearchDialog({
   loading,
   error,
   results,
+  closeMatch,
   partial,
   missingVaultNames,
   participants,
@@ -197,6 +265,8 @@ export function SearchDialog({
   loading: boolean;
   error: string | null;
   results: SearchResult[];
+  /** Which Vaults hold a close match for this answer (#846). */
+  closeMatch: CloseMatch;
   /** Whether at least one Vault this search asked did not answer fresh
    * (#141). Never a banner, never a change to ranking. */
   partial: boolean;
@@ -230,6 +300,25 @@ export function SearchDialog({
   onIncludeContentChange: (value: boolean) => void;
   onSelect: (selection: SearchSelection) => void;
 }) {
+  // Closing without choosing a result gives the focus back to where it was:
+  // the Search button, or the note being written. It used to land on the
+  // page, so the next key went nowhere (#844). Choosing a result changes the
+  // address, and then the page it opens decides.
+  // Read on the first render: by the time an effect runs, the search field
+  // has taken the focus for itself.
+  const [opener] = useState(() => document.activeElement);
+  useEffect(() => {
+    const openedAt = window.location.href;
+    return () => {
+      if (
+        opener instanceof HTMLElement &&
+        opener.isConnected &&
+        window.location.href === openedAt
+      ) {
+        opener.focus({ preventScroll: true });
+      }
+    };
+  }, [opener]);
   const trimmedQuery = query.trim();
   const startupWorkInFlight =
     startupStatus?.state === "scanning" || startupStatus?.state === "indexing";
@@ -237,6 +326,8 @@ export function SearchDialog({
     startupStatus?.state === "indexing" ? startupStatus.percent : null;
   const startupFailed = startupStatus?.state === "failed";
   const startupDownloading = startupStatus?.state === "downloading";
+  const startupConnecting =
+    startupStatus?.state === "downloading" && startupStatus.step === "connect";
   const startupDownloadPercent =
     startupStatus?.state === "downloading" &&
     startupStatus.percent !== undefined
@@ -246,6 +337,9 @@ export function SearchDialog({
   const vaultName = (vaultId: string) =>
     vaults.find((vault) => vault.vault_id === vaultId)?.name ?? vaultId;
   const resultsListRef = useRef<HTMLUListElement | null>(null);
+  // The kept query is selected once, as the dialog opens; a later return to
+  // the field keeps the caret where it was.
+  const selectedKeptQueryRef = useRef(false);
   const resultsKey = [
     trimmedQuery,
     ...results.map((result) => `${groupKey(result)}:${result.chunk_id}`),
@@ -348,6 +442,18 @@ export function SearchDialog({
     vaultFilter === "all"
       ? groups
       : groups.filter((group) => group.vault_id === vaultFilter);
+  // Nothing in view is really near what was asked (#846): a semantic search
+  // returns its nearest notes however far they are, and a full list reads as
+  // "found". Said only when every Vault in view was compared and none has a
+  // close match, so a Vault that did not answer keeps the line away.
+  const vaultsInView =
+    vaultFilter === "all"
+      ? participants.map((participant) => participant.vault_id)
+      : [vaultFilter];
+  const noCloseMatch =
+    visibleGroups.length > 0 &&
+    vaultsInView.length > 0 &&
+    vaultsInView.every((vaultId) => closeMatch[vaultId] === false);
   const filteredRow =
     vaultFilter === "all"
       ? null
@@ -424,6 +530,16 @@ export function SearchDialog({
           className="search-input"
           placeholder="Search notes…"
           autoFocus
+          // A query kept from the last search is selected as the field takes
+          // focus, so typing a new one replaces it. Done here, in the same
+          // moment as the focus: selecting a tick later swallowed the first
+          // letters of a query typed straight after Ctrl+K (#844).
+          onFocus={(event) => {
+            if (!selectedKeptQueryRef.current) {
+              selectedKeptQueryRef.current = true;
+              event.currentTarget.select();
+            }
+          }}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           onKeyDown={(event) => {
@@ -432,6 +548,21 @@ export function SearchDialog({
               resultsListRef.current
                 ?.querySelector<HTMLButtonElement>("button")
                 ?.focus();
+            }
+            // Enter opens the first result, as a search field is expected
+            // to: it did nothing until an arrow key had moved into the list
+            // (#844). Not while a search is running, when the list still
+            // answers the words typed before.
+            if (
+              event.key === "Enter" &&
+              !event.nativeEvent.isComposing &&
+              !loading &&
+              results.length > 0
+            ) {
+              event.preventDefault();
+              resultsListRef.current
+                ?.querySelector<HTMLButtonElement>("button")
+                ?.click();
             }
           }}
         />
@@ -452,14 +583,21 @@ export function SearchDialog({
             <button
               type="button"
               aria-pressed={!includeContent}
-              onClick={() => onIncludeContentChange(false)}
+              onClick={() => {
+                onIncludeContentChange(false);
+                // Back to the field: the switch is a detour from typing.
+                inputRef.current?.focus();
+              }}
             >
               Semantic
             </button>
             <button
               type="button"
               aria-pressed={includeContent}
-              onClick={() => onIncludeContentChange(true)}
+              onClick={() => {
+                onIncludeContentChange(true);
+                inputRef.current?.focus();
+              }}
             >
               Keyword
             </button>
@@ -527,9 +665,11 @@ export function SearchDialog({
             percent={startupDownloadPercent}
             keyword={includeContent}
             lead={
-              startupDownloadPercent === null
-                ? "Downloading the search model."
-                : `Downloading the search model (${startupDownloadPercent}%).`
+              startupConnecting
+                ? "Waiting for the search model's server to answer."
+                : startupDownloadPercent === null
+                  ? "Downloading the search model."
+                  : `Downloading the search model (${startupDownloadPercent}%).`
             }
           />
         ) : null}
@@ -599,7 +739,9 @@ export function SearchDialog({
                 <StateBlock
                   tone="error"
                   title="Nothing Found"
-                  description={partialSentence}
+                  // Both halves: that nothing matched, which the line used
+                  // to leave out, and that some Vaults were not asked.
+                  description={`No note matched in the Vaults that answered. ${partialSentence}`}
                 />
               ) : (
                 <p>No matching notes.</p>
@@ -653,6 +795,16 @@ export function SearchDialog({
           ) : null}
 
           <div className="search-main">
+            {/* The region is there as long as the dialog is, and only its
+                content comes and goes: a screen reader announces a change
+                inside a region it already knows. */}
+            <div aria-live="polite">
+              {noCloseMatch ? (
+                <p className="search-no-close-match">
+                  No close match. These are the nearest notes.
+                </p>
+              ) : null}
+            </div>
             <ul
               ref={resultsListRef}
               className="search-results"

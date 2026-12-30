@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import { useState } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NoteActionsDialog } from "../components/NoteActionsDialog";
@@ -20,10 +21,8 @@ import {
 } from "../test/fixtures/vaults";
 import type { ActiveNoteMeta } from "../types";
 
-function renderTopbar(
-  overrides: Partial<Parameters<typeof AppTopbar>[0]> = {},
-) {
-  const props = {
+function topbarProps(overrides: Partial<Parameters<typeof AppTopbar>[0]> = {}) {
+  return {
     activeNote: null,
     vaults: [] as typeof THREE_VAULTS,
     scope: "all" as const,
@@ -54,10 +53,31 @@ function renderTopbar(
     onRestoreScopeFocus: vi.fn(),
     ...overrides,
   };
+}
 
-  render(<AppTopbar {...props} />);
+function renderTopbar(
+  overrides: Partial<Parameters<typeof AppTopbar>[0]> = {},
+) {
+  const props = topbarProps(overrides);
+
+  render(
+    <MemoryRouter>
+      <AppTopbar {...props} />
+    </MemoryRouter>,
+  );
   return props;
 }
+
+describe("the wordmark (#844)", () => {
+  afterEach(cleanup);
+
+  it("links to the notes list", () => {
+    renderTopbar();
+    expect(
+      screen.getByRole("link", { name: "Hatchdoor, all notes" }),
+    ).toHaveAttribute("href", "/");
+  });
+});
 
 describe("AppTopbar scope echo", () => {
   afterEach(cleanup);
@@ -540,6 +560,118 @@ describe("AppTopbar theme menu (#530)", () => {
   });
 });
 
+describe("a tap beside an open menu on a phone (#856)", () => {
+  afterEach(cleanup);
+
+  const behind = {
+    link: vi.fn(),
+    button: vi.fn(),
+    note: vi.fn(),
+  };
+
+  /** The top bar over a page with something to press, the note menu on state
+   * of its own as the shell keeps it. */
+  function Page({ isMobile }: { isMobile: boolean }) {
+    const [menuOpen, setMenuOpen] = useState(false);
+    return (
+      <>
+        <AppTopbar
+          {...topbarProps({
+            activeNote: {
+              vaultId: THREE_VAULTS[0].vault_id,
+              title: "A note",
+              slug: "a-note",
+              relativePath: "a-note",
+            },
+            isMobile,
+            actionsMenuOpen: menuOpen,
+            onToggleActionsMenu: () => setMenuOpen((open) => !open),
+            onCloseActionsMenu: () => setMenuOpen(false),
+          })}
+        />
+        <a
+          href="#elsewhere"
+          onClick={(event) => {
+            event.preventDefault();
+            behind.link();
+          }}
+        >
+          A note row
+        </a>
+        <button type="button" onClick={behind.button}>
+          Properties
+        </button>
+        <div
+          contentEditable
+          suppressContentEditableWarning
+          data-testid="note"
+          onClick={behind.note}
+          onPointerDown={behind.note}
+        />
+      </>
+    );
+  }
+
+  /** A tap where `control` is drawn. The browser looks up what lies under the
+   * finger anew for the click, so a menu that is gone by then lets it through
+   * to the page. jsdom draws nothing, so this takes the backdrop to cover the
+   * screen while it is there; that it does is for a real browser to show. */
+  function tapOver(control: HTMLElement) {
+    const underFinger = () =>
+      document.querySelector<HTMLElement>(".scope-sheet-backdrop") ?? control;
+    fireEvent.pointerDown(underFinger());
+    fireEvent.click(underFinger());
+  }
+
+  const menus = ["Theme: System", "More actions"];
+  const controls: [keyof typeof behind, () => HTMLElement][] = [
+    ["link", () => screen.getByRole("link", { name: "A note row" })],
+    ["button", () => screen.getByRole("button", { name: "Properties" })],
+    ["note", () => screen.getByTestId("note")],
+  ];
+  const cases = menus.flatMap((menu) =>
+    controls.map(([kind, find]) => [menu, kind, find] as const),
+  );
+
+  function open(menu: string, isMobile: boolean) {
+    Object.values(behind).forEach((spy) => spy.mockClear());
+    render(
+      <MemoryRouter>
+        <Page isMobile={isMobile} />
+      </MemoryRouter>,
+    );
+    const trigger = screen.getByRole("button", { name: menu });
+    fireEvent.click(trigger);
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    return trigger;
+  }
+
+  it.each(cases)(
+    "closes %s and leaves the %s under it alone, until a second tap",
+    (menu, kind, find) => {
+      const trigger = open(menu, true);
+
+      tapOver(find());
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(behind[kind]).not.toHaveBeenCalled();
+      expect(trigger).toHaveFocus();
+
+      tapOver(find());
+      expect(behind[kind]).toHaveBeenCalled();
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+    },
+  );
+
+  it.each(menus)("puts nothing over the page for %s on a desktop", (menu) => {
+    const trigger = open(menu, false);
+    expect(document.querySelector(".scope-sheet-backdrop")).toBeNull();
+
+    tapOver(screen.getByRole("button", { name: "Properties" }));
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(behind.button).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("AppTopbar On this page chip (#530)", () => {
   afterEach(cleanup);
   const headings = [
@@ -553,14 +685,29 @@ describe("AppTopbar On this page chip (#530)", () => {
       isMobile: true,
       vaults: [THREE_VAULTS[0]],
       tocHeadings: headings,
+      currentHeading: 5,
       onJumpToHeading,
     });
     const chip = screen.getByRole("button", { name: /On this page/ });
     expect(chip).toHaveTextContent("2");
+    const closed = screen.getByRole("dialog", { hidden: true });
+    const target = within(closed).getByText("Ports").closest("button")!;
+    vi.spyOn(closed, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 390, 300),
+    );
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 400, 390, 46),
+    );
+    chip.focus();
     fireEvent.click(chip);
     const sheet = screen.getByRole("dialog", { name: "On this page" });
     expect(sheet).toHaveAttribute("data-open", "true");
-    fireEvent.click(within(sheet).getByRole("button", { name: "Ports" }));
+    const ports = within(sheet).getByRole("button", { name: "Ports" });
+    expect(ports).toHaveAttribute("aria-current", "location");
+    expect(sheet.scrollTop).toBe(146);
+    expect(chip).toHaveFocus();
+    expect(sheet.querySelectorAll("[aria-current]")).toHaveLength(1);
+    fireEvent.click(ports);
     expect(onJumpToHeading).toHaveBeenCalledExactlyOnceWith("ports");
     expect(sheet).toHaveAttribute("data-open", "false");
   });
@@ -675,7 +822,11 @@ describe("More actions to a note dialog and back (#648)", () => {
   it.each(["Rename note", "Move note", "Archive note", "Delete note"])(
     "returns focus to More actions after %s is closed with Escape",
     (item) => {
-      render(<Shell />);
+      render(
+        <MemoryRouter>
+          <Shell />
+        </MemoryRouter>,
+      );
       const trigger = screen.getByRole("button", { name: "More actions" });
       trigger.focus();
       fireEvent.click(trigger);

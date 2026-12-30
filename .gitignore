@@ -1,5 +1,7 @@
 /target
 .env
+# The maintainer's release settings, such as HATCHDOOR_RELEASE_HOOK (release-runbook.md)
+/.release.env
 node_modules
 frontend/node_modules
 frontend/dist
@@ -9,7 +11,9 @@ frontend/dist
 /vault
 /demo-vaults
 /.fastembed_cache
-.claude/
+# Local agent files, except the cloud machine preparation (AGENTS.md)
+**/.claude/*
+!/.claude/cloud-prepare.sh
 .superpowers/
 # CodeGraph local index (machine-local, do not commit)
 .codegraph/

@@ -22,6 +22,7 @@ use crate::vault_read::{
 use crate::vault_registry::VaultId;
 use crate::vault_runtime::VaultCollectionRuntime;
 
+use super::close_match::Probes;
 use super::{LayerSelection, OutboundLink, SearchMode, SearchResponseMode, tag_prefix_query};
 
 /// First KNN candidate window per requested result. The per-note cap is
@@ -78,6 +79,22 @@ pub struct VaultSearchResponse {
     pub results: Vec<VaultSearchResult>,
 }
 
+/// A search answer, plus which Vaults hold a close match for it. The answer
+/// is exactly what [`VaultSearchCore::search`] returns.
+#[derive(Debug, Clone, Serialize)]
+pub struct JudgedSearchResponse {
+    #[serde(flatten)]
+    pub response: VaultSearchResponse,
+    /// One entry per Vault compared: `false` when nothing in it is nearer
+    /// than meaningless text gets. A Vault with no result in the answer is
+    /// compared only when no Vault in the answer has a close match. Empty,
+    /// and left out of the JSON, for a keyword or tag answer, a model the rule
+    /// was not measured with or that has only just loaded, and layers beyond
+    /// the default surface (#846).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub close_match: BTreeMap<VaultId, bool>,
+}
+
 /// Search shared-core over published #91 snapshots. It deliberately contains
 /// no handler, protocol, selected-Vault, or Markdown exact-read behavior.
 pub struct VaultSearchCore<'a> {
@@ -124,8 +141,26 @@ impl<'a> VaultSearchCore<'a> {
         &self,
         request: VaultSearchRequest,
     ) -> Result<VaultReadProjection<VaultSearchResponse>, VaultReadError> {
+        self.run(request, false)
+            .map(|projection| projection.map(|judged| judged.response))
+    }
+
+    /// [`Self::search`], also saying per Vault whether the best match is
+    /// close. Same results, scores and order.
+    pub fn search_judged(
+        &self,
+        request: VaultSearchRequest,
+    ) -> Result<VaultReadProjection<JudgedSearchResponse>, VaultReadError> {
+        self.run(request, true)
+    }
+
+    fn run(
+        &self,
+        request: VaultSearchRequest,
+        judge: bool,
+    ) -> Result<VaultReadProjection<JudgedSearchResponse>, VaultReadError> {
         let keyword = request.mode == SearchMode::Keyword;
-        self.search_inner(request).map_err(|mut error| {
+        self.search_inner(request, judge).map_err(|mut error| {
             if keyword && error.message.contains("interrupted") {
                 error.message =
                     "keyword query exceeded its time limit; try fewer terms".to_string();
@@ -137,7 +172,8 @@ impl<'a> VaultSearchCore<'a> {
     fn search_inner(
         &self,
         mut request: VaultSearchRequest,
-    ) -> Result<VaultReadProjection<VaultSearchResponse>, VaultReadError> {
+        judge: bool,
+    ) -> Result<VaultReadProjection<JudgedSearchResponse>, VaultReadError> {
         request.query = request.query.trim().to_string();
         if request.query.is_empty() {
             return Err(error(
@@ -170,6 +206,17 @@ impl<'a> VaultSearchCore<'a> {
         // order would mean holding the lease across inference again.
         let query_vector = if needs_vectors && request.limit > 0 && request.per_note_cap > 0 {
             Some(embed_query(self.embedder, &request.query)?)
+        } else {
+            None
+        };
+        // The meaningless strings to compare this search with. The baseline
+        // describes the default surface, so a search over any other set of
+        // layers has nothing to be compared with.
+        let probes = if judge
+            && query_vector.is_some()
+            && request.layers == LayerSelection::default_surface()
+        {
+            self.cache.close_match.probes(self.embedder)
         } else {
             None
         };
@@ -299,6 +346,16 @@ impl<'a> VaultSearchCore<'a> {
             };
             (request.mode.into(), results)
         };
+        let close_match = match (&probes, &query_vector) {
+            (Some(probes), Some(query_vector)) => self.close_matches(
+                &cache_snapshot,
+                probes,
+                query_vector,
+                &participants,
+                &results,
+            ),
+            _ => BTreeMap::new(),
+        };
         let response = VaultReadProjection {
             scope: request.scope,
             collection_revision: collection.collection_revision,
@@ -306,12 +363,64 @@ impl<'a> VaultSearchCore<'a> {
                 .iter()
                 .any(|participant| participant.state != VaultParticipantState::Fresh),
             participants,
-            data: VaultSearchResponse { mode, results },
+            data: JudgedSearchResponse {
+                response: VaultSearchResponse { mode, results },
+                close_match,
+            },
         };
         cache_snapshot
             .commit()
             .map_err(|message| error(None, "search_unavailable", &message, true))?;
         Ok(response)
+    }
+
+    /// Which of the Vaults that answered hold a close match. A Vault the
+    /// comparison fails for is left out, and the search answers as usual.
+    fn close_matches(
+        &self,
+        conn: &rusqlite::Connection,
+        probes: &Probes,
+        query_vector: &[f32],
+        participants: &[VaultParticipant],
+        results: &[VaultSearchResult],
+    ) -> BTreeMap<VaultId, bool> {
+        let judged = |vault_id: VaultId, best_score: Option<f32>| {
+            self.cache
+                .close_match
+                .is_close(self.cache, conn, vault_id, probes, query_vector, best_score)
+                .inspect_err(|error| {
+                    // Reported here for the reason `push_unavailable` gives.
+                    self.cache.report_corruption(error);
+                    tracing::warn!(%vault_id, %error, "could not tell whether the best match is close");
+                })
+                .ok()
+                .map(|close| (vault_id, close))
+        };
+        // Results are in rank order, so a Vault's first is its best.
+        let mut best_scores = BTreeMap::new();
+        for result in results {
+            best_scores.entry(result.vault_id).or_insert(result.score);
+        }
+        let mut verdicts: BTreeMap<VaultId, bool> = best_scores
+            .iter()
+            .filter_map(|(vault_id, score)| judged(*vault_id, Some(*score)))
+            .collect();
+        // A Vault left out of the answer costs a lookup of its own, and only
+        // matters when nothing in the answer is close.
+        if !verdicts.values().any(|close| *close) {
+            verdicts.extend(
+                participants
+                    .iter()
+                    .filter(|participant| {
+                        matches!(
+                            participant.state,
+                            VaultParticipantState::Fresh | VaultParticipantState::Stale
+                        ) && !best_scores.contains_key(&participant.vault_id)
+                    })
+                    .filter_map(|participant| judged(participant.vault_id, None)),
+            );
+        }
+        verdicts
     }
 
     fn push_unavailable(
@@ -343,19 +452,17 @@ impl<'a> VaultSearchCore<'a> {
 /// Embeds one search query. Callers run this before checking out a cache read
 /// lease, never while holding one.
 fn embed_query(embedder: &dyn Embedder, query: &str) -> Result<Vec<f32>, VaultReadError> {
+    query_vector(embedder, query)
+        .map_err(|message| error(None, "search_unavailable", &message, true))
+}
+
+/// The vector a text gets when it is searched for.
+pub(super) fn query_vector(embedder: &dyn Embedder, query: &str) -> Result<Vec<f32>, String> {
     embedder
-        .embed(&[format!("{}{}", embedder.query_prefix(), query)])
-        .map_err(|message| error(None, "search_unavailable", &message, true))?
+        .embed(&[format!("{}{}", embedder.query_prefix(), query)])?
         .into_iter()
         .next()
-        .ok_or_else(|| {
-            error(
-                None,
-                "search_unavailable",
-                "embedder returned no vectors",
-                true,
-            )
-        })
+        .ok_or_else(|| "embedder returned no vectors".to_string())
 }
 
 /// One participant's published rows plus the lookups every hit needs. A hit
@@ -444,7 +551,7 @@ fn semantic_results(
 /// formula this replaced, went negative — and clamped to exactly 0 — for every
 /// hit at or below cosine 0.5, which is where most relevant sentence-embedding
 /// matches sit.
-fn semantic_score(l2_distance: f32) -> f32 {
+pub(super) fn semantic_score(l2_distance: f32) -> f32 {
     (1.0 - l2_distance * l2_distance / 2.0).clamp(0.0, 1.0)
 }
 
@@ -787,6 +894,7 @@ fn error(vault_id: Option<VaultId>, code: &str, message: &str, retryable: bool) 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
     use std::str::FromStr;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2163,5 +2271,363 @@ mod tests {
             .expect("keyword search");
         assert_eq!(keyword.participants[0].state, VaultParticipantState::Fresh);
         assert_eq!(keyword.data.results.len(), 1);
+    }
+
+    /// A model with two subjects, bread and garden, that puts every other
+    /// text about equally far from both. `measured` is whether it claims the
+    /// no-close-match rule was measured with it.
+    struct SubjectEmbedder {
+        measured: bool,
+        fails_on_other_texts: bool,
+        name: &'static str,
+        calls: AtomicUsize,
+    }
+
+    impl SubjectEmbedder {
+        fn new(measured: bool) -> Self {
+            Self {
+                measured,
+                fails_on_other_texts: false,
+                name: "subjects-384",
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl Embedder for SubjectEmbedder {
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
+            texts
+                .iter()
+                .map(|text| {
+                    self.calls.fetch_add(1, Ordering::SeqCst);
+                    let mut vector = vec![0.0; 384];
+                    if text.contains("opposite") {
+                        vector[0] = -1.0;
+                    } else if text.contains("bread") {
+                        vector[0] = 1.0;
+                    } else if text.contains("garden") {
+                        vector[1] = 1.0;
+                    } else if self.fails_on_other_texts {
+                        return Err("this model only knows its subjects".to_string());
+                    } else {
+                        // Its own small distance from each subject.
+                        let own = blake3::hash(text.as_bytes());
+                        vector[0] = 0.10 + f32::from(own.as_bytes()[0]) / 10_000.0;
+                        vector[1] = 0.10 + f32::from(own.as_bytes()[1]) / 10_000.0;
+                        let rest = 1.0 - vector[0] * vector[0] - vector[1] * vector[1];
+                        vector[2] = rest.sqrt();
+                    }
+                    Ok(vector)
+                })
+                .collect()
+        }
+
+        fn embedding_dim(&self) -> usize {
+            384
+        }
+
+        fn identity(&self) -> String {
+            self.name.to_string()
+        }
+
+        fn token_count(&self, text: &str, _add_special_tokens: bool) -> Result<usize, String> {
+            Ok(text.split_whitespace().count())
+        }
+
+        fn close_match_measured(&self) -> bool {
+            self.measured
+        }
+    }
+
+    /// Publish every Vault of the workspace again, with this model's vectors,
+    /// and learn what meaningless text looks like to it, as a start does.
+    fn index_with(workspace: &Workspace, embedder: &dyn Embedder) {
+        for (vault_id, path) in workspace.vault_ids.iter().zip(&workspace.vault_paths) {
+            workspace
+                .cache
+                .replace_vault_snapshot(
+                    *vault_id,
+                    &VaultIndex::build(path).expect("index"),
+                    embedder,
+                )
+                .expect("publish");
+        }
+        workspace.cache.close_match.learn(embedder).expect("learn");
+    }
+
+    fn semantic(scope: VaultScope, query: &str) -> VaultSearchRequest {
+        VaultSearchRequest {
+            mode: SearchMode::Semantic,
+            ..request(scope, query)
+        }
+    }
+
+    const BAKERY: (&str, &[(&str, &str)]) = (
+        "Bakery",
+        &[
+            ("Loaf.md", "# Loaf\n\nbread"),
+            ("Shed.md", "# Shed\n\ngarden"),
+        ],
+    );
+    const ALLOTMENT: (&str, &[(&str, &str)]) = (
+        "Allotment",
+        &[
+            ("Beds.md", "# Beds\n\ngarden"),
+            ("Fence.md", "# Fence\n\ngarden"),
+        ],
+    );
+
+    /// #846: a search nothing answers is told apart from one something does,
+    /// Vault by Vault.
+    #[test]
+    fn a_judged_search_says_which_vaults_hold_a_close_match() {
+        let workspace = workspace(&[BAKERY, ALLOTMENT]);
+        let embedder = SubjectEmbedder::new(true);
+        index_with(&workspace, &embedder);
+        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let (bakery, allotment) = (workspace.vault_ids[0], workspace.vault_ids[1]);
+        let judged = |scope, query: &str| {
+            core.search_judged(semantic(scope, query))
+                .expect("judged search")
+                .data
+        };
+
+        assert_eq!(
+            judged(VaultScope::All, "bread").close_match,
+            BTreeMap::from([(bakery, true), (allotment, false)])
+        );
+        let nonsense = judged(VaultScope::All, "zxqv blorptang");
+        assert_eq!(
+            nonsense.close_match,
+            BTreeMap::from([(bakery, false), (allotment, false)])
+        );
+        assert!(
+            !nonsense.response.results.is_empty(),
+            "the nearest notes still come back"
+        );
+        assert_eq!(
+            judged(VaultScope::One(allotment), "garden").close_match,
+            BTreeMap::from([(allotment, true)]),
+            "a Vault about one thing has a close match for it"
+        );
+    }
+
+    /// Better results from one Vault can fill the answer. The other Vault is
+    /// looked at on its own only when the answer holds nothing close.
+    #[test]
+    fn a_vault_crowded_out_of_the_answer_is_judged_when_nothing_in_it_is_close() {
+        let workspace = workspace(&[BAKERY, ALLOTMENT]);
+        let embedder = SubjectEmbedder::new(true);
+        index_with(&workspace, &embedder);
+        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let judged = |query: &str| {
+            let mut single = semantic(VaultScope::All, query);
+            single.limit = 1;
+            let data = core.search_judged(single).expect("judged search").data;
+            assert_eq!(data.response.results.len(), 1);
+            data.close_match
+        };
+
+        assert_eq!(
+            judged("zxqv blorptang"),
+            BTreeMap::from([
+                (workspace.vault_ids[0], false),
+                (workspace.vault_ids[1], false)
+            ])
+        );
+        assert_eq!(
+            judged("bread"),
+            BTreeMap::from([(workspace.vault_ids[0], true)])
+        );
+    }
+
+    /// A score stops at zero, but the average it is compared with does not. In
+    /// a Vault of one note that made the furthest searches look like matches.
+    #[test]
+    fn a_search_pointing_away_from_a_one_note_vault_is_not_close() {
+        let workspace = workspace(&[("Loaf", &[("Loaf.md", "# Loaf\n\nbread")])]);
+        let embedder = SubjectEmbedder::new(true);
+        index_with(&workspace, &embedder);
+        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let close = |query: &str| {
+            core.search_judged(semantic(VaultScope::All, query))
+                .expect("judged search")
+                .data
+                .close_match[&workspace.vault_ids[0]]
+        };
+        assert!(!close("opposite"));
+        assert!(!close("zxqv blorptang"));
+        assert!(close("bread"));
+    }
+
+    #[test]
+    fn judging_a_search_leaves_its_answer_as_it_was() {
+        let workspace = workspace(&[BAKERY, ALLOTMENT]);
+        let embedder = SubjectEmbedder::new(true);
+        index_with(&workspace, &embedder);
+        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        for query in ["bread", "zxqv blorptang"] {
+            let plain = core
+                .search(semantic(VaultScope::All, query))
+                .expect("search");
+            let judged = core
+                .search_judged(semantic(VaultScope::All, query))
+                .expect("judged search")
+                .map(|judged| judged.response);
+            assert_eq!(
+                serde_json::to_value(plain).unwrap(),
+                serde_json::to_value(judged).unwrap(),
+                "{query}"
+            );
+        }
+    }
+
+    /// Whatever cannot be compared is left unjudged, and an unjudged answer
+    /// has no `close_match` field at all.
+    #[test]
+    fn a_search_that_cannot_be_compared_is_not_judged() {
+        let workspace = workspace(&[BAKERY]);
+        let measured = SubjectEmbedder::new(true);
+        index_with(&workspace, &measured);
+        let unjudged = |embedder: &SubjectEmbedder, search: VaultSearchRequest| {
+            let data = VaultSearchCore::new(&workspace.cache, &workspace.vaults, embedder)
+                .search_judged(search)
+                .expect("search")
+                .data;
+            assert!(!data.response.results.is_empty());
+            let json = serde_json::to_value(&data).unwrap();
+            assert!(json.get("close_match").is_none(), "{json}");
+        };
+
+        let mut keyword = semantic(VaultScope::All, "bread");
+        keyword.mode = SearchMode::Keyword;
+        unjudged(&measured, keyword);
+        let mut every_layer = semantic(VaultScope::All, "zxqv blorptang");
+        every_layer.layers = LayerSelection::All;
+        unjudged(&measured, every_layer);
+        unjudged(
+            &SubjectEmbedder::new(false),
+            semantic(VaultScope::All, "zxqv blorptang"),
+        );
+        // Another model than the one the strings were embedded with, whose
+        // own attempt at them failed: the search works as it does today.
+        let mut broken = SubjectEmbedder::new(true);
+        broken.fails_on_other_texts = true;
+        workspace.cache.close_match.learn(&broken).unwrap_err();
+        broken.name = "broken-384";
+        unjudged(&broken, semantic(VaultScope::All, "bread"));
+    }
+
+    /// A Vault still waiting for its vectors has nothing to compare with.
+    #[test]
+    fn a_vault_without_vectors_is_not_judged() {
+        let workspace = workspace(&[BAKERY, ALLOTMENT]);
+        let embedder = SubjectEmbedder::new(true);
+        index_with(&workspace, &embedder);
+        let (bakery, allotment) = (workspace.vault_ids[0], workspace.vault_ids[1]);
+        workspace
+            .cache
+            .disconnect_vault_snapshot(allotment)
+            .expect("forget the index");
+        workspace
+            .cache
+            .publish_vault_structure_snapshot(
+                allotment,
+                &VaultIndex::build(&workspace.vault_paths[1]).expect("index"),
+                &embedder,
+                true,
+            )
+            .expect("publish structure");
+        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+
+        let judged = core
+            .search_judged(semantic(VaultScope::All, "zxqv blorptang"))
+            .expect("judged search")
+            .data;
+
+        assert_eq!(judged.close_match, BTreeMap::from([(bakery, false)]));
+    }
+
+    /// A search is never judged, nor delayed, before the model has learned
+    /// what meaningless text looks like to it.
+    #[test]
+    fn a_search_before_the_model_has_learned_is_not_judged_and_costs_one_inference() {
+        let workspace = workspace(&[BAKERY]);
+        let learned = SubjectEmbedder::new(true);
+        index_with(&workspace, &learned);
+        let mut fresh = SubjectEmbedder::new(true);
+        fresh.name = "fresh-384";
+        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &fresh);
+        let search = || {
+            let before = fresh.calls.load(Ordering::SeqCst);
+            let data = core
+                .search_judged(semantic(VaultScope::All, "bread"))
+                .expect("search")
+                .data;
+            assert_eq!(data.response.results.len(), 2);
+            assert_eq!(fresh.calls.load(Ordering::SeqCst) - before, 1);
+            data.close_match
+        };
+
+        assert_eq!(search(), BTreeMap::new());
+        workspace.cache.close_match.learn(&fresh).expect("learn");
+        assert_eq!(search(), BTreeMap::from([(workspace.vault_ids[0], true)]));
+    }
+
+    /// A baseline is one pass over the whole Vault, so it is kept until the
+    /// Vault's passages change, an edit that leaves their number alone
+    /// included.
+    #[test]
+    fn a_vault_is_measured_again_only_after_it_changed() {
+        let workspace = workspace(&[BAKERY]);
+        let embedder = SubjectEmbedder::new(true);
+        index_with(&workspace, &embedder);
+        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let baseline_after_a_search = || {
+            core.search_judged(semantic(VaultScope::All, "bread"))
+                .expect("judged search");
+            workspace
+                .cache
+                .close_match
+                .kept_baseline(workspace.vault_ids[0])
+                .expect("measured")
+        };
+        let first = baseline_after_a_search();
+        assert!(Arc::ptr_eq(&first, &baseline_after_a_search()));
+
+        write_files(
+            &workspace.vault_paths[0],
+            &[("Shed.md", "# Shed\n\ngarden tools")],
+        );
+        assert!(
+            Arc::ptr_eq(&first, &baseline_after_a_search()),
+            "not indexed yet"
+        );
+        index_with(&workspace, &embedder);
+        assert!(!Arc::ptr_eq(&first, &baseline_after_a_search()));
+    }
+
+    /// Another model wipes the index and starts its passage ids over, so a
+    /// baseline from before must not be found again.
+    #[test]
+    fn a_change_of_model_drops_every_baseline() {
+        let workspace = workspace(&[BAKERY]);
+        let embedder = SubjectEmbedder::new(true);
+        index_with(&workspace, &embedder);
+        VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder)
+            .search_judged(semantic(VaultScope::All, "bread"))
+            .expect("judged search");
+        let kept = || {
+            workspace
+                .cache
+                .close_match
+                .kept_baseline(workspace.vault_ids[0])
+        };
+        assert!(kept().is_some());
+
+        let mut other = SubjectEmbedder::new(true);
+        other.name = "other-384";
+        index_with(&workspace, &other);
+        assert!(kept().is_none());
     }
 }

@@ -48,6 +48,15 @@ describe("encodeLinkPath", () => {
     );
   });
 
+  it("encodes a question mark, which would end a path to a file", () => {
+    expect(encodeLinkPath("why?.png")).toBe("why%3F.png");
+  });
+
+  it("encodes what ends a table cell or reads as an address", () => {
+    expect(encodeLinkPath("a|b/<c>/10:30.md")).toBe("a%7Cb/%3Cc%3E/10:30.md");
+    expect(encodeLinkPath("Re: x/a.md")).toBe("Re%3A%20x/a.md");
+  });
+
   it("keeps accented and non-Latin letters readable", () => {
     expect(encodeLinkPath("Café/日本語 ملاحظة.md")).toBe(
       "Café/日本語%20ملاحظة.md",
@@ -138,6 +147,22 @@ describe("noteLinkText", () => {
     expect(
       noteLinkText(WIKILINK_STYLE, "Plan", "Projects/Plan.md", "Home", notes),
     ).toBe("[[Plan]]");
+  });
+
+  // A wikilink ends or breaks at each of these, so none reaches the note (#982).
+  it.each([
+    ["C# tips", "[C# tips](C%23%20tips.md)"],
+    ["a^b", "[a\\^b](a^b.md)"],
+    ["^b", "[\\^b](^b.md)"],
+    ["a|b", "[a\\|b](a%7Cb.md)"],
+    ["a [b", "[a \\[b](a%20%5Bb.md)"],
+    ["a] b", "[a\\] b](a%5D%20b.md)"],
+  ])("writes a Markdown link to %s in a wikilink Vault", (title, link) => {
+    const target = `Projects/${title}.md`;
+    const text = noteLinkText(WIKILINK_STYLE, title, target, "Home", [target]);
+    expect(text).toBe(link);
+    const [found] = findMarkdownNoteLinks(text);
+    expect(decodePercent(found.rawPath)).toBe(`${title}.md`);
   });
 
   it("writes each Markdown path form, round-tripping awkward names", () => {

@@ -604,6 +604,28 @@ fn resolve_asset_ignores_anchors_and_query_suffixes_on_the_target() {
     assert_eq!(index.resolve_asset("plan.pdf#page=3", ""), Some("plan.pdf"));
 }
 
+/// A Markdown path writes the sign as `%23`, which arrives here decoded (#907).
+#[test]
+fn resolve_asset_finds_a_file_with_a_hash_or_question_mark_in_its_name() {
+    let dir = tempdir().expect("temp dir");
+    fs::create_dir(dir.path().join("enc")).expect("folder");
+    fs::write(dir.path().join("enc/take #2.pdf"), b"pdf").expect("asset");
+    fs::write(dir.path().join("enc/why?.png"), b"png").expect("asset");
+
+    let index = VaultIndex::build(dir.path()).expect("index");
+
+    for target in ["/enc/take #2.pdf", "take #2.pdf"] {
+        assert_eq!(
+            index.resolve_asset(target, "notes"),
+            Some("enc/take #2.pdf")
+        );
+    }
+    assert_eq!(
+        index.resolve_asset("why?.png", "notes"),
+        Some("enc/why?.png")
+    );
+}
+
 #[test]
 fn split_wikilink_body_reads_an_escaped_alias_pipe_as_syntax() {
     use super::paths::{split_wikilink_asset_body, split_wikilink_note_body};
@@ -1168,6 +1190,26 @@ fn a_note_path_that_is_not_utf8_is_left_out() {
     assert!(index.layers.layer_names().is_empty());
 }
 
+/// A Markdown link written `.MD` is a note link like one written `.md`
+/// (#675).
+#[test]
+fn a_markdown_link_ending_upper_case_md_counts() {
+    let dir = tempdir().expect("tempdir");
+    fs::write(dir.path().join("Upper.MD"), "# Upper\n").expect("note");
+    fs::write(
+        dir.path().join("Linker.md"),
+        "# Linker\n\n[up](Upper.MD) and [ref][r]\n\n[r]: Upper.Md#Top\n",
+    )
+    .expect("note");
+
+    let vault = VaultIndex::build(dir.path()).expect("build vault");
+
+    assert_eq!(outgoing_slugs(&vault, "linker"), vec!["upper".to_string()]);
+    let upper = vault.note_links("upper").expect("upper links");
+    assert_eq!(upper.backlinks.len(), 1);
+    assert_eq!(upper.backlinks[0].slug, "linker");
+}
+
 /// `.MD` was invisible to the index while the write layer called it a note
 /// (#247, #637).
 #[test]
@@ -1245,4 +1287,30 @@ fn extension_case_twins_keep_the_lower_case_note() {
     assert_eq!(note_file_name(dir.path(), "Twin"), "Twin.md");
     assert_eq!(note_file_name(dir.path(), "Solo"), "Solo.MD");
     assert_eq!(note_file_name(dir.path(), "Gone"), "Gone.md");
+}
+
+/// #1004: a backtick that nothing closes is text, and so is the link behind it.
+#[test]
+fn note_links_list_a_wikilink_behind_a_lone_backtick() {
+    let dir = tempdir().expect("temp dir");
+    for (name, content) in [
+        ("Target.md", "Target body"),
+        ("Other.md", "Other body"),
+        ("Lone.md", "A ` then [[Target]] here."),
+        ("Code.md", "A `code\n[[Target]] more` and [[Other]]"),
+    ] {
+        fs::write(dir.path().join(name), content).expect("write note");
+    }
+    let vault = VaultIndex::build(dir.path()).expect("build vault");
+
+    let outgoing = |slug: &str| {
+        let links = vault.note_links(slug).expect("links");
+        links
+            .outgoing
+            .into_iter()
+            .map(|link| link.slug)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outgoing("lone"), ["target"]);
+    assert_eq!(outgoing("code"), ["other"]);
 }

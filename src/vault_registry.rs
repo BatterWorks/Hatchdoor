@@ -297,6 +297,14 @@ impl VaultSource {
             } => None,
         }
     }
+
+    /// How this source uses Git, or `None` for a plain folder.
+    pub fn git_mode(&self) -> Option<VaultGitMode> {
+        match self {
+            Self::Local { .. } => None,
+            Self::ExistingGit { mode, .. } | Self::ManagedGit { mode, .. } => Some(*mode),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1570,7 +1578,7 @@ fn normalize_optional_branch(branch: Option<String>) -> Result<Option<String>, V
     Ok(branch)
 }
 
-fn same_source_identity(first: &VaultSource, second: &VaultSource) -> bool {
+pub(crate) fn same_source_identity(first: &VaultSource, second: &VaultSource) -> bool {
     match (first, second) {
         (VaultSource::Local { path: first }, VaultSource::Local { path: second }) => {
             first == second
@@ -2093,7 +2101,10 @@ fn path_relation(path: &Path, other: &Path) -> Option<VaultPathRelation> {
     }
 }
 
-fn paths_overlap(first: &Path, second: &Path) -> bool {
+/// Whether either folder equals or holds the other: the registry's overlap
+/// rule, which the runtime also applies to Vaults no longer registered whose
+/// old turn may still write (#745).
+pub(crate) fn paths_overlap(first: &Path, second: &Path) -> bool {
     path_relation(first, second).is_some()
 }
 
@@ -2166,7 +2177,7 @@ fn normalized_absolute_path(path: &Path) -> PathBuf {
     normalized
 }
 
-fn canonical_or_normalized(path: &Path) -> PathBuf {
+pub(crate) fn canonical_or_normalized(path: &Path) -> PathBuf {
     let normalized = normalized_absolute_path(path);
     let mut existing_ancestor = normalized.as_path();
     let mut missing_suffix = Vec::new();

@@ -158,7 +158,8 @@ It reports which user-facing surfaces the branch changed and which notes claim
 to document each one. The surfaces cover MCP tools, the HTTP API, settings,
 Git-backed Vaults, vault lifecycle, search and indexing, layers, attachments,
 Markdown, note mutations, security, startup, the Web UI, and
-deployment; the authoritative list is the table in the script. It exits
+deployment; the authoritative list is the table in the script. Changes to test
+files count toward no surface, so a branch that changes only tests passes. Otherwise it exits
 non-zero, because it cannot tell you whether a note still reads true; only
 reading it can.
 
@@ -270,6 +271,12 @@ When changing `just proto-new` or `just proto-serve`, run:
 node --test scripts/proto.test.mjs
 ```
 
+When changing a live-acceptance helper (`just mcp-call`, `just dev-note`, `just dev-wait`, `just dev-stop-backend`, `just dev-restart-backend`, `scripts/dev-browser.mjs`), the dev fixtures or their indexes (`scripts/dev-vaults.sh`, `scripts/dev-index.mjs`), `scripts/dev-clean.mjs`, or the `justfile` recipes that stop and start the dev server, run:
+
+```bash
+node --test scripts/dev-*.test.mjs scripts/mcp-call.test.mjs scripts/proto.test.mjs
+```
+
 ## Review standards
 
 [`CODING_STANDARDS.md`](CODING_STANDARDS.md) holds the rules a reviewer applies to a finished diff: the judgement calls no check can make. Anything a machine can enforce belongs in `just check` instead.
@@ -299,7 +306,9 @@ Do not open a public issue for a vulnerability. Follow the process in
 ## The local `vault/` directory
 
 `vault/` is the default vault path (`VAULT_PATH` defaults to `./vault`) and is
-gitignored — it is not committed. Hatchdoor neither creates nor fills it: create the folder yourself before pointing a Vault at it, and it stays as empty as you leave it.
+gitignored, so it is not committed. Hatchdoor neither creates nor fills it: create the folder yourself before pointing a Vault at it, and it stays as empty as you leave it.
+The backends `just dev-start` and `just prod-check` run use `.dev/vaults`
+instead, the dev fixture folder (see `AGENTS.md`).
 Everything else vault-shaped is gitignored too: `demo-vaults/` (read-only demo
 content — one folder per vault, e.g. `demo-vaults/para/`), `data/` (generated
-cache), and `.fastembed_cache/` (downloaded model weights).
+cache, and the dev server's settings), and `.fastembed_cache/` (downloaded model weights).

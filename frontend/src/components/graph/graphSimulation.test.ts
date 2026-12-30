@@ -10,6 +10,8 @@ import {
   createIslandSimulation,
   circleInView,
   fitIslandField,
+  fitNarrowGraph,
+  fitNarrowIslandField,
   hitTest,
   islandCaptionMetrics,
   islandCountLine,
@@ -17,6 +19,8 @@ import {
   LABEL_BUDGET,
   labelText,
   layoutLabels,
+  moveIslands,
+  narrowIslandColumns,
   nodeKey,
   nodeRadius,
   normalizeWheelDelta,
@@ -27,6 +31,7 @@ import {
   replaceSimulationGraph,
   settleSimulationSync,
   type SimNode,
+  type Transform,
 } from "./graphSimulation";
 
 function sequenceRandom(values: number[]): () => number {
@@ -398,6 +403,74 @@ describe("computeIslandCenters", () => {
   });
 });
 
+describe("computeIslandCenters with a set number of columns (#853)", () => {
+  it("packs the Vaults in that many columns, in the given order", () => {
+    const centers = computeIslandCenters([1, 1, 1, 1, 1], 2);
+    expect(centers[0].cy).toBe(centers[1].cy);
+    expect(centers[0].cx).toBeLessThan(centers[1].cx);
+    expect(centers[2].cx).toBe(centers[0].cx);
+    expect(centers[3].cx).toBe(centers[1].cx);
+    expect(centers[2].cy).toBeGreaterThan(centers[0].cy);
+    expect(centers[4].cy).toBeGreaterThan(centers[2].cy);
+  });
+
+  it("stacks them on one line at one column", () => {
+    const centers = computeIslandCenters([5, 1, 9], 1);
+    expect(centers.map((c) => c.cx)).toEqual([0, 0, 0]);
+    expect(centers[1].cy).toBeGreaterThan(centers[0].cy);
+    expect(centers[2].cy).toBeGreaterThan(centers[1].cy);
+  });
+});
+
+describe("narrowIslandColumns (#853)", () => {
+  const field = (counts: number[], captionPx = 80) =>
+    counts.map((nodeCount) => ({ nodeCount, captionWidth: () => captionPx }));
+
+  it("is one column for one Vault and two for several that fit side by side", () => {
+    expect(narrowIslandColumns(field([53]), 390, 600)).toBe(1);
+    expect(narrowIslandColumns(field([53, 58, 4, 0, 49]), 390, 600)).toBe(2);
+    expect(narrowIslandColumns(field([5, 5, 5, 5, 5, 5, 5, 5]), 390, 600)).toBe(
+      2,
+    );
+  });
+
+  it("is one column when two would be wider than the screen at the zoom floor", () => {
+    expect(narrowIslandColumns(field([400, 300]), 390, 600)).toBe(1);
+  });
+
+  it("is one column when the names of two Vaults would run into each other", () => {
+    expect(narrowIslandColumns(field([5, 5], 220), 390, 600)).toBe(1);
+  });
+});
+
+describe("moveIslands (#853)", () => {
+  it("carries each island to its new center with its layout intact", () => {
+    const { islands } = buildIslandGraphs(
+      [...VAULT_GRAPHS, ...VAULT_GRAPHS, VAULT_GRAPHS[0]],
+      { random: sequenceRandom([0.1, 0.9, 0.4]) },
+    );
+    const offsets = islands.map((island) =>
+      island.nodes.map((n) => [n.x - island.cx, n.y - island.cy]),
+    );
+
+    moveIslands(islands, 1);
+
+    const centers = computeIslandCenters(
+      islands.map((island) => island.nodeCount),
+      1,
+    );
+    islands.forEach((island, i) => {
+      expect({ cx: island.cx, cy: island.cy }).toEqual(centers[i]);
+      island.nodes.forEach((n, j) => {
+        expect(n.x - island.cx).toBeCloseTo(offsets[i][j][0]);
+        expect(n.y - island.cy).toBeCloseTo(offsets[i][j][1]);
+        expect(n.islandCx).toBe(island.cx);
+        expect(n.islandCy).toBe(island.cy);
+      });
+    });
+  });
+});
+
 describe("buildIslandGraphs", () => {
   it("builds one island per Vault, in the given order, with its own node count", () => {
     const { islands } = buildIslandGraphs(VAULT_GRAPHS, {
@@ -682,6 +755,95 @@ describe("layoutLabels (#337)", () => {
   });
 });
 
+describe("layoutLabels on a narrow screen (#853)", () => {
+  const node = (slug: string, x: number, y: number, title = slug): SimNode => ({
+    vault_id: VAULT_ID,
+    slug,
+    title,
+    primary_tag: null,
+    backlink_count: 9,
+    x,
+    y,
+  });
+  const layout = (
+    nodes: SimNode[],
+    more: Partial<Parameters<typeof layoutLabels>[0]> = {},
+  ) =>
+    layoutLabels({
+      nodes,
+      forced: [],
+      transform: { x: 0, y: 0, k: 1 },
+      hubMinBacklinks: 0,
+      measure: () => 100,
+      clearSpotsOnly: { width: 390, height: 600, avoid: [] },
+      ...more,
+    });
+
+  // A knot of notes so tight that no label finds a clear spot beside each.
+  const knot = Array.from({ length: 49 }, (_, i) =>
+    node(`n${i}`, 150 + (i % 7) * 14, 250 + Math.floor(i / 7) * 14),
+  );
+
+  it("leaves out the label of a hub with no clear spot, where a wide one draws it", () => {
+    const wide = layout(knot, { clearSpotsOnly: undefined });
+    expect(wide).toHaveLength(knot.length);
+
+    const narrow = layout(knot);
+    expect(narrow.length).toBeLessThan(knot.length);
+    for (const [i, a] of narrow.entries()) {
+      for (const b of narrow.slice(i + 1)) {
+        expect(
+          a.x < b.x + b.width &&
+            a.x + a.width > b.x &&
+            a.y < b.y + b.height &&
+            a.y + a.height > b.y,
+        ).toBe(false);
+      }
+    }
+  });
+
+  it("draws no label past the screen's edge", () => {
+    // Below and above are cut off at the left edge; right of the node is not.
+    const [label] = layout([node("a", 20, 300)]);
+    expect(label.x).toBeGreaterThan(20);
+    // No side fits a label wider than the screen.
+    expect(layout([node("a", 195, 300)], { measure: () => 400 })).toEqual([]);
+  });
+
+  it("keeps labels off the Vault names", () => {
+    const [free] = layout([node("a", 195, 300)]);
+    const [moved] = layout([node("a", 195, 300)], {
+      clearSpotsOnly: {
+        width: 390,
+        height: 600,
+        avoid: [{ x: free.x, y: free.y, width: 110, height: 18 }],
+      },
+    });
+    expect(moved.y).not.toBe(free.y);
+  });
+
+  it("labels the selected note wherever it is, inside the screen", () => {
+    const crowded = layout(knot, { forced: [knot[24]] });
+    expect(crowded[0].node).toBe(knot[24]);
+
+    // No clear side at all: over its neighbours, but not off the edge.
+    const corner = [
+      node("a", 6, 300),
+      node("b", 40, 300),
+      node("c", 40, 280),
+      node("d", 40, 320),
+    ];
+    const [label] = layout(corner, { forced: [corner[0]] });
+    expect(label.node).toBe(corner[0]);
+    expect(label.x).toBeGreaterThanOrEqual(0);
+
+    // The same at the bottom edge, where below the note is off the screen.
+    const low = corner.map((n) => ({ ...n, y: n.y + 290 }));
+    const [lifted] = layout(low, { forced: [low[0]] });
+    expect(lifted.y + lifted.height).toBeLessThanOrEqual(600);
+  });
+});
+
 describe("island captions (#337)", () => {
   it("keep their design size at 1x and above", () => {
     for (const k of [1, 4]) {
@@ -756,5 +918,76 @@ describe("fitIslandField (#337)", () => {
       900,
     );
     expect(t.k).toBe(0.9);
+  });
+});
+
+describe("fitNarrowIslandField (#853)", () => {
+  const WIDTH = 390;
+  const HEIGHT = 600;
+  const field = (counts: number[], captionPx = 80) => {
+    const centers = computeIslandCenters(counts, 2);
+    return counts.map((count, i) => ({
+      ...centers[i],
+      radius: islandRadiusEstimate(count),
+      captionWidth: () => captionPx,
+    }));
+  };
+  const top = (islands: ReturnType<typeof field>, t: Transform) =>
+    Math.min(...islands.map((i) => (i.cy - i.radius) * t.k + t.y)) -
+    islandCaptionMetrics(t.k).height;
+
+  it("frames every enclosure and caption inside the width", () => {
+    // The outer Vault's name is wider than its cluster.
+    const islands = field([53, 5, 4, 0, 49], 180);
+    const t = fitNarrowIslandField(islands, WIDTH, HEIGHT);
+    for (const island of islands) {
+      const half = Math.max(island.radius * t.k, 90);
+      expect(island.cx * t.k + t.x - half).toBeGreaterThanOrEqual(0);
+      expect(island.cx * t.k + t.x + half).toBeLessThanOrEqual(WIDTH);
+    }
+  });
+
+  it("centres a field that fits", () => {
+    const islands = field([5, 5]);
+    const t = fitNarrowIslandField(islands, WIDTH, HEIGHT);
+    const bottom = Math.max(
+      ...islands.map((i) => (i.cy + i.radius) * t.k + t.y),
+    );
+    expect(top(islands, t)).toBeCloseTo(HEIGHT - bottom);
+  });
+
+  it("starts a field too tall for the zoom floor at its top row", () => {
+    const islands = field([50, 50, 50, 50, 50, 50, 50, 50, 50, 50]);
+    const t = fitNarrowIslandField(islands, WIDTH, HEIGHT);
+    expect(t.k).toBe(ISLAND_FIT_MIN_SCALE);
+    expect(top(islands, t)).toBeGreaterThanOrEqual(0);
+    expect(top(islands, t)).toBeLessThan(40);
+  });
+
+  it("does not shrink the field for a name wider than the screen", () => {
+    const [plain] = field([5]);
+    const long = { ...plain, captionWidth: () => 900 };
+    expect(fitNarrowIslandField([long], WIDTH, HEIGHT).k).toBeGreaterThan(0.5);
+  });
+
+  it("never zooms a small field in past the landing scale", () => {
+    expect(fitNarrowIslandField(field([0]), WIDTH, HEIGHT).k).toBe(0.9);
+  });
+});
+
+describe("fitNarrowGraph (#853)", () => {
+  it("frames the whole graph, centred, within the zoom limits", () => {
+    const bounds = { minX: -500, minY: -300, maxX: 400, maxY: 500 };
+    const t = fitNarrowGraph(bounds, 390, 600);
+    expect(bounds.minX * t.k + t.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.maxX * t.k + t.x).toBeLessThanOrEqual(390);
+    expect(bounds.minY * t.k + t.y).toBeCloseTo(
+      600 - (bounds.maxY * t.k + t.y),
+    );
+
+    const small = { minX: -5, minY: -5, maxX: 5, maxY: 5 };
+    expect(fitNarrowGraph(small, 390, 600).k).toBe(0.9);
+    const huge = { minX: -9000, minY: -9000, maxX: 9000, maxY: 9000 };
+    expect(fitNarrowGraph(huge, 390, 600).k).toBe(ISLAND_FIT_MIN_SCALE);
   });
 });

@@ -92,7 +92,9 @@ async fn dispatch_tools_call(
     // had accepted months earlier (#191). Scanning and indexing fall through
     // to the Vault-scoped cores, which report a rebuilding Vault themselves
     // and accurately.
-    if state.startup.model_setup_pending() && !is_collection_management_tool(name) {
+    if let Some(hold) = state.startup.model_setup_hold()
+        && !is_collection_management_tool(name)
+    {
         return match name {
             "accept_gemma_terms" => select_model_tool(
                 state,
@@ -110,6 +112,12 @@ async fn dispatch_tools_call(
                     model: crate::model_setup::NOMIC_MODEL_ID,
                 },
             ),
+            // A name that is no tool of Hatchdoor's, in either write posture,
+            // is the same protocol error it is after setup. Setup is pending
+            // for a few seconds after every restart while the model loads,
+            // so the notice would otherwise send an agent that misspelt a
+            // tool to accept terms it may have accepted long ago (#733).
+            other if !is_hatchdoor_tool(other) => Err(unknown_tool(other)),
             // Logged because the client is the only party that used to learn
             // of this rejection: it produced no server-side record at all, so
             // a session full of them was invisible in the logs (#191).
@@ -119,9 +127,29 @@ async fn dispatch_tools_call(
                     setup_state = state.startup.status().state,
                     "MCP tool call rejected: first-run model setup is not complete"
                 );
-                Ok(tool_error(
-                    "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first.".to_string(),
-                ))
+                // A model already chosen is downloading or, after every
+                // restart, being checked and loaded: the caller only has to
+                // wait. Naming the terms tools there sent an agent to
+                // accept terms accepted long ago (#762). A setup that failed
+                // after a model was chosen is retried from the web app, which
+                // keeps that model; a terms tool would switch it (#775).
+                let notice = match hold {
+                    crate::startup::ModelSetupHold::Preparing
+                        if state.model_setup.external().is_some() =>
+                    {
+                        EXTERNAL_MODEL_PREPARING_NOTICE
+                    }
+                    crate::startup::ModelSetupHold::Preparing => MODEL_PREPARING_NOTICE,
+                    crate::startup::ModelSetupHold::Failed
+                        if state.model_setup.selected()
+                            != crate::model_setup::SelectedModel::TermsRequired =>
+                    {
+                        MODEL_SETUP_FAILED_NOTICE
+                    }
+                    crate::startup::ModelSetupHold::Choice
+                    | crate::startup::ModelSetupHold::Failed => MODEL_CHOICE_NOTICE,
+                };
+                Ok(tool_error(notice.to_string()))
             }
         };
     }
@@ -185,9 +213,7 @@ async fn dispatch_tools_call(
         | "retry_vault"
         | "publish_recovery_branch"
         | "refresh_vault" => Err(JsonRpcFailure::invalid_params(WRITE_DISABLED_MESSAGE)),
-        other => Err(JsonRpcFailure::invalid_params(format!(
-            "Unknown MCP tool: {other}"
-        ))),
+        other => Err(unknown_tool(other)),
     };
 
     // Tool-level failures (e.g. "note not found") are rendered as an isError
@@ -202,6 +228,23 @@ async fn dispatch_tools_call(
         other => other,
     }
 }
+
+/// A tool's answer while no search model is chosen, a failed setup included.
+const MODEL_CHOICE_NOTICE: &str = "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first.";
+
+/// A tool's answer while the chosen model downloads, or is checked and
+/// loaded after a restart. It names no terms tool: there is nothing to
+/// choose, only to wait for (#762).
+/// The same wait as [`MODEL_PREPARING_NOTICE`] for an external search model
+/// (ADR-56), whose server may stay away for any length of time.
+const EXTERNAL_MODEL_PREPARING_NOTICE: &str = "Hatchdoor is waiting for its external search model's server to answer. Retry this call later; get_model_setup_status says why it is waiting.";
+
+const MODEL_PREPARING_NOTICE: &str = "Hatchdoor's search model is downloading or loading. Retry this call in a moment: after a restart this takes a few seconds, a first download a few minutes. get_model_setup_status shows the progress.";
+
+/// A tool's answer after setup failed on an instance whose model is
+/// already chosen. It names no terms tool: accepting or declining the terms
+/// again would replace the saved choice and switch models (#775).
+const MODEL_SETUP_FAILED_NOTICE: &str = "Hatchdoor's search model setup failed. get_model_setup_status gives the reason. Ask the operator to fix it and press Retry setup in the Hatchdoor web app's search, which keeps the chosen model.";
 
 fn select_model_tool(
     state: AppState,
@@ -319,6 +362,12 @@ fn model_setup_status_result(state: &AppState) -> crate::mcp::results::ModelSetu
             model: crate::model_setup::NOMIC_MODEL_ID,
             notice: "Nomic is the fallback if you decline Gemma. It supports English only and still provides solid search, but Gemma performed better in Hatchdoor's tests, including English searches. Nomic uses about 1.3 GB of RAM while indexing; Gemma uses about 0.5 GB.".to_string(),
         },
+        external_search_model: state.model_setup.external_report().map(|report| {
+            crate::model_setup::ExternalSearchModelReport {
+                waiting_because: state.startup.connect_failure(),
+                ..report
+            }
+        }),
     }
 }
 
@@ -374,6 +423,23 @@ pub fn setup_tools_list() -> Vec<Value> {
     ])
 }
 
+/// Whether `name` is a tool Hatchdoor has in either write posture: every
+/// list the catalogue is built from, so a tool added there is known here.
+fn is_hatchdoor_tool(name: &str) -> bool {
+    let named = |tool: &Value| tool["name"] == name;
+    read::read_tools_list().iter().any(named)
+        || read::management_tools_list().iter().any(named)
+        || write::write_tools_list().iter().any(named)
+        || setup_tools_list().iter().any(named)
+        || named(&batch::batch_tool_schema())
+}
+
+/// The protocol error for a name Hatchdoor has no tool for, the same during
+/// model setup as after it (#733).
+fn unknown_tool(name: &str) -> JsonRpcFailure {
+    JsonRpcFailure::invalid_params(format!("Unknown MCP tool: {name}"))
+}
+
 /// Vault collection discovery/management tools mirror `handlers/vaults.rs`'s
 /// `/api/v1/vaults` surface, which stays reachable at zero enabled Vaults or a
 /// registry needing recovery. `config.write_enabled` still gates the
@@ -420,6 +486,18 @@ pub(super) fn transfer_link_signer<'a>(
         )
     })?;
     Ok((state.transfer_links.key(&state.runtime_config, token), base))
+}
+
+/// `batch`, with `before_item` called with each item's index just before the
+/// item runs, so a test can change a file between two items of one call.
+#[cfg(test)]
+pub(super) async fn batch_with_item_hook(
+    state: AppState,
+    arguments: Value,
+    config: &McpConfig,
+    before_item: &mut (dyn FnMut(usize) + Send),
+) -> Result<Value, JsonRpcFailure> {
+    batch::run_batch(state, arguments, config, before_item).await
 }
 
 pub(super) fn non_empty_argument(name: &str, value: String) -> Result<String, JsonRpcFailure> {
@@ -490,6 +568,7 @@ mod tests {
             model_setup_started: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             web_auth_enabled: false,
             demo_mode: false,
+            demo_analytics: None,
             runtime_config: crate::runtime_config::RuntimeConfig::for_tests(),
             startup: StartupTracker::terms_required(),
             transfer_links: Default::default(),

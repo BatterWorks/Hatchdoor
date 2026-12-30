@@ -15,6 +15,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Hatchdoor's own 401, marked as the server marks it (#812). */
+function hatchdoorRefusal(): Response {
+  return new Response("", {
+    status: 401,
+    headers: { "X-Hatchdoor-Auth": "required" },
+  });
+}
+
 describe("resolveHelpLink", () => {
   it("resolves a relative page link against the page it sits on", () => {
     expect(
@@ -125,7 +133,7 @@ describe("fetchHelpPage", () => {
   it("reads a private page from the app address, which needs no token on an instance without one", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("", { status: 401 }))
+      .mockResolvedValueOnce(hatchdoorRefusal())
       .mockResolvedValueOnce(new Response("# What's new", { status: 200 }));
 
     const result = await fetchHelpPage("whats-new");
@@ -141,7 +149,7 @@ describe("fetchHelpPage", () => {
     setToken("web-token");
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(new Response("", { status: 401 }))
+      .mockResolvedValueOnce(hatchdoorRefusal())
       .mockResolvedValueOnce(new Response("# What's new", { status: 200 }));
 
     await fetchHelpPage("whats-new");
@@ -156,8 +164,12 @@ describe("fetchHelpPage", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     for (const refusal of [401, 403]) {
       fetchMock
-        .mockResolvedValueOnce(new Response("", { status: 401 }))
-        .mockResolvedValueOnce(new Response("", { status: refusal }));
+        .mockResolvedValueOnce(hatchdoorRefusal())
+        .mockResolvedValueOnce(
+          refusal === 401
+            ? hatchdoorRefusal()
+            : new Response("", { status: refusal }),
+        );
       expect(await fetchHelpPage("whats-new")).toEqual({ kind: "private" });
     }
   });
@@ -167,12 +179,22 @@ describe("fetchHelpPage", () => {
     fetchMock.mockResolvedValueOnce(new Response("", { status: 404 }));
     expect(await fetchHelpPage("nope")).toEqual({ kind: "missing" });
     fetchMock
-      .mockResolvedValueOnce(new Response("", { status: 401 }))
-      .mockResolvedValueOnce(new Response("", { status: 401 }));
+      .mockResolvedValueOnce(hatchdoorRefusal())
+      .mockResolvedValueOnce(hatchdoorRefusal());
     expect(await fetchHelpPage("whats-new")).toEqual({ kind: "private" });
     fetchMock.mockResolvedValueOnce(new Response("", { status: 500 }));
     expect(await fetchHelpPage("index")).toEqual({ kind: "error" });
     fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+    expect(await fetchHelpPage("index")).toEqual({ kind: "error" });
+  });
+});
+
+describe("a sign-in proxy's refusal (#812)", () => {
+  it("is a failure to load, not a private page", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("", { status: 401 }),
+    );
+
     expect(await fetchHelpPage("index")).toEqual({ kind: "error" });
   });
 });

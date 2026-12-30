@@ -9,11 +9,12 @@
   overflow-x: hidden;
 }
 
-/* Two-col layout: body + TOC. The note column is the reading measure: 38rem
-   holds about 75 characters of the body serif at 1.18rem, and the title,
-   properties, tables and diagrams all keep to it so the page has one edge. */
+/* Two-col layout: body + TOC. The note column is the reading measure, and
+   the title, properties, tables and diagrams all keep to it so the page has
+   one edge. The Layout setting Note width picks the measure (#698): Default
+   unless it says otherwise. */
 .note-page-layout {
-  --note-measure: 38rem;
+  --note-measure: var(--note-measure-default);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 220px;
   gap: 1.4rem;
@@ -22,10 +23,24 @@
   margin: 0 auto;
 }
 
-/* Source and the conflict review are Markdown in a monospace face, and the
-   review sets two versions side by side: they keep the wide column. */
-.note-page-layout:has(.note-editor) {
+/* The conflict review sets two versions side by side and keeps the wide
+   column. Source alone used to take it too, and the title and the contents
+   list jumped 100px apart every time Source opened (#844, chosen
+   2026-12-23): it now stays on the reading column. */
+.note-page-layout:has(.note-editor-conflict) {
   --note-measure: 1120px;
+}
+
+/* Wide is a longer reading line; Source keeps its own wider column above. */
+.note-page-layout[data-note-width="wide"]:not(:has(.note-editor)) {
+  --note-measure: var(--note-measure-wide);
+}
+
+/* Full lifts the cap in every view, Source included: the column takes the
+   pane's width less its padding and the outline. Two attribute-qualified
+   classes outrank the narrow-screen rule in noteEnhancements.css. */
+.note-page-layout[data-note-width="full"] {
+  max-width: none;
 }
 
 /* Article wrapper */
@@ -82,8 +97,36 @@
 
 .note-editor-toolbar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.6rem;
+}
+
+/* On a phone Save stays in view under the text being typed: the row sat
+   below the fold of a long note (#844). */
+@media (max-width: 640px) {
+  .note-editor-toolbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    padding: 0.5rem 0;
+    background: var(--bg);
+  }
+}
+
+/* The Source editor's "Unsaved", at the row's left edge, away from the
+   buttons it describes so it never pushes them. */
+.note-editor-unsaved {
+  align-self: center;
+}
+
+/* Where the buttons sit at the row's right edge (no hint beside them), it
+   takes the left edge instead, so it still never pushes them. */
+@media (pointer: coarse) {
+  .note-editor-unsaved {
+    order: -1;
+    margin-right: auto;
+  }
 }
 
 .note-editor-error {
@@ -220,6 +263,51 @@
   -webkit-box-decoration-break: clone;
 }
 
+/* Obsidian's colour highlights (#577): `==🔴text==` takes one of the six
+   --highlight-<colour> surfaces, in the rendered views and, through
+   `live-editor-highlight-<colour>`, in the editor. The colour replaces the
+   plain tint rather than layering over it; the doubled class outweighs the
+   editor package's own rule for highlights in table cells. */
+.note-body mark.note-highlight-red,
+.live-editor .live-editor-highlight.live-editor-highlight-red {
+  background: var(--highlight-red);
+}
+.note-body mark.note-highlight-orange,
+.live-editor .live-editor-highlight.live-editor-highlight-orange {
+  background: var(--highlight-orange);
+}
+.note-body mark.note-highlight-yellow,
+.live-editor .live-editor-highlight.live-editor-highlight-yellow {
+  background: var(--highlight-yellow);
+}
+.note-body mark.note-highlight-green,
+.live-editor .live-editor-highlight.live-editor-highlight-green {
+  background: var(--highlight-green);
+}
+.note-body mark.note-highlight-blue,
+.live-editor .live-editor-highlight.live-editor-highlight-blue {
+  background: var(--highlight-blue);
+}
+.note-body mark.note-highlight-purple,
+.live-editor .live-editor-highlight.live-editor-highlight-purple {
+  background: var(--highlight-purple);
+}
+/* The editor's own highlight span sits inside or around the coloured one;
+   its translucent tint would mix into the colour, so it steps aside. */
+.live-editor .live-editor-highlight .cm-atomic-highlight,
+.live-editor .cm-atomic-highlight:has(> .live-editor-highlight) {
+  background: transparent;
+}
+/* In a table cell the emoji is wrapped instead of replaced, since the cell
+   is its own small editor: hidden at rest, shown while the caret is in the
+   cell. */
+.live-editor .live-editor-highlight-marker {
+  display: none;
+}
+.live-editor .cm-atomic-table-cell-source:focus .live-editor-highlight-marker {
+  display: inline;
+}
+
 .note-body code {
   font-family: var(--font-mono);
   font-size: 0.86em;
@@ -327,10 +415,62 @@
   color: var(--err-fg);
 }
 
+/* Embedded note (#699): another note's content drawn where `![[Note]]` sits.
+   The frame and its head row are the PDF preview's, so an embed reads as
+   something brought in from elsewhere, and the head names and links the
+   source note in the PDF title's type. The body keeps the note's own type. */
+.note-body .note-embed {
+  margin: 1.5rem 0;
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+}
+
+.note-embed-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.65rem 0.8rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper-2);
+  font-family: var(--font-display);
+  font-variation-settings:
+    "wdth" 92,
+    "wght" 600;
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.note-embed-eyebrow {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.note-body a.note-embed-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-embed-body {
+  padding: 0.25rem 0.9rem;
+}
+
+.note-body .note-embed-status {
+  font-family: var(--font-sans);
+  color: var(--muted);
+}
+
 @media (max-width: 920px) {
   .pdf-preview-toolbar,
-  .pdf-preview-controls {
+  .pdf-preview-controls,
+  .note-embed-head {
     padding: 0.5rem;
+  }
+
+  .note-embed-body {
+    padding-inline: 0.5rem;
   }
 
   .pdf-preview-controls {
@@ -348,6 +488,13 @@
     min-width: 0;
     white-space: nowrap;
   }
+}
+
+/* Divider: the thin rule the live editor draws (#972). */
+.note-body hr {
+  margin: 0.5em 0;
+  border: 0;
+  border-top: 1px solid var(--rule);
 }
 
 /* Lists */
@@ -377,6 +524,12 @@
    which puts the marker on top of the text (#547). */
 .note-body ul {
   --li-inset: 1.4rem;
+}
+
+/* The task box, 1.05em, and the 0.31em beside it, at the note's text size.
+   The editor's `readingLook.ts` counts with the same number. */
+.note-body {
+  --task-inset: calc(1.36 * 1.18rem);
 }
 
 /* D25a: a wrapped list item is addressed one source line at a time, so each
@@ -421,24 +574,86 @@
   background: var(--tertiary);
 }
 
-/* Task list items — suppress dash bullet, show checkbox instead */
+/* Task list items: the box stands where the dash would, with the text of a
+   wrapped item beside it and not under it. */
 .note-body ul > li.task-list-item {
-  padding-left: 0;
-  list-style: none;
+  --li-inset: var(--task-inset);
 }
 
 .note-body ul > li.task-list-item::before {
   display: none;
 }
 
-.note-body ul > li.task-list-item input[type="checkbox"] {
-  margin-right: 0.45rem;
-  accent-color: var(--hot);
-  width: 0.9em;
-  height: 0.9em;
-  vertical-align: middle;
-  position: relative;
-  top: -0.08em;
+/* One box for both views (#852, the maintainer's choice of 2026-12-23: the
+   editor's). In Reading it only shows the state, so it is not a control and
+   keeps the page's cursor. The tick is --paper on --hot, the one pair of
+   tokens that clears 3:1 in both themes. */
+.note-body li.task-list-item input[type="checkbox"],
+.live-editor .cm-atomic-task-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-content: center;
+  /* Every length below follows the note's text size, as the editor's do. */
+  font-size: 1.18rem;
+  width: 1.05em;
+  height: 1.05em;
+  margin: 0.14em 0.31em 0 0;
+  vertical-align: top;
+  text-indent: 0;
+  transform: none;
+  border: 1.5px solid var(--muted);
+  border-radius: 0.22em;
+  background: transparent;
+}
+
+.note-body li.task-list-item input[type="checkbox"]::after,
+.live-editor .cm-atomic-task-checkbox::after {
+  content: "";
+  width: 0.26em;
+  height: 0.5em;
+  border: solid var(--paper);
+  border-width: 0 0.12em 0.12em 0;
+  transform: rotate(45deg) translate(-0.03em, -0.04em);
+  opacity: 0;
+}
+
+.note-body li.task-list-item input[type="checkbox"]:checked,
+.live-editor .cm-atomic-task-checkbox:checked {
+  border-color: var(--hot);
+  background: var(--hot);
+}
+
+.note-body li.task-list-item input[type="checkbox"]:checked::after,
+.live-editor .cm-atomic-task-checkbox:checked::after {
+  opacity: 1;
+}
+
+/* Floated, so that the space Markdown leaves after the box takes no room. */
+.note-body li.task-list-item input[type="checkbox"] {
+  float: left;
+}
+
+.note-body ul > li.task-list-item > input[type="checkbox"],
+.note-body ul > li.task-list-item > p > input[type="checkbox"],
+.note-body ul > li.task-list-item > .task-done > input[type="checkbox"] {
+  margin-left: calc(-1 * var(--task-inset));
+}
+
+/* A line of the note's own text is taller than a list's. */
+.note-body li.task-list-item > p > input[type="checkbox"],
+.live-editor .live-editor-item-loose .cm-atomic-task-checkbox {
+  margin-top: 0.28em;
+}
+
+/* A done task's own words, and not those of the items under it. */
+.note-body .task-done,
+.note-body li.task-list-item > p:has(> input:checked),
+.live-editor .cm-line.live-editor-task-done {
+  color: var(--ink);
+  text-decoration: line-through;
+  text-decoration-color: var(--muted);
 }
 
 .note-body ol {
@@ -491,6 +706,18 @@
 .note-body ol ol ol > li::before {
   content: counter(olc, lower-roman) ".";
   color: var(--muted);
+}
+
+/* On a screen with one device pixel to a CSS pixel, a 1px dash on a row that
+   starts between two pixels is spread over both and turns grey, so the
+   dashes of one list came out orange and grey by turns (#844). Two pixels
+   always cover one whole row. Denser screens draw the 1px dash cleanly and
+   keep it. */
+@media (max-resolution: 1.4dppx) {
+  .note-body ul > li::before,
+  .note-body ol ul > li::before {
+    height: 2px;
+  }
 }
 
 /* ul items nested inside an ol must show a bullet, not the ol counter */
@@ -1043,6 +1270,45 @@
   flex: none;
 }
 
+/* On a phone the label, the save state and both buttons do not fit one line,
+   and the label broke mid-word (#844). The disclosure takes a line of its
+   own, a full-width thumb target, and the actions sit under it, so nothing
+   moves when the save state appears. */
+@media (max-width: 640px) {
+  .note-properties-head {
+    flex-wrap: wrap;
+    row-gap: 0.35rem;
+  }
+
+  .note-properties-head-title {
+    flex: 1 1 100%;
+  }
+
+  .note-properties-head-title:empty {
+    display: none;
+  }
+
+  .note-properties-toggle {
+    min-height: 2.75rem;
+  }
+
+  /* The actions come first, so the Properties line sits right above what
+     it opens; it used to open its list from under the view buttons. */
+  .note-properties-actions {
+    flex: 1 1 100%;
+    order: -1;
+  }
+
+  .note-properties-actions .note-inline-actions {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .note-properties-actions .save-state {
+    margin-right: auto;
+  }
+}
+
 /* The whole heading line is the toggle, so the hit area is the full width
    rather than a small button at the end of it. */
 .note-properties-toggle {
@@ -1060,6 +1326,7 @@
   font-size: 0.66rem;
   letter-spacing: 0.22em;
   text-transform: uppercase;
+  white-space: nowrap;
   color: var(--muted);
   transition: color var(--dur) var(--ease);
 }
@@ -1172,6 +1439,28 @@
   outline-offset: 1px;
 }
 
+/* On a touch screen a chip takes a thumb: taller, and with an unseen margin
+   that brings its tap area to 44px. The list's gap keeps one chip's area
+   off the next (#844). */
+@media (pointer: coarse) {
+  .tag-chip-list {
+    gap: 0.75rem 0.5rem;
+  }
+
+  .tag-chip {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-height: 2rem;
+  }
+
+  .tag-chip::after {
+    content: "";
+    position: absolute;
+    inset: -0.375rem 0;
+  }
+}
+
 /* ── Live editor ────────────────────────────────────────────────────────
    One CodeMirror over the whole note body (#540). The editor inherits the
    note's typography through the library's custom properties, mapped here
@@ -1202,6 +1491,27 @@
   --atomic-editor-search-bg: var(--highlight);
   --atomic-editor-search-bg-active: var(--highlight-active);
   --atomic-editor-radius: var(--radius-none);
+  /* Outside a code block these colour ordinary text: the library marks
+     `:word:` and the middle of `10:30:45` as a "character", and the code
+     inks are made for the dark code surface, so in the light theme that
+     text was drawn in the paper's own colour and vanished (#844). The code
+     inks come back inside a fenced block, below. */
+  --atomic-editor-hl-keyword: var(--ink);
+  --atomic-editor-hl-string: var(--ink);
+  --atomic-editor-hl-number: var(--ink);
+  --atomic-editor-hl-comment: var(--muted);
+  --atomic-editor-hl-type: var(--ink);
+  --atomic-editor-hl-function: var(--ink);
+  --atomic-editor-hl-property: var(--ink);
+  --atomic-editor-hl-regexp: var(--ink);
+  --atomic-editor-hl-escape: var(--ink);
+  --atomic-editor-hl-tag: var(--ink);
+  --atomic-editor-hl-variable: var(--ink);
+  --atomic-editor-hl-operator: var(--muted);
+  --atomic-editor-hl-invalid: var(--err-fg);
+}
+
+.live-editor .atomic-cm-editor .cm-atomic-fenced-code {
   --atomic-editor-hl-keyword: var(--code-ink);
   --atomic-editor-hl-string: var(--code-ink-soft);
   --atomic-editor-hl-number: var(--code-ink);
@@ -1214,7 +1524,19 @@
   --atomic-editor-hl-tag: var(--code-ink);
   --atomic-editor-hl-variable: var(--code-ink);
   --atomic-editor-hl-operator: var(--code-ink-soft);
-  --atomic-editor-hl-invalid: var(--err-fg);
+}
+
+/* Code reads as code wherever its block stands (#972). In a list or a quote
+   the highlighter gives the text the note's own ink, which in the light theme
+   is the colour of the slab, and a quote and a callout put their own ground
+   and slant on the line. The code takes the colour it has outside them. Code
+   written with four spaces has the same class, from `indentedCode.ts`. */
+.live-editor .atomic-cm-editor .cm-line.cm-atomic-fenced-code {
+  --atomic-editor-fg: var(--hot);
+  --atomic-editor-fg-muted: var(--hot);
+  background-color: var(--code-surface);
+  color: var(--hot);
+  font-style: normal;
 }
 
 /* The note pane scrolls, not the editor, so the editor grows with its text. */
@@ -1230,6 +1552,14 @@
 .live-editor .cm-content {
   caret-color: var(--hot);
   padding: 0 0 4rem;
+}
+/* The editor library pads its content 8px each side with a rule that outranks
+   the one above, so the text began 8px to the right of the title, the
+   Properties line and the Reading view's text, and wrapped 16px sooner. One
+   class more and the note keeps a single left edge in both views (#844). */
+.live-editor .live-editor-host .cm-content {
+  padding-left: 0;
+  padding-right: 0;
 }
 .live-editor .cm-activeLine {
   background: transparent;
@@ -1253,25 +1583,302 @@
   color: var(--ink);
 }
 
-/* Headings in the note's own faces, as the reading view draws them. */
+/* ── The editor draws the note as the reading view does (#852) ──
+   Type, colours and markers are here and repeat the `.note-body` rules above.
+   Spacing and indents depend on what stands next to what, so `readingLook.ts`
+   works them out, from the same margins, and sets them on each line. */
+
+/* The reading view breaks its lines where they are full. */
+.live-editor .live-editor-host .cm-content {
+  text-wrap: wrap;
+}
+
+/* The empty line between two blocks, as tall as the margin Reading has there.
+   Its caret keeps the text's height. */
+.live-editor .cm-line.live-editor-gap {
+  height: var(--gap);
+  line-height: var(--gap);
+}
+
+/* Headings in the note's own faces. The line that holds the caret shows its
+   letters as typed, so the typist sees the string being written. */
+.live-editor .cm-line:is(.cm-atomic-h1, .cm-atomic-h2, .cm-atomic-h3),
+.live-editor .cm-line:is(.cm-atomic-h4, .cm-atomic-h5, .cm-atomic-h6) {
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 1.45;
+}
 .live-editor .cm-line.cm-atomic-h1 {
   font-family: var(--font-display);
   font-variation-settings:
     "wdth" 88,
     "wght" 700;
+  font-size: 1.7rem;
+  text-transform: uppercase;
   letter-spacing: -0.012em;
 }
 .live-editor .cm-line.cm-atomic-h2 {
   font-family: var(--font-serif);
   font-style: italic;
   font-weight: 500;
+  font-size: 1.45rem;
+  line-height: 1.18;
+  letter-spacing: -0.012em;
 }
-.live-editor .cm-line.cm-atomic-h3,
-.live-editor .cm-line.cm-atomic-h4 {
+.live-editor .cm-line.cm-atomic-h3 {
   font-family: var(--font-display);
   font-variation-settings:
     "wdth" 92,
     "wght" 600;
+  font-weight: 700;
+  font-size: 0.95rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.live-editor .cm-line.cm-atomic-h4 {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 500;
+  font-size: 1.08rem;
+  letter-spacing: -0.01em;
+}
+.live-editor .cm-line.cm-atomic-h5 {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+.live-editor .cm-line.cm-atomic-h6 {
+  font-family: var(--font-display);
+  font-variation-settings:
+    "wdth" 96,
+    "wght" 500;
+  font-weight: 700;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  color: var(--tertiary);
+}
+.live-editor .cm-focused .cm-line.cm-activeLine {
+  text-transform: none;
+}
+/* CodeMirror stands an empty image, as tall as the text, beside what it hides.
+   From the top of the letters down it reaches under a heading's short line and
+   makes it taller. */
+.live-editor
+  .cm-line:is(.cm-atomic-h1, .cm-atomic-h2, .cm-atomic-h3)
+  .cm-widgetBuffer,
+.live-editor
+  .cm-line:is(.cm-atomic-h4, .cm-atomic-h5, .cm-atomic-h6)
+  .cm-widgetBuffer {
+  vertical-align: middle;
+}
+/* The library's highlighter makes every heading bold on a span of its own. */
+.live-editor
+  .cm-line:is(.cm-atomic-h1, .cm-atomic-h2, .cm-atomic-h3)
+  span:not(.cm-atomic-strong),
+.live-editor
+  .cm-line:is(.cm-atomic-h4, .cm-atomic-h5, .cm-atomic-h6)
+  span:not(.cm-atomic-strong) {
+  font-weight: inherit;
+}
+.live-editor .cm-atomic-strike,
+.live-editor .cm-atomic-strike * {
+  color: inherit;
+}
+.live-editor .cm-atomic-strong {
+  font-weight: 600;
+}
+.live-editor .cm-atomic-strong * {
+  font-weight: inherit;
+}
+
+/* A list item's lines, and any other line inside a list or a quote. The
+   library indents list lines inline, hence the `!important`. */
+.live-editor .cm-line.live-editor-inset {
+  padding-left: var(--inset) !important;
+  text-indent: 0 !important;
+}
+.live-editor .cm-line.live-editor-marked {
+  text-indent: calc(-1 * var(--marker)) !important;
+}
+.live-editor .cm-line.live-editor-item {
+  font-family: var(--font-sans);
+  font-size: 1.02rem;
+  line-height: 1.55;
+}
+
+/* The marker fills the room its item leaves for it. */
+.live-editor .cm-line.live-editor-marked .cm-atomic-list-marker {
+  text-indent: 0;
+}
+.live-editor .live-editor-marked .cm-atomic-bullet {
+  position: relative;
+  width: var(--marker);
+  margin: 0;
+  vertical-align: top;
+  font-family: var(--font-sans);
+  font-size: 1.02rem;
+  line-height: 1.55;
+  color: transparent;
+}
+.live-editor .live-editor-marked .cm-atomic-bullet::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.72em;
+  width: 0.7rem;
+  height: 1px;
+  background: var(--hot);
+}
+.live-editor .live-editor-dash-short .cm-atomic-bullet::before {
+  width: 0.42rem;
+  background: var(--muted);
+}
+/* Two pixels on a screen with one device pixel to a CSS pixel, for the reason
+   given at the reading view's own rule. */
+@media (max-resolution: 1.4dppx) {
+  .live-editor .live-editor-marked .cm-atomic-bullet::before {
+    height: 2px;
+  }
+}
+.live-editor .live-editor-dot .cm-atomic-bullet::before {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  top: 0.6em;
+  background: var(--tertiary);
+}
+
+.live-editor
+  .live-editor-marked:is(.live-editor-numbered, .live-editor-roman)
+  .cm-atomic-list-marker:not(.cm-atomic-task-checkbox) {
+  display: inline-flex;
+  justify-content: flex-end;
+  width: calc(var(--marker) - 0.5rem);
+  margin: 0 0.5rem 0 0;
+  vertical-align: top;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 600;
+  line-height: calc(1.02rem * 1.55);
+  color: var(--hot);
+}
+.live-editor .live-editor-marked.live-editor-roman .cm-atomic-list-marker {
+  color: var(--muted);
+}
+.live-editor .cm-line.live-editor-marked .cm-atomic-list-marker * {
+  color: inherit;
+}
+/* A number that Reading draws otherwise than it is written, such as the `a.`
+   of a nested list. The caret's line shows what is written. */
+.live-editor .live-editor-number .cm-atomic-list-marker::before {
+  content: var(--number);
+}
+.live-editor .live-editor-number .cm-atomic-list-marker > * {
+  display: none;
+}
+.live-editor
+  .cm-focused
+  .cm-activeLine
+  .live-editor-number
+  .cm-atomic-list-marker::before {
+  content: none;
+}
+.live-editor
+  .cm-focused
+  .cm-activeLine
+  .live-editor-number
+  .cm-atomic-list-marker
+  > * {
+  display: inline;
+}
+
+/* A quote. Its bars come from `readingLook.ts`, one for each quote the line
+   stands in. The highlighter gives quoted text the library's muted colour. */
+.live-editor .cm-line.live-editor-quote {
+  --atomic-editor-fg-muted: var(--ink);
+  border-left: 0;
+  font-style: italic;
+  color: var(--ink);
+}
+
+/* A divider: the caret's line shows its `---`, on the same height, which is
+   `RULE_SPARE_PX` more than Reading's in `readingLook.ts`. */
+.live-editor .cm-line.cm-atomic-hr {
+  height: 14px;
+  line-height: 14px;
+}
+
+/* Tables, in the reading view's frame. The empty lines around one hold the
+   space, so the frame can be the scrolling box itself. */
+.live-editor .cm-atomic-table {
+  padding: 0;
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+}
+.live-editor .cm-atomic-table table {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+.live-editor .cm-atomic-table th,
+.live-editor .cm-atomic-table td {
+  min-width: 0;
+  padding: 0.55rem 0.7rem 0.55rem 0;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.live-editor .cm-atomic-table th {
+  border-bottom-color: var(--rule-strong);
+  background: transparent;
+  font-weight: 600;
+}
+.live-editor .cm-atomic-table :is(th, td):first-child {
+  padding-left: 0.7rem;
+}
+.live-editor .cm-atomic-table tr:last-child td {
+  border-bottom: 0;
+}
+.live-editor .cm-atomic-table-cell-source {
+  white-space: pre;
+}
+
+/* A wikilink in a cell (`tableLinks.ts`): only its text shows, and all of it
+   while the cell is being typed in. */
+.live-editor .live-editor-cell-link-syntax {
+  display: none;
+}
+.live-editor .cm-atomic-table-cell-source:focus .live-editor-cell-link-syntax {
+  display: inline;
+}
+.live-editor .cm-atomic-table-cell-source:focus .live-editor-cell-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: text;
+}
+
+/* A picture in a cell (`tablePictures.ts`): its Markdown shows while the cell
+   is being typed in. The library hides a resting cell's whole source for a
+   picture, so one with text beside the picture is brought back. */
+.live-editor
+  .cm-atomic-table-cell-source:not(:focus)
+  .live-editor-cell-picture {
+  display: none;
+}
+.live-editor
+  .cm-atomic-table
+  :is(th, td)[data-has-image]:not(:focus-within)
+  .live-editor-cell-beside-picture {
+  position: static;
+  width: auto;
+  height: auto;
+  overflow: visible;
+  opacity: 1;
+  pointer-events: auto;
+  white-space: pre;
 }
 
 /* An image drawn under the line that embeds it. */
@@ -1321,8 +1928,13 @@
 /* Callouts (#544): the reading view's accent, by the same `.callout-<kind>`
    rules, on each line of the quote. The spine replaces the library's
    blockquote rail and the tint is the reading view's 12% mix. */
-.live-editor .cm-line.live-editor-callout {
+/* The fallback for a kind with no accent of its own. Set at no specificity:
+   on the rule below it outranked every `.callout-<kind>` rule, so each
+   callout drew in the same grey and a warning looked like a tip (#844). */
+:where(.live-editor-callout) {
   --callout-accent: var(--muted);
+}
+.live-editor .cm-line.live-editor-callout {
   border-left: 3px solid var(--callout-accent);
   background: color-mix(in oklab, var(--callout-accent) 12%, var(--paper));
   color: var(--ink-soft);
@@ -1361,6 +1973,33 @@
 .live-editor .search-hit {
   background: var(--highlight);
   color: var(--ink);
+}
+.live-editor .search-hit.active-hit {
+  background: var(--highlight-active);
+}
+/* The same in a table cell, painted over the text with no element of its own
+   (`tableSearchHits.ts`). */
+.live-editor ::highlight(table-search-hit) {
+  background-color: var(--highlight);
+  color: var(--ink);
+}
+.live-editor ::highlight(table-search-hit-active) {
+  background-color: var(--highlight-active);
+  color: var(--ink);
+}
+
+/* A text being composed at selections the browser cannot compose in
+   (`composeAside.ts`), over the main one until it goes into the note. */
+.live-editor .live-editor-composing {
+  position: relative;
+  height: 0;
+}
+.live-editor .live-editor-composing > span {
+  position: absolute;
+  z-index: 1;
+  background: var(--highlight-active);
+  color: var(--ink);
+  white-space: pre;
 }
 
 /* The floating toolbar over a selection (desktop only). Ink on paper
@@ -1403,6 +2042,14 @@
   background: var(--ink-soft);
 }
 
+/* A touch screen wider than a phone: the Properties line was 13px tall on a
+   tablet, since its thumb size was given to phone widths only (#844). */
+@media (pointer: coarse) {
+  .note-properties-toggle {
+    min-height: 2.75rem;
+  }
+}
+
 /* The `/` menu and `[[` completion, in the search dialog's idiom. */
 .live-editor .cm-tooltip.cm-tooltip-autocomplete {
   border: 1px solid var(--rule-strong);
@@ -1412,12 +2059,28 @@
   font-family: var(--font-sans);
   font-size: 0.9rem;
 }
-.live-editor .cm-tooltip-autocomplete ul li {
+/* Named through `.cm-editor` as well: the library's own rule for the list
+   and its rows is as specific as a shorter one here and came out on top, so
+   the rows stayed monospace with 1px of padding (#844). */
+.live-editor .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
+  font-family: var(--font-sans);
+  max-height: 16rem;
+}
+.live-editor .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
   padding: 0.35rem 0.7rem;
 }
-.live-editor .cm-tooltip-autocomplete ul li[aria-selected] {
+.live-editor
+  .cm-editor
+  .cm-tooltip.cm-tooltip-autocomplete
+  > ul
+  > li[aria-selected] {
   background: var(--hot-soft);
   color: var(--ink);
+}
+@media (pointer: coarse) {
+  .live-editor .cm-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
+    padding: 0.7rem 0.8rem;
+  }
 }
 .live-editor .cm-completionDetail {
   color: var(--muted);
@@ -1676,8 +2339,8 @@
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  min-width: 2.6rem;
-  height: 2.4rem;
+  min-width: 2.75rem;
+  height: 2.75rem;
   border: 0;
   background: transparent;
   color: var(--ink);
@@ -1701,10 +2364,75 @@
   font-weight: 600;
   letter-spacing: 0.04em;
 }
+/* Done stays at the bar's right edge while the tools scroll under it. At
+   390px it sat past the edge with Undo and Redo, so the way out of the
+   keyboard was hidden until the bar was dragged sideways (#844). */
+.live-editor-keyboard-bar .live-editor-keyboard-done {
+  position: sticky;
+  right: 0;
+  padding: 0 0.6rem;
+  background: var(--paper);
+  /* A soft edge the tools pass under, which says there are more of them to
+     the right; a hard line read as the end of the bar. */
+  box-shadow: -0.9rem 0 0.6rem -0.3rem var(--paper);
+  /* The look the rule above asks for, which the bar's own button rule
+     outranked: Done drew in the tools' ink at the size of their glyphs. */
+  color: var(--hot);
+  font-size: 0.95rem;
+}
 
 .note-inline-actions {
   display: inline-flex;
-  gap: 0.4rem;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+/* Editing, Reading and Source as one joined control: borders shared, the
+   view that is showing filled (the fill is in ui-common.css). */
+.note-view-switch {
+  display: inline-flex;
+}
+
+.note-view-switch .close-note + .close-note {
+  margin-left: -1px;
+}
+
+.note-view-switch .close-note:focus-visible,
+.note-view-switch .close-note[aria-pressed="true"] {
+  position: relative;
+  z-index: 1;
+}
+
+/* Reading alone shows the hint. It must not make the row taller, or the note
+   moves when the view changes (#852). */
+.note-view-switch .shortcut-hint {
+  margin-block: -0.25rem;
+}
+
+/* A phone's stand-in for the top bar's breadcrumb, in the same type. */
+.note-page-place {
+  margin: 0 0 0.45rem;
+  font-family: var(--font-display);
+  font-variation-settings:
+    "wdth" 96,
+    "wght" 400;
+  font-size: 0.85rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.note-page-place-sep {
+  color: var(--tertiary);
+  margin: 0 0.35rem;
+}
+
+.note-page-place-here {
+  color: var(--ink);
+  font-variation-settings:
+    "wdth" 96,
+    "wght" 500;
 }
 
 .note-inline-actions .close-note {
@@ -1755,4 +2483,62 @@
 
 .note-property-edit:hover {
   color: var(--hot);
+}
+
+/* The prompt in an empty note, in the muted ink of every other hint. */
+.live-editor .cm-placeholder {
+  color: var(--muted);
+}
+
+/* Links as the Reading view draws them: the note's ink over an accent
+   underline. As accent-coloured text they measured 2.94:1 on the light page,
+   and the same note showed its links two ways (#844, chosen 2026-12-23). */
+.live-editor .cm-atomic-link,
+.live-editor .cm-atomic-wiki-link,
+.live-editor .cm-atomic-link:hover,
+.live-editor .cm-atomic-wiki-link:hover {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--hot);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
+
+/* The arrow that opens a Markdown link to a note. The library's icon is for
+   addresses outside the Vault; this one is Material Symbols Sharp's
+   `arrow_forward`, in the link's own ink. */
+.live-editor .live-editor-note-link .cm-atomic-link::after,
+.live-editor .live-editor-note-link .cm-atomic-link-icon {
+  background-color: var(--ink);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M647-440H160v-80h487L423-744l57-56 320 320-320 320-57-56 224-224Z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M647-440H160v-80h487L423-744l57-56 320 320-320 320-57-56 224-224Z'/%3E%3C/svg%3E");
+}
+
+/* The editor opens neither a file nor a heading, so these have no arrow. */
+.live-editor .live-editor-inert-link .cm-atomic-link::after,
+.live-editor .live-editor-inert-link .cm-atomic-link-icon {
+  display: none;
+}
+
+.live-editor .cm-atomic-wiki-link-missing,
+.live-editor .cm-atomic-wiki-link-unresolved,
+.live-editor .live-editor-missing-link .cm-atomic-link,
+.live-editor .live-editor-missing-link .cm-atomic-wiki-link,
+.live-editor .cm-atomic-wiki-link-missing:hover,
+.live-editor .cm-atomic-wiki-link-unresolved:hover {
+  color: var(--err-fg);
+  text-decoration-style: dashed;
+  text-decoration-color: currentColor;
+  text-decoration-thickness: 1px;
+}
+
+/* The highlighter colours a Markdown link's text in a span of its own, inside
+   the link. */
+.live-editor .cm-atomic-link * {
+  color: inherit;
+}
+
+.live-editor .live-editor-missing-link .cm-atomic-link::after,
+.live-editor .live-editor-missing-link .cm-atomic-link-icon {
+  background-color: var(--err-fg);
 }

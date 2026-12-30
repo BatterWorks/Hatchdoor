@@ -60,17 +60,34 @@ fn channel_word(release: bool) -> &'static str {
     if release { "stable" } else { "dev" }
 }
 
-/// How this build was packaged, for the usage report (ADR-45): `docker` or
-/// `podman` when the image build passed that word as the `HATCHDOOR_IMAGE`
-/// build argument, and `source` for every other build.
-pub fn build_image() -> &'static str {
-    image_word(option_env!("HATCHDOOR_IMAGE"))
+/// Podman creates this file in every container it runs; Docker never does.
+/// Another engine that creates it reports `podman` too, a blind spot ADR-45
+/// accepts.
+const PODMAN_MARKER: &str = "/run/.containerenv";
+
+/// How this install runs, for the usage report (ADR-45). One published image
+/// serves both engines (#705), so the engine is read at run time: `podman`
+/// when Podman's marker file exists, `docker` otherwise. Only a build given
+/// `HATCHDOOR_IMAGE=published` is the published image; every other build
+/// reports `source`.
+pub fn install_image() -> &'static str {
+    image_word(option_env!("HATCHDOOR_IMAGE"), || {
+        std::path::Path::new(PODMAN_MARKER).exists()
+    })
 }
 
-fn image_word(build_argument: Option<&str>) -> &'static str {
+/// `published` marks the published image. `docker` and `podman`, the values
+/// from when each engine had its own build, still do, so a release script
+/// that has not caught up does not report `source`.
+fn image_word(build_argument: Option<&str>, podman_marker: impl FnOnce() -> bool) -> &'static str {
     match build_argument.map(str::trim) {
-        Some("docker") => "docker",
-        Some("podman") => "podman",
+        Some("published" | "docker" | "podman") => {
+            if podman_marker() {
+                "podman"
+            } else {
+                "docker"
+            }
+        }
         _ => "source",
     }
 }
@@ -91,6 +108,9 @@ pub(crate) fn legacy_vault_environment_key_kind(
         "HATCHDOOR_EXCLUDE" => Some(LegacyVaultEnvironmentKeyKind::Migrated),
         "HATCHDOOR_GIT_DEBOUNCE_SECONDS" => Some(LegacyVaultEnvironmentKeyKind::Retired),
         "HATCHDOOR_VAULT_SOURCE" => Some(LegacyVaultEnvironmentKeyKind::RemovedStartupSource),
+        // Still live: they sign the commits of every Vault without its own
+        // `commit_identity` (#687).
+        "HATCHDOOR_GIT_AUTHOR_NAME" | "HATCHDOOR_GIT_AUTHOR_EMAIL" => None,
         _ if key.starts_with("HATCHDOOR_VAULT_GIT_") => {
             Some(LegacyVaultEnvironmentKeyKind::RemovedStartupSource)
         }
@@ -125,12 +145,21 @@ pub struct AppConfig {
     /// Public demo mode: allows unauthenticated public browsing while disabling
     /// every app-level write surface.
     pub demo_mode: bool,
+    /// What a demo counts its visits with (ADR-55): nothing, an Umami script,
+    /// or two settings Hatchdoor could not use, logged once at startup. Read
+    /// only in demo mode.
+    pub demo_analytics: Result<Option<DemoAnalytics>, String>,
     /// Folder prefix (with trailing slash) treated as archived in resolve results.
     pub archive_prefix: String,
     /// Whether demoted-layer vectors are embedded (`HATCHDOOR_EMBED_LAYERS`,
     /// default true). Surfaced here only for the effective-config startup log;
     /// the cache reads the same env var when it persists the value.
     pub embed_layers: bool,
+    /// The external search model the operator named (ADR-56), or `None` for
+    /// a built-in one. Settings that cannot be used refuse the start.
+    pub external_search_model: Option<crate::embed::ExternalSearchModel>,
+    /// Settings that were set but ignored, logged once at startup.
+    pub external_search_model_warnings: Vec<String>,
 }
 
 impl AppConfig {
@@ -157,7 +186,21 @@ impl AppConfig {
         let demo_mode = env::var("HATCHDOOR_DEMO_MODE")
             .map(|value| crate::runtime_config::is_truthy(&value))
             .unwrap_or(false);
+        // ADR-55: outside demo mode the two settings are never read.
+        let demo_analytics = if demo_mode {
+            DemoAnalytics::from_settings(
+                true,
+                env::var(DEMO_UMAMI_SCRIPT).ok().as_deref(),
+                env::var(DEMO_UMAMI_WEBSITE_ID).ok().as_deref(),
+            )
+        } else {
+            Ok(None)
+        };
         let port = parse_port(&port_raw)?;
+        let ExternalSearchModelSettings {
+            model: external_search_model,
+            warnings: external_search_model_warnings,
+        } = external_search_model_from_settings(|key| env::var(key).ok())?;
 
         Ok(Self {
             vault_source,
@@ -166,8 +209,11 @@ impl AppConfig {
             port,
             web_bearer_token,
             demo_mode,
+            demo_analytics,
             archive_prefix: "90-archive/".to_string(),
             embed_layers: true,
+            external_search_model,
+            external_search_model_warnings,
         })
     }
 
@@ -190,6 +236,211 @@ impl AppConfig {
     pub fn socket_addr(&self) -> Result<SocketAddr, String> {
         socket_addr_for_host(&self.host, self.port)
     }
+}
+
+pub const SEARCH_MODEL_URL: &str = "HATCHDOOR_SEARCH_MODEL_URL";
+pub const SEARCH_MODEL_NAME: &str = "HATCHDOOR_SEARCH_MODEL_NAME";
+pub const SEARCH_MODEL_API_KEY: &str = "HATCHDOOR_SEARCH_MODEL_API_KEY";
+pub const SEARCH_MODEL_QUERY_PREFIX: &str = "HATCHDOOR_SEARCH_MODEL_QUERY_PREFIX";
+pub const SEARCH_MODEL_DOCUMENT_PREFIX: &str = "HATCHDOOR_SEARCH_MODEL_DOCUMENT_PREFIX";
+
+/// What the five external search model settings resolve to (ADR-56).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ExternalSearchModelSettings {
+    pub model: Option<crate::embed::ExternalSearchModel>,
+    /// One sentence per setting that was set but is ignored.
+    pub warnings: Vec<String>,
+}
+
+/// Read the external search model from its five settings, through `lookup`
+/// (the environment in production). With no URL and no name nothing
+/// changes: a built-in model runs. An error refuses the start and names the
+/// settings involved, never a value.
+pub fn external_search_model_from_settings(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<ExternalSearchModelSettings, String> {
+    let trimmed = |key: &str| {
+        lookup(key)
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    // A prefix is the operator's exact text: its trailing space matters.
+    let prefix = |key: &str| lookup(key).filter(|value| !value.is_empty());
+    let url = trimmed(SEARCH_MODEL_URL);
+    let name = trimmed(SEARCH_MODEL_NAME);
+    let api_key = trimmed(SEARCH_MODEL_API_KEY);
+    let query_prefix = prefix(SEARCH_MODEL_QUERY_PREFIX);
+    let document_prefix = prefix(SEARCH_MODEL_DOCUMENT_PREFIX);
+
+    let (url, name) = match (url, name) {
+        (None, None) => {
+            let warnings = [
+                (SEARCH_MODEL_API_KEY, api_key.is_some()),
+                (SEARCH_MODEL_QUERY_PREFIX, query_prefix.is_some()),
+                (SEARCH_MODEL_DOCUMENT_PREFIX, document_prefix.is_some()),
+            ]
+            .into_iter()
+            .filter(|(_, set)| *set)
+            .map(|(key, _)| {
+                format!(
+                    "{key} is set but {SEARCH_MODEL_URL} is not, so it is ignored and the built-in search model runs."
+                )
+            })
+            .collect();
+            return Ok(ExternalSearchModelSettings {
+                model: None,
+                warnings,
+            });
+        }
+        (Some(_), None) => {
+            return Err(format!(
+                "{SEARCH_MODEL_URL} is set but {SEARCH_MODEL_NAME} is not. Set both to use an external search model, or neither for the built-in one."
+            ));
+        }
+        (None, Some(_)) => {
+            return Err(format!(
+                "{SEARCH_MODEL_NAME} is set but {SEARCH_MODEL_URL} is not. Set both to use an external search model, or neither for the built-in one."
+            ));
+        }
+        (Some(url), Some(name)) => (url, name),
+    };
+    let not_an_address = || {
+        format!(
+            "{SEARCH_MODEL_URL} must be an http:// or https:// address without a query or fragment, such as http://localhost:11434/v1."
+        )
+    };
+    let uri: axum::http::Uri = url.parse().map_err(|_| not_an_address())?;
+    let scheme_ok = uri.scheme_str().is_some_and(|scheme| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    });
+    // Hatchdoor appends `/embeddings` to the address, which a query or a
+    // fragment would swallow.
+    let plain = uri.query().is_none() && !url.contains('#');
+    let Some(authority) = uri.authority().filter(|_| scheme_ok && plain) else {
+        return Err(not_an_address());
+    };
+    if authority.as_str().contains('@') {
+        return Err(format!(
+            "{SEARCH_MODEL_URL} must not carry a user name or password. Put a key in {SEARCH_MODEL_API_KEY} instead."
+        ));
+    }
+    Ok(ExternalSearchModelSettings {
+        model: Some(crate::embed::ExternalSearchModel::new(
+            &url,
+            &name,
+            api_key.as_deref(),
+            query_prefix.as_deref().unwrap_or(""),
+            document_prefix.as_deref().unwrap_or(""),
+        )),
+        warnings: Vec::new(),
+    })
+}
+
+pub const DEMO_UMAMI_SCRIPT: &str = "HATCHDOOR_DEMO_UMAMI_SCRIPT";
+pub const DEMO_UMAMI_WEBSITE_ID: &str = "HATCHDOOR_DEMO_UMAMI_WEBSITE_ID";
+
+/// The Umami script a demo counts its visits with (ADR-55). Only a demo reads
+/// the two settings, so an instance that is none loads nothing, whatever is
+/// set.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DemoAnalytics {
+    pub script: String,
+    pub website_id: String,
+}
+
+impl DemoAnalytics {
+    /// The demo's counter from its two settings. `Ok(None)` outside demo mode
+    /// or with neither set; an error, naming the setting but never its value,
+    /// when only one is set or one does not validate. The caller logs it once
+    /// and counts nothing.
+    pub fn from_settings(
+        demo_mode: bool,
+        script: Option<&str>,
+        website_id: Option<&str>,
+    ) -> Result<Option<Self>, String> {
+        if !demo_mode {
+            return Ok(None);
+        }
+        let script = script.map(str::trim).filter(|value| !value.is_empty());
+        let website_id = website_id.map(str::trim).filter(|value| !value.is_empty());
+        let (script, website_id) = match (script, website_id) {
+            (None, None) => return Ok(None),
+            (Some(_), None) => {
+                return Err(format!(
+                    "{DEMO_UMAMI_SCRIPT} is set but {DEMO_UMAMI_WEBSITE_ID} is not: the demo counts no visits until both are set."
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(format!(
+                    "{DEMO_UMAMI_WEBSITE_ID} is set but {DEMO_UMAMI_SCRIPT} is not: the demo counts no visits until both are set."
+                ));
+            }
+            (Some(script), Some(website_id)) => (script, website_id),
+        };
+        if !is_plain_script_address(script) {
+            return Err(format!(
+                "{DEMO_UMAMI_SCRIPT} must be an http:// or https:// address with a host name or IPv4 address and a plain path, without a query or fragment: the demo counts no visits."
+            ));
+        }
+        if !is_uuid(website_id) {
+            return Err(format!(
+                "{DEMO_UMAMI_WEBSITE_ID} must be the website ID Umami shows, a UUID such as 00000000-0000-0000-0000-000000000000: the demo counts no visits."
+            ));
+        }
+        Ok(Some(Self {
+            script: script.to_string(),
+            website_id: website_id.to_string(),
+        }))
+    }
+}
+
+/// An `http(s)` address made only of characters that cannot widen a policy or
+/// leave an attribute: a host name or IPv4 address, an optional port, and a
+/// path of letters, digits and `/._~-`. No user info, query or fragment.
+fn is_plain_script_address(raw: &str) -> bool {
+    // A scheme is case-insensitive, so `HTTPS://` is the same address.
+    let lower = raw
+        .get(..8)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let rest = if lower == "https://" {
+        &raw[8..]
+    } else if lower.starts_with("http://") {
+        &raw[7..]
+    } else {
+        return false;
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => rest.split_at(index),
+        None => (rest, ""),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    let host_ok = !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    let port_ok = port.is_none_or(|port| {
+        !port.is_empty() && port.len() <= 5 && port.chars().all(|c| c.is_ascii_digit())
+    });
+    let path_ok = path
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '~' | '-'));
+    host_ok && port_ok && path_ok
+}
+
+fn is_uuid(raw: &str) -> bool {
+    let groups: Vec<&str> = raw.split('-').collect();
+    groups.len() == 5
+        && groups
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(group, len)| group.len() == len && group.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// Convert the supported `HOST` forms to a socket address without DNS lookup.
@@ -365,15 +616,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_build_reports_docker_or_podman_only_when_told_and_source_otherwise() {
-        assert_eq!(image_word(Some("docker")), "docker");
-        assert_eq!(image_word(Some(" podman ")), "podman");
-        assert_eq!(image_word(Some("")), "source");
-        assert_eq!(
-            image_word(Some("my-own-registry.example/hatchdoor")),
-            "source"
-        );
-        assert_eq!(image_word(None), "source");
+    fn a_published_image_names_the_engine_it_runs_under() {
+        assert_eq!(image_word(Some("published"), || true), "podman");
+        assert_eq!(image_word(Some("published"), || false), "docker");
+        assert_eq!(image_word(Some(" published "), || true), "podman");
+    }
+
+    #[test]
+    fn an_old_engine_build_argument_still_marks_a_published_image() {
+        // A release script that still passes `docker` or `podman` (#705).
+        assert_eq!(image_word(Some("docker"), || true), "podman");
+        assert_eq!(image_word(Some("docker"), || false), "docker");
+        assert_eq!(image_word(Some("podman"), || false), "docker");
+        assert_eq!(image_word(Some("podman"), || true), "podman");
+    }
+
+    #[test]
+    fn a_build_without_the_published_image_argument_reports_source_whatever_the_markers_say() {
+        for marker in [true, false] {
+            assert_eq!(image_word(None, || marker), "source");
+            assert_eq!(image_word(Some(""), || marker), "source");
+            assert_eq!(
+                image_word(Some("my-own-registry.example/hatchdoor"), || marker),
+                "source"
+            );
+        }
     }
 
     #[test]
@@ -484,8 +751,11 @@ mod tests {
                 port: 42824,
                 web_bearer_token: None,
                 demo_mode: true,
+                demo_analytics: Ok(None),
                 archive_prefix: "90-archive/".to_string(),
                 embed_layers: true,
+                external_search_model: None,
+                external_search_model_warnings: Vec::new(),
             };
 
             assert_eq!(cfg.socket_addr().expect(host).to_string(), expected);
@@ -532,5 +802,276 @@ mod tests {
             keys,
             vec!["HATCHDOOR_VAULT_SOURCE", "HATCHDOOR_VAULT_GIT_URL"]
         );
+    }
+
+    const SCRIPT: &str = "https://counter.example.com/script.js";
+    const WEBSITE_ID: &str = "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b";
+
+    #[test]
+    fn a_demo_given_both_settings_counts_with_them() {
+        let analytics = DemoAnalytics::from_settings(true, Some(SCRIPT), Some(WEBSITE_ID));
+        assert_eq!(
+            analytics,
+            Ok(Some(DemoAnalytics {
+                script: SCRIPT.to_string(),
+                website_id: WEBSITE_ID.to_string(),
+            }))
+        );
+    }
+
+    #[test]
+    fn outside_demo_mode_the_settings_are_ignored_whatever_they_hold() {
+        for (script, id) in [
+            (Some(SCRIPT), Some(WEBSITE_ID)),
+            (Some("not an address"), None),
+            (None, Some("nope")),
+        ] {
+            assert_eq!(DemoAnalytics::from_settings(false, script, id), Ok(None));
+        }
+    }
+
+    #[test]
+    fn a_demo_with_neither_setting_counts_nothing_and_says_nothing() {
+        assert_eq!(DemoAnalytics::from_settings(true, None, None), Ok(None));
+        assert_eq!(
+            DemoAnalytics::from_settings(true, Some("  "), Some("")),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn a_demo_with_one_setting_counts_nothing_and_names_the_missing_one() {
+        let missing_id = DemoAnalytics::from_settings(true, Some(SCRIPT), None).unwrap_err();
+        assert!(
+            missing_id.contains("HATCHDOOR_DEMO_UMAMI_WEBSITE_ID"),
+            "{missing_id}"
+        );
+        let missing_script =
+            DemoAnalytics::from_settings(true, None, Some(WEBSITE_ID)).unwrap_err();
+        assert!(
+            missing_script.contains("HATCHDOOR_DEMO_UMAMI_SCRIPT"),
+            "{missing_script}"
+        );
+    }
+
+    #[test]
+    fn a_script_address_that_could_widen_a_policy_is_refused_without_echoing_it() {
+        for script in [
+            "https://*.example.com/script.js",
+            "javascript:alert(1)",
+            "https://counter.example.com/script.js; script-src *",
+            "https://counter.example.com/s'cript.js",
+            "https://counter.example.com/script.js?x=1",
+            "https://counter.example.com/script.js#top",
+            "ftp://counter.example.com/script.js",
+            "//counter.example.com/script.js",
+            "https://user@counter.example.com/script.js",
+            "https://[::1]/script.js",
+            "https:///script.js",
+        ] {
+            let error = DemoAnalytics::from_settings(true, Some(script), Some(WEBSITE_ID))
+                .expect_err(script);
+            assert!(error.contains("HATCHDOOR_DEMO_UMAMI_SCRIPT"), "{error}");
+            assert!(
+                !error.contains(script),
+                "the warning echoed {script}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_addresses_with_a_port_or_an_ipv4_host_are_accepted() {
+        for script in [
+            "http://127.0.0.1:3000/script.js",
+            "https://counter.example.com:8443/umami/script.js",
+            "https://counter-1.example.com/s.js",
+            "HTTPS://counter.example.com/script.js",
+            "Http://127.0.0.1/s.js",
+        ] {
+            assert!(
+                DemoAnalytics::from_settings(true, Some(script), Some(WEBSITE_ID))
+                    .is_ok_and(|analytics| analytics.is_some()),
+                "{script}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_website_id_that_is_not_a_uuid_is_refused_without_echoing_it() {
+        for id in [
+            "abc",
+            "0b6f6f4e1c2d4e5f8a9b0c1d2e3f4a5b",
+            "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5g",
+            "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b\"",
+        ] {
+            let error = DemoAnalytics::from_settings(true, Some(SCRIPT), Some(id)).expect_err(id);
+            assert!(error.contains("HATCHDOOR_DEMO_UMAMI_WEBSITE_ID"), "{error}");
+            assert!(!error.contains(id), "the warning echoed {id}: {error}");
+        }
+    }
+
+    #[test]
+    fn surrounding_spaces_are_trimmed() {
+        let analytics = DemoAnalytics::from_settings(
+            true,
+            Some(&format!("  {SCRIPT} ")),
+            Some(&format!(" {WEBSITE_ID}\n")),
+        );
+        assert_eq!(
+            analytics,
+            Ok(Some(DemoAnalytics {
+                script: SCRIPT.to_string(),
+                website_id: WEBSITE_ID.to_string(),
+            }))
+        );
+    }
+
+    fn search_model_settings(
+        pairs: &[(&str, &str)],
+    ) -> Result<ExternalSearchModelSettings, String> {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        external_search_model_from_settings(move |key| {
+            pairs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        })
+    }
+
+    const KEY: &str = "sk-do-not-print";
+
+    #[test]
+    fn no_search_model_settings_keep_the_built_in_model() {
+        assert_eq!(
+            search_model_settings(&[]),
+            Ok(ExternalSearchModelSettings::default())
+        );
+        assert_eq!(
+            search_model_settings(&[(SEARCH_MODEL_URL, "  "), (SEARCH_MODEL_NAME, "")]),
+            Ok(ExternalSearchModelSettings::default())
+        );
+    }
+
+    #[test]
+    fn url_and_name_name_an_external_search_model() {
+        let settings = search_model_settings(&[
+            (SEARCH_MODEL_URL, " http://localhost:11434/v1/ "),
+            (SEARCH_MODEL_NAME, "nomic-embed-text"),
+            (SEARCH_MODEL_API_KEY, KEY),
+            (SEARCH_MODEL_QUERY_PREFIX, "search_query: "),
+            (SEARCH_MODEL_DOCUMENT_PREFIX, "search_document: "),
+        ])
+        .expect("valid");
+        assert_eq!(settings.warnings, Vec::<String>::new());
+        assert_eq!(
+            settings.model,
+            Some(crate::embed::ExternalSearchModel::new(
+                "http://localhost:11434/v1",
+                "nomic-embed-text",
+                Some(KEY),
+                "search_query: ",
+                "search_document: ",
+            ))
+        );
+        let https = search_model_settings(&[
+            (SEARCH_MODEL_URL, "HTTPS://api.example.com/v1"),
+            (SEARCH_MODEL_NAME, "m"),
+        ])
+        .expect("valid");
+        assert!(https.model.is_some());
+    }
+
+    #[test]
+    fn unusable_search_model_settings_refuse_the_start_naming_the_settings() {
+        type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+        let cases: [Case; 8] = [
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://localhost:1/v1"),
+                    (SEARCH_MODEL_API_KEY, KEY),
+                ],
+                &[SEARCH_MODEL_URL, SEARCH_MODEL_NAME],
+            ),
+            (
+                &[(SEARCH_MODEL_NAME, "m"), (SEARCH_MODEL_API_KEY, KEY)],
+                &[SEARCH_MODEL_URL, SEARCH_MODEL_NAME],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "ftp://host/v1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                    (SEARCH_MODEL_API_KEY, KEY),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "localhost:8000/v1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "not an address"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://host/v1?api-version=1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "http://host/v1#part"),
+                    (SEARCH_MODEL_NAME, "m"),
+                ],
+                &[SEARCH_MODEL_URL],
+            ),
+            (
+                &[
+                    (SEARCH_MODEL_URL, "https://user:pass@api.example.com/v1"),
+                    (SEARCH_MODEL_NAME, "m"),
+                    (SEARCH_MODEL_API_KEY, KEY),
+                ],
+                &[SEARCH_MODEL_URL, SEARCH_MODEL_API_KEY],
+            ),
+        ];
+        for (settings, named) in cases {
+            let error = search_model_settings(settings).expect_err("refused");
+            for key in named {
+                assert!(error.contains(key), "{error} should name {key}");
+            }
+            assert!(!error.contains(KEY), "{error}");
+            assert!(!error.contains("user:pass"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_key_or_prefix_without_a_url_is_ignored_with_a_warning() {
+        let settings = search_model_settings(&[
+            (SEARCH_MODEL_API_KEY, KEY),
+            (SEARCH_MODEL_QUERY_PREFIX, "q: "),
+            (SEARCH_MODEL_DOCUMENT_PREFIX, "d: "),
+        ])
+        .expect("starts");
+        assert_eq!(settings.model, None);
+        assert_eq!(settings.warnings.len(), 3);
+        for (warning, key) in settings.warnings.iter().zip([
+            SEARCH_MODEL_API_KEY,
+            SEARCH_MODEL_QUERY_PREFIX,
+            SEARCH_MODEL_DOCUMENT_PREFIX,
+        ]) {
+            assert!(warning.contains(key), "{warning}");
+            assert!(warning.contains(SEARCH_MODEL_URL), "{warning}");
+            assert!(!warning.contains(KEY), "{warning}");
+        }
     }
 }

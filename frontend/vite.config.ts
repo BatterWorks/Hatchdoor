@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
@@ -139,6 +140,41 @@ function themeColorsFromTokens(): Plugin {
   };
 }
 
+// Navigations the service worker leaves to the network instead of answering
+// with the precached app shell. Workbox tests each against the address's path
+// and query.
+//
+// The path prefixes keep the fallback from swallowing server routes. On iOS
+// standalone PWAs the `download` attribute is ignored and the anchor click
+// becomes a navigation; without them the service worker serves the cached
+// index.html, so a `.md` download arrives as an HTML file. They mirror
+// `SPA_RESERVED_PREFIXES` in src/handlers/spa.rs, which a test there checks.
+//
+// The query pattern is the sign-in marker (`SIGN_IN_MARKER` in
+// src/api/proxySignIn.ts): an address carrying it is a trip to the sign-in
+// proxy in front of Hatchdoor, which only the network can make (#812).
+export const NAVIGATION_DENYLIST = [
+  /^\/api\//,
+  /^\/vault-assets\//,
+  /^\/health/,
+  /^\/docs\//,
+  /^\/llms\.txt/,
+  /^\/cdn-cgi\//,
+  /[?&]hatchdoor-sign-in=/,
+];
+
+// The script the worker loads ahead of Workbox to follow a sign-in trip
+// (#814). The worker's own file is always revalidated, but a script it imports
+// may come from the browser's HTTP cache, so its address changes with it.
+export const SIGN_IN_TRIP_SCRIPT = `sign-in-trip.js?v=${createHash("sha256")
+  .update(readFileSync(`${import.meta.dirname}/public/sign-in-trip.js`))
+  .digest("hex")
+  .slice(0, 12)}`;
+
+// The backend `npm run dev` asks: the one a plain `cargo run` starts, unless
+// `just dev-start` names the port of its own.
+const DEV_BACKEND = `http://127.0.0.1:${process.env.HATCHDOOR_DEV_BACKEND_PORT || "42824"}`;
+
 export default defineConfig({
   plugins: [
     react(),
@@ -184,7 +220,13 @@ export default defineConfig({
         // worker out of the install-time precache preserves that lazy boundary.
         // The link preview picture is fetched by chat apps, never by the app
         // itself, so no visitor's browser should download it at install.
-        globIgnores: ["**/pdf-*.js", "**/pdf.worker*.mjs", "link-preview.png"],
+        // The sign-in script is the worker's own, kept by the browser with it.
+        globIgnores: [
+          "**/pdf-*.js",
+          "**/pdf.worker*.mjs",
+          "link-preview.png",
+          "sign-in-trip.js",
+        ],
         // The same boundary for everything else those two imports pull in,
         // above all Mermaid's diagram tree (see `trackLazyChunks`).
         manifestTransforms: [
@@ -214,29 +256,19 @@ export default defineConfig({
             },
           },
         ],
-        // Keep the SPA navigation fallback from swallowing server routes. On
-        // iOS standalone PWAs the `download` attribute is ignored and the
-        // anchor click becomes a navigation; without this denylist the service
-        // worker serves the cached index.html, so a `.md` download arrives as
-        // an HTML file. Let these requests reach the network instead.
-        navigateFallbackDenylist: [
-          /^\/api\//,
-          /^\/vault-assets\//,
-          /^\/health/,
-          /^\/docs\//,
-          /^\/llms\.txt/,
-        ],
+        importScripts: [SIGN_IN_TRIP_SCRIPT],
+        navigateFallbackDenylist: NAVIGATION_DENYLIST,
       },
     }),
   ],
   server: {
     port: 5173,
     proxy: {
-      "/api": "http://127.0.0.1:42824",
-      "/health": "http://127.0.0.1:42824",
-      "/vault-assets": "http://127.0.0.1:42824",
-      "/docs/": "http://127.0.0.1:42824",
-      "/llms.txt": "http://127.0.0.1:42824",
+      "/api": DEV_BACKEND,
+      "/health": DEV_BACKEND,
+      "/vault-assets": DEV_BACKEND,
+      "/docs/": DEV_BACKEND,
+      "/llms.txt": DEV_BACKEND,
     },
   },
   test: {

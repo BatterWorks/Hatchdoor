@@ -23,12 +23,30 @@ fn load_embedder(id: &str, dim: Option<usize>) -> Result<Arc<dyn Embedder>, Stri
         "EmbeddingGemma300MQ4" => Arc::new(FastembedEmbedder::embedding_gemma_300m_q4()?),
         // Second midsize multilingual, user-defined ONNX (not a native enum model).
         "SnowflakeArcticEmbedMV2" => Arc::new(FastembedEmbedder::arctic_m_v2()?),
+        // An external search model (ADR-56), named by the same
+        // HATCHDOOR_SEARCH_MODEL_* variables the server reads.
+        "External" => Arc::new(load_external_embedder()?),
         other => return Err(format!("unknown model id: {other}")),
     };
     match dim {
         Some(d) => Ok(Arc::new(MatryoshkaEmbedder::new(base, d)?)),
         None => Ok(base),
     }
+}
+
+/// The external search model the environment names, after asking its server
+/// once for the dimension.
+fn load_external_embedder() -> Result<hatchdoor::embed::ExternalEmbedder, String> {
+    let settings =
+        hatchdoor::config::external_search_model_from_settings(|key| std::env::var(key).ok())?;
+    for warning in &settings.warnings {
+        eprintln!("{warning}");
+    }
+    let model = settings.model.ok_or_else(|| {
+        "--model External needs HATCHDOOR_SEARCH_MODEL_URL and HATCHDOOR_SEARCH_MODEL_NAME."
+            .to_string()
+    })?;
+    hatchdoor::embed::ExternalEmbedder::connect(model)
 }
 
 fn load_reranker(id: &str) -> Result<Arc<dyn Reranker>, String> {
@@ -86,6 +104,7 @@ fn print_usage() {
 
 models:    NomicEmbedTextV15 (control) | GTEBaseENV15 | NomicEmbedTextV2Moe
 	           | Qwen3Embedding0_6B | EmbeddingGemma300MQ4 | SnowflakeArcticEmbedMV2
+	           | External (the HATCHDOOR_SEARCH_MODEL_* variables, ADR-56)
 rerankers: JINARerankerV1TurboEn | JINARerankerV2BaseMultilingual
 
 --dim per model in the sweep: Nomic v2 & Arctic at 768/256; Qwen3 (native 1024) at 512."
@@ -373,6 +392,11 @@ fn main() -> ExitCode {
             let dim_str = dim
                 .map(|d| d.to_string())
                 .unwrap_or_else(|| "native".to_string());
+            // The build sends at least the model's own batch: 32 for an
+            // external search model, whatever `--batch-size` asked.
+            let batch_size = opts
+                .embedding_batch_size
+                .max(embedder.preferred_batch_size());
             for (k, v) in [
                 ("build_started_at", started_iso.clone()),
                 ("build_finished_at", finished_iso.clone()),
@@ -380,7 +404,7 @@ fn main() -> ExitCode {
                 ("build_max_tokens", opts.chunk.max_tokens.to_string()),
                 ("build_overlap", opts.chunk.overlap_tokens.to_string()),
                 ("build_context", opts.context.to_string()),
-                ("build_batch_size", opts.embedding_batch_size.to_string()),
+                ("build_batch_size", batch_size.to_string()),
                 ("build_dim", dim_str),
             ] {
                 if let Err(e) = sqlite.set_metadata(k, &v) {
@@ -390,10 +414,7 @@ fn main() -> ExitCode {
 
             println!(
                 "build config: max_tokens={} overlap={} batch_size={} context={}",
-                opts.chunk.max_tokens,
-                opts.chunk.overlap_tokens,
-                opts.embedding_batch_size,
-                opts.context
+                opts.chunk.max_tokens, opts.chunk.overlap_tokens, batch_size, opts.context
             );
             println!(
                 "build complete: model={model} cache={} elapsed={:.1}s peak_rss={peak_rss_mb:.1}MB",

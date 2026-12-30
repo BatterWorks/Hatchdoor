@@ -3,20 +3,43 @@
 
 # Share build artifacts across linked worktrees through the primary checkout.
 # Explicit environment values still win for hosts with a dedicated build disk.
-git_common_parent := `dirname "$(git rev-parse --path-format=absolute --git-common-dir)"`
+git_common_dir := `git rev-parse --path-format=absolute --git-common-dir`
+git_common_parent := parent_directory(git_common_dir)
+# Beside a bare clone's worktrees there is no primary checkout, and the folder
+# that holds the clone may hold other projects.
+primary_checkout := if file_name(git_common_dir) == ".git" { git_common_parent } else { justfile_directory() }
 cargo_target_dir := env_var_or_default("CARGO_TARGET_DIR", git_common_parent + "/target")
 cargo_home := env_var_or_default("CARGO_HOME", env_var("HOME") + "/.cargo")
 cargo_tmp_dir := env_var_or_default("HATCHDOOR_TMPDIR", cargo_target_dir + "/tmp")
-backend_port := "42824"
+
+# Every dev port stays below 32768, where Linux starts handing out source
+# ports. Above it, any outgoing connection can be given a server's port and
+# keep it for a minute after it closes, with no process left to stop: Vite's
+# proxy, asking for a backend that was still starting, connected to itself
+# that way (#976). `cargo run` by hand keeps the product's 42824.
+backend_port := "24824"
 frontend_port := "5173"
-browser_token_port := "42825"
+browser_token_port := "24825"
 dev_dir := ".dev"
+dev_root := absolute_path(dev_dir)
+# What `_start-backend` runs; the tests of these recipes put a stand-in here.
+backend_command := "cargo run"
 target_warn_gb := "20"
 
 # Dev-only Vault collection registry. The deployed default (/data/state) does
 # not exist outside the container, so local dev keeps its own alongside the
 # pid/log files. See scripts/dev-vaults.sh for the fixture profiles.
-export HATCHDOOR_VAULT_REGISTRY_PATH := justfile_directory() + "/" + dev_dir + "/state/vaults.json"
+export HATCHDOOR_VAULT_REGISTRY_PATH := dev_root + "/state/vaults.json"
+
+# The dev backend's Vault mount (VAULT_PATH): the fixture folder, whatever
+# .env says, so a dev instance mirrors a deployment where every Vault sits
+# under the mount (#751). Set on the backend's own command line, not exported,
+# so the test recipes keep the default.
+dev_vault_mount := dev_root + "/vaults"
+
+# `just` for a recipe that calls another one, with the variables above as they
+# are in this run: a plain call would fall back to the defaults.
+this_just := quote(just_executable()) + " --set dev_dir " + quote(dev_dir) + " --set backend_port " + backend_port + " --set frontend_port " + frontend_port + " --set backend_command " + quote(backend_command)
 
 # Export the resolved values so recipes behave consistently even when the
 # invoking shell does not set Cargo paths. TMPDIR stays off small tmpfs mounts.
@@ -38,28 +61,20 @@ dev-start profile="": _prepare-cargo _kill-stale
     # An explicit profile reprovisions; otherwise reuse whatever is already
     # there, and provision 'clean' on a first run so there is always a registry.
     if [ -n "{{profile}}" ]; then
-        scripts/dev-vaults.sh "{{profile}}"
+        scripts/dev-vaults.sh "{{profile}}" "{{dev_root}}"
     elif [ ! -f "$HATCHDOOR_VAULT_REGISTRY_PATH" ]; then
-        scripts/dev-vaults.sh clean
+        scripts/dev-vaults.sh clean "{{dev_root}}"
     else
         echo "vault profile: $(cat {{dev_dir}}/vaults-profile 2>/dev/null || echo unknown) (just dev-vaults <profile> to switch)"
     fi
 
-    if [ -d "$CARGO_TARGET_DIR" ]; then
-        size_kb=$(du -sk "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)
-        size_gb=$(( size_kb / 1024 / 1024 ))
-        if [ "$size_gb" -ge {{target_warn_gb}} ]; then
-            echo "warning: $CARGO_TARGET_DIR is ${size_gb}G (>= {{target_warn_gb}}G) - run 'just dev-clean' to reclaim space" >&2
-        fi
-    fi
+    node scripts/dev-clean.mjs size-warning {{target_warn_gb}} "{{primary_checkout}}" "{{justfile_directory()}}"
 
-    echo "starting backend (cargo run)..."
-    setsid cargo run > {{dev_dir}}/backend.log 2>&1 &
-    echo $! > {{dev_dir}}/backend.pid
+    {{this_just}} _start-backend
 
     echo "starting frontend (npm run dev)..."
     cd frontend
-    setsid npm run dev -- --host 0.0.0.0 --port {{frontend_port}} --strictPort > ../{{dev_dir}}/frontend.log 2>&1 &
+    HATCHDOOR_DEV_BACKEND_PORT={{backend_port}} setsid npm run dev -- --host 0.0.0.0 --port {{frontend_port}} --strictPort > ../{{dev_dir}}/frontend.log 2>&1 &
     echo $! > ../{{dev_dir}}/frontend.pid
     cd ..
 
@@ -67,25 +82,102 @@ dev-start profile="": _prepare-cargo _kill-stale
     echo
     echo "backend log:  {{dev_dir}}/backend.log   (http://127.0.0.1:{{backend_port}}, compiling takes a bit)"
     echo "frontend log: {{dev_dir}}/frontend.log  (http://0.0.0.0:{{frontend_port}})"
-    echo "'just dev-status' to check, 'just dev-stop' to stop"
+    echo "'just dev-wait' returns once both answer, 'just dev-status' to check, 'just dev-stop' to stop"
 
 # Rebuild the dev Vault fixtures under .dev/vaults and rewrite the registry.
 # Profiles: clean (one healthy Vault), messy (healthy + pathological content +
 # every degraded state), broken (degraded states only), demo (the four public
 # demo-vaults/* side by side). Destroys and recreates the fixture tree, so
-# never point this at a Vault you care about.
-dev-vaults profile="clean":
-    @scripts/dev-vaults.sh "{{profile}}"
+# never point this at a Vault you care about. A running backend is stopped
+# meanwhile and started again; what it had embedded is kept (#976).
+dev-vaults profile="clean": (_provision profile)
 
 # Reprovision the profile currently in use, discarding any local edits made to
-# the fixtures while poking at them.
-dev-vaults-reset:
-    @scripts/dev-vaults.sh "$(cat {{dev_dir}}/vaults-profile 2>/dev/null || echo clean)"
+# the fixtures while poking at them. Treats a running backend as `dev-vaults`
+# does.
+dev-vaults-reset: (_provision "")
+
+# Rebuild the fixtures, of the profile in use when none is named, with the
+# backend away. A backend that saw them go would
+# publish an index without them, and their embeddings with it (#976). It comes
+# back even when the profile is refused, and stays away if it was not running.
+_provision profile: _prepare-cargo
+    #!/usr/bin/env bash
+    set -uo pipefail
+    # What else holds the port is another worktree's backend, which reads other
+    # fixtures and is left alone, or one of this checkout that `dev-start` does
+    # not track, such as `prod-check`. That one would see the fixtures go, and
+    # is not this recipe's to stop.
+    pid=$(cat "{{dev_dir}}/backend.pid" 2>/dev/null)
+    running=false
+    if [ -n "$pid" ] && { kill -0 -- "-$pid" || kill -0 "$pid"; } 2>/dev/null; then
+        running=true
+        {{this_just}} _stop-tracked backend {{backend_port}}
+    else
+        for holder in $(fuser {{backend_port}}/tcp 2>/dev/null); do
+            if [ "$(readlink "/proc/$holder/cwd")" = "{{justfile_directory()}}" ]; then
+                echo "error: a backend of this checkout that 'just dev-start' did not start is on port {{backend_port}} ('just prod-check'?); stop it first, so that it does not see the fixtures go" >&2
+                exit 1
+            fi
+        done
+    fi
+    profile="{{profile}}"
+    if [ -z "$profile" ]; then
+        profile=$(cat "{{dev_dir}}/vaults-profile" 2>/dev/null || echo clean)
+    fi
+    status=0
+    scripts/dev-vaults.sh "$profile" "{{dev_root}}" || status=$?
+    if [ "$running" = true ]; then
+        {{this_just}} _start-backend || status=$?
+        echo "'just dev-wait' returns once it answers"
+    fi
+    exit "$status"
 
 # Stop the tracked backend/frontend, whole process group (catches vite's
 # npm -> sh -> node child chain, not just the top PID).
 dev-stop: _kill-stale _stop-browser-token
     @echo "stopped"
+
+# Fails naming the half that did not answer, at once when that half is not
+# running at all. The time limit is in seconds (scripts/dev-wait.mjs).
+#
+# Wait until the backend's health endpoint and the frontend both answer.
+dev-wait seconds="600":
+    @node scripts/dev-wait.mjs --backend-port {{backend_port}} --frontend-port {{frontend_port}} --dev-dir "{{dev_dir}}" "{{seconds}}"
+
+# For a check of what the app shows while the backend is away. The frontend
+# keeps running, and `just dev-status` reports the backend as not running.
+#
+# Stop the backend alone; `just dev-restart-backend` brings it back.
+dev-stop-backend: (_stop-tracked "backend" backend_port)
+    @echo "backend stopped"
+
+# Through the same process-group handling as `dev-stop`, never a bare
+# `cargo run`. Returns once the backend's health endpoint answers.
+#
+# Stop the backend, start it again, and wait for it. The frontend stays up.
+dev-restart-backend: _require-dev-vaults _prepare-cargo (_stop-tracked "backend" backend_port)
+    {{this_just}} _start-backend
+    node scripts/dev-wait.mjs --only backend --backend-port {{backend_port}} --dev-dir "{{dev_dir}}"
+
+# Returns once the note is indexed, printing its slug and its address on the
+# dev frontend. <vault> is a fixture's folder (healthy, readonly), name or id.
+# Refuses a path that is already there; read-only Vaults included. Add
+# `--timeout <seconds>` for a Vault still building its first index
+# (scripts/dev-note.mjs).
+#
+# Place a test note in a dev fixture Vault: <vault> <file or -> [path in the Vault].
+[positional-arguments]
+dev-note *args:
+    @node scripts/dev-note.mjs --backend-port {{backend_port}} --frontend-port {{frontend_port}} --dev-dir "{{dev_root}}" --registry "$HATCHDOOR_VAULT_REGISTRY_PATH" "$@"
+
+# Does the whole handshake and never prints the token. `just mcp-call -`
+# reads one `<tool> <json arguments>` a line and makes them all in one
+# session (scripts/mcp-call.mjs). Talks to 127.0.0.1 only.
+#
+# Call one MCP tool on the local dev server and print its result as JSON.
+mcp-call $tool $arguments="{}":
+    @node scripts/mcp-call.mjs --port {{backend_port}} "${tool}" "${arguments}"
 
 # Serves the web token on 127.0.0.1, to the dev frontend's pages only, so it
 # never passes through a tool call or a transcript. Stops by itself after 15
@@ -152,26 +244,65 @@ _prepare-cargo:
 
 # Kill whatever dev-start is tracking, plus anything else bound to our dev
 # ports even if it predates this system (e.g. a server started by hand).
-_kill-stale:
+_kill-stale: (_stop-tracked "backend" backend_port) (_stop-tracked "frontend" frontend_port)
+
+# One half: the whole process group of the tracked pid (catches vite's
+# npm -> sh -> node child chain, and the binary under `cargo run`), then
+# whatever else holds the port. TERM first; KILL only for what is still
+# there after five seconds. The pid file goes, so `dev-status` tells the truth.
+_stop-tracked name port:
     #!/usr/bin/env bash
     set -uo pipefail
-    for name in backend frontend; do
-        pidfile="{{dev_dir}}/${name}.pid"
-        if [ -f "$pidfile" ]; then
-            pid=$(cat "$pidfile")
-            if kill -0 "$pid" 2>/dev/null; then
-                echo "stopping tracked ${name} (pid $pid)"
-                kill -s TERM -- "-$pid" 2>/dev/null || kill -s TERM "$pid" 2>/dev/null || true
-                sleep 1
-                kill -0 "$pid" 2>/dev/null && { kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL "$pid" 2>/dev/null || true; }
+    pidfile="{{dev_dir}}/{{name}}.pid"
+    if [ -f "$pidfile" ]; then
+        pid=$(cat "$pidfile")
+        alive() { kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; }
+        if alive; then
+            echo "stopping tracked {{name}} (pid $pid)"
+            kill -s TERM -- "-$pid" 2>/dev/null || kill -s TERM "$pid" 2>/dev/null || true
+            for _ in $(seq 1 25); do
+                alive || break
+                sleep 0.2
+            done
+            if alive; then
+                echo "{{name}} ignored TERM for five seconds, killing it"
+                kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL "$pid" 2>/dev/null || true
             fi
-            rm -f "$pidfile"
         fi
+        rm -f "$pidfile"
+    fi
+    fuser -k -TERM {{port}}/tcp >/dev/null 2>&1 || true
+    for _ in $(seq 1 25); do
+        fuser {{port}}/tcp >/dev/null 2>&1 || break
+        sleep 0.2
     done
-    fuser -k -TERM {{backend_port}}/tcp 2>/dev/null || true
-    fuser -k -TERM {{frontend_port}}/tcp 2>/dev/null || true
-    sleep 1
-    true
+    if fuser {{port}}/tcp >/dev/null 2>&1; then
+        echo "something still holds port {{port}} after five seconds, killing it"
+        fuser -k -KILL {{port}}/tcp >/dev/null 2>&1 || true
+    fi
+
+# Before anything is stopped: a backend with no registry to read cannot
+# come back.
+_require-dev-vaults:
+    #!/usr/bin/env bash
+    if [ ! -f "$HATCHDOOR_VAULT_REGISTRY_PATH" ]; then
+        echo "error: there are no dev Vault fixtures yet; 'just dev-start' makes them and starts both halves" >&2
+        exit 1
+    fi
+
+# The backend half of `dev-start`, in its own process group and tracked by
+# pid, so `_stop-tracked` can stop all of it.
+_start-backend: _prepare-cargo
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p {{dev_dir}}
+    places=$(node --disable-warning=ExperimentalWarning scripts/dev-index.mjs "{{dev_root}}")
+    { read -r index; read -r settings; } <<<"$places"
+    echo "starting backend ({{backend_command}})..."
+    PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" \
+        HATCHDOOR_CACHE_DB="$index" HATCHDOOR_SETTINGS_FILE="$settings" \
+        setsid {{backend_command}} > {{dev_dir}}/backend.log 2>&1 &
+    echo $! > {{dev_dir}}/backend.pid
 
 # Check what's running and how big the build cache has grown.
 dev-status:
@@ -195,8 +326,10 @@ dev-status:
     fi
 
 # Reclaim space in the cargo target dir. Next build will be a full rebuild.
+# A folder outside the checkout may hold other projects' output too, so there
+# only this workspace's goes (scripts/dev-clean.mjs).
 dev-clean: _prepare-cargo
-    cargo clean
+    node scripts/dev-clean.mjs clean "{{primary_checkout}}" "{{justfile_directory()}}"
 
 # The checks to run before a pull request: the repository's own scripts,
 # formatting, lints for both the shipped and the all-features build, the
@@ -224,10 +357,7 @@ check: _prepare-cargo
         env -u HATCHDOOR_VAULT_REGISTRY_PATH cargo test --all --features eval
         {{just_executable()}} _check-frontend
     elif [ "$mode" = manual ]; then
-        mapfile -t rust < <(node scripts/check-mode.mjs manual-tests rust)
-        mapfile -t front < <(node scripts/check-mode.mjs manual-tests frontend)
-        env -u HATCHDOOR_VAULT_REGISTRY_PATH cargo test --features eval --lib -- "${rust[@]}"
-        (cd frontend && npx vitest run "${front[@]}")
+        {{just_executable()}} _check-manual
     fi
     node scripts/check-mode.mjs record "$mode" "$tree"
 
@@ -245,6 +375,16 @@ _check-scripts: _prepare-cargo
     node scripts/check-module-map.mjs
     node scripts/check-docs-freshness.mjs --validate-table
     node --test scripts/*.test.mjs
+
+# The tests that read the manual's text. `check` runs them for a branch that
+# edits manual pages, and `release-prepare` for such a fix on a bump branch.
+_check-manual: _prepare-cargo
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mapfile -t rust < <(node scripts/check-mode.mjs manual-tests rust)
+    mapfile -t front < <(node scripts/check-mode.mjs manual-tests frontend)
+    env -u HATCHDOOR_VAULT_REGISTRY_PATH cargo test --features eval --lib -- "${rust[@]}"
+    cd frontend && npx vitest run "${front[@]}"
 
 _check-static: _prepare-cargo
     cargo fmt --all -- --check
@@ -282,7 +422,8 @@ release-prepare version:
     node scripts/release-prepare.mjs '{{version}}'
 
 # Run only after the maintainer approved the release title and notes in this
-# session. Needs HATCHDOOR_RELEASE_HOOK; re-run it to resume after a failure.
+# session. Needs HATCHDOOR_RELEASE_HOOK, exported or set in .release.env;
+# re-run it to resume after a failure.
 # See ADR-36.
 #
 # Publish a release: merge, tag, build images, publish, deploy.
@@ -297,6 +438,15 @@ release-publish version:
 smoke-install image="": _prepare-cargo
     scripts/smoke-install.sh {{ if image == "" { "" } else { quote(image) } }}
 
+# Needs the dev server up (`just dev-start`, then `just dev-wait`). Restarts
+# the backend once per write posture and again at the end. Takes minutes, so
+# it runs at release and on demand, never in `check`. See
+# docs/maintenance/mcp-conformance-run.md and scripts/conformance.mjs.
+#
+# Run the MCP conformance suite against the dev server and write the evidence.
+conformance:
+    node scripts/conformance.mjs --port {{backend_port}}
+
 # Build the real frontend bundle and serve it from the backend on one port -
 # exactly what production runs. Foreground; Ctrl+C to stop. No hot reload.
 prod-check: _prepare-cargo
@@ -304,5 +454,8 @@ prod-check: _prepare-cargo
     set -euo pipefail
     echo "building frontend..."
     (cd frontend && npm run build)
+    places=$(node --disable-warning=ExperimentalWarning scripts/dev-index.mjs "{{dev_root}}")
+    { read -r index; read -r settings; } <<<"$places"
     echo "starting backend in foreground (serves frontend/dist) - Ctrl+C to stop"
-    cargo run
+    PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" \
+        HATCHDOOR_CACHE_DB="$index" HATCHDOOR_SETTINGS_FILE="$settings" cargo run

@@ -116,7 +116,7 @@ describe.each([
     await screen.findByRole("heading", { level: 2, name: "Home" });
     await waitFor(() => expect(document.title).toBe("Home · Hatchdoor"));
 
-    const [harbour] = await screen.findAllByRole("link", {
+    const [harbour] = await screen.findAllByRole("treeitem", {
       name: "Harbour",
     });
     fireEvent.click(harbour);

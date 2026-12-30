@@ -25,6 +25,7 @@
 //! which is a transport concern with no MCP counterpart.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use schemars::JsonSchema;
@@ -45,6 +46,7 @@ use crate::vault_runtime::{
     CollectionVaultSnapshot, LocalContentStatus, RecoveryBranchStatus, VaultActivationStatus,
     VaultCapabilities, VaultCollectionRevisionEvent, VaultCollectionSnapshot, VaultGitStatus,
     VaultIndexTurn, VaultRuntimeError, VaultSearchStatus, VaultWatcherStatus,
+    git_status_outlives_edit,
 };
 use crate::vault_runtime_state::format_timestamp;
 use crate::vault_work::{ScheduleResult, VaultWorkKind};
@@ -334,6 +336,7 @@ pub(crate) const MANAGEMENT_ERROR_CODES: &[&str] = &[
     "identity_change_requires_confirmation",
     "registry_revision_conflict",
     "checkout_set_aside_failed",
+    "vault_path_outside_mount",
     "vault_disabled",
     "capability_unavailable",
     "vault_registry_recovery_required",
@@ -407,6 +410,68 @@ fn registry_error(error: VaultRegistryError, vault_id: Option<VaultId>) -> Vault
         VaultRegistryError::InvalidDefinition(error) => definition_error(error, vault_id),
         VaultRegistryError::Storage(detail) => internal_error(detail, vault_id),
     }
+}
+
+/// The folders on this machine a source names: `checked`, which must sit
+/// inside the mount (a `local` path, an `existing_git` repository), and
+/// `read`, the folder Hatchdoor reads (the repository joined with its
+/// subdirectory).
+#[derive(Debug, PartialEq, Eq)]
+struct LocalFolders {
+    checked: PathBuf,
+    read: PathBuf,
+}
+
+impl LocalFolders {
+    /// The folders as the source spells them, unresolved. `None` for a
+    /// managed Git source, whose checkout Hatchdoor places itself (ADR-54
+    /// decision 4).
+    fn as_written(source: &VaultSource) -> Option<Self> {
+        match source {
+            VaultSource::Local { path } => Some(Self {
+                checked: path.clone(),
+                read: path.clone(),
+            }),
+            VaultSource::ExistingGit {
+                repository_path,
+                vault_subdirectory,
+                ..
+            } => Some(Self {
+                checked: repository_path.clone(),
+                read: vault_subdirectory.as_ref().map_or_else(
+                    || repository_path.clone(),
+                    |subdirectory| repository_path.join(subdirectory),
+                ),
+            }),
+            VaultSource::ManagedGit { .. } => None,
+        }
+    }
+
+    /// The same folders resolved through [`resolve_folder`].
+    fn resolved(source: &VaultSource) -> Option<Self> {
+        Self::as_written(source).map(|folders| Self {
+            checked: resolve_folder(&folders.checked),
+            read: resolve_folder(&folders.read),
+        })
+    }
+}
+
+/// A folder resolved the way the registry will resolve it when it saves:
+/// through the operating system first, as its `canonicalize` does, so
+/// `link/..` resolves through the symlink here exactly as it will there. Only
+/// a path that does not exist falls back to the registry's lexical form,
+/// which the registry then refuses as unreadable anyway.
+fn resolve_folder(path: &Path) -> PathBuf {
+    path.canonicalize()
+        .unwrap_or_else(|_| crate::vault_registry::canonical_or_normalized(path))
+}
+
+/// Who may name which folder (ADR-54). The web app may name any folder the
+/// process can read; an agent only one inside the Vault mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FolderScope {
+    Anywhere,
+    InsideMount,
 }
 
 fn vault_not_found(vault_id: VaultId) -> VaultOperationError {
@@ -585,11 +650,70 @@ fn vault_summary_for(
 /// together, and reconciling them in that order within one call is the behaviour this module exists to own.
 pub struct VaultCollectionManagement<'a> {
     state: &'a AppState,
+    folder_scope: FolderScope,
 }
 
 impl<'a> VaultCollectionManagement<'a> {
     pub fn new(state: &'a AppState) -> Self {
-        Self { state }
+        Self {
+            state,
+            folder_scope: FolderScope::Anywhere,
+        }
+    }
+
+    /// The same core for a caller that may name a folder on this machine
+    /// only inside the Vault mount (`VAULT_PATH`): the MCP tools (ADR-54). A
+    /// `create` or `edit` that names or moves to a folder outside it is
+    /// refused with `vault_path_outside_mount`; every other operation, and an
+    /// edit that leaves a Vault's folder where it is, behaves as from
+    /// [`Self::new`].
+    pub fn within_vault_mount(state: &'a AppState) -> Self {
+        Self {
+            state,
+            folder_scope: FolderScope::InsideMount,
+        }
+    }
+
+    /// Refuse a source whose local folder lies outside the mount, unless it
+    /// is the folder `previous` already names (ADR-54 decisions 1 and 2).
+    /// A caller from [`Self::new`] is never refused.
+    fn ensure_folder_inside_mount(
+        &self,
+        source: &VaultSource,
+        previous: Option<&VaultSource>,
+        vault_id: Option<VaultId>,
+    ) -> Result<(), VaultOperationError> {
+        if self.folder_scope == FolderScope::Anywhere {
+            return Ok(());
+        }
+        let Some(folders) = LocalFolders::resolved(source) else {
+            return Ok(());
+        };
+        // Unchanged means the same kind of source on the folders the
+        // registry saved, compared as saved: the registry stored them
+        // resolved, and resolving them again now would follow a symlink that
+        // appeared since. A change of kind on the same folder, such as a
+        // plain folder becoming a Local history repository, is a move.
+        if let Some(previous) = previous
+            && std::mem::discriminant(previous) == std::mem::discriminant(source)
+            && let Some(saved) = LocalFolders::as_written(previous)
+            && (LocalFolders::as_written(source).as_ref() == Some(&saved) || folders == saved)
+        {
+            return Ok(());
+        }
+        let resolved_mount = resolve_folder(&self.state.vault_mount_root);
+        if folders.checked.starts_with(&resolved_mount) {
+            return Ok(());
+        }
+        Err(VaultOperationError::new(
+            "vault_path_outside_mount",
+            format!(
+                "An agent can add or move a Vault only to a folder inside the Vault mount, {}. This folder is outside it, so nothing changed. The maintainer can add it from Settings in the Hatchdoor web app.",
+                resolved_mount.display()
+            ),
+            vault_id,
+            false,
+        ))
     }
 
     /// Discovery: every Vault this instance serves, with the collection
@@ -686,6 +810,7 @@ impl<'a> VaultCollectionManagement<'a> {
             Ok(VaultRegistryState::Recovery(recovery)) => return Err(recovery_error(&recovery)),
             Err(error) => return Err(internal_error(error.to_string(), None)),
         };
+        self.ensure_folder_inside_mount(&request.source, None, None)?;
 
         let definition = NewVaultDefinition {
             name: request.name,
@@ -733,6 +858,22 @@ impl<'a> VaultCollectionManagement<'a> {
             HttpsCredentialsPatch::Replace { .. }
         );
 
+        // Checked first against the definition read now, so a folder outside
+        // the mount is refused before the registry says whether it exists,
+        // and again below against the definition the save replaces, so a
+        // change that lands in between cannot slip past (ADR-54 decision 2).
+        if self.folder_scope == FolderScope::InsideMount
+            && let Ok(VaultRegistryState::Ready(snapshot)) = self.state.vault_registry.load()
+            && let Some(current) = snapshot.definition(vault_id)
+        {
+            self.ensure_folder_inside_mount(
+                &request.source,
+                Some(current.source()),
+                Some(vault_id),
+            )?;
+        }
+        let checked_source = request.source.clone();
+
         let edit = VaultDefinitionEdit {
             name: request.name,
             source: request.source,
@@ -743,6 +884,7 @@ impl<'a> VaultCollectionManagement<'a> {
             commit_identity: request.commit_identity,
         };
         let mut retired = None;
+        let mut forgets_last_sync = false;
         let snapshot = self
             .state
             .vault_registry
@@ -751,7 +893,18 @@ impl<'a> VaultCollectionManagement<'a> {
                 vault_id,
                 edit,
                 |pending| {
+                    self.ensure_folder_inside_mount(
+                        &checked_source,
+                        Some(pending.previous),
+                        Some(vault_id),
+                    )?;
                     retired = self.retire_managed_checkout(vault_id, &pending)?;
+                    forgets_last_sync = pending.identity_changed
+                        || !git_status_outlives_edit(
+                            pending.previous,
+                            &checked_source,
+                            self.state.managed_git.remembers_a_failure(vault_id),
+                        );
                     Ok(())
                 },
             )
@@ -767,6 +920,16 @@ impl<'a> VaultCollectionManagement<'a> {
                 }
                 PreparedEditError::Prepare(error) => error,
             })?;
+        // The remembered sync belongs to the repository the Vault no longer
+        // names, whatever kind of source it was. Kept, it would put the new
+        // clone a whole poll interval after that repository's last sync and
+        // republish its status meanwhile (#802). One that says nothing about
+        // the Vault's new Git mode goes too, also when the mode was changed
+        // while the Vault was paused (#968). Forgotten only now, once saved,
+        // so a refused edit keeps it.
+        if forgets_last_sync {
+            self.state.managed_git.forget_persisted_state(vault_id);
+        }
 
         self.reconcile_after_commit(&snapshot)
             .await
@@ -826,12 +989,21 @@ impl<'a> VaultCollectionManagement<'a> {
             &author_email,
         )
         .map_err(|error| {
-            VaultOperationError::new(
-                "checkout_set_aside_failed",
+            let message = if error.code() == "managed_git_validation_failed" {
+                // Hatchdoor cannot commit in a checkout it cannot validate,
+                // so only moving it by hand gets the Vault past it (#802).
+                format!(
+                    "Nothing changed: the Vault's current checkout no longer matches what Hatchdoor cloned, so its notes cannot be committed, and it stays where it is. To change the repository anyway, pause the Vault, move the folder vaults/{vault_id}/repository out of Hatchdoor's state folder, and save again. See \"Changing the repository refused\" in How to troubleshoot common problems."
+                )
+            } else {
                 format!(
                     "Nothing changed: the Vault's current checkout could not be set aside, so it and its notes stay where they are. {}",
                     error.message()
-                ),
+                )
+            };
+            VaultOperationError::new(
+                "checkout_set_aside_failed",
+                message,
                 Some(vault_id),
                 error.retryable(),
             )
@@ -1280,6 +1452,7 @@ pub(crate) mod test_support {
             model_setup_started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             web_auth_enabled: false,
             demo_mode: false,
+            demo_analytics: None,
             runtime_config: crate::runtime_config::RuntimeConfig::for_tests(),
             startup: crate::startup::StartupTracker::ready(),
             transfer_links: Default::default(),
@@ -1331,6 +1504,67 @@ mod tests {
             panic!("registry entered recovery");
         };
         snapshot
+    }
+
+    /// ADR-54: the check both `edit` sites call. An unchanged folder is the
+    /// same kind of source on the folders as the registry saved them; any
+    /// other source must resolve inside the mount, and `new` checks nothing.
+    #[test]
+    fn the_mount_rule_admits_only_unchanged_folders_outside_the_mount() {
+        let (mut state, _worker, directory) = test_state();
+        let mount = directory.path().join("mount");
+        let outside = directory.path().join("outside");
+        let inside = mount.join("inside");
+        std::fs::create_dir_all(&inside).expect("inside dir");
+        std::fs::create_dir_all(&outside).expect("outside dir");
+        state.vault_mount_root = mount.clone();
+        let outside = outside.canonicalize().expect("canonical outside");
+        let agent = VaultCollectionManagement::within_vault_mount(&state);
+        let refused = |result: Result<(), VaultOperationError>| {
+            assert_eq!(
+                result.expect_err("refused").code,
+                "vault_path_outside_mount"
+            );
+        };
+        let local = |path: &Path| VaultSource::Local {
+            path: path.to_path_buf(),
+        };
+        let history = |path: &Path| VaultSource::ExistingGit {
+            repository_path: path.to_path_buf(),
+            repository_url: None,
+            branch: None,
+            vault_subdirectory: None,
+            mode: VaultGitMode::LocalHistory,
+            poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
+        };
+
+        let saved = local(&outside);
+        agent
+            .ensure_folder_inside_mount(&local(&outside), Some(&saved), None)
+            .expect("the saved folder, as listed");
+        agent
+            .ensure_folder_inside_mount(&local(&outside.join(".")), Some(&saved), None)
+            .expect("the saved folder, spelled differently");
+        refused(agent.ensure_folder_inside_mount(&local(&outside), None, None));
+        // A plain folder turned into a Local history repository in place
+        // would make Hatchdoor create `.git` outside the mount.
+        refused(agent.ensure_folder_inside_mount(&history(&outside), Some(&saved), None));
+
+        // A saved folder inside the mount that became a symlink to the
+        // outside is compared as saved, not as it resolves today.
+        let swapped = mount.join("swapped");
+        std::os::unix::fs::symlink(&outside, &swapped).expect("symlink");
+        refused(agent.ensure_folder_inside_mount(&local(&outside), Some(&local(&swapped)), None));
+
+        agent
+            .ensure_folder_inside_mount(&local(&inside), Some(&saved), None)
+            .expect("a move into the mount");
+        agent
+            .ensure_folder_inside_mount(&managed_git_source(900), Some(&saved), None)
+            .expect("managed Git places its own checkout");
+        VaultCollectionManagement::new(&state)
+            .ensure_folder_inside_mount(&local(&outside), None, None)
+            .expect("the web app may name any folder");
     }
 
     #[test]
@@ -1836,6 +2070,245 @@ mod tests {
         assert!(checkout.join("Outside.md").is_file(), "nothing moved");
     }
 
+    /// #802: a repository change made the way Settings makes it (pause,
+    /// save, resume) starts the fresh clone as soon as the Vault is back on,
+    /// rather than one poll interval after the old remote's last sync, and
+    /// the Vault does not claim the old remote's "ready" meanwhile.
+    #[tokio::test]
+    async fn resuming_after_a_repository_change_clones_at_once() {
+        let (state, mut worker, _directory) = test_state();
+        let (vault_id, _checkout) =
+            disabled_vault_with_checkout(&state, "https://example.test/owner/old.git", None).await;
+        let management = VaultCollectionManagement::new(&state);
+
+        // The Vault runs and syncs, which remembers that turn and arms the
+        // next one a day away.
+        management
+            .set_enabled(vault_id, ready_snapshot(&state).revision(), true)
+            .await
+            .expect("enable");
+        // Activation queues an Index turn and the first sync; run both.
+        while state.vault_work.has_work(vault_id, VaultWorkKind::Git) {
+            worker
+                .run_next(|_| async { Ok::<(), VaultWorkError>(()) })
+                .await
+                .expect("queued work");
+        }
+        state
+            .managed_git
+            .record_outcome(vault_id, &Ok(crate::git::ManagedGitOutcome::Synchronized));
+        state
+            .vaults
+            .runtime(vault_id)
+            .expect("active runtime")
+            .set_git_status(VaultGitStatus::Ready, None)
+            .expect("publish ready");
+        assert!(!state.vault_work.has_work(vault_id, VaultWorkKind::Git));
+
+        management
+            .set_enabled(vault_id, ready_snapshot(&state).revision(), false)
+            .await
+            .expect("pause");
+        management
+            .edit(
+                vault_id,
+                identity_edit(
+                    ready_snapshot(&state).revision(),
+                    two_way_source("https://example.test/owner/new.git", None),
+                ),
+            )
+            .await
+            .expect("the repository change saves");
+        management
+            .set_enabled(vault_id, ready_snapshot(&state).revision(), true)
+            .await
+            .expect("resume");
+
+        assert!(
+            state.vault_work.has_work(vault_id, VaultWorkKind::Git),
+            "the fresh clone is requested at once"
+        );
+        assert!(
+            state
+                .managed_git
+                .next_attempt_for_test(vault_id)
+                .expect("tracked")
+                <= std::time::Instant::now(),
+            "the Git turn is due now, not a poll interval after the old remote's sync"
+        );
+        assert_eq!(
+            state
+                .vaults
+                .runtime(vault_id)
+                .expect("active runtime")
+                .snapshot()
+                .git,
+            VaultGitStatus::Pending,
+            "the old remote's ready is not the new one's"
+        );
+    }
+
+    /// #802: a refused repository change leaves the Vault's remembered sync,
+    /// and so its schedule, as it was.
+    #[tokio::test]
+    async fn a_refused_repository_change_keeps_the_remembered_sync() {
+        let (state, _worker, _directory) = test_state();
+        let (vault_id, checkout) = disabled_vault_with_checkout(
+            &state,
+            "https://example.test/owner/old.git",
+            Some("vault"),
+        )
+        .await;
+        state
+            .managed_git
+            .activate(vault_id, std::time::Duration::from_secs(86_400));
+        state
+            .managed_git
+            .record_outcome(vault_id, &Ok(crate::git::ManagedGitOutcome::Synchronized));
+        state.managed_git.deactivate(vault_id);
+        std::fs::write(checkout.join("Outside.md"), "outside\n").expect("outside change");
+
+        VaultCollectionManagement::new(&state)
+            .edit(
+                vault_id,
+                identity_edit(
+                    ready_snapshot(&state).revision(),
+                    two_way_source("https://example.test/owner/new.git", Some("vault")),
+                ),
+            )
+            .await
+            .expect_err("the edit is refused");
+
+        let store = crate::vault_runtime_state::VaultRuntimeStateStore::beside_registry(
+            state.vault_registry.path(),
+        );
+        assert!(
+            store.last_git_turn(vault_id).is_some(),
+            "the remembered sync survives a refused change"
+        );
+
+        // Resuming, as Settings does after a refusal, brings back the old
+        // schedule and status rather than a fresh turn.
+        VaultCollectionManagement::new(&state)
+            .set_enabled(vault_id, ready_snapshot(&state).revision(), true)
+            .await
+            .expect("resume");
+        assert!(!state.vault_work.has_work(vault_id, VaultWorkKind::Git));
+        assert!(
+            state
+                .managed_git
+                .next_attempt_for_test(vault_id)
+                .expect("tracked")
+                > std::time::Instant::now() + std::time::Duration::from_secs(3600),
+            "the next sync stays a poll interval after the remembered one"
+        );
+        assert_eq!(
+            state
+                .vaults
+                .runtime(vault_id)
+                .expect("active runtime")
+                .snapshot()
+                .git,
+            VaultGitStatus::Ready
+        );
+    }
+
+    /// #898: when a pulled commit removed the Vault's folder, another folder
+    /// can be saved, which is what the app tells the reader to do.
+    #[tokio::test]
+    async fn another_folder_can_be_saved_while_the_old_one_is_missing() {
+        let (state, _worker, _directory) = test_state();
+        let url = "https://example.test/owner/notes.git";
+        let (vault_id, checkout) = disabled_vault_with_checkout(&state, url, Some("vault")).await;
+        // The commit that removed the folder, as a sync leaves it.
+        std::fs::remove_dir_all(checkout.join("vault")).expect("folder gone");
+        let repository = git2::Repository::open(&checkout).expect("checkout");
+        let mut index = repository.index().expect("index");
+        index.clear().expect("empty index");
+        index.write().expect("write index");
+        let tree = repository
+            .find_tree(index.write_tree().expect("tree"))
+            .expect("tree");
+        let signature = git2::Signature::now("Test", "test@example.test").expect("signature");
+        let parent = repository
+            .head()
+            .and_then(|head| head.peel_to_commit())
+            .expect("parent");
+        repository
+            .commit(
+                Some("HEAD"),
+                &signature,
+                &signature,
+                "removed",
+                &tree,
+                &[&parent],
+            )
+            .expect("commit");
+
+        let response = VaultCollectionManagement::new(&state)
+            .edit(
+                vault_id,
+                identity_edit(
+                    ready_snapshot(&state).revision(),
+                    two_way_source(url, Some("notes")),
+                ),
+            )
+            .await
+            .expect("the new folder saves");
+
+        assert!(
+            !response
+                .retired_checkout
+                .expect("the old checkout is reported")
+                .committed
+        );
+        assert!(!checkout.exists(), "the next turn clones afresh");
+    }
+
+    /// #802: an old checkout that no longer validates refuses the change,
+    /// moves nothing, and the message names the way out.
+    #[tokio::test]
+    async fn a_repository_change_over_a_checkout_that_does_not_validate_is_refused() {
+        let (state, _worker, _directory) = test_state();
+        let (vault_id, checkout) =
+            disabled_vault_with_checkout(&state, "https://example.test/owner/old.git", None).await;
+        std::fs::write(checkout.join("After.md"), "after\n").expect("pending note");
+        let repository = git2::Repository::open(&checkout).expect("checkout");
+        let head = repository.head().expect("HEAD").target().expect("commit");
+        repository.set_head_detached(head).expect("detach HEAD");
+        let revision = ready_snapshot(&state).revision();
+
+        let refused = VaultCollectionManagement::new(&state)
+            .edit(
+                vault_id,
+                identity_edit(
+                    revision,
+                    two_way_source("https://example.test/owner/new.git", None),
+                ),
+            )
+            .await
+            .expect_err("the edit is refused");
+
+        assert_eq!(refused.code, "checkout_set_aside_failed");
+        assert!(refused.message.starts_with("Nothing changed"));
+        assert!(
+            refused
+                .message
+                .contains(&format!("vaults/{vault_id}/repository")),
+            "the message names the folder to move: {}",
+            refused.message
+        );
+        assert!(
+            refused
+                .message
+                .contains("How to troubleshoot common problems"),
+            "the message points to the guide: {}",
+            refused.message
+        );
+        assert_eq!(ready_snapshot(&state).revision(), revision, "nothing saved");
+        assert!(checkout.join("After.md").is_file(), "nothing moved");
+    }
+
     /// An edit that keeps the managed source's identity never touches the
     /// checkout.
     #[tokio::test]
@@ -2228,6 +2701,129 @@ mod tests {
             "a benign interval-only edit must not force an immediate real Git turn \
              while the Vault is mid-backoff from a real transient failure"
         );
+    }
+
+    /// #968: a mode changed while the Vault is paused has no control block to
+    /// start over, only the remembered sync. A failure must not hold the new
+    /// mode's first sync back or be republished as its own; a healthy sync is
+    /// as true in either remote mode, so it stays.
+    #[tokio::test]
+    async fn a_vault_resumed_in_another_mode_syncs_at_once_only_after_a_failure() {
+        let failure = || {
+            Err(VaultWorkError::new(
+                "managed_git_pull_only_local_commits",
+                "x",
+                false,
+            ))
+        };
+        let passing = || {
+            Err(VaultWorkError::new(
+                "managed_git_remote_unreachable",
+                "x",
+                true,
+            ))
+        };
+        let healthy = || Ok(crate::git::ManagedGitOutcome::UpToDate);
+        for (remembered, mode, syncs) in [
+            (failure(), VaultGitMode::PullOnly, false),
+            (failure(), VaultGitMode::TwoWay, true),
+            (passing(), VaultGitMode::PullOnly, true),
+            (passing(), VaultGitMode::TwoWay, true),
+            (healthy(), VaultGitMode::TwoWay, false),
+        ] {
+            for paused in [true, false] {
+                let (state, _worker, _directory) = test_state();
+                let store = std::sync::Arc::new(
+                    crate::vault_runtime_state::VaultRuntimeStateStore::beside_registry(
+                        state.vault_registry.path(),
+                    ),
+                );
+                let state = AppState {
+                    managed_git: std::sync::Arc::new(
+                        crate::git::ManagedGitScheduler::with_state_store(
+                            state.vault_work.clone(),
+                            store,
+                        ),
+                    ),
+                    ..state
+                };
+                let management = VaultCollectionManagement::new(&state);
+                management
+                    .create(create_request(
+                        "Remote notes",
+                        managed_git_source(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
+                    ))
+                    .await
+                    .expect("create the Vault");
+                let vault_id = ready_snapshot(&state).vault_ids().next().expect("a Vault");
+                let runtime = state.vaults.runtime(vault_id).expect("runtime");
+                let (git, git_error) = match &remembered {
+                    Ok(_) => (VaultGitStatus::Ready, None),
+                    Err(error) => (
+                        VaultGitStatus::Unavailable,
+                        Some(VaultRuntimeError {
+                            code: error.code().to_string(),
+                            message: error.message().to_string(),
+                            retryable: error.retryable(),
+                            detail: None,
+                        }),
+                    ),
+                };
+                runtime
+                    .set_git_status(git, git_error)
+                    .expect("publish the last sync");
+                // An older healthy sync, which the last one replaces.
+                state.managed_git.record_outcome(vault_id, &healthy());
+                state.managed_git.record_outcome(vault_id, &remembered);
+
+                // Changed while enabled, then paused and resumed, the Vault
+                // must read the same as one changed while it was paused.
+                let enable = |enabled| {
+                    management.set_enabled(vault_id, ready_snapshot(&state).revision(), enabled)
+                };
+                if paused {
+                    enable(false).await.expect("pause");
+                }
+                let mut source = managed_git_source(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS);
+                if let VaultSource::ManagedGit { mode: edited, .. } = &mut source {
+                    *edited = mode;
+                }
+                management
+                    .edit(
+                        vault_id,
+                        EditVaultRequest {
+                            expected_registry_revision: ready_snapshot(&state).revision(),
+                            name: "Remote notes".to_string(),
+                            source,
+                            exclude_patterns: Vec::new(),
+                            https_credentials: HttpsCredentialsPatch::Keep,
+                            confirm_identity_change: false,
+                            archive_folder: None,
+                            commit_identity: None,
+                        },
+                    )
+                    .await
+                    .expect("edit the Vault");
+                if !paused {
+                    enable(false).await.expect("pause");
+                }
+                enable(true).await.expect("resume");
+
+                let case = format!("{remembered:?} to {mode:?}, paused: {paused}");
+                assert_eq!(
+                    state.vault_work.has_work(vault_id, VaultWorkKind::Git),
+                    syncs,
+                    "{case}"
+                );
+                let snapshot = state.vaults.runtime(vault_id).expect("runtime").snapshot();
+                assert_eq!(snapshot.git == VaultGitStatus::Pending, syncs, "{case}");
+                assert_eq!(
+                    snapshot.git_error.is_some(),
+                    remembered.is_err() && !syncs,
+                    "{case}"
+                );
+            }
+        }
     }
 
     /// Issue #132: sync and retry used to refuse every `ExistingGit` Vault

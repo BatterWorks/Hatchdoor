@@ -14,7 +14,7 @@ Both commands work out where the release stands from git and GitHub on every run
 - Run the commands from the repository root on the maintainer's build machine. `release-publish` needs the release hook and the registry credentials, which exist only there.
 - The working tree must be clean. `release-prepare` refuses otherwise.
 - `gh` must be logged in to an account that can push branches and tags, open and merge pull requests, and create releases on the repository.
-- `HATCHDOOR_RELEASE_HOOK` must hold the path to the release hook (see [The release hook](#the-release-hook)). Only `release-publish` reads it.
+- The release hook's path must be set as `HATCHDOOR_RELEASE_HOOK`, once, in `.release.env` at the repository root (see [The release hook](#the-release-hook)). Git ignores that file. Only `release-publish` reads it.
 - `## Unreleased` in `CHANGELOG.md` on `development` must have entries. With nothing under it there is nothing to release.
 - The version is a bare semantic version such as `2.7.0`: no `v`, no suffix, no leading zeros, and higher than the latest `v*` tag. The git tag and the GitHub Release add the `v`; the image tags do not.
 
@@ -32,9 +32,9 @@ The first run:
 
 1. Fetches `origin` with its tags and refuses if the version is not higher than the latest release tag or is already published.
 2. Cuts `docs/release-v2.7.0` from `origin/development`.
-3. Sets the version in `Cargo.toml`, `Cargo.lock`, `frontend/package.json` and `frontend/package-lock.json`, renames `## Unreleased` in `CHANGELOG.md` to `## v2.7.0 - <today>`, drafts the release's highlights in `docs/user-vault/What's new.md` (see [Highlights](#highlights)), and commits.
-4. Refuses unless the four files agree on the version, the dated section has entries, every `[#N]` in it has a `[#N]: <url>` definition somewhere in the file, and the What's new section has 3 to 6 lines with action-needed lines first.
-5. Runs `just check-full`. A cold build takes tens of minutes, and its output streams to the terminal.
+3. Sets the version in `Cargo.toml`, `Cargo.lock`, `frontend/package.json` and `frontend/package-lock.json` and in the README's version example (the `e.g. 2.7.0` on the image line), renames `## Unreleased` in `CHANGELOG.md` to `## v2.7.0 - <today>`, drafts the release's highlights in `docs/user-vault/What's new.md` (see [Highlights](#highlights)), and commits.
+4. Runs the quick checks: the four files agree on the version, the README's version example names it, the dated section has entries, every `[#N]` in it has a `[#N]: <url>` definition somewhere in the file, and the What's new section has 3 to 6 lines with action-needed lines first. It refuses once, naming every check that failed, before any long test run. The usual refusal is a draft with too many highlights: the draft is already committed on the bump branch and the refusal says how many lines to cut (see [Highlights](#highlights)).
+5. Runs `just check-full`, once all the quick checks pass, and remembers the commit it passed on (see [What a review fix runs](#what-a-review-fix-runs)). A cold build takes tens of minutes, and its output streams to the terminal.
 6. Pushes the branch.
 7. Runs `just docs-freshness main` on the bump branch, after fast-forwarding the local `main` to `origin/main` so the list covers this release and no more.
 8. Opens **Prepare the v2.7.0 release** into `development`, carrying the judgment checklist with the docs-freshness output pasted under its item.
@@ -56,7 +56,24 @@ git commit -m 'docs: <what the fix does>'
 just release-prepare 2.7.0
 ```
 
-With the bump open, `release-prepare` opens nothing new. It checks the branch again, runs `just check-full` on the new commit, and pushes it, so the fix merges with the bump and ships in this release. Push the bump branch only this way, never by hand: `release-prepare` skips `just check-full` when the remote branch already holds the commit, because it pushes only after a passing run. A commit pushed any other way makes it refuse with `bump branch`.
+With the bump open, `release-prepare` opens nothing new. It repeats the quick checks, runs the tests the new commit needs, and pushes it, so the fix merges with the bump and ships in this release.
+
+Push the bump branch only through `release-prepare`. Every bump run repeats the security checks and compares the checkout and compiler with the last full pass, even for an already pushed commit. A remote commit this clone lacks stops preparation.
+
+#### What a review fix runs
+
+`release-prepare` compares the branch with the last commit `just check-full` passed on, and prints the case it picked, the reason, and what it runs:
+
+| Case | What changed since the full pass | What runs |
+| --- | --- | --- |
+| `docs-only` | Only text the build and the tests do not read: Markdown at the repository root, `docs/` outside the manual, `demo-vaults/`, or an edit to `.env.example` | The script checks, in seconds |
+| `manual` | Edits to existing pages of `docs/user-vault`, with or without the text above | The script checks and the tests that read the manual |
+| `full` | Anything else, a comment in a code file included | `just check-full` |
+| `nothing` | No file, as when the push failed after the suite had passed | Nothing |
+
+The comparison is always with the last full pass, so a README fix that follows a manual fix runs the manual tests again.
+
+The pass is remembered under the Git directory, in `hatchdoor-release/v<version>/suite-passed`, with the Rust version it ran on. The record is local to the clone. `just check-full` runs whenever the record is missing or unreadable, names a commit that is not part of the branch, or was made with another Rust version than the machine has now. Deleting the file forces a full run on the next commit.
 
 A fix that adds a changelog entry goes under the dated `## v2.7.0` section, not under a new `## Unreleased`.
 
@@ -67,8 +84,10 @@ Before the notes, rewrite the highlights if the first run did not already make y
 Edit the draft GitHub Release until its title and notes are what should go public:
 
 ```bash
-gh release edit v2.7.0 --title 'v2.7.0' --notes-file <file>
+gh release edit v2.7.0 --title 'v2.7.0 - Live tables, vault-wide tags and a month of fixes' --notes-file <file>
 ```
+
+A minor or major release is titled `v<version> - <name>`, the name saying in a few words what the release is about, as in `v2.9.0 - Where each change came from`. A patch release usually keeps the bare `v<version>` that `release-prepare` gives the draft. `release-publish` refuses a minor or major release whose title has no name.
 
 The notes start as the changelog section; rewrite them for readers of the release page where that helps, including any entry a review fix added. Then tick **The release title and notes are drafted.**
 
@@ -91,7 +110,7 @@ Give the maintainer the exact title and notes now on the draft, together with th
 ### 7. Publish
 
 ```bash
-HATCHDOOR_RELEASE_HOOK=/path/to/hook just release-publish 2.7.0
+just release-publish 2.7.0
 ```
 
 Before merging, it refuses unless all of these hold:
@@ -99,7 +118,7 @@ Before merging, it refuses unless all of these hold:
 - The release hook is set and is an executable file.
 - **Release v2.7.0** is open from `development` into `main` with that exact title.
 - The version-bump pull request from `docs/release-v2.7.0` has merged, and every checklist item on it is present in its exact wording, and ticked.
-- The draft release for `v2.7.0` exists, is still a draft, and has a title and notes.
+- The draft release for `v2.7.0` exists, is still a draft, and has a title and notes. For a minor or major release, the title is `v2.7.0 - <name>`.
 - `## Unreleased` on `development` has no entries.
 - The tip of `development` is the merge commit of the version-bump pull request.
 - No `v2.7.0` tag exists yet.
@@ -124,7 +143,12 @@ These are the checks only a reader can make. `release-prepare` puts them on the 
 - **The roadmap is current.** Work this release finished is marked done or removed in [`docs/roadmap/`](../roadmap/product-roadmap.md), and version hints that no longer match are corrected.
 - **The notes named by `just docs-freshness main` were read, and the review was recorded with `just docs-freshness-ack main`.** The command's output sits under this box on the pull request. Open every note it names, compare it with what the release changed, then run `just docs-freshness-ack main` on the bump branch. The pasted list is taken when the pull request opens; after a review fix, run `just docs-freshness main` on the bump branch again and read anything new it names before acknowledging.
 - **No ADR is contradicted by what shipped.** An ADR the release went against must be amended or superseded, not left stale. The same goes for the architecture records and the module map.
-- **An MCP conformance run is recorded, if MCP behavior changed.** If the release touches `/mcp`, the MCP tools or MCP-facing security, record a clean run per [`mcp-conformance-run.md`](./mcp-conformance-run.md). Otherwise tick the box.
+- **An MCP conformance run is recorded, if MCP behavior changed.** If the release touches `/mcp`, the MCP tools or MCP-facing security, record a clean run per [`mcp-conformance-run.md`](./mcp-conformance-run.md): on the bump branch, `just dev-start`, `just dev-wait`, then `just conformance`. Write the account of the run beside the result directories it wrote, commit them all to the bump branch, and run `release-prepare` again, which refuses while they are uncommitted. Otherwise tick the box.
+- **The base images the release builds from are the newest.** A release ships whatever base images the Dockerfile names, and a pinned one never moves by itself: v2.10.0 went out on an old runtime digest and missed Debian's OpenSSL and zlib fixes. Review the automated checks on the bump branch.
+  - On each bump run after the quick checks, `release-prepare` updates stable Rust with rustup, runs `cargo audit` and `npm audit` (including build tools), and resolves the current Debian 13 Distroless nonroot image. It scans that exact digest with Trivy through Docker on both amd64 and arm64. A scanner failure, a dependency audit failure or any fixable runtime finding stops the push. Review remaining Debian advisories separately. The command commits a changed digest on the bump branch before full checks. Install cargo-audit and Docker Buildx before starting.
+  - The Rust builder follows `rust:slim-trixie`. A compiler change invalidates the remembered full pass. Keep the builder on the same Debian release as the runtime.
+  - The frontend builder, `node:<major>-slim`, is a moving tag, so a build fetches its newest image. Check that its major is still supported upstream, and move it when a newer major is the current release.
+  - When nothing above changed, tick the box. Otherwise commit, add a line under the dated `## v<version>` section of `CHANGELOG.md` saying the image is built on updated base images, and run `release-prepare` again, as in step 2. The smoke-install run below then builds the image on them.
 - **`just smoke-install` passed against an image built from the version-bump branch.** On the bump branch, with no other build or test running, run `just smoke-install`. It builds the image with Docker, as the release does, and follows the README Quick Start with rootless Podman in a throwaway folder; [CONTRIBUTING.md](../../CONTRIBUTING.md#install-smoke-test) says what it needs and how long it takes. A failure names the step that broke: fix the install, the README or the guides on the bump branch, and run it again.
 - **The release title and notes are drafted.** Step 3.
 
@@ -157,33 +181,24 @@ Every release adds a section to the manual's What's new page, `docs/user-vault/W
 - A line may end with one wikilink to the manual page that explains it. Links elsewhere in the line must point outside the manual.
 - The heading is the same `## v<version> - <date>` the changelog uses. Newest release first.
 
-`release-prepare` drafts the section from the changelog's Unreleased entries, one line per entry, with entries under a breaking-changes heading first as action needed. A section already on the page for the version is kept as written. Most releases have more than six entries, so the first run usually refuses with `highlights`: rewrite the section on the bump branch, commit, and run again. `cargo test whats_new`, which `just check-full` runs, checks the format the binary reads.
-
-### For 2.8.0
-
-The 2.8.0 section must include these four lines:
-
-- **Action needed:** an install on 2.4.x or earlier must upgrade to a 2.5.0 to 2.7.x release before 2.8.0.
-- **Action needed:** after upgrading, start a new session in every agent that was connected to Hatchdoor, or reconnect it, because until then its searches fail with "Structured content does not match the tool's output schema". [[MCP tools reference#Compact and full search hits]]
-- The setup checklist, which Help can reopen.
-- The opt-in daily check for a newer release.
-
-The second line comes from #542. Keep enough of the quoted error for someone to recognise it.
+`release-prepare` drafts the section from the changelog's Unreleased entries, one line per entry, with entries under a breaking-changes heading first as action needed. A section already on the page for the version is kept as written. Which lines a release shows is a judgment the maintainer approves, so the command never picks them. Most releases have more than six entries, so the first run usually refuses with `highlights` before `just check-full`, saying how many lines to cut. Cut and rewrite the section on the bump branch, commit, and run again: that run goes on to `just check-full` once. `cargo test whats_new`, which `just check-full` runs, checks the format the binary reads.
 
 ## The release hook
 
 The build machines, the internal registry and the servers that run releases are not described in this repository. One executable outside it handles all of them. It lives in the maintainer's private repository and is not documented here. `release-publish` knows only this contract:
 
-- `HATCHDOOR_RELEASE_HOOK` holds its path. A bare command name is not looked up on `PATH`.
+- `HATCHDOOR_RELEASE_HOOK` holds its path. Set it once in `.release.env` at the repository root, a git-ignored file of `KEY=value` lines, as `HATCHDOOR_RELEASE_HOOK=/absolute/path/to/hook`. An exported `HATCHDOOR_RELEASE_HOOK` wins over the file. A relative path is read from the repository root, and a bare command name is not looked up on `PATH`. The path itself belongs in the maintainer's local notes, never in this repository.
 - It is called from the repository root as `<hook> images <version>` and `<hook> deploy <version>`, with the bare version, such as `2.7.0`. Its output streams to the terminal.
 - Exit status 0 means the step succeeded. Anything else fails the run.
 - Each step must be safe to run again. `release-publish` records a successful step in a marker under the git directory, `.git/hatchdoor-release/v<version>/<step>-done`, and skips it on the next run. A run on another machine, or after the markers are removed, repeats the step.
 
 `images` must:
 
-- Build and push four tags: `<version>` and `latest` from a Docker BuildKit build, and `podman-<version>` and `podman-latest` from a Podman build, each for amd64 and arm64. The two pairs are separate builds, not copies of each other.
+- Build the image once, with Docker BuildKit, for amd64 and arm64, and push it under two tags with the same digest: `<version>` and `latest`. Docker and Podman both run it (#705). The image carries no `HEALTHCHECK`: the health check is the Compose file's, which both engines apply.
+- Never move or delete any other tag. Releases up to v2.11.0 also carried a second pair of tags with Podman in their names (#707), and those stay on Docker Hub as they are.
+- Fetch every base image the Dockerfile names from its registry on each build, never reusing a copy the build machine already holds, so a moving tag such as `node:26-slim` gives its newest image.
 - Pass every build `--build-arg VERSION=<version>` and `--build-arg GIT_SHA=<the tagged commit>`. The Dockerfile writes them to the `org.opencontainers.image.version` and `org.opencontainers.image.revision` labels, which are empty without them. `VERSION` is also what makes the build a release: without it the published image reports `channel: dev` in the opt-in usage report.
-- Pass every build `--build-arg HATCHDOOR_IMAGE=docker` for the Docker build and `--build-arg HATCHDOOR_IMAGE=podman` for the Podman build. The opt-in usage report sends it as `image`; without it a published image reports `source`.
+- Pass the build `--build-arg HATCHDOOR_IMAGE=published`. It marks the published image, which the opt-in usage report then sends as `image: docker` or `image: podman`, told apart at run time by the file Podman creates in every container. Without it a published image reports `source`. The older values `docker` and `podman` still count as `published`.
 - Copy them to Docker Hub from the fixed version tags, never from a moving tag such as `latest`.
 - Skip a tag that already points at the image it would push, and refuse if a different image already sits under the version. A published version is never overwritten.
 - Publish the Docker Hub page of `battermanz/hatchdoor` once the tags above are in place: `docs/maintenance/docker-hub/overview.md` as the overview and the one line of `docs/maintenance/docker-hub/short-description.txt`, without its final newline, as the short description. Read both from the tagged commit, not from a working tree that may have moved on. Docker Hub accepts at most 25,000 bytes of overview and 100 characters of short description, and `scripts/docker-hub-overview.test.mjs` holds the files to that. Publishing the same text again changes nothing, so the duty is safe to repeat. A failure here fails `images` like any other: the release stays a draft and the next run tries again.
@@ -199,7 +214,7 @@ The Docker Hub page changes only at a release, and only when one of those two fi
 
 ## When a step fails
 
-Every refusal names its check in brackets, as in `release-prepare refused (changelog links): ...`. Fix the cause and run the same command again; it resumes where it stopped.
+Every refusal names its check in brackets, as in `release-prepare refused (changelog links): ...`. When several quick checks fail together, `release-prepare` names them all in one refusal, as in `release-prepare refused (readme, highlights): ...`, with one line for each. Fix the cause and run the same command again; it resumes where it stopped.
 
 ### `release-prepare`
 
@@ -211,25 +226,29 @@ Every refusal names its check in brackets, as in `release-prepare refused (chang
 | `changelog` | The dated `## v<version>` section on the bump branch has no entries. | Add the entries on `docs/release-v<version>`, commit, and run again. |
 | `changelog` | The bump has merged, but `CHANGELOG.md` on `development` has no `## v<version>` section. | Something changed the changelog after the bump. Stop and ask the maintainer. |
 | `version files` | The four files do not agree on the version after the bump. | Fix the disagreeing file on `docs/release-v<version>`, commit, and run again. |
+| `readme` | A README version example (`e.g. <version>`) names another version than the one being released. | Set it to the release's version on the bump branch, commit, and run again. `just check` fails on the same thing. |
 | `changelog links` | A `[#N]` in the section has no `[#N]: <url>` definition. | Add the definition above the first release heading on the bump branch, commit, and run again. |
 | `highlights` | `docs/user-vault/What's new.md` is missing, has no `## v<version>` section, or its section is not 3 to 6 one-line items with action-needed lines first. | Rewrite the section on the bump branch as in [Highlights](#highlights), commit, and run again. |
 | `just check-full` | A test or check failed, on the bump or on a review fix committed after it. | Fix it on the bump branch, commit, and run again. Nothing is pushed until it passes. |
-| `bump branch` | `origin/docs/release-v<version>` holds commits the local branch lacks, pushed by hand, from another clone or through GitHub. | Bring them in with `git pull --ff-only`, run `just check-full` yourself, since `release-prepare` does not test a commit already on `origin`, and run again. |
+| `just _check-scripts`, `just _check-manual` | The same, on a review fix that needed only the [narrower checks](#what-a-review-fix-runs). | Fix it on the bump branch, commit, and run again. Nothing is pushed until it passes. |
+| `bump branch` | A commit landed on the local bump branch while the checks ran, so they did not cover it. | Run again. |
+| `security` | A tool failed, an audit found a vulnerability, the runtime has a fix available, or the checkout changed during scanning. | Inspect the command output, fix the cause on the bump branch, commit and retry. |
+| `bump branch` | `origin/docs/release-v<version>` holds commits the local branch lacks, pushed by hand, from another clone or through GitHub. | Bring them in with `git pull --ff-only` and run again. |
 | `bump pull request` | The version-bump pull request was closed without merging. | Reopen it, or delete `docs/release-v<version>` on `origin` and locally to start the version over. |
 | `release pull request` | A pull request from `development` into `main` is already open under another title. | Finish or close that release first. GitHub allows only one. |
 | `docs-freshness` | The local `main` could not be fast-forwarded to `origin/main`, or `just docs-freshness main` failed for a reason other than handing over its reading list. The bump branch is pushed but no pull request is open. | Make the local `main` match `origin/main` (it should never carry its own commits), or fix what the output names, and run again. |
 
-While the version-bump pull request is open, the command opens nothing. It tests and pushes any commit on the local bump branch that the remote does not have, creates the draft release if a crash lost it, and prints both URLs.
+While the version-bump pull request is open, the command opens nothing. It runs the checks any commit on the local bump branch needs, pushes what the remote does not have, creates the draft release if a crash lost it, and prints both URLs.
 
 ### `release-publish`
 
 | Refusal | What happened | What to do |
 | --- | --- | --- |
 | `version` | The argument is not a bare version such as `2.7.0`. | Pass the version without a `v` or a suffix. |
-| `release hook` | `HATCHDOOR_RELEASE_HOOK` is unset or does not name an executable file. | Set it to the hook's path. |
+| `release hook` | `HATCHDOOR_RELEASE_HOOK` is set neither in the environment nor in `.release.env`, or does not name an executable file. | Set it to the hook's path in `.release.env`. |
 | `release pull request` | No open or merged pull request from `development` into `main` is titled exactly `Release v<version>`. | Restore the title if it was edited, or run `just release-prepare <version>`. |
 | `release checklist` | An item on the merged version-bump pull request is unticked, or its wording was changed or deleted. | Do the check and tick the box, or restore the item's exact text. The bump has merged, so a check that finds something to fix can no longer ship it in this release: stop and ask the maintainer. |
-| `draft release` | Before the merge: the draft has no title or notes. | Finish drafting it, and get the maintainer's approval again, since the text changed. |
+| `draft release` | Before the merge: the draft has no title or notes, or a minor or major release's title has no name after `v<version> - `. | Finish drafting it, and get the maintainer's approval again, since the text changed. |
 | `draft release` | Before the merge: there is no draft. | Run `just release-prepare <version>` to create it, redraft the title and notes, and get the maintainer's approval again. |
 | `draft release` | The release was published before its pull request merged, or the draft went missing after the merge. | `release-prepare` cannot repair either, because the version then counts as published or tagged. Stop and ask the maintainer. |
 | `changelog` | `## Unreleased` on `development` has entries merged after the bump. | Those changes are not in this release's notes. Stop and ask the maintainer: they belong to the next version. |

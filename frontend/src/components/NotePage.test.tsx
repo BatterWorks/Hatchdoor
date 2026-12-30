@@ -4,19 +4,23 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { act } from "react";
 import { EditorView } from "@codemirror/view";
 import {
+  createMemoryRouter,
   Link,
   MemoryRouter,
   Route,
+  RouterProvider,
   Routes,
   useLocation,
 } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
+import { LeaveGuardProvider } from "../app/LeaveGuard";
 import { isAppReloadHeld, resetAppReloadHolds } from "../lib/reloadGuard";
 import {
   listHeldDrafts,
@@ -25,9 +29,14 @@ import {
 } from "../lib/writeDrafts";
 import {
   conflictVault,
+  discoveryResponse,
+  healthyVault,
   staleVault,
   syncStoppedVault,
+  unavailableVault,
 } from "../test/fixtures/vaults";
+import type { VaultSummary } from "../types";
+import { useVaultCollection } from "../vaults";
 import { NotePage } from "./NotePage";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -56,6 +65,34 @@ function renderNote(
       </Routes>
     </MemoryRouter>,
   );
+}
+
+/** Like `renderNote`, under a router that can hold a move away. */
+function renderGuardedNote(vault: VaultSummary) {
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/v/:vaultId/n/:slug",
+        element: (
+          <LeaveGuardProvider>
+            <NotePage
+              onActiveNoteChange={vi.fn()}
+              onTagSelect={vi.fn()}
+              propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+              vaultRevision={null}
+              writeEnabled={true}
+              editRequestId={0}
+              vaults={[vault]}
+            />
+          </LeaveGuardProvider>
+        ),
+      },
+      { path: "/elsewhere", element: <p>Elsewhere</p> },
+    ],
+    { initialEntries: [`/v/${vault.vault_id}/n/home`] },
+  );
+  render(<RouterProvider router={router} />);
+  return router;
 }
 
 /** Like `renderNote`, with the Vault revision under the test's control. */
@@ -163,6 +200,175 @@ describe("NotePage saves through every Vault condition (#372)", () => {
     expect(screen.queryByText("Not saving")).not.toBeInTheDocument();
     expect(screen.queryByText(/Edits aren.t saving/)).not.toBeInTheDocument();
     await saveFromSourceMode(saved);
+  });
+
+  it("asks in its own dialog when Source is cancelled with unsaved text (#844)", async () => {
+    const vault = syncStoppedVault("Beta");
+    const saved = serveWritable(vault.vault_id);
+    const confirmSpy = vi.spyOn(window, "confirm");
+
+    renderNote(vault.vault_id, { vaults: [vault] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByRole("textbox"), {
+      target: { value: "Body, edited." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: "Unsaved changes",
+    });
+    expect(confirmSpy).not.toHaveBeenCalled();
+    // Stay keeps Source open with the text in it.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stay" }));
+    expect(screen.getByRole("textbox")).toHaveValue("Body, edited.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Leave without saving" }),
+    );
+    await waitFor(() =>
+      expect(document.querySelector(".note-editor-textarea")).toBeNull(),
+    );
+    expect(saved).toHaveLength(0);
+    confirmSpy.mockRestore();
+  });
+
+  it("gives the focus back when Source's Cancel ends in staying (#881)", async () => {
+    const vault = syncStoppedVault("Beta");
+    serveWritable(vault.vault_id);
+    const usual = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      init?.method === "PUT"
+        ? jsonResponse({ message: "The disk is full." }, 500)
+        : usual(input, init),
+    );
+    renderNote(vault.vault_id, { vaults: [vault] });
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByRole("textbox"), {
+      target: { value: "Body, edited." },
+    });
+
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    for (const stay of ["Stay", "Escape", "Save and leave"]) {
+      cancel.focus();
+      fireEvent.click(cancel);
+      await screen.findByRole("dialog", { name: "Unsaved changes" });
+      expect(cancel).not.toHaveFocus();
+      if (stay === "Escape") fireEvent.keyDown(document, { key: "Escape" });
+      else fireEvent.click(screen.getByRole("button", { name: stay }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(cancel).toBeEnabled());
+      // React gives the focus back a moment after the dialog has gone.
+      await waitFor(() => expect(cancel).toHaveFocus());
+    }
+    expect(await screen.findByText("The disk is full.")).toBeInTheDocument();
+  });
+
+  it.each(["Save", "Save and leave"])(
+    "goes with %s already running in Source, and saves once (#973)",
+    async (save) => {
+      const vault = syncStoppedVault("Beta");
+      const saved = serveWritable(vault.vault_id);
+      const usual = vi.mocked(globalThis.fetch).getMockImplementation()!;
+      let finish: (() => void) | undefined;
+      vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+        if (init?.method === "PUT")
+          await new Promise<void>((resolve) => (finish = resolve));
+        return usual(input, init);
+      });
+      const router = renderGuardedNote(vault);
+      fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+      fireEvent.change(await screen.findByRole("textbox"), {
+        target: { value: "Body, edited." },
+      });
+      // Source's Cancel asks the same question, and its save is the same one.
+      if (save === "Save and leave") {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await screen.findByRole("dialog");
+      }
+      fireEvent.click(screen.getByRole("button", { name: save }));
+      await waitFor(() => expect(finish).toBeDefined());
+      void router.navigate("/elsewhere");
+      await waitFor(() =>
+        expect(screen.getAllByRole("dialog")).toHaveLength(
+          save === "Save" ? 1 : 2,
+        ),
+      );
+      for (const stay of screen.getAllByRole("button", { name: "Stay" }))
+        expect(stay).toBeDisabled();
+      // React moves the focus a moment after it has drawn the dialog.
+      await waitFor(() =>
+        expect(screen.getAllByRole("dialog").at(-1)).toHaveFocus(),
+      );
+      finish!();
+
+      expect(await screen.findByText("Elsewhere")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(saved).toHaveLength(1);
+    },
+  );
+
+  /** Source with changed text, Cancel's question open and a move's over it. */
+  async function askTwice(refuse = false) {
+    const vault = syncStoppedVault("Beta");
+    serveWritable(vault.vault_id);
+    const usual = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let finish: (() => void) | undefined;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (init?.method === "PUT" && refuse) {
+        await new Promise<void>((resolve) => (finish = resolve));
+        return jsonResponse({ message: "The disk is full." }, 500);
+      }
+      // Any other note of the Vault reads like this one.
+      return usual(String(input).replace("/notes/other", "/notes/home"), init);
+    });
+    const router = renderGuardedNote(vault);
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    fireEvent.change(await screen.findByRole("textbox"), {
+      target: { value: "Body, edited." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await screen.findByRole("dialog");
+    void router.navigate(`/v/${vault.vault_id}/n/other`);
+    await waitFor(() => expect(screen.getAllByRole("dialog")).toHaveLength(2));
+    const pick = (name: string) =>
+      fireEvent.click(screen.getAllByRole("button", { name }).at(-1)!);
+    return {
+      router,
+      pick,
+      finish: async () => {
+        await waitFor(() => expect(finish).toBeDefined());
+        finish!();
+      },
+    };
+  }
+
+  it("takes Cancel's question along to no other note (#973)", async () => {
+    const { router, pick } = await askTwice();
+    pick("Leave without saving");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toMatch(/other$/),
+    );
+    // Drawn, and not still loading, when nothing could show.
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Editing" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("leaves no question over the reason a save was refused (#973)", async () => {
+    const { router, pick, finish } = await askTwice(true);
+    pick("Save and leave");
+    // The focus stays in the question in front while both wait.
+    expect(screen.getAllByRole("dialog").at(-1)).toHaveFocus();
+    await finish();
+    expect(await screen.findByText("The disk is full.")).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(router.state.location.pathname).toMatch(/home$/);
   });
 
   it("saves a note in a Vault whose sync stopped on files changed by hand, with no notice", async () => {
@@ -340,6 +546,407 @@ describe("NotePage read escalation (#141)", () => {
       expect(screen.getByText("Note Unavailable")).toBeInTheDocument();
     });
     expect(container.querySelector(".state-block.error")).not.toBeNull();
+  });
+
+  it("offers no retry for a note that is not valid UTF-8 (#845)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse(
+        {
+          code: "note_unreadable",
+          message: "note 'home' is not valid UTF-8",
+          retryable: false,
+        },
+        503,
+      ),
+    );
+
+    renderNote("vault-1");
+
+    expect(
+      await screen.findByText(
+        "Hatchdoor can't read this file as text. Open it in another program and save it as UTF-8.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /retry|try again/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Go to notes" }),
+    ).toBeInTheDocument();
+  });
+
+  it("asks again on Try again once the server is back (#845)", async () => {
+    let away = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (away) throw new TypeError("Failed to fetch");
+      return jsonResponse({ code: "x", message: "answered now" }, 503);
+    });
+
+    renderNote("vault-1");
+
+    expect(
+      await screen.findByText(/^Could not reach the Hatchdoor server\./),
+    ).toBeInTheDocument();
+    away = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    // Not yet answered is not "gone".
+    expect(
+      screen.queryByText("This note no longer exists."),
+    ).not.toBeInTheDocument();
+    expect(await screen.findByText("answered now")).toBeInTheDocument();
+  });
+
+  it("says a missing folder in the words of the Vault's own condition (#845)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse(
+        {
+          code: "vault_read_unavailable",
+          message:
+            "Vault is unavailable: Vault path '/srv/notes' is unavailable: (os error 2)",
+          retryable: true,
+        },
+        503,
+      ),
+    );
+    const missing = {
+      ...unavailableVault("Gone"),
+      source: { type: "local" as const, path: "/srv/notes" },
+      activation_error: {
+        code: "vault_path_unavailable",
+        message: "Vault path '/srv/notes' is unavailable: (os error 2)",
+        retryable: true,
+      },
+    };
+
+    renderNote(missing.vault_id, { vaults: [missing] });
+
+    expect(
+      await screen.findByText(
+        /^Hatchdoor can't find this Vault's folder: \/srv\/notes\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/os error/)).not.toBeInTheDocument();
+  });
+});
+
+describe("NotePage and a folder the server has to look at again (#867)", () => {
+  const RAW =
+    "Could not read Vault 1 from '/srv/notes': No such file (os error 2)";
+  const SENTENCE = /^Hatchdoor can't find this Vault's folder: \/srv\/notes\./;
+  const active = healthyVault("Gone", {
+    source: { type: "local", path: "/srv/notes" },
+  });
+  const missing: VaultSummary = {
+    ...unavailableVault("Gone"),
+    vault_id: active.vault_id,
+    source: active.source,
+    activation_error: {
+      code: "vault_path_unavailable",
+      message: "Vault path '/srv/notes' is unavailable: (os error 2)",
+      retryable: true,
+    },
+  };
+
+  /** The page fed by the real Vault collection, as the app does it. */
+  function Page() {
+    const { vaults, demoMode, revision } = useVaultCollection();
+    return (
+      <NotePage
+        onActiveNoteChange={vi.fn()}
+        onTagSelect={vi.fn()}
+        propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+        vaultRevision={revision}
+        writeEnabled={!demoMode}
+        editRequestId={0}
+        vaults={vaults}
+        demoMode={demoMode}
+      />
+    );
+  }
+
+  function renderPage() {
+    return render(
+      <MemoryRouter initialEntries={[`/v/${active.vault_id}/n/home`]}>
+        <Routes>
+          <Route path="/v/:vaultId/n/:slug" element={<Page />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+  }
+
+  /** `present` is what is on disk; the server lists what it saw when it last
+   * looked, which is `noticed`. Asked to look, it updates that, unless it
+   * `finds` the folder readable while the note still is not. */
+  function mockServer({
+    present,
+    noticed = present,
+    finds = false,
+    demoMode = false,
+  }: {
+    present: boolean;
+    noticed?: boolean;
+    finds?: boolean;
+    demoMode?: boolean;
+  }) {
+    const server = { present, noticed, posts: [] as string[] };
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST" && url.includes("/api/v1/vaults/")) {
+          if (url.includes("/resolve-batch")) {
+            return jsonResponse({ vault_id: active.vault_id, results: [] });
+          }
+          server.posts.push(url);
+          server.noticed = finds || server.present;
+          return jsonResponse({}, server.noticed ? 202 : 409);
+        }
+        if (url.endsWith("/api/v1/vaults")) {
+          return jsonResponse(
+            discoveryResponse([server.noticed ? active : missing], demoMode),
+          );
+        }
+        if (url.endsWith("/notes/home")) {
+          return server.present && server.noticed
+            ? jsonResponse({
+                vault_id: active.vault_id,
+                note: {
+                  title: "Home",
+                  slug: "home",
+                  relative_path: "Home",
+                  content: "Back again",
+                  content_hash: "hash",
+                  layer: null,
+                },
+              })
+            : jsonResponse(
+                {
+                  code: "vault_read_unavailable",
+                  message: RAW,
+                  retryable: true,
+                },
+                503,
+              );
+        }
+        return jsonResponse({ data: [], partial: false, participants: [] });
+      },
+    );
+    return server;
+  }
+
+  it("has the server look at the folder before reading again on Try again", async () => {
+    const server = mockServer({ present: false });
+    renderPage();
+    expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+    expect(server.posts).toEqual([]);
+
+    server.present = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("Back again")).toBeInTheDocument();
+    expect(server.posts).toEqual([expect.stringMatching(/\/refresh$/)]);
+  });
+
+  it("says a folder that has just vanished is missing, never the raw message", async () => {
+    const server = mockServer({ present: false, noticed: true });
+    const { container } = renderPage();
+    const seen: string[] = [];
+    const observer = new MutationObserver(() =>
+      seen.push(container.textContent ?? ""),
+    );
+    observer.observe(container, { subtree: true, childList: true });
+
+    expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+    observer.disconnect();
+    expect(seen.join()).not.toMatch(/os error|no longer exists/);
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it("shows the server's message once the folder turns out to be there", async () => {
+    const server = mockServer({
+      present: false,
+      noticed: true,
+      finds: true,
+    });
+    renderPage();
+
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    // Looked at once: the look moves the revision, which reads the note
+    // again, and that read must not ask once more.
+    const reads = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => String(url).endsWith("/notes/home"))
+        .length;
+    const before = reads();
+    await act(async () => {
+      for (const source of window.__hatchdoorEventSources) {
+        source.emit(
+          "vault-collection-revision",
+          JSON.stringify({ collection_revision: 99 }),
+        );
+      }
+    });
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    // The answer lands, and anything it would set off is sent.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    expect(server.posts).toHaveLength(1);
+  });
+
+  it("asks nothing of the next note's Vault over the last note's failure", async () => {
+    const other = healthyVault("Other", {
+      source: {
+        type: "managed_git",
+        repository_url: "https://git.example/other.git",
+        mode: "two_way",
+        poll_interval_secs: 300,
+      },
+    });
+    const posts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") posts.push(String(input));
+        return jsonResponse(
+          { code: "vault_read_unavailable", message: RAW, retryable: true },
+          503,
+        );
+      },
+    );
+    render(
+      <MemoryRouter initialEntries={[`/v/${active.vault_id}/n/home`]}>
+        <Link to={`/v/${other.vault_id}/n/home`}>next</Link>
+        <Routes>
+          <Route
+            path="/v/:vaultId/n/:slug"
+            element={
+              <NotePage
+                onActiveNoteChange={vi.fn()}
+                onTagSelect={vi.fn()}
+                propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
+                vaultRevision={null}
+                writeEnabled={true}
+                editRequestId={0}
+                vaults={[active, other]}
+              />
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    expect(posts).toHaveLength(1);
+
+    fireEvent.click(screen.getByText("next"));
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    expect(posts.filter((url) => url.includes(other.vault_id))).toEqual([]);
+  });
+
+  it("does not blame the subfolder for one note that cannot be read", async () => {
+    const message = "failed to read note 'home': Permission denied";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      jsonResponse(
+        { code: "vault_read_unavailable", message, retryable: true },
+        503,
+      ),
+    );
+    const refused = healthyVault("Refused", {
+      source: {
+        type: "managed_git",
+        repository_url: "https://git.example/notes.git",
+        vault_subdirectory: "notes",
+        mode: "pull_only",
+        poll_interval_secs: 300,
+      },
+      git: "unavailable",
+      git_error: {
+        code: "managed_git_validation_failed",
+        message: "managed checkout validation failed",
+        retryable: false,
+      },
+    });
+    renderNote(refused.vault_id, { vaults: [refused] });
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+
+  it("says a sync found the subfolder gone, and asks for another on Try again", async () => {
+    // Git alone reports it: the Vault still says it is active.
+    const synced = healthyVault("Gone", {
+      vault_id: active.vault_id,
+      source: {
+        type: "managed_git",
+        repository_url: "https://git.example/notes.git",
+        vault_subdirectory: "notes",
+        mode: "pull_only",
+        poll_interval_secs: 300,
+      },
+      git: "unavailable",
+      git_error: {
+        code: "managed_git_validation_failed",
+        message: "managed checkout validation failed",
+        retryable: false,
+      },
+    });
+    const posts: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") posts.push(String(input));
+        return jsonResponse(
+          { code: "vault_read_unavailable", message: RAW, retryable: true },
+          503,
+        );
+      },
+    );
+    renderNote(synced.vault_id, { vaults: [synced] });
+
+    const sentence =
+      "This Vault's folder is not in the downloaded Git repository. Check the subfolder in this Vault's settings.";
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    expect(posts).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(sentence)).toBeInTheDocument();
+    expect(posts).toEqual([expect.stringMatching(/\/retry$/)]);
+  });
+
+  it("asks nothing of a demo, whose reader may not", async () => {
+    const server = mockServer({
+      present: false,
+      noticed: true,
+      demoMode: true,
+    });
+    renderPage();
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(RAW)).toBeInTheDocument();
+    expect(server.posts).toEqual([]);
+  });
+
+  it("keeps the failure up while a later revision reads the note again", async () => {
+    let release: () => void = () => {};
+    let held: Promise<void> | null = null;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      if (held) await held;
+      return jsonResponse(
+        { code: "vault_read_unavailable", message: RAW, retryable: true },
+        503,
+      );
+    });
+    const { setRevision } = renderNoteAtRevision(
+      missing.vault_id,
+      [missing],
+      1,
+    );
+    expect(await screen.findByText(SENTENCE)).toBeInTheDocument();
+
+    held = new Promise((resolve) => {
+      release = resolve;
+    });
+    setRevision(2);
+    expect(screen.queryByText(/no longer exists/)).not.toBeInTheDocument();
+    expect(screen.getByText(SENTENCE)).toBeInTheDocument();
+    await act(async () => release());
   });
 });
 
@@ -595,7 +1202,7 @@ describe("NotePage crash-safe inline editing (#330)", () => {
       }
       if (url.endsWith("/notes/home")) {
         reads += 1;
-        if (reads > 1)
+        if (reads === 2)
           await new Promise<void>((resolve) => {
             finishRead = resolve;
           });
@@ -673,6 +1280,24 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     expect(
       screen.getByRole("link", { name: /find them in Settings/i }),
     ).toBeInTheDocument();
+  });
+
+  it("sends a failed inline edit again from Try again (#844)", async () => {
+    mockVault("Body\n", "hash", "vault-1", { refuseWrites: true });
+    renderNote("vault-1", { vaults: [] });
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Kept edit\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await screen.findByText(/Your text is kept in this browser/);
+    vi.restoreAllMocks();
+    const sent = mockVault("Body\n");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Hatchdoor could not reach the vault/),
+      ).not.toBeInTheDocument(),
+    );
   });
 
   it("stops warning about a refused inline edit after a successful Source save", async () => {
@@ -911,6 +1536,9 @@ describe("NotePage crash-safe inline editing (#330)", () => {
     // `inlineDirty` never clears on a Vault that refuses the write, so without
     // this the page would ignore every later revision for the rest of the
     // session. The edit itself is not written over: the change is flagged.
+    mockVault("Rewritten elsewhere.\n", "hash-elsewhere", "vault-1", {
+      refuseWrites: true,
+    });
     setRevision(2);
 
     expect(
@@ -919,6 +1547,74 @@ describe("NotePage crash-safe inline editing (#330)", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
+  });
+
+  it("does not call a held edit's note changed when another note moved the revision (#844)", async () => {
+    mockVault("First paragraph.\n", "hash", "vault-1", { refuseWrites: true });
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByText("First paragraph."));
+    typeInOpenBlock("First paragraph, edited.");
+    fireEvent.blur(screen.getByRole("textbox"));
+    await screen.findByText(/Hatchdoor could not reach the vault/);
+
+    // The revision moves for any note, and when the stream reconnects after
+    // the very drop that failed the save. This note is as it was on disk.
+    setRevision(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(
+      screen.queryByText(
+        /This note changed on disk while your edit was waiting to save/,
+      ),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("First paragraph, edited.")).toBeInTheDocument();
+  });
+
+  it("says Unsaved beside Save once the Source text differs from the note (#844)", async () => {
+    mockVault("First paragraph.\n");
+    renderNote("vault-1", { vaults: [] });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    const source = await screen.findByRole("textbox");
+    expect(screen.queryByText("Unsaved")).not.toBeInTheDocument();
+
+    fireEvent.change(source, { target: { value: "First paragraph, more.\n" } });
+    expect(await screen.findByText("Unsaved")).toBeInTheDocument();
+  });
+
+  it("does not warn in Source when another note moved the revision (#844)", async () => {
+    mockVault("First paragraph.\n");
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    await screen.findByRole("textbox");
+
+    // The revision counts every change in the collection. This note still
+    // holds what the editor opened on, so there is nothing to warn about.
+    setRevision(2);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    expect(
+      screen.queryByText(/This note changed on disk while you were editing/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("warns in Source when the open note itself changed on disk", async () => {
+    mockVault("First paragraph.\n");
+    const { setRevision } = renderNoteAtRevision("vault-1", [], 1);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Source" }));
+    await screen.findByRole("textbox");
+
+    mockVault("Rewritten elsewhere.\n", "hash-elsewhere");
+    setRevision(2);
+
+    expect(
+      await screen.findByText(
+        /This note changed on disk while you were editing/,
+      ),
+    ).toBeInTheDocument();
   });
 
   it("holds off the service-worker reload until the edit is saved", async () => {
@@ -1231,6 +1927,321 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
     expect(screen.queryByText("Not saving")).not.toBeInTheDocument();
   });
 
+  /** Like `holdHomeSave`, but every later save of home waits for the held
+   * one, as a server applies writes in the order they arrive (#803). */
+  function holdHomeSaveInOrder(
+    disk: Record<string, { content: string; hash: string }>,
+  ) {
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const realImpl = fetchMock.getMockImplementation()!;
+    const held: { release: () => void; sent: boolean } = {
+      release: () => {},
+      sent: false,
+    };
+    let first: Promise<unknown> = Promise.resolve();
+    let homeSaves = 0;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (init?.method === "PUT" && String(input).includes("/notes/home")) {
+        homeSaves += 1;
+        if (!held.sent) {
+          held.sent = true;
+          const answered = new Promise<void>((resolve) => {
+            held.release = resolve;
+          }).then(() => realImpl(input, init));
+          first = answered;
+          return answered;
+        }
+        await first;
+        // Each write moves the hash, as a real Vault's does.
+        const response = await realImpl(input, init);
+        if (response.ok) disk.home.hash = `home-saved-${homeSaves}`;
+        return response;
+      }
+      return realImpl(input, init);
+    });
+    return held;
+  }
+
+  function homePutBodies(sent: Sent[]) {
+    return sent
+      .filter((entry) => entry.url.includes("/notes/home"))
+      .map((entry) => JSON.parse(String(entry.init.body)));
+  }
+
+  async function returnHomeMidSave(
+    disk: Record<string, { content: string; hash: string }>,
+  ) {
+    const held = holdHomeSaveInOrder(disk);
+    renderWithNav(<Link to="/v/vault-1/n/home">Back home</Link>);
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Home edited.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(held.sent).toBe(true));
+    fireEvent.click(screen.getByRole("link", { name: "Go to other" }));
+    await screen.findByText("Other body.");
+    fireEvent.click(screen.getByRole("link", { name: "Back home" }));
+    await screen.findByText("Home edited.");
+    return held;
+  }
+
+  it("takes over a save still out when returning to the same note (#803)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    const sent = mockTwoNotes(disk);
+    const held = await returnHomeMidSave(disk);
+
+    await act(async () => held.release());
+    await waitFor(() =>
+      expect(screen.queryByText("Saving")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByText(/This note changed somewhere else/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Not saving")).not.toBeInTheDocument();
+    expect(disk.home.content).toBe("Home edited.\n");
+
+    // Saving is still on, against the hash the first save produced.
+    typeInOpenBlock("Home edited again.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(disk.home.content).toBe("Home edited again.\n"));
+    const homePuts = homePutBodies(sent);
+    expect(homePuts.map((body) => body.content)).toEqual([
+      "Home edited.\n",
+      "Home edited again.\n",
+    ]);
+    expect(homePuts[1].expected_content_hash).toBe("home-saved");
+    expect(
+      screen.queryByText(/This note changed somewhere else/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("writes a newer edit made on the return after the save still out (#803)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    const sent = mockTwoNotes(disk);
+    const held = await returnHomeMidSave(disk);
+    typeInOpenBlock("Home edited on return.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+
+    await act(async () => held.release());
+    await waitFor(() =>
+      expect(disk.home.content).toBe("Home edited on return.\n"),
+    );
+    const homePuts = homePutBodies(sent);
+    expect(homePuts).toHaveLength(2);
+    expect(homePuts[1]).toMatchObject({
+      content: "Home edited on return.\n",
+      expected_content_hash: "home-saved",
+    });
+    expect(
+      screen.queryByText(/This note changed somewhere else/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Not saving")).not.toBeInTheDocument();
+  });
+
+  it("keeps the save still out when the return could not restore its edit (#803)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    mockTwoNotes(disk);
+    // Site data blocked: no draft is written, so the return shows the note as
+    // read, without the edit its first save carries.
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key.startsWith("hatchdoor:draft:")) {
+        throw new DOMException("blocked", "SecurityError");
+      }
+      setItem.call(this, key, value);
+    });
+    const held = holdHomeSaveInOrder(disk);
+    renderWithNav(<Link to="/v/vault-1/n/home">Back home</Link>);
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Home edited.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(held.sent).toBe(true));
+    fireEvent.click(screen.getByRole("link", { name: "Go to other" }));
+    await screen.findByText("Other body.");
+    fireEvent.click(screen.getByRole("link", { name: "Back home" }));
+    await screen.findByText("Home body.");
+
+    typeInOpenBlock("Home typed afresh.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await act(async () => held.release());
+
+    // The first save's edit is not written over: the return is told instead.
+    await screen.findByText(/This note changed somewhere else/);
+    expect(disk.home.content).toBe("Home edited.\n");
+  });
+
+  it("takes over a save still out when returning from a page that is not a note (#807)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    const sent = mockTwoNotes(disk);
+    const held = holdHomeSaveInOrder(disk);
+    // No route matches Settings here, so going there unmounts the page, as
+    // the app's own Settings route does.
+    renderWithNav(
+      <>
+        <Link to="/settings">Settings</Link>
+        <Link to="/v/vault-1/n/home">Back home</Link>
+      </>,
+    );
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Home edited.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(held.sent).toBe(true));
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("textbox", { name: "Note body" }),
+      ).not.toBeInTheDocument(),
+    );
+    fireEvent.click(screen.getByRole("link", { name: "Back home" }));
+    await screen.findByText("Home edited.");
+
+    await act(async () => held.release());
+    await waitFor(() =>
+      expect(screen.queryByText("Saving")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.queryByText(/This note changed somewhere else/),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Not saving")).not.toBeInTheDocument();
+    expect(disk.home.content).toBe("Home edited.\n");
+
+    typeInOpenBlock("Home edited again.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(disk.home.content).toBe("Home edited again.\n"));
+    const homePuts = homePutBodies(sent);
+    expect(homePuts.map((body) => body.content)).toEqual([
+      "Home edited.\n",
+      "Home edited again.\n",
+    ]);
+    expect(homePuts[1].expected_content_hash).toBe("home-saved");
+  });
+
+  it("keeps a replacement draft when a save answers in Settings (#940)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    mockTwoNotes(disk);
+    const held = holdHomeSave(disk);
+    renderWithNav(<Link to="/settings">Settings</Link>);
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Home edited.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(held.sent).toBe(true));
+    fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+    const replacement = {
+      ...loadNoteDraft("vault-1", "home.md")!,
+      writer: { tab: "another", visit: 2 },
+      baseContentHash: "home-0",
+    };
+    saveNoteDraft("vault-1", "home.md", replacement);
+    await act(async () => held.release(false));
+    expect(disk.home.content).toBe("Home edited.\n");
+    expect(loadNoteDraft("vault-1", "home.md")).toEqual(replacement);
+  });
+
+  /** Home's first save goes out and is held; more typing queues behind it;
+   * then the page moves to other before that save comes back (#695). */
+  async function leaveHomeWithNewerEdit(
+    disk: Record<string, { content: string; hash: string }>,
+  ) {
+    const held = holdHomeSave(disk);
+    renderWithNav(<Link to="/v/vault-1/n/home">Back home</Link>);
+    await screen.findByRole("textbox", { name: "Note body" });
+    typeInOpenBlock("Home edited.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    await waitFor(() => expect(held.sent).toBe(true));
+    typeInOpenBlock("Home edited twice.\n");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Note body" }));
+    fireEvent.click(screen.getByRole("link", { name: "Go to other" }));
+    await screen.findByText("Other body.");
+    return held;
+  }
+
+  it("finishes the queued edit after a late save of the note just left (#695)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    mockTwoNotes(disk);
+    const held = await leaveHomeWithNewerEdit(disk);
+    expect(loadNoteDraft("vault-1", "home.md")?.baseContentHash).toBe("home-1");
+
+    await act(async () => held.release(false));
+    await waitFor(() => expect(disk.home.content).toBe("Home edited twice.\n"));
+    expect(loadNoteDraft("vault-1", "home.md")).toBeNull();
+
+    fireEvent.click(screen.getByRole("link", { name: "Back home" }));
+    await screen.findByText("Home edited twice.");
+    expect(screen.queryByText(/has changed since/)).not.toBeInTheDocument();
+  });
+
+  it("leaves a held edit of the note just left on its own base when it is not the one the late save was sent against (#695)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    mockTwoNotes(disk);
+    const held = await leaveHomeWithNewerEdit(disk);
+    // Another tab held an edit of home made against an older version.
+    saveNoteDraft("vault-1", "home.md", {
+      vaultId: "vault-1",
+      relativePath: "home.md",
+      content: "Edit from another tab.\n",
+      baseContentHash: "home-0",
+      writer: { tab: "another", visit: 1 },
+      savedAt: Date.now(),
+    });
+
+    expect(listHeldDrafts().map((draft) => draft.content)).toContain(
+      "Home edited twice.\n",
+    );
+    await act(async () => held.release(false));
+    await waitFor(() => expect(disk.home.content).toBe("Home edited twice.\n"));
+    expect(loadNoteDraft("vault-1", "home.md")?.baseContentHash).toBe("home-0");
+    expect(listHeldDrafts().map((draft) => draft.content)).not.toContain(
+      "Home edited twice.\n",
+    );
+
+    fireEvent.click(screen.getByRole("link", { name: "Back home" }));
+    await screen.findByText(/has changed since/);
+  });
+
+  it("does not move this visit's own held edit of the note just left when its base is not the hash the late save replaced (#695)", async () => {
+    const disk = {
+      home: { content: "Home body.\n", hash: "home-1" },
+      other: { content: "Other body.\n", hash: "other-1" },
+    };
+    mockTwoNotes(disk);
+    const held = await leaveHomeWithNewerEdit(disk);
+    // The very copy this visit wrote, text and time unchanged, but on a base
+    // the held save was not sent against.
+    const own = loadNoteDraft("vault-1", "home.md")!;
+    saveNoteDraft("vault-1", "home.md", { ...own, baseContentHash: "home-0" });
+
+    await act(async () => held.release(false));
+    await waitFor(() => expect(disk.home.content).toBe("Home edited twice.\n"));
+    expect(loadNoteDraft("vault-1", "home.md")).toMatchObject({
+      content: "Home edited twice.\n",
+      baseContentHash: "home-0",
+    });
+  });
+
   it("never sends an edit made in the next note through the save of the one just left (#658)", async () => {
     const disk = {
       home: { content: "Home body.\n", hash: "home-1" },
@@ -1364,6 +2375,8 @@ describe("NotePage conflict review and editing correctness (#331)", () => {
     await waitFor(() =>
       expect(disk.home.content).toBe("First paragraph, saved inline."),
     );
+    // The page hears of the save a moment after the server has it.
+    await screen.findByText(/^Saved /);
 
     fireEvent.click(screen.getByRole("button", { name: "Source" }));
     const textarea = (await screen.findByRole(
@@ -1485,7 +2498,11 @@ describe("NotePage reading chrome (#530)", () => {
     }
   }
 
-  function mockNote(vaultId: string, resolveBatch: () => Promise<Response>) {
+  function mockNote(
+    vaultId: string,
+    resolveBatch: () => Promise<Response>,
+    extra = "",
+  ) {
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async (input: RequestInfo | URL) => {
         const url = String(input);
@@ -1503,7 +2520,8 @@ describe("NotePage reading chrome (#530)", () => {
               title: "Home",
               slug: "home",
               relative_path: "Home",
-              content: "---\ntags: [a]\n---\n\n# Home\n\nBody\n\n## Role\n",
+              content:
+                "---\ntags: [a]\n---\n\n# Home\n\nBody\n\n## Role\n" + extra,
               content_hash: "hash",
               layer: null,
             },
@@ -1525,6 +2543,119 @@ describe("NotePage reading chrome (#530)", () => {
     expect(
       screen.queryByText(/source and rendered lines don.t line up/),
     ).not.toBeInTheDocument();
+  });
+
+  it("tracks repeated headings in both directions and includes a short last section", async () => {
+    mockNote(
+      "vault-1",
+      async () => jsonResponse({ vault_id: "vault-1", results: [] }),
+      "\n### Role\n\n## Role 2\n\n## Root\n\n## End",
+    );
+    const { container: pane } = renderNote("vault-1", { writeEnabled: false });
+    pane.className = "note-pane";
+    pane.id = "root";
+    Object.defineProperties(pane, {
+      clientHeight: { value: 400 },
+      scrollHeight: { value: 1000 },
+    });
+    const toc = await screen.findByRole("navigation", {
+      name: "Table of contents",
+    });
+    const rows = toc.querySelectorAll("button");
+    await screen.findByRole("heading", { name: "End" });
+    vi.spyOn(
+      HTMLHeadingElement.prototype,
+      "getBoundingClientRect",
+    ).mockImplementation(function (this: HTMLHeadingElement) {
+      const index = [...pane.querySelectorAll(".note-body :is(h2,h3)")].indexOf(
+        this,
+      );
+      return new DOMRect(
+        0,
+        [100, 300, 400, 500, 900][index] - pane.scrollTop,
+        100,
+        24,
+      );
+    });
+    const check = async (top: number, index: number) => {
+      fireEvent.scroll(pane, { target: { scrollTop: top } });
+      await waitFor(() =>
+        expect([...toc.querySelectorAll('[aria-current="location"]')]).toEqual(
+          index < 0 ? [] : [rows[index]],
+        ),
+      );
+    };
+    vi.spyOn(toc, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 180, 100),
+    );
+    vi.spyOn(rows[1], "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 120, 180, 30),
+    );
+    await check(100, 0);
+    await check(310, 1);
+    expect(toc.scrollTop).toBe(50);
+    toc.scrollTop = 0;
+    fireEvent.scroll(toc);
+    fireEvent.scroll(pane, { target: { scrollTop: 320 } });
+    await new Promise(requestAnimationFrame);
+    expect(toc.scrollTop).toBe(0);
+    await check(400, 2);
+    expect(
+      pane.querySelector(".note-toc-mobile [aria-current]"),
+    ).toHaveTextContent("Role 2");
+    await check(500, 3);
+    await check(600, 4);
+    await check(200, 0);
+    await check(0, -1);
+    const first = screen.getByRole("heading", { name: "Role", level: 2 });
+    first.style.scrollMarginTop = "80px";
+    first.scrollIntoView = () => {
+      fireEvent.scroll(pane, { target: { scrollTop: 20 } });
+    };
+    fireEvent.click(rows[0]);
+    await waitFor(() =>
+      expect(rows[0]).toHaveAttribute("aria-current", "location"),
+    );
+    expect(pane.scrollTop).toBe(20);
+    await check(0, -1);
+    await check(20, -1);
+    await new Promise(requestAnimationFrame);
+    expect(toc.querySelector("[aria-current]")).toBeNull();
+    // At the landing position the browser has no distance to scroll.
+    first.scrollIntoView = vi.fn();
+    fireEvent.click(rows[0]);
+    await waitFor(() =>
+      expect(rows[0]).toHaveAttribute("aria-current", "location"),
+    );
+  });
+
+  it("tracks editor lines away from the caret as headings change", async () => {
+    mockNote("vault-1", async () =>
+      jsonResponse({ vault_id: "vault-1", results: [] }),
+    );
+    const { container: pane } = renderNote("vault-1");
+    pane.className = "note-pane";
+    const view = EditorView.findFromDOM(await screen.findByRole("textbox"))!;
+    const toc = screen.getByRole("navigation", { name: "Table of contents" });
+    const lastLine = () => view.state.doc.line(view.state.doc.lines - 1);
+    vi.spyOn(view, "lineBlockAtHeight").mockImplementation(() =>
+      view.lineBlockAt(lastLine().from),
+    );
+    fireEvent.scroll(pane);
+    const current = () =>
+      toc.querySelector('[aria-current="location"]')?.textContent;
+    await waitFor(() => expect(current()).toBe("Role"));
+    function replace(text: string) {
+      const { from, to } = lastLine();
+      act(() => view.dispatch({ changes: { from, to, insert: text } }));
+    }
+    replace("## New");
+    await waitFor(() => expect(current()).toBe("New"));
+    replace("## New\n### Next");
+    await waitFor(() => expect(current()).toBe("Next"));
+    replace("Text");
+    await waitFor(() => expect(current()).toBe("New"));
+    expect(view.state.selection.main.head).toBe(0);
   });
 
   it("draws the title once and lists only the headings under it", async () => {
@@ -1574,8 +2705,67 @@ describe("NotePage reading chrome (#530)", () => {
 
     renderNote(vaultId);
 
+    // Editable in place: a click puts the caret in the note and E types
+    // there, so the hint would promise a key that does something else (#844).
     const edit = await screen.findByRole("button", { name: "Source" });
-    expect(edit.querySelector(".shortcut-hint")).toHaveTextContent("E");
+    expect(edit.querySelector(".shortcut-hint")).toBeNull();
+
+    // The Reading view takes no typing, so the key always works there.
+    fireEvent.click(screen.getByRole("button", { name: "Reading" }));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Source" })
+          .querySelector(".shortcut-hint"),
+      ).toHaveTextContent("E"),
+    );
+  });
+
+  it("says Read-only where the view switch would be, on a Vault that takes no writes (#844)", async () => {
+    const vaultId = "vault-1";
+    mockNote(vaultId, async () =>
+      jsonResponse({ vault_id: vaultId, results: [] }),
+    );
+
+    renderNote(vaultId, { writeEnabled: false, readOnlyVault: true });
+
+    expect(await screen.findByText("Read-only")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
+  });
+
+  it("names all three views in one switch and presses the one showing (#844)", async () => {
+    const vaultId = "vault-1";
+    mockNote(vaultId, async () =>
+      jsonResponse({ vault_id: vaultId, results: [] }),
+    );
+
+    renderNote(vaultId);
+
+    const group = await screen.findByRole("group", { name: "View" });
+    expect(
+      within(group)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Editing", "Reading", "Source"]);
+    const editing = within(group).getByRole("button", { name: "Editing" });
+    const reading = within(group).getByRole("button", { name: "Reading" });
+    expect(editing).toHaveAttribute("aria-pressed", "true");
+    expect(reading).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(reading);
+    await waitFor(() =>
+      expect(reading).toHaveAttribute("aria-pressed", "true"),
+    );
+    expect(editing).toHaveAttribute("aria-pressed", "false");
+
+    // Pressing the view that is showing keeps it: it used to flip back.
+    fireEvent.click(reading);
+    expect(reading).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(editing);
+    await waitFor(() =>
+      expect(editing).toHaveAttribute("aria-pressed", "true"),
+    );
   });
 
   it("leaves the shortcut hint off the Source button on a phone", async () => {
@@ -2053,4 +3243,59 @@ describe("NotePage keeps its note when the slug moves (#627)", () => {
     await waitFor(() => expect(loadNoteDraft("vault-1", "z/Plan")).toBeNull());
     expect(screen.queryByText(/Edits aren.t saving/)).toBeNull();
   });
+});
+
+describe("NotePage note width (#698)", () => {
+  function serveNote(vaultId: string) {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/notes/home")) {
+          return jsonResponse({
+            vault_id: vaultId,
+            note: {
+              title: "Home",
+              slug: "home",
+              relative_path: "Home.md",
+              content: "Body",
+              content_hash: "hash",
+              layer: null,
+            },
+          });
+        }
+        if (url.includes("/resolve-batch")) {
+          return jsonResponse({ vault_id: vaultId, results: [] });
+        }
+        return jsonResponse({ error: "not found" }, 404);
+      },
+    );
+  }
+
+  const layout = () => document.querySelector(".note-page-layout");
+
+  it("draws the default width unless told otherwise", async () => {
+    serveNote("vault-1");
+    renderNote("vault-1");
+    await screen.findByRole("button", { name: "Source" });
+    expect(layout()).toHaveAttribute("data-note-width", "default");
+  });
+
+  it.each(["default", "wide", "full"] as const)(
+    "hands the %s width to the note layout, in reading and source alike",
+    async (noteWidth) => {
+      serveNote("vault-1");
+      renderNote("vault-1", { noteWidth });
+      fireEvent.click(await screen.findByRole("button", { name: "Reading" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Reading" })).toHaveAttribute(
+          "aria-pressed",
+          "true",
+        ),
+      );
+      expect(layout()).toHaveAttribute("data-note-width", noteWidth);
+      fireEvent.click(screen.getByRole("button", { name: "Source" }));
+      await screen.findByRole("textbox");
+      expect(layout()).toHaveAttribute("data-note-width", noteWidth);
+    },
+  );
 });

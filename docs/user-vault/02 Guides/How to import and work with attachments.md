@@ -12,7 +12,7 @@ Three lists of file types apply, and people often mix them up:
 | --- | --- | --- |
 | What may be **uploaded** | `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `bmp`, `pdf` | Hatchdoor's rule for what may enter a Vault through it. |
 | What Hatchdoor will **manage** once present | anything that is not Markdown | A Vault is a plain folder you also edit in Obsidian and sync with Git, so it holds video, audio, data and archives whatever Hatchdoor accepts as an upload. Those files are yours, and Hatchdoor can list, move, rename and delete them. |
-| What Hatchdoor will **fetch or display** | `png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `avif`, `bmp`, `pdf` | What the Web UI can render and `get_attachment` can hand back. |
+| What Hatchdoor will **fetch or display** | `png`, `jpg`, `jpeg`, `gif`, `webp`, `svg`, `avif`, `bmp`, `pdf`, `canvas` | What the Web UI can render and `get_attachment` can hand back. A `canvas`, Obsidian's whiteboard, is the exception: it is listed in the explorer and downloaded, not drawn. |
 
 So a `.mp4` screen recording already in your Vault can be listed, moved, renamed and deleted, and it moves with its note. It cannot be uploaded through Hatchdoor, and `get_attachment` refuses to return it. Open it from the filesystem or in Obsidian.
 
@@ -33,7 +33,7 @@ You can change both limits in **Settings → Uploads** without a restart. See [[
 Paste or drop an image or a PDF into a note you are editing. Hatchdoor:
 
 1. Uploads it into an `Attachments/` folder at the Vault root. If a file with that name already exists, it numbers the new one (`report-1.pdf`, `report-2.pdf`, ...) and never overwrites.
-2. Writes an embed in the Vault's link style, on a line of its own: under the line your caret is on or the line you dropped the file on, or on that line if it is empty. **Source** writes it at the cursor instead. A wikilink Vault gets `![[...]]` with a relative path that leads back to the Vault root, even from a note several folders deep. A Markdown-link Vault gets `![](...)`, with the path written in the Vault's path form. See [[Supported Markdown reference#Which link style Hatchdoor writes]].
+2. Writes an embed in the Vault's link style, on a line of its own: under the line your caret is on or the line you dropped the file on, or on that line if it is empty. **Source** writes it at the cursor instead. When **Source** closes before the embed can be written, by a save too, the file is in the Vault but the note does not show it, and a notice says so. A wikilink Vault gets `![[...]]` with a relative path that leads back to the Vault root, even from a note several folders deep. A Markdown-link Vault gets `![](...)`, with the path written in the Vault's path form. See [[Supported Markdown reference#Which link style Hatchdoor writes]].
 
 A file of an unsupported type, or one over the limit, is refused in the editor with the reason: the wrong type, or the file's size and the limit. No part of it is uploaded.
 
@@ -88,14 +88,37 @@ These tools act on bytes the Vault already stores, so the upload list does not a
 
 | Tool | Does | Write mode |
 | --- | --- | --- |
-| `list_note_attachments` | Every attachment one note references, without the note's content. Call it before a move or rename to see what the change touches. | Not required |
+| `list_note_attachments` | Every attachment one note references, without the note's content. Call it before a move or rename to see what the change touches. It finds every picture, PDF and canvas the app shows or opens from the note, by its name alone or by a path from the top of the Vault or the note's own folder, and any other file by its path. Each file is listed once. | Not required |
 | `move_attachment` | Moves the file and rewrites every note that referenced it. | Required |
 | `rename_attachment` | Renames the file where it is and rewrites every reference. | Required |
 | `delete_attachment` | Trashes the file under `.hatchdoor-trash` and rewrites every reference, the way `delete_note` trashes a note (see [[MCP tools reference#Write content tools]]), so you can get the file back from disk. | Required |
 
+Moving or renaming an attachment also updates every Obsidian canvas card that shows it; see [[Supported Markdown reference#Obsidian syntax Hatchdoor does not handle]] for what Hatchdoor does with a canvas.
+
+A note's link follows the file whichever way the path is written, and keeps that form where it still works:
+
+| You wrote | After `Trips/photo.png` moves to `Archive/` |
+| --- | --- |
+| A path from the top of the Vault, `![[Trips/photo.png]]` | `![[Archive/photo.png]]` |
+| The same with a leading slash, `![](/Trips/photo.png)` | `![](/Archive/photo.png)` |
+| A path from the note's own folder, `![](../Trips/photo.png)` | `![](../Archive/photo.png)` |
+| The name alone, `![[photo.png]]` | Unchanged, since the name still finds it |
+
+A Markdown link to a PDF or a canvas, such as `[Read](report.pdf)`, and a reference-style line, such as `[photo]: /Trips/photo.png`, also inside a quote, a callout or a list, find their file the same way and are followed the same way. Hatchdoor does not open a Markdown link to any other type of file, such as `[See](photo.png)`. Other apps read one from the note's own folder, so when that file moves elsewhere the link gets the path from there, `[See](../Archive/photo.png)`.
+
+A link that still reaches its file is never touched. A name alone changes when it stops finding the file: the file got a new name, went to the trash, or is of a type Hatchdoor does not display, such as a video, which no name finds outside the note's own folder. It also changes when another file of the same name now sits nearer the note and would show in its place. That can change a note that shows the other file, but never what the note shows. A link to a trashed picture, PDF or canvas is written from the note's own folder, because Hatchdoor does not look for trashed files by name.
+
+A `[[link]]` cannot hold every path: a `#`, for one, starts a heading. When a file's new path has such a character and the name alone does not find it, Hatchdoor writes the link in Markdown, with the character encoded: `![[pic.png]]` becomes `![pic\.png](../C%23/pic.png)`.
+
 Reference rewriting goes by the file extension, so a link to a file with no extension is left as written when that file moves. Rename the file to carry an extension if you want its links to follow it.
 
-A note that is not valid UTF-8 text, such as a Latin-1 export from an older tool, cannot have its references rewritten without damaging the bytes that are not text. If one references the attachment you move, rename or delete, the call is refused with `link_rewrite_unsupported` and nothing is written; the message names each such note. Re-save those notes as UTF-8 and try again.
+A note that is not valid UTF-8 text, such as a Latin-1 export from an older tool, cannot have its references rewritten without damaging the bytes that are not text. If one holds a link that would have to change, the call is refused with `link_rewrite_unsupported` and nothing is written; the message names each such note. Re-save those notes as UTF-8 and try again.
+
+### When the note moves or is deleted
+
+Moving, archiving or deleting a note, in the Web UI or through an agent, takes along the attachments it shows or links to that are kept in its own folder or a subfolder of it, in whichever form the note writes them: any form listed above, `![](<media/my photo.png>)`, a reference-style line, or one with `#page=3` at the end. A Markdown link to a PDF or a canvas counts too. One to any other type of file, which Hatchdoor does not open, counts only when it is a path from the note's own folder. An attachment kept anywhere else, such as a shared `Attachments/` folder, stays where it is, and only the moved note's link to it is rewritten, when it needs to be, so it still opens. Links in other notes to an attachment that went along follow it, in any of those forms.
+
+A note at the top of the Vault has no folder of its own, so there the rule is different: an attachment goes with it only when no other note uses it. If any other note shows or links to that attachment, whether by its path, by name alone as in `![[image.png]]`, or with a Markdown link, the attachment stays where it is and that other note is not touched. A rename leaves the note where it is, so nothing moves.
 
 The three mutating tools need `HATCHDOOR_MCP_WRITE_ENABLED` and the same Vault-level `mutate` capability as any other write; see [[MCP tools reference#Write content tools]] for full parameters. To move, rename, or delete several attachments in one round trip, put them in a `batch` call (see [[MCP tools reference#Batch]]); one item can fail while the others succeed, so read each item's `ok`.
 

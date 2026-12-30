@@ -364,6 +364,35 @@
   color: var(--muted);
 }
 
+/* The way to the rest of them, on Home (#850). */
+a.explorer-changes-more {
+  display: inline-block;
+  text-decoration: underline;
+  text-decoration-color: var(--ink-soft);
+  text-underline-offset: 3px;
+}
+
+@media (hover: hover) {
+  a.explorer-changes-more:hover {
+    color: var(--ink);
+    text-decoration-color: var(--hot);
+  }
+}
+
+a.explorer-changes-more:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  a.explorer-changes-more {
+    display: flex;
+    align-items: center;
+    min-height: 2.75rem;
+    margin-top: 0;
+  }
+}
+
 /* Tells the truth about a partial read (#141): never a banner, just this
    trailing line below the last row, in warn ink. */
 .explorer-changes-partial,
@@ -402,7 +431,8 @@ button.side-head {
   background: var(--bg);
 }
 
-button.side-head:focus-visible {
+button.side-head:focus-visible,
+a.side-head:focus-visible {
   outline: 2px solid var(--hot);
   outline-offset: 1px;
 }
@@ -526,7 +556,33 @@ button.side-head[data-open="true"] .side-caret {
   opacity: 0.5;
 }
 
+/* An unavailable Vault's head, as a link to its Settings page: still muted,
+   since it has no notes to show, but it answers the pointer. */
+a.vault-accordion-head.is-link {
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.vault-accordion-head.is-link .side-label {
+  color: var(--muted);
+}
+
+a.vault-accordion-head.is-link .side-caret {
+  visibility: hidden;
+}
+
+/* A Vault's head answers the pointer as its folders and notes do: it was the
+   one row in the tree that did not (#844). */
 @media (hover: hover) {
+  .vault-accordion-head:hover {
+    background: var(--paper-2);
+  }
+
+  .vault-accordion-head[data-open="true"]:hover {
+    background: var(--hot-soft);
+  }
+
   .vault-accordion-head[aria-disabled="true"]:hover {
     background: transparent;
   }
@@ -548,6 +604,22 @@ button.side-head[data-open="true"] .side-caret {
 
 .active-note .idx {
   color: var(--hot);
+}
+
+/* A listed file that is not a note (an Obsidian canvas) carries a glyph in
+   the index's place. It takes the index's own three-character column, so
+   the labels of notes and files share one left edge, and it needs none of
+   the digits' optical nudge. */
+.file-glyph {
+  display: inline-flex;
+  justify-content: center;
+  width: 3ch;
+  transform: none;
+}
+
+.file-glyph svg {
+  width: 1.45em;
+  height: 1.45em;
 }
 
 /* Recent notes panel. Hatchdoor's own standing list, so it lines up with the
@@ -637,7 +709,7 @@ button.side-head[data-open="true"] .side-caret {
   margin: 0;
 }
 
-.folder-item summary {
+.folder-row {
   display: flex;
   align-items: center;
   gap: 0.55rem;
@@ -651,21 +723,14 @@ button.side-head[data-open="true"] .side-caret {
   cursor: pointer;
   text-decoration: none;
   line-height: 1.35;
-  list-style: none;
   min-height: unset;
   border-radius: 0;
-}
-
-.folder-item summary::-webkit-details-marker {
-  display: none;
-}
-
-.folder-item summary::marker {
-  content: "";
+  /* A second quick click folds the row again; it never selects its name. */
+  user-select: none;
 }
 
 /* Caret triangle */
-.folder-item summary::before {
+.folder-row::before {
   content: "";
   display: block;
   width: 6px;
@@ -676,16 +741,24 @@ button.side-head[data-open="true"] .side-caret {
   flex: 0 0 auto;
 }
 
-.folder-item details[open] > summary::before {
+.folder-row[aria-expanded="true"]::before {
   transform: rotate(90deg);
   background: var(--hot);
 }
 
 @media (hover: hover) {
-  .folder-item summary:hover {
+  .folder-row:hover {
     color: var(--ink);
     background: var(--paper-2);
   }
+}
+
+/* The ring every other row shows; a folder row drew the browser's own thin
+   outline instead (#844). Inside the row, which the scrolling nav clips. */
+.folder-row:focus-visible,
+.folder-new-note:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: -2px;
 }
 
 .folder-label {
@@ -699,6 +772,16 @@ button.side-head[data-open="true"] .side-caret {
 .tree .tree {
   border-left: 1px solid var(--rule);
   margin-left: 0.4rem;
+}
+
+/* On a phone the indent all but stops growing after six folders deep: each
+   further level took another 21px from a 390px screen, until a name had no
+   room left at all (#844). The guide lines still count the levels. */
+@media (max-width: 640px) {
+  .tree .tree .tree .tree .tree .tree .tree {
+    margin-left: 0.1rem;
+    padding-left: 0.2rem;
+  }
 }
 
 .note-item {
@@ -734,4 +817,29 @@ button.side-head[data-open="true"] .side-caret {
 
 .sidebar-resizer:focus-visible::before {
   background: var(--hot);
+}
+
+/* ── TOUCH TARGETS ───────────────────────────────────────────────
+   On a touch screen every tapped row holds the 44px floor the design system
+   sets for mobile (#844): the Vault heads were 17px tall on a 25px pitch.
+   The height replaces the margin that spaced the heads, so the list grows
+   by the difference and no more. A pointer keeps the dense rows. */
+@media (pointer: coarse) {
+  .side-head {
+    min-height: 2.75rem;
+    margin-bottom: 0;
+  }
+
+  .folder-row,
+  .tree .note-link {
+    min-height: 2.75rem;
+  }
+
+  /* Shown at rest: with no hover to reveal it, the button was an unseen
+     target at the end of every folder row. */
+  .folder-item .folder-new-note {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    opacity: 0.55;
+  }
 }

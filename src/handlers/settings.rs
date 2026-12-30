@@ -34,6 +34,12 @@ pub struct SettingsResponse {
     /// while it is, and the exact report the next send would carry.
     /// Read-only; `HATCHDOOR_USAGE_REPORT_ENABLED` above turns it on.
     pub usage_report: crate::usage_report::UsageReportStatus,
+    /// The external search model the operator named in the environment
+    /// (ADR-56): its name, address and the note that its quality is not
+    /// vouched for, never its key. Absent while a built-in model runs, so
+    /// Settings shows no line for those. Read-only: no setting here sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_search_model: Option<crate::model_setup::ExternalSearchModelReport>,
 }
 
 #[derive(Debug, Serialize)]
@@ -143,10 +149,38 @@ struct PatchPlan {
     mcp_write_toggled: bool,
 }
 
+/// The values a `choice`-kind setting takes, the first being its default.
+/// `HATCHDOOR_NOTE_WIDTH` (#698) caps a note's text in the Reading view and
+/// the editor: `default` is the reading measure, `wide` a longer line, `full`
+/// no cap.
+const CHOICES: &[(&str, &[&str])] = &[("HATCHDOOR_NOTE_WIDTH", &["default", "wide", "full"])];
+
+fn choices_of(key: &str) -> &'static [&'static str] {
+    CHOICES
+        .iter()
+        .find(|(known, _)| *known == key)
+        .map_or(&[], |(_, values)| values)
+}
+
+/// A choice as the server acts on it: `Wide` pinned by `.env` reads as `wide`,
+/// and a value that is none of the choices reads as the first, the default.
+fn resolved_choice(key: &str, value: &str) -> String {
+    let choices = choices_of(key);
+    let value = value.trim().to_ascii_lowercase();
+    if choices.contains(&value.as_str()) {
+        value
+    } else {
+        choices.first().copied().unwrap_or_default().to_string()
+    }
+}
+
 const SETTINGS: &[(&str, &str, &str)] = &[
     ("HATCHDOOR_ARCHIVE_PREFIX", "instant", "text"),
     ("HATCHDOOR_EXCLUDE", "reindex", "text"),
     ("HATCHDOOR_EMBED_LAYERS", "reindex", "switch"),
+    ("HATCHDOOR_SIDEBAR_CHANGED_ON_DISK", "instant", "switch"),
+    ("HATCHDOOR_SIDEBAR_RECENTLY_VIEWED", "instant", "switch"),
+    ("HATCHDOOR_NOTE_WIDTH", "instant", "choice"),
     ("HATCHDOOR_MCP_ENABLED", "instant", "switch"),
     ("HATCHDOOR_MCP_WRITE_ENABLED", "instant", "switch"),
     ("HATCHDOOR_MCP_RATE_LIMITS_ENABLED", "instant", "switch"),
@@ -177,13 +211,15 @@ const SETTINGS: &[(&str, &str, &str)] = &[
 
 pub async fn get_settings_handler(State(state): State<AppState>) -> impl IntoResponse {
     let snapshot = state.runtime_snapshot();
-    Json(settings_response(
+    let mut response = settings_response(
         &snapshot,
         state.demo_mode,
         state.agent_connections.latest(),
         update_check_status(&state, &snapshot),
         crate::usage_report::status(&state, &snapshot).await,
-    ))
+    );
+    response.external_search_model = state.model_setup.external_report();
+    Json(response)
 }
 
 /// Read from the instance state file beside the registry, where the update
@@ -341,14 +377,15 @@ async fn finish_patch(state: &AppState, plan: PatchPlan, saved: &ConfigSnapshot)
     // The usage report's install ID follows its setting (ADR-45): created
     // when the save turns the report on, cleared when it turns it off.
     state.usage_report.reconcile();
-    Json(settings_response(
+    let mut response = settings_response(
         saved,
         state.demo_mode,
         state.agent_connections.latest(),
         update_check_status(state, saved),
         crate::usage_report::status(state, saved).await,
-    ))
-    .into_response()
+    );
+    response.external_search_model = state.model_setup.external_report();
+    Json(response).into_response()
 }
 
 fn validation_response(errors: Vec<FieldError>) -> Response {
@@ -433,6 +470,8 @@ fn settings_response(
             // `1`, `yes` or `on` pinned by `.env` reads as On (#581).
             let value = if kind == "switch" {
                 crate::runtime_config::is_truthy(&setting.value).to_string()
+            } else if kind == "choice" {
+                resolved_choice(key, &setting.value)
             } else {
                 setting.value.clone()
             };
@@ -473,6 +512,7 @@ fn settings_response(
         last_agent,
         update_check,
         usage_report,
+        external_search_model: None,
     }
 }
 
@@ -533,6 +573,12 @@ fn validate_updates(
         }
         if *kind == "switch" && !matches!(value.trim(), "true" | "false") {
             errors.push(FieldError::on(key, "Choose on or off."));
+        }
+        if *kind == "choice" && !choices_of(key).contains(&value.trim()) {
+            errors.push(FieldError::on(
+                key,
+                format!("Choose one of: {}.", choices_of(key).join(", ")),
+            ));
         }
     }
     if updates.keys().any(|key| {
@@ -599,6 +645,7 @@ mod tests {
             model_setup_started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             web_auth_enabled: false,
             demo_mode: false,
+            demo_analytics: None,
             runtime_config: RuntimeConfig::for_tests(),
             startup: crate::startup::StartupTracker::ready(),
             transfer_links: Default::default(),
@@ -609,6 +656,74 @@ mod tests {
             shutdown: Default::default(),
         };
         (state, worker, directory)
+    }
+
+    async fn settings_json(state: AppState) -> serde_json::Value {
+        let response = get_settings_handler(State(state)).await.into_response();
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        serde_json::from_slice(&body).expect("json")
+    }
+
+    #[tokio::test]
+    async fn settings_name_an_external_search_model_without_its_key() {
+        let (mut state, _worker, directory) = test_state();
+        let built_in = settings_json(state.clone()).await;
+        assert!(
+            built_in.get("external_search_model").is_none(),
+            "{built_in}"
+        );
+
+        state.model_setup = Arc::new(
+            crate::model_setup::ModelSetup::new(directory.path().join("models")).with_external(
+                Some(crate::embed::ExternalSearchModel::new(
+                    "http://gpu:8000/api/v1",
+                    "nomic-embed-text",
+                    Some("sk-do-not-show"),
+                    "search_query: ",
+                    "",
+                )),
+            ),
+        );
+        let external = settings_json(state.clone()).await;
+
+        let line = &external["external_search_model"];
+        assert_eq!(line["model"], "nomic-embed-text");
+        assert_eq!(line["address"], "http://gpu:8000/api/v1");
+        assert_eq!(
+            line["note"],
+            "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality."
+        );
+        assert!(!external.to_string().contains("sk-do-not-show"));
+
+        // The usage report preview says `external`, whatever the model choice
+        // file says, and names nothing about the model (ADR-57).
+        let report_of = |settings: &serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(settings["usage_report"]["report"].as_str().unwrap()).unwrap()
+        };
+        let word = |settings: &serde_json::Value| {
+            report_of(settings)["payload"]["data"]["search_model"].clone()
+        };
+        // No earlier choice.
+        assert_eq!(word(&built_in), "none");
+        assert_eq!(word(&external), "external");
+        let text = report_of(&external).to_string();
+        for detail in [
+            "gpu:8000",
+            "nomic-embed-text",
+            "sk-do-not-show",
+            "search_query",
+        ] {
+            assert!(!text.contains(detail), "{detail} in {text}");
+        }
+        // A Gemma choice left over from before the switch.
+        state.model_setup.accept_gemma().unwrap();
+        assert_eq!(word(&settings_json(state.clone()).await), "external");
+        state.model_setup = Arc::new(crate::model_setup::ModelSetup::new(
+            directory.path().join("models"),
+        ));
+        assert_eq!(word(&settings_json(state).await), "gemma");
     }
 
     /// Commit one `Local` Vault definition and activate it in the collection,
@@ -879,6 +994,9 @@ mod tests {
             .map(|(key, _, _)| *key)
             .collect();
         assert!(switches.contains(&"HATCHDOOR_USAGE_REPORT_ENABLED"));
+        // #684: the sidebar's two lists are pinned from `.env` like any switch.
+        assert!(switches.contains(&"HATCHDOOR_SIDEBAR_CHANGED_ON_DISK"));
+        assert!(switches.contains(&"HATCHDOOR_SIDEBAR_RECENTLY_VIEWED"));
         let cases = [
             ("1", "true"),
             ("yes", "true"),
@@ -1053,6 +1171,143 @@ mod tests {
         let on = read(state).await;
         assert_eq!(on["update_check"]["enabled"], true);
         assert_eq!(on["update_check"]["update_available"]["version"], "99.0.0");
+    }
+
+    /// #698: the note width is a choice of three, Default unless changed. A
+    /// save of any of the three applies without a restart, anything else is
+    /// refused, and a value pinned from `.env` reads as the choice it names.
+    #[tokio::test]
+    async fn the_note_width_is_a_choice_of_three_that_defaults_to_default() {
+        let (state, _worker, _directory) = test_state();
+        let key = "HATCHDOOR_NOTE_WIDTH";
+        let read = |state: AppState| async move {
+            let response = get_settings_handler(State(state)).await.into_response();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+            let setting = body["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|setting| setting["key"] == "HATCHDOOR_NOTE_WIDTH")
+                .cloned()
+                .expect("the note width is editable from Settings");
+            assert_eq!(setting["kind"], "choice");
+            assert_eq!(setting["class"], "instant");
+            setting["value"].as_str().unwrap().to_string()
+        };
+
+        assert_eq!(read(state.clone()).await, "default");
+        for value in ["default", "wide", "full"] {
+            assert!(
+                validate_updates(
+                    &state.runtime_snapshot(),
+                    &BTreeMap::from([(key.to_string(), value.to_string())]),
+                )
+                .is_empty(),
+                "{value} is a choice"
+            );
+        }
+        for value in ["", "narrow", "1200px"] {
+            let errors = validate_updates(
+                &state.runtime_snapshot(),
+                &BTreeMap::from([(key.to_string(), value.to_string())]),
+            );
+            assert_eq!(errors.len(), 1, "{value:?} is refused");
+        }
+        state
+            .runtime_config
+            .save([(key.to_string(), "wide".to_string())])
+            .unwrap();
+        assert_eq!(read(state).await, "wide");
+    }
+
+    /// #698: a width pinned from `.env` is locked on the page and read the
+    /// way the server acts on it: case and spaces do not matter, and a value
+    /// that is none of the three reads as the default.
+    #[test]
+    fn a_note_width_pinned_from_env_reads_as_the_choice_it_names() {
+        for (raw, expected) in [
+            ("wide", "wide"),
+            (" Wide ", "wide"),
+            ("FULL", "full"),
+            ("default", "default"),
+            ("huge", "default"),
+        ] {
+            let directory = tempdir().expect("test settings directory");
+            let snapshot = RuntimeConfig::load(
+                directory.path().join("settings.json"),
+                Environment::from_values([("HATCHDOOR_NOTE_WIDTH".to_string(), raw.to_string())]),
+                live_settings_defaults(),
+            )
+            .expect("runtime config")
+            .snapshot();
+            let response = settings_response(
+                &snapshot,
+                false,
+                None,
+                Default::default(),
+                Default::default(),
+            );
+            let setting = response
+                .settings
+                .iter()
+                .find(|setting| setting.key == "HATCHDOOR_NOTE_WIDTH")
+                .expect("the note width is listed");
+            assert_eq!(setting.value.as_deref(), Some(expected), "{raw:?}");
+            assert_eq!(setting.locked, Some("environment"), "{raw:?}");
+        }
+    }
+
+    /// #684: the sidebar's two lists are switches, on unless turned off, and
+    /// a save turns one off without a restart.
+    #[tokio::test]
+    async fn the_sidebar_lists_are_switches_that_default_to_on() {
+        let (state, _worker, _directory) = test_state();
+        let read = |state: AppState| async move {
+            let response = get_settings_handler(State(state)).await.into_response();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+        };
+        let value_of = |body: &serde_json::Value, key: &str| {
+            let setting = body["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|setting| setting["key"] == key)
+                .cloned()
+                .unwrap_or_else(|| panic!("{key} is editable from Settings"));
+            assert_eq!(setting["kind"], "switch", "{key}");
+            assert_eq!(setting["class"], "instant", "{key}");
+            setting["value"].clone()
+        };
+        let keys = [
+            "HATCHDOOR_SIDEBAR_CHANGED_ON_DISK",
+            "HATCHDOOR_SIDEBAR_RECENTLY_VIEWED",
+        ];
+
+        let before = read(state.clone()).await;
+        for key in keys {
+            assert_eq!(value_of(&before, key), "true", "{key} defaults to on");
+            assert!(
+                validate_updates(
+                    &state.runtime_snapshot(),
+                    &BTreeMap::from([(key.to_string(), "false".to_string())]),
+                )
+                .is_empty()
+            );
+        }
+        state
+            .runtime_config
+            .save(keys.map(|key| (key.to_string(), "false".to_string())))
+            .unwrap();
+        let after = read(state).await;
+        for key in keys {
+            assert_eq!(value_of(&after, key), "false", "{key} saved off");
+        }
     }
 
     #[tokio::test]

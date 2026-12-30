@@ -21,6 +21,9 @@
 // reports the earlier pass and stops. Any edit gives a different tree, so it runs again.
 // The record sits in `.dev/`, which Git ignores; deleting it costs one rerun.
 //
+// `release-prepare.mjs` uses the same classification for a fix on the
+// version-bump branch, against the last full pass there (#821).
+//
 //   check-mode.mjs start           exit 0 and print "<mode> <tree>" to run,
 //                                  exit 10 when this tree already passed
 //   check-mode.mjs record <mode> <tree>

@@ -1,10 +1,20 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { apiFetch } from "../api/api";
-import { readErrorMessage } from "../api/apiError";
+import {
+  asReadFailure,
+  type ReadFailure,
+  readJson,
+  SERVER_AWAY,
+  SERVER_UNREACHABLE,
+} from "../api/apiError";
+import {
+  failedOnMissingFolder,
+  readFailureSentence,
+  vaultBehindFailure,
+} from "../app/vaultSlotLogic";
 import { useVaultScope } from "../hooks/useVaultScope";
-import { useVaultCollection } from "../vaults";
+import { recheckVault, useVaultCollection } from "../vaults";
 
 import { StateBlock } from "./ui";
 import type {
@@ -168,10 +178,16 @@ function ActivityChart({
         ))}
       </div>
       <div className="stats-activity-meta">
-        <span>
-          Peak: {fmtMonth(peak.month)} · {peak.created_count} new{" "}
-          {peak.created_count === 1 ? "note" : "notes"}
-        </span>
+        {/* A month with nothing in it is no peak: an empty Vault used to
+            read "Peak: Jul · 0 new notes" (#844). */}
+        {peak.created_count > 0 ? (
+          <span>
+            Peak: {fmtMonth(peak.month)} · {peak.created_count} new{" "}
+            {peak.created_count === 1 ? "note" : "notes"}
+          </span>
+        ) : (
+          <span>No new notes in these months</span>
+        )}
         <span>Avg: {avg.toFixed(1)} / month</span>
       </div>
       {notice ? (
@@ -186,17 +202,20 @@ function ActivityChart({
 function FolderList({ folders }: { folders: FolderStat[] }) {
   return (
     <div className="stats-folder-list">
-      {folders.map((f) => (
-        <div key={f.folder} className="stats-folder-row">
-          <span className="stats-folder-name">
-            <span className="stats-folder-slash">
-              {f.folder === "(root)" ? "·" : "/"}
-            </span>{" "}
-            {f.folder === "(root)" ? "root" : f.folder}
-          </span>
-          <span className="stats-folder-count">{f.note_count}</span>
-        </div>
-      ))}
+      {folders.map((f) => {
+        // Notes at the top of a Vault come back under "(root)" or under an
+        // empty name; the empty one drew a bare "/" and no name (#844).
+        const atRoot = f.folder === "(root)" || f.folder.trim() === "";
+        return (
+          <div key={f.folder} className="stats-folder-row">
+            <span className="stats-folder-name">
+              <span className="stats-folder-slash">{atRoot ? "·" : "/"}</span>{" "}
+              {atRoot ? "root" : f.folder}
+            </span>
+            <span className="stats-folder-count">{f.note_count}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -234,17 +253,7 @@ function NoteWordList({
 
 function PillList({ vaultId, notes }: { vaultId: VaultId; notes: NoteRef[] }) {
   if (notes.length === 0) {
-    return (
-      <p
-        style={{
-          fontFamily: "var(--font-mono)",
-          fontSize: "0.72rem",
-          color: "var(--muted)",
-        }}
-      >
-        None found.
-      </p>
-    );
+    return <p className="stats-none">None found.</p>;
   }
   return (
     <div className="stats-pill-list">
@@ -288,28 +297,22 @@ function RecentList({
 interface VaultStatsResult {
   vault: VaultSummary;
   stats: VaultStats | null;
-  error: string | null;
+  failure: ReadFailure | null;
 }
 
 /** One Vault's `stats/detail` read, with a failure kept as that Vault's answer. */
 async function loadVaultStats(vault: VaultSummary): Promise<VaultStatsResult> {
   try {
-    const res = await apiFetch(
+    const projection = await readJson<VaultQualifiedStats>(
       `/api/v1/vaults/${encodeURIComponent(vault.vault_id)}/stats/detail`,
+      "Stats failed",
     );
-    if (!res.ok) {
-      throw new Error(await readErrorMessage(res, "Stats failed"));
-    }
-    const projection = (await res.json()) as VaultQualifiedStats;
-    return { vault, stats: projection.stats, error: null };
+    return { vault, stats: projection.stats, failure: null };
   } catch (err) {
     return {
       vault,
       stats: null,
-      error:
-        err instanceof Error
-          ? err.message
-          : "Failed to load stats for this Vault.",
+      failure: asReadFailure(err, "Failed to load stats for this Vault."),
     };
   }
 }
@@ -332,10 +335,25 @@ function vaultsInScope(
   return narrowed ? [narrowed] : [];
 }
 
+function localIsoDate(date: Date): string {
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}
+
+/** Whether this Vault has published an index to count from. */
+function hasIndex(vault: VaultSummary | undefined): boolean {
+  return (
+    vault !== undefined &&
+    vault.search !== "unavailable" &&
+    vault.search !== "indexing"
+  );
+}
+
 export function StatsPage() {
   const [scope] = useVaultScope();
   const {
     vaults,
+    demoMode,
     loading: loadingVaults,
     readState,
     error: discoveryError,
@@ -345,18 +363,25 @@ export function StatsPage() {
   // Statistics stay grouped per Vault (#62) and `stats/detail` is an exact
   // single-Vault read, so `all` is N reads presented as N sections rather
   // than one merged total that would silently add unlike Vaults together.
-  const targetIds = targets.map((vault) => vault.vault_id).join(",");
+  // A Vault that starts or stops answering is read again too, so a folder put
+  // back shows its numbers without a press of Try again.
+  const targetKey = targets
+    .map((vault) => `${vault.vault_id}:${vault.activation}`)
+    .join(",");
   const [results, setResults] = useState<VaultStatsResult[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // Bumped by Try again, which reads every Vault in scope afresh.
+  const [attempt, setAttempt] = useState(0);
+  const [rechecking, setRechecking] = useState(false);
 
   useEffect(() => {
-    if (loadingVaults) {
+    // Held while the server looks at a folder: what it finds changes
+    // `targetKey`, and one read after it is enough.
+    if (loadingVaults || rechecking) {
       return;
     }
     if (targets.length === 0) {
       setResults([]);
-      setError(null);
       setLoading(false);
       return;
     }
@@ -364,23 +389,35 @@ export function StatsPage() {
     let cancelled = false;
     void (async () => {
       setLoading(true);
-      setError(null);
-      try {
-        const loaded = await Promise.all(targets.map(loadVaultStats));
-        if (!cancelled) setResults(loaded);
-      } catch (err) {
-        if (!cancelled)
-          setError(err instanceof Error ? err.message : "Failed to load stats");
-      } finally {
-        if (!cancelled) setLoading(false);
+      const loaded = await Promise.all(targets.map(loadVaultStats));
+      if (!cancelled) {
+        setResults(loaded);
+        setLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-    // `targetIds` stands in for `targets`, which is a fresh array each render.
+    // `targetKey` stands in for `targets`, which is a fresh array each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadingVaults, targetIds]);
+  }, [loadingVaults, targetKey, attempt, rechecking]);
+
+  // A Vault asked before its first index had no numbers to give, so it is
+  // asked again once that is published (#867). Only one whose read failed: a
+  // Vault that answered keeps its numbers through every later index.
+  useEffect(() => {
+    const published = results.some(
+      (result) =>
+        result.failure &&
+        !hasIndex(result.vault) &&
+        hasIndex(
+          vaults.find((vault) => vault.vault_id === result.vault.vault_id),
+        ),
+    );
+    if (published) {
+      setAttempt((count) => count + 1);
+    }
+  }, [results, vaults]);
 
   // A Vault whose history the server was still reading is asked again, alone
   // and in place, until its chart is final or the retries run out (#300). A
@@ -420,7 +457,7 @@ export function StatsPage() {
     };
   }, [results, historyRetries]);
 
-  if (loadingVaults || loading) {
+  if (loadingVaults || loading || rechecking) {
     return (
       <div className="stats-loading">
         <div className="stats-loading-strip" />
@@ -437,7 +474,11 @@ export function StatsPage() {
       <StateBlock
         tone="error"
         title="Stats Unavailable"
-        description={discoveryError ?? "Could not load your Vaults."}
+        description={
+          discoveryError === SERVER_UNREACHABLE
+            ? SERVER_AWAY
+            : (discoveryError ?? "Could not load your Vaults.")
+        }
         actionLabel="Try again"
         onAction={() => void reloadVaults()}
       />
@@ -457,8 +498,41 @@ export function StatsPage() {
     );
   }
 
-  if (error) {
-    return <StateBlock title="Stats Unavailable" description={error} />;
+  const vaultBehind = (result: VaultStatsResult) =>
+    vaultBehindFailure(
+      vaults.find((vault) => vault.vault_id === result.vault.vault_id),
+      result.vault,
+    );
+  const readAgain = () => setAttempt((count) => count + 1);
+  // The server looks at this section's missing folder first: it would
+  // otherwise answer from its last look, up to a minute ago (#867). Only this
+  // one, because for a Vault downloaded from Git looking means a sync.
+  const tryAgain = async (result: VaultStatsResult) => {
+    const vault = vaultBehind(result);
+    if (result.failure && failedOnMissingFolder(result.failure, vault)) {
+      setRechecking(true);
+      await recheckVault(vault);
+      setLoading(true);
+      setRechecking(false);
+      return;
+    }
+    readAgain();
+  };
+  // The server being away is one fact, not one per Vault: said once, over
+  // whatever answered before it went (#845).
+  const answered = results.filter((result) => !result.failure?.serverAway);
+  const serverAway =
+    answered.length < results.length ? (
+      <StateBlock
+        tone="error"
+        title="Stats Unavailable"
+        description={SERVER_AWAY}
+        actionLabel="Try again"
+        onAction={readAgain}
+      />
+    ) : null;
+  if (serverAway && answered.length === 0) {
+    return serverAway;
   }
 
   // A single-Vault answer keeps the page it has always had; only a scope that
@@ -470,12 +544,16 @@ export function StatsPage() {
       {/* Header */}
       <div className="stats-page-header">
         <p className="stats-eyebrow">
-          Vault · {new Date().toISOString().slice(0, 10)}
+          {/* The reader's own date: the UTC one read a day behind in the
+              small hours east of Greenwich (#844). */}
+          {targets.length === 1 ? targets[0].name : "All Vaults"} ·{" "}
+          {localIsoDate(new Date())}
         </p>
         <h1 className="stats-title">Stats</h1>
       </div>
 
-      {results.map((result) => (
+      {serverAway}
+      {answered.map((result) => (
         <section
           key={result.vault.vault_id}
           className={grouped ? "stats-vault-section" : undefined}
@@ -490,8 +568,21 @@ export function StatsPage() {
             />
           ) : (
             <StateBlock
+              tone="error"
               title="Stats Unavailable"
-              description={result.error ?? "Could not load vault stats."}
+              description={
+                result.failure
+                  ? readFailureSentence(
+                      result.failure,
+                      vaultBehind(result),
+                      demoMode,
+                    )
+                  : "Could not load vault stats."
+              }
+              actionLabel={
+                result.failure?.retryable === false ? undefined : "Try again"
+              }
+              onAction={() => void tryAgain(result)}
             />
           )}
         </section>
@@ -629,32 +720,12 @@ function VaultStatsReport({
       <div className="stats-two-col">
         <div className="stats-section">
           <SectionHead num="09" title="Orphan Notes" />
-          <p
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: "0.66rem",
-              color: "var(--muted)",
-              marginBottom: "0.65rem",
-              lineHeight: "1.5",
-            }}
-          >
-            No incoming or outgoing links.
-          </p>
+          <p className="stats-section-note">No incoming or outgoing links.</p>
           <PillList vaultId={vaultId} notes={stats.orphan_notes} />
         </div>
         <div className="stats-section">
           <SectionHead num="10" title="Notes with No Tags" />
-          <p
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: "0.66rem",
-              color: "var(--muted)",
-              marginBottom: "0.65rem",
-              lineHeight: "1.5",
-            }}
-          >
-            Missing all tags.
-          </p>
+          <p className="stats-section-note">Missing all tags.</p>
           <PillList vaultId={vaultId} notes={stats.no_tag_notes} />
         </div>
       </div>

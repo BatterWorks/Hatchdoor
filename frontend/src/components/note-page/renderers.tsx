@@ -1,4 +1,5 @@
 import { Children, createElement, isValidElement, type ReactNode } from "react";
+import { defaultUrlTransform } from "react-markdown";
 import { Link } from "react-router-dom";
 
 import { slugifyHeading } from "../../lib/noteHeadings";
@@ -9,13 +10,21 @@ import {
   ListItem,
   MermaidDiagram,
 } from "./RendererComponents";
+import { MissingLink } from "./MissingLink";
+import { parseMissingNoteHref } from "./missingLinks";
+import { NoteEmbed } from "./NoteEmbed";
+import { isNoteEmbedElement, parseNoteEmbedHref } from "./noteEmbeds";
 import { markAsParagraph } from "./paragraphs";
-import { PdfPreview } from "./PdfPreview";
 import { OrphanedMarkerNotice, SavedQueryBlock } from "./SavedQueryBlock";
 import { ORPHANED_MARKER_ELEMENT } from "./savedQueries";
 import { flattenText } from "./text";
-import { resolveAssetHref } from "./wikilinks";
+import { FileLink, NoteImage } from "./NoteFiles";
+import { isCanvasHref, isPdfHref, markdownFileReadings } from "./markdownLinks";
 import type { VaultId } from "../../types";
+
+/** Maps the anchor `remarkBlockIds` gave a block (#578) to its element id;
+ * a block without one stays without. */
+type BlockAnchor = (id: string | undefined) => string | undefined;
 
 type MarkdownCodeProps = {
   children?: ReactNode;
@@ -29,9 +38,12 @@ type MarkdownCodeProps = {
  * on these, so the manual looks exactly like a note.
  */
 function createSharedMarkdownComponents(
-  headingIdsBySourceLine: Map<number, string>,
+  /** `null` draws headings without ids, for content embedded from another
+   * note, whose anchors belong to that note and not to this page. */
+  headingIdsBySourceLine: Map<number, string> | null,
   renderBaseBlock: (content: string, props: MarkdownCodeProps) => ReactNode,
   hiddenHeadingLine?: number,
+  blockAnchor: BlockAnchor = (id) => id,
 ) {
   return {
     pre(props: { children?: ReactNode }) {
@@ -81,20 +93,47 @@ function createSharedMarkdownComponents(
         />
       );
     },
-    li(props: { children?: ReactNode; className?: string }) {
-      return <ListItem className={props.className}>{props.children}</ListItem>;
+    li(props: { children?: ReactNode; className?: string; id?: string }) {
+      return (
+        <ListItem className={props.className} id={blockAnchor(props.id)}>
+          {props.children}
+        </ListItem>
+      );
     },
-    blockquote(props: { children?: ReactNode }) {
-      return <CalloutOrQuote>{props.children}</CalloutOrQuote>;
+    // The stylesheet draws an item's number from its own counter, which starts
+    // at 0 whatever `start` says: this sets it to the number before the one
+    // the list is written from (#972).
+    ol(props: { children?: ReactNode; className?: string; start?: number }) {
+      const { children, className, start } = props;
+      return (
+        <ol
+          className={className}
+          start={start}
+          style={
+            start === undefined
+              ? undefined
+              : { counterReset: `olc ${start - 1}` }
+          }
+        >
+          {children}
+        </ol>
+      );
+    },
+    blockquote(props: { children?: ReactNode; id?: string }) {
+      return (
+        <CalloutOrQuote id={blockAnchor(props.id)}>
+          {props.children}
+        </CalloutOrQuote>
+      );
     },
     // A `hatchdoor-query` marker naming no block (#276): see
     // remarkHideQueryMarkers.
     [ORPHANED_MARKER_ELEMENT](props: { "data-name"?: string }) {
       return <OrphanedMarkerNotice name={props["data-name"]} />;
     },
-    table(props: { children?: ReactNode }) {
+    table(props: { children?: ReactNode; id?: string }) {
       return (
-        <div className="table-wrap">
+        <div className="table-wrap" id={blockAnchor(props.id)}>
           <table>{props.children}</table>
         </div>
       );
@@ -156,6 +195,19 @@ function createSharedMarkdownComponents(
   };
 }
 
+/**
+ * The `urlTransform` for a note's Markdown. The parser's own check takes the
+ * start of `10:30 plan.pdf` for an unknown protocol and drops the address. A
+ * path to a file in the Vault passes with its colon encoded, which leaves
+ * nothing that could be read as a protocol.
+ */
+export function noteUrlTransform(url: string): string {
+  const safe = defaultUrlTransform(url);
+  return safe || markdownFileReadings(url).length === 0
+    ? safe
+    : defaultUrlTransform(url.replace(/:/g, "%3A"));
+}
+
 export function createNoteMarkdownComponents(
   vaultId: VaultId,
   noteRelativePath: string,
@@ -164,11 +216,17 @@ export function createNoteMarkdownComponents(
     /** The body line of a heading that only repeats the note's title (#530),
      * kept in the DOM but not drawn. */
     hiddenHeadingLine?: number;
+    /** Content embedded from another note (#699): no element gets an id,
+     * since its heading and block anchors are that note's. */
+    embedded?: boolean;
   } = {},
 ) {
+  const blockAnchor: BlockAnchor = options.embedded
+    ? () => undefined
+    : (id) => id;
   const components = {
     ...createSharedMarkdownComponents(
-      headingIdsBySourceLine,
+      options.embedded ? null : headingIdsBySourceLine,
       (content, props) => (
         <SavedQueryBlock
           source={content}
@@ -176,15 +234,24 @@ export function createNoteMarkdownComponents(
         />
       ),
       options.hiddenHeadingLine,
+      blockAnchor,
     ),
     a(props: { href?: string; children?: ReactNode }) {
       const { href, children } = props;
-      if (typeof href === "string" && href.startsWith("/__missing__/")) {
-        const target = decodeURIComponent(href.replace("/__missing__/", ""));
+      const embed = parseNoteEmbedHref(href);
+      if (embed) {
         return (
-          <span className="broken-link" title={`Missing: ${target}`}>
+          <NoteEmbed vaultId={vaultId} target={embed}>
             {children}
-          </span>
+          </NoteEmbed>
+        );
+      }
+      const missing = parseMissingNoteHref(href);
+      if (missing) {
+        return (
+          <MissingLink link={missing} notePath={noteRelativePath}>
+            {children}
+          </MissingLink>
         );
       }
       if (typeof href === "string" && href.startsWith("/__archived__/")) {
@@ -205,27 +272,6 @@ export function createNoteMarkdownComponents(
           </a>
         );
       }
-      if (typeof href === "string" && isPdfHref(href)) {
-        const source = resolveAssetHref(vaultId, href, noteRelativePath);
-        const label = flattenText(children).trim() || "PDF";
-        return (
-          <a
-            className="pdf-link"
-            href={source}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={`${label} (PDF document, opens in a new tab)`}
-          >
-            {children}
-            <span className="pdf-link-badge" aria-hidden="true">
-              PDF
-            </span>
-            <span className="pdf-link-open" aria-hidden="true">
-              ↗
-            </span>
-          </a>
-        );
-      }
       // A link to another note is the same navigation the explorer performs,
       // so it goes through the router. A bare anchor would take the browser
       // out and back in, remounting the whole app and rebuilding every Vault
@@ -233,10 +279,18 @@ export function createNoteMarkdownComponents(
       if (isNoteRouteHref(href)) {
         return <Link to={href}>{children}</Link>;
       }
+      if (typeof href === "string" && (isPdfHref(href) || isCanvasHref(href))) {
+        return (
+          <FileLink vaultId={vaultId} href={href} notePath={noteRelativePath}>
+            {children}
+          </FileLink>
+        );
+      }
       return <a href={href}>{children}</a>;
     },
     p: markAsParagraph(function NoteParagraph(props: {
       children?: ReactNode;
+      id?: string;
       node?: MarkdownElementNode;
     }) {
       // A lone PDF embed parses as a paragraph wrapping an image, but
@@ -245,25 +299,25 @@ export function createNoteMarkdownComponents(
       // and detaching the preview from it. Decided from the source node,
       // because by the time children are React elements they carry the mapped
       // img component as their type, not PdfPreview.
-      if (holdsOnlyPdfEmbed(vaultId, props.node, noteRelativePath)) {
+      if (holdsOnlyPdfEmbed(props.node)) {
         return <>{props.children}</>;
       }
-      return <p>{props.children}</p>;
+      const id = blockAnchor(props.id);
+      // A note embed draws as a block (#699), so a paragraph holding one is
+      // split around it, the text either side staying a paragraph.
+      const runs = splitAroundNoteEmbeds(props.children);
+      if (runs) {
+        return id ? <div id={id}>{runs}</div> : <>{runs}</>;
+      }
+      return <p id={id}>{props.children}</p>;
     }),
     img(props: { src?: string; alt?: string }) {
-      const source =
-        typeof props.src === "string"
-          ? resolveAssetHref(vaultId, props.src, noteRelativePath)
-          : props.src;
-      if (typeof source === "string" && isPdfHref(source)) {
-        return <PdfPreview src={source} label={props.alt ?? "PDF"} />;
-      }
       return (
-        <img
-          src={source}
-          alt={props.alt ?? ""}
-          loading="lazy"
-          decoding="async"
+        <NoteImage
+          vaultId={vaultId}
+          src={props.src}
+          alt={props.alt}
+          notePath={noteRelativePath}
         />
       );
     },
@@ -281,18 +335,25 @@ export function createNoteMarkdownComponents(
 export function createManualMarkdownComponents(
   headingIdsBySourceLine: Map<number, string>,
   renderLink: (href: string | undefined, children: ReactNode) => ReactNode,
+  /** Turns a block's anchor (`^id`, #578) into the id the caller scrolls to,
+   * the way it already chose the heading ids. */
+  blockAnchor: BlockAnchor = (id) => id,
 ) {
   return {
-    ...createSharedMarkdownComponents(headingIdsBySourceLine, (content) => (
-      <CodeBlock language="base" content={content} />
-    )),
+    ...createSharedMarkdownComponents(
+      headingIdsBySourceLine,
+      (content) => <CodeBlock language="base" content={content} />,
+      undefined,
+      blockAnchor,
+    ),
     a(props: { href?: string; children?: ReactNode }) {
       return renderLink(props.href, props.children);
     },
     p: markAsParagraph(function ManualParagraph(props: {
       children?: ReactNode;
+      id?: string;
     }) {
-      return <p>{props.children}</p>;
+      return <p id={blockAnchor(props.id)}>{props.children}</p>;
     }),
     img(props: { src?: string; alt?: string }) {
       return (
@@ -307,6 +368,40 @@ export function createManualMarkdownComponents(
   };
 }
 
+/**
+ * A paragraph's children with each note embed taken out of the paragraph:
+ * the text before and after it become paragraphs of their own, and a run
+ * holding nothing but white space is dropped. `null` when the paragraph
+ * holds no embed.
+ */
+function splitAroundNoteEmbeds(children: ReactNode): ReactNode[] | null {
+  const nodes = Children.toArray(children);
+  if (!nodes.some(isNoteEmbedElement)) {
+    return null;
+  }
+  const out: ReactNode[] = [];
+  let run: ReactNode[] = [];
+  const flush = () => {
+    const blank = run.every(
+      (node) => typeof node === "string" && node.trim() === "",
+    );
+    if (!blank) {
+      out.push(<p key={`run-${out.length}`}>{run}</p>);
+    }
+    run = [];
+  };
+  for (const node of nodes) {
+    if (isNoteEmbedElement(node)) {
+      flush();
+      out.push(node);
+    } else {
+      run.push(node);
+    }
+  }
+  flush();
+  return out;
+}
+
 // Block-level entries get wrapped so each rendered block can be swapped for its
 // own source lines. Inline entries (a, code, img) are deliberately absent: they
 // belong to the block that contains them, not to a range of their own.
@@ -319,11 +414,7 @@ type MarkdownElementNode = {
   }>;
 };
 
-function holdsOnlyPdfEmbed(
-  vaultId: VaultId,
-  node: MarkdownElementNode | undefined,
-  noteRelativePath: string,
-): boolean {
+function holdsOnlyPdfEmbed(node: MarkdownElementNode | undefined): boolean {
   const meaningful = (node?.children ?? []).filter(
     (child) => !(child.type === "text" && (child.value ?? "").trim() === ""),
   );
@@ -337,9 +428,7 @@ function holdsOnlyPdfEmbed(
     return false;
   }
 
-  return isPdfHref(
-    resolveAssetHref(vaultId, only.properties.src, noteRelativePath),
-  );
+  return isPdfHref(only.properties.src);
 }
 
 // Only the note route is the router's to handle. Asset URLs under /api, and
@@ -352,10 +441,6 @@ function isNoteRouteHref(href: string | undefined): href is string {
   return isNoteRoutePath(href.split(/[?#]/, 1)[0]);
 }
 
-function isPdfHref(href: string): boolean {
-  return href.split(/[?#]/, 1)[0].toLowerCase().endsWith(".pdf");
-}
-
 type MarkdownHeadingProps = {
   children?: ReactNode;
   node?: { position?: { start?: { line?: number } } };
@@ -364,20 +449,29 @@ type MarkdownHeadingProps = {
 function renderHeading(
   tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6",
   children: ReactNode,
-  headingIdsBySourceLine: Map<number, string>,
+  headingIdsBySourceLine: Map<number, string> | null,
   node: MarkdownHeadingProps["node"],
   hiddenHeadingLine?: number,
 ) {
   const text = flattenText(children).trim();
   const line = node?.position?.start?.line ?? -1;
-  const id = headingIdsBySourceLine.get(line) ?? slugifyHeading(text);
+  const id = headingIdsBySourceLine
+    ? (headingIdsBySourceLine.get(line) ?? slugifyHeading(text))
+    : undefined;
   // The note's own title, repeated as its first heading, stays in the DOM
   // (line-addressed editing counts on every block being there) but is not
   // drawn: the page already set the title above the body (#530).
   const hidden = hiddenHeadingLine !== undefined && line === hiddenHeadingLine;
   return createElement(
     tag,
-    hidden ? { id, className: "note-heading-duplicate", hidden: true } : { id },
+    hidden
+      ? { id, className: "note-heading-duplicate", hidden: true }
+      : {
+          id,
+          "data-outline-line": headingIdsBySourceLine?.has(line)
+            ? line
+            : undefined,
+        },
     children,
   );
 }

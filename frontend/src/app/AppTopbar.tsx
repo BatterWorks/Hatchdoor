@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -9,7 +10,8 @@ import {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
-import { StatusBadge, UiButton } from "../components/ui";
+import { Link } from "react-router-dom";
+import { ShortcutKeys, StatusBadge, UiButton } from "../components/ui";
 import {
   ContrastIcon,
   DarkModeIcon,
@@ -20,6 +22,7 @@ import {
   SearchIcon,
   TocIcon,
 } from "../components/icons";
+import { revealHeadingRow } from "../components/note-page/dom";
 import type { NoteHeading } from "../lib/noteHeadings";
 import { VaultAggregateSlot, VaultSlot } from "./vaultSlot";
 import { deriveVaultSlot, scopeName } from "./vaultSlotLogic";
@@ -97,6 +100,7 @@ type TopbarProps = {
   demoMode?: boolean;
   /** The open note's headings (#530). Below 920px they become an "On this
    * page" chip in the meta row, which opens a sheet of them. */
+  currentHeading?: number;
   tocHeadings?: NoteHeading[];
   onJumpToHeading?: (id: string) => void;
 };
@@ -135,12 +139,23 @@ export function AppTopbar({
   scopeFocusRequestId,
   onRestoreScopeFocus,
   demoMode = false,
+  currentHeading,
   tocHeadings = [],
   onJumpToHeading = () => {},
 }: TopbarProps) {
   const [tocSheetOpen, setTocSheetOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
+  const themeTriggerRef = useRef<HTMLButtonElement>(null);
+  // On a phone this menu and the note's are sheets over the scope sheet's
+  // backdrop (#856). Each backdrop sits inside its menu's host, so the
+  // pointerdown listeners below do not take it for a tap outside. It closes
+  // the menu on the click: closed on the pointerdown, the backdrop would be
+  // gone before the click, which then landed on the page.
+  const closeThemeMenuToTrigger = useCallback(() => {
+    setThemeMenuOpen(false);
+    themeTriggerRef.current?.focus();
+  }, []);
   useEffect(() => {
     if (!themeMenuOpen) {
       return;
@@ -165,8 +180,7 @@ export function AppTopbar({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        setThemeMenuOpen(false);
-        host?.querySelector("button")?.focus();
+        closeThemeMenuToTrigger();
         return;
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") {
@@ -186,7 +200,7 @@ export function AppTopbar({
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };
-  }, [themeMenuOpen]);
+  }, [themeMenuOpen, closeThemeMenuToTrigger]);
   // The "On this page" chip (#530): the phone's heading list, in the meta
   // row where it costs no height of its own. Absent off a note or on a note
   // without headings; the row still renders for it alone at one Vault.
@@ -196,13 +210,28 @@ export function AppTopbar({
       setTocSheetOpen(false);
     }
   }, [showTocChip]);
+  // Escape closes the sheet wherever the focus is. The sheet's own handler
+  // hears the key only once focus is inside it, and opening it leaves the
+  // focus on the chip (#844).
+  useEffect(() => {
+    if (!tocSheetOpen) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setTocSheetOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tocSheetOpen]);
   const actionsMenuRef = useRef<HTMLDivElement>(null);
   const actionsTriggerRef = useRef<HTMLButtonElement>(null);
-  // A chosen item closes the menu and hands focus back to its trigger (#648).
-  // The item stays mounted but hidden, so a dialog it opens would otherwise
+  // A chosen item closes the menu and hands focus back to its trigger (#648),
+  // and so does a tap on the phone's backdrop (#856). The item stays mounted but hidden, so a dialog it opens would otherwise
   // remember a control that can no longer take focus, and focus would fall
   // to the page when that dialog closes.
-  const closeActionsMenuFromItem = () => {
+  const closeActionsMenuToTrigger = () => {
     onCloseActionsMenu();
     actionsTriggerRef.current?.focus();
   };
@@ -404,33 +433,37 @@ export function AppTopbar({
               <MenuIcon />
             </button>
           ) : null}
-          <svg
-            className="brand-wordmark"
-            viewBox="0 0 340 60"
-            aria-label="Hatchdoor"
-            role="img"
-            focusable="false"
-          >
-            {/* Left bracket */}
-            <rect x="4" y="4" width="9" height="52" fill="currentColor" />
-            <rect x="4" y="4" width="16" height="9" fill="currentColor" />
-            <rect x="4" y="47" width="16" height="9" fill="currentColor" />
-            {/* Right bracket */}
-            <rect x="47" y="4" width="9" height="52" fill="currentColor" />
-            <rect x="40" y="4" width="16" height="9" fill="currentColor" />
-            <rect x="40" y="47" width="16" height="9" fill="currentColor" />
-            {/* Accent square */}
-            <rect x="24" y="24" width="12" height="12" fill="var(--hot)" />
-            {/* Wordmark text */}
-            <text
-              className="brand-wordmark-text"
-              x="76"
-              y="47"
+          {/* The wordmark leads to the notes list, as a logo does on most
+              sites. No control led there, so once a note was open the list
+              could only be reached by editing the address (#844). */}
+          <Link className="brand-home" to="/" aria-label="Hatchdoor, all notes">
+            <svg
+              className="brand-wordmark"
+              viewBox="0 0 340 60"
               aria-hidden="true"
+              focusable="false"
             >
-              HATCHDOOR
-            </text>
-          </svg>
+              {/* Left bracket */}
+              <rect x="4" y="4" width="9" height="52" fill="currentColor" />
+              <rect x="4" y="4" width="16" height="9" fill="currentColor" />
+              <rect x="4" y="47" width="16" height="9" fill="currentColor" />
+              {/* Right bracket */}
+              <rect x="47" y="4" width="9" height="52" fill="currentColor" />
+              <rect x="40" y="4" width="16" height="9" fill="currentColor" />
+              <rect x="40" y="47" width="16" height="9" fill="currentColor" />
+              {/* Accent square */}
+              <rect x="24" y="24" width="12" height="12" fill="var(--hot)" />
+              {/* Wordmark text */}
+              <text
+                className="brand-wordmark-text"
+                x="76"
+                y="47"
+                aria-hidden="true"
+              >
+                HATCHDOOR
+              </text>
+            </svg>
+          </Link>
         </div>
 
         {/* Col 2 — Breadcrumb */}
@@ -444,6 +477,10 @@ export function AppTopbar({
             </>
           ) : null}
           <span className="topbar-crumb-here">{crumbText}</span>
+          {/* Filled by the note page once its own save state has scrolled
+              out of view, so "Saved" or "Not saving" stays on screen deep in
+              a long note (#844, chosen 2026-12-23). */}
+          <span className="topbar-save-slot" id="topbar-save-slot" />
           {!isOnline && (
             <span style={{ marginLeft: "0.5rem" }}>
               <StatusBadge tone="error" text="Offline" />
@@ -461,7 +498,7 @@ export function AppTopbar({
             >
               <span>Search</span>
               <span className="shortcut-hint" aria-hidden="true">
-                ⌘K
+                <ShortcutKeys keys="K" />
               </span>
             </button>
           ) : (
@@ -489,7 +526,15 @@ export function AppTopbar({
             </button>
           ) : null}
           <div className="topbar-menu-host theme-menu-host" ref={themeMenuRef}>
+            {isMobile && themeMenuOpen ? (
+              <div
+                className="scope-sheet-backdrop"
+                onClick={closeThemeMenuToTrigger}
+                aria-hidden="true"
+              />
+            ) : null}
             <button
+              ref={themeTriggerRef}
               type="button"
               className="icon-button"
               onClick={() => setThemeMenuOpen((prev) => !prev)}
@@ -528,6 +573,13 @@ export function AppTopbar({
             </div>
           </div>
           <div className="topbar-menu-host" ref={actionsMenuRef}>
+            {isMobile && actionsMenuOpen ? (
+              <div
+                className="scope-sheet-backdrop"
+                onClick={closeActionsMenuToTrigger}
+                aria-hidden="true"
+              />
+            ) : null}
             <button
               ref={actionsTriggerRef}
               type="button"
@@ -536,6 +588,11 @@ export function AppTopbar({
               aria-haspopup="menu"
               aria-expanded={actionsMenuOpen}
               aria-label="More actions"
+              // Every action in the menu is about the open note. With none
+              // open the button opened an empty box (#844); it stays in its
+              // place, dimmed, so the bar does not rearrange between pages.
+              disabled={!activeNote}
+              title={activeNote ? undefined : "Open a note to see its actions"}
             >
               <MoreHorizIcon />
             </button>
@@ -550,7 +607,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onRenameNote();
                   }}
                 >
@@ -562,7 +619,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onMoveNote();
                   }}
                 >
@@ -577,7 +634,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onCopyPageContent();
                   }}
                 >
@@ -589,7 +646,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onDownloadMarkdown();
                   }}
                 >
@@ -601,7 +658,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onCopyNoteLink();
                   }}
                 >
@@ -616,7 +673,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onArchiveNote();
                   }}
                 >
@@ -628,7 +685,7 @@ export function AppTopbar({
                   className="close-note"
                   role="menuitem"
                   onClick={() => {
-                    closeActionsMenuFromItem();
+                    closeActionsMenuToTrigger();
                     onDeleteNote();
                   }}
                 >
@@ -682,6 +739,13 @@ export function AppTopbar({
             ) : (
               <span className="topbar-meta-spacer" aria-hidden="true" />
             )}
+            {/* A phone has no breadcrumb to say it in (#844). */}
+            {!isOnline ? (
+              <span className="topbar-meta-offline">
+                <StatusBadge tone="error" text="Offline" />
+              </span>
+            ) : null}
+            <span className="topbar-save-slot" id="topbar-save-slot-phone" />
             {showTocChip ? (
               <button
                 type="button"
@@ -811,10 +875,20 @@ export function AppTopbar({
                 <p className="toc-sheet-title">On this page</p>
                 <ul className="scope-sheet-list">
                   {tocHeadings.map((heading) => (
-                    <li key={heading.id}>
+                    <li key={heading.sourceLine}>
                       <button
                         type="button"
                         className="scope-row toc-sheet-row"
+                        ref={
+                          tocSheetOpen && currentHeading === heading.sourceLine
+                            ? revealHeadingRow
+                            : undefined
+                        }
+                        aria-current={
+                          currentHeading === heading.sourceLine
+                            ? "location"
+                            : undefined
+                        }
                         data-level={heading.level}
                         tabIndex={tocSheetOpen ? 0 : -1}
                         onClick={() => {

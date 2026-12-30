@@ -83,6 +83,14 @@ const POINTERS: &[(&str, ErrorDocs)] = &[
             heading: Some("discovery-workflow"),
         },
     ),
+    // A folder outside the Vault mount, refused to an agent (ADR-54).
+    (
+        "vault_path_outside_mount",
+        ErrorDocs {
+            page: "guides/how-to-work-in-a-vault-as-an-agent",
+            heading: Some("adding-or-moving-a-vault"),
+        },
+    ),
     ("vault_unavailable", BAD_STATE),
     ("vault_read_unavailable", BAD_STATE),
     ("vault_path_unavailable", FOLDER_ACCESS),
@@ -108,11 +116,16 @@ const POINTERS: &[(&str, ErrorDocs)] = &[
     ("write_recovery_required", WRITE_FAILING),
     ("managed_git_authentication_failed", GIT_FAILING),
     ("managed_git_branch_not_found", GIT_FAILING),
+    ("managed_git_file_too_large", GIT_FAILING),
     ("managed_git_unsupported_file_names", GIT_FAILING),
     (
         "existing_git_local_history_unsupported_file_names",
         GIT_FAILING,
     ),
+    ("managed_git_unreadable_files", GIT_FAILING),
+    ("existing_git_local_history_unreadable_files", GIT_FAILING),
+    ("managed_git_nested_repository", GIT_FAILING),
+    ("existing_git_local_history_nested_repository", GIT_FAILING),
     ("managed_git_remote_unreachable", GIT_FAILING),
     ("managed_git_install_failed", GIT_FAILING),
     ("managed_git_push_rejected", GIT_FAILING),
@@ -123,6 +136,7 @@ const POINTERS: &[(&str, ErrorDocs)] = &[
         "existing_git_local_history_manual_recovery_required",
         GIT_FAILING,
     ),
+    ("existing_git_local_history_repository_missing", GIT_FAILING),
     (
         "managed_git_conflict",
         ErrorDocs {

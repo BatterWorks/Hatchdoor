@@ -3,7 +3,8 @@ import { useState } from "react";
 import { HELP_PAGES, useHelp } from "../features/help";
 import { UiButton } from "./ui";
 
-/** Shown when the API returns 401, prompting for the web bearer token. */
+/** Prompts for the web bearer token when Hatchdoor itself refused a request:
+ * a 401 marked `X-Hatchdoor-Auth: required` (#812). */
 export function TokenPrompt({
   onSubmit,
 }: {

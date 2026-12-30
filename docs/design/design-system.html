@@ -41,6 +41,12 @@
     --co-fail: #7f4d30;
     --highlight: #f7ebbf;
     --highlight-active: #f1d779;
+    --highlight-red: #fec9e2;
+    --highlight-orange: #ffcfb6;
+    --highlight-yellow: #fad598;
+    --highlight-green: #cae6a9;
+    --highlight-blue: #c4defa;
+    --highlight-purple: #eecef8;
     --code-surface: #0c0c0a;
     --code-ink: #f4f1e8;
     --code-ink-soft: rgba(244, 241, 232, 0.6);
@@ -77,6 +83,12 @@
     --co-fail: #ce9677;
     --highlight: #4a3f15;
     --highlight-active: #6b5a1f;
+    --highlight-red: #5a2a44;
+    --highlight-orange: #5e2f11;
+    --highlight-yellow: #523700;
+    --highlight-green: #30450a;
+    --highlight-blue: #293f56;
+    --highlight-purple: #4b3154;
     --code-surface: #1a1a17;
     --code-ink: #ece8d8;
     --code-ink-soft: rgba(236, 232, 216, 0.6);
@@ -114,6 +126,12 @@
       --co-fail: #ce9677;
       --highlight: #4a3f15;
       --highlight-active: #6b5a1f;
+      --highlight-red: #5a2a44;
+      --highlight-orange: #5e2f11;
+      --highlight-yellow: #523700;
+      --highlight-green: #30450a;
+      --highlight-blue: #293f56;
+      --highlight-purple: #4b3154;
     --code-surface: #1a1a17;
     --code-ink: #ece8d8;
     --code-ink-soft: rgba(236, 232, 216, 0.6);
@@ -139,6 +157,8 @@
     --radius-pill: 999px;
     --radius-none: 0;
     --pdf-page: #ffffff;
+    --note-measure-default: 38rem;
+    --note-measure-wide: 48rem;
     --dur-fast: 120ms;
     --dur: 200ms;
     --ease: cubic-bezier(.2,.8,.2,1);
@@ -460,6 +480,9 @@
     color: var(--ink);
   }
   .ty-broken { color: var(--err-fg); border-bottom: 1px dashed var(--err-fg); cursor: not-allowed; }
+  .ty-broken.can-create { cursor: pointer; }
+  .ty-broken.can-create:hover { color: var(--paper); background: var(--err-fg); }
+  .ty-broken.can-create:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
   .ty-meta-dt {
     font-family: var(--font-sans);
     font-weight: 600;
@@ -809,6 +832,13 @@
     box-shadow: inset 3px 0 0 var(--hot);
   }
   .note-link.is-active .idx { color: var(--hot); }
+  /* A listed file that is not a note: a glyph in the index's column. */
+  .note-link .file-glyph {
+    display: inline-flex;
+    justify-content: center;
+    transform: none;
+  }
+  .note-link .file-glyph svg { width: 1.45em; height: 1.45em; }
   .sidebar-resizer {
     width: 8px;
     cursor: col-resize;
@@ -1123,6 +1153,12 @@
   .toc-link:hover { background: var(--paper-2); color: var(--ink); }
   .toc-link[data-level="2"] { padding-left: 0.6rem; }
   .toc-link[data-level="3"] { padding-left: 1rem; color: var(--muted); }
+  .toc .toc-link[aria-current="location"] {
+    box-shadow: inset 3px 0 var(--hot);
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .toc .toc-link:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 
   /* Body & blocks */
   /* Capped by the column: see the Reading measure note in §10. */
@@ -1137,7 +1173,14 @@
   .note-body em { font-style: italic; }
   .note-body strong { font-weight: 600; }
   .note-body mark.note-highlight { background: color-mix(in srgb, var(--hot) 20%, transparent); color: inherit; border-radius: var(--radius-none); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+  .note-body mark.note-highlight-red { background: var(--highlight-red); }
+  .note-body mark.note-highlight-orange { background: var(--highlight-orange); }
+  .note-body mark.note-highlight-yellow { background: var(--highlight-yellow); }
+  .note-body mark.note-highlight-green { background: var(--highlight-green); }
+  .note-body mark.note-highlight-blue { background: var(--highlight-blue); }
+  .note-body mark.note-highlight-purple { background: var(--highlight-purple); }
   .note-body code { font-family: var(--font-mono); font-size: 0.86em; background: var(--paper-2); padding: 0.05rem 0.35rem; color: var(--ink); }
+  .note-body hr { margin: 0.5em 0; border: 0; border-top: 1px solid var(--rule); }
   .note-body ul, .note-body ol {
     padding-left: 0;
     list-style: none;
@@ -1170,6 +1213,14 @@
     color: var(--hot);
     font-weight: 600;
   }
+  .note-body { --task-inset: calc(1.36 * 1.18rem); }
+  .note-body ul > li.task-list-item { padding-left: var(--task-inset); }
+  .note-body ul > li.task-list-item::before { display: none; }
+  .note-body li.task-list-item input[type="checkbox"] { appearance: none; -webkit-appearance: none; box-sizing: border-box; display: inline-grid; place-content: center; float: left; font-size: 1.18rem; width: 1.05em; height: 1.05em; margin: 0.14em 0.31em 0 calc(-1 * var(--task-inset)); border: 1.5px solid var(--muted); border-radius: 0.22em; background: transparent; }
+  .note-body li.task-list-item input[type="checkbox"]::after { content: ""; width: 0.26em; height: 0.5em; border: solid var(--paper); border-width: 0 0.12em 0.12em 0; transform: rotate(45deg) translate(-0.03em, -0.04em); opacity: 0; }
+  .note-body li.task-list-item input[type="checkbox"]:checked { border-color: var(--hot); background: var(--hot); }
+  .note-body li.task-list-item input[type="checkbox"]:checked::after { opacity: 1; }
+  .note-body .task-done { text-decoration: line-through; text-decoration-color: var(--muted); }
   .note-body blockquote {
     margin: 1.8rem 0;
     padding: 0.2rem 0 0.2rem 1.4rem;
@@ -1359,6 +1410,14 @@
   .note-body td:first-child, .note-body th:first-child { padding-left: 0.7rem; }
   .note-body td:first-child { color: var(--muted); }
 
+  /* Embedded note (#699) */
+  .note-body .note-embed { margin: 1.5rem 0; border: 1px solid var(--rule-strong); background: var(--paper); }
+  .note-embed-head { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.65rem 0.8rem; border-bottom: 1px solid var(--rule); background: var(--paper-2); font-family: var(--font-display); font-variation-settings: "wdth" 92, "wght" 600; font-size: 0.72rem; letter-spacing: 0.12em; text-transform: uppercase; }
+  .note-embed-eyebrow { flex: 0 0 auto; color: var(--muted); }
+  .note-body a.note-embed-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .note-embed-body { padding: 0.25rem 0.9rem; }
+  .note-body .note-embed-status { font-family: var(--font-sans); color: var(--muted); }
+
   /* Mermaid */
   .mermaid {
     border: 1px solid var(--rule);
@@ -1482,6 +1541,7 @@
   .search-field-strip { display: flex; gap: 0.6rem; margin: 0.7rem 0 0.55rem; }
   .search-field-strip .field { flex: 1 1 0; margin-bottom: 0; }
 
+  .search-no-close-match { margin: 0.5rem 0 0; font-family: var(--font-sans); font-size: 0.82rem; color: var(--muted); }
   .search-results {
     list-style: none;
     margin: 0.5rem 0 0;
@@ -1783,6 +1843,7 @@
 
     <h3>Body</h3>
     <a href="#body-text">Prose &amp; inline</a>
+    <a href="#highlight-colours">Highlight colours</a>
     <a href="#body-lists">Lists</a>
     <a href="#blockquote">Blockquote</a>
     <a href="#callouts">Callouts</a>
@@ -1936,6 +1997,8 @@
           <table class="kv-table" style="margin-top: 0.8rem;">
             <tr><th colspan="2">Fixed</th></tr>
             <tr><td class="name">--pdf-page</td><td class="val">#ffffff · a rendered PDF page, both themes</td></tr>
+            <tr><td class="name">--note-measure-default</td><td class="val">38rem · note column, Default width</td></tr>
+            <tr><td class="name">--note-measure-wide</td><td class="val">48rem · note column, Wide width</td></tr>
           </table>
         </div>
       </div>
@@ -2038,9 +2101,13 @@
       <p class="blurb"><b>Scope rows are set one step tighter than the tree below them:</b> <span class="key">0.82rem</span> against the tree&rsquo;s own size, <span class="key">0.32rem 0.35rem</span> padding, <span class="key">0.5rem</span> gap. The zone is a register of what exists, read once and then ignored; the tree is the thing under the cursor all day. Sizing them alike made the sidebar open with two equal claims on attention. Rows keep <span class="key">--font-display</span> with its <span class="key">wdth</span>/<span class="key">wght</span> axes rather than dropping to the sans face &mdash; a Vault name is a name, and the display face is what names are set in everywhere else in this app.</p>
 
       <p class="blurb"><b>Collapsed, the zone is head plus viewing line and nothing else</b> &mdash; no residual gap where the rows were. <span class="key">.side-head</span> carries a <span class="key">0.7rem</span> bottom margin for its ordinary use in the tree, and is declared <i>after</i> <span class="key">.scope-zone-head</span> at equal specificity, so the collapsed head silently inherits a margin under nothing unless the override is parent-scoped as <span class="key">.scope-zone .scope-zone-head</span>. Any future rule on this head needs the same scoping or it will not apply at all.</p>
-      <p class="blurb"><b>Recency panels align to the Scope zone, not to the tree.</b> <span class="key">RECENTLY VIEWED</span> and <span class="key">CHANGED ON DISK</span> are lists Hatchdoor keeps, the same kind of thing <span class="key">SCOPE</span> is, so they sit at the zone&rsquo;s outer edge &mdash; negative margins cancelling <span class="key">.explorer-nav</span>&rsquo;s <span class="key">1rem</span> inset back to the zone&rsquo;s <span class="key">0.5rem</span>, giving one shared left edge and one rule width. The Vault accordion keeps the deeper inset. <b>Indent is the signal:</b> headings this app owns at the outer edge, the Vaults you named one step inside. Their heads also drop <span class="key">.side-head</span>&rsquo;s <span class="key">0.7rem</span> to <span class="key">0.35rem</span> &mdash; that margin is sized for the tree&rsquo;s taller sections, and a head sitting straight onto a five-row list does not need it.</p>
+      <p class="blurb"><b>Recency panels align to the Scope zone, not to the tree.</b> <span class="key">RECENTLY VIEWED</span> and <span class="key">CHANGED ON DISK</span> are lists Hatchdoor keeps, the same kind of thing <span class="key">SCOPE</span> is, so they sit at the zone&rsquo;s outer edge &mdash; negative margins cancelling <span class="key">.explorer-nav</span>&rsquo;s <span class="key">1rem</span> inset back to the zone&rsquo;s <span class="key">0.5rem</span>, giving one shared left edge and one rule width. The Vault accordion keeps the deeper inset. <b>Indent is the signal:</b> headings this app owns at the outer edge, the Vaults you named one step inside. Their heads also drop <span class="key">.side-head</span>&rsquo;s <span class="key">0.7rem</span> to <span class="key">0.35rem</span> &mdash; that margin is sized for the tree&rsquo;s taller sections, and a head sitting straight onto a five-row list does not need it. <b>Changed on disk ends in a quiet text link</b> when there are more than its fifteen rows: <code>and 147 more</code>, muted, underlined in <span class="key">--ink-soft</span> and in <span class="key">--hot</span> under the pointer, 44px tall on a touch screen. It opens <a href="#home">Home</a>&rsquo;s own list one step longer and in view (#850).</p>
 
       <p class="blurb">Folders use a CSS-only chevron caret that rotates open. <b>Notes show a mono index</b> &mdash; that is what tells note rows apart from folder rows without changing size or weight. Active note: hot-orange left rail + hot-soft background + bolded, and it is <b>canonical in the tree only</b>. Applying it in the recency lists too is what made one note light up in three places at once.</p>
+
+      <p class="blurb"><b>A file that is not a note carries a glyph where a note carries its index.</b> An Obsidian canvas is listed after its folder&rsquo;s notes as <span class="key">.file-link</span>: the same row, with the Sharp <i>dashboard</i> symbol in <span class="key">.file-glyph</span>, centred in the index&rsquo;s own column so note and file labels share one left edge. The label keeps the extension, because the extension is what says the row is not a note. The row downloads the file and opens nothing, so it never takes the active state.</p>
+
+      <p class="blurb"><b>The folder tree is one Tab stop, and the arrows move inside it</b> (#847). A folder row&rsquo;s <code>+</code> is the one other stop, only while its row is the one in use. A folder, a note and a file are all rows of one <code>role="tree"</code>: focus is the row&rsquo;s own 2px hot outline, set inside it because the scrolling nav clips anything outside. Focus and the active state are two different marks and often sit on two different rows, since moving opens nothing. A Vault&rsquo;s head (<a href="#vault-accordion">§29</a>) stays a button of its own, outside the tree.</p>
 
       <p class="blurb"><b>The index is centred optically, not geometrically.</b> It is always lining digits &mdash; ascent only, no descender &mdash; while the title beside it hangs about two pixels below their shared baseline. <span class="key">align-items: center</span> lines the two <i>boxes</i> up exactly and still leaves the digits reading high by half that descender, so <span class="key">.idx</span> takes a <span class="key">translateY(0.1em)</span> correction, in em so it survives a resize. The residual is content-dependent &mdash; a title full of descenders sits lower than an all-caps one &mdash; so the target is the face&rsquo;s typical profile, never any single string&rsquo;s ink.</p>
 
@@ -2116,6 +2183,7 @@
                   <a class="note-link is-active" href="#"><span class="idx">001</span>Field notes from the orchard</a>
                   <a class="note-link" href="#"><span class="idx">002</span>On pruning</a>
                   <a class="note-link is-hover" href="#"><span class="idx">003</span>The grafting calendar</a>
+                  <a class="note-link file-link" href="#"><span class="idx file-glyph"><svg viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M520-600v-240h320v240H520ZM120-440v-400h320v400H120Zm400 320v-400h320v400H520Zm-400 0v-240h320v240H120Zm80-400h160v-240H200v240Zm400 320h160v-240H600v240Zm0-480h160v-80H600v80ZM200-200h160v-80H200v80Zm160-320Zm240-160Zm0 240ZM360-280Z"/></svg></span>Orchard plan.canvas</a>
                 </div>
               </div>
               <div class="folder-item"><a class="folder-row" href="#"><span class="caret"></span>20-reading</a></div>
@@ -2144,8 +2212,8 @@
         <span class="key">.scope-zone</span><span class="key">.scope-zone .scope-zone-head</span><span class="key">.scope-zone-keycap</span><span class="key">.scope-zone-current</span><span class="key">.scope-zone-viewing-line</span><span class="key">.scope-zone-list</span><span class="key">.scope-row</span><span class="key">.scope-row.is-selected</span><span class="key">.scope-row-label</span><span class="key">.scope-row-viewing</span>
         <span class="key">.side-section</span><span class="key">.side-head</span><span class="key">.side-label</span><span class="key">.side-rule</span><span class="key">.side-count</span><span class="key">.side-caret</span>
         <span class="key">.folder-item[data-open]</span><span class="key">.folder-row</span><span class="key">.caret</span><span class="key">.children</span>
-        <span class="key">.note-link</span><span class="key">.note-link.active-note</span><span class="key">.idx</span>
-        <span class="key">.recent-notes</span><span class="key">.recent-notes .side-head</span><span class="key">.explorer-changes</span><span class="key">.sidebar-resizer</span>
+        <span class="key">.note-link</span><span class="key">.note-link.active-note</span><span class="key">.idx</span><span class="key">.file-link</span><span class="key">.file-glyph</span>
+        <span class="key">.recent-notes</span><span class="key">.recent-notes .side-head</span><span class="key">.explorer-changes</span><span class="key">.explorer-changes-more</span><span class="key">.sidebar-resizer</span>
       </div>
     </section>
 
@@ -2264,12 +2332,13 @@
       <div class="tag-row"><span class="key">.links-panel</span><span class="key">.links-summary</span><span class="key">.links-count</span><span class="key">.links-body</span><span class="key">.links-grid</span><span class="key">.links-list</span><span class="key">.ty-broken</span></div>
 
       <h3 class="doc-sub">Table of contents (desktop aside)</h3>
+      <p class="blurb">In Reading and Editing, the current section has a 3px inset line in <code>--hot</code> and bold text in <code>--ink</code> (#861, option A). The folded list and phone sheet use the same mark. Only that button has <code>aria-current="location"</code>. Keyboard focus stays independent. The introduction has no mark.</p>
       <div class="stage">
         <nav class="toc">
           <p class="toc-title">On this page</p>
           <ul>
             <li><button class="toc-link" data-level="2">What the trees showed</button></li>
-            <li><button class="toc-link" data-level="3">Reinette</button></li>
+            <li><button class="toc-link" data-level="3" aria-current="location">Reinette</button></li>
             <li><button class="toc-link" data-level="3">The Bramleys</button></li>
             <li><button class="toc-link" data-level="2">Notes on pruning</button></li>
             <li><button class="toc-link" data-level="3">A reminder for next year</button></li>
@@ -2283,26 +2352,55 @@
     <section class="doc-section" id="body-text">
       <div class="doc-section-num">§10</div>
       <h2>Prose &amp; inline elements</h2>
-      <p class="blurb"><b>Reading measure: 38rem, about 75 characters.</b> The note column is capped at <span class="key">--note-measure</span>, set on <span class="key">.note-page-layout</span>. At the body serif&rsquo;s 1.18rem that holds about 75 characters a line, the top of the range typographic convention gives for a single column (45 to 75) and inside the 80 that WCAG 1.4.8 allows; uncapped, a 1440px window ran to about 100 and a wide one past 120. <b>The whole column takes the cap, not the paragraphs alone</b>: title, Properties rule, tables, callouts, code and diagrams share one right edge. An earlier revision of this section rejected a cap because a narrow text column beside full-width bordered boxes reads as broken alignment; capping the column keeps the alignment, and its cost is the one named then, that a wide table reaches horizontal scrolling sooner. <b>Source</b> and the conflict review keep the 1120px column: they show Markdown in a monospace face, and the review sets two versions side by side.</p>
-      <p class="blurb">Body paragraphs use Newsreader serif at 1.18rem / lh 1.62. Inline links underline with a 2px hot rail (hovering inverts: hot fill, paper text). Inline code uses a paper-2 surface. Broken links show dashed underline in error color.</p>
+      <p class="blurb"><b>Reading measure: 38rem, about 75 to 80 characters.</b> The note column is capped at <span class="key">--note-measure</span>, set on <span class="key">.note-page-layout</span>. At the body serif&rsquo;s 1.18rem that holds about 75 characters a line, the top of the range typographic convention gives for a single column (45 to 75) and inside the 80 that WCAG 1.4.8 allows; uncapped, a 1440px window ran to about 100 and a wide one past 120. <b>The whole column takes the cap, not the paragraphs alone</b>: title, Properties rule, tables, callouts, code and diagrams share one right edge. An earlier revision of this section rejected a cap because a narrow text column beside full-width bordered boxes reads as broken alignment; capping the column keeps the alignment, and its cost is the one named then, that a wide table reaches horizontal scrolling sooner. <b>Source</b> and the conflict review keep the 1120px column: they show Markdown in a monospace face, and the review sets two versions side by side.</p>
+      <p class="blurb"><b>The operator can widen the measure (#698).</b> The Layout setting <i>Note width</i> sets <span class="key">data-note-width</span> on <span class="key">.note-page-layout</span>, and the tokens in <span class="key">base.css</span> hold the values. <span class="key">default</span> is <span class="key">--note-measure-default</span> (38rem, as above). <span class="key">wide</span> is <span class="key">--note-measure-wide</span>, 48rem: about 100 characters a line, near where screen-reading studies find lines read fastest (Dyson &amp; Kipping 1998), although readers prefer shorter ones, which is why it is not the default. <span class="key">full</span> lifts the cap: the column takes the pane less its padding and the outline. Each is an upper limit, so on a screen narrower than the cap all three look the same. Wide leaves Source&rsquo;s 1120px column alone, and Full lifts that one too. The manual in the Help panel never takes the setting.</p>
+      <p class="blurb">Body paragraphs use Newsreader serif at 1.18rem / lh 1.62. Inline links underline with a 2px hot rail (hovering inverts: hot fill, paper text). Inline code uses a paper-2 surface. Broken links show dashed underline in error color. <b>One that a click can turn into a note (#851)</b> looks the same at rest and takes a pointer, a hover that inverts in its own error color, and the hot focus ring; where the Vault takes no writes it is marked only, with neither. In the live editor a missing link of any form is <span class="key">--muted</span> with a dotted underline, its arrow included.</p>
       <div class="stage stage-note paper">
         <div class="note-body">
           <p>The mornings have turned colder than they should be for May, and the cordons along the south wall are flowering anyway. I went out at half-six to see whether <a href="#">the frost</a> had taken the blossom — it had not — but the bees were absent and the wasps were already on the cherries.</p>
-          <p>The rosemary planted along the path is doing more for the pollinator count than the lavender ever did. <em>The lavender is theatrical; the rosemary is reliable.</em> Use <code>secateurs</code> on spurs, <strong>not on the leader</strong>. See also <span class="ty-broken">→ missing note</span>.</p>
+          <p>The rosemary planted along the path is doing more for the pollinator count than the lavender ever did. <em>The lavender is theatrical; the rosemary is reliable.</em> Use <code>secateurs</code> on spurs, <strong>not on the leader</strong>. See also <span class="ty-broken can-create" role="button" tabindex="0">a note not written yet</span>, and in a read-only Vault <span class="ty-broken">→ missing note</span>.</p>
           <p>Search highlight: the word <span class="search-hit">orchard</span> appears 5 times, and <span class="search-hit active">this is the active match</span>.</p>
           <p>Text highlight: <mark class="note-highlight">prune the cordons before the sap rises</mark>, and a search for <mark class="note-highlight">the <span class="search-hit">sap</span> rises</mark> lands inside one.</p>
         </div>
       </div>
       <p class="blurb"><b>A text highlight is the author&rsquo;s mark; a search hit is the reader&rsquo;s.</b> <code>==text==</code> renders as a <span class="key">mark.note-highlight</span>: <span class="key">--hot</span> mixed to 20% over the page, the same tint the live editor draws, so the two views of a note match. Square, like everything else, and the text keeps its own ink. It never takes <span class="key">--highlight</span>, which belongs to search: a hit inside a highlight paints its yellow over the tint and still reads as the hit.</p>
       <p class="blurb"><b>A link shaped like a button must pay off the prose link rule.</b> <span class="key">.note-body a</span> outweighs a bare component class, so a button inside the body &mdash; the PDF preview&rsquo;s <span class="key">Open PDF</span> &mdash; inherits the 2px hot rail (wanted: it is still a link) along with a <span class="key">1px</span> bottom padding and the body&rsquo;s <span class="key">1.45</span> line-height (not wanted: together they set the label high in a box 5px taller than it should be). Any such button restores its own <span class="key">padding-block</span> and <span class="key">line-height: 1</span> under a type-qualified selector, less <span class="key">1px</span> off the bottom for the rail it is standing on.</p>
-      <div class="tag-row"><span class="key">.note-body p</span><span class="key">a</span><span class="key">a:hover</span><span class="key">.note-body a.ui-button</span><span class="key">em</span><span class="key">strong</span><span class="key">code (inline)</span><span class="key">.ty-broken</span><span class="key">mark.note-highlight</span><span class="key">.search-hit</span><span class="key">.search-hit.active</span></div>
+      <div class="tag-row"><span class="key">.note-body p</span><span class="key">a</span><span class="key">a:hover</span><span class="key">.note-body a.ui-button</span><span class="key">em</span><span class="key">strong</span><span class="key">code (inline)</span><span class="key">.ty-broken</span><span class="key">.broken-link.can-create</span><span class="key">mark.note-highlight</span><span class="key">.search-hit</span><span class="key">.search-hit.active</span></div>
+
+      <h3 class="doc-sub" id="divider">Divider</h3>
+      <p class="blurb"><code>---</code> draws one line of <span class="key">--rule</span>, 1px high, with half an em above and below it. Reading and the live editor draw the same line (#972).</p>
+      <div class="stage stage-note paper">
+        <div class="note-body">
+          <p>The south wall is done for this year.</p>
+          <hr>
+          <p>The north one waits for March.</p>
+        </div>
+      </div>
+      <div class="tag-row"><span class="key">.note-body hr</span><span class="key">.cm-atomic-hr</span></div>
+
+      <h3 class="doc-sub" id="highlight-colours">Highlight colours</h3>
+      <div class="stage stage-note paper">
+        <div class="note-body">
+          <p>Obsidian&rsquo;s six: <mark class="note-highlight note-highlight-red">red</mark>, <mark class="note-highlight note-highlight-orange">orange</mark>, <mark class="note-highlight note-highlight-yellow">yellow</mark>, <mark class="note-highlight note-highlight-green">green</mark>, <mark class="note-highlight note-highlight-blue">blue</mark> and <mark class="note-highlight note-highlight-purple">purple</mark>, beside a <mark class="note-highlight">plain highlight</mark>.</p>
+        </div>
+      </div>
+      <div class="swatches">
+        <div class="sw"><div class="sw-chip" style="background:var(--highlight-red)"></div><div class="sw-meta"><div class="n">--highlight-red</div><div class="v">🔴 · hue of --co-example</div></div></div>
+        <div class="sw"><div class="sw-chip" style="background:var(--highlight-orange)"></div><div class="sw-meta"><div class="n">--highlight-orange</div><div class="v">🟠 · hue of --co-fail</div></div></div>
+        <div class="sw"><div class="sw-chip" style="background:var(--highlight-yellow)"></div><div class="sw-meta"><div class="n">--highlight-yellow</div><div class="v">🟡 · hue of --warn-fg</div></div></div>
+        <div class="sw"><div class="sw-chip" style="background:var(--highlight-green)"></div><div class="sw-meta"><div class="n">--highlight-green</div><div class="v">🟢 · hue of --co-success</div></div></div>
+        <div class="sw"><div class="sw-chip" style="background:var(--highlight-blue)"></div><div class="sw-meta"><div class="n">--highlight-blue</div><div class="v">🔵 · hue of --co-info</div></div></div>
+        <div class="sw"><div class="sw-chip" style="background:var(--highlight-purple)"></div><div class="sw-meta"><div class="n">--highlight-purple</div><div class="v">🟣 · hue of --co-question</div></div></div>
+      </div>
+      <p class="blurb"><b>A colour emoji straight after the opening <code>==</code> picks one of six surfaces, and is not drawn.</b> This is Obsidian&rsquo;s syntax (<code>==🔴Important==</code>); any other character there, a brown circle included, is text. The file keeps the emoji. Each surface takes the hue and chroma of the callout accent nearest Obsidian&rsquo;s colour, so a coloured highlight reads as one of the house inks rather than a marker pen, and all six share one lightness (OKLCh L 0.89 light, 0.36 dark). Body ink clears 8.6:1 on every one; <span class="key">docs/design/palette.py</span> checks that, the shared lightness and the chroma ceilings. The colour replaces the plain <span class="key">--hot</span> tint rather than mixing with it, in the rendered views (<span class="key">mark.note-highlight-&lt;colour&gt;</span>) and in the editor (<span class="key">.live-editor-highlight-&lt;colour&gt;</span>), where the emoji shows while the caret is on its line. Orange sits close to the plain tint in the light theme; that was seen and accepted when this palette was chosen (#577).</p>
+      <div class="tag-row"><span class="key">mark.note-highlight-red</span><span class="key">-orange</span><span class="key">-yellow</span><span class="key">-green</span><span class="key">-blue</span><span class="key">-purple</span><span class="key">.live-editor-highlight-&lt;colour&gt;</span></div>
     </section>
 
     <!-- ───────── LISTS ───────── -->
     <section class="doc-section" id="body-lists">
       <div class="doc-section-num">§11</div>
       <h2>Lists</h2>
-      <p class="blurb">Unordered: Inter Tight sans at 1.02rem with a 1px hot tick as bullet. Ordered: same body, but the number renders in mono hot.</p>
+      <p class="blurb">Unordered: Inter Tight sans at 1.02rem with a 1px hot tick as bullet. Ordered: same body, but the number renders in mono hot, counted from the one the list is written from (#972). The live editor draws lists with the same rules (<a href="#editing">§20</a>).</p>
       <div>
         <div class="stage paper stage-note">
           <div class="note-body">
@@ -2326,6 +2424,18 @@
         </div>
       </div>
       <div class="tag-row"><span class="key">.note-body ul</span><span class="key">.note-body ol</span><span class="key">li::before</span></div>
+
+      <h3 class="doc-sub">Task box</h3>
+      <p class="blurb">One box in both views (#852). A <span class="key">--muted</span> outline while open; filled <span class="key">--hot</span> with a <span class="key">--paper</span> tick when done, and the task&rsquo;s own text struck through in <span class="key">--muted</span>, not that of the items under it. The words stay in <span class="key">--ink</span>. It stands where the dash would. Its corners are rounded, <code>0.22em</code>, the maintainer&rsquo;s choice of the editor&rsquo;s box for both views and an exception to the zero-radius rule. In Reading it shows the state and is not a control.</p>
+      <div class="stage paper stage-note">
+        <div class="note-body">
+          <ul>
+            <li class="task-list-item"><input type="checkbox" disabled> Call the plumber</li>
+            <li class="task-list-item"><span class="task-done"><input type="checkbox" checked disabled> Pay the invoice</span></li>
+          </ul>
+        </div>
+      </div>
+      <div class="tag-row"><span class="key">li.task-list-item</span><span class="key">.task-done</span><span class="key">.cm-atomic-task-checkbox</span><span class="key">--task-inset</span></div>
     </section>
 
     <!-- ───────── BLOCKQUOTE ───────── -->
@@ -2485,6 +2595,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="doc-section-num">§16</div>
       <h2>Image, mermaid, math</h2>
       <p class="blurb">Embedded media. Mermaid and KaTeX get neutral paper containers — the libraries render their own content inside; we just frame it.</p>
+      <p class="blurb">Mermaid draws with its own <code>neutral</code> theme in light and its <code>dark</code> theme in dark. Its default theme is lavender, which no part of the palette is (#844).</p>
 
       <h3 class="doc-sub">Figure</h3>
       <div class="stage stage-note paper">
@@ -2496,6 +2607,22 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         </div>
       </div>
       <div class="tag-row"><span class="key">.figure</span><span class="key">.figure img</span><span class="key">.figure figcaption</span></div>
+
+      <h3 class="doc-sub">Embedded note</h3>
+      <p class="blurb">An Obsidian note embed, <code>![[Note]]</code>, <code>![[Note#Heading]]</code> or <code>![[Note#^id]]</code>, draws that note, section or block in the PDF preview's frame: a <span class="key">--rule-strong</span> border on paper, and a <span class="key">--paper-2</span> head row in the PDF title's type that says <em>Embedded</em> in muted ink and links the source note. The content inside keeps the note's own type and carries no heading or block anchors. While it loads, the body holds one muted line; anything that stops it (a missing note, heading or block, a failed read, a cycle, a fourth level) draws the plain note link instead, never an empty frame.</p>
+      <div class="stage stage-note paper">
+        <div class="note-body">
+          <div class="note-embed" role="group" aria-label="Embedded note">
+            <div class="note-embed-head"><span class="note-embed-eyebrow">Embedded</span><a class="note-embed-source" href="#media">Pruning calendar</a></div>
+            <div class="note-embed-body"><p>Cut the Bramley back in late winter, before the buds break.</p></div>
+          </div>
+          <div class="note-embed" role="group" aria-label="Embedded note" aria-busy="true">
+            <div class="note-embed-head"><span class="note-embed-eyebrow">Embedded</span><a class="note-embed-source" href="#media">Soil notes</a></div>
+            <div class="note-embed-body"><p class="note-embed-status">Loading…</p></div>
+          </div>
+        </div>
+      </div>
+      <div class="tag-row"><span class="key">.note-embed</span><span class="key">.note-embed-head</span><span class="key">.note-embed-source</span><span class="key">.note-embed-body</span><span class="key">.note-embed-status</span></div>
 
       <h3 class="doc-sub">Mermaid container</h3>
       <div class="stage stage-note">
@@ -2514,7 +2641,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
     <section class="doc-section" id="search">
       <div class="doc-section-num">§17</div>
       <h2>Search dialog</h2>
-      <p class="blurb">Full-screen overlay with dim backdrop. Panel fixed at top center on desktop, full-screen on mobile. Input is large. Under it, one <b>Mode</b> control at every width (#530): a two-way <code>.search-mode</code> segmented Semantic / Keyword switch, the same grammar as Settings&rsquo; Git behaviour (§32), in place of a checkbox on desktop and a select on the phone. Result rows show title, provenance and path, an optional heading line (omitted when it only repeats the title), and a snippet with wikilink brackets and fenced code stripped. <b>Work in flight is progress, not failure:</b> while the index is still building, a <code>.search-progress</code> line in the warn tier sits under the controls with the percentage and which mode already answers, and Keyword results render beneath it. It is never a block above results; <em>Could not load</em> is kept for a model that is missing or failed, and even that shrinks to the same line once Keyword results are on screen. The path reads left to right and elides at its tail: the head-first <code>direction: rtl</code> form let the bidi algorithm move a numbered folder&rsquo;s digits to the other end.</p>
+      <p class="blurb">Full-screen overlay with dim backdrop. Panel fixed at top center on desktop, full-screen on mobile. Input is large. Under it, one <b>Mode</b> control at every width (#530): a two-way <code>.search-mode</code> segmented Semantic / Keyword switch, the same grammar as Settings&rsquo; Git behaviour (§32), in place of a checkbox on desktop and a select on the phone. Result rows show title, provenance and path, an optional heading line (omitted when it only repeats the title), and a snippet with wikilink brackets and fenced code stripped. <b>Work in flight is progress, not failure:</b> while the index is still building, a <code>.search-progress</code> line in the warn tier sits under the controls with the percentage and which mode already answers, and Keyword results render beneath it. It is never a block above results; <em>Could not load</em> is kept for a model that is missing or failed, and even that shrinks to the same line once Keyword results are on screen. <b>Nothing close is said, not hidden</b> (#846): when a semantic search has no close match, a <code>.search-no-close-match</code> line in muted ink opens the results, &ldquo;No close match. These are the nearest notes.&rdquo;, inside an <code>aria-live</code> region that is there as long as the dialog is. It is information, never the warn tier, and the results under it look as they always do. The path reads left to right and elides at its tail: the head-first <code>direction: rtl</code> form let the bidi algorithm move a numbered folder&rsquo;s digits to the other end.</p>
       <div class="stage" style="padding:0; overflow: hidden;">
         <div class="search-overlay">
           <div class="search-panel">
@@ -2562,7 +2689,19 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           </div>
         </div>
       </div>
-      <div class="tag-row"><span class="key">.search-overlay</span><span class="key">.search-panel</span><span class="key">.search-panel-head</span><span class="key">.search-input</span><span class="key">.search-mode</span><span class="key">.search-progress</span><span class="key">.search-results</span><span class="key">.search-result</span><span class="key">.search-main + .crumb</span><span class="key">.search-kind</span><span class="key">.search-snippet</span><span class="key">.search-hit</span></div>
+      <div class="stage">
+        <div aria-live="polite"><p class="search-no-close-match">No close match. These are the nearest notes.</p></div>
+        <ul class="search-results">
+          <li><button class="search-result">
+            <div class="search-main">
+              <span>The grafting calendar</span>
+              <span class="crumb">Journal / 2026 / May</span>
+            </div>
+            <span class="search-kind">note</span>
+          </button></li>
+        </ul>
+      </div>
+      <div class="tag-row"><span class="key">.search-overlay</span><span class="key">.search-panel</span><span class="key">.search-panel-head</span><span class="key">.search-input</span><span class="key">.search-mode</span><span class="key">.search-progress</span><span class="key">.search-no-close-match</span><span class="key">.search-results</span><span class="key">.search-result</span><span class="key">.search-main + .crumb</span><span class="key">.search-kind</span><span class="key">.search-snippet</span><span class="key">.search-hit</span></div>
 
       <h3 class="doc-sub">The dialog&rsquo;s own filter &mdash; never the browsing scope</h3>
       <p class="blurb">The sidebar decides what you are browsing; the dialog decides what you are looking at right now. Selecting a facet (or the phone&rsquo;s <code>Scope</code> field) narrows only the results in view, changes no ranking, and dies the moment the dialog closes. No future surface may adopt either as a scope control (#119).</p>
@@ -2650,7 +2789,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         </div>
       </div>
       <p class="blurb">The path line is live: nothing else in the dialog says what is about to be created or where, and it surfaces the numeric folder prefixes at the moment they matter.</p>
-      <p class="blurb"><b>The access token prompt is this dialog</b> (#547): <span class="key">.modal-backdrop</span>, <span class="key">.modal-panel</span>, one <span class="key">.field-input</span> and a default button in <span class="key">.modal-actions</span>. It used to style itself inline from custom properties the app never defined, so it showed a grey panel and a blue button in both themes. Its only additions are a stacking order above everything except Help, which it links to, and a row for its two help links.</p>
+      <p class="blurb"><b>The access token prompt is this dialog</b> (#547): <span class="key">.modal-backdrop</span>, <span class="key">.modal-panel</span>, one <span class="key">.field-input</span> and a default button in <span class="key">.modal-actions</span>. It used to style itself inline from custom properties the app never defined, so it showed a grey panel and a blue button in both themes. Its only additions are a stacking order above everything except Help, which it links to, and a row for its two help links. <b>The sign-in prompt</b> (#812), shown when a sign-in proxy keeps refusing, is the same dialog with two buttons in <span class="key">.modal-actions</span> in place of the field.</p>
       <div class="tag-row"><span class="key">.field</span><span class="key">.field-label</span><span class="key">.field-input</span><span class="key">.field-input:focus</span><span class="key">.field-path</span><span class="key">.modal-panel</span><span class="key">.modal-actions</span></div>
     </section>
 
@@ -2658,7 +2797,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
     <section class="doc-section" id="menu">
       <div class="doc-section-num">§19</div>
       <h2>Popover menu</h2>
-      <p class="blurb">The topbar &ldquo;more&rdquo; button opens this. On desktop it anchors to the trigger. On mobile it becomes a bottom-sheet (CSS variant in implementation). <b>It is about the open note</b> (#530): rename and move, then the copy and download utilities, then Archive and Delete last. New note and Edit left it, since both have buttons of their own on the page, and <code>Escape</code> closes it like any other popover. <b>The theme button opens the same popover shape</b> with three <code>menuitemradio</code> rows, System, Light and Dark, the current one in hot ink; a three-way cycle on one button could not say what the next click would do.</p>
+      <p class="blurb">The topbar &ldquo;more&rdquo; button opens this. On desktop it anchors to the trigger. On mobile it becomes a bottom-sheet (CSS variant in implementation) over the scope sheet&rsquo;s own <span class="key">.scope-sheet-backdrop</span>, so a tap beside it closes it and presses nothing on the page (#856). <b>It is about the open note</b> (#530): rename and move, then the copy and download utilities, then Archive and Delete last. New note and Edit left it, since both have buttons of their own on the page, and <code>Escape</code> closes it like any other popover. <b>The theme button opens the same popover shape</b> with three <code>menuitemradio</code> rows, System, Light and Dark, the current one in hot ink; a three-way cycle on one button could not say what the next click would do.</p>
       <p class="blurb"><b>Rows are borderless.</b> Only the popover carries a border &mdash; a box per row inside a bordered container is the &ldquo;boxes in boxes&rdquo; nesting issue #8 objected to. The border is kept and made transparent rather than removed, so a row does not shift when <code>:active</code> paints it hot. Hover fills with <code>--paper-2</code>. Long menus group with <code>.menu-divider</code> rather than growing into an undifferentiated wall.</p>
       <div class="stage" style="display:flex; justify-content: center; gap: 2rem; flex-wrap: wrap;">
         <div class="menu">
@@ -2678,7 +2817,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           <button class="ui-btn ghost" role="menuitemradio" aria-checked="false">☾ Dark</button>
         </div>
       </div>
-      <div class="tag-row"><span class="key">.menu</span><span class="key">.menu .ui-btn</span><span class="key">.menu-divider</span></div>
+      <div class="tag-row"><span class="key">.menu</span><span class="key">.menu .ui-btn</span><span class="key">.menu-divider</span><span class="key">.scope-sheet-backdrop <i>(below 920px)</i></span></div>
     </section>
 
     <!-- ───────── INLINE EDITING ───────── -->
@@ -2686,7 +2825,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="doc-section-num">§20</div>
       <h2>Live editor</h2>
       <p class="blurb">On a writable Vault the note body <b>is</b> one CodeMirror editor, Obsidian Live Preview style (#540). Markdown syntax shows on the caret line and renders everywhere else; the document is the file&rsquo;s text and nothing re-serializes it. The editor carries no chrome of its own: no border, no fill, no gutter, so a note in the editor and a note in Reading view sit on the same paper at the same measure.</p>
-      <p class="blurb">The library exposes its typography and palette as custom properties. They are <b>mapped onto Forge tokens</b> in <span class="key">note-content.css</span> and never set to a literal: prose is <span class="key">--font-serif</span> at the paragraph&rsquo;s own 1.18rem / 1.62, the caret and links are <span class="key">--hot</span>, selection and search hits are <span class="key">--highlight</span>, a fenced code block is the dark <span class="key">--code-surface</span> slab. Headings take the level&rsquo;s own face on their line, transforms excepted, so the typist sees the string being written.</p>
+      <p class="blurb">The library exposes its typography and palette as custom properties. They are <b>mapped onto Forge tokens</b> in <span class="key">note-content.css</span> and never set to a literal: prose is <span class="key">--font-serif</span> at the paragraph&rsquo;s own 1.18rem / 1.62, the caret is <span class="key">--hot</span>, links are <span class="key">--ink</span> over a <span class="key">--hot</span> underline, selection and search hits are <span class="key">--highlight</span>, a fenced code block is the dark <span class="key">--code-surface</span> slab with its text in <span class="key">--hot</span>, in a list, a quote or a callout as anywhere else (#972), and code written with four spaces has the same slab (#985). </p>
+      <p class="blurb"><b>The editor draws a note as Reading does (#852)</b>: headings, lists, quotes, tables, links and the space between blocks, so a change to a <span class="key">.note-body</span> rule needs its <span class="key">.live-editor</span> twin. Type and colour are in <span class="key">note-content.css</span>; the space and the indents, which depend on what stands next to what, are in <span class="key">readingLook.ts</span>. An empty line between two blocks is as tall as the margin Reading puts there. A heading drops its capitals on the caret&rsquo;s line, so the typist sees the string being written, and a nested <code>a.</code> shows the number that is typed. What stays apart: a line break inside a paragraph, which Reading joins; the first heading that repeats the title, which Reading hides; the icons after links, below; a second empty line; the dashes under an underlined heading; a table inside a quote, which the library draws without the quote; a table being typed by hand, which shows its pipes and dashes until the caret leaves it (#996); and callouts, code, math, HTML and embeds, with the space around them.</p>
+      <p class="blurb"><b>A Markdown link carries the icon that opens it</b>, since a click on its text puts the caret there. To an address outside the Vault: the library&rsquo;s &ldquo;external link&rdquo; box in <span class="key">--hot</span>. To a note: the Sharp <code>arrow_forward</code> in <span class="key">--ink</span>, or <span class="key">--err-fg</span> when the note is missing. To a file or a heading, which the editor does not open: none. A wikilink opens from its text and has none.</p>
       <div class="tag-row"><span class="key">.live-editor</span><span class="key">.atomic-cm-editor</span><span class="key">--atomic-editor-*</span><span class="key">caret-color: --hot</span></div>
 
       <h3 class="doc-sub">Inline code</h3>
@@ -2697,7 +2838,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb">The editor&rsquo;s scroller is <code>overflow: visible</code> and its height is auto, so it grows with the text and the note pane remains the one scroll container. A jump from the table of contents or a search hit is a CodeMirror scroll-into-view, which scrolls the pane.</p>
 
       <h3 class="doc-sub">Floating toolbar (desktop)</h3>
-      <p class="blurb">A selection on one line raises a toolbar over it: bold, italic, strikethrough, code, highlight, link, then after a hairline of <span class="key">--ink-soft</span> the three things the line itself can become, heading, bullet and to-do. They are the same Sharp icons the keyboard bar uses. Indent, outdent, undo and redo stay on the keyboard, where a desktop already has them. Ink on paper inverted, like the topbar menu, so it reads as a control over the text rather than part of it. No arrow, no radius. It rides 10px above the selected line, so it does not sit on the words it formats. A selection across lines is a cut or a move, not a format, and raises nothing.</p>
+      <p class="blurb">A selection on one line raises a toolbar over it: bold, italic, strikethrough, code, highlight, link, then after a hairline of <span class="key">--ink-soft</span> the three things the line itself can become, heading, bullet and to-do. They are the same Sharp icons the keyboard bar uses. Indent, outdent, undo and redo stay on the keyboard, where a desktop already has them. Ink on paper inverted, like the topbar menu, so it reads as a control over the text rather than part of it. No arrow, no radius. It rides 10px above the selected line, so it does not sit on the words it formats. On the pane&rsquo;s first line it goes under the line instead, clear of the top bar (#972). A selection across lines is a cut or a move, not a format, and raises nothing.</p>
       <div class="tag-row"><span class="key">.live-editor-toolbar</span><span class="key">background: --ink</span><span class="key">--shadow-float</span></div>
 
       <h3 class="doc-sub">Menus</h3>
@@ -2705,8 +2846,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="tag-row"><span class="key">.cm-tooltip-autocomplete</span><span class="key">.cm-completionDetail</span></div>
 
       <h3 class="doc-sub">Find and replace bar</h3>
-      <p class="blurb"><code>Ctrl+F</code> opens the library&rsquo;s find panel above the note. Its stock look is dark gradient buttons, rounded fields and the browser&rsquo;s serif, in both themes, so every part is restyled: a <span class="key">--paper</span> strip closed by a <span class="key">--rule</span> line, the fields as <a href="#fields">§18</a> fields on <span class="key">--bg</span> with a hot border on focus, the buttons as the default button of <a href="#buttons">§25</a>, and square checkboxes that fill <span class="key">--hot</span> when ticked. Three rows, in the order the controls come in the document so Tab walks them as they read: find, its options, then replace. The bar is a container, and under 36rem of its own width each field takes a full row with its buttons sharing the row beneath in equal parts, so Next, Previous and Select all stay together. On a coarse pointer every control is 2.75rem tall and the fields are 16px, which stops iOS zooming the page on focus. CodeMirror keeps the bar stuck to the top of the pane while Next scrolls to a match far down the note; nothing here restates that. The library&rsquo;s wording is replaced through <code>EditorState.phrases</code> (Select all, Match case, Regex, Whole word), and the floating toolbar stays down while the bar is open, since stepping through matches selects each one. Matches take <span class="key">--highlight</span>, the same as a search hit, and the current match <span class="key">--hot-soft</span> with a hot outline.</p>
-      <div class="tag-row"><span class="key">.cm-panel.cm-search</span><span class="key">.cm-textfield</span><span class="key">.cm-button</span><span class="key">.cm-searchMatch</span></div>
+      <p class="blurb"><code>Ctrl+F</code> opens the library&rsquo;s find panel above the note. Its stock look is dark gradient buttons, rounded fields and the browser&rsquo;s serif, in both themes, so every part is restyled: a <span class="key">--paper</span> strip closed by a <span class="key">--rule</span> line, the fields as <a href="#fields">§18</a> fields on <span class="key">--bg</span> with a hot border on focus, the buttons as the default button of <a href="#buttons">§25</a>, and square checkboxes that fill <span class="key">--hot</span> when ticked. Three rows, in the order the controls come in the document so Tab walks them as they read: find, its options, then replace. The bar is a container, and under 36rem of its own width each field takes a full row with its buttons sharing the row beneath in equal parts, so Next, Previous and Select all stay together. On a coarse pointer every control is 2.75rem tall and the fields are 16px, which stops iOS zooming the page on focus. CodeMirror keeps the bar stuck to the top of the pane while Next scrolls to a match far down the note; nothing here restates that. The library&rsquo;s wording is replaced through <code>EditorState.phrases</code> (Select all, Match case, Regex, Whole word), and the floating toolbar stays down while the bar is open, since stepping through matches selects each one. Matches take <span class="key">--highlight</span>, the same as a search hit, and the current match <span class="key">--hot-soft</span> with a hot outline. Text from an input method that is being composed over a match in a table, or over several matches, lies on top of the main one on <span class="key">--highlight-active</span>, the colour of the active hit in a table, until it goes into the note (#996).</p>
+      <div class="tag-row"><span class="key">.cm-panel.cm-search</span><span class="key">.cm-textfield</span><span class="key">.cm-button</span><span class="key">.cm-searchMatch</span><span class="key">.live-editor-composing</span></div>
 
       <h3 class="doc-sub">Touch: a bar above the keyboard, no floating toolbar</h3>
       <p class="blurb">A phone draws its own Cut / Copy / Paste callout over a selection, in exactly the place a floating toolbar would sit, and the two fight. On a coarse pointer the toolbar is not mounted at all, and the formatting lives in a fixed bar above the keyboard, each a Sharp icon from §26: indent, outdent, bullet, to-do, heading, bold, italic, strikethrough, code, highlight, link, undo, redo, and <b>Done</b> as a word in <span class="key">--hot</span>. The bar is lifted by the part of the layout viewport the keyboard hides (iOS overlays it; Android resizes), and pads the safe-area inset. Buttons act on <code>mousedown</code> and prevent it, so focus never leaves the editor and the keyboard stays up.</p>
@@ -2724,22 +2865,24 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb">A quote opening with <code>[!kind]</code> takes §13&rsquo;s accent on every line: the same <span class="key">.callout-&lt;kind&gt;</span> rule sets <span class="key">--callout-accent</span>, and the editor draws the 3px spine and the 12% oklab tint from it, line by line. The first line is the title in §13&rsquo;s display face, the kind&rsquo;s name in place of the marker or the text after it, and the marker shows again under the caret. The body lines are the quote&rsquo;s italic serif. Folds are not drawn and a <code>[!quote]</code> keeps this treatment rather than the pullquote, since the lines stay editable prose.</p>
       <div class="tag-row"><span class="key">.live-editor-callout</span><span class="key">.live-editor-callout-title</span><span class="key">.live-editor-callout-body</span><span class="key">.live-editor-callout-last</span><span class="key">.live-editor-callout-kind</span></div>
 
-      <h3 class="doc-sub">The view toggle</h3>
-      <p class="blurb">Above the note, beside the save badge: <b>Reading</b> switches to the rendered page and reads <b>Editing</b> there, a <code>.close-note</code> button like <b>Source</b> next to it, with <code>aria-pressed</code> carrying the state.</p>
+      <h3 class="doc-sub">The view switch</h3>
+      <p class="blurb">Above the note, beside the save badge: <b>Editing</b>, <b>Reading</b> and <b>Source</b> as one joined row of <code>.close-note</code> buttons that share their borders, the same device as the segmented choice in Settings. The view on screen is filled with the accent and carries <code>aria-pressed="true"</code>. Source is never the filled one here, because it replaces this row with its own. Two buttons for three views left the view a note opens in without a name (#844).</p>
+      <div class="tag-row"><span class="key">.note-view-switch</span><span class="key">.note-view-toggle[aria-pressed]</span></div>
     </section>
 
     <section class="doc-section" id="save-state">
       <div class="doc-section-num">§21</div>
       <h2>Save state</h2>
       <p class="blurb">The live editor has no Save button. Its save badge states whether the current text reached the Vault, in a permanent slot beside the view controls.</p>
-      <p class="blurb">It states what is true <i>now</i>: &ldquo;Saved 14:32&rdquo;, not &ldquo;Saved!&rdquo;. Typing again hides that confirmation until the new text saves. A failed save reads &ldquo;Not saving&rdquo;; the notice strip carries the <b>Review</b> button that opens Source for recovery.</p>
+      <p class="blurb">It states what is true <i>now</i>: &ldquo;Saved 14:32&rdquo;, not &ldquo;Saved!&rdquo;. Typing again hides that confirmation until the new text saves. A failed save reads &ldquo;Not saving&rdquo;; the notice strip carries the <b>Review</b> button that opens Source for recovery, except for a deleted note, where there is no version to review and the strip only says where the text is kept (#974).</p>
       <p class="blurb"><b>The slot sits at the end of the Properties heading line</b> (<a href="#meta">§08</a>), not beside the title. On the title&rsquo;s line the pair took width from it and a long title wrapped around them; the Properties rule already runs the full measure and has the room. Where a note has no properties and no Vault row, that line renders for the actions alone rather than showing a disclosure that opens on to nothing.</p>
       <div class="stage" style="display:flex; gap:1.5rem; align-items:center; flex-wrap:wrap;">
         <span class="save-state">Saving…</span>
         <span class="save-state">Saved 14:32</span>
         <span class="save-state is-error">Not saving</span>
       </div>
-      <div class="tag-row"><span class="key">.save-state</span><span class="key">.save-state.is-error</span></div>
+      <p class="blurb"><b>It stays in view.</b> Once the slot has scrolled out of sight the same badge appears in the top bar, beside the note&rsquo;s name, and on a phone in the strip under the bar, where the contents chip drops its words to make room. It leaves again when the slot is back on screen, so the state is never shown twice (#844).</p>
+      <div class="tag-row"><span class="key">.save-state</span><span class="key">.save-state.is-error</span><span class="key">.topbar-save-slot</span></div>
     </section>
 
     <!-- ───────── NOTICES ───────── -->
@@ -2757,7 +2900,16 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           <div>This note&rsquo;s source and rendered lines don&rsquo;t line up, so inline editing is off here. Use Edit to open source mode.</div>
         </div>
       </div>
-      <div class="tag-row"><span class="key">.write-notice</span><span class="key">.note-editor-notice</span></div>
+      <p class="blurb"><b>A report is a corner card, not a strip.</b> A notice that only reports what just happened (&ldquo;Moved to trash&rdquo;, &ldquo;Tidied on save&rdquo;) floats in the bottom right corner over the page, at most 24rem wide, with <code>--rule-strong</code> and <code>--shadow-float</code>, until it is dismissed. As a strip it pushed the page down and let it jump back. A notice that asks for an action stays a strip in the note (#844). A report may offer one way back from what it reports, and then the button sits in the card between the text and the &times;: Undo after a delete (#848). No countdown: it stays until the card is closed or another report replaces it. While it runs, the button is <code>aria-disabled</code> and drawn like a disabled one, so it keeps the keyboard focus. The card sits under everything that opens over the page: the drawer, the top bar's menus and sheets, dialogs.</p>
+      <p class="blurb"><b>A standing state gets a badge, not a returning notice.</b> A note in a Vault that takes no writes carries a <code>warn</code> badge, &ldquo;Read-only&rdquo;, in the header's action slot, where the view switch would be. The notice that explains why is shown once per Vault and stays closed after it is dismissed, until the page is reloaded (#844).</p>
+      <div class="stage">
+        <div class="write-notice" style="max-width: 24rem; margin-left: auto; border-color: var(--rule-strong); box-shadow: var(--shadow-float);">
+          <div>Moved to trash: .hatchdoor-trash/Projects/Plan.</div>
+          <button class="ui-btn ghost">Undo</button>
+          <button class="ui-btn ghost" aria-label="Dismiss notice">&times;</button>
+        </div>
+      </div>
+      <div class="tag-row"><span class="key">.write-notice</span><span class="key">.write-notice.is-toast</span><span class="key">.note-editor-notice</span></div>
 
       <h3 class="doc-sub">Source-mode tones</h3>
       <p class="blurb">The source editor borrows surfaces that already mean something, and adds no colour of its own (#547). A failed attachment notice takes <span class="key">--err-bg</span> and <span class="key">--err-border</span>. In the conflict view, a line from the version on disk sits on <span class="key">--err-bg</span>, because that version is the one in the way, and a line from the draft sits on the info callout&rsquo;s tint, 12% of <span class="key">--co-info</span> mixed into <span class="key">--paper</span> exactly as &sect;13 mixes a callout. The properties panel, the conflict panel and a hovered autocomplete row fill with <span class="key">--paper-2</span>, the same raised fill a menu row gets. A drop target and a drag-active field are outlined in <span class="key">--hot</span>, like a focused field. The autocomplete list floats on <span class="key">--shadow-float</span>.</p>
@@ -3107,10 +3259,22 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       frame while the layout settles rather than once at the end: <code>alphaDecay(0.02)</code> leaves
       the simulation warm for about six seconds, and a view that jumps that long after you arrive reads
       as the page glitching. It stops the moment the layout cools <i>or</i> the reader pans, zooms or
-      touches the canvas &mdash; an auto-fit that fights a deliberate pan is worse than none. Zoom is
+      touches the canvas (on a narrow screen a tap or click only pauses it, #853) &mdash; an auto-fit that fights a deliberate pan is worse than none. Zoom is
       capped at the single-graph landing scale, so a lone small Vault never arrives magnified, and
       floored at 0.2: below that a phone framed a field of dots, so past it the reader pans instead
       (#337). A node is never drawn with a radius under 2px, for the same reason.</p>
+
+      <p class="blurb"><b>On a narrow screen the field follows the screen</b> (#853). Narrow is the 920px
+      at which the app takes its phone layout. Held upright, the Vaults stand in two columns, in the same
+      order, or in one when two would be wider than the screen at the 0.2 floor or their names would run
+      into each other. The first view fits the names as well as the enclosures, since a small Vault's name
+      is wider than its cluster. A field too tall for the floor starts at its top row, so the reader pans
+      down and never sideways. A note's label is drawn only where it is clear of nodes, other labels, Vault
+      names and the screen's edge; the hovered and the selected note keep theirs always. One Vault opens
+      fitted to its whole graph, within the same zoom limits. Turning the phone lays the field out again
+      until the reader pans, zooms or drags; a tap or a click does not count. A Vault too large for the screen
+      even at the floor, some hundreds of notes, still runs past both sides. A wide screen keeps its square grid, its
+      hub labels and its landing zoom.</p>
 
       <div class="stage island-demo">
         <div class="island-demo-item">
@@ -3229,6 +3393,13 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       the accordion are visibly the same list twice, doing two different jobs &mdash; one changes what
       you are browsing, the other opens a Vault's files without leaving <span class="key">all</span>.</p>
 
+      <p class="blurb"><b>The accordion follows the open note</b> (#847). Opening a note by any route
+      unfolds its Vault, which folds the other, and scrolls its row into view, to the middle and only
+      when it was out of view. The scroll is checked once more when Recently viewed takes the note in,
+      and each time the phone&rsquo;s drawer opens. A Vault or a folder folded by hand while the note is
+      open stays folded until another note opens, through a visit to Settings, Stats or the graph too.
+      Focus never moves.</p>
+
       <p class="blurb"><b>Defaults and memory.</b> Landing with a note open unfolds the Vault holding
       that note. Landing with none unfolds the last one, persisted per browser. Neither, and nothing
       is unfolded &mdash; a plain list of Vault names is the honest picture of an instance with no
@@ -3246,7 +3417,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       single-Vault instance, which never sees the accordion at all &mdash; is byte-identical to a
       single-Vault Hatchdoor. Widening restores the accordion with the Vault just left unfolded: the
       narrowed scope and the accordion's own memory are the same value, so leaving a Vault and
-      returning to <span class="key">all</span> reopens exactly where you were.</p>
+      returning to <span class="key">all</span> reopens exactly where you were. The exception is a
+      note of another Vault opened while narrowed, which had no row to show: widening unfolds that
+      note's Vault instead.</p>
 
       <div class="tag-row">
         <span class="key">app/vaultAccordion.ts</span><span class="key">app/ExplorerPane.tsx</span><span class="key">lib/notePath.ts</span>
@@ -3324,7 +3497,11 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       first, then every Vault in Vault-management order, reusing the desktop Scope zone's own
       <code>.scope-row</code>/<code>.scope-row-label</code>/<code>.is-selected</code> grammar (§27)
       row for row. Picking one sets scope and dismisses the sheet in the same tap; tapping the
-      backdrop or anywhere outside the sheet dismisses without changing scope. The drawer holds notes
+      backdrop or anywhere outside the sheet dismisses without changing scope. The backdrop covers the
+      editor whole, its find bar and selection toolbar included, so that tap presses nothing (#888). The same holds at every width under Search, a dialog, the phone&rsquo;s drawer and the
+      top bar&rsquo;s menus. Help at desktop size leaves the note in use beside it, and only what lies
+      under the panel is out of reach. Search opened over a sheet covers it (#972).
+      The drawer holds notes
       and nothing else below 920px: the sidebar's Scope zone is not rendered there at all (§05), so
       this sheet is the only narrowing control on a phone.</p>
 
@@ -3711,18 +3888,21 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
     <section class="doc-section" id="home">
       <div class="doc-section-num">§37</div>
       <h2>Home</h2>
-      <p class="blurb">The landing page with no note open (#530). It replaced a box that said &ldquo;Select any note from the explorer to start reading&rdquo;, an instruction the explorer beside it already gave. <b>Every figure on it is state the shell holds for the sidebar</b>: the scope&rsquo;s name as a hot mono eyebrow, <code>NOTES</code> in the note title&rsquo;s own size (§07), a one-line summary of how many Vaults and notes the scope holds (the note count only once every Vault in scope has reported one), and New note and Search where the title block&rsquo;s actions go. Below, two lists side by side at desktop width and stacked on the phone: <b>Changed on disk</b> and <b>Recently viewed</b>, six rows each, in the sidebar&rsquo;s §05 grammar &mdash; head with rule and mono count, mono index, the marked path root (§31) where more than one Vault is enabled, the title in the display face, and when, in mono, at the row&rsquo;s end. An empty list says so in one sentence.</p>
+      <p class="blurb">The landing page with no note open (#530). It replaced a box that said &ldquo;Select any note from the explorer to start reading&rdquo;, an instruction the explorer beside it already gave. <b>Every figure on it is state the shell holds for the sidebar</b>, until the reader asks for more changed notes: the scope&rsquo;s name as a hot mono eyebrow, <code>NOTES</code> in the note title&rsquo;s own size (§07), a one-line summary of how many Vaults and notes the scope holds (the note count only once every Vault in scope has reported one), and New note and Search where the title block&rsquo;s actions go. Below, two lists side by side at desktop width and stacked on the phone: <b>Changed on disk</b> and <b>Recently viewed</b>, six rows each to start with, in the sidebar&rsquo;s §05 grammar &mdash; head with rule and mono count, mono index, the marked path root (§31) where more than one Vault is enabled, the title in the display face, and when, in mono, at the row&rsquo;s end. An empty list says so in one sentence.</p>
+      <p class="blurb"><b>Changed on disk grows in place (#850).</b> When there are more notes than rows, the list ends in a muted sentence with the real total and a <code>Show more</code> button (<span class="key">.close-note</span>) that adds 25 rows; both go once every note is listed. The rows on screen never move, and focus goes to the first new row. If the next rows cannot be read, the ones shown stay, the reason stands under the sentence in <span class="key">--warn-fg</span>, and the button reads <code>Try again</code>. Recently viewed holds twelve notes at most and has no button.</p>
       <div class="stage" style="padding: 1.5rem;">
         <p style="margin:0 0 0.25rem;font-family:var(--font-mono);font-size:0.72rem;letter-spacing:0.1em;text-transform:uppercase;color:var(--hot);">All Vaults</p>
         <h1 class="ty-title" style="margin:0;">Notes</h1>
         <p style="margin:0.5rem 0 1.5rem;font-family:var(--font-sans);font-size:0.95rem;color:var(--muted);">3 Vaults, 212 notes</p>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:2rem;">
           <section>
-            <div class="side-head"><span class="side-label">Changed on disk</span><span class="side-rule"></span><span class="side-count">06</span></div>
+            <div class="side-head"><span class="side-label">Changed on disk</span><span class="side-rule"></span><span class="side-count">212</span></div>
             <ul style="list-style:none;margin:0;padding:0;font-family:var(--font-display);font-size:0.95rem;">
               <li style="display:flex;gap:0.75rem;align-items:baseline;padding:0.5rem 0;border-bottom:1px solid var(--rule);"><span class="idx">001</span><span class="path-vault">Kitchen<span class="path-sep">&middot;</span></span><span style="flex:1;">Sourdough timing</span><span style="font-family:var(--font-mono);font-size:0.68rem;color:var(--muted);">2 minutes ago</span></li>
               <li style="display:flex;gap:0.75rem;align-items:baseline;padding:0.5rem 0;border-bottom:1px solid var(--rule);"><span class="idx">002</span><span class="path-vault">Journal<span class="path-sep">&middot;</span></span><span style="flex:1;">Field notes from the orchard</span><span style="font-family:var(--font-mono);font-size:0.68rem;color:var(--muted);">1 hour ago</span></li>
             </ul>
+            <p style="margin:0.5rem 0 0;font-family:var(--font-sans);font-size:0.88rem;color:var(--muted);">The 2 most recent of 212.</p>
+            <button class="ui-button close-note" style="margin-top:0.75rem;">Show more</button>
           </section>
           <section>
             <div class="side-head"><span class="side-label">Recently viewed</span><span class="side-rule"></span><span class="side-count">01</span></div>
@@ -3732,7 +3912,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
           </section>
         </div>
       </div>
-      <div class="tag-row"><span class="key">app/HomePage.tsx</span><span class="key">.home-page</span><span class="key">.home-head</span><span class="key">.home-list</span><span class="key">.home-note-title</span><span class="key">.home-note-meta</span></div>
+      <div class="tag-row"><span class="key">app/HomePage.tsx</span><span class="key">.home-page</span><span class="key">.home-head</span><span class="key">.home-list</span><span class="key">.home-note-title</span><span class="key">.home-note-meta</span><span class="key">.home-more</span><span class="key">.home-show-more</span></div>
     </section>
 
 

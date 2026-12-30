@@ -1,8 +1,14 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import type { Location } from "react-router-dom";
 
 import { apiFetch } from "../../api/api";
+import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 import { UnknownCount, VaultSlot } from "../../app/vaultSlot";
-import type { VaultSlotState } from "../../app/vaultSlotLogic";
+import {
+  firstDownloadRunning,
+  readFailureSentence,
+  type VaultSlotState,
+} from "../../app/vaultSlotLogic";
 import { StateBlock } from "../../components/ui";
 import {
   CONTEXTUAL_HELP,
@@ -10,6 +16,7 @@ import {
   gitConsoleHelp,
   vaultConditionHelp,
 } from "../help";
+import { useRunningSave } from "../../hooks/useRunningSave";
 import { copyText } from "../../lib/clipboard";
 import type { VaultId, VaultSource, VaultSummary } from "../../types";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
@@ -17,12 +24,8 @@ import { formatWhen } from "./relativeTime";
 import { SettingsModal } from "./SettingsModal";
 import { VaultCreationDialog } from "./VaultCreation";
 import {
-  behaviorOf,
   behaviorOptions,
-  buildSourceForBehavior,
-  clampPollMinutes,
   clearRecoveryPending,
-  DEFAULT_POLL_MINUTES,
   describeGitFailure,
   describeRecoveryFailure,
   fetchRegistryRevision,
@@ -45,14 +48,45 @@ import {
   requestJson,
   sameSourceIdentity,
   sourceLabel,
-  withIdentityFields,
 } from "./vaultGitBehavior";
+import {
+  credentialsPatch,
+  followVault,
+  formFromVault,
+  hasUnsavedChanges,
+  sourceFromForm,
+  type VaultForm,
+  withBehavior,
+} from "./vaultForm";
 
 function conditionSentence(slot: VaultSlotState): string {
   return slot.kind === "condition"
     ? slot.sentence
     : "This Vault is ready to use.";
 }
+
+/** The identity lines that depend on the Git behaviour: fields for one with a
+ * remote, text for Local history. `unset` is what an empty one says. */
+const PLAQUE_FIELDS = [
+  {
+    name: "Repository",
+    label: "Repository URL",
+    field: "repositoryUrl",
+    unset: "not set",
+  },
+  {
+    name: "Branch",
+    label: "Branch",
+    field: "branch",
+    unset: "repository default",
+  },
+  {
+    name: "Folder",
+    label: "Folder within the repository",
+    field: "subdirectory",
+    unset: "repository root",
+  },
+] as const;
 
 /** What the detail header knows about a Vault's last change: still being
  * read, refused (an unavailable or still-indexing Vault answers `/recent`
@@ -78,6 +112,7 @@ export function VaultSettingsIndex({
   selectedVaultId,
   onSelectVault,
   autoOpenCreation,
+  serverAwaySaid = false,
 }: {
   selectedVaultId: VaultId | null;
   onSelectVault: (vaultId: VaultId) => void;
@@ -86,6 +121,9 @@ export function VaultSettingsIndex({
    * `Add a Vault` button lands here rather than rendering its own copy of
    * the flow. */
   autoOpenCreation?: boolean;
+  /** The page already says that the server is away, with a Try again that
+   * reads this list too, so a list that never loaded adds nothing (#845). */
+  serverAwaySaid?: boolean;
 }) {
   const [recovering, setRecovering] = useState<Record<VaultId, boolean>>({});
   // Why the last Try again on a row failed, in the server's words: the
@@ -148,6 +186,9 @@ export function VaultSettingsIndex({
   // A failed discovery knows nothing about the registry: an empty group with
   // its Add a Vault action would read as "you have no Vaults" (#333).
   if (readState === "error") {
+    if (serverAwaySaid) {
+      return null;
+    }
     return (
       <section className="settings-vault-index" aria-label="Vaults">
         <p className="settings-index-group">Vaults</p>
@@ -245,25 +286,6 @@ function withoutKey<T>(record: Record<VaultId, T>, key: VaultId) {
   return next;
 }
 
-function draftsFromSource(source: VaultSource | undefined) {
-  const behavior = source ? behaviorOf(source) : null;
-  const repoUrl =
-    source && source.type !== "local" ? (source.repository_url ?? "") : "";
-  const branch = source && source.type !== "local" ? (source.branch ?? "") : "";
-  const subdirectory =
-    source && source.type !== "local" ? (source.vault_subdirectory ?? "") : "";
-  const pollMinutes =
-    source && source.type !== "local"
-      ? String(
-          Math.max(
-            MIN_POLL_MINUTES,
-            Math.round(source.poll_interval_secs / 60),
-          ),
-        )
-      : String(DEFAULT_POLL_MINUTES);
-  return { behavior, repoUrl, branch, subdirectory, pollMinutes };
-}
-
 const IDENTITY_CHANGE_CONSEQUENCE =
   "This runs as one step: the Vault pauses, the change saves, and the Vault starts back up. It stays out of the sidebar and All Vaults for that moment.";
 
@@ -280,6 +302,14 @@ const ACTION_CONFLICT_MESSAGE =
   "This Vault changed elsewhere just now. Try again.";
 const UNREACHABLE_MESSAGE =
   "Could not reach the server. Check the connection and try again.";
+
+/** A rolled-back change's failure, said to have changed nothing exactly
+ * once: some server refusals already open with it (#801). */
+function nothingChanged(reason: string) {
+  return /^nothing changed\b/i.test(reason)
+    ? reason
+    : `Nothing changed. ${reason}`;
+}
 
 function failureText(payload: Record<string, unknown>, fallback: string) {
   if (payload.code === "registry_revision_conflict")
@@ -358,13 +388,99 @@ function RecoveryBranchPanel({
 const LOCAL_HISTORY_CONSEQUENCE =
   "Local history creates a hidden .git folder inside this Vault's notes folder to hold its history. That folder grows permanently: every image and PDF attached stays in it, even after you delete the file from the Vault.";
 
+/** Settings changed in other sections, which wait there until Settings itself
+ * is left. */
+type OtherUnsavedSettings = {
+  count: number;
+  message: string;
+  /** A save of theirs, while it runs. */
+  runningSave: Promise<LeaveSaveAnswer> | null;
+  /** Saves them. Without `opensSection` a refusal leaves this page open. */
+  save: (opensSection: boolean) => Promise<LeaveSaveAnswer>;
+};
+
+const NOTHING_ELSE_UNSAVED: OtherUnsavedSettings = {
+  count: 0,
+  message: "",
+  runningSave: null,
+  save: async () => true,
+};
+
+/** Asks before a Vault's page is left with unsaved fields. A move inside
+ * Settings asks too: the other sections keep their changes there, this page's
+ * go with it (#854). */
+function VaultLeaveGuard({
+  vaultId,
+  otherUnsaved,
+  onOthersNotSaved,
+  own,
+}: {
+  vaultId: VaultId;
+  otherUnsaved: OtherUnsavedSettings;
+  /** The Vault was saved, or had nothing to save, but another section's
+   * settings were not. */
+  onOthersNotSaved?: () => void;
+  /** Absent while the page has no fields on screen. */
+  own?: {
+    name: string;
+    unsaved: boolean;
+    runningSave: Promise<LeaveSaveAnswer> | null;
+    /** The save is waiting on its own confirmation. */
+    confirming: boolean;
+    save: () => Promise<boolean>;
+  };
+}) {
+  const holds = own !== undefined && (own.unsaved || own.runningSave !== null);
+  const othersLeftBehind = (next: Location, current: Location) =>
+    next.pathname === current.pathname ? 0 : otherUnsaved.count;
+  return (
+    <LeaveGuard
+      when={holds || otherUnsaved.count > 0}
+      keepsWork={(next, current) =>
+        next.pathname === current.pathname &&
+        (!holds || new URLSearchParams(next.search).get("vault") === vaultId)
+      }
+      message={(next, current) => {
+        const others = othersLeftBehind(next, current);
+        if (own?.runningSave)
+          return `Your changes to ${own.name} are still being saved.`;
+        if (own?.unsaved)
+          return `Your changes to ${own.name}${
+            others === 0
+              ? ""
+              : others === 1
+                ? " and one other setting"
+                : ` and ${others} other settings`
+          } are not saved yet.`;
+        return otherUnsaved.message;
+      }}
+      aside={own?.confirming}
+      runningSave={own?.runningSave ?? otherUnsaved.runningSave}
+      onSave={async (next, current) => {
+        if (holds && !(await own.save())) return false;
+        if (othersLeftBehind(next, current) === 0) return true;
+        // A page left with fields of its own unsaved stays, and its notice
+        // says that another section is not saved (#881).
+        const answer = await otherUnsaved.save(!holds);
+        if (answer !== true) onOthersNotSaved?.();
+        return answer;
+      }}
+    />
+  );
+}
+
 export function VaultSettingsDetail({
   vaultId,
   serverIdentity,
+  otherUnsaved = NOTHING_ELSE_UNSAVED,
   onDisconnect,
 }: {
   vaultId: VaultId;
-  serverIdentity: { name: string; email: string };
+  /** `null` when the server's settings did not load, so nobody knows it. */
+  serverIdentity: { name: string; email: string } | null;
+  /** The router holds one guard at a time, so while this page is open its
+   * guard asks for the other sections too. */
+  otherUnsaved?: OtherUnsavedSettings;
   onDisconnect: () => void;
 }) {
   const {
@@ -378,28 +494,19 @@ export function VaultSettingsDetail({
   const vaultProjection = useVaultProjection();
   const summary = allVaults.find((item) => item.vault_id === vaultId);
   const count = noteCounts[vaultId];
-  const [vault, setVault] = useState<VaultSummary | null>(null);
+  // The Vault as last heard of, and the fields as they stand. Kept together,
+  // because the fields follow each newer record except where they were edited.
+  const [page, setPage] = useState<{
+    vault: VaultSummary;
+    form: VaultForm;
+  } | null>(null);
   // The mutation-sequencing token, not a projection of the collection: a
   // pause/edit/un-pause round trip carries the revision each step returned,
   // so it is seeded from the client and then advanced by the responses. It is
   // the base a Save is checked against; a conflict re-reads it (#338).
   const [revision, setRevision] = useState<number | null>(null);
   const [changed, setChanged] = useState<LastChange>({ state: "loading" });
-  const [name, setName] = useState("");
-  const [exclude, setExclude] = useState("");
-  const [archive, setArchive] = useState("");
-  const [identityName, setIdentityName] = useState("");
-  const [identityEmail, setIdentityEmail] = useState("");
-  const [draftBehavior, setDraftBehavior] = useState<GitBehavior | null>(null);
-  const [repoUrlDraft, setRepoUrlDraft] = useState("");
-  const [branchDraft, setBranchDraft] = useState("");
-  const [subdirDraft, setSubdirDraft] = useState("");
-  const [pollMinutesDraft, setPollMinutesDraft] = useState(
-    String(DEFAULT_POLL_MINUTES),
-  );
   const [plaqueEditing, setPlaqueEditing] = useState(false);
-  const [signIn, setSignIn] = useState<"none" | "token">("none");
-  const [credToken, setCredToken] = useState("");
   // A failure is announced assertively and drawn as one; progress and
   // success stay polite (#338).
   const [notice, setNotice] = useState<{ text: string; alert: boolean } | null>(
@@ -409,10 +516,14 @@ export function VaultSettingsDetail({
     setNotice(text === null ? null : { text, alert: false });
   const setFailure = (text: string) => setNotice({ text, alert: true });
   const [confirmation, setConfirmation] = useState<{
-    newSource: VaultSource;
     localHistory: boolean;
+    /** Takes the registry revision to save against, or `null` for Cancel. */
+    answer: (goAheadFrom: number | null) => void;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [runningSave, trackSave] = useRunningSave();
+  const saving = runningSave !== null;
+  const [othersNotSaved, setOthersNotSaved] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [recoveryPending, setRecoveryPending] = useState(false);
@@ -421,55 +532,63 @@ export function VaultSettingsDetail({
   // elsewhere".
   const [disconnecting, setDisconnecting] = useState(false);
 
-  /** Adopts a Vault record without touching the form: what a pause, resume
-   * or disconnect answers with. Those change the Vault's state, not its
-   * definition, so they must not throw away fields still being edited
-   * (#645). */
-  const applyVaultState = useCallback((next: VaultSummary) => {
-    setVault(next);
+  const edit = (changes: Partial<VaultForm>) =>
+    setPage(
+      (current) =>
+        current && { ...current, form: { ...current.form, ...changes } },
+    );
+  const setEnabled = (enabled: boolean) =>
+    setPage(
+      (current) =>
+        current && { ...current, vault: { ...current.vault, enabled } },
+    );
+
+  const refreshRecoveryPending = useCallback((next: VaultSummary) => {
     if (next.enabled && isRecoveryPending(next.vault_id)) {
       clearRecoveryPending(next.vault_id);
     }
     setRecoveryPending(!next.enabled && isRecoveryPending(next.vault_id));
   }, []);
 
-  /** Adopts a Vault record and resets the form to it: what opening the page
-   * and a saved edit answer with. */
-  const applyVault = useCallback(
-    (next: VaultSummary) => {
-      applyVaultState(next);
-      setName(next.name);
-      setExclude(next.exclude_patterns.join(", "));
-      setArchive(next.archive_folder ?? "");
-      setIdentityName(next.commit_identity?.name ?? "");
-      setIdentityEmail(next.commit_identity?.email ?? "");
-      const drafts = draftsFromSource(next.source);
-      setDraftBehavior(drafts.behavior);
-      setRepoUrlDraft(drafts.repoUrl);
-      setBranchDraft(drafts.branch);
-      setSubdirDraft(drafts.subdirectory);
-      setPollMinutesDraft(drafts.pollMinutes);
-      setSignIn(next.credential_configured ? "token" : "none");
-      setCredToken("");
-      setPlaqueEditing(false);
-    },
-    [applyVaultState],
-  );
+  /** Adopts a newer record of the Vault, from the collection or from a pause,
+   * resume or disconnect. Fields still being edited keep what was typed
+   * (#645); the others follow the record (#854). */
+  const adoptVault = useCallback((next: VaultSummary) => {
+    setPage((current) => ({
+      vault: next,
+      form:
+        current?.vault.vault_id === next.vault_id
+          ? followVault(current.form, current.vault, next)
+          : formFromVault(next),
+    }));
+  }, []);
+
+  const applyVaultState = (next: VaultSummary) => {
+    adoptVault(next);
+    refreshRecoveryPending(next);
+  };
+
+  /** Adopts what a saved edit answered with, and resets the form to it. The
+   * fields take no typing while a save runs, so there is none to lose. */
+  const applySaved = (next: VaultSummary) => {
+    setPage({ vault: next, form: formFromVault(next) });
+    refreshRecoveryPending(next);
+    setPlaqueEditing(false);
+  };
 
   // The Vault record and its note count come from the collection client; only
   // this Vault's own last-change time is read here, because nothing else in
-  // the app wants it. The editable drafts are seeded once per Vault: a later
-  // collection refresh must not overwrite fields somebody is part-way through
-  // editing.
+  // the app wants it. The revision is seeded once per Vault: a later
+  // collection refresh must not move the base a Save is checked against.
   const appliedVaultIdRef = useRef<VaultId | null>(null);
   useEffect(() => {
     if (!summary || appliedVaultIdRef.current === vaultId) {
       return;
     }
     appliedVaultIdRef.current = vaultId;
-    applyVault(summary);
+    refreshRecoveryPending(summary);
     setRevision(registryRevision);
-  }, [applyVault, registryRevision, summary, vaultId]);
+  }, [refreshRecoveryPending, registryRevision, summary, vaultId]);
 
   // The displayed record, though, follows the collection: another writer's
   // change or an SSE revision must not leave this page describing a Vault the
@@ -484,12 +603,12 @@ export function VaultSettingsDetail({
   // consumed without being applied would never be offered again.
   const adoptedSummaryRef = useRef<VaultSummary | undefined>(undefined);
   useEffect(() => {
-    if (!summary || summary === adoptedSummaryRef.current || busy) {
+    if (!summary || summary === adoptedSummaryRef.current || busy || saving) {
       return;
     }
     adoptedSummaryRef.current = summary;
-    setVault(summary);
-  }, [busy, summary]);
+    adoptVault(summary);
+  }, [adoptVault, busy, saving, summary]);
 
   // Reset on every Vault switch, and a refusal recorded as one: otherwise the
   // previous Vault's date would stay printed under this Vault's name (#338).
@@ -518,13 +637,6 @@ export function VaultSettingsDetail({
     };
   }, [vaultId]);
 
-  if (!vault)
-    return (
-      <div className="settings-main">
-        <p className="settings-muted">Loading Vault…</p>
-      </div>
-    );
-
   // The collection no longer lists the Vault this page was showing: another
   // tab or an agent disconnected it. A known list is evidence; a collection
   // still loading, never read (#333), or read from an unreadable registry
@@ -532,9 +644,44 @@ export function VaultSettingsDetail({
   // to save, so the form goes with it (#645).
   const collectionKnown =
     readState !== "loading" && readState !== "error" && !registryRecovery;
-  if (collectionKnown && !summary && !disconnecting)
+  const gone = page !== null && collectionKnown && !summary && !disconnecting;
+
+  // A confirmation still open when the Vault goes has nothing left to confirm,
+  // and a leave waiting on its answer would wait for good.
+  useEffect(() => {
+    if (!gone || !confirmation) return;
+    confirmation.answer(null);
+    setConfirmation(null);
+  }, [confirmation, gone]);
+
+  const unsaved =
+    page !== null &&
+    !gone &&
+    !disconnecting &&
+    hasUnsavedChanges(page.vault, page.form);
+
+  // A refusal of the other sections' save may open one of them, so nothing can
+  // be typed here while it runs either (#881).
+  const fieldsHeld = saving || otherUnsaved.runningSave !== null;
+
+  // With no fields on screen, only the other sections can hold a leave.
+  const idleGuard = (
+    <VaultLeaveGuard vaultId={vaultId} otherUnsaved={otherUnsaved} />
+  );
+
+  if (!page)
+    return (
+      <div className="settings-main">
+        {idleGuard}
+        <p className="settings-muted">Loading Vault…</p>
+      </div>
+    );
+  const { vault, form } = page;
+
+  if (gone)
     return (
       <div className="settings-main settings-vault-detail">
+        {idleGuard}
         <StateBlock
           title="Vault Disconnected"
           description={`${vault.name} was disconnected elsewhere, from another tab or by an assistant, so there is nothing left here to save. Its notes and folder are untouched.`}
@@ -544,67 +691,32 @@ export function VaultSettingsDetail({
 
   const paused = !vault.enabled;
   const identity =
-    identityName || identityEmail
-      ? { name: identityName, email: identityEmail }
+    form.identityName || form.identityEmail
+      ? { name: form.identityName, email: form.identityEmail }
       : null;
 
-  const draftSource: VaultSource | undefined =
-    vault.source && draftBehavior
-      ? withIdentityFields(
-          buildSourceForBehavior(vault.source, draftBehavior),
-          {
-            repositoryUrl: repoUrlDraft,
-            branch: branchDraft,
-            subdirectory: subdirDraft,
-            pollMinutes: clampPollMinutes(pollMinutesDraft),
-          },
-        )
-      : vault.source;
+  const draftSource = sourceFromForm(vault, form);
 
   const identityChanged =
     vault.source && draftSource
       ? !sameSourceIdentity(vault.source, draftSource)
       : false;
 
-  const remoteBackedDraft = isRemoteBacked(draftBehavior);
-  const showPlaqueFields = draftBehavior !== null && draftBehavior !== "no_git";
-  const plaqueFieldsEditable = vault.source?.type === "local" || plaqueEditing;
+  const remoteBackedDraft = isRemoteBacked(form.behavior);
+  const plaqueFieldsEditable =
+    remoteBackedDraft && (vault.source?.type === "local" || plaqueEditing);
+  // A save ignores what is typed in these for Local history, so there they are
+  // only facts the Vault already holds, if it holds any (#880).
+  const plaqueValues = remoteBackedDraft ? form : formFromVault(vault);
+  const plaqueRows = PLAQUE_FIELDS.filter(
+    ({ field }) =>
+      remoteBackedDraft ||
+      (form.behavior === "local_history" && plaqueValues[field] !== ""),
+  );
 
-  // The saved sign-in state, which the controls fall back to whenever the
-  // drafted behaviour stops showing them.
-  const savedSignIn = vault.credential_configured ? "token" : "none";
-
-  /** A behaviour switch clears whatever it takes off the screen, as the
-   * creation flow's `selectBehavior` does (#338): a token typed for a remote
-   * behaviour must not ride along, unseen, on a save the server refuses for
-   * it. Fields that leave go back to their saved values rather than empty,
-   * since this edits an existing Vault. */
   const selectBehavior = (next: GitBehavior) => {
-    setDraftBehavior(next);
-    if (!isRemoteBacked(next)) {
-      const saved = draftsFromSource(vault.source);
-      setSignIn(savedSignIn);
-      setCredToken("");
-      setPollMinutesDraft(saved.pollMinutes);
-      if (next === "no_git") {
-        setRepoUrlDraft(saved.repoUrl);
-        setBranchDraft(saved.branch);
-        setSubdirDraft(saved.subdirectory);
-        setPlaqueEditing(false);
-      }
-    }
-  };
-
-  const credentialsPatch = ():
-    | { action: "keep" }
-    | { action: "remove" }
-    | { action: "replace"; token: string } => {
-    // Sign-in is not on screen for a behaviour without a remote, and the
-    // registry drops a credential on such a source anyway.
-    if (!remoteBackedDraft) return { action: "remove" };
-    if (signIn === "none") return { action: "remove" };
-    if (credToken.trim()) return { action: "replace", token: credToken.trim() };
-    return { action: "keep" };
+    edit(withBehavior(vault, form, next));
+    if (!isRemoteBacked(next)) setPlaqueEditing(false);
   };
 
   /** The `PATCH` body shared by a plain field save and the identity round
@@ -617,12 +729,12 @@ export function VaultSettingsDetail({
     confirmIdentityChange: boolean,
   ) => ({
     expected_registry_revision: expectedRevision,
-    name,
+    name: form.name,
     source: source ?? vault.source,
-    exclude_patterns: parseExcludePatterns(exclude),
-    https_credentials: credentialsPatch(),
+    exclude_patterns: parseExcludePatterns(form.exclude),
+    https_credentials: credentialsPatch(form),
     ...(confirmIdentityChange ? { confirm_identity_change: true } : {}),
-    archive_folder: archive || null,
+    archive_folder: form.archive || null,
     commit_identity: identity,
   });
 
@@ -671,16 +783,17 @@ export function VaultSettingsDetail({
       return false;
     }
     if (payload.vault)
-      (resetForm ? applyVault : applyVaultState)(payload.vault);
+      (resetForm ? applySaved : applyVaultState)(payload.vault);
     if (payload.registry_revision !== undefined)
       setRevision(payload.registry_revision);
     setMessage(success);
     return true;
   };
 
+  /** Each way of saving answers whether the save went through. */
   const plainSave = async (source: VaultSource | undefined) => {
-    if (revision === null) return;
-    await mutate(
+    if (revision === null) return false;
+    return mutate(
       `/api/v1/vaults/${vaultId}`,
       {
         method: "PATCH",
@@ -721,14 +834,15 @@ export function VaultSettingsDetail({
    * roll back; a failed edit is rolled back by re-enabling and reporting
    * nothing changed; a failed final un-pause is the one condition allowed to
    * persist across visits. */
-  const runIdentityChange = async (newSource: VaultSource) => {
-    if (revision === null) return;
-    setConfirmation(null);
+  const runIdentityChange = async (
+    newSource: VaultSource,
+    fromRevision: number,
+  ) => {
     setBusy(true);
     setMessage(null);
 
     const disableResult = await requestJson(
-      `/api/v1/vaults/${vaultId}/disable?expected_registry_revision=${revision}`,
+      `/api/v1/vaults/${vaultId}/disable?expected_registry_revision=${fromRevision}`,
       { method: "POST" },
     );
     const disablePayload = disableResult.payload as {
@@ -742,16 +856,15 @@ export function VaultSettingsDetail({
       } else {
         setFailure(
           disablePayload.message
-            ? `Nothing changed. ${disablePayload.message}`
+            ? nothingChanged(disablePayload.message)
             : "Nothing changed — this Vault could not be paused for the edit.",
         );
       }
-      setBusy(false);
-      return;
+      return false;
     }
     const pausedRevision = disablePayload.registry_revision;
     setRevision(pausedRevision);
-    setVault((current) => (current ? { ...current, enabled: false } : current));
+    setEnabled(false);
 
     const editResult = await requestJson(`/api/v1/vaults/${vaultId}`, {
       method: "PATCH",
@@ -769,14 +882,14 @@ export function VaultSettingsDetail({
       if (rollback.ok) {
         if (rollback.registryRevision !== undefined)
           setRevision(rollback.registryRevision);
-        if (rollback.vault) applyVault(rollback.vault);
-        else
-          setVault((current) =>
-            current ? { ...current, enabled: true } : current,
-          );
+        // The refused edit stays in the fields, to be put right.
+        if (rollback.vault) applyVaultState(rollback.vault);
+        else setEnabled(true);
         setFailure(
           editPayload.message
-            ? `Nothing changed. ${failureText(editResult.payload, editPayload.message)}`
+            ? nothingChanged(
+                failureText(editResult.payload, editPayload.message),
+              )
             : "Nothing changed.",
         );
       } else {
@@ -786,12 +899,11 @@ export function VaultSettingsDetail({
           "This Vault is paused and could not be restored automatically. Use the button below to bring it back.",
         );
       }
-      setBusy(false);
-      return;
+      return false;
     }
     const editedRevision = editPayload.registry_revision;
     setRevision(editedRevision);
-    if (editPayload.vault) applyVault(editPayload.vault);
+    if (editPayload.vault) applySaved(editPayload.vault);
 
     // Set before the final call: if it fails, the marker is what makes the
     // red-line recovery state survive a reload (issue #121).
@@ -810,8 +922,7 @@ export function VaultSettingsDetail({
       setFailure(
         `This Vault changed but Hatchdoor could not turn it back on. It is paused and hidden until you bring it back below.${kept ? ` ${kept}` : ""}`,
       );
-      setBusy(false);
-      return;
+      return false;
     }
     clearRecoveryPending(vaultId);
     setRecoveryPending(false);
@@ -819,34 +930,53 @@ export function VaultSettingsDetail({
     // next Save carries the edit step's and is refused as a conflict (#645).
     if (enablePayload.registry_revision !== undefined)
       setRevision(enablePayload.registry_revision);
-    if (enablePayload.vault) applyVault(enablePayload.vault);
-    else
-      setVault((current) =>
-        current ? { ...current, enabled: true } : current,
-      );
+    if (enablePayload.vault) applyVaultState(enablePayload.vault);
+    else setEnabled(true);
     setMessage(savedMessage(editPayload.retired_checkout));
-    setBusy(false);
+    return true;
   };
 
-  const handleSave = () => {
-    if (!draftSource) {
-      void plainSave(undefined);
-      return;
-    }
+  /** Runs a save's requests. It ends on a fresh collection read, because one
+   * sent before the save, or between its steps, would put the old values back
+   * into the fields. */
+  const send = (requests: () => Promise<boolean>) => {
+    const run = async () => {
+      try {
+        return await requests();
+      } finally {
+        await refreshCollection();
+        setBusy(false);
+      }
+    };
+    return trackSave(run());
+  };
+
+  /** Save Vault and "Save and leave" are the same save. */
+  const save = async () => {
+    if (!draftSource) return send(() => plainSave(undefined));
     if (missingRequiredRepositoryUrl(draftSource)) {
       setFailure(REPOSITORY_URL_REQUIRED_MESSAGE);
-      return;
+      return false;
     }
     if (identityChanged) {
-      setConfirmation({
-        newSource: draftSource,
-        localHistory:
-          draftSource.type === "existing_git" &&
-          draftSource.mode === "local_history",
-      });
-      return;
+      const goAheadFrom = await new Promise<number | null>((answer) =>
+        setConfirmation({
+          localHistory:
+            draftSource.type === "existing_git" &&
+            draftSource.mode === "local_history",
+          answer,
+        }),
+      );
+      if (goAheadFrom === null) return false;
+      return send(() => runIdentityChange(draftSource, goAheadFrom));
     }
-    void plainSave(draftSource);
+    return send(() => plainSave(draftSource));
+  };
+
+  const answerConfirmation = (goAhead: boolean) => {
+    // The revision as it is now: a Pause sent just before may have moved it.
+    confirmation?.answer(goAhead ? revision : null);
+    setConfirmation(null);
   };
 
   const handleRecover = async () => {
@@ -895,7 +1025,18 @@ export function VaultSettingsDetail({
     );
     if (ok) setMessage("Hatchdoor checked this Vault's folder again.");
     else
-      setFailure(failureText(payload, "Could not check this Vault's folder."));
+      setFailure(
+        readFailureSentence(
+          {
+            code: typeof payload.code === "string" ? payload.code : null,
+            message: failureText(
+              payload,
+              "Could not check this Vault's folder.",
+            ),
+          },
+          vault,
+        ),
+      );
     await refreshCollection();
     setSyncing(false);
   };
@@ -936,12 +1077,32 @@ export function VaultSettingsDetail({
       : "Commit now";
   const conditionHelp = vaultConditionHelp(vault, paused);
   const folderRetry = !paused && !consoleVisible && vault.capabilities.retry;
-  const healthySentence = remoteBacked
-    ? "This Vault's Git sync is healthy."
-    : "This Vault's Git history is up to date.";
+  const firstDownload = firstDownloadRunning(vault);
+  // No sync has said how this Vault is yet, and one is on its way: after a
+  // switch of Git behavior that dropped a failure, say (#968).
+  const syncPending = remoteBacked && !firstDownload && vault.git === "pending";
+  const healthySentence = firstDownload
+    ? "Sync starts once the first download is done."
+    : syncPending
+      ? "Hatchdoor is syncing this Vault. The result shows here when it is done."
+      : remoteBacked
+        ? "This Vault's Git sync is healthy."
+        : "This Vault's Git history is up to date.";
 
   return (
     <div className="settings-main settings-vault-detail">
+      <VaultLeaveGuard
+        vaultId={vaultId}
+        otherUnsaved={otherUnsaved}
+        onOthersNotSaved={() => setOthersNotSaved(true)}
+        own={{
+          name: vault.name,
+          unsaved,
+          runningSave,
+          confirming: confirmation !== null,
+          save,
+        }}
+      />
       <div className="settings-sec-head">
         <div>
           <h2 className="settings-sec-title">{vault.name}</h2>
@@ -956,8 +1117,8 @@ export function VaultSettingsDetail({
         <div className="settings-sec-actions">
           <button
             className="settings-btn settings-btn-hot"
-            disabled={revision === null || busy}
-            onClick={handleSave}
+            disabled={revision === null || busy || saving || !unsaved}
+            onClick={() => void save()}
             type="button"
           >
             Save Vault
@@ -987,7 +1148,13 @@ export function VaultSettingsDetail({
               {remoteBacked ? "Sync" : "History"}
             </span>
             <span className="settings-console-val">
-              {gitFailure ? gitFailure.label : "Healthy"}
+              {gitFailure
+                ? gitFailure.label
+                : firstDownload
+                  ? "Downloading"
+                  : syncPending
+                    ? "Syncing"
+                    : "Healthy"}
             </span>
           </div>
           <div
@@ -1065,7 +1232,13 @@ export function VaultSettingsDetail({
           {notice.text}
         </div>
       ) : null}
-      <div className="settings-rows">
+      {othersNotSaved && otherUnsaved.count > 0 ? (
+        <div className="settings-notice settings-notice-err" role="alert">
+          What you changed in another section is not saved yet. The list of
+          sections marks which one.
+        </div>
+      ) : null}
+      <div className="settings-rows" inert={fieldsHeld}>
         <label className="settings-row">
           <span>
             <span className="settings-row-label">Name</span>
@@ -1076,8 +1249,8 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Vault name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
+            value={form.name}
+            onChange={(event) => edit({ name: event.target.value })}
           />
         </label>
         <label className="settings-row">
@@ -1092,8 +1265,8 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Ignore these files and folders"
-            value={exclude}
-            onChange={(event) => setExclude(event.target.value)}
+            value={form.exclude}
+            onChange={(event) => edit({ exclude: event.target.value })}
           />
         </label>
         <label className="settings-row">
@@ -1106,8 +1279,8 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Archive folder"
-            value={archive}
-            onChange={(event) => setArchive(event.target.value)}
+            value={form.archive}
+            onChange={(event) => edit({ archive: event.target.value })}
           />
         </label>
         <label className="settings-row">
@@ -1120,9 +1293,9 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Recorded as (name)"
-            placeholder={serverIdentity.name || "server value"}
-            value={identityName}
-            onChange={(event) => setIdentityName(event.target.value)}
+            placeholder={serverIdentity?.name || "server value"}
+            value={form.identityName}
+            onChange={(event) => edit({ identityName: event.target.value })}
           />
         </label>
         <label className="settings-row">
@@ -1135,17 +1308,17 @@ export function VaultSettingsDetail({
           <input
             className="settings-input"
             aria-label="Recorded as (email)"
-            placeholder={serverIdentity.email || "server value"}
-            value={identityEmail}
-            onChange={(event) => setIdentityEmail(event.target.value)}
+            placeholder={serverIdentity?.email || "server value"}
+            value={form.identityEmail}
+            onChange={(event) => edit({ identityEmail: event.target.value })}
           />
         </label>
       </div>
       {vault.source ? (
-        <div className="settings-plaque">
+        <div className="settings-plaque" inert={fieldsHeld}>
           <div className="settings-plaque-head-row">
             <p className="settings-plaque-head">Identity</p>
-            {showPlaqueFields && !plaqueFieldsEditable ? (
+            {remoteBackedDraft && !plaqueFieldsEditable ? (
               <button
                 type="button"
                 className="settings-mini"
@@ -1165,65 +1338,35 @@ export function VaultSettingsDetail({
               <dd>
                 {vault.commit_identity
                   ? `${vault.commit_identity.name} <${vault.commit_identity.email}>`
-                  : `${serverIdentity.name || "not set"} <${serverIdentity.email || "not set"}>`}
+                  : serverIdentity
+                    ? `${serverIdentity.name || "not set"} <${serverIdentity.email || "not set"}>`
+                    : "–"}
               </dd>
             </div>
-            {showPlaqueFields ? (
-              <>
-                <div className="settings-plaque-row">
-                  <dt>Repository</dt>
-                  <dd>
-                    {plaqueFieldsEditable ? (
-                      <input
-                        className="settings-input settings-plaque-field"
-                        aria-label="Repository URL"
-                        value={repoUrlDraft}
-                        onChange={(event) =>
-                          setRepoUrlDraft(event.target.value)
-                        }
-                      />
-                    ) : (
-                      repoUrlDraft || "not set"
-                    )}
-                  </dd>
-                </div>
-                <div className="settings-plaque-row">
-                  <dt>Branch</dt>
-                  <dd>
-                    {plaqueFieldsEditable ? (
-                      <input
-                        className="settings-input settings-plaque-field"
-                        aria-label="Branch"
-                        value={branchDraft}
-                        onChange={(event) => setBranchDraft(event.target.value)}
-                      />
-                    ) : (
-                      branchDraft || "repository default"
-                    )}
-                  </dd>
-                </div>
-                <div className="settings-plaque-row">
-                  <dt>Folder</dt>
-                  <dd>
-                    {plaqueFieldsEditable ? (
-                      <input
-                        className="settings-input settings-plaque-field"
-                        aria-label="Folder within the repository"
-                        value={subdirDraft}
-                        onChange={(event) => setSubdirDraft(event.target.value)}
-                      />
-                    ) : (
-                      subdirDraft || "repository root"
-                    )}
-                  </dd>
-                </div>
-              </>
-            ) : null}
+            {plaqueRows.map(({ name, label, field, unset }) => (
+              <div className="settings-plaque-row" key={field}>
+                <dt>{name}</dt>
+                <dd>
+                  {plaqueFieldsEditable ? (
+                    <input
+                      className="settings-input settings-plaque-field"
+                      aria-label={label}
+                      value={plaqueValues[field]}
+                      onChange={(event) =>
+                        edit({ [field]: event.target.value })
+                      }
+                    />
+                  ) : (
+                    plaqueValues[field] || unset
+                  )}
+                </dd>
+              </div>
+            ))}
           </dl>
         </div>
       ) : null}
       {vault.source ? (
-        <div className="settings-rows">
+        <div className="settings-rows" inert={fieldsHeld}>
           <div className="settings-row">
             <span>
               <span className="settings-row-label">Git behaviour</span>
@@ -1242,7 +1385,7 @@ export function VaultSettingsDetail({
                 <button
                   key={item.id}
                   type="button"
-                  aria-pressed={draftBehavior === item.id}
+                  aria-pressed={form.behavior === item.id}
                   onClick={() => selectBehavior(item.id)}
                 >
                   {item.label}
@@ -1262,7 +1405,7 @@ export function VaultSettingsDetail({
                 <span>
                   <span className="settings-row-label">
                     Sign-in
-                    {signIn === "token" ? (
+                    {form.signIn === "token" ? (
                       <span
                         className={
                           identityChanged
@@ -1279,7 +1422,7 @@ export function VaultSettingsDetail({
                     ) : null}
                   </span>
                   <span className="settings-row-help">
-                    {signIn === "token"
+                    {form.signIn === "token"
                       ? identityChanged
                         ? "This identity change clears the stored token even if left blank. Sign in again afterward if this Vault still needs one."
                         : "Blank means keep."
@@ -1294,29 +1437,28 @@ export function VaultSettingsDetail({
                   >
                     <button
                       type="button"
-                      aria-pressed={signIn === "none"}
+                      aria-pressed={form.signIn === "none"}
                       onClick={() => {
-                        setSignIn("none");
-                        setCredToken("");
+                        edit({ signIn: "none", token: "" });
                       }}
                     >
                       No sign-in
                     </button>
                     <button
                       type="button"
-                      aria-pressed={signIn === "token"}
-                      onClick={() => setSignIn("token")}
+                      aria-pressed={form.signIn === "token"}
+                      onClick={() => edit({ signIn: "token" })}
                     >
                       Access token
                     </button>
                   </div>
-                  {signIn === "token" ? (
+                  {form.signIn === "token" ? (
                     <input
                       className="settings-input"
                       type="password"
                       aria-label="Repository access token"
-                      value={credToken}
-                      onChange={(event) => setCredToken(event.target.value)}
+                      value={form.token}
+                      onChange={(event) => edit({ token: event.target.value })}
                     />
                   ) : null}
                 </div>
@@ -1346,9 +1488,9 @@ export function VaultSettingsDetail({
                     min={MIN_POLL_MINUTES}
                     max={MAX_POLL_MINUTES}
                     aria-label="Sync schedule in minutes"
-                    value={pollMinutesDraft}
+                    value={form.pollMinutes}
                     onChange={(event) =>
-                      setPollMinutesDraft(event.target.value)
+                      edit({ pollMinutes: event.target.value })
                     }
                   />
                   <span className="settings-unit">minutes</span>
@@ -1419,7 +1561,7 @@ export function VaultSettingsDetail({
       {confirmation ? (
         <SettingsModal
           label="Before this is saved"
-          onClose={() => setConfirmation(null)}
+          onClose={() => answerConfirmation(false)}
         >
           <h3>Before this is saved</h3>
           <p>{IDENTITY_CHANGE_CONSEQUENCE}</p>
@@ -1436,14 +1578,14 @@ export function VaultSettingsDetail({
             <button
               type="button"
               className="settings-btn"
-              onClick={() => setConfirmation(null)}
+              onClick={() => answerConfirmation(false)}
             >
               Cancel
             </button>
             <button
               type="button"
               className="settings-btn settings-btn-hot"
-              onClick={() => void runIdentityChange(confirmation.newSource)}
+              onClick={() => answerConfirmation(true)}
             >
               Go ahead
             </button>

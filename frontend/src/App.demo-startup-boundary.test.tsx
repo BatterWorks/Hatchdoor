@@ -87,7 +87,14 @@ function mockServer(overrides: Partial<Server> = {}): Server {
         new Headers(init?.headers).get("Authorization") !==
           `Bearer ${server.requiredToken}`
       ) {
-        return jsonResponse({ error: "unauthorized" }, 401);
+        // Marked, as the real server marks its own refusals (#812).
+        return new Response(JSON.stringify({ error: "Unauthorized" }), {
+          status: 401,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Hatchdoor-Auth": "required",
+          },
+        });
       }
       if (url.endsWith("/api/v1/vaults")) {
         return jsonResponse(discoveryResponse([VAULT], server.demo));
@@ -399,7 +406,17 @@ describe("startup states after the gate has stepped aside (#339)", () => {
     );
 
     await screen.findByRole("heading", { level: 1, name: "Notes" });
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    // The workspace attaches its Ctrl+K listener in an effect that runs just
+    // after the page is drawn, and under load the heading can be found
+    // before that effect has run, so one press can land on nothing (#760).
+    // Press until the palette opens: a second press on an open palette
+    // changes nothing.
+    await waitFor(() => {
+      fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+      expect(
+        screen.getByRole("dialog", { name: "Search notes" }),
+      ).toBeInTheDocument();
+    });
     fireEvent.click(await screen.findByRole("button", { name: "Retry setup" }));
 
     expect(

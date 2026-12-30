@@ -199,9 +199,9 @@ Two other things are wanted but not slotted to a version yet:
   beside the commit it produced, and one-click revert. Today git is the whole
   answer: each commit names the agent that made it, but reading a commit log is
   not the same as seeing what an agent did to your note.
-- **Vault integrity checks.** A vault-scoped lint for orphaned notes, broken
-  wikilinks, and layer markers whose declaration has vanished, so a vault an
-  agent maintains unattended cannot quietly drift out of shape.
+- **Vault integrity checks.** Agents can already list a Vault's broken links,
+  isolated notes and dead ends with `find_link_problems`. Still to come: layer
+  markers whose declaration has vanished, and the same checks in the Web UI.
 
 The [product roadmap](docs/roadmap/product-roadmap.md) has the full set of
 workstreams and where each one stands.
@@ -288,9 +288,16 @@ Hatchdoor images include no model weights. On first launch, before it
 downloads anything, Hatchdoor asks you to pick one: **Gemma** (multilingual,
 recommended, requires accepting its terms) or **Nomic Embed Text v1.5**
 (English-only, no terms to accept). Either way the model and its acceptance
-receipt stay in `HOST_MODELS_PATH` and persist across restarts; Hatchdoor
-never sends vault content anywhere. Vault features stay unavailable until
-setup finishes.
+receipt stay in `HOST_MODELS_PATH` and persist across restarts, and
+Hatchdoor sends no vault content anywhere. Vault features stay unavailable
+until setup finishes.
+
+If you already run a model server such as Lemonade Server or Ollama, you can
+name it in `.env` with `HATCHDOOR_SEARCH_MODEL_URL` and
+`HATCHDOOR_SEARCH_MODEL_NAME` instead, and Hatchdoor skips the choice and the
+download. Every note and every search is then sent to that server, and
+Hatchdoor has not tested that model's search quality. See the settings
+reference in the manual.
 
 A fresh install has no Vaults. Once the model is ready it opens on the **Set up
 Hatchdoor** checklist: add your notes folder as a Vault, connect your agent, and
@@ -302,16 +309,16 @@ version you are running.
 The image is published on [Docker Hub](https://hub.docker.com/r/battermanz/hatchdoor):
 
 ```text
-battermanz/hatchdoor:latest          # also version tags, e.g. 2.9.0
-battermanz/hatchdoor:podman-latest   # for Podman users (podman-<version> too)
+battermanz/hatchdoor:latest          # also version tags, e.g. 2.12.1
 ```
 
 The runtime image is **distroless and rootless**. It is built on
 `gcr.io/distroless/cc-debian13:nonroot`, ships no shell or package manager, and
 runs as an unprivileged `nonroot` user. Hatchdoor also runs unchanged under
-Podman (rootless included); swap `docker` / `docker compose` for `podman` /
-`podman compose` **and** the image tag for `podman-latest` (or
-`podman-<version>`) — the `latest` tag above is Docker-only.
+Podman (rootless included), from the same image and tags; swap `docker` /
+`docker compose` for `podman` / `podman compose`. The old `podman-latest` and
+`podman-<version>` tags stopped at 2.11.0 and get no new versions: drop the
+`podman-` prefix from an `image:` line that still has it.
 
 Docker Compose mounts:
 
@@ -342,6 +349,8 @@ truth.
 - Hatchdoor scans `.md` files under the vault while excluding built-in and
   configured noise paths (including `.hatchdoor-trash`).
 - Delete actions move notes, and the assets kept inside their own folder, into `.hatchdoor-trash`.
+  Links to a deleted note stay as written. In the web app, Undo brings the note back
+  until you dismiss the notice or Hatchdoor restarts.
 - Archive actions move notes under `HATCHDOOR_ARCHIVE_PREFIX`.
 - Browser write actions are available only when the vault is writable.
 - MCP is disabled by default.
@@ -387,12 +396,17 @@ per Vault through Settings, the HTTP API, or MCP, not through `.env`.
 Two defaults worth knowing before you deploy:
 
 - Hatchdoor refuses to start on `HOST=0.0.0.0` or another non-loopback bind
-  unless `HATCHDOOR_WEB_BEARER_TOKEN` is set. On refusal it prints a fresh
-  token and the `.env` line to add; that's the fix, not a bug.
+  unless `HATCHDOOR_WEB_BEARER_TOKEN` is set. On refusal it saves a fresh token
+  in `data/state/new-web-token.env`, as the `.env` line to add; that's the fix,
+  not a bug.
 - `HATCHDOOR_DEMO_MODE=true` runs a read-only, unauthenticated instance for
   public browsing. It has no rate limiting of its own (search embeds every
   query, note downloads bundle attachments in memory), so put a
   rate-limiting reverse proxy in front before exposing it publicly.
+  A demo can count its visits with Umami: set `HATCHDOOR_DEMO_UMAMI_SCRIPT`
+  to the script's address and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` to the website
+  ID Umami gave the site. Both are needed. Outside demo mode Hatchdoor ignores
+  them, and a regular install never loads an outside script.
 
 One optional setting is left out of `.env.example` on purpose:
 `HATCHDOOR_USAGE_REPORT_ENABLED`. It is telemetry, and it is off unless you
@@ -433,6 +447,10 @@ history, Pull-only, or Two-way on that Vault's Settings page. Merge conflicts
 are always kept for human resolution; Hatchdoor never force-checks out over
 uncommitted manual vault edits.
 
+Git sync has a limit of 2 GiB per file. A Two-way Vault leaves new or changed
+files that large on disk and syncs the rest. A fresh download can fail even
+if you deleted the file later, because Git downloads the history too.
+
 See [How to set up a Git-backed
 Vault](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0bcb3def/n/how-to-set-up-a-git-backed-vault)
 for setup, and
@@ -448,7 +466,8 @@ both down cleanly, and `just --list` shows the rest (`dev-status`,
 `dev-clean`, `prod-check`). See the `justfile` for what each recipe does. Build
 artifacts are shared through the primary checkout across linked worktrees;
 explicit `CARGO_TARGET_DIR`, `CARGO_HOME`, and `HATCHDOOR_TMPDIR` values can
-override the portable defaults.
+override the portable defaults. In a build folder outside the checkout, which
+other projects may share, `just dev-clean` removes only Hatchdoor's own output.
 
 Otherwise, build the frontend once:
 
@@ -465,9 +484,14 @@ Run the backend:
 cargo run
 ```
 
+The backend builds with the newest stable Rust: `rust-toolchain.toml` names
+the `stable` channel rather than a version, so run `rustup update stable` first
+when your copy is older.
+
 By default, local source runs bind to `127.0.0.1:42824` and start with no
 Vaults. Add one in Settings, or with `POST /api/v1/vaults`. For a ready-made
-set of development Vaults, use `just dev-start` instead (see `AGENTS.md`).
+set of development Vaults, use `just dev-start` instead (see `AGENTS.md`); its
+backend listens on `127.0.0.1:24824`.
 
 For frontend dev mode:
 
@@ -512,6 +536,11 @@ reference](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0
 - Keep the SQLite cache outside the vault.
 - Keep `.env` out of git.
 - Review Docker volume paths before starting the container.
+- Hatchdoor can't be embedded in another page, such as a dashboard tile or a
+  Home Assistant iframe panel. Every response carries `X-Frame-Options: DENY`
+  and `Content-Security-Policy: frame-ancestors 'none'`, so a malicious page
+  cannot load it in a hidden frame and trick you into clicking its buttons
+  (clickjacking). Open it in its own tab instead.
 
 ## Development
 

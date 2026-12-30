@@ -1,11 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::cache::parse::for_non_code_line;
-
 use super::link_style::LinkFormCounts;
 use super::markdown_links::{local_image_count, note_dir, note_link_destinations};
 use super::paths::split_wikilink_note_body;
 use super::types::{NoteEntry, VaultIndex};
+use super::wikilinks::wikilinks;
 
 pub fn build_link_graph(
     index: &VaultIndex,
@@ -78,10 +77,16 @@ pub fn build_link_graph(
 impl VaultIndex {
     /// Missing or ambiguous note targets, preserving their written spelling.
     /// Uses the graph's scanners and resolvers without changing its edges.
+    ///
+    /// An embed counts when its name reads as a note's (#848), since the embed
+    /// of a deleted note stays behind like any link to it. One that names a
+    /// file by its extension is an attachment, which this does not look up.
     pub(crate) fn unresolved_note_targets(&self, content: &str, folder: &str) -> Vec<String> {
-        let (wiki, _) = extract_wikilink_targets(content);
+        let (wiki, embeds) = extract_wikilink_targets(content);
+        let note_embeds = embeds.into_iter().filter(|target| reads_as_note(target));
         let mut targets: Vec<String> = wiki
             .into_iter()
+            .chain(note_embeds)
             .filter(|target| {
                 self.resolve_wikilink_match(target, folder)
                     .is_none_or(|found| !found.unique)
@@ -106,7 +111,7 @@ impl VaultIndex {
 pub(crate) fn note_link_forms(content: &str) -> LinkFormCounts {
     let (wikilink_targets, wikilink_embeds) = extract_wikilink_targets(content);
     LinkFormCounts {
-        wikilinks: wikilink_targets.len() + wikilink_embeds,
+        wikilinks: wikilink_targets.len() + wikilink_embeds.len(),
         markdown: note_link_destinations(content).len() + local_image_count(content),
     }
 }
@@ -125,50 +130,35 @@ fn sort_slug_links(links: &mut [String], by_slug: &HashMap<String, NoteEntry>) {
     });
 }
 
-/// Every note wikilink's target, and how many `![[...]]` embeds there are.
-fn extract_wikilink_targets(content: &str) -> (Vec<String>, usize) {
-    let mut targets = Vec::new();
-    let mut embeds = 0;
-    for_non_code_line(content, |line| {
-        extract_line_wikilink_targets(line, &mut targets, &mut embeds);
-    });
-    (targets, embeds)
+/// Whether an embed's target names a note: it ends in `.md` or in nothing
+/// that looks like a file extension. The web app draws a missing embed by the
+/// same rule (`isNoteEmbedTarget` in `wikilinks.ts`).
+fn reads_as_note(target: &str) -> bool {
+    let name = target.rsplit(['/', '\\']).next().unwrap_or(target);
+    if name.is_empty() {
+        return false;
+    }
+    match name.rsplit_once('.') {
+        Some((_, extension)) => {
+            extension.eq_ignore_ascii_case("md")
+                || extension.is_empty()
+                || !extension.chars().all(|ch| ch.is_ascii_alphanumeric())
+        }
+        None => true,
+    }
 }
 
-fn extract_line_wikilink_targets(line: &str, targets: &mut Vec<String>, embeds: &mut usize) {
-    let bytes = line.as_bytes();
-    let mut idx = 0usize;
-
-    while idx + 1 < bytes.len() {
-        if bytes[idx] != b'[' || bytes[idx + 1] != b'[' {
-            idx += 1;
-            continue;
+/// The target of every note wikilink, and of every `![[...]]` embed.
+fn extract_wikilink_targets(content: &str) -> (Vec<String>, Vec<String>) {
+    let mut targets = Vec::new();
+    let mut embeds = Vec::new();
+    for link in wikilinks(content) {
+        let (target, _) = split_wikilink_note_body(link.body);
+        if link.embed {
+            embeds.push(target.to_string());
+        } else if !target.is_empty() {
+            targets.push(target.to_string());
         }
-
-        let is_embed = idx > 0 && bytes[idx - 1] == b'!';
-        let mut end = idx + 2;
-
-        while end + 1 < bytes.len() {
-            if bytes[end] == b']' && bytes[end + 1] == b']' {
-                break;
-            }
-            end += 1;
-        }
-
-        if end + 1 >= bytes.len() {
-            break;
-        }
-
-        if is_embed {
-            *embeds += 1;
-        } else {
-            let body = &line[idx + 2..end];
-            let (target, _) = split_wikilink_note_body(body);
-            if !target.is_empty() {
-                targets.push(target.to_string());
-            }
-        }
-
-        idx = end + 2;
     }
+    (targets, embeds)
 }

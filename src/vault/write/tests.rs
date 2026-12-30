@@ -7,7 +7,11 @@ use super::*;
 use crate::cache::parse::{content_hash, extract_tags};
 use crate::vault::types::{VaultIndex, VaultScanConfig};
 
+mod asset_links;
+mod canvas;
 mod journaled;
+mod note_names;
+mod undo;
 
 // The multi-note writes take the Vault's intent log as their last argument
 // (#631). These tests exercise what the writes do, not the record, so they
@@ -55,6 +59,7 @@ fn delete_note(
     expected_content_hash: &str,
 ) -> Result<WriteOutcome, WriteError> {
     super::delete_note(vault_root, index, entry, expected_content_hash, None)
+        .map(|(outcome, _undo)| outcome)
 }
 
 fn move_attachment(
@@ -141,7 +146,7 @@ fn list_note_attachments_reports_the_containing_folders_layer() {
     let index = build(root);
 
     let clip = index.find_by_slug("clip").expect("clip entry").clone();
-    let clip_assets = list_note_attachments(root, &index.layers, &clip, &note_text(&clip))
+    let clip_assets = list_note_attachments(root, &index, &clip, &note_text(&clip))
         .expect("list clip attachments");
     assert_eq!(clip_assets.len(), 1);
     assert_eq!(
@@ -151,7 +156,7 @@ fn list_note_attachments_reports_the_containing_folders_layer() {
     );
 
     let wiki = index.find_by_slug("wiki").expect("wiki entry").clone();
-    let wiki_assets = list_note_attachments(root, &index.layers, &wiki, &note_text(&wiki))
+    let wiki_assets = list_note_attachments(root, &index, &wiki, &note_text(&wiki))
         .expect("list wiki attachments");
     assert_eq!(wiki_assets.len(), 1);
     assert_eq!(
@@ -1957,16 +1962,15 @@ fn archive_note_rewrites_a_path_qualified_backlink_to_the_archived_path() {
 }
 
 #[test]
-fn delete_note_moves_note_and_assets_to_trash_and_removes_backlinks() {
+fn delete_note_moves_note_and_assets_to_trash_and_leaves_backlinks() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     fs::write(root.join("Target.md"), "body ![](asset.pdf)").expect("target");
     fs::write(root.join("asset.pdf"), "pdf").expect("asset");
-    fs::write(
-        root.join("Backlink.md"),
-        "before [[Target]] after ![](asset.pdf)",
-    )
-    .expect("backlink");
+    // Backlink names the note but not its asset: a root note's asset that
+    // another note uses stays put (#701), which the root-note tests below
+    // cover.
+    fs::write(root.join("Backlink.md"), "before [[Target]] after").expect("backlink");
     let index = build(root);
     let entry = index.find_by_slug("target").expect("target");
 
@@ -1978,7 +1982,39 @@ fn delete_note_moves_note_and_assets_to_trash_and_removes_backlinks() {
     assert!(root.join(format!("{trash}.md")).exists());
     assert!(root.join(".hatchdoor-trash/asset.pdf").exists());
     let backlink = fs::read_to_string(root.join("Backlink.md")).expect("backlink");
-    assert_eq!(backlink, "before  after ![](.hatchdoor-trash/asset.pdf)");
+    assert_eq!(backlink, "before [[Target]] after");
+    assert_eq!(outcome.rewritten_notes, 0);
+}
+
+/// ADR-11 as amended in #848: a delete leaves links to the note as written.
+#[test]
+fn delete_leaves_every_kind_of_link_to_the_note_byte_for_byte() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let target = "body ![](image.png)";
+    fs::create_dir_all(root.join("Notes")).expect("notes");
+    fs::write(root.join("Notes/Plan v1.2.md"), target).expect("target");
+    fs::write(root.join("Notes/image.png"), "png").expect("asset");
+    let linker = concat!(
+        "[[Plan v1.2]] and [[ Plan v1.2 |the plan]] and [[Notes/Plan v1.2#Goals]]\r\n",
+        "![[Plan v1.2]] and ![[ Plan v1.2 ]]\n",
+        "[the plan](Notes/Plan%20v1.2.md \"t\") and [again][p]\n",
+        "| [[Plan v1.2\\|cell]] |\n",
+        "[p]: <Notes/Plan v1.2.md>\n",
+    );
+    fs::write(root.join("Linker.md"), linker).expect("linker");
+    let index = build(root);
+    let entry = index.resolve_wikilink("Plan v1.2").expect("target entry");
+
+    let outcome = delete_note(root, &index, entry, &content_hash(target)).expect("delete");
+
+    // The asset that travels makes the planner read every other note.
+    assert_eq!(outcome.moved_assets, 1);
+    assert_eq!(outcome.rewritten_notes, 0);
+    assert_eq!(
+        fs::read_to_string(root.join("Linker.md")).expect("linker"),
+        linker
+    );
 }
 
 #[test]
@@ -2155,7 +2191,7 @@ fn delete_note_trashes_an_asset_whose_bytes_are_not_valid_utf8() {
 
     assert!(!root.join("Notes/photo.jpg").exists());
     assert_eq!(
-        fs::read(root.join(".hatchdoor-trash/photo.jpg")).expect("trashed asset"),
+        fs::read(root.join(".hatchdoor-trash/Notes/photo.jpg")).expect("trashed asset"),
         BINARY_ASSET
     );
 }
@@ -2301,11 +2337,12 @@ fn note_delete_compensates_a_failure_after_rewrites() {
 
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
-    fs::write(root.join("Target.md"), "body ![](asset.pdf)").expect("target");
-    fs::write(root.join("asset.pdf"), "original asset").expect("asset");
+    fs::create_dir_all(root.join("Notes")).expect("notes");
+    fs::write(root.join("Notes/Target.md"), "body ![](asset.pdf)").expect("target");
+    fs::write(root.join("Notes/asset.pdf"), "original asset").expect("asset");
     fs::write(
         root.join("Backlink.md"),
-        "before [[Target]] after ![](asset.pdf)",
+        "before [[Target]] after ![](Notes/asset.pdf)",
     )
     .expect("backlink");
     let index = build(root);
@@ -2333,19 +2370,19 @@ fn note_delete_compensates_a_failure_after_rewrites() {
     };
     assert!(message.contains("rollback succeeded"));
     assert_eq!(
-        fs::read_to_string(root.join("Target.md")).expect("restored note"),
+        fs::read_to_string(root.join("Notes/Target.md")).expect("restored note"),
         "body ![](asset.pdf)"
     );
     assert_eq!(
-        fs::read_to_string(root.join("asset.pdf")).expect("restored asset"),
+        fs::read_to_string(root.join("Notes/asset.pdf")).expect("restored asset"),
         "original asset"
     );
     assert_eq!(
         fs::read_to_string(root.join("Backlink.md")).expect("restored backlink"),
-        "before [[Target]] after ![](asset.pdf)"
+        "before [[Target]] after ![](Notes/asset.pdf)"
     );
-    assert!(!root.join(".hatchdoor-trash/Target.md").exists());
-    assert!(!root.join(".hatchdoor-trash/asset.pdf").exists());
+    assert!(!root.join(".hatchdoor-trash/Notes/Target.md").exists());
+    assert!(!root.join(".hatchdoor-trash/Notes/asset.pdf").exists());
 }
 
 #[test]
@@ -2436,9 +2473,10 @@ fn vault_with_an_asset_beside_its_note(root: &Path) -> String {
     body.to_string()
 }
 
-/// Resolve a note's asset reference the way a Markdown renderer would, so a
-/// test asserts the link still points at a real file rather than just matching
-/// the string a particular implementation happens to emit.
+/// Resolve a note's asset reference the way the app does, by the index and then
+/// from the note's own folder, so a test asserts the link still points at a
+/// real file rather than just matching the string a particular implementation
+/// happens to emit.
 fn embedded_asset_resolves_to(root: &Path, note_relative_path: &str, asset_relative_path: &str) {
     let note = root.join(note_relative_path);
     let content = fs::read_to_string(&note).expect("read note for reference check");
@@ -2447,10 +2485,13 @@ fn embedded_asset_resolves_to(root: &Path, note_relative_path: &str, asset_relat
         .and_then(|(_, rest)| rest.split_once(')'))
         .map(|(target, _)| target.to_string())
         .unwrap_or_else(|| panic!("note '{note_relative_path}' has no markdown embed: {content}"));
-    let resolved = note
-        .parent()
-        .expect("note parent")
-        .join(&target)
+    let folder = note_relative_path
+        .rsplit_once('/')
+        .map_or("", |(folder, _)| folder);
+    let index = build(root);
+    let resolved = index
+        .resolve_asset(&target, folder)
+        .map_or_else(|| root.join(folder).join(&target), |path| root.join(path))
         .canonicalize()
         .unwrap_or_else(|error| panic!("embed '{target}' does not resolve: {error}"));
     assert_eq!(
@@ -2534,7 +2575,7 @@ fn a_note_whose_reference_an_earlier_move_rewrote_can_still_be_moved_archived_an
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     let a_body = "# A\n![](image.png)\n";
-    let b_body = "# B\n![](image.png)\n";
+    let b_body = "# B\n![](./image.png)\n";
     fs::create_dir_all(root.join("folder-x")).expect("folder-x");
     fs::write(root.join("folder-x/A.md"), a_body).expect("a");
     fs::write(root.join("folder-x/B.md"), b_body).expect("b");
@@ -2653,32 +2694,177 @@ fn move_note_refuses_an_asset_reference_that_escapes_the_vault() {
     );
 }
 
-#[test]
-fn move_note_from_the_vault_root_carries_the_assets_it_references() {
-    // A note in the Vault root has the whole Vault as its own folder, so by the
-    // #225 rule every asset it references is inside that folder and travels.
-    // Pinned deliberately: it is the one place where the rule and the "leave a
-    // shared attachments folder alone" intent point in different directions,
-    // and #225 put changing which assets travel from inside the note's own
-    // folder out of scope.
-    let tmp = TempDir::new().expect("tempdir");
-    let root = tmp.path();
+/// A root note `B.md` embedding `_system/image.png` by path, plus, when
+/// `other` is given, a second note at that path holding that body. The whole
+/// Vault is a root note's own folder, so whether the picture travels with B
+/// turns on whether another note uses it (#701).
+fn root_note_with_a_picture(root: &Path, other: Option<(&str, &str)>) -> String {
     let body = "# B\n![](_system/image.png)\n";
     fs::create_dir_all(root.join("_system")).expect("system dir");
     fs::write(root.join("_system/image.png"), BINARY_ASSET).expect("asset");
     fs::write(root.join("B.md"), body).expect("note");
+    if let Some((path, other_body)) = other {
+        if let Some(parent) = Path::new(path).parent() {
+            fs::create_dir_all(root.join(parent)).expect("other note's folder");
+        }
+        fs::write(root.join(path), other_body).expect("other note");
+    }
+    body.to_string()
+}
+
+/// The ways another note can use the root note's picture, each of which must
+/// keep it in place: a path-form embed, a bare-name embed Obsidian resolves by
+/// filename anywhere in the Vault, and a plain Markdown link.
+const OTHER_NOTES_USING_THE_PICTURE: [(&str, &str); 4] = [
+    ("Other.md", "![](_system/image.png)\n"),
+    ("folder-x/Other.md", "![](../_system/image.png)\n"),
+    ("folder-x/Other.md", "![[image.png]]\n"),
+    ("folder-x/Other.md", "[the picture](../_system/image.png)\n"),
+];
+
+/// What a root note's delete, move and archive must all leave alone when
+/// another note uses its picture: the picture where it was, the other note
+/// byte for byte.
+fn assert_shared_picture_stayed(root: &Path, outcome: &WriteOutcome, other: (&str, &str)) {
+    assert_eq!(outcome.moved_assets, 0, "a shared picture must not travel");
+    assert_eq!(
+        fs::read(root.join("_system/image.png")).expect("shared picture stays put"),
+        BINARY_ASSET
+    );
+    assert_eq!(
+        fs::read_to_string(root.join(other.0)).expect("other note"),
+        other.1,
+        "the other note's reference must be left untouched"
+    );
+}
+
+#[test]
+fn deleting_a_root_note_leaves_a_picture_another_note_uses() {
+    for other in OTHER_NOTES_USING_THE_PICTURE {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let body = root_note_with_a_picture(root, Some(other));
+        let index = build(root);
+        let entry = index.find_by_slug("b").expect("b");
+
+        let outcome = delete_note(root, &index, entry, &content_hash(&body)).expect("delete");
+
+        assert_shared_picture_stayed(root, &outcome, other);
+        assert!(!root.join(".hatchdoor-trash/_system/image.png").exists());
+        let trashed = format!("{}.md", outcome.trashed_path.expect("trash path"));
+        embedded_asset_resolves_to(root, &trashed, "_system/image.png");
+    }
+}
+
+#[test]
+fn deleting_a_root_note_trashes_a_picture_no_other_note_uses() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    // Another note that names the root note, not its picture, counts for
+    // nothing.
+    let body = root_note_with_a_picture(root, Some(("Other.md", "See [[B]]\n")));
     let index = build(root);
     let entry = index.find_by_slug("b").expect("b");
 
-    let outcome = move_or_rename_note(root, &index, entry, "folder-z/B.md", &content_hash(body))
+    let outcome = delete_note(root, &index, entry, &content_hash(&body)).expect("delete");
+
+    assert_eq!(outcome.moved_assets, 1);
+    assert!(!root.join("_system/image.png").exists());
+    assert_eq!(
+        fs::read(root.join(".hatchdoor-trash/_system/image.png")).expect("trashed picture"),
+        BINARY_ASSET
+    );
+}
+
+#[test]
+fn a_bare_name_embed_in_another_note_keeps_a_root_notes_picture_in_place() {
+    // Named on its own because nothing in the other note spells the
+    // picture's folder: only resolving the name the way Obsidian does finds it.
+    let other = ("folder-x/Other.md", "![[image.png|300]]\n");
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = root_note_with_a_picture(root, Some(other));
+    let index = build(root);
+    let entry = index.find_by_slug("b").expect("b");
+
+    let outcome = move_or_rename_note(root, &index, entry, "folder-z/B.md", &content_hash(&body))
+        .expect("move");
+
+    assert_shared_picture_stayed(root, &outcome, other);
+    embedded_asset_resolves_to(root, "folder-z/B.md", "_system/image.png");
+}
+
+#[test]
+fn moving_a_root_note_leaves_a_picture_another_note_uses() {
+    for other in OTHER_NOTES_USING_THE_PICTURE {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let body = root_note_with_a_picture(root, Some(other));
+        let index = build(root);
+        let entry = index.find_by_slug("b").expect("b");
+
+        let outcome =
+            move_or_rename_note(root, &index, entry, "folder-z/B.md", &content_hash(&body))
+                .expect("move");
+
+        assert_shared_picture_stayed(root, &outcome, other);
+        assert!(!root.join("folder-z/_system").exists());
+        embedded_asset_resolves_to(root, "folder-z/B.md", "_system/image.png");
+    }
+}
+
+#[test]
+fn moving_a_root_note_carries_a_picture_no_other_note_uses() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = root_note_with_a_picture(root, None);
+    let index = build(root);
+    let entry = index.find_by_slug("b").expect("b");
+
+    let outcome = move_or_rename_note(root, &index, entry, "folder-z/B.md", &content_hash(&body))
         .expect("move");
 
     assert_eq!(outcome.moved_assets, 1);
+    assert!(!root.join("_system/image.png").exists());
     assert_eq!(
         fs::read(root.join("folder-z/_system/image.png")).expect("asset travelled"),
         BINARY_ASSET
     );
     embedded_asset_resolves_to(root, "folder-z/B.md", "folder-z/_system/image.png");
+}
+
+#[test]
+fn archiving_a_root_note_leaves_a_picture_another_note_uses() {
+    for other in OTHER_NOTES_USING_THE_PICTURE {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let body = root_note_with_a_picture(root, Some(other));
+        let index = build(root);
+        let entry = index.find_by_slug("b").expect("b");
+
+        let outcome = archive_note(root, &index, entry, "90-archive/", &content_hash(&body))
+            .expect("archive");
+
+        assert_shared_picture_stayed(root, &outcome, other);
+        assert!(!root.join("90-archive/_system").exists());
+        embedded_asset_resolves_to(root, "90-archive/B.md", "_system/image.png");
+    }
+}
+
+#[test]
+fn archiving_a_root_note_carries_a_picture_no_other_note_uses() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = root_note_with_a_picture(root, None);
+    let index = build(root);
+    let entry = index.find_by_slug("b").expect("b");
+
+    let outcome =
+        archive_note(root, &index, entry, "90-archive/", &content_hash(&body)).expect("archive");
+
+    assert_eq!(outcome.moved_assets, 1);
+    assert!(!root.join("_system/image.png").exists());
+    embedded_asset_resolves_to(root, "90-archive/B.md", "90-archive/_system/image.png");
 }
 
 #[test]
@@ -3103,6 +3289,215 @@ fn moving_a_note_still_refuses_a_different_file_at_an_asset_destination() {
 }
 
 // ---------------------------------------------------------------------------
+// #873: the plan listed travelling files by how each reference is written, so
+// one file under two spellings got two moves to one destination, and the
+// write was refused every time.
+// ---------------------------------------------------------------------------
+
+/// Every `![](target)` of the note, as the file it reaches from there.
+fn files_shown_by(root: &Path, note_relative_path: &str) -> Vec<Vec<u8>> {
+    let note = root.join(note_relative_path);
+    let content = fs::read_to_string(&note).expect("read note");
+    let folder = note.parent().expect("note folder");
+    content
+        .split("![](")
+        .skip(1)
+        .map(|rest| rest.split_once(')').expect("closed embed").0)
+        .map(|target| {
+            fs::read(folder.join(target))
+                .unwrap_or_else(|error| panic!("'{target}' in '{note_relative_path}': {error}"))
+        })
+        .collect()
+}
+
+#[test]
+fn a_note_showing_one_file_under_three_spellings_moves_archives_and_deletes() {
+    type Write = fn(&Path, &VaultIndex, &crate::vault::types::NoteEntry, &str) -> WriteOutcome;
+    let writes: [(&str, Write); 3] = [
+        ("other/deep/Note.md", |root, index, entry, hash| {
+            move_or_rename_note(root, index, entry, "other/deep/Note.md", hash).expect("move")
+        }),
+        ("90-archive/Note.md", |root, index, entry, hash| {
+            archive_note(root, index, entry, "90-archive/", hash).expect("archive")
+        }),
+        (
+            ".hatchdoor-trash/folder/Note.md",
+            |root, index, entry, hash| delete_note(root, index, entry, hash).expect("delete"),
+        ),
+    ];
+    for (landed, write) in writes {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let body = "![](a.png) ![](./a.png) ![](../folder/a.png)\n";
+        fs::create_dir_all(root.join("folder")).expect("folder");
+        fs::write(root.join("folder/a.png"), BINARY_ASSET).expect("asset");
+        fs::write(root.join("folder/Note.md"), body).expect("note");
+        let index = build(root);
+        let entry = index.find_by_slug("note").expect("note");
+
+        let outcome = write(root, &index, entry, &content_hash(body));
+
+        assert_eq!(outcome.moved_assets, 1, "{landed}");
+        assert!(!root.join("folder/a.png").exists(), "{landed}");
+        assert_eq!(
+            files_shown_by(root, landed),
+            vec![BINARY_ASSET.to_vec(); 3],
+            "{landed}"
+        );
+    }
+}
+
+/// A link the first move wrote encoded is read back by the next one, for a file
+/// that stays and for one that travels.
+#[test]
+fn a_link_written_encoded_is_still_followed_on_the_next_move() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = "![](../shared[1]/50%.png) ![](my%20pic.png)\n";
+    for folder in ["shared[1]", "folder"] {
+        fs::create_dir_all(root.join(folder)).expect("folder");
+    }
+    fs::write(root.join("shared[1]/50%.png"), "stays").expect("shared asset");
+    fs::write(root.join("folder/my pic.png"), "travels").expect("own asset");
+    fs::write(root.join("folder/Note.md"), body).expect("note");
+
+    for (target, expected) in [
+        (
+            "a/b/Note.md",
+            "![](../../shared%5B1%5D/50%25.png) ![](my%20pic.png)\n",
+        ),
+        (
+            "c/Note.md",
+            "![](../shared%5B1%5D/50%25.png) ![](my%20pic.png)\n",
+        ),
+    ] {
+        let index = build(root);
+        let entry = index.find_by_slug("note").expect("note");
+        let hash = content_hash(&fs::read_to_string(&entry.path).expect("read note"));
+        move_or_rename_note(root, &index, entry, target, &hash).expect("move");
+
+        let moved = root.join(target);
+        assert_eq!(fs::read_to_string(&moved).expect("moved note"), expected);
+        assert_eq!(
+            fs::read(moved.with_file_name("my pic.png")).expect("own asset beside it"),
+            b"travels"
+        );
+    }
+}
+
+/// A file one reference takes along is followed by the note's others, from the
+/// note's folder or from the Vault root, percent-encoded or not.
+#[test]
+fn a_travelling_file_is_followed_by_note_and_vault_paths_encoded_or_not() {
+    let vault = || {
+        let tmp = TempDir::new().expect("tempdir");
+        let folder = tmp.path().join("folder");
+        fs::create_dir_all(&folder).expect("folder");
+        fs::write(folder.join("my pic.png"), BINARY_ASSET).expect("asset");
+        fs::write(folder.join("Note.md"), SPELLINGS).expect("note");
+        tmp
+    };
+    const SPELLINGS: &str = "![[my pic.png]] ![](my%20pic.png) \
+                             ![[folder/my pic.png|9]] ![](/folder/my%20pic.png)\n";
+    let hash = content_hash(SPELLINGS);
+
+    let tmp = vault();
+    let index = build(tmp.path());
+    let entry = index.find_by_slug("note").expect("note");
+    let moved = move_or_rename_note(tmp.path(), &index, entry, "other/Note.md", &hash);
+    assert_eq!(moved.expect("move").moved_assets, 1);
+    assert_eq!(
+        fs::read_to_string(tmp.path().join("other/Note.md")).expect("moved note"),
+        "![[my pic.png]] ![](my%20pic.png) \
+         ![[other/my pic.png|9]] ![](/other/my%20pic.png)\n"
+    );
+
+    let tmp = vault();
+    let trash = tmp.path().join(".hatchdoor-trash/folder");
+    fs::create_dir_all(&trash).expect("trash");
+    fs::write(trash.join("my pic.png"), "from an earlier delete").expect("trashed asset");
+    let index = build(tmp.path());
+    let entry = index.find_by_slug("note").expect("note");
+    let deleted = delete_note(tmp.path(), &index, entry, &hash).expect("delete");
+    assert_eq!(deleted.moved_assets, 1);
+    assert_eq!(
+        fs::read_to_string(trash.join("Note.md")).expect("trashed note"),
+        "![[my pic-2.png]] ![](my%20pic-2.png) ![[my pic-2.png|9]] ![](my%20pic-2.png)\n"
+    );
+}
+
+/// A refusal reaches the web app and an agent word for word, so it names the
+/// path inside the Vault and never the server's own folder (#873).
+#[cfg(unix)]
+#[test]
+fn a_refused_move_archive_or_delete_names_no_folder_of_the_server() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let taken = "![](a.png)\n";
+    let unsafe_source = "![](a.png) ![](link.png)\n";
+    for folder in ["folder", "other", "90-archive"] {
+        fs::create_dir_all(root.join(folder)).expect("folder");
+    }
+    fs::write(root.join("folder/a.png"), "mine").expect("asset");
+    fs::write(root.join("other/a.png"), "someone else's").expect("occupant");
+    // A link that leads nowhere is not seen until the move meets it.
+    symlink(root.join("gone.png"), root.join("90-archive/a.png")).expect("occupying link");
+    symlink(root.join("folder/a.png"), root.join("folder/link.png")).expect("linked asset");
+    fs::write(root.join("folder/Taken.md"), taken).expect("note");
+    fs::write(root.join("folder/Linked.md"), unsafe_source).expect("note");
+    let index = build(root);
+    let taken_note = index.find_by_slug("taken").expect("taken");
+    let linked_note = index.find_by_slug("linked").expect("linked");
+    let taken_hash = content_hash(taken);
+    let linked_hash = content_hash(unsafe_source);
+
+    let refusals = [
+        (
+            move_or_rename_note(root, &index, taken_note, "other/Taken.md", &taken_hash),
+            "other/a.png",
+        ),
+        (
+            archive_note(root, &index, taken_note, "90-archive/", &taken_hash),
+            "90-archive/a.png",
+        ),
+        (
+            move_or_rename_note(root, &index, linked_note, "new/Linked.md", &linked_hash),
+            "folder/link.png",
+        ),
+        (
+            delete_note(root, &index, linked_note, &linked_hash),
+            "folder/link.png",
+        ),
+    ];
+
+    let server_folder = root.to_string_lossy().into_owned();
+    for (refusal, named) in refusals {
+        let Err(WriteError::Conflict(message)) = refusal else {
+            panic!("expected a conflict about '{named}', got {refusal:?}");
+        };
+        assert!(message.contains(named), "{message}");
+        assert!(!message.contains(&server_folder), "{message}");
+    }
+
+    // The note's folder was swapped for a link since the index was built, which
+    // the check before the first step meets.
+    fs::rename(root.join("folder"), root.join("elsewhere")).expect("move folder away");
+    symlink(root.join("elsewhere"), root.join("folder")).expect("linked folder");
+    for refusal in [
+        move_or_rename_note(root, &index, taken_note, "new/Taken.md", &taken_hash),
+        delete_note(root, &index, taken_note, &taken_hash),
+    ] {
+        let Err(WriteError::Io(message)) = refusal else {
+            panic!("expected an I/O failure, got {refusal:?}");
+        };
+        assert!(message.contains("'folder/Taken'"), "{message}");
+        assert!(!message.contains(&server_folder), "{message}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // #247: the upload allowlist is ingest policy, not a rule about files the
 // Vault already stores. Before this, every extension outside the eight
 // uploadable ones was permanently immovable, and the note-move planner did not
@@ -3400,7 +3795,7 @@ fn archive_and_delete_carry_a_video_the_way_they_carry_an_image() {
 
     assert_eq!(outcome.moved_assets, 1);
     assert_eq!(
-        fs::read(root.join(".hatchdoor-trash/demo.mp4")).expect("trashed video"),
+        fs::read(root.join(".hatchdoor-trash/90-archive/demo.mp4")).expect("trashed video"),
         BINARY_ASSET
     );
 }
@@ -3425,8 +3820,8 @@ fn list_note_attachments_reports_every_non_markdown_reference() {
     let index = build(root);
     let entry = index.find_by_slug("analysis").expect("analysis");
 
-    let listed = list_note_attachments(root, &index.layers, entry, &note_text(entry))
-        .expect("list attachments");
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
 
     let mut paths: Vec<&str> = listed
         .iter()
@@ -3441,6 +3836,63 @@ fn list_note_attachments_reports_every_non_markdown_reference() {
 }
 
 #[test]
+fn list_note_attachments_finds_a_file_as_the_app_does_and_lists_it_once() {
+    // #908: a name alone and a path from the Vault root were both missed.
+    let tmp = TempDir::new().expect("tempdir");
+    let root = &tmp.path().join("vault");
+    fs::create_dir_all(root.join("enc/sub")).expect("folders");
+    fs::write(root.join("enc/my pic.png"), BINARY_ASSET).expect("image");
+    fs::write(root.join("enc/sub/rows.csv"), "a,b\n").expect("data");
+    fs::write(root.join("enc/plan.pdf"), "pdf").expect("pdf");
+    fs::write(root.join("enc/other.png"), BINARY_ASSET).expect("image elsewhere");
+    let outside = root.parent().expect("parent").join("hatchdoor-908-out.png");
+    fs::write(&outside, BINARY_ASSET).expect("image outside the Vault");
+    fs::write(
+        root.join("enc/sub/Bare only.md"),
+        "![[my pic.png]]\n\n![[enc/my pic.png]]\n\n![](/enc/my%20pic.png)\n\n\
+         [[rows.csv]] [[plan.pdf#page=3]]\n\n\
+         [elsewhere](other.png) ![out](../../../hatchdoor-908-out.png) `![[plan.pdf]]`\n",
+    )
+    .expect("note");
+    let index = build(root);
+    let entry = index.find_by_slug("bare-only").expect("bare only");
+
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
+
+    let paths: Vec<&str> = listed
+        .iter()
+        .map(|attachment| attachment.relative_path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        ["enc/my pic.png", "enc/sub/rows.csv", "enc/plan.pdf"]
+    );
+}
+
+#[test]
+fn listing_passes_over_a_reference_to_a_symbolic_link() {
+    // The attachment report opens only a regular file (#736), so a link in
+    // the note's references is skipped rather than failing the whole listing.
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::write(root.join("real.png"), BINARY_ASSET).expect("image");
+    std::os::unix::fs::symlink("real.png", root.join("link.png")).expect("link");
+    fs::write(root.join("Note.md"), "![](link.png) ![](real.png)").expect("note");
+    let index = build(root);
+    let entry = index.find_by_slug("note").expect("note");
+
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
+
+    let paths: Vec<&str> = listed
+        .iter()
+        .map(|attachment| attachment.relative_path.as_str())
+        .collect();
+    assert_eq!(paths, ["real.png"]);
+}
+
+#[test]
 fn an_attachment_larger_than_one_read_chunk_reports_its_whole_size_and_hash() {
     // The description reads the file in fixed-size chunks, so the value has to
     // be proved against the whole-buffer hash over a file that spans several.
@@ -3452,8 +3904,8 @@ fn an_attachment_larger_than_one_read_chunk_reports_its_whole_size_and_hash() {
     let index = build(root);
     let entry = index.find_by_slug("note").expect("note");
 
-    let listed = list_note_attachments(root, &index.layers, entry, &note_text(entry))
-        .expect("list attachments");
+    let listed =
+        list_note_attachments(root, &index, entry, &note_text(entry)).expect("list attachments");
 
     let mut expected = 0xcbf29ce484222325u64;
     for byte in &bytes {
@@ -3480,7 +3932,7 @@ fn a_wikilink_to_a_note_whose_title_contains_a_dot_is_not_an_asset() {
 
     let entry = index.find_by_slug("b").expect("b");
     assert!(
-        list_note_attachments(root, &index.layers, entry, &note_text(entry))
+        list_note_attachments(root, &index, entry, &note_text(entry))
             .expect("list attachments")
             .is_empty(),
         "a dotted note title is not an attachment"
@@ -3500,7 +3952,7 @@ fn a_wikilink_to_a_note_whose_title_contains_a_dot_is_not_an_asset() {
 #[test]
 fn an_asset_reference_inside_code_is_not_collected_or_rewritten_by_a_move() {
     // Pins this rewriter to the shared Markdown code-region scanner
-    // (`cache::parse::for_non_code_line`, consolidated in #248). An embed
+    // (`cache::prose::content_lines`, consolidated in #248). An embed
     // written inside a fenced block or an inline code span is documentation of
     // syntax, not a live reference: it must not drag a file along on a move,
     // and its text must survive the rewrite untouched.
@@ -3689,24 +4141,6 @@ fn archiving_a_note_rewrites_an_escaped_path_qualified_backlink() {
     assert_eq!(
         fs::read_to_string(root.join("Backlink.md")).expect("backlink"),
         "| x | [[90-archive/Idea\\|the idea]] |"
-    );
-}
-
-#[test]
-fn deleting_a_note_removes_an_escaped_backlink_like_any_other() {
-    let tmp = TempDir::new().expect("tempdir");
-    let root = tmp.path();
-    fs::write(root.join("Target.md"), "body").expect("target");
-    fs::write(root.join("Backlink.md"), "| x | [[Target\\|alias]] |").expect("backlink");
-    let index = build(root);
-    let entry = index.find_by_slug("target").expect("target");
-
-    let outcome = delete_note(root, &index, entry, &content_hash("body")).expect("delete");
-
-    assert_eq!(outcome.rewritten_notes, 1);
-    assert_eq!(
-        fs::read_to_string(root.join("Backlink.md")).expect("backlink"),
-        "| x |  |"
     );
 }
 
@@ -3993,7 +4427,6 @@ fn a_failed_move_restores_the_self_link_the_rewrite_had_changed() {
 fn delete_leaves_the_trashed_bodys_link_to_itself_as_written() {
     // #254 stops at the Vault's edge: the note is gone, so the link its
     // trashed copy holds to itself has nothing left to point at either way.
-    // Links to it from every other note are still removed.
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     let body = "See [[Target]] and [[Other]].\n";
@@ -4012,10 +4445,10 @@ fn delete_leaves_the_trashed_bodys_link_to_itself_as_written() {
     );
     assert_eq!(
         fs::read_to_string(root.join("Other.md")).expect("other"),
-        "Link \n",
-        "every other note still loses its link to the deleted note"
+        "Link [[Target]]\n",
+        "every other note keeps its link too (ADR-11)"
     );
-    assert_eq!(outcome.rewritten_notes, 1);
+    assert_eq!(outcome.rewritten_notes, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -4187,6 +4620,45 @@ fn rename_tag_leaves_hashtags_in_code_alone() {
         content
             .replace("Prose #a/b.", "Prose #x/y.")
             .replace("code and #a/b again", "code and #x/y again")
+    );
+}
+
+#[test]
+fn rename_tag_leaves_hashtags_in_a_block_of_code_inside_another_alone() {
+    let content = concat!(
+        "> Prose #a/b.\r\n",
+        "> ```\r\n",
+        "> #a/b\r\n",
+        "> ```\r\n",
+        "\r\n",
+        "- #a/b\r\n",
+        "\r\n",
+        "      #a/b\r\n",
+    );
+    let dir = tag_vault(&[("A.md", content), ("Code.md", "> ```\n> #a/b\n> ```\n")]);
+    let root = dir.path();
+    apply_tag(root, "a/b", "x/y");
+    assert_eq!(
+        read(root, "A.md"),
+        content
+            .replace("Prose #a/b", "Prose #x/y")
+            .replace("- #a/b", "- #x/y")
+    );
+    assert_eq!(read(root, "Code.md"), "> ```\n> #a/b\n> ```\n");
+}
+
+#[test]
+fn a_hashtag_in_quoted_code_does_not_block_a_tag_delete() {
+    let dir = tag_vault(&[(
+        "A.md",
+        "---\ntags: [a/b, keep]\n---\n\n> ```\n> #a/b\n> ```\n",
+    )]);
+    let root = dir.path();
+    let plan = delete_tag(root, &build(root), "a/b", None).expect("plan");
+    delete_tag(root, &build(root), "a/b", plan.plan_hash.as_deref()).expect("delete");
+    assert_eq!(
+        read(root, "A.md"),
+        "---\ntags: [keep]\n---\n\n> ```\n> #a/b\n> ```\n"
     );
 }
 
@@ -5039,7 +5511,7 @@ fn a_renamed_or_moved_note_keeps_its_own_modification_time() {
 }
 
 #[test]
-fn moving_archiving_and_deleting_a_note_leave_referrers_modification_times_alone() {
+fn moving_and_archiving_a_note_leave_referrers_modification_times_alone() {
     let tmp = TempDir::new().expect("tempdir");
     let root = tmp.path();
     fs::create_dir_all(root.join("Notes")).expect("notes");
@@ -5071,17 +5543,31 @@ fn moving_archiving_and_deleting_a_note_leave_referrers_modification_times_alone
         archive_note(root, &index, entry, "90-archive/", &content_hash("body")).expect("archive");
     assert_eq!(archived.rewritten_notes, 1);
     assert_eq!(modified_time(&backlink), february_first(), "after archive");
+}
 
+/// A delete rewrites a note only for the file that went to the trash (ADR-11).
+#[test]
+fn deleting_a_note_leaves_the_modification_time_of_a_note_showing_its_picture_alone() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = "![](image.png)";
+    fs::create_dir_all(root.join("Notes")).expect("notes");
+    fs::write(root.join("Notes/Target.md"), body).expect("target");
+    fs::write(root.join("Notes/image.png"), "png").expect("asset");
+    let other = root.join("Other.md");
+    fs::write(&other, "[[Target]] ![](Notes/image.png)").expect("other");
+    stamp_modified(&other, february_first());
     let index = build(root);
     let entry = index.find_by_slug("target").expect("target");
-    let deleted = delete_note(root, &index, entry, &content_hash("body")).expect("delete");
-    assert!(deleted.rewritten_notes >= 1);
+
+    let deleted = delete_note(root, &index, entry, &content_hash(body)).expect("delete");
+
+    assert_eq!(deleted.rewritten_notes, 1);
     assert_eq!(
-        fs::read_to_string(&backlink).expect("backlink"),
-        "See  and ",
-        "delete removed both links"
+        fs::read_to_string(&other).expect("other"),
+        "[[Target]] ![](.hatchdoor-trash/Notes/image.png)"
     );
-    assert_eq!(modified_time(&backlink), february_first(), "after delete");
+    assert_eq!(modified_time(&other), february_first());
 }
 
 #[test]
@@ -5117,16 +5603,23 @@ fn a_rolled_back_rewrite_restores_the_referrers_modification_time() {
     let index = build(root);
     let entry = index.find_by_slug("target").expect("target");
 
-    super::notes::delete_note_with_failure(root, &index, entry, &content_hash("body"), |phase| {
-        if phase == MutationPhase::Rewrite {
-            Err(WriteError::Io(
-                "injected failure after rewrites".to_string(),
-            ))
-        } else {
-            Ok(())
-        }
-    })
-    .expect_err("the injected failure must abort the delete");
+    super::notes::move_or_rename_note_with_failure(
+        root,
+        &index,
+        entry,
+        "Renamed.md",
+        &content_hash("body"),
+        |phase| {
+            if phase == MutationPhase::Rewrite {
+                Err(WriteError::Io(
+                    "injected failure after rewrites".to_string(),
+                ))
+            } else {
+                Ok(())
+            }
+        },
+    )
+    .expect_err("the injected failure must abort the rename");
 
     assert_eq!(
         fs::read_to_string(root.join("Backlink.md")).expect("restored"),
@@ -5209,6 +5702,88 @@ fn renaming_a_note_retargets_markdown_links_and_keeps_their_text() {
         ),
         "only paths change: text, anchor, title and code stay as written"
     );
+}
+
+/// A link written `.MD` is a note link (#675), so renaming its target
+/// rewrites it like any other.
+#[test]
+fn renaming_a_note_retargets_a_link_written_upper_case_md() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::write(root.join("Upper.MD"), "# Upper").expect("upper");
+    fs::write(
+        root.join("Linker.md"),
+        "[up](Upper.MD) and [ref][r]\n\n[r]: Upper.Md#Top\n",
+    )
+    .expect("linker");
+    let index = build(root);
+    let entry = index.find_by_slug("upper").expect("upper");
+
+    move_or_rename_note(root, &index, entry, "Renamed.md", &content_hash("# Upper"))
+        .expect("rename");
+
+    assert_eq!(
+        read(root, "Linker.md"),
+        "[up](Renamed.md) and [ref][r]\n\n[r]: Renamed.md#Top\n"
+    );
+}
+
+/// A rewritten link spells the extension as the target's file does (#740):
+/// moving the linking note away from `Deep.MD` keeps `.MD`, so a tool that
+/// matches file names exactly still finds it.
+#[test]
+fn moving_the_linking_note_keeps_an_upper_case_md_target_extension() {
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    fs::create_dir_all(root.join("Sub")).expect("sub");
+    fs::create_dir_all(root.join("A/B")).expect("a/b");
+    fs::write(root.join("Sub/Deep.MD"), "# Deep").expect("deep");
+    let body = "[deep](../../Sub/Deep.MD) [same](/Sub/Deep.MD)\n";
+    fs::write(root.join("A/B/Rel.md"), body).expect("rel");
+    let index = build(root);
+    let entry = index.find_by_slug("rel").expect("rel");
+
+    move_or_rename_note(root, &index, entry, "A/Rel.md", &content_hash(body)).expect("move");
+
+    assert_eq!(
+        read(root, "A/Rel.md"),
+        "[deep](../Sub/Deep.MD) [same](/Sub/Deep.MD)\n",
+        "the relative link is recomputed with `.MD`; the root one still resolves and stays"
+    );
+}
+
+/// Moving the `.MD` note itself writes the extension its new file has: the
+/// `.md` a plain destination gets, or the `.MD` one asks for (#740).
+#[test]
+fn moving_an_upper_case_md_note_writes_its_new_file_extension_into_links() {
+    for (destination, expected) in [
+        (
+            "Other/Deep.md",
+            "[d](../Other/Deep.md) [e](Other/Deep.md)\n",
+        ),
+        (
+            "Other/Deep.MD",
+            "[d](../Other/Deep.MD) [e](Other/Deep.MD)\n",
+        ),
+    ] {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("Sub")).expect("sub");
+        fs::create_dir_all(root.join("In")).expect("in");
+        fs::write(root.join("Sub/Deep.MD"), "# Deep").expect("deep");
+        fs::write(
+            root.join("In/Linker.md"),
+            "[d](../Sub/Deep.MD) [e](Sub/Deep.MD)\n",
+        )
+        .expect("linker");
+        let index = build(root);
+        let entry = index.find_by_slug("deep").expect("deep");
+
+        move_or_rename_note(root, &index, entry, destination, &content_hash("# Deep"))
+            .expect("move");
+
+        assert_eq!(read(root, "In/Linker.md"), expected, "to {destination}");
+    }
 }
 
 #[test]
@@ -5344,22 +5919,20 @@ fn a_bare_markdown_link_stays_bare_only_while_its_name_is_unique() {
 }
 
 #[test]
-fn deleting_a_note_unlinks_markdown_links_and_keeps_their_text() {
-    let tmp = markdown_link_vault(concat!(
+fn deleting_a_note_leaves_markdown_links_as_written() {
+    let body = concat!(
         "see [the plan](../20-projects/Beacon%20Launch.md) today\n",
         "and [again][bl]\n",
         "[bl]: ../20-projects/Beacon%20Launch.md\n",
-    ));
+    );
+    let tmp = markdown_link_vault(body);
     let root = tmp.path();
     let index = build(root);
     let entry = index.find_by_slug("beacon-launch").expect("beacon");
 
     delete_note(root, &index, entry, &content_hash("# Beacon")).expect("delete");
 
-    assert_eq!(
-        read(root, "00-inbox/Home.md"),
-        "see the plan today\nand again\n"
-    );
+    assert_eq!(read(root, "00-inbox/Home.md"), body);
 }
 
 #[test]
@@ -5469,8 +6042,9 @@ struct NoteOperationRun {
 
 /// A Vault holding `Notes/Target.md`, a note that links to it, and `extra`
 /// laid down by the caller, run through each note-moving operation in turn on
-/// a fresh copy. The links are path-qualified, so every operation, a move
-/// that keeps the title included, has to rewrite them.
+/// a fresh copy. The links are path-qualified, so every operation but the
+/// delete, which leaves links as written (ADR-11), has to rewrite them, a
+/// move that keeps the title included.
 fn each_note_operation(extra: impl Fn(&Path)) -> Vec<NoteOperationRun> {
     let operations: [&'static str; 5] = ["rename", "move", "move-rename", "archive", "delete"];
     operations
@@ -5518,10 +6092,11 @@ fn note_operations_skip_a_non_utf8_note_that_does_not_link_to_the_moved_note() {
             LATIN1_NOTE,
             "{operation} must leave the unreadable note's bytes alone"
         );
-        assert_ne!(
-            fs::read_to_string(run.vault.path().join("Linker.md")).expect("linker"),
-            "See [[Notes/Target]]",
-            "{operation} still rewrites the readable backlink"
+        let linker = fs::read_to_string(run.vault.path().join("Linker.md")).expect("linker");
+        assert_eq!(
+            linker == "See [[Notes/Target]]",
+            operation == "delete",
+            "{operation} left the readable backlink as: {linker}"
         );
     }
 }
@@ -5556,6 +6131,16 @@ fn note_operations_refuse_when_a_non_utf8_note_links_to_the_moved_note() {
             .expect("markdown note");
     }) {
         let operation = run.operation;
+        if operation == "delete" {
+            // Nothing about a link has to change, so nothing blocks it.
+            run.result
+                .unwrap_or_else(|error| panic!("delete failed: {error:?}"));
+            assert_eq!(
+                fs::read(run.vault.path().join("Wiki.md")).expect("wikilink note"),
+                b"[[Notes/Target]] caf\xe9"
+            );
+            continue;
+        }
         let error = run.result.expect_err(operation);
         assert_eq!(
             unrewritable_paths(error),
@@ -5730,7 +6315,7 @@ fn delete_leaves_a_link_qualified_for_a_namesake_intact() {
 
     assert_eq!(
         fs::read_to_string(root.join("Linker.md")).expect("linker"),
-        "- [[b/Duplicate Name]]\n- \n"
+        "- [[b/Duplicate Name]]\n- [[a/Duplicate Name]]\n"
     );
 }
 
@@ -5993,4 +6578,139 @@ fn relocated_breaks_ties_in_the_order_a_rebuild_does() {
 /// A note's text, as the read core hands it to `list_note_attachments`.
 fn note_text(entry: &crate::vault::NoteEntry) -> String {
     fs::read_to_string(&entry.path).expect("read note")
+}
+
+#[test]
+fn a_root_notes_picture_stays_for_every_way_a_markdown_link_spells_a_space() {
+    // Obsidian writes `%20` itself when wikilinks are off, and CommonMark
+    // allows `<...>` around a path with spaces (#701 review).
+    for other_body in [
+        "![](../_system/my%20image.png)\n",
+        "![](<../_system/my image.png>)\n",
+    ] {
+        let tmp = TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        let body = "# B\n![[_system/my image.png]]\n";
+        fs::create_dir_all(root.join("_system")).expect("system dir");
+        fs::create_dir_all(root.join("folder-x")).expect("folder-x");
+        fs::write(root.join("_system/my image.png"), BINARY_ASSET).expect("asset");
+        fs::write(root.join("B.md"), body).expect("note");
+        fs::write(root.join("folder-x/Other.md"), other_body).expect("other note");
+        let index = build(root);
+        let entry = index.find_by_slug("b").expect("b");
+
+        let outcome = delete_note(root, &index, entry, &content_hash(body)).expect("delete");
+
+        assert_eq!(outcome.moved_assets, 0, "{other_body} uses the picture");
+        assert!(root.join("_system/my image.png").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("folder-x/Other.md")).expect("other note"),
+            other_body
+        );
+    }
+}
+
+#[test]
+fn a_bare_name_the_index_cannot_resolve_still_keeps_a_root_notes_file_in_place() {
+    // A video is not in the index's name list, so only the name fallback
+    // sees this embed, and the `#t=10` time stamp must not hide it.
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = "# B\n![](_system/clip.mp4)\n";
+    let other_body = "![[clip.mp4#t=10]]\n";
+    fs::create_dir_all(root.join("_system")).expect("system dir");
+    fs::create_dir_all(root.join("folder-x")).expect("folder-x");
+    fs::write(root.join("_system/clip.mp4"), BINARY_ASSET).expect("asset");
+    fs::write(root.join("B.md"), body).expect("note");
+    fs::write(root.join("folder-x/Other.md"), other_body).expect("other note");
+    let index = build(root);
+    let entry = index.find_by_slug("b").expect("b");
+
+    let outcome = move_or_rename_note(root, &index, entry, "folder-z/B.md", &content_hash(body))
+        .expect("move");
+
+    assert_eq!(outcome.moved_assets, 0);
+    assert!(root.join("_system/clip.mp4").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("folder-x/Other.md")).expect("other note"),
+        other_body
+    );
+}
+
+#[test]
+fn a_note_too_large_to_read_keeps_a_root_notes_picture_in_place() {
+    // What an unreadable note embeds is unknown, so it must not count as
+    // using nothing: its link would break with nothing to repoint it.
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path();
+    let body = root_note_with_a_picture(root, None);
+    let mut huge = "![](_system/image.png)\n".to_string();
+    huge.push_str(&"x".repeat(crate::vault::MAX_NOTE_BYTES as usize));
+    fs::write(root.join("Huge.md"), huge).expect("oversized note");
+    let index = build(root);
+    let entry = index.find_by_slug("b").expect("b");
+
+    let outcome = delete_note(root, &index, entry, &content_hash(&body)).expect("delete");
+
+    assert_eq!(outcome.moved_assets, 0);
+    assert!(root.join("_system/image.png").exists());
+}
+
+/// A sync tool that swaps the moved attachment for a FIFO between the
+/// rewrites and the attachment report must not hold the move, and the Vault's
+/// mutation guard with it, until a writer appears (#736). The move is refused
+/// and the note's reference rolled back.
+#[test]
+fn attachment_move_refuses_an_attachment_swapped_for_a_fifo_before_its_report() {
+    use super::types::MutationPhase;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let root = tmp.path().to_path_buf();
+    fs::create_dir_all(root.join("Media")).expect("media");
+    fs::write(root.join("Media/image.png"), "original asset").expect("asset");
+    fs::write(root.join("Note.md"), "![](Media/image.png)").expect("note");
+    let index = build(&root);
+
+    let (sender, receiver) = mpsc::channel();
+    let thread_root = root.clone();
+    std::thread::spawn(move || {
+        let result = super::attachments::move_attachment_with_failure(
+            &thread_root,
+            &index,
+            "Media/image.png",
+            "Archive/image.png",
+            |completed| {
+                if completed == MutationPhase::Rewrite {
+                    let moved = thread_root.join("Archive/image.png");
+                    fs::remove_file(&moved).expect("remove the moved attachment");
+                    crate::vault::make_fifo(&moved);
+                }
+                Ok(())
+            },
+        );
+        let _ = sender.send(result);
+    });
+
+    let error = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the move must not block on the FIFO")
+        .expect_err("an attachment that is no longer a regular file must refuse the move");
+
+    // The swap destroyed the original bytes, so the rollback restores the
+    // note's reference and says plainly that the attachment itself is gone,
+    // rather than moving the FIFO back into its place.
+    let WriteError::Io(message) = &error else {
+        panic!("expected a recovery report, got {error:?}");
+    };
+    assert!(
+        message.contains("recovery required") && message.contains("restore moved asset"),
+        "unexpected error: {message}"
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("Note.md")).expect("restored reference"),
+        "![](Media/image.png)"
+    );
+    assert!(!root.join("Media/image.png").exists());
 }

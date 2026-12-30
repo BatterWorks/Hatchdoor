@@ -28,26 +28,28 @@ use crate::auth::{
 };
 use crate::cache::{ModelFiles, SqliteCache};
 use crate::config::AppConfig;
-use crate::embed::{Embedder, FastembedEmbedder, RuntimeEmbedder};
+use crate::embed::{
+    Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
+};
 use crate::handlers::{
     MAX_IN_MEMORY_UPLOAD_BYTES, app_docs_page_handler, create_folder_handler, create_vault_handler,
-    demo_read_only_response, disable_vault_handler, disconnect_vault_handler, docs_router,
-    download_transfer_handler, edit_vault_handler, enable_vault_handler,
-    generate_mcp_token_handler, get_settings_handler, health_handler, list_folders_handler,
-    list_vaults_handler, patch_settings_handler, publish_recovery_branch_handler,
-    refresh_vault_handler, retry_vault_handler, reveal_mcp_token_handler, reveal_web_token_handler,
-    spa_index_handler, spa_not_found_handler, spa_note_handler, sync_vault_handler,
-    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
-    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
-    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
-    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    demo_analytics_handler, demo_read_only_response, disable_vault_handler,
+    disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
+    enable_vault_handler, generate_mcp_token_handler, get_settings_handler, health_handler,
+    list_folders_handler, list_vaults_handler, patch_settings_handler,
+    publish_recovery_branch_handler, refresh_vault_handler, retry_vault_handler,
+    reveal_mcp_token_handler, reveal_web_token_handler, spa_index_handler, spa_not_found_handler,
+    spa_note_handler, sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
+    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
+    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
+    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
     vault_scoped_resolve_batch_handler, vault_scoped_resolve_handler,
-    vault_scoped_stats_detail_handler, vault_scoped_update_note_handler,
-    vault_scoped_upload_attachment_handler, vault_scoped_write_capabilities_handler,
-    whats_new_handler,
+    vault_scoped_stats_detail_handler, vault_scoped_undo_delete_handler,
+    vault_scoped_update_note_handler, vault_scoped_upload_attachment_handler,
+    vault_scoped_write_capabilities_handler, whats_new_handler,
 };
 use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
@@ -445,6 +447,10 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
                 ),
             )
             .route(
+                "/api/v1/vaults/{vault_id}/undo-delete",
+                post(vault_scoped_undo_delete_handler).layer(demo_guard.clone()),
+            )
+            .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/rename",
                 patch(vault_scoped_rename_note_handler).layer(demo_guard.clone()),
             )
@@ -640,6 +646,14 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
         None => folders,
     };
 
+    // ADR-55: what a demo counts its visits with. The address exists in demo
+    // mode only, so a regular install answers it like any unknown API path.
+    let demo_analytics = if state.demo_mode {
+        Router::new().route("/api/v1/demo/analytics", get(demo_analytics_handler))
+    } else {
+        Router::new()
+    };
+
     // ADR-42: the version record and the release highlights up to the
     // running version. The answer names the running version, so it sits
     // behind the web token, and demo mode refuses it like the folder listing
@@ -681,6 +695,7 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
         .merge(transfers)
         .merge(folders)
         .merge(version_routes)
+        .merge(demo_analytics)
         .route("/", get(spa_index_handler))
         // Canonical Vault-qualified browser Note URL (issue #62): unambiguous
         // when multiple Vaults contain the same slug. The legacy slug-only
@@ -717,6 +732,7 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
     };
 
     web.merge(mcp)
+        .layer(axum::middleware::from_fn(refuse_framing))
         .layer(
             TraceLayer::new(MakeFailureClassifier)
                 // Custom span so the URI logged never contains the raw web token
@@ -736,6 +752,34 @@ pub fn build_router(state: AppState, web_bearer_token: Option<Arc<str>>) -> Rout
 }
 
 const READINESS_PATH: &str = "/ready";
+
+const FRAME_ANCESTORS_NONE: &str = "frame-ancestors 'none'";
+
+/// #702: tells the browser never to show any response inside a frame, another
+/// site's or Hatchdoor's own, so a hidden frame cannot trick a click
+/// (clickjacking). The app frames nothing of its own: PDFs draw on a canvas,
+/// Mermaid renders inline. Layered over
+/// every route, `/mcp` and the fallback included. A response that already
+/// sets a policy, such as an SVG asset's `sandbox`, keeps it and gains
+/// `frame-ancestors 'none'`; no other directive is added.
+async fn refuse_framing(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    let policy = match headers.get(header::CONTENT_SECURITY_POLICY) {
+        Some(existing) if !existing.is_empty() => {
+            let mut combined = existing.as_bytes().to_vec();
+            combined.extend_from_slice(b"; ");
+            combined.extend_from_slice(FRAME_ANCESTORS_NONE.as_bytes());
+            // Cannot fail: a valid header value followed by ASCII is still one.
+            HeaderValue::from_bytes(&combined)
+                .unwrap_or_else(|_| HeaderValue::from_static(FRAME_ANCESTORS_NONE))
+        }
+        _ => HeaderValue::from_static(FRAME_ANCESTORS_NONE),
+    };
+    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+    response
+}
 
 /// Which responses the trace layer logs as failed, at `ERROR`: every 5xx
 /// except the readiness probe's `503`. An installing agent polls `/ready`
@@ -828,6 +872,10 @@ async fn decline_gemma_handler(State(state): State<AppState>) -> Response {
 }
 
 async fn retry_model_setup_handler(State(state): State<AppState>) -> Response {
+    // The model comes from the environment, and its start never gives up.
+    if state.model_setup.external().is_some() {
+        return model_setup_conflict();
+    }
     match state.model_setup.selected() {
         selected @ (SelectedModel::Gemma | SelectedModel::Nomic) => {
             if spawn_model_startup(state, selected) {
@@ -879,7 +927,10 @@ pub(crate) fn select_model_and_start(
     state: AppState,
     selected: SelectedModel,
 ) -> Result<(), ModelChoiceError> {
-    if !claim_model_setup(&state) {
+    // An external search model named in the environment is the running
+    // model for the life of the process (ADR-56); the claim alone would
+    // let a choice replace it once startup has settled.
+    if state.model_setup.external().is_some() || !claim_model_setup(&state) {
         return Err(ModelChoiceError::AlreadyActive);
     }
 
@@ -907,7 +958,7 @@ fn claim_model_setup(state: &AppState) -> bool {
 }
 
 pub(crate) fn spawn_model_startup(state: AppState, selected: SelectedModel) -> bool {
-    if !claim_model_setup(&state) {
+    if state.model_setup.external().is_some() || !claim_model_setup(&state) {
         return false;
     }
     spawn_claimed_model_startup(state, selected);
@@ -1025,7 +1076,10 @@ fn spawn_claimed_model_startup(state: AppState, selected: SelectedModel) {
         .await;
 
         match load_result {
-            Ok(Ok(())) => finish_model_setup(&state),
+            Ok(Ok(())) => {
+                finish_model_setup(&state);
+                learn_close_match(&state);
+            }
             Ok(Err(failure)) => {
                 record_model_setup_failure(&state, &failure);
                 error!(model = model_name, "Model download/load failed: {failure}");
@@ -1037,6 +1091,161 @@ fn spawn_claimed_model_startup(state: AppState, selected: SelectedModel) {
             }
         }
     });
+}
+
+/// Let the freshly loaded model learn what meaningless text looks like to it,
+/// so search can say when nothing is a close match (#846). In the background:
+/// it takes a second or more, and search answers without it meanwhile.
+fn learn_close_match(state: &AppState) {
+    let cache = state.startup_sqlite.clone();
+    let embedder = state.embedder.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = cache.close_match.learn(embedder.as_ref()) {
+            warn!("Search cannot say when nothing is a close match until a restart: {error}");
+        }
+    });
+}
+
+/// How long the external start waits between attempts to reach a server
+/// that has not answered (ADR-56).
+const EXTERNAL_CONNECT_RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a later start waits for the external search model's server to
+/// confirm the dimension the index was built with, before it starts on the
+/// stored one without the server.
+const EXTERNAL_LATER_START_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Start the external search model the operator named (ADR-56) in place of
+/// a built-in one: no licence gate and no download. A Gemma choice or a
+/// retry is refused while one is named (`select_model_and_start`,
+/// `spawn_model_startup`), so nothing replaces it.
+fn spawn_external_model_startup(state: AppState) {
+    let Some(model) = state.model_setup.external().cloned() else {
+        return;
+    };
+    if !claim_model_setup(&state) {
+        return;
+    }
+    state.startup.set_connecting();
+    tokio::spawn(async move {
+        let Some(embedder) = connect_external_search_model(
+            state.startup_sqlite.clone(),
+            model,
+            state.startup.clone(),
+            EXTERNAL_CONNECT_RETRY_EVERY,
+            EXTERNAL_LATER_START_CHECK,
+            state.shutdown.clone(),
+        )
+        .await
+        else {
+            return;
+        };
+        install_external_search_model(&state, embedder).await;
+        finish_model_setup(&state);
+    });
+}
+
+/// The external search model, ready to embed. A cache whose stored identity
+/// is this model's gives its dimension: the server is asked once, for up to
+/// `later_start_check`, whether the model still has it (a new dimension then
+/// rebuilds the index), and without an answer the start goes on with the
+/// stored one, so browsing and keyword search work while the server is
+/// down. Otherwise the server is asked every `retry_every` until it answers,
+/// while the setup screen waits. `None` when the process shuts down first.
+async fn connect_external_search_model(
+    sqlite: Arc<SqliteCache>,
+    model: ExternalSearchModel,
+    tracker: StartupTracker,
+    retry_every: std::time::Duration,
+    later_start_check: std::time::Duration,
+    shutdown: crate::app_state::ShutdownSignal,
+) -> Option<Arc<ExternalEmbedder>> {
+    let stored = tokio::task::spawn_blocking(move || sqlite.stored_embedder_identity())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    if let Some(dimension) = stored
+        .as_deref()
+        .and_then(|stored| model.dimension_from_identity(stored))
+    {
+        let attempt = model.clone();
+        let checked = tokio::task::spawn_blocking(move || {
+            ExternalEmbedder::connect_within(attempt, later_start_check)
+        })
+        .await;
+        return Some(Arc::new(match checked {
+            Ok(Ok(embedder)) => {
+                if embedder.embedding_dim() != dimension {
+                    warn!(
+                        model = model.name(),
+                        address = model.url(),
+                        old = dimension,
+                        new = embedder.embedding_dim(),
+                        "External search model now answers with another vector size; the index \
+                         is rebuilt"
+                    );
+                }
+                embedder
+            }
+            Ok(Err(error)) => {
+                warn!("{error}");
+                info!(
+                    model = model.name(),
+                    address = model.url(),
+                    dimension,
+                    "External search model matches the index; starting without its server"
+                );
+                ExternalEmbedder::with_dimension(model, dimension)
+            }
+            Err(error) => {
+                warn!("External search model check failed: {error}");
+                ExternalEmbedder::with_dimension(model, dimension)
+            }
+        }));
+    }
+    loop {
+        let attempt = model.clone();
+        match tokio::task::spawn_blocking(move || ExternalEmbedder::connect(attempt)).await {
+            Ok(Ok(embedder)) => {
+                info!(
+                    model = model.name(),
+                    address = model.url(),
+                    dimension = embedder.embedding_dim(),
+                    "External search model answered"
+                );
+                return Some(Arc::new(embedder));
+            }
+            Ok(Err(error)) => {
+                warn!(
+                    retry_seconds = retry_every.as_secs().max(1),
+                    "{error} Hatchdoor tries again."
+                );
+                tracker.set_connect_waiting(error);
+            }
+            Err(error) => warn!("External search model check failed: {error}"),
+        }
+        tokio::select! {
+            () = shutdown.wait() => return None,
+            () = tokio::time::sleep(retry_every) => {}
+        }
+    }
+}
+
+/// Run the model check against the external search model, which wipes an
+/// index built by another model, then install it.
+async fn install_external_search_model(state: &AppState, embedder: Arc<ExternalEmbedder>) {
+    let sqlite = state.startup_sqlite.clone();
+    let prepared = embedder.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if let Err(error) =
+            sqlite.prepare_for_embedder(prepared.as_ref(), ModelFiles::AlreadyPinned)
+        {
+            warn!("Could not prepare the search cache for the model: {error}");
+        }
+    })
+    .await;
+    state.runtime_embedder.set_external(embedder);
 }
 
 /// Publish a failed setup run and release the setup claim, so the next
@@ -1327,6 +1536,16 @@ pub async fn run_server() {
         std::process::exit(1);
     }
 
+    // ADR-55: one warning naming what is wrong, never the values, and the
+    // demo counts nothing.
+    let demo_analytics = match &config.demo_analytics {
+        Ok(analytics) => analytics.clone(),
+        Err(message) => {
+            warn!("{message}");
+            None
+        }
+    };
+
     if let Err(message) = check_demo_mode_posture(config.demo_mode, mcp_config.enabled) {
         error!("{message}");
         std::process::exit(1);
@@ -1399,7 +1618,23 @@ pub async fn run_server() {
         }),
     );
 
-    let model_setup = Arc::new(ModelSetup::new(ModelSetup::default_models_dir()));
+    for warning in &config.external_search_model_warnings {
+        warn!("{warning}");
+    }
+    // ADR-56: the one line that says where note text goes.
+    if let Some(model) = &config.external_search_model {
+        warn!(
+            model = model.name(),
+            address = model.url(),
+            "External search model in use: every note and every search query is sent to {}. \
+             Hatchdoor has not tested this model's search quality.",
+            model.url()
+        );
+    }
+    let model_setup = Arc::new(
+        ModelSetup::new(ModelSetup::default_models_dir())
+            .with_external(config.external_search_model.clone()),
+    );
     let selected_model = model_setup.selected();
     let selected_model = initial_model_for_startup(config.demo_mode, selected_model);
     let runtime_embedder = Arc::new(RuntimeEmbedder::new());
@@ -1447,7 +1682,9 @@ pub async fn run_server() {
     }
     let runtime = VaultRuntime::new(config.vault_source.clone());
     let startup = StartupTracker::new(runtime);
-    if selected_model == SelectedModel::TermsRequired {
+    if model_setup.external().is_some() {
+        startup.set_connecting();
+    } else if selected_model == SelectedModel::TermsRequired {
         startup.set_terms_required();
     } else {
         // A selected model is not set up until it has loaded, which
@@ -1472,6 +1709,7 @@ pub async fn run_server() {
         model_setup_started: Arc::new(AtomicBool::new(false)),
         web_auth_enabled: config.web_bearer_token.is_some(),
         demo_mode: config.demo_mode,
+        demo_analytics,
         runtime_config,
         startup,
         transfer_links: Default::default(),
@@ -1612,7 +1850,9 @@ pub async fn run_server() {
     // Startup deliberately spawns no watcher of its own: audit findings
     // C01-F02/C01-F03 were detached replacement watchers accumulating from
     // exactly that, with no handle to cancel.
-    if selected_model != SelectedModel::TermsRequired {
+    if state.model_setup.external().is_some() {
+        spawn_external_model_startup(state.clone());
+    } else if selected_model != SelectedModel::TermsRequired {
         spawn_model_startup(state.clone(), selected_model);
     }
 
@@ -1804,16 +2044,30 @@ mod tests {
     fn per_vault_variables_left_in_the_environment_are_named() {
         let message = legacy_environment_warning(&[
             "VAULT_PATH".to_string(),
+            "HATCHDOOR_GIT_AUTHOR_NAME".to_string(),
             "HATCHDOOR_GIT_AUTHOR_EMAIL".to_string(),
             "HATCHDOOR_EXCLUDE".to_string(),
             "HATCHDOOR_GIT_SYNC_ENABLED".to_string(),
         ])
         .expect("stale per-Vault variables are named");
-        assert!(message.contains("HATCHDOOR_GIT_AUTHOR_EMAIL"), "{message}");
+        // The author keys still sign the commits of a Vault without its own
+        // identity, so telling the operator to remove them would be wrong.
+        assert!(!message.contains("HATCHDOOR_GIT_AUTHOR"), "{message}");
         assert!(message.contains("HATCHDOOR_EXCLUDE"), "{message}");
         assert!(message.contains("HATCHDOOR_GIT_SYNC_ENABLED"), "{message}");
         assert!(!message.contains("VAULT_PATH"), "{message}");
         assert!(message.contains("Settings"), "{message}");
+    }
+
+    #[test]
+    fn the_commit_author_variables_alone_raise_no_warning() {
+        assert_eq!(
+            legacy_environment_warning(&[
+                "HATCHDOOR_GIT_AUTHOR_NAME".to_string(),
+                "HATCHDOOR_GIT_AUTHOR_EMAIL".to_string(),
+            ]),
+            None
+        );
     }
 
     #[test]
@@ -2563,6 +2817,7 @@ mod tests {
             model_setup_started: Arc::new(AtomicBool::new(true)),
             web_auth_enabled: web_bearer_token.is_some(),
             demo_mode,
+            demo_analytics: None,
             runtime_config: crate::runtime_config::RuntimeConfig::for_tests(),
             startup: StartupTracker::ready(),
             transfer_links: Default::default(),
@@ -2650,6 +2905,7 @@ mod tests {
             model_setup_started: Arc::new(AtomicBool::new(true)),
             web_auth_enabled: web_bearer_token.is_some(),
             demo_mode: false,
+            demo_analytics: None,
             runtime_config,
             startup: StartupTracker::ready(),
             transfer_links: Default::default(),
@@ -2913,6 +3169,12 @@ mod tests {
                 .await
                 .expect("response");
             assert_eq!(response.status(), expected, "{header:?}");
+            if expected == StatusCode::UNAUTHORIZED {
+                assert_eq!(response.headers()["x-hatchdoor-auth"], "required");
+                assert_eq!(response.headers()[header::WWW_AUTHENTICATE], "Bearer");
+            } else {
+                assert!(!response.headers().contains_key("x-hatchdoor-auth"));
+            }
         }
     }
 
@@ -5368,6 +5630,148 @@ mod tests {
         assert_eq!(&body[..], b"ok");
     }
 
+    /// Both framing headers, and exactly `expected_policy` as the one CSP.
+    fn assert_framing_refused(response: &Response, uri: &str, expected_policy: &str) {
+        assert_eq!(
+            response.headers().get(header::X_FRAME_OPTIONS),
+            Some(&HeaderValue::from_static("DENY")),
+            "{uri}"
+        );
+        let policies: Vec<_> = response
+            .headers()
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .collect();
+        assert_eq!(policies.len(), 1, "{uri}: {policies:?}");
+        assert_eq!(policies[0], expected_policy, "{uri}");
+    }
+
+    /// #702: no other site may show Hatchdoor in a frame, so a hidden frame
+    /// cannot trick a click (clickjacking). Every kind of response says so:
+    /// the app's page, a note address, the API, a built asset, the health
+    /// check, the manual and MCP.
+    #[tokio::test]
+    async fn every_response_refuses_to_be_shown_in_another_sites_frame() {
+        let (app, _tmp) = app_for_tests();
+        for uri in [
+            "/",
+            "/v/00000000-0000-4000-8000-000000000000/n/home",
+            "/api/v1/vaults",
+            "/assets/index.js",
+            "/health",
+            "/docs/index.md",
+            "/llms.txt",
+            "/mcp",
+            "/nope",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            // No directive besides frame-ancestors.
+            assert_framing_refused(&response, uri, FRAME_ANCESTORS_NONE);
+        }
+    }
+
+    async fn demo_analytics_answer(state: AppState) -> Response {
+        build_router(state, None)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/demo/analytics")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response")
+    }
+
+    /// ADR-55: a demo given its Umami script names it to the app, fresh on
+    /// every page load, and the policy every response carries is unchanged.
+    #[tokio::test]
+    async fn a_counting_demo_names_its_umami_script_to_the_app() {
+        let (_app, _tmp, mut state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        state.demo_analytics = Some(crate::config::DemoAnalytics {
+            script: "https://counter.example.com/script.js".to_string(),
+            website_id: "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b".to_string(),
+        });
+        let response = demo_analytics_answer(state).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL),
+            Some(&HeaderValue::from_static("no-store"))
+        );
+        assert_framing_refused(&response, "/api/v1/demo/analytics", FRAME_ANCESTORS_NONE);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({
+                "umami": {
+                    "script": "https://counter.example.com/script.js",
+                    "website_id": "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b",
+                }
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_demo_without_a_counter_says_so() {
+        let (_app, _tmp, state) = app_for_tests_with_web_auth_and_demo_mode(None, true);
+        let response = demo_analytics_answer(state).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            json_body(response).await,
+            serde_json::json!({ "umami": null })
+        );
+    }
+
+    /// Outside demo mode the address does not exist, even with a counter
+    /// somehow on the state, and the policy is the one every response carries.
+    #[tokio::test]
+    async fn outside_demo_mode_there_is_no_analytics_address() {
+        let (_app, _tmp, mut state) = app_for_tests_with_web_auth(None);
+        state.demo_analytics = Some(crate::config::DemoAnalytics {
+            script: "https://counter.example.com/script.js".to_string(),
+            website_id: "0b6f6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b".to_string(),
+        });
+        let response = demo_analytics_answer(state).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_framing_refused(&response, "/api/v1/demo/analytics", FRAME_ANCESTORS_NONE);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        assert!(
+            !String::from_utf8_lossy(&body).contains("counter.example.com"),
+            "the address leaked outside demo mode"
+        );
+    }
+
+    /// #702: an SVG asset already carries `sandbox`, which must survive next to
+    /// the framing rule rather than be replaced by it.
+    #[tokio::test]
+    async fn a_response_with_its_own_policy_keeps_it_and_gains_frame_ancestors() {
+        let (app, tmp) = app_for_tests();
+        let root = tmp.path().join("svg-vault");
+        let vault_id =
+            create_vault_with_files(&app, "Svg", &root, &[("diagram.svg", "<svg/>")], 0).await;
+        let uri = format!("/api/v1/vaults/{vault_id}/assets/diagram.svg");
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri(&uri)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_framing_refused(&response, &uri, &format!("sandbox; {FRAME_ANCESTORS_NONE}"));
+    }
+
     #[tokio::test]
     async fn unavailable_vault_keeps_liveness_status_and_spa_available() {
         let (_app, _tmp, mut state) = app_for_tests_with_state();
@@ -6152,7 +6556,8 @@ mod tests {
             )
             .await
             .expect("response");
-        assert_eq!(with_query.status(), StatusCode::NOT_FOUND);
+        // #703: an ordinary JSON read takes the header only.
+        assert_eq!(with_query.status(), StatusCode::UNAUTHORIZED);
 
         let health = app
             .clone()
@@ -6178,6 +6583,73 @@ mod tests {
             .await
             .expect("response");
         assert_ne!(root.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// #703: the web token rides in `?access_token=` only on the routes the
+    /// browser reaches without a header (`QUERY_TOKEN_ROUTES`); everywhere else
+    /// a query-only token gets `401`, and the header works on every route.
+    #[tokio::test]
+    async fn the_query_token_works_on_the_header_less_routes_only() {
+        let (app, _tmp, _state) = app_for_tests_with_web_auth(Some(Arc::from("secret-token")));
+        let vault = "00000000-0000-4000-8000-000000000000";
+        let send = |method: &'static str, uri: String, header: bool| {
+            let app = app.clone();
+            async move {
+                let mut request = Request::builder().method(method).uri(uri);
+                if header {
+                    request = request.header("authorization", "Bearer secret-token");
+                }
+                app.oneshot(request.body(Body::empty()).expect("request"))
+                    .await
+                    .expect("response")
+                    .status()
+            }
+        };
+
+        let allowed = [
+            format!("/api/v1/vaults/{vault}/assets/diagram.png"),
+            format!("/api/v1/vaults/{vault}/notes/home/download"),
+            "/api/v1/vaults/events".to_string(),
+        ];
+        let refused = [
+            ("POST", format!("/api/v1/vaults/{vault}/notes")),
+            ("PUT", format!("/api/v1/vaults/{vault}/notes/home")),
+            ("POST", "/api/settings/web-token/reveal".to_string()),
+            ("GET", format!("/api/v1/vaults/{vault}/notes/home")),
+            ("GET", "/api/settings".to_string()),
+        ];
+
+        for uri in &allowed {
+            let status = send("GET", format!("{uri}?access_token=secret-token"), false).await;
+            assert_ne!(status, StatusCode::UNAUTHORIZED, "query token on GET {uri}");
+            // The token is still checked there.
+            let wrong = send("GET", format!("{uri}?access_token=wrong"), false).await;
+            assert_eq!(
+                wrong,
+                StatusCode::UNAUTHORIZED,
+                "wrong query token on GET {uri}"
+            );
+        }
+        for (method, uri) in &refused {
+            let status = send(method, format!("{uri}?access_token=secret-token"), false).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "query token on {method} {uri}"
+            );
+        }
+        for (method, uri) in allowed
+            .iter()
+            .map(|uri| ("GET", uri.clone()))
+            .chain(refused.iter().cloned())
+        {
+            let status = send(method, uri.clone(), true).await;
+            assert_ne!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "header token on {method} {uri}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -6460,6 +6932,10 @@ mod tests {
         assert_eq!(payload["vault_id"], vault_id);
         assert_eq!(payload["enabled"], true);
         assert_eq!(
+            payload.get("atomic_swap_warning_index"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
             payload["atomic_compare_and_swap"], true,
             "an ordinary filesystem commits a save in one step (#345)"
         );
@@ -6511,15 +6987,12 @@ mod tests {
             "the Vault is still writable, just not atomically"
         );
         assert_eq!(payload["atomic_compare_and_swap"], false);
+        assert_eq!(payload["atomic_swap_warning_index"], 1);
         assert!(
-            payload["warnings"]
-                .as_array()
-                .expect("warnings")
-                .iter()
-                .any(|warning| warning
-                    .as_str()
-                    .unwrap_or("")
-                    .contains("cannot swap two files in one step"))
+            payload["warnings"][1]
+                .as_str()
+                .unwrap_or("")
+                .contains("cannot swap two files in one step")
         );
     }
 
@@ -6613,6 +7086,10 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let payload = json_body(response).await;
         assert_eq!(payload["enabled"], false);
+        assert_eq!(
+            payload.get("atomic_swap_warning_index"),
+            Some(&serde_json::Value::Null)
+        );
         assert_ne!(
             payload["atomic_compare_and_swap"], false,
             "a read-only Vault has its own reason to report and must never be \
@@ -7287,6 +7764,91 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(delete.status(), StatusCode::OK);
+    }
+
+    fn undo_delete_request(vault_id: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .uri(format!("/api/v1/vaults/{vault_id}/undo-delete"))
+            .method("POST")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request")
+    }
+
+    #[tokio::test]
+    async fn vault_scoped_undo_delete_restores_a_deleted_note_and_says_when_it_cannot() {
+        let (app, tmp, _state) = app_for_tests_with_web_auth(None);
+        let vault_path = tmp.path().join("undo");
+        let vault_id = create_vault_with_files(
+            &app,
+            "Undo",
+            &vault_path,
+            &[("Notes/Plan.md", "# Plan\n"), ("Home.md", "[[Plan]]\n")],
+            0,
+        )
+        .await;
+        let delete = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/vaults/{vault_id}/notes/plan"))
+                    .method("DELETE")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::json!({
+                            "expected_content_hash": crate::cache::parse::content_hash("# Plan\n"),
+                        })
+                        .to_string(),
+                    ))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(delete.status(), StatusCode::OK);
+        let deleted = json_body(delete).await;
+        assert_eq!(deleted["rewritten_notes"], 0);
+        assert_eq!(deleted["trashed_path"], ".hatchdoor-trash/Notes/Plan");
+        let trashed = serde_json::json!({"trashed_path": deleted["trashed_path"]});
+
+        let undo = app
+            .clone()
+            .oneshot(undo_delete_request(&vault_id, trashed.clone()))
+            .await
+            .expect("response");
+        assert_eq!(undo.status(), StatusCode::OK);
+        let undone = json_body(undo).await;
+        assert_eq!(undone["ok"], true);
+        assert_eq!(undone["slug"], "plan");
+        assert_eq!(undone["relative_path"], "Notes/Plan");
+        assert_eq!(undone["trashed_path"], serde_json::Value::Null);
+        assert_eq!(
+            std::fs::read_to_string(vault_path.join("Notes/Plan.md")).expect("restored"),
+            "# Plan\n"
+        );
+
+        let again = app
+            .clone()
+            .oneshot(undo_delete_request(&vault_id, trashed))
+            .await
+            .expect("response");
+        assert_eq!(again.status(), StatusCode::CONFLICT);
+        let refused = json_body(again).await;
+        assert_eq!(refused["code"], "undo_unavailable");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("'.hatchdoor-trash/Notes/Plan.md'")),
+            "{refused}"
+        );
+
+        let misspelt = app
+            .oneshot(undo_delete_request(
+                &vault_id,
+                serde_json::json!({"path": "Notes/Plan"}),
+            ))
+            .await
+            .expect("response");
+        assert_eq!(misspelt.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     // -----------------------------------------------------------------
@@ -7984,6 +8546,12 @@ mod tests {
             stats_body["data"][0]["note_count"], 1,
             "a demoted Note is not counted on a demo"
         );
+        let recent = get(format!("/api/v1/vaults/{vault_id}/recent")).await;
+        assert_eq!(
+            json_body(recent).await["total"],
+            1,
+            "nor does the recent list's total give it away (#850)"
+        );
     }
 
     #[tokio::test]
@@ -8121,7 +8689,8 @@ mod tests {
         for directory in ["sources", "private"] {
             std::fs::create_dir_all(vault_root.join(directory)).expect("create asset directory");
         }
-        let hidden_only = "# Home\n\n![[sources/hidden.png]]\n![](private/excluded.png)\n";
+        let hidden_only = "# Home\n\n![[sources/hidden.png]]\n![](private/excluded.png)\n\
+                           ![[hidden.png]]\n![](/sources/hidden.png)\n![[excluded.png]]\n";
         std::fs::write(vault_root.join("Home.md"), hidden_only).expect("write hidden-only note");
         std::fs::write(
             vault_root.join("Mixed.md"),
@@ -8424,6 +8993,16 @@ mod tests {
             let body = json_body(response).await;
             assert_eq!(body["code"], "demo_read_only", "token={token:?}");
         }
+        let undo = app
+            .clone()
+            .oneshot(undo_delete_request(
+                &vault_id.to_string(),
+                serde_json::json!({"trashed_path": ".hatchdoor-trash/Home"}),
+            ))
+            .await
+            .expect("response");
+        assert_eq!(undo.status(), StatusCode::FORBIDDEN);
+        assert_eq!(json_body(undo).await["code"], "demo_read_only");
 
         // The Vault-control collection mutation (unrelated to any one Vault)
         // must refuse the same way.
@@ -10195,6 +10774,85 @@ mod tests {
         assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
     }
 
+    /// Home grows its list by asking again for a longer one (#850), so a
+    /// longer answer has to open with the shorter one and reach every Note.
+    #[tokio::test]
+    async fn vault_scope_recent_serves_every_note_and_counts_the_vaults_that_answered() {
+        let (app, tmp, state) = app_for_tests_with_web_auth(None);
+        let mut roots = Vec::new();
+        for (revision, (name, count)) in [("First", 30), ("Second", 10), ("Silent", 4)]
+            .into_iter()
+            .enumerate()
+        {
+            let root = tmp.path().join(name);
+            let names: Vec<String> = (0..count).map(|n| format!("Note {n:02}.md")).collect();
+            let files: Vec<(&str, &str)> = names.iter().map(|file| (file.as_str(), "x")).collect();
+            let id = create_vault_with_files(&app, name, &root, &files, revision as u64).await;
+            // Every Note shares one modification time, so the order rests on
+            // the Vault and the slug alone.
+            for file in &names {
+                std::fs::File::open(root.join(file))
+                    .and_then(|file| {
+                        file.set_modified(
+                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+                        )
+                    })
+                    .expect("set modification time");
+            }
+            roots.push((id, root));
+        }
+        // The third Vault is never indexed, so it does not answer.
+        for (id, root) in &roots[..2] {
+            publish_vault_snapshot(&state, id, root);
+        }
+
+        let recent = async |scope: &str, query: &str| {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/v1/vaults/{scope}/recent{query}"))
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK);
+            json_body(response).await
+        };
+        let rows = |body: &serde_json::Value| -> Vec<(String, String)> {
+            body["data"]
+                .as_array()
+                .expect("rows")
+                .iter()
+                .map(|note| {
+                    (
+                        note["vault_id"].as_str().expect("vault_id").to_string(),
+                        note["slug"].as_str().expect("slug").to_string(),
+                    )
+                })
+                .collect()
+        };
+
+        let default = recent("all", "").await;
+        assert_eq!(rows(&default).len(), 5);
+        assert_eq!(default["total"], 40);
+        assert_eq!(default["partial"], true);
+        assert_eq!(rows(&recent("all", "?limit=0").await).len(), 1);
+
+        let whole = rows(&recent("all", "?limit=1000").await);
+        let distinct: std::collections::BTreeSet<_> = whole.iter().cloned().collect();
+        assert_eq!((whole.len(), distinct.len()), (40, 40));
+        for limit in [6, 31, 40] {
+            let step = rows(&recent("all", &format!("?limit={limit}")).await);
+            assert_eq!(step, whole[..limit]);
+        }
+
+        let second = recent(&roots[1].0, "?limit=3").await;
+        assert_eq!(rows(&second).len(), 3);
+        assert_eq!(second["total"], 10);
+    }
+
     #[tokio::test]
     async fn vault_scope_recent_and_search_flatten_across_vaults_and_honour_one_scope() {
         let (app, tmp, _state) = app_for_tests_with_web_auth(None);
@@ -11544,5 +12202,195 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(store.section::<serde_json::Value>("usage_report").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_later_start_reuses_the_stored_dimension_without_the_server() {
+        let model = ExternalSearchModel::new(
+            &crate::embed::external::fake_server::closed_address(),
+            "m",
+            None,
+            "",
+            "",
+        );
+        let sqlite = Arc::new(SqliteCache::in_memory(768).expect("cache"));
+        sqlite
+            .set_metadata("embedder_id", &model.identity(1024))
+            .expect("stamp");
+
+        let embedder = tokio::time::timeout(
+            Duration::from_secs(5),
+            connect_external_search_model(
+                sqlite,
+                model.clone(),
+                StartupTracker::terms_required(),
+                Duration::from_secs(60),
+                Duration::from_secs(2),
+                crate::app_state::ShutdownSignal::default(),
+            ),
+        )
+        .await
+        .expect("no wait for the server")
+        .expect("embedder");
+
+        assert_eq!(embedder.embedding_dim(), 1024);
+        assert_eq!(embedder.identity(), model.identity(1024));
+    }
+
+    #[tokio::test]
+    async fn a_later_start_takes_the_new_dimension_a_server_answers_with() {
+        let server = crate::embed::external::fake_server::FakeServer::answering(vec![1.0; 3]);
+        let model = ExternalSearchModel::new(&server.url, "m", None, "", "");
+        let sqlite = Arc::new(SqliteCache::in_memory(768).expect("cache"));
+        sqlite
+            .set_metadata("embedder_id", &model.identity(2))
+            .expect("stamp");
+
+        let embedder = connect_external_search_model(
+            sqlite,
+            model.clone(),
+            StartupTracker::terms_required(),
+            Duration::from_secs(60),
+            Duration::from_secs(5),
+            crate::app_state::ShutdownSignal::default(),
+        )
+        .await
+        .expect("embedder");
+
+        assert_eq!(embedder.embedding_dim(), 3);
+        assert_ne!(
+            embedder.identity(),
+            model.identity(2),
+            "the index is rebuilt"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_start_waits_at_the_setup_screen_while_the_server_is_down() {
+        let url = crate::embed::external::fake_server::closed_address();
+        let model = ExternalSearchModel::new(&url, "m", Some("sk-hidden"), "", "");
+        let sqlite = Arc::new(SqliteCache::in_memory(768).expect("cache"));
+        // Another model's index does not give this one a dimension.
+        sqlite
+            .set_metadata(
+                "embedder_id",
+                "NomicEmbedTextV15-768-max1024-fastembed-v5-ctx1",
+            )
+            .expect("stamp");
+        let tracker = StartupTracker::terms_required();
+        tracker.set_connecting();
+        let shutdown = crate::app_state::ShutdownSignal::default();
+        let task = tokio::spawn(connect_external_search_model(
+            sqlite,
+            model,
+            tracker.clone(),
+            Duration::from_millis(50),
+            Duration::from_secs(5),
+            shutdown.clone(),
+        ));
+
+        let mut reason = None;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            reason = tracker.connect_failure();
+            if reason.is_some() {
+                break;
+            }
+        }
+        let reason = reason.expect("get_model_setup_status can say why it waits");
+        assert!(
+            reason.contains(&format!("Can't reach the search model at {url}")),
+            "{reason}"
+        );
+        assert!(!reason.contains("sk-hidden"), "{reason}");
+        let status = tracker.status();
+        assert_eq!(status.step, Some("connect"));
+        assert_eq!(
+            status.message.as_deref(),
+            Some(crate::startup::EXTERNAL_MODEL_WAITING)
+        );
+        assert!(!task.is_finished(), "it keeps trying");
+
+        shutdown.trigger();
+        let ended = tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("shutdown ends the wait")
+            .expect("join");
+        assert!(ended.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_first_start_connects_once_the_server_answers() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let server = crate::embed::external::fake_server::FakeServer::start(Box::new(move |_| {
+            if counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 {
+                (503, "loading".to_string())
+            } else {
+                (
+                    200,
+                    r#"{"data":[{"index":0,"embedding":[1.0,2.0,3.0]}]}"#.to_string(),
+                )
+            }
+        }));
+        let model = ExternalSearchModel::new(&server.url, "m", None, "", "");
+
+        let embedder = tokio::time::timeout(
+            Duration::from_secs(10),
+            connect_external_search_model(
+                Arc::new(SqliteCache::in_memory(768).expect("cache")),
+                model,
+                StartupTracker::terms_required(),
+                Duration::from_millis(20),
+                Duration::from_secs(5),
+                crate::app_state::ShutdownSignal::default(),
+            ),
+        )
+        .await
+        .expect("connects")
+        .expect("embedder");
+
+        assert_eq!(embedder.embedding_dim(), 3);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    /// The external search model comes from the environment for the life of
+    /// the process (ADR-56): neither a Gemma choice nor a retry replaces it,
+    /// even once startup has settled and released the setup claim.
+    #[tokio::test]
+    async fn no_model_choice_replaces_an_external_search_model() {
+        let (_app, tmp, mut state) = app_for_tests_with_state();
+        state.model_setup =
+            Arc::new(
+                ModelSetup::new(tmp.path().join("models")).with_external(Some(
+                    ExternalSearchModel::new("http://gpu:8000/v1", "m", None, "", ""),
+                )),
+            );
+        state
+            .model_setup
+            .decline_gemma()
+            .expect("an earlier Nomic choice");
+        state.model_setup_started.store(false, Ordering::Release);
+        let app = build_router(state.clone(), None);
+        for path in [
+            "/api/model/accept-gemma",
+            "/api/model/decline-gemma",
+            "/api/model/retry",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .method("POST")
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{path}");
+        }
+        assert!(!spawn_model_startup(state.clone(), SelectedModel::Nomic));
+        assert!(!state.model_setup_started.load(Ordering::Acquire));
     }
 }

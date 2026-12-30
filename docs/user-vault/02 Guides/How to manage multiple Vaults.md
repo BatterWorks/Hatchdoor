@@ -24,6 +24,8 @@ Two Vaults cannot share notes, so a folder that is already a Vault, sits inside 
 
 **Settings** lists every Vault, running or paused. The rest of the app (the sidebar, search, the graph) shows only running Vaults. A paused Vault disappears from browsing and search but keeps its entry, its files and its history. If a Vault you know exists is missing from the sidebar, check in Settings whether it is paused before assuming something is wrong.
 
+Select a Vault in that list to open its own page, where you change its name, ignored files, archive folder, commit identity and Git settings. **Save Vault** can be pressed once a field differs from what is saved. If you leave the page with unsaved changes, Hatchdoor asks whether to save them, leave without saving or stay. It asks when you open another section of Settings or another Vault too. It does not ask when you reload or close the tab, and those changes are then lost.
+
 ## Pause and resume a Vault
 
 Open the Vault from the list in Settings and use **Pause Vault** or **Resume Vault** on its page. Pausing:
@@ -53,7 +55,7 @@ An agent manages Vaults with MCP tools, and needs **Let assistants change notes*
 3. If the registry_revision is out of date, the call is refused rather than racing another change. Re-read list_vaults and retry.
 ```
 
-Creating a Vault works the same way, with `create_vault`. [[How to deploy Hatchdoor with an agent]] shows an agent setting up Hatchdoor and its first Vault from scratch.
+Creating a Vault works the same way, with `create_vault`. [[How to deploy Hatchdoor with an agent]] shows an agent setting up Hatchdoor and its first Vault from scratch. An agent can add or move a Vault only to a folder inside the shared folder (`VAULT_PATH`, `/data/vault` in the stock install). A folder anywhere else is refused with `vault_path_outside_mount`: add that one from **Settings** yourself, and the agent can manage it from then on.
 
 > [!tip]
 > `list_vaults` always works, with or without write access, so an agent can look at every Vault, its status and what it allows before deciding anything needs to change. Every tool that changes a Vault or asks it to do something needs write access: `create_vault`, `edit_vault`, `enable_vault`, `disable_vault`, `disconnect_vault`, `sync_vault`, `retry_vault`, `refresh_vault` and `publish_recovery_branch`.

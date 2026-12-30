@@ -1,6 +1,6 @@
 import { createContext, useEffect, useRef, useState } from "react";
 
-import { apiFetch } from "../../api/api";
+import { readJson } from "../../api/apiError";
 import type { VaultId, VaultReadProjection } from "../../types";
 
 // Saved queries (#275, ADR-21): a note's fenced `base` blocks, evaluated by the
@@ -236,17 +236,9 @@ export function useSavedQueries(
       );
       const done = (async () => {
         try {
-          const response = await apiFetch(`${notePath}/saved-queries`);
-          if (!response.ok) {
-            const body = (await response.json().catch(() => null)) as {
-              message?: string;
-            } | null;
-            throw new Error(
-              body?.message ?? `Saved queries failed (${response.status})`,
-            );
-          }
-          const json =
-            (await response.json()) as VaultReadProjection<SavedQueriesResponse>;
+          const json = await readJson<
+            VaultReadProjection<SavedQueriesResponse>
+          >(`${notePath}/saved-queries`, "Saved queries failed");
           const loaded = loadedRef.current;
           if (
             currentKeyRef.current !== key ||
@@ -351,16 +343,16 @@ export function matchResult(
   return results.find((candidate) => savedQueryKey(candidate.source) === key);
 }
 
-/** The link text for a row: the file's name without its `.md`, the way a note
- * is named everywhere else in the app, or the title when the link sits on a
- * cell that is empty. */
+/** The link text for a row: the file's name without its `.md`, in any case
+ * (#675), the way a note is named everywhere else in the app, or the title
+ * when the link sits on a cell that is empty. */
 export function linkText(
   columnId: string,
   cell: unknown,
   title: string,
 ): string {
   const text = formatCell(cell);
-  if (columnId === "file.name" && text.endsWith(".md")) {
+  if (columnId === "file.name" && /.\.md$/i.test(text)) {
     return text.slice(0, -".md".length);
   }
   return text || title;

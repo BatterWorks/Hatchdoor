@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { revealHeadingRow } from "./dom";
 import { Link } from "react-router-dom";
 
 import { normalizeTags, type FrontmatterValue } from "../../lib/markdown";
@@ -21,6 +28,7 @@ export function NoteProperties({
   onToggleCollapsed,
   onTagSelect,
   onChange,
+  openFieldRef,
   actions,
 }: {
   properties: Record<string, FrontmatterValue>;
@@ -34,15 +42,21 @@ export function NoteProperties({
   collapsed: boolean;
   onToggleCollapsed: () => void;
   onTagSelect: (tag: string) => void;
-  onChange?: (next: string) => void;
+  /** `fieldOpen`: the value is handed over because the page may be closing,
+   * and the reader has not left the field. */
+  onChange?: (next: string, fieldOpen: boolean) => void;
+  /** Set while a property's field is open, to a function that hands over what
+   * is typed in it. The page calls it when it may be closing. */
+  openFieldRef?: RefObject<(() => void) | null>;
   /** The page's own controls (save state, Edit), shown at the end of this
    * section's heading line. */
   actions?: ReactNode;
 }) {
   const [editingKey, setEditingKey] = useState<string | null>(null);
 
-  const commitProperty = (key: string, value: string) => {
-    setEditingKey(null);
+  // A value handed over is in `content` already but may not have been sent.
+  const handedOverRef = useRef(false);
+  const writeProperty = (key: string, value: string, fieldOpen: boolean) => {
     if (!content || !onChange) {
       return;
     }
@@ -65,7 +79,14 @@ export function NoteProperties({
       content.startsWith("\uFEFF"),
     );
     const ending = detectLineEnding(content);
-    onChange(ending === "\n" ? rebuilt : rebuilt.split("\n").join("\r\n"));
+    const nextContent =
+      ending === "\n" ? rebuilt : rebuilt.split("\n").join("\r\n");
+    // Opening a value and leaving it is not an edit: writing it anyway would
+    // save, and commit, a note nobody changed (#817).
+    if (nextContent !== content || (handedOverRef.current && !fieldOpen)) {
+      handedOverRef.current = fieldOpen;
+      onChange(nextContent, fieldOpen);
+    }
   };
 
   const canEdit = editable && !!content && !!onChange;
@@ -139,7 +160,12 @@ export function NoteProperties({
                     Array.isArray(value) ? value.join(", ") : String(value)
                   }
                   propertyName={key}
-                  onCommit={(next) => commitProperty(key, next)}
+                  onCommit={(next) => {
+                    setEditingKey(null);
+                    writeProperty(key, next, false);
+                  }}
+                  openFieldRef={openFieldRef}
+                  onHandOver={(next) => writeProperty(key, next, true)}
                 />
               ) : (
                 <span
@@ -169,23 +195,72 @@ export function NoteProperties({
 /**
  * Frontmatter values edit in place for the same reason blocks do: changing a
  * tag should not require dropping the whole note into source mode.
+ *
+ * The typed value lives here alone, so it is handed over whenever this field
+ * can go away without the reader leaving it (#974): React reports no blur for
+ * a field it removes, as it does on Back, and none comes when the tab closes.
  */
 function PropertyInput({
   initialValue,
   propertyName,
   onCommit,
+  onHandOver,
+  openFieldRef,
 }: {
   initialValue: string;
   propertyName: string;
+  /** The reader is done with the field. */
   onCommit: (value: string) => void;
+  /** The page may be closing with the field still open. */
+  onHandOver: (value: string) => void;
+  openFieldRef?: RefObject<(() => void) | null>;
 }) {
   const [value, setValue] = useState(initialValue);
   const ref = useRef<HTMLInputElement | null>(null);
+  // The last value the page was given, and whether only in passing.
+  const givenRef = useRef(initialValue);
+  const inPassingRef = useRef(false);
+  const latestRef = useRef({ value, onCommit, onHandOver });
+  latestRef.current = { value, onCommit, onHandOver };
+  const commit = () => {
+    givenRef.current = value;
+    inPassingRef.current = false;
+    onCommit(value);
+  };
 
   useLayoutEffect(() => {
     ref.current?.focus();
     ref.current?.select();
   }, []);
+
+  // A layout effect, so that it runs in the commit that removes the field,
+  // while the page still saves for the note being left.
+  useLayoutEffect(
+    () => () => {
+      const { value, onCommit } = latestRef.current;
+      if (value !== givenRef.current || inPassingRef.current) {
+        onCommit(value);
+      }
+    },
+    [],
+  );
+
+  useLayoutEffect(() => {
+    if (!openFieldRef) {
+      return;
+    }
+    openFieldRef.current = () => {
+      const { value, onHandOver } = latestRef.current;
+      if (value !== givenRef.current) {
+        givenRef.current = value;
+        inPassingRef.current = true;
+        onHandOver(value);
+      }
+    };
+    return () => {
+      openFieldRef.current = null;
+    };
+  }, [openFieldRef]);
 
   return (
     <input
@@ -194,14 +269,14 @@ function PropertyInput({
       aria-label={`Editing ${propertyName}`}
       value={value}
       onChange={(event) => setValue(event.target.value)}
-      onBlur={() => onCommit(value)}
+      onBlur={commit}
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing) {
           return;
         }
         if (event.key === "Enter" || event.key === "Escape") {
           event.preventDefault();
-          onCommit(value);
+          commit();
         }
       }}
     />
@@ -247,10 +322,14 @@ export function SearchHitNavigator({
   totalHits,
   activeHit,
   onSelect,
+  onClose,
 }: {
   totalHits: number;
   activeHit: number;
   onSelect: (index: number) => void;
+  /** Stops marking the matches. The bar and its marks used to stay for as
+   * long as the note was open (#844). */
+  onClose?: () => void;
 }) {
   if (totalHits <= 0) {
     return null;
@@ -286,6 +365,15 @@ export function SearchHitNavigator({
         <UiButton className="close-note" onClick={next} disabled={!canNavigate}>
           Next
         </UiButton>
+        {onClose ? (
+          <UiButton
+            className="close-note"
+            onClick={onClose}
+            aria-label="Stop showing the search matches"
+          >
+            Done
+          </UiButton>
+        ) : null}
       </div>
     </div>
   );
@@ -362,9 +450,11 @@ function NoteLinksList({
 
 export function NoteTocDesktop({
   headings,
+  current,
   onJump,
 }: {
   headings: NoteHeading[];
+  current?: number;
   onJump: (id: string) => void;
 }) {
   if (headings.length === 0) {
@@ -376,10 +466,16 @@ export function NoteTocDesktop({
       <p className="note-toc-title">On this page</p>
       <ul>
         {headings.map((heading) => (
-          <li key={heading.id}>
+          <li key={heading.sourceLine}>
             <button
               type="button"
               className="note-toc-link"
+              ref={
+                current === heading.sourceLine ? revealHeadingRow : undefined
+              }
+              aria-current={
+                current === heading.sourceLine ? "location" : undefined
+              }
               data-level={heading.level}
               onClick={() => onJump(heading.id)}
             >
@@ -394,9 +490,11 @@ export function NoteTocDesktop({
 
 export function NoteTocMobile({
   headings,
+  current,
   onJump,
 }: {
   headings: NoteHeading[];
+  current?: number;
   onJump: (id: string) => void;
 }) {
   const detailsRef = useRef<HTMLDetailsElement>(null);
@@ -418,10 +516,13 @@ export function NoteTocMobile({
       </summary>
       <ul>
         {headings.map((heading) => (
-          <li key={`mobile-${heading.id}`}>
+          <li key={heading.sourceLine}>
             <button
               type="button"
               className="note-toc-link"
+              aria-current={
+                current === heading.sourceLine ? "location" : undefined
+              }
               data-level={heading.level}
               onClick={() => jumpFromMobileToc(heading.id)}
             >

@@ -1,5 +1,5 @@
 import { apiFetch, withAccessToken } from "../api/api";
-import { readErrorMessage } from "../api/apiError";
+import { ReadFailure, readJson, SERVER_UNREACHABLE } from "../api/apiError";
 import type {
   VaultDiscoveryResponse,
   VaultId,
@@ -199,18 +199,19 @@ async function loadNoteCounts(forGeneration: number): Promise<void> {
 /** The one `GET /api/v1/vaults` read in the app. Throws the server's own
  * message on a refusal, so each caller decides what to do with it. */
 async function readDiscovery(): Promise<VaultDiscoveryResponse> {
-  let res: Response;
   try {
-    res = await apiFetch("/api/v1/vaults");
-  } catch {
-    // Offline, a server mid-restart, or a timed-out request: the browser's
-    // own wording ("Failed to fetch", "Load failed") names none of them.
-    throw new Error("Could not reach the Hatchdoor server.");
+    return await readJson<VaultDiscoveryResponse>(
+      "/api/v1/vaults",
+      "Failed loading Vaults",
+    );
+  } catch (error) {
+    // The bare sentence, without what a whole page adds to it: each caller
+    // says in its own words what the missing list means.
+    if (error instanceof ReadFailure && error.serverAway) {
+      throw new Error(SERVER_UNREACHABLE, { cause: error });
+    }
+    throw error;
   }
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, "Failed loading Vaults"));
-  }
-  return (await res.json()) as VaultDiscoveryResponse;
 }
 
 async function loadCollection(forGeneration: number): Promise<void> {
@@ -292,6 +293,34 @@ export async function refreshVaultCollection(): Promise<void> {
   if (forGeneration === generation) {
     publish({ loading: false });
   }
+}
+
+/**
+ * Have the server look at `vault`'s folder now, then reload the collection
+ * with what it found (#867). Left alone it looks once a minute, so a read sent
+ * right after a folder is put back would still be refused.
+ *
+ * `/refresh` looks before it answers. A folder Hatchdoor downloads itself is
+ * only ever looked at by a sync, so that one gets `/retry`, which queues it:
+ * its result arrives later, as a revision. One already on its way is left to
+ * finish. Nothing is sent on a demo, which refuses both.
+ */
+export async function recheckVault(vault: VaultSummary): Promise<void> {
+  if (state.demoMode) {
+    return;
+  }
+  const managed = vault.source?.type === "managed_git";
+  if (!managed || vault.git !== "pending") {
+    try {
+      await apiFetch(
+        `/api/v1/vaults/${encodeURIComponent(vault.vault_id)}/${managed ? "retry" : "refresh"}`,
+        { method: "POST" },
+      );
+    } catch {
+      // The read that follows meets the same silence, and says so.
+    }
+  }
+  await refreshVaultCollection();
 }
 
 /**

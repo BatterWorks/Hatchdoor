@@ -6,10 +6,15 @@ import {
   createDraftKey,
   discardHeldDraft,
   listHeldDrafts,
+  dropMovedCopy,
+  guardDraft,
   loadNoteDraft,
+  newDraftWriter,
   noteDraftKey,
+  onDraftHeld,
   pruneNoteDrafts,
   saveNoteDraft,
+  type DraftWriter,
 } from "./writeDrafts";
 
 afterEach(() => {
@@ -427,5 +432,167 @@ describe("collectLegacyHeldDrafts migrates completely (#330)", () => {
         window.localStorage.getItem(`hatchdoor:draft:note:${slug}`),
       ).toBeNull();
     }
+  });
+});
+
+describe("two tabs with a draft of the same note (#1006)", () => {
+  const here = newDraftWriter();
+  const there: DraftWriter = { tab: "another tab", visit: 1 };
+  let clock = 0;
+  const draft = (content: string, writer?: DraftWriter, base = "h0") => ({
+    vaultId: "v",
+    relativePath: "Plan",
+    content,
+    baseContentHash: base,
+    savedAt: (clock += 1),
+    writer,
+  });
+  const held = () => listHeldDrafts().map((entry) => entry.content);
+  const kept = () => loadNoteDraft("v", "Plan")?.content;
+
+  it("moves another tab's draft to Settings before taking its place", () => {
+    const onHeld = vi.fn();
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    saveNoteDraft("v", "Plan", draft("Mine.", here), { onHeld });
+    expect(kept()).toBe("Mine.");
+    expect(held()).toEqual(["Theirs."]);
+    expect(onHeld).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["h0", "h1"])(
+    "keeps one copy of each while both type, theirs based on %s",
+    (theirBase) => {
+      for (const n of [1, 2, 3]) {
+        saveNoteDraft("v", "Plan", draft(`Theirs ${n}.`, there, theirBase));
+        saveNoteDraft("v", "Plan", draft(`Mine ${n}.`, here));
+      }
+      expect(kept()).toBe("Mine 3.");
+      expect(held()).toEqual(["Theirs 3."]);
+      saveNoteDraft("v", "Plan", draft("Theirs 4.", there, theirBase));
+      expect(kept()).toBe("Theirs 4.");
+      expect(held()).toEqual(["Mine 3."]);
+    },
+  );
+
+  it("moves nothing for a tab that types alone, over several visits", () => {
+    saveNoteDraft("v", "Plan", draft("One.", here));
+    saveNoteDraft("v", "Plan", draft("Two.", here));
+    saveNoteDraft("v", "Plan", draft("Three.", newDraftWriter()));
+    expect(held()).toEqual([]);
+  });
+
+  it("moves nothing when typing on in a draft it brought back", () => {
+    const left = draft("Left by a closed tab.", there);
+    saveNoteDraft("v", "Plan", left);
+    saveNoteDraft("v", "Plan", draft("Typed on.", here), { own: left });
+    expect(kept()).toBe("Typed on.");
+    expect(held()).toEqual([]);
+  });
+
+  it("keeps theirs in place when the browser stores no second copy", () => {
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    const setItem = Storage.prototype.setItem;
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key.startsWith("hatchdoor:heldDraft:")) throw new Error("full");
+        setItem.call(this, key, value);
+      });
+    expect(saveNoteDraft("v", "Plan", draft("Mine.", here))).toBe(false);
+    full.mockRestore();
+    expect(kept()).toBe("Theirs.");
+  });
+
+  it("drops a moved copy once its text is saved, and no other", () => {
+    saveNoteDraft("v", "Plan", draft("Mine.", here));
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    dropMovedCopy("v", "Plan", here, "Other text.");
+    dropMovedCopy("v", "Plan", there);
+    expect(held()).toEqual(["Mine."]);
+    dropMovedCopy("v", "Plan", here, "Mine.");
+    expect(held()).toEqual([]);
+  });
+
+  it("says whether a draft it removes was saved", () => {
+    const told: unknown[] = [];
+    const setItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (value.includes('"saved":')) told.push(JSON.parse(value));
+      setItem.call(this, key, value);
+    });
+    try {
+      saveNoteDraft("v", "Plan", draft("Mine.", here));
+      clearNoteDraft("v", "Plan", "Mine.", here);
+      saveNoteDraft("v", "Plan", draft("Mine.", here));
+      saveNoteDraft("v", "Plan", draft("Theirs.", there));
+      dropMovedCopy("v", "Plan", here, "Mine.", false);
+      clearNoteDraft("v", "Plan");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(told).toEqual([
+      { content: "Mine.", saved: true },
+      { content: "Mine.", saved: false },
+      { content: "Theirs.", saved: false },
+    ]);
+    expect(kept()).toBeUndefined();
+    expect(held()).toEqual([]);
+  });
+
+  it("puts back an emptied note's draft beside other empty ones", () => {
+    window.localStorage.setItem(
+      "hatchdoor:heldDraft:create",
+      JSON.stringify({
+        id: "create",
+        kind: "create",
+        folder: "",
+        name: "New",
+        content: "",
+        savedAt: 1,
+      }),
+    );
+    const mine = draft("", here);
+    const stop = guardDraft(
+      here,
+      () => mine,
+      () => {},
+    );
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: noteDraftKey("v", "Plan"),
+        oldValue: JSON.stringify(mine),
+        newValue: null,
+      }),
+    );
+    stop();
+    expect(loadNoteDraft("v", "Plan")).toEqual(mine);
+  });
+
+  it("gives a newer moved copy an id of its own", () => {
+    saveNoteDraft("v", "Plan", draft("Theirs.", there));
+    saveNoteDraft("v", "Plan", draft("Mine.", here));
+    const [shown] = listHeldDrafts();
+    saveNoteDraft("v", "Plan", draft("Theirs, and on.", there));
+    saveNoteDraft("v", "Plan", draft("Mine, and on.", here));
+    // Settings discards the row it still shows.
+    discardHeldDraft(shown.id);
+    expect(held()).toEqual(["Theirs, and on."]);
+  });
+
+  it("hears of a copy another tab moved or took back", () => {
+    const heard = vi.fn();
+    const stop = onDraftHeld(heard);
+    const fire = (key: string | null) =>
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    fire("hatchdoor:heldDraft:x");
+    fire("something else");
+    expect(heard).toHaveBeenCalledTimes(1);
+    stop();
+    fire("hatchdoor:heldDraft:x");
+    expect(heard).toHaveBeenCalledTimes(1);
   });
 });

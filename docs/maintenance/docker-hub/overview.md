@@ -14,8 +14,11 @@ The runtime image is **distroless and rootless**. It is built on `gcr.io/distrol
 
 ## Tags
 
-- `latest` and `<version>`: images for Docker
-- `podman-latest` and `podman-<version>`: images for Podman
+- `latest` and `<version>`: the image, for Docker and Podman alike
+- `podman-latest` and `podman-<version>`: old names that stopped at 2.11.0 and get no new versions. If your `image:` line still names one, change it to `latest` or `<version>`.
+- `nightly` and `nightly-YYYYMMDD-<shortsha>`: development builds, see below
+
+`nightly` is the newest development build that has run healthy on the maintainer's own instance, for amd64 and arm64. Each published build also has a dated tag, which never changes and is kept for 14 days, longer while `nightly` still points to it. A nightly may break, can carry unfinished features, and reports itself as `2.x.y (dev <sha>)` in its startup log. Before switching, stop Hatchdoor and back up `data/state` and `data/cache/settings.json`: an older release may be unable to read what a nightly stored. [Try the nightly build](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0bcb3def/n/install-hatchdoor-with-docker-compose#optional-try-the-nightly-build) explains the backup, how to go back to a release, and where to report a problem.
 
 ## Quick start
 
@@ -79,7 +82,7 @@ The first start stops on purpose. Hatchdoor refuses to run without a web token, 
 
 Open `http://localhost:42824`, enter the token, and pick a search model. A fresh install has no Vaults: the setup checklist that opens next walks you through adding your notes folder and connecting your agent.
 
-With Podman, use `podman compose` and the `podman-latest` image, and with rootless Podman replace the `sudo chown` line with `podman unshare chown -R 65532:65532 data models`.
+With Podman, use `podman compose` and the same image, and with rootless Podman replace the `sudo chown` line with `podman unshare chown -R 65532:65532 data models`.
 
 The [GitHub README](https://github.com/BatterWorks/Hatchdoor#readme) covers MCP client setup, configuration and every environment variable.
 

@@ -202,6 +202,13 @@ fn add_local_vault(
         .expect("add local Vault")
 }
 
+fn ready_registry(registry: &VaultRegistryStore) -> VaultRegistrySnapshot {
+    match registry.load().expect("load registry") {
+        crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
+        crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+    }
+}
+
 fn vault_id_named(snapshot: &VaultRegistrySnapshot, name: &str) -> VaultId {
     snapshot
         .definitions()
@@ -3216,6 +3223,14 @@ fn the_filesystem_report_speaks_only_for_a_directory_that_cannot_compare_and_swa
         report_compare_and_swap_support(vault_id, hostile.path()),
         "a filesystem that rejects the flag is reported"
     );
+
+    let fat = tempdir().expect("tempdir");
+    crate::rename_flags::force_misreported_folder_exchange_for_tests(fat.path());
+    assert!(
+        report_compare_and_swap_support(vault_id, fat.path()),
+        "a filesystem whose moves go without the swap is reported, though its \
+         saves keep theirs"
+    );
 }
 
 /// Issue #324: a managed-Git Vault is activated before its checkout exists, so
@@ -4122,6 +4137,10 @@ async fn resuming_during_a_pending_pause_keeps_one_write_lock() {
         "a write after the resume is recorded where the old turn's commit reads"
     );
     assert!(
+        Arc::ptr_eq(&replacement.recent_deletes(), &original.recent_deletes()),
+        "a delete made before the pause can still be undone"
+    );
+    assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(25),
             replacement.acquire_mutation()
@@ -4163,6 +4182,269 @@ async fn resuming_during_a_pending_pause_keeps_one_write_lock() {
             .is_same(&original.write_exclusion()),
         "a re-enable after the pause finished starts a fresh lock"
     );
+}
+
+/// #681: the Resume fix of #640 looks the retiring block up by Vault ID, so a
+/// Vault paused while an old turn holds its lock, then disconnected, left a
+/// new Vault added on the same folder with a lock of its own beside the old
+/// turn's. The new Vault shares the old turn's lock until that turn ends,
+/// while a Vault added on another folder meanwhile starts with a fresh one.
+#[tokio::test]
+async fn a_new_vault_on_the_folder_of_a_pausing_vault_waits_for_its_old_turn() {
+    let directory = tempdir().expect("temporary state directory");
+    let vault_path = directory.path().join("vault");
+    let elsewhere = directory.path().join("elsewhere");
+    std::fs::create_dir_all(&vault_path).expect("Vault directory");
+    std::fs::create_dir_all(&elsewhere).expect("other Vault directory");
+    let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
+    let enabled = add_local_vault(
+        &registry,
+        &ready_registry(&registry),
+        "Old",
+        vault_path.clone(),
+    );
+    let old_id = vault_id_named(&enabled, "Old");
+    let collection = VaultCollectionRuntime::new();
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let managed_git = Arc::new(ManagedGitScheduler::without_durable_state(
+        coordinator.clone(),
+    ));
+    collection
+        .reconcile_and_reconstruct(&registry, &enabled, &coordinator, &managed_git)
+        .await;
+    let original = collection.runtime(old_id).expect("enabled runtime");
+    let old_turn = original
+        .acquire_mutation_for_git_turn()
+        .await
+        .expect("the old Git turn holds the Vault's lock");
+
+    let paused = registry
+        .disable(enabled.revision(), old_id)
+        .expect("pause the Vault");
+    let pause = tokio::spawn({
+        let collection = collection.clone();
+        let registry = registry.clone();
+        let coordinator = coordinator.clone();
+        let managed_git = managed_git.clone();
+        async move {
+            collection
+                .reconcile_and_reconstruct(&registry, &paused, &coordinator, &managed_git)
+                .await;
+        }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while collection.runtime(old_id).is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the pause is installed while it waits for the old turn");
+
+    let disconnected = registry
+        .disconnect(ready_registry(&registry).revision(), old_id)
+        .expect("disconnect the paused Vault");
+    let added = add_local_vault(&registry, &disconnected, "New", vault_path);
+    let new_id = vault_id_named(&added, "New");
+    let added = add_local_vault(&registry, &added, "Elsewhere", elsewhere);
+    let elsewhere_id = vault_id_named(&added, "Elsewhere");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        collection.reconcile_and_reconstruct(&registry, &added, &coordinator, &managed_git),
+    )
+    .await
+    .expect("adding the Vaults does not wait for the old turn");
+
+    let new_vault = collection.runtime(new_id).expect("new Vault runtime");
+    assert!(
+        new_vault
+            .write_exclusion()
+            .is_same(&original.write_exclusion()),
+        "the new Vault shares the lock the old turn holds on its folder"
+    );
+    assert!(
+        !Arc::ptr_eq(&new_vault.write_ledger(), &original.write_ledger()),
+        "the old Vault's pending commit lines stay its own"
+    );
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(25),
+            new_vault.acquire_mutation()
+        )
+        .await
+        .is_err(),
+        "a write to the new Vault waits for the old turn"
+    );
+    let other = collection
+        .runtime(elsewhere_id)
+        .expect("other Vault runtime");
+    assert!(!other.write_exclusion().is_same(&original.write_exclusion()));
+    tokio::time::timeout(std::time::Duration::from_secs(5), other.acquire_mutation())
+        .await
+        .expect("a Vault on another folder writes at once")
+        .expect("other Vault write lock");
+
+    drop(old_turn);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        new_vault.acquire_mutation(),
+    )
+    .await
+    .expect("the new Vault writes once the old turn is done")
+    .expect("new Vault write lock");
+    tokio::time::timeout(std::time::Duration::from_secs(5), pause)
+        .await
+        .expect("the pause finishes once the old turn is done")
+        .expect("pause task");
+}
+
+/// #745: the folders of the Vaults `old_folders` names (relative to one
+/// collection root) each get a Vault whose old Git turn holds its lock while
+/// the Vault is paused and disconnected. Then a Vault is added on
+/// `new_folder`, and another on a folder unrelated to all of them. Answers
+/// whether a write to the new Vault waits for the old turns, and checks that
+/// the unrelated Vault writes at once and the new one once the turns end.
+async fn a_new_vault_waits_for_old_turns_on_overlapping_folders(
+    old_folders: &[&str],
+    new_folder: &str,
+) {
+    let directory = tempdir().expect("temporary state directory");
+    let root = directory.path().join("vaults");
+    let elsewhere = directory.path().join("elsewhere");
+    for folder in old_folders.iter().chain([&new_folder]) {
+        std::fs::create_dir_all(root.join(folder)).expect("Vault directory");
+    }
+    std::fs::create_dir_all(&elsewhere).expect("other Vault directory");
+    let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
+    let mut snapshot = ready_registry(&registry);
+    for (number, folder) in old_folders.iter().enumerate() {
+        snapshot = add_local_vault(
+            &registry,
+            &snapshot,
+            &format!("Old {number}"),
+            root.join(folder),
+        );
+    }
+    let old_ids: Vec<VaultId> = (0..old_folders.len())
+        .map(|number| vault_id_named(&snapshot, &format!("Old {number}")))
+        .collect();
+    let collection = VaultCollectionRuntime::new();
+    let (coordinator, _worker) = VaultWorkCoordinator::new();
+    let managed_git = Arc::new(ManagedGitScheduler::without_durable_state(
+        coordinator.clone(),
+    ));
+    collection
+        .reconcile_and_reconstruct(&registry, &snapshot, &coordinator, &managed_git)
+        .await;
+    let mut old_turns = Vec::new();
+    let mut pauses = Vec::new();
+    for old_id in &old_ids {
+        let original = collection.runtime(*old_id).expect("enabled runtime");
+        old_turns.push(
+            original
+                .acquire_mutation_for_git_turn()
+                .await
+                .expect("the old Git turn holds the Vault's lock"),
+        );
+        let paused = registry
+            .disable(ready_registry(&registry).revision(), *old_id)
+            .expect("pause the Vault");
+        pauses.push(tokio::spawn({
+            let collection = collection.clone();
+            let registry = registry.clone();
+            let coordinator = coordinator.clone();
+            let managed_git = managed_git.clone();
+            async move {
+                collection
+                    .reconcile_and_reconstruct(&registry, &paused, &coordinator, &managed_git)
+                    .await;
+            }
+        }));
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while collection.runtime(*old_id).is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pause is installed while it waits for the old turn");
+    }
+
+    let mut snapshot = ready_registry(&registry);
+    for old_id in &old_ids {
+        snapshot = registry
+            .disconnect(snapshot.revision(), *old_id)
+            .expect("disconnect the paused Vault");
+    }
+    let added = add_local_vault(&registry, &snapshot, "New", root.join(new_folder));
+    let new_id = vault_id_named(&added, "New");
+    let added = add_local_vault(&registry, &added, "Elsewhere", elsewhere);
+    let elsewhere_id = vault_id_named(&added, "Elsewhere");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        collection.reconcile_and_reconstruct(&registry, &added, &coordinator, &managed_git),
+    )
+    .await
+    .expect("adding the Vaults does not wait for the old turns");
+
+    let new_vault = collection.runtime(new_id).expect("new Vault runtime");
+    let other = collection
+        .runtime(elsewhere_id)
+        .expect("other Vault runtime");
+    assert!(
+        other.write_exclusion().waits_for.is_empty()
+            && !other
+                .write_exclusion()
+                .is_same(&new_vault.write_exclusion()),
+        "a Vault on an unrelated folder gets a fresh exclusion of its own"
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), other.acquire_mutation())
+        .await
+        .expect("a Vault on an unrelated folder writes at once")
+        .expect("other Vault write lock");
+
+    // Each old turn in turn ends; the write waits until the last one has.
+    while let Some(old_turn) = old_turns.pop() {
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(25),
+                new_vault.acquire_mutation()
+            )
+            .await
+            .is_err(),
+            "a write to the new Vault waits for every old turn on an overlapping folder"
+        );
+        drop(old_turn);
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        new_vault.acquire_mutation(),
+    )
+    .await
+    .expect("the new Vault writes once the old turns are done")
+    .expect("new Vault write lock");
+    for pause in pauses {
+        tokio::time::timeout(std::time::Duration::from_secs(5), pause)
+            .await
+            .expect("the pause finishes once the old turn is done")
+            .expect("pause task");
+    }
+}
+
+#[tokio::test]
+async fn a_new_vault_inside_the_folder_of_a_pausing_vault_waits_for_its_old_turn() {
+    a_new_vault_waits_for_old_turns_on_overlapping_folders(&["vault"], "vault/sub").await;
+}
+
+#[tokio::test]
+async fn a_new_vault_around_the_folder_of_a_pausing_vault_waits_for_its_old_turn() {
+    a_new_vault_waits_for_old_turns_on_overlapping_folders(&["parent/vault"], "parent").await;
+}
+
+/// The brief's harder case: one new folder holding two paused Vaults with
+/// different locks, which no single shared lock could cover.
+#[tokio::test]
+async fn a_new_vault_around_the_folders_of_pausing_vaults_waits_for_their_old_turns() {
+    a_new_vault_waits_for_old_turns_on_overlapping_folders(&["parent/a", "parent/b"], "parent")
+        .await;
 }
 
 /// #640: an edit retires the Vault's control block, and draining it used to
@@ -4535,4 +4817,389 @@ async fn reprobe_follows_a_local_folders_permissions() {
     let writable = runtime.snapshot();
     assert_eq!(writable.local_content, LocalContentStatus::ReadWrite);
     assert!(writable.capabilities.mutate);
+}
+
+/// One Vault on an existing checkout, activated through the full
+/// reconstruction path, whose Git mode the tests below switch while it stays
+/// enabled (#968).
+struct ModeSwitch {
+    _directory: tempfile::TempDir,
+    registry: VaultRegistryStore,
+    collection: VaultCollectionRuntime,
+    coordinator: VaultWorkCoordinator,
+    _worker: crate::vault_work::VaultWorkWorker,
+    managed_git: Arc<ManagedGitScheduler>,
+    vault_id: VaultId,
+    repository_path: PathBuf,
+}
+
+impl ModeSwitch {
+    fn source(repository_path: &Path, mode: VaultGitMode) -> RegistryVaultSource {
+        RegistryVaultSource::ExistingGit {
+            repository_path: repository_path.to_path_buf(),
+            repository_url: Some("https://example.test/vault.git".to_string()),
+            branch: Some("main".to_string()),
+            vault_subdirectory: None,
+            mode,
+            poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
+        }
+    }
+
+    async fn new(mode: VaultGitMode) -> Self {
+        let directory = tempdir().expect("temporary state directory");
+        let repository_path = directory.path().join("vault");
+        git2::Repository::init(&repository_path).expect("the operator's repository");
+        let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
+        let empty = match registry.load().expect("load empty registry") {
+            crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
+            crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+        };
+        let committed = registry
+            .add(
+                empty.revision(),
+                NewVaultDefinition {
+                    name: "Notes".to_string(),
+                    enabled: true,
+                    source: Self::source(&repository_path, mode),
+                    exclude_patterns: Vec::new(),
+                    https_credentials: None,
+                    archive_folder: None,
+                    commit_identity: None,
+                },
+            )
+            .expect("add the Vault");
+        let vault_id = vault_id_named(&committed, "Notes");
+        let store = Arc::new(
+            crate::vault_runtime_state::VaultRuntimeStateStore::beside_registry(registry.path()),
+        );
+        let collection = VaultCollectionRuntime::new();
+        let (coordinator, worker) = VaultWorkCoordinator::new();
+        let managed_git = Arc::new(ManagedGitScheduler::with_state_store(
+            coordinator.clone(),
+            store,
+        ));
+        collection
+            .reconcile_and_reconstruct(&registry, &committed, &coordinator, &managed_git)
+            .await;
+        coordinator.drain_vault(vault_id);
+        coordinator.activate_vault(vault_id);
+        Self {
+            _directory: directory,
+            registry,
+            collection,
+            coordinator,
+            _worker: worker,
+            managed_git,
+            vault_id,
+            repository_path,
+        }
+    }
+
+    /// End the Vault's last turn the way the executor does: publish its
+    /// status and, for a sync, tell the scheduler.
+    fn last_turn(&self, result: Result<(), (&str, bool)>, was_sync: bool) {
+        let runtime = self.collection.runtime(self.vault_id).expect("runtime");
+        match result {
+            Ok(()) => runtime.set_git_status(VaultGitStatus::Ready, None),
+            Err((code, retryable)) => runtime.set_git_status(
+                VaultGitStatus::Unavailable,
+                Some(VaultRuntimeError {
+                    code: code.to_string(),
+                    message: "failed".to_string(),
+                    retryable,
+                    detail: None,
+                }),
+            ),
+        }
+        .expect("publish the turn's outcome");
+        if was_sync {
+            self.managed_git.record_outcome(
+                self.vault_id,
+                &result
+                    .map(|()| crate::git::ManagedGitOutcome::UpToDate)
+                    .map_err(|(code, retryable)| VaultWorkError::new(code, "failed", retryable)),
+            );
+        }
+    }
+
+    async fn switch_to(&self, mode: VaultGitMode) -> CollectionVaultSnapshot {
+        self.edit("Notes", mode).await
+    }
+
+    async fn edit(&self, name: &str, mode: VaultGitMode) -> CollectionVaultSnapshot {
+        let revision = match self.registry.load().expect("load registry") {
+            crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot.revision(),
+            crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+        };
+        let edited = self
+            .registry
+            .edit(
+                revision,
+                self.vault_id,
+                VaultDefinitionEdit {
+                    name: name.to_string(),
+                    source: Self::source(&self.repository_path, mode),
+                    exclude_patterns: Vec::new(),
+                    https_credentials: HttpsCredentialUpdate::Keep,
+                    confirm_identity_change: false,
+                    archive_folder: None,
+                    commit_identity: None,
+                },
+            )
+            .expect("switch the mode without a pause");
+        self.collection
+            .reconcile_and_reconstruct(
+                &self.registry,
+                &edited,
+                &self.coordinator,
+                &self.managed_git,
+            )
+            .await;
+        self.collection
+            .runtime(self.vault_id)
+            .expect("still enabled")
+            .snapshot()
+    }
+
+    fn has_work(&self, kind: VaultWorkKind) -> bool {
+        self.coordinator.has_work(self.vault_id, kind)
+    }
+}
+
+/// #968: Local history has no remote, so a sync that failed before the switch
+/// says nothing about the Vault any more. Its first commit turn reports how
+/// its own history is.
+#[tokio::test]
+async fn switching_to_local_history_drops_the_failure_and_recovery_report_of_the_remote() {
+    for mode in [VaultGitMode::PullOnly, VaultGitMode::TwoWay] {
+        for (code, retryable) in [
+            ("managed_git_validation_failed", false),
+            ("managed_git_authentication_failed", false),
+            ("managed_git_remote_unreachable", true),
+            ("managed_git_conflict", false),
+        ] {
+            let vault = ModeSwitch::new(mode).await;
+            vault.last_turn(Err((code, retryable)), true);
+            vault
+                .collection
+                .runtime(vault.vault_id)
+                .expect("runtime")
+                .set_recovery_branch(Some(RecoveryBranchStatus::default()))
+                .expect("a recovery report");
+            vault
+                .coordinator
+                .request(vault.vault_id, VaultWorkKind::Recovery);
+
+            let switched = vault.switch_to(VaultGitMode::LocalHistory).await;
+
+            assert_eq!(switched.git_error, None, "{mode:?}: {code}");
+            assert_eq!(switched.git, VaultGitStatus::Pending, "{mode:?}: {code}");
+            assert_eq!(switched.recovery_branch, None, "{mode:?}: {code}");
+            assert!(vault.has_work(VaultWorkKind::Commit), "{mode:?}: {code}");
+            assert!(!vault.has_work(VaultWorkKind::Recovery), "{mode:?}: {code}");
+        }
+    }
+}
+
+/// #968: a commit in Local history says nothing about the remote, so neither
+/// its success nor its failure is the state of the sync just switched on. The
+/// sync remembered from before Local history does not hold it back either.
+#[tokio::test]
+async fn switching_from_local_history_to_a_remote_syncs_at_once() {
+    for mode in [VaultGitMode::PullOnly, VaultGitMode::TwoWay] {
+        for commit in [
+            Ok(()),
+            Err(("existing_git_local_history_repository_missing", false)),
+        ] {
+            let vault = ModeSwitch::new(mode).await;
+            vault.last_turn(Err(("managed_git_validation_failed", false)), true);
+            vault.switch_to(VaultGitMode::LocalHistory).await;
+            vault.last_turn(commit, false);
+
+            let switched = vault.switch_to(mode).await;
+
+            assert_eq!(switched.git, VaultGitStatus::Pending, "{mode:?}");
+            assert_eq!(switched.git_error, None, "{mode:?}");
+            assert!(vault.has_work(VaultWorkKind::Git), "{mode:?}");
+        }
+    }
+}
+
+/// #968: Pull-only refuses commits that Two-way pushes, and only Two-way can
+/// be refused a push or offer a recovery branch, so a failure met in one mode
+/// is not the other's. The next sync says which failure the new mode has.
+#[tokio::test]
+async fn switching_between_pull_only_and_two_way_syncs_again_after_a_failure() {
+    for (before, after, code) in [
+        (
+            VaultGitMode::PullOnly,
+            VaultGitMode::TwoWay,
+            "managed_git_pull_only_local_commits",
+        ),
+        (
+            VaultGitMode::PullOnly,
+            VaultGitMode::TwoWay,
+            "managed_git_dirty_working_copy",
+        ),
+        (
+            VaultGitMode::TwoWay,
+            VaultGitMode::PullOnly,
+            "managed_git_push_rejected",
+        ),
+        (
+            VaultGitMode::TwoWay,
+            VaultGitMode::PullOnly,
+            "managed_git_conflict",
+        ),
+    ] {
+        let vault = ModeSwitch::new(before).await;
+        vault.last_turn(Err((code, false)), true);
+
+        let switched = vault.switch_to(after).await;
+
+        assert_eq!(switched.git, VaultGitStatus::Pending, "{code}");
+        assert_eq!(switched.git_error, None, "{code}");
+        assert!(vault.has_work(VaultWorkKind::Git), "{code}");
+    }
+}
+
+/// The other side of the rule above: a healthy sync is healthy in both
+/// remote modes, so switching between them neither blanks it nor syncs.
+#[tokio::test]
+async fn switching_between_pull_only_and_two_way_keeps_a_healthy_status_and_schedule() {
+    for (before, after) in [
+        (VaultGitMode::PullOnly, VaultGitMode::TwoWay),
+        (VaultGitMode::TwoWay, VaultGitMode::PullOnly),
+    ] {
+        let vault = ModeSwitch::new(before).await;
+        vault.last_turn(Ok(()), true);
+
+        let switched = vault.switch_to(after).await;
+
+        assert_eq!(switched.git, VaultGitStatus::Ready, "{after:?}");
+        assert!(!vault.has_work(VaultWorkKind::Git), "{after:?}");
+    }
+}
+
+/// #968: building a replacement block can take seconds on a large Vault. A
+/// sync that reports to the old block meanwhile is not lost with it.
+#[tokio::test]
+async fn a_status_published_while_an_edit_is_being_applied_reaches_the_edited_vault() {
+    for (after, expected) in [
+        (VaultGitMode::TwoWay, VaultGitStatus::Unavailable),
+        (VaultGitMode::PullOnly, VaultGitStatus::Pending),
+        (VaultGitMode::LocalHistory, VaultGitStatus::Pending),
+    ] {
+        let vault = ModeSwitch::new(VaultGitMode::TwoWay).await;
+        vault.last_turn(Ok(()), true);
+        let old = vault.collection.runtime(vault.vault_id).expect("runtime");
+        ACTIVATION_OBSERVER.with(|observer| {
+            *observer.borrow_mut() = Some(Box::new(move || {
+                let _ = old.set_git_status(
+                    VaultGitStatus::Unavailable,
+                    Some(VaultRuntimeError {
+                        code: "managed_git_push_rejected".to_string(),
+                        message: "failed".to_string(),
+                        retryable: false,
+                        detail: None,
+                    }),
+                );
+            }));
+        });
+
+        let edited = vault.edit("Renamed", after).await;
+
+        ACTIVATION_OBSERVER.with(|observer| *observer.borrow_mut() = None);
+        assert_eq!(edited.git, expected, "{after:?}");
+        assert_eq!(
+            edited.git_error.is_some(),
+            expected == VaultGitStatus::Unavailable,
+            "{after:?}"
+        );
+    }
+}
+
+/// #968: a managed Vault's folder is missing for two different reasons, and
+/// `not_in_checkout` tells them apart: its repository is on disk without the
+/// folder, or nothing was downloaded yet.
+#[test]
+fn a_missing_managed_folder_says_whether_its_repository_was_downloaded() {
+    let directory = tempdir().expect("temporary state directory");
+    let registry = VaultRegistryStore::new(directory.path().join("state/vaults.json"));
+    let empty = match registry.load().expect("load empty registry") {
+        crate::vault_registry::VaultRegistryState::Ready(snapshot) => snapshot,
+        crate::vault_registry::VaultRegistryState::Recovery(_) => panic!("registry recovery"),
+    };
+    let committed = registry
+        .add(
+            empty.revision(),
+            NewVaultDefinition {
+                name: "Managed".to_string(),
+                enabled: true,
+                source: RegistryVaultSource::ManagedGit {
+                    repository_url: "https://example.test/vault.git".to_string(),
+                    branch: None,
+                    vault_subdirectory: Some(PathBuf::from("team/notes")),
+                    mode: VaultGitMode::PullOnly,
+                    poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
+                },
+                exclude_patterns: Vec::new(),
+                https_credentials: None,
+                archive_folder: None,
+                commit_identity: None,
+            },
+        )
+        .expect("add managed Vault");
+    let vault_id = vault_id_named(&committed, "Managed");
+    let activation_error = || {
+        let collection = VaultCollectionRuntime::new();
+        collection.reconcile(&registry, &committed);
+        collection
+            .runtime(vault_id)
+            .expect("enabled runtime")
+            .snapshot()
+            .activation_error
+            .expect("the folder is missing")
+    };
+
+    let nothing_downloaded = activation_error();
+    assert_eq!(nothing_downloaded.code, "vault_path_unavailable");
+    assert_eq!(nothing_downloaded.detail, None);
+
+    // What a clone cut short leaves is not a download.
+    let vault_directory = directory
+        .path()
+        .join("state/vaults")
+        .join(vault_id.to_string());
+    std::fs::create_dir_all(vault_directory.join("repository.acquiring-1")).expect("leftover");
+    assert_eq!(activation_error().detail, None);
+
+    std::fs::create_dir_all(vault_directory.join("repository")).expect("the checkout");
+    let folder_gone = activation_error();
+    assert_eq!(folder_gone.code, "vault_path_unavailable");
+    assert_eq!(
+        folder_gone.detail,
+        Some(VaultRuntimeErrorDetail::NotInCheckout)
+    );
+    assert_eq!(
+        serde_json::to_value(&folder_gone).expect("serialize")["detail"],
+        serde_json::json!({ "kind": "not_in_checkout" })
+    );
+
+    // An error that does not say the folder is missing, here a loop of links.
+    #[cfg(unix)]
+    {
+        let checkout = vault_directory.join("repository");
+        std::os::unix::fs::symlink("team", checkout.join("team")).expect("a loop");
+        let unreadable = activation_error();
+        assert_eq!(unreadable.code, "vault_path_unreadable");
+        assert_eq!(unreadable.detail, None);
+
+        // Nor is a link by the checkout's name a download: a sync refuses it.
+        let elsewhere = directory.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("another folder");
+        std::fs::remove_dir_all(&checkout).expect("move the checkout away");
+        std::os::unix::fs::symlink(&elsewhere, &checkout).expect("a link");
+        assert_eq!(activation_error().detail, None);
+    }
 }

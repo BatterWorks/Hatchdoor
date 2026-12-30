@@ -20,10 +20,12 @@ The first two decide who can reach Hatchdoor and what they can do. The third let
 
 ## Web bearer token
 
-The web token guards the browser and the HTTP API: Settings, model setup, and every `/api/v1/vaults/...` route when a token is configured. Hatchdoor reads it from `Authorization: Bearer <token>` (the word `Bearer` in any case, followed by any number of spaces), or from an `access_token` query parameter where a header cannot be set, as in an `<img>` tag that points at an attachment. It compares tokens in constant time, so the time an answer takes reveals nothing about how much of a guessed token was right.
+The web token guards the browser and the HTTP API: Settings, model setup, and every `/api/v1/vaults/...` route when a token is configured. Hatchdoor reads it from `Authorization: Bearer <token>` (the word `Bearer` in any case, followed by any number of spaces), or from an `access_token` query parameter where a header cannot be set, as in an `<img>` tag that points at an attachment. The query parameter works only for a `GET` of an attachment (`/api/v1/vaults/{vault_id}/assets/...`), a note download (`/api/v1/vaults/{vault_id}/notes/{slug}/download`) and the live update stream (`/api/v1/vaults/events`). Every other route answers `401` to it, so a link that leaks with the token in it, through browser history, a proxy log or a screenshot, can fetch a file but cannot change a note or reveal a token. It compares tokens in constant time, so the time an answer takes reveals nothing about how much of a guessed token was right.
 
 > [!warning]
 > With a `HOST` that is not a loopback address and no web token, Hatchdoor refuses to start. It generates a token, saves it in `new-web-token.env` in its state folder (`data/state` with the shipped `compose.yaml`), and asks you to add that line to `.env`. The token never appears in the log, so it does not linger in `docker compose logs` or anywhere logs are shipped. You cannot skip this check. [[Install Hatchdoor with Docker Compose]] shows what it looks like.
+
+Hatchdoor marks each `401` it sends for want of a token with `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor, such as Cloudflare Access, may refuse a request before Hatchdoor sees it. The browser asks for the web token only for a marked refusal, and otherwise sends you to sign in with the proxy. The proxy's sign-in and Hatchdoor's web token stay separate locks: passing one does not open the other.
 
 ### Running without a web token
 
@@ -31,6 +33,8 @@ On a loopback address (`HOST=127.0.0.1`, the default outside Docker) the web tok
 
 - **The address the request was sent to (`Host`).** It must be `localhost`, `127.0.0.1` or `[::1]`, on any port, or the host of **Public address** (`HATCHDOOR_PUBLIC_URL`). Anything else gets `403`. This stops DNS rebinding, where a website points its own name at `127.0.0.1` and so becomes able to read and write your Vaults from your browser.
 - **The page that sent a change.** A request that changes something (anything but a read) is refused with `403` when its `Origin` is another website. Hatchdoor's own page, an origin on `HATCHDOOR_MCP_ALLOWED_ORIGINS` and Public address are accepted. With no `Origin`, a `Sec-Fetch-Site: cross-site` header is refused too. `curl` sends neither and is unaffected.
+
+Neither check stops a website from showing Hatchdoor inside an invisible frame and lining its buttons up under something you think you are clicking (clickjacking): the clicks happen on Hatchdoor's own page, so they pass both checks. Every response therefore carries `X-Frame-Options: DENY` and `Content-Security-Policy: frame-ancestors 'none'`, with or without a web token, and the browser refuses to draw Hatchdoor inside any other page. A side effect is that Hatchdoor cannot be embedded in a dashboard or a Home Assistant panel; see [[How to troubleshoot common problems#Hatchdoor won't show inside another page]].
 
 Behind a proxy that forwards your own domain name to a token-less loopback Hatchdoor, set Public address to that address, or set a web token. Neither check runs once a web token is set, or in demo mode, and `/mcp` keeps its own Origin check described below.
 
@@ -45,6 +49,8 @@ Two switches apply on top of the token, each on its own:
 
 - **`HATCHDOOR_MCP_ENABLED`**: off by default. While it is off, `/mcp` returns `404`, as if the endpoint did not exist.
 - **`HATCHDOOR_MCP_WRITE_ENABLED`**: off by default, even when MCP is on. It separates an agent that can only read from one that can also create, edit, move or delete notes. [[MCP tools reference]] lists the tools each switch allows.
+
+Even with writes on, an agent can add or move a Vault only to a folder inside the Vault mount (`VAULT_PATH`). A note can hold text written to steer an agent, and without this limit such a note could get a folder like `/etc` or a home folder registered as a Vault and then read and changed through the note tools. A folder outside the mount can still be added from **Settings** in the web app, and an agent can then work in it like any other Vault.
 
 MCP also checks the request's `Origin` header against an allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`) as a defense against DNS-rebinding attacks, and validates the `MCP-Protocol-Version` header. Neither is a secret. Both run before the token check on every request.
 
@@ -102,6 +108,10 @@ This token signs Hatchdoor in to the remote. It signs nobody in to Hatchdoor, an
 
 The manual is open too. Every instance serves this manual as plain Markdown at `/docs/<page>.md`, with an index at `/docs/index.md`, a word search at `/docs/search`, and an `llms.txt` list of pages, so an agent can read it with an ordinary web fetch. These addresses serve only the manual built into the running version. They never serve Vault content, Vault names or paths, settings or tokens, and you cannot turn them off. A page of the manual can be marked private: such a page answers only with the web token, and never shows up in `llms.txt`, the index or search for anyone without it. With no web token configured, these addresses never serve a private page at all. This is how a page that names the running version stays off the open addresses.
 
+## An external search model
+
+Off by default. When `.env` names an external search model (`HATCHDOOR_SEARCH_MODEL_URL`), Hatchdoor sends every piece of every note it indexes, and every search by meaning, to that address, with the key from `HATCHDOOR_SEARCH_MODEL_API_KEY` if one is set. That server can be another machine or a paid service, and Hatchdoor has no say in what it keeps. Hatchdoor logs a line naming the address at every start, and **Settings** shows it. The key is never shown, logged or stored with the index. `/api/startup-status`, which needs no token, says only that an external search model is being reached, never its address or name. See [[Settings and environment variables reference#External search model (environment-only)]].
+
 ## The update check
 
 With **Tell me about new releases** on, Hatchdoor sends one request a day to GitHub's public Hatchdoor release list, carrying your IP address and the user-agent `Hatchdoor`, nothing else; it is off by default (see [[How to upgrade Hatchdoor#Hear about new releases]]).
@@ -121,7 +131,9 @@ A public, read-only demo (`HATCHDOOR_DEMO_MODE=true`) changes these rules, and n
 - Vault write and Vault control routes exist and answer `403 demo_read_only`.
 - The page the browser loads carries a link preview, so a demo link shared in a chat app shows a title, a short description and a picture. A note's link previews that note's title and opening words, and only for a note the demo already serves to anyone: a missing note, a disabled Vault or a note on a demoted layer previews as Hatchdoor itself. The picture and the page's own address appear only when **Public address** (`HATCHDOOR_PUBLIC_URL`) is set, because Hatchdoor never builds them from the `Host` or forwarded headers a request carries.
 
-Outside demo mode none of this applies. The page is sent before any token is checked, so it stays the same file for every address and names no note.
+- A demo can count its visits with Umami, when both `HATCHDOOR_DEMO_UMAMI_SCRIPT` and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` are set. The app then loads that one script on every page, so visitors' browsers contact the Umami server the operator named. It sets no cookie and asks for no consent.
+
+Outside demo mode none of this applies, and the Umami settings are ignored, so a regular install never makes a visitor's browser contact an outside service. The page is sent before any token is checked, so it stays the same file for every address and names no note.
 
 Demo mode and MCP cannot run together: Hatchdoor refuses to start with both `HATCHDOOR_DEMO_MODE=true` and `HATCHDOOR_MCP_ENABLED=true`. A demo has no operator to hold an MCP token.
 

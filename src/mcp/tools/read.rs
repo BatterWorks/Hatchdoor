@@ -474,6 +474,8 @@ pub(super) async fn get_tree_tool(
         folder: args.folder,
         max_depth: clamp_tree_max_depth(args.max_depth),
         include_notes: args.include_notes,
+        // An agent gets no canvases in its tree (ADR-53).
+        include_files: false,
     };
     match VaultReads::new(&state)
         .read(move |core| core.trees(scope, tree_scope))
@@ -1032,13 +1034,19 @@ pub(super) fn search_docs_tool(arguments: Value) -> Result<Value, JsonRpcFailure
 /// without a `vault_id`: the shared registry generates the immutable ID
 /// atomically when the expected registry revision commits; every control of
 /// an existing Vault takes exactly one `vault_id`.
+///
+/// `create_vault` and `edit_vault` reach the core through
+/// `within_vault_mount`: an agent may name a folder on this machine only
+/// inside `VAULT_PATH` (ADR-54).
 pub(super) async fn create_vault_tool(
     state: AppState,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let request: CreateVaultRequest = parse("create_vault", arguments)?;
     management_result::<results::CreateVaultResult>(
-        VaultCollectionManagement::new(&state).create(request).await,
+        VaultCollectionManagement::within_vault_mount(&state)
+            .create(request)
+            .await,
     )
 }
 
@@ -1059,7 +1067,7 @@ pub(super) async fn edit_vault_tool(
         archive_folder: args.archive_folder,
         commit_identity: args.commit_identity,
     };
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::within_vault_mount(&state);
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => core.edit(vault_id, request).await,
         Err(error) => Err(error),
@@ -1379,7 +1387,7 @@ pub(super) fn read_tools_list() -> Vec<Value> {
         ),
         json!({"name":"get_frontmatter", "description":"Read one exact Note's frontmatter metadata — tags, aliases, and properties — from its authoritative Vault Markdown directory, without returning the Markdown body. A note without a frontmatter block returns an empty/default projection rather than an error. Also returns the note's content_hash — the same string get_note reports — so a hash-protected write can be prepared without reading the body.", "inputSchema":{"type":"object","properties":{"vault_id":vault_id_schema(),"slug":{"type":"string","minLength":1}},"required":["vault_id","slug"],"additionalProperties":false},"annotations":read_only_tool_annotations()}),
         json!({"name":"list_note_attachments", "description":"List the existing attachments one Note references, without returning the Note's full content. Every non-Markdown file the Note points at counts, not only the types get_attachment can fetch back.", "inputSchema":{"type":"object","properties":{"vault_id":vault_id_schema(),"slug":{"type":"string","minLength":1}},"required":["vault_id","slug"],"additionalProperties":false},"annotations":read_only_tool_annotations()}),
-        json!({"name":"get_attachment", "description":"Fetch one attachment's bytes, addressed by relative_path exactly as list_note_attachments reports it. Fetchable types are narrower than the set Hatchdoor manages: png, jpg, jpeg, gif, webp, svg, avif, bmp and pdf. A file of any other type - video, audio, data, an archive - is listed, moved, renamed and deleted like any other attachment but is refused here, so do not assume every path list_note_attachments returns can be fetched. encoding \"url\" (the default) returns an absolute HTTP download_url built on the server's configured public address if one is set, else on the address the client reached this MCP endpoint on, as reported by a reverse proxy's Forwarded or X-Forwarded-Proto/X-Forwarded-Host headers; encoding \"base64\" returns inline base64 content instead, for a client that cannot make an out-of-band HTTP request or cannot obtain the download URL's own credential, bounded by the same size limit as import_attachment's base64 path.", "inputSchema":{"type":"object","properties":{"vault_id":vault_id_schema(),"relative_path":{"type":"string","minLength":1},"encoding":{"type":"string","enum":["url","base64"],"default":"url"}},"required":["vault_id","relative_path"],"additionalProperties":false},"annotations":read_only_tool_annotations()}),
+        json!({"name":"get_attachment", "description":"Fetch one attachment's bytes, addressed by relative_path exactly as list_note_attachments reports it. Fetchable types are narrower than the set Hatchdoor manages: png, jpg, jpeg, gif, webp, svg, avif, bmp, pdf and canvas (an Obsidian canvas, returned as its JSON text). A file of any other type - video, audio, data, an archive - is listed, moved, renamed and deleted like any other attachment but is refused here, so do not assume every path list_note_attachments returns can be fetched. encoding \"url\" (the default) returns an absolute HTTP download_url built on the server's configured public address if one is set, else on the address the client reached this MCP endpoint on, as reported by a reverse proxy's Forwarded or X-Forwarded-Proto/X-Forwarded-Host headers; encoding \"base64\" returns inline base64 content instead, for a client that cannot make an out-of-band HTTP request or cannot obtain the download URL's own credential, bounded by the same size limit as import_attachment's base64 path.", "inputSchema":{"type":"object","properties":{"vault_id":vault_id_schema(),"relative_path":{"type":"string","minLength":1},"encoding":{"type":"string","enum":["url","base64"],"default":"url"}},"required":["vault_id","relative_path"],"additionalProperties":false},"annotations":read_only_tool_annotations()}),
         json!({"name":"get_attachment_import_config", "description":"Report how to upload an attachment into one Vault: the available methods (the HTTP endpoint and the base64 import_attachment tool), their size limits in bytes, the allowed file extensions, and whether uploads are currently possible at all. Call before uploading an attachment to that Vault.", "inputSchema":{"type":"object","properties":{"vault_id":vault_id_schema()},"required":["vault_id"],"additionalProperties":false},"annotations":read_only_tool_annotations()}),
         query_notes_tool_schema(),
         find_link_problems_tool_schema(),
@@ -1406,7 +1414,7 @@ pub(super) fn management_tools_list() -> Vec<Value> {
     vec![
         json!({
             "name": "create_vault",
-            "description": "Create a Vault definition with the shared revisioned collection contract. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it.",
+            "description": "Create a Vault definition with the shared revisioned collection contract. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it. A local or existing_git source must name a folder inside the Vault mount (VAULT_PATH), after symlinks and .. are resolved; any other folder is refused with vault_path_outside_mount, which is not retryable: only the maintainer can add such a folder, from the web app. A managed_git source is not affected.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1426,7 +1434,7 @@ pub(super) fn management_tools_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_vault",
-            "description": "Edit exactly one Vault definition with optimistic registry revision control. This replaces the definition wholesale rather than patching named fields: read the Vault from list_vaults, change what you mean to change, and send the rest back unchanged. name and source are required for that reason, and an omitted exclude_patterns, archive_folder, or commit_identity clears the stored value rather than preserving it. The one exception is https_credentials, whose explicit keep|remove|replace action exists so a secret never has to be resent to survive an edit.",
+            "description": "Edit exactly one Vault definition with optimistic registry revision control. This replaces the definition wholesale rather than patching named fields: read the Vault from list_vaults, change what you mean to change, and send the rest back unchanged. name and source are required for that reason, and an omitted exclude_patterns, archive_folder, or commit_identity clears the stored value rather than preserving it. The one exception is https_credentials, whose explicit keep|remove|replace action exists so a secret never has to be resent to survive an edit. An edit that moves a local or existing_git Vault to another folder must move it inside the Vault mount (VAULT_PATH), or it is refused with vault_path_outside_mount; a Vault the maintainer added outside the mount keeps its folder and stays editable in every other field, so send its path back unchanged.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1535,7 +1543,7 @@ fn get_note_section_tool_schema() -> Value {
 fn find_link_problems_tool_schema() -> Value {
     json!({
         "name": "find_link_problems",
-        "description": collection_description("List one Vault's link findings. kind is broken_links, orphans or dead_ends. No score or repair. Each finding asks for a judgement: isolated notes can be useful and missing targets intentional. An orphan has no resolved links in or out, as in statistics. A note linking out but never linked to appears under neither orphans nor dead ends. Dead ends have no resolved outgoing links. Broken findings group missing or ambiguous wiki targets and missing Markdown note targets as written, with source notes. Code and attachment embeds are ignored. All readable layers participate. total counts findings; pass next_cursor as cursor to page. Works read-only and in batch."),
+        "description": collection_description("List one Vault's link findings. kind is broken_links, orphans or dead_ends. No score or repair. Each finding asks for a judgement: isolated notes can be useful and missing targets intentional. An orphan has no resolved links in or out, as in statistics. A note linking out but never linked to appears under neither orphans nor dead ends. Dead ends have no resolved outgoing links. Broken findings group missing or ambiguous wiki targets and missing Markdown note targets as written, embeds of notes included, with source notes. Code and attachment embeds are ignored. All readable layers participate. total counts findings; pass next_cursor as cursor to page. Works read-only and in batch."),
         "inputSchema": {
             "type": "object",
             "properties": {

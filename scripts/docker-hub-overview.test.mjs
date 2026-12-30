@@ -129,7 +129,7 @@ test("the overview's quick start mounts what the install guide mounts", async ()
 
 test("the overview sets no placeholder web token", async () => {
   const overview = await read(OVERVIEW);
-  // The first start prints the token. A quick start that assigns one gets
+  // The first start saves the token. A quick start that assigns one gets
   // copied as it stands.
   assert.doesNotMatch(overview, /change-?me/i);
   assert.doesNotMatch(overview, /HATCHDOOR_WEB_BEARER_TOKEN=[\w-]/);

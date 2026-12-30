@@ -7,9 +7,11 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::cache::parse::content_hash;
-use crate::rename_flags::{RenameFlag, rename_flagged_at};
+use crate::rename_flags::{FlagSupport, RenameFlag, rename_flagged_at, support};
 use crate::vault::types::NoteEntry;
+use crate::vault::{BoundedReadError, MAX_NOTE_BYTES, read_open_bounded};
 
+use super::canvas::is_canvas_path;
 use super::intent::{IntentLog, IntentRecord};
 use super::types::{MutationPhase, TextRewrite, WriteError};
 
@@ -125,7 +127,7 @@ impl MutationJournal {
         source: &Path,
         destination: &Path,
     ) -> Result<(), WriteError> {
-        let result = try_move_file_no_follow(source, destination);
+        let result = try_move_file(source, destination, None, || {});
         self.retain_completed_move(phase, source, destination, result)
     }
 
@@ -145,8 +147,12 @@ impl MutationJournal {
         expected_content_hash: &str,
         after_exchange: impl FnOnce(),
     ) -> Result<(), WriteError> {
-        let result =
-            try_move_file_if_unchanged(source, destination, expected_content_hash, after_exchange);
+        let result = try_move_file(
+            source,
+            destination,
+            Some(expected_content_hash),
+            after_exchange,
+        );
         self.retain_completed_move(MutationPhase::Note, source, destination, result)
     }
 
@@ -212,21 +218,35 @@ impl MutationJournal {
     ) -> Result<Vec<PathBuf>, WriteError> {
         let mut rewritten = Vec::with_capacity(rewrites.len());
         for rewrite in rewrites {
-            let original = fs::read_to_string(&rewrite.path).map_err(|error| {
-                WriteError::Io(format!(
-                    "failed to retain original note '{}' before rewrite: {error}",
-                    rewrite.path.display()
+            // Vault-relative, because this message reaches an MCP client
+            // verbatim and the absolute host path is nobody's business there.
+            let changed_since_plan = || {
+                let kind = if is_canvas_path(&rewrite.path) {
+                    "Canvas"
+                } else {
+                    "Note"
+                };
+                WriteError::Conflict(format!(
+                    "{kind} '{}' changed after this change was planned; nothing was rewritten in it",
+                    bounded_vault_path(&self.vault_root, &rewrite.path)
                 ))
-            })?;
+            };
+            // The plan read this file as UTF-8 text under the bound, so one
+            // that is now over it, not text, or not a file at all has changed
+            // since, and is refused unread rather than read whole (#672).
+            let original = match read_note_bounded(&rewrite.path) {
+                Ok(original) => original,
+                Err(BoundedReadError::Io(error)) => {
+                    return Err(WriteError::Io(format!(
+                        "failed to retain original note '{}' before rewrite: {error}",
+                        rewrite.path.display()
+                    )));
+                }
+                Err(_) => return Err(changed_since_plan()),
+            };
             let original_modified = captured_modified_time(&rewrite.path);
             if content_hash(&original) != rewrite.original_hash {
-                // Vault-relative, because this message reaches an MCP client
-                // verbatim and the absolute host path is nobody's business
-                // there.
-                return Err(WriteError::Conflict(format!(
-                    "Note '{}' changed after this change was planned; nothing was rewritten in it",
-                    bounded_vault_path(&self.vault_root, &rewrite.path)
-                )));
+                return Err(changed_since_plan());
             }
             before_commit(&rewrite.path);
             let result = atomic_write_if_unchanged_keeping_modified(
@@ -236,8 +256,7 @@ impl MutationJournal {
                 original_modified,
             );
             let committed_despite_error = result.is_err()
-                && fs::read_to_string(&rewrite.path)
-                    .is_ok_and(|current| current == rewrite.content);
+                && read_note_bounded(&rewrite.path).is_ok_and(|current| current == rewrite.content);
             if result.is_ok() || committed_despite_error {
                 rewritten.push(rewrite.path.clone());
                 self.completed.push(Compensation::RestoreRewrite {
@@ -275,6 +294,7 @@ impl MutationJournal {
         cause: WriteError,
         observer: impl FnMut(&'static str),
     ) -> WriteError {
+        let cause = without_vault_folder(&self.vault_root, cause);
         let error = self.undo_completed(cause, observer);
         if let Some(intent_log) = self.recorded.take() {
             intent_log.clear();
@@ -359,7 +379,7 @@ impl MutationJournal {
     }
 }
 
-fn bounded_vault_path(vault_root: &Path, path: &Path) -> String {
+pub(super) fn bounded_vault_path(vault_root: &Path, path: &Path) -> String {
     path.strip_prefix(vault_root)
         .ok()
         .filter(|relative| !relative.as_os_str().is_empty())
@@ -367,14 +387,31 @@ fn bounded_vault_path(vault_root: &Path, path: &Path) -> String {
         .unwrap_or_else(|| bounded_write_name(path))
 }
 
-/// The note's own name, with the directories it sits under left off. A
-/// recovery message is the one write failure that reaches an API client
-/// unsanitized, so it carries this rather than the absolute host path the
-/// rest of this layer puts in its logs.
+/// The note's own name, with the directories it sits under left off, for a
+/// message that reaches an API client from where the Vault's folder is not
+/// known.
 fn bounded_write_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "<vault path>".to_string())
+}
+
+/// `error` with every quoted path under `vault_root` named from inside the
+/// Vault. The move and write primitives are handed whole paths and quote them
+/// in what they report, and an MCP client reads that word for word, so the
+/// folder the server keeps the Vault in is taken out here (#873).
+fn without_vault_folder(vault_root: &Path, error: WriteError) -> WriteError {
+    // Joining nothing ends the path in exactly one `/`.
+    let quoted_folder = format!("'{}", vault_root.join("").display());
+    let strip = |message: String| message.replace(&quoted_folder, "'");
+    match error {
+        WriteError::Conflict(message) => WriteError::Conflict(strip(message)),
+        WriteError::InvalidInput(message) => WriteError::InvalidInput(strip(message)),
+        WriteError::Io(message) => WriteError::Io(strip(message)),
+        named_inside_already @ (WriteError::LinkRewriteUnsupported(_)
+        | WriteError::HeadingNotFound(_)
+        | WriteError::UndoUnavailable(_)) => named_inside_already,
+    }
 }
 
 fn annotate_rollback_succeeded(error: WriteError) -> WriteError {
@@ -387,9 +424,9 @@ fn annotate_rollback_succeeded(error: WriteError) -> WriteError {
         WriteError::InvalidInput(message) => WriteError::InvalidInput(annotate(message)),
         WriteError::Io(message) => WriteError::Io(annotate(message)),
         // Raised while planning, before anything exists to roll back.
-        refused @ (WriteError::LinkRewriteUnsupported(_) | WriteError::HeadingNotFound(_)) => {
-            refused
-        }
+        refused @ (WriteError::LinkRewriteUnsupported(_)
+        | WriteError::HeadingNotFound(_)
+        | WriteError::UndoUnavailable(_)) => refused,
     }
 }
 
@@ -404,7 +441,12 @@ fn ensure_path_content_hash(path: &Path, label: &str, expected: &str) -> Result<
             "expected_content_hash cannot be empty".to_string(),
         ));
     }
-    ensure_safe_destination(path)?;
+    ensure_safe_destination(path).map_err(|error| match error {
+        // This one names the whole path, for the log of a plain write, and a
+        // client knows the note by `label` (#873).
+        WriteError::Io(message) => WriteError::Io(message.replace(&*path.to_string_lossy(), label)),
+        other => other,
+    })?;
     let actual = content_hash(&read_existing_note(path, label)?);
     if actual != expected {
         return Err(WriteError::Conflict(format!(
@@ -419,13 +461,7 @@ fn ensure_path_content_hash(path: &Path, label: &str, expected: &str) -> Result<
 /// bound is refused unread: Hatchdoor reads no note that large, so it cannot
 /// edit one either.
 pub(super) fn read_existing_note(path: &Path, label: &str) -> Result<String, WriteError> {
-    use crate::vault::{BoundedReadError, MAX_NOTE_BYTES, read_open_bounded};
-
-    let io_error = |error: &dyn std::fmt::Display| {
-        WriteError::Io(format!("failed to read note '{label}': {error}"))
-    };
-    let file = open_existing_file_no_follow(path).map_err(|error| io_error(&error))?;
-    let bytes = read_open_bounded(file, MAX_NOTE_BYTES).map_err(|error| match error {
+    read_note_bounded(path).map_err(|error| match error {
         BoundedReadError::TooLarge { limit } => WriteError::InvalidInput(format!(
             "note '{label}' is larger than {} MiB, the most Hatchdoor reads or edits",
             limit / (1024 * 1024)
@@ -433,17 +469,66 @@ pub(super) fn read_existing_note(path: &Path, label: &str) -> Result<String, Wri
         BoundedReadError::NotRegular => {
             WriteError::InvalidInput(format!("note '{label}' is not a regular file"))
         }
-        // `read_open_bounded` returns bytes; the UTF-8 check is below.
-        BoundedReadError::NotUtf8 => io_error(&error),
-        BoundedReadError::Io(error) => io_error(&error),
-    })?;
-    // Editing it would mean rewriting bytes that are not text, and retrying
-    // cannot change that, so it is refused like any other unusable input.
-    String::from_utf8(bytes).map_err(|_| {
-        WriteError::InvalidInput(format!(
+        // Editing it would mean rewriting bytes that are not text, and
+        // retrying cannot change that, so it is refused like any other
+        // unusable input.
+        BoundedReadError::NotUtf8 => WriteError::InvalidInput(format!(
             "note '{label}' is not valid UTF-8 text; re-save it as UTF-8 to edit it"
-        ))
+        )),
+        BoundedReadError::Io(error) => {
+            WriteError::Io(format!("failed to read note '{label}': {error}"))
+        }
     })
+}
+
+/// The text of the note at `path`, opened without following a symbolic link
+/// in any component and without waiting on a FIFO, and read under
+/// `MAX_NOTE_BYTES`. Every read the write layer makes of a note's bytes goes
+/// through here or [`read_file_at_no_follow`] (#672), so a note that grows
+/// huge or turns into a pipe mid-write is refused, never read whole or
+/// waited on while the Vault's mutation guard is held.
+pub(super) fn read_note_bounded(path: &Path) -> Result<String, BoundedReadError> {
+    read_open_text(open_existing_file_no_follow(path).map_err(open_error)?)
+}
+
+/// A final symbolic link refused by `O_NOFOLLOW` is no note, as
+/// `note_file.rs`'s own open names it, not an I/O failure to retry.
+fn open_error(error: std::io::Error) -> BoundedReadError {
+    match error.raw_os_error() {
+        Some(libc::ELOOP) => BoundedReadError::NotRegular,
+        _ => BoundedReadError::Io(error),
+    }
+}
+
+fn read_open_text(file: fs::File) -> Result<String, BoundedReadError> {
+    String::from_utf8(read_open_bounded(file, MAX_NOTE_BYTES)?)
+        .map_err(|_| BoundedReadError::NotUtf8)
+}
+
+/// What a compare-before-replace reports when the file it would compare
+/// could not be read under the bound. The expected hash came from a bounded
+/// UTF-8 read, so a file now over the bound or not text has changed since:
+/// a conflict. One that is not a file at all is refused like any non-file
+/// destination. A plain I/O failure is worded by `io_error`.
+fn unreadable_prior(
+    error: BoundedReadError,
+    path: &Path,
+    expected: &str,
+    io_error: impl FnOnce(std::io::Error) -> WriteError,
+) -> WriteError {
+    match error {
+        BoundedReadError::TooLarge { .. } | BoundedReadError::NotUtf8 => {
+            WriteError::Conflict(format!(
+                "note changed since it was read: expected {}, and it is now {error}",
+                expected.trim()
+            ))
+        }
+        BoundedReadError::NotRegular => WriteError::InvalidInput(format!(
+            "refusing to replace non-file destination '{}'",
+            bounded_write_name(path)
+        )),
+        BoundedReadError::Io(error) => io_error(error),
+    }
 }
 
 pub(super) fn atomic_write(path: &Path, content: &str) -> Result<(), WriteError> {
@@ -724,10 +809,12 @@ fn atomic_write_inner(
                         match rename_exchange(&parent, tmp_name, &parent, &filename) {
                             Ok(()) => {
                                 let _ = unlink_at(&parent, tmp_name);
-                                WriteError::Io(format!(
-                                    "failed to inspect replaced note '{}': {read_error}",
-                                    path.display()
-                                ))
+                                unreadable_prior(read_error, path, expected, |error| {
+                                    WriteError::Io(format!(
+                                        "failed to inspect replaced note '{}': {error}",
+                                        path.display()
+                                    ))
+                                })
                             }
                             Err(undo_error) => WriteError::recovery_required(format!(
                                 "note '{note}' was replaced, its prior content could not be read \
@@ -833,10 +920,12 @@ fn commit_checked_without_exchange(
     // write is worse than a refused one.
     ensure_safe_destination_at(parent, filename, path)?;
     let prior = read_file_at_no_follow(parent, filename).map_err(|error| {
-        WriteError::Io(format!(
-            "failed to read note '{}' before replacing it: {error}",
-            path.display()
-        ))
+        unreadable_prior(error, path, expected, |error| {
+            WriteError::Io(format!(
+                "failed to read note '{}' before replacing it: {error}",
+                path.display()
+            ))
+        })
     })?;
     if content_hash(&prior) != expected.trim() {
         return Err(WriteError::Conflict(format!(
@@ -1079,7 +1168,9 @@ fn decode_acl(bytes: &[u8]) -> Option<Vec<AclEntry>> {
     }
     Some(
         entries
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .map(|entry| AclEntry {
                 tag: u16::from_le_bytes([entry[0], entry[1]]),
                 perm: u16::from_le_bytes([entry[2], entry[3]]),
@@ -1235,15 +1326,36 @@ fn ensure_safe_destination_at(
     }
 }
 
+/// Whether `directory` is on a FAT file system, such as a USB stick. Its
+/// Linux driver reports an over-long name on creation and not on lookup, and
+/// the limit it states is six times the real one.
+pub(super) fn is_on_fat(directory: &Path) -> bool {
+    let Ok(directory) = CString::new(directory.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let mut stats = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::statfs(directory.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    unsafe { stats.assume_init() }.f_type == libc::MSDOS_SUPER_MAGIC
+}
+
 fn open_existing_file_no_follow(path: &Path) -> Result<fs::File, std::io::Error> {
     let (parent, filename) = open_parent_dir_no_follow_io(path)?;
     open_file_at_no_follow(&parent, &filename)
 }
 
+/// How much of the destination's name its temporary file carries, in bytes.
+/// The marker and random suffix add 48, and a file system limits the whole
+/// name: to 255 bytes on most, to 143 on eCryptfs, which Synology's encrypted
+/// shared folders use. With 95 the temporary name fits in both (#878).
+const SIDECAR_NAME_BYTES: usize = 95;
+
 /// Every in-flight write parks its bytes at this prefix beside the
 /// destination, so one name covers creating them and recognising them.
 fn temporary_sidecar_prefix(filename: &str) -> String {
-    format!(".{filename}.hatchdoor-tmp-")
+    let kept = &filename[..filename.floor_char_boundary(SIDECAR_NAME_BYTES)];
+    format!(".{kept}.hatchdoor-tmp-")
 }
 
 fn create_unique_temporary_file(
@@ -1312,105 +1424,84 @@ fn move_file_if_unchanged_with_after_exchange(
     expected_content_hash: &str,
     after_exchange: impl FnOnce(),
 ) -> Result<(), WriteError> {
-    try_move_file_if_unchanged(source, destination, expected_content_hash, after_exchange)
-        .map_err(MoveError::into_write_error)
-}
-
-fn try_move_file_if_unchanged(
-    source: &Path,
-    destination: &Path,
-    expected_content_hash: &str,
-    after_exchange: impl FnOnce(),
-) -> Result<(), MoveError> {
-    let (source_parent, source_name) = open_parent_dir_no_follow(source)?;
-    let (destination_parent, destination_name) = open_parent_dir_no_follow(destination)?;
-    create_move_gate(&destination_parent, &destination_name).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::AlreadyExists {
-            WriteError::Conflict(format!(
-                "destination already exists: {}",
-                destination.display()
-            ))
-        } else {
-            WriteError::Io(format!(
-                "failed to reserve destination '{}': {error}",
-                destination.display()
-            ))
-        }
-    })?;
-    if let Err(error) = rename_exchange(
-        &source_parent,
-        &source_name,
-        &destination_parent,
-        &destination_name,
-    ) {
-        if exchange_unavailable(commit_directory(destination), &error) {
-            return move_checked_without_exchange(
-                &source_parent,
-                &source_name,
-                &destination_parent,
-                &destination_name,
-                source,
-                Some(expected_content_hash),
-                after_exchange,
-            )
-            .map_err(MoveError::NotMoved);
-        }
-        let _ = remove_move_gate(&destination_parent, &destination_name);
-        return Err(MoveError::NotMoved(WriteError::Io(format!(
-            "failed to atomically move '{}' to '{}': {error}",
-            source.display(),
-            destination.display()
-        ))));
-    }
-    after_exchange();
-    let moved = read_regular_file_at(&destination_parent, &destination_name);
-    let matches = moved
-        .as_ref()
-        .is_ok_and(|content| content_hash(content) == expected_content_hash.trim());
-    if !matches {
-        restore_move_from_gate(
-            &source_parent,
-            &source_name,
-            &destination_parent,
-            &destination_name,
-            source,
-        )?;
-        return Err(MoveError::NotMoved(match moved {
-            Ok(prior) => WriteError::Conflict(format!(
-                "note changed since it was read: expected {}, found {}",
-                expected_content_hash.trim(),
-                content_hash(&prior)
-            )),
-            Err(error) => WriteError::Conflict(format!(
-                "refusing to move unsafe source '{}': {error}",
-                source.display()
-            )),
-        }));
-    }
-    remove_move_gate(&source_parent, &source_name).map_err(|error| {
-        MoveError::Landed(WriteError::Io(format!(
-            "failed to finalize move from '{}': {error}",
-            source.display()
-        )))
-    })?;
-    let _ = source_parent.sync_all();
-    let _ = destination_parent.sync_all();
-    Ok(())
+    try_move_file(
+        source,
+        destination,
+        Some(expected_content_hash),
+        after_exchange,
+    )
+    .map_err(MoveError::into_write_error)
 }
 
 pub(super) fn move_file_no_follow(source: &Path, destination: &Path) -> Result<(), WriteError> {
-    try_move_file_no_follow(source, destination).map_err(MoveError::into_write_error)
+    try_move_file(source, destination, None, || {}).map_err(MoveError::into_write_error)
 }
 
-fn try_move_file_no_follow(source: &Path, destination: &Path) -> Result<(), MoveError> {
-    let (source_parent, source_name) = open_parent_dir_no_follow(source)?;
-    let (destination_parent, destination_name) = open_parent_dir_no_follow(destination)?;
-    create_move_gate(&destination_parent, &destination_name).map_err(|error| {
+/// Both ends of a move, each held by its opened folder so that nothing done
+/// to the path above it can redirect the move.
+struct MoveEnds<'a> {
+    source: &'a Path,
+    destination: &'a Path,
+    source_parent: fs::File,
+    source_name: CString,
+    destination_parent: fs::File,
+    destination_name: CString,
+}
+
+impl<'a> MoveEnds<'a> {
+    fn open(source: &'a Path, destination: &'a Path) -> Result<Self, WriteError> {
+        let (source_parent, source_name) = open_parent_dir_no_follow(source)?;
+        let (destination_parent, destination_name) = open_parent_dir_no_follow(destination)?;
+        Ok(Self {
+            source,
+            destination,
+            source_parent,
+            source_name,
+            destination_parent,
+            destination_name,
+        })
+    }
+
+    fn exchange(&self) -> Result<(), std::io::Error> {
+        rename_exchange(
+            &self.source_parent,
+            &self.source_name,
+            &self.destination_parent,
+            &self.destination_name,
+        )
+    }
+
+    fn release_destination(&self) -> Result<(), std::io::Error> {
+        remove_move_gate(&self.destination_parent, &self.destination_name)
+    }
+
+    fn sync(&self) {
+        let _ = self.source_parent.sync_all();
+        let _ = self.destination_parent.sync_all();
+    }
+
+    fn destination_exists(&self) -> WriteError {
+        WriteError::Conflict(format!(
+            "destination already exists: '{}'",
+            self.destination.display()
+        ))
+    }
+}
+
+/// Move one regular file onto a free name, and with `expected_content_hash`
+/// only while its content still has that hash. `in_commit_window` runs right
+/// after the exchange, or right before the rename where there is none, for a
+/// test standing in for another program.
+fn try_move_file(
+    source: &Path,
+    destination: &Path,
+    expected_content_hash: Option<&str>,
+    in_commit_window: impl FnOnce(),
+) -> Result<(), MoveError> {
+    let ends = MoveEnds::open(source, destination)?;
+    create_move_gate(&ends.destination_parent, &ends.destination_name).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
-            WriteError::Conflict(format!(
-                "destination already exists: {}",
-                destination.display()
-            ))
+            ends.destination_exists()
         } else {
             WriteError::Io(format!(
                 "failed to reserve destination '{}': {error}",
@@ -1418,115 +1509,135 @@ fn try_move_file_no_follow(source: &Path, destination: &Path) -> Result<(), Move
             ))
         }
     })?;
-    if let Err(error) = rename_exchange(
-        &source_parent,
-        &source_name,
-        &destination_parent,
-        &destination_name,
-    ) {
-        if exchange_unavailable(commit_directory(destination), &error) {
-            return move_checked_without_exchange(
-                &source_parent,
-                &source_name,
-                &destination_parent,
-                &destination_name,
-                source,
-                None,
-                || {},
-            )
+    // Asked beforehand: FAT performs the exchange, reports success, and then
+    // lists the moved file as a folder until the disk is synced, so the whole
+    // Vault cannot be read (#911). A probe without a verdict counts as no for
+    // the same reason: no error would follow a wrong guess.
+    let directory = commit_directory(destination);
+    if support(directory, RenameFlag::ExchangeWithFolder) != FlagSupport::Supported {
+        return move_checked_without_exchange(&ends, expected_content_hash, in_commit_window)
             .map_err(MoveError::NotMoved);
-        }
-        let _ = remove_move_gate(&destination_parent, &destination_name);
+    }
+    if let Err(error) = ends.exchange() {
+        let _ = ends.release_destination();
         return Err(MoveError::NotMoved(WriteError::Io(format!(
             "failed to atomically move '{}' to '{}': {error}",
             source.display(),
             destination.display()
         ))));
     }
-    if let Err(error) = assert_regular_file_at(&destination_parent, &destination_name) {
-        restore_move_from_gate(
-            &source_parent,
-            &source_name,
-            &destination_parent,
-            &destination_name,
-            source,
-        )?;
-        return Err(MoveError::NotMoved(WriteError::Conflict(format!(
-            "refusing to move unsafe source '{}': {error}",
-            source.display()
-        ))));
+    in_commit_window();
+    if let Err(error) = ensure_movable(
+        &ends.destination_parent,
+        &ends.destination_name,
+        source,
+        expected_content_hash,
+    ) {
+        restore_move_from_gate(&ends)?;
+        return Err(MoveError::NotMoved(error));
     }
-    remove_move_gate(&source_parent, &source_name).map_err(|error| {
+    remove_move_gate(&ends.source_parent, &ends.source_name).map_err(|error| {
         MoveError::Landed(WriteError::Io(format!(
             "failed to finalize move from '{}': {error}",
             source.display()
         )))
     })?;
-    let _ = source_parent.sync_all();
-    let _ = destination_parent.sync_all();
+    ends.sync();
     Ok(())
 }
 
-/// Move a file on a filesystem that cannot exchange two names, with the
-/// destination name already reserved by its gate directory.
+/// Refuse to move anything but a regular file, or a note whose content no
+/// longer has the expected hash. `source` only names the file in the message.
+fn ensure_movable(
+    parent: &fs::File,
+    name: &CString,
+    source: &Path,
+    expected_content_hash: Option<&str>,
+) -> Result<(), WriteError> {
+    let refused = match expected_content_hash {
+        None => match assert_regular_file_at(parent, name) {
+            Ok(()) => return Ok(()),
+            Err(error) => error.to_string(),
+        },
+        Some(expected) => match read_regular_file_at(parent, name) {
+            Ok(content) if content_hash(&content) == expected.trim() => return Ok(()),
+            Ok(content) => {
+                return Err(WriteError::Conflict(format!(
+                    "note changed since it was read: expected {}, found {}",
+                    expected.trim(),
+                    content_hash(&content)
+                )));
+            }
+            Err(error) => error.to_string(),
+        },
+    };
+    Err(WriteError::Conflict(format!(
+        "refusing to move unsafe source '{}': {refused}",
+        source.display()
+    )))
+}
+
+/// Move a file where it cannot be exchanged with its gate directory, which
+/// already reserves the destination name.
 ///
 /// The exchange-based move commits first and inspects afterwards, because an
 /// exchange can always be undone. Without one there is nothing to undo with,
 /// so the order reverses: verify the source, release the reservation, rename.
-/// The caller sees the same conflicts it always did — an occupied destination
+/// The caller sees the same conflicts it always did: an occupied destination
 /// was already refused when the gate was created, a stale expected hash and an
 /// irregular source are refused here with their existing wording. Between
 /// releasing the gate and the rename the destination name is briefly
-/// unreserved, which is this path's share of the race the exchange closed
-/// (ADR-26).
+/// unreserved. A file that appears there in that instant is refused where the
+/// filesystem can rename onto a free name only, as FAT can, and overwritten
+/// where it cannot, which is this path's share of the race the exchange
+/// closed (ADR-26).
 fn move_checked_without_exchange(
-    source_parent: &fs::File,
-    source_name: &CString,
-    destination_parent: &fs::File,
-    destination_name: &CString,
-    source: &Path,
+    ends: &MoveEnds,
     expected_content_hash: Option<&str>,
     in_commit_window: impl FnOnce(),
 ) -> Result<(), WriteError> {
-    let verified = match expected_content_hash {
-        Some(expected) => match read_regular_file_at(source_parent, source_name) {
-            Ok(content) if content_hash(&content) == expected.trim() => Ok(()),
-            Ok(content) => Err(WriteError::Conflict(format!(
-                "note changed since it was read: expected {}, found {}",
-                expected.trim(),
-                content_hash(&content)
-            ))),
-            Err(error) => Err(WriteError::Conflict(format!(
-                "refusing to move unsafe source '{}': {error}",
-                source.display()
-            ))),
-        },
-        None => assert_regular_file_at(source_parent, source_name).map_err(|error| {
-            WriteError::Conflict(format!(
-                "refusing to move unsafe source '{}': {error}",
-                source.display()
-            ))
-        }),
-    };
-    if let Err(error) = verified {
-        let _ = remove_move_gate(destination_parent, destination_name);
+    if let Err(error) = ensure_movable(
+        &ends.source_parent,
+        &ends.source_name,
+        ends.source,
+        expected_content_hash,
+    ) {
+        let _ = ends.release_destination();
         return Err(error);
     }
-    remove_move_gate(destination_parent, destination_name).map_err(|error| {
+    ends.release_destination().map_err(|error| {
         WriteError::Io(format!(
             "failed to release the reserved destination for '{}': {error}",
-            source.display()
+            ends.source.display()
         ))
     })?;
     in_commit_window();
-    rename_at(
-        source_parent,
-        source_name,
-        destination_parent,
-        destination_name,
-    )?;
-    let _ = source_parent.sync_all();
-    let _ = destination_parent.sync_all();
+    if let Err(error) = rename_flagged_at(
+        &ends.source_parent,
+        &ends.source_name,
+        &ends.destination_parent,
+        &ends.destination_name,
+        RenameFlag::NoReplace,
+    ) {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(ends.destination_exists());
+        }
+        let directory = commit_directory(ends.destination);
+        if !crate::rename_flags::flag_unavailable(directory, RenameFlag::NoReplace, &error) {
+            return Err(WriteError::Io(format!(
+                "failed to move '{}' to '{}': {error}",
+                ends.source.display(),
+                ends.destination.display()
+            )));
+        }
+        rename_at(
+            &ends.source_parent,
+            &ends.source_name,
+            &ends.destination_parent,
+            &ends.destination_name,
+        )?;
+    }
+    ends.sync();
     Ok(())
 }
 
@@ -1551,29 +1662,17 @@ fn remove_move_gate(parent: &fs::File, name: &CString) -> Result<(), std::io::Er
 /// Undo an exchange that must not stand. When the undo itself fails, the
 /// file is still at the destination, so that failure is [`MoveError::Landed`];
 /// once it is back at its source, a gate that will not clear is not.
-fn restore_move_from_gate(
-    source_parent: &fs::File,
-    source_name: &CString,
-    destination_parent: &fs::File,
-    destination_name: &CString,
-    source: &Path,
-) -> Result<(), MoveError> {
-    rename_exchange(
-        source_parent,
-        source_name,
-        destination_parent,
-        destination_name,
-    )
-    .map_err(|error| {
+fn restore_move_from_gate(ends: &MoveEnds) -> Result<(), MoveError> {
+    ends.exchange().map_err(|error| {
         MoveError::Landed(WriteError::Io(format!(
             "failed to restore unsafe move from '{}': {error}",
-            source.display()
+            ends.source.display()
         )))
     })?;
-    remove_move_gate(destination_parent, destination_name).map_err(|error| {
+    ends.release_destination().map_err(|error| {
         MoveError::NotMoved(WriteError::Io(format!(
             "failed to remove move gate for '{}': {error}",
-            source.display()
+            ends.source.display()
         )))
     })
 }
@@ -1685,12 +1784,15 @@ fn create_file_at_no_follow(
     file_from_fd(fd)
 }
 
+/// Opens `name` for reading. `O_NONBLOCK` keeps a FIFO swapped in for a
+/// note from holding the open, and with it the Vault's mutation guard, until
+/// a writer appears (#672); a regular file ignores the flag.
 fn open_file_at_no_follow(parent: &fs::File, name: &CString) -> Result<fs::File, std::io::Error> {
     let fd = unsafe {
         libc::openat(
             parent.as_raw_fd(),
             name.as_ptr(),
-            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
         )
     };
     file_from_fd(fd)
@@ -1721,10 +1823,10 @@ fn metadata_at_no_follow(parent: &fs::File, name: &CString) -> Result<libc::stat
     }
 }
 
-fn read_file_at_no_follow(parent: &fs::File, name: &CString) -> Result<String, std::io::Error> {
-    let mut content = String::new();
-    std::io::Read::read_to_string(&mut open_file_at_no_follow(parent, name)?, &mut content)?;
-    Ok(content)
+/// The text of `name` under `parent`, through the read model's bounded
+/// reader: never more than `MAX_NOTE_BYTES`, never a FIFO or device (#672).
+fn read_file_at_no_follow(parent: &fs::File, name: &CString) -> Result<String, BoundedReadError> {
+    read_open_text(open_file_at_no_follow(parent, name).map_err(open_error)?)
 }
 
 /// Assert the entry is an ordinary file: not a symlink, directory, device
@@ -1745,7 +1847,7 @@ fn assert_regular_file_at(parent: &fs::File, name: &CString) -> Result<(), std::
 /// hash the content as Markdown. Anything that only needs the file to be a
 /// file must call [`assert_regular_file_at`] instead: an attachment is
 /// arbitrary bytes and need not decode as UTF-8 (#220).
-fn read_regular_file_at(parent: &fs::File, name: &CString) -> Result<String, std::io::Error> {
+fn read_regular_file_at(parent: &fs::File, name: &CString) -> Result<String, BoundedReadError> {
     assert_regular_file_at(parent, name)?;
     read_file_at_no_follow(parent, name)
 }
@@ -2533,6 +2635,55 @@ mod tests {
         assert_eq!(fs::read_to_string(&source).unwrap(), "manual edit");
     }
 
+    /// On FAT a swap with the reservation folder leaves the listing calling
+    /// the moved note a folder, so the move must reach its commit point with
+    /// the note still at its source and nothing swapped (#911).
+    #[test]
+    fn a_move_does_not_swap_where_the_listing_would_misreport_it() {
+        let dir = tempdir().expect("tempdir");
+        crate::rename_flags::force_misreported_folder_exchange_for_tests(dir.path());
+        let source = dir.path().join("Source.md");
+        let destination = dir.path().join("Moved.md");
+        fs::write(&source, "original").expect("source");
+
+        move_file_if_unchanged_with_after_exchange(
+            &source,
+            &destination,
+            &content_hash("original"),
+            || {
+                assert!(source.is_file(), "the note must not have been swapped yet");
+                assert!(!destination.exists(), "the reservation must be gone");
+            },
+        )
+        .expect("move without a swap");
+
+        assert!(!source.exists());
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "original");
+    }
+
+    /// Without the swap nothing reserves the destination at the commit point,
+    /// so the rename itself must refuse a file another program puts there.
+    #[test]
+    fn a_move_without_the_swap_refuses_a_file_that_appears_at_the_destination() {
+        let dir = tempdir().expect("tempdir");
+        crate::rename_flags::force_misreported_folder_exchange_for_tests(dir.path());
+        let source = dir.path().join("Source.md");
+        let destination = dir.path().join("Moved.md");
+        fs::write(&source, "original").expect("source");
+
+        let error = move_file_if_unchanged_with_after_exchange(
+            &source,
+            &destination,
+            &content_hash("original"),
+            || fs::write(&destination, "someone else's").expect("outside file"),
+        )
+        .expect_err("an occupied destination must be refused");
+
+        assert!(matches!(error, WriteError::Conflict(_)), "{error:?}");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "original");
+        assert_eq!(fs::read_to_string(&destination).unwrap(), "someone else's");
+    }
+
     #[cfg(unix)]
     #[test]
     fn move_file_no_follow_rejects_a_symlink_source_and_restores_it() {
@@ -2905,6 +3056,104 @@ mod tests {
             fs::read_to_string(&first).expect("first"),
             "original first\n",
             "the rewrite already applied must be rolled back"
+        );
+    }
+
+    /// A note swapped for a FIFO after the pre-edit check is refused at the
+    /// commit's read-back instead of blocking the write on a writer that
+    /// never comes (#672). The write runs on its own thread so a regression
+    /// fails the test rather than hanging it.
+    #[cfg(unix)]
+    #[test]
+    fn a_note_swapped_for_a_fifo_before_commit_is_refused_promptly() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempdir().expect("tempdir");
+        let note = dir.path().join("Note.md");
+        fs::write(&note, "original\n").expect("note");
+        let expected = content_hash("original\n");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let path = note.clone();
+        std::thread::spawn(move || {
+            let result = atomic_write_if_unchanged_with_before_exchange(
+                &path,
+                "edited\n",
+                &expected,
+                || {
+                    fs::remove_file(&path).expect("remove note");
+                    make_fifo(&path);
+                },
+            );
+            let _ = sender.send(result);
+        });
+        let result = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the write must not block on the FIFO");
+
+        let Err(WriteError::InvalidInput(message)) = result else {
+            panic!("expected a non-file refusal, got {result:?}");
+        };
+        assert!(message.contains("non-file destination"), "{message}");
+        assert!(
+            fs::symlink_metadata(&note)
+                .expect("fifo")
+                .file_type()
+                .is_fifo(),
+            "the FIFO is put back where it was"
+        );
+        assert!(sidecars_in(dir.path()).is_empty());
+    }
+
+    /// A symbolic link where a note was is no note: the bounded read names
+    /// it not a regular file, as the read model's own reader does, rather
+    /// than an I/O failure a caller would retry (#672).
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_note_read_names_a_symbolic_link_not_a_regular_file() {
+        let dir = tempdir().expect("tempdir");
+        let target = dir.path().join("Target.md");
+        fs::write(&target, "text\n").expect("target");
+        let link = dir.path().join("Link.md");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+
+        assert!(matches!(
+            read_note_bounded(&link),
+            Err(BoundedReadError::NotRegular)
+        ));
+    }
+
+    /// A planned rewrite target that grew past `MAX_NOTE_BYTES` after the
+    /// plan read it conflicts at apply time, unread, and nothing is written
+    /// to it (#672). The file is sparse, so the test costs no disk.
+    #[test]
+    fn a_rewrite_target_that_grew_past_the_bound_since_the_plan_conflicts() {
+        let dir = tempdir().expect("tempdir");
+        let target = dir.path().join("Backlink.md");
+        fs::write(&target, "[[Old]]\n").expect("backlink");
+        let rewrite = TextRewrite {
+            path: target.clone(),
+            original_hash: content_hash("[[Old]]\n"),
+            content: "[[New]]\n".to_string(),
+        };
+        crate::vault::grow_past_note_bound(&target);
+        let mut journal = MutationJournal::new(dir.path(), None);
+
+        let error = journal
+            .apply_rewrites(vec![rewrite])
+            .expect_err("the grown target must be refused");
+
+        let WriteError::Conflict(message) = error else {
+            panic!("expected a conflict, got {error:?}");
+        };
+        assert!(
+            message.contains("changed after this change was planned"),
+            "{message}"
+        );
+        assert_eq!(
+            fs::metadata(&target).expect("target").len(),
+            MAX_NOTE_BYTES + 1,
+            "nothing was written to the grown note"
         );
     }
 

@@ -1,3 +1,4 @@
+mod changes;
 pub mod commit_cooldown;
 pub mod config;
 pub mod managed_checkout;
@@ -90,6 +91,17 @@ pub(crate) fn bound_network_waits() {
     });
 }
 
+/// Let libgit2 put a file in an index or a tree whose content the repository
+/// does not hold, as Git does in a partial clone: `git clone --filter=blob:none
+/// --sparse` never downloads what its hidden files say, and libgit2 otherwise
+/// refuses every commit that lists one (#893). Process-wide, so called only
+/// once a repository with hidden files turns up. The paths and hashes of such
+/// files come from `HEAD` or the remote's commits, and everything else a turn stages it has just stored.
+pub(crate) fn accept_missing_contents() {
+    static CONFIGURED: std::sync::Once = std::sync::Once::new();
+    CONFIGURED.call_once(|| git2::opts::strict_object_creation(false));
+}
+
 /// What a remote operation's credential callback did, read back once the
 /// operation has failed to tell a refused sign-in from any other failure.
 pub(crate) struct CredentialOffers {
@@ -119,12 +131,102 @@ pub(crate) fn sign_in_rejected(error: &git2::Error, offers: Option<&CredentialOf
     error.code() == git2::ErrorCode::Auth || offers.is_some_and(|offers| offers.rejected(error))
 }
 
+/// The largest file the vendored libgit2 downloads or reads back out of a
+/// pack: 2 GiB less one byte, its own default. Since 1.9.8 it refuses
+/// anything larger, so that a remote cannot exhaust memory (#863).
+#[cfg(not(test))]
+pub(crate) const MAX_OBJECT_BYTES: u64 = i32::MAX as u64;
+/// Test builds lower the limit, here and in libgit2 through
+/// [`lower_object_limit`], so a test needs no 2 GiB file.
+#[cfg(test)]
+pub(crate) const MAX_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Whether `error` is libgit2 refusing an object over [`MAX_OBJECT_BYTES`].
+/// It reports that with no code of its own, so the exact wording is matched:
+/// the first while receiving a pack (1.9.8, `indexer.c`), the others while
+/// reading one (`pack.c`, `delta.c`). Tests against the real library pin the
+/// first two (#863).
+pub(crate) fn object_too_large(error: &git2::Error) -> bool {
+    matches!(
+        error.message(),
+        "object too large"
+            | "failed to inflate pack object: overly large object"
+            | "failed to apply delta: overly large object"
+    )
+}
+
+/// The status message for a sync or clone stopped by [`MAX_OBJECT_BYTES`].
+/// `files` is empty when the library refused a download, which names nothing.
+pub(crate) fn file_too_large_message(files: &[String]) -> String {
+    let message = "Hatchdoor cannot sync a file of 2 GiB or more";
+    if files.is_empty() {
+        format!("{message}, and this repository's history holds one")
+    } else {
+        format!("{message}: {}", files.join(", "))
+    }
+}
+
+const LEFT_OUT_TOO_LARGE: &str =
+    "these files were left out because Hatchdoor cannot sync a file of 2 GiB or more";
+
+/// The status message for files a commit left out because they are over
+/// [`MAX_OBJECT_BYTES`] (#890).
+pub(crate) fn left_out_too_large_message(files: &[String]) -> String {
+    format!("{LEFT_OUT_TOO_LARGE}: {}", files.join(", "))
+}
+
+/// Whether a published status message is [`left_out_too_large_message`]. The
+/// code alone is shared with a file that stopped a sync, and the message is
+/// what a Vault's status keeps, across a restart too.
+pub(crate) fn is_left_out_too_large_message(message: &str) -> bool {
+    message.starts_with(LEFT_OUT_TOO_LARGE)
+}
+
+/// Give libgit2 the test build's [`MAX_OBJECT_BYTES`]. `git2` does not expose
+/// this option, so the C function is declared here.
+#[cfg(test)]
+pub(crate) fn lower_object_limit() {
+    /// `GIT_OPT_SET_PACK_MAX_OBJECT_SIZE` in libgit2 1.9's `common.h`.
+    const SET_PACK_MAX_OBJECT_SIZE: libc::c_int = 47;
+    unsafe extern "C" {
+        fn git_libgit2_opts(option: libc::c_int, ...) -> libc::c_int;
+    }
+    static LOWERED: std::sync::Once = std::sync::Once::new();
+    LOWERED.call_once(|| {
+        let limit = libc::size_t::try_from(MAX_OBJECT_BYTES).expect("limit fits");
+        // SAFETY: the option takes one `size_t` and stores it in a global that
+        // libgit2 only reads. Every test wants the same value.
+        assert_eq!(
+            unsafe { git_libgit2_opts(SET_PACK_MAX_OBJECT_SIZE, limit) },
+            0
+        );
+    });
+}
+
 /// The status message for files a commit left out because their names are
 /// not valid UTF-8, shared by managed sync and Local history (#638).
-pub(crate) fn left_out_message(files: &[String]) -> String {
+pub(crate) fn undecodable_message(files: &[String]) -> String {
     format!(
         "these files were left out because their names are not valid UTF-8: {}",
         files.join(", ")
+    )
+}
+
+/// The status message for files and folders a commit left as they were last
+/// committed because Hatchdoor cannot open them (#969).
+pub(crate) fn unreadable_message(files: &[String]) -> String {
+    format!(
+        "these were left as last committed because Hatchdoor cannot open them: {}",
+        files.join(", ")
+    )
+}
+
+/// The status message for folders a commit left out because Git treats each as
+/// a repository of its own (#969).
+pub(crate) fn nested_repository_message(folders: &[String]) -> String {
+    format!(
+        "these folders were left out because Git treats each as a repository of its own: {}",
+        folders.join(", ")
     )
 }
 
@@ -243,6 +345,17 @@ pub(crate) fn escaped_path(bytes: &[u8]) -> String {
         }
     }
     text
+}
+
+/// Each of `paths` through [`escaped_path`].
+pub(crate) fn escaped_paths<'a>(paths: impl IntoIterator<Item = &'a Vec<u8>>) -> Vec<String> {
+    paths.into_iter().map(|path| escaped_path(path)).collect()
+}
+
+/// A repository-relative path as libgit2 gives it, raw bytes, as a path.
+pub(crate) fn path_from_bytes(path: &[u8]) -> &std::path::Path {
+    use std::os::unix::ffi::OsStrExt;
+    std::path::Path::new(std::ffi::OsStr::from_bytes(path))
 }
 
 /// Whether a repository-relative status path, as bytes, lies inside the Vault

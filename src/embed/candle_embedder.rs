@@ -152,11 +152,11 @@ impl Embedder for NomicV2Embedder {
             .map_err(|error| format!("failed tokenizing text: {error}"))
     }
 
-    fn doc_prefix(&self) -> &'static str {
-        "search_document: "
+    fn doc_prefix(&self) -> String {
+        "search_document: ".to_string()
     }
 
-    fn query_prefix(&self) -> &'static str {
-        "search_query: "
+    fn query_prefix(&self) -> String {
+        "search_query: ".to_string()
     }
 }

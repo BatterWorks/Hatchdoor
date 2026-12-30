@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   CHECKLIST_ITEMS,
   addWhatsNewSection,
+  cargoVersion,
   draftHighlights,
   highlightProblems,
   whatsNewSection,
@@ -16,11 +17,15 @@ import {
   latestReleaseVersion,
   parseChecklist,
   parseVersion,
+  releaseTitleProblem,
   readVersions,
+  readmeVersionExamples,
+  readmeVersionProblems,
   releaseNotes,
   releaseSection,
   renameUnreleased,
   renderChecklist,
+  setReadmeVersion,
   setVersions,
   undefinedReferences,
   unreleasedSection,
@@ -253,7 +258,7 @@ test("reads ticks, and reports edited or deleted items as missing", () => {
   assert.deepEqual(parsed.missing, [CHECKLIST_ITEMS[2], CHECKLIST_ITEMS[6]]);
   assert.deepEqual(
     parsed.items.map((item) => item.checked),
-    [true, true, false, false, false, false],
+    [true, true, false, false, false, false, false],
   );
 });
 
@@ -265,6 +270,13 @@ test("the checklist asks for a smoke-install run before the bump merges", () => 
     renderChecklist("").replace(`- [ ] ${item}`, `- [x] ${item}`),
   );
   assert.equal(parsed.items.find((entry) => entry.text === item).checked, true);
+});
+
+test("the checklist asks for the newest base images before the smoke-install run", () => {
+  const item = CHECKLIST_ITEMS.find((text) => text.includes("base images"));
+  assert.ok(item, "no base-images item");
+  const smoke = CHECKLIST_ITEMS.findIndex((text) => text.includes("just smoke-install"));
+  assert.ok(CHECKLIST_ITEMS.indexOf(item) < smoke);
 });
 
 test("a ticked box inside pasted output does not tick the real item", () => {
@@ -332,3 +344,45 @@ test("a section ships with 3 to 6 one-line items, action needed first", () => {
   );
 });
 
+
+test("finds, sets and checks the README's e.g. version examples, and no other version", () => {
+  const readme =
+    "image:latest   # also version tags, e.g. 2.9.0\nPin it, e.g., v2.9.0.\nUpgrade to a 2.5.0 to 2.7.x release first.\n";
+  assert.deepEqual(readmeVersionExamples(readme), ["2.9.0", "2.9.0"]);
+  assert.equal(
+    setReadmeVersion(readme, "2.10.0"),
+    "image:latest   # also version tags, e.g. 2.10.0\nPin it, e.g., v2.10.0.\nUpgrade to a 2.5.0 to 2.7.x release first.\n",
+  );
+  assert.deepEqual(readmeVersionProblems(readme, "2.9.0"), []);
+  assert.deepEqual(readmeVersionProblems(readme, "2.10.0"), [
+    "README.md gives 2.9.0 as a version example where it should say 2.10.0.",
+    "README.md gives 2.9.0 as a version example where it should say 2.10.0.",
+  ]);
+});
+
+// The bump keeps these in step (`release-prepare`), so a stale example means
+// someone set a version by hand or edited the README after the bump.
+test("the README's version examples name the version Cargo.toml declares", async () => {
+  const [readme, cargo] = await Promise.all(
+    ["README.md", "Cargo.toml"].map((file) =>
+      readFile(path.join(repositoryRoot, file), "utf8"),
+    ),
+  );
+  const version = cargoVersion(cargo);
+  assert.ok(version, "Cargo.toml declares no version");
+  assert.ok(
+    readmeVersionExamples(readme).length > 0,
+    'README.md has no "e.g. <version>" example; update README_VERSION_EXAMPLE in release-common.mjs if the line changed',
+  );
+  assert.deepEqual(readmeVersionProblems(readme, version), []);
+});
+
+test("a minor or major release needs a name in its title; a patch does not", () => {
+  assert.equal(releaseTitleProblem("2.10.0", "v2.10.0 - Closer to Obsidian"), null);
+  assert.equal(releaseTitleProblem("3.0.0", "  v3.0.0 - Big one \n"), null);
+  for (const title of ["v2.10.0", "v2.10.0 - ", "v2.10.0 -  ", "Closer to Obsidian", "v2.10.0: Closer"]) {
+    assert.match(releaseTitleProblem("2.10.0", title), /v2\.10\.0 - <name>/, title);
+  }
+  assert.equal(releaseTitleProblem("2.10.1", "v2.10.1"), null);
+  assert.equal(releaseTitleProblem("2.6.1", "v2.6.1 - Sweeping up"), null);
+});

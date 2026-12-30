@@ -124,6 +124,8 @@ Open `http://localhost:42824` in your browser and enter the web token. Hatchdoor
 
 Hatchdoor downloads the model you chose, which can take a few minutes, and keeps it in the `models` folder so it never downloads it again.
 
+If you already run a model server such as Lemonade Server or Ollama, you can name it in `.env` instead, and Hatchdoor skips this step and the download. Every note and every search is then sent to that server, and Hatchdoor has not tested its search quality: see [[Settings and environment variables reference#External search model (environment-only)]].
+
 A fresh install has no Vaults yet, so there is nothing to index. Once the model is ready, Hatchdoor opens the **Set up Hatchdoor** checklist. Continue with [[Connect your first Vault]].
 
 ## Optional: expose Hatchdoor to your LAN
@@ -142,29 +144,87 @@ Do not change `HOST: 0.0.0.0`. After saving the file, run `docker compose up -d`
 
 ## Using Podman instead of Docker
 
-Everything on this page works with Podman. Use `podman` and `podman compose` wherever it says `docker` and `docker compose`, and change the image to `battermanz/hatchdoor:podman-latest` (or `podman-<version>`); the plain `latest` image is for Docker only.
+Everything on this page works with Podman, with the same image. Use `podman` and `podman compose` wherever it says `docker` and `docker compose`.
 
 In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data models` in place of `sudo chown`. Do the same for a custom `HOST_CACHE_PATH`, `HOST_STATE_PATH` or `HOST_MODELS_PATH`.
 
+## Optional: try the nightly build
+
+`battermanz/hatchdoor:nightly` is the newest published build of Hatchdoor's development version, for people who want changes before the next release. It is one image for Docker and Podman, on amd64 and arm64. A build is published only after it has passed the test suite and run healthy on the maintainer's own instance. A night with no new or healthy build publishes nothing, and `nightly` stays where it was.
+
+It may still break, and it can carry unfinished features. A nightly may also store its Vault list or its settings in a way an older release cannot read, so make a backup before you switch.
+
+The commands below use the default folders. If you set `HOST_STATE_PATH` or `HOST_CACHE_PATH`, use those folders in place of `data/state` and `data/cache`, and if you set `HATCHDOOR_SETTINGS_FILE`, use that file in place of `data/cache/settings.json`. With rootless Podman, use `podman unshare cp` and `podman unshare mv` in place of `sudo cp` and `sudo mv`.
+
+1. Stop Hatchdoor with `docker compose stop`.
+2. Copy the state folder and `settings.json` to a new folder. Both can hold passwords and tokens, so protect the copy. The search data needs no backup. [[Understand where your data lives]] describes each folder.
+
+   ```bash
+   mkdir -m 700 backup-before-nightly
+   sudo cp -a data/state backup-before-nightly/state
+   sudo cp -a data/cache/settings.json backup-before-nightly/settings.json
+   ```
+
+   If you never changed a setting there may be no `settings.json`, and the last command says so. If `backup-before-nightly` already exists, use another name, so that you keep the older backup.
+
+3. In `compose.yaml`, change the image line to `image: battermanz/hatchdoor:nightly`.
+4. Run `docker compose pull`, then `docker compose up -d`. Run the same two commands again later to get a newer nightly.
+
+Each published build also has a tag of its own that never changes, `nightly-YYYYMMDD-<shortsha>`: its date and the short form of its commit. The [list of tags](https://hub.docker.com/r/battermanz/hatchdoor/tags) shows them. Docker Hub keeps a dated tag for 14 days, and longer while `nightly` still points to it. If your `compose.yaml` names one that is gone, `docker compose pull` fails: choose another.
+
+### Go back from a nightly
+
+Stop Hatchdoor and change the image line to the dated tag of an earlier nightly, or to `latest` for the newest release. Then run `docker compose pull` and `docker compose up -d`. Your notes stay as they are.
+
+If the older build cannot read what the nightly stored, put back only the file at fault. Stop Hatchdoor, run the commands for that file, then run `docker compose up -d`. They keep the nightly's file beside it, in case you return to a nightly.
+
+Hatchdoor starts but shows no Vaults, and the log names `vaults.json`:
+
+```bash
+sudo mv data/state/vaults.json data/state/vaults.json.nightly
+sudo cp -a backup-before-nightly/state/vaults.json data/state/vaults.json
+```
+
+Hatchdoor does not start, and the log names `settings.json` or a setting. Without a backed-up `settings.json`, run only the first command:
+
+```bash
+sudo mv data/cache/settings.json data/cache/settings.json.nightly
+sudo cp -a backup-before-nightly/settings.json data/cache/settings.json
+```
+
+You lose the changes you made since the backup in the Vault list or in Settings, whichever you put back, and make them again. A Vault you added on the nightly leaves the list. If it was cloned by Hatchdoor, its notes are still in `data/state/vaults`, and adding it again makes a new clone, so first copy any note that was not yet pushed.
+
+Do not put the whole state folder back. It can hold the clones of Git-backed Vaults, with notes changed since the backup.
+
+### Report a problem with a nightly
+
+A nightly says which build it is in its first log lines, such as `Hatchdoor 2.10.1 (dev 593b532)`; `docker compose logs` shows them. Put that line in your report on the [issue tracker](https://github.com/BatterWorks/Hatchdoor/issues). If you turned the [[Usage report reference|usage report]] on, a nightly reports `channel: dev`.
+
 ## Behind a reverse proxy
+
+If the proxy also signs people in, as Cloudflare Access or an SSO gateway does, pass Hatchdoor's `X-Hatchdoor-Auth` response header through unchanged. Hatchdoor marks its own refusals with it, so the browser can tell a request for the web token from a proxy session that has ended, and send you to sign in again. See [[How to troubleshoot common problems#Sign-in may be required]].
 
 Agents download and upload files through short-lived links that carry the server's address. Behind a proxy that adds HTTPS, Hatchdoor learns the address agents used from the proxy's `Forwarded` header, or its `X-Forwarded-Proto` and `X-Forwarded-Host` headers. Caddy, Traefik and Nginx Proxy Manager send them by default. Plain nginx and openresty need `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-Host $http_host;` (`$http_host` keeps a non-standard port, `$host` drops it) in the `location` block. If your proxy cannot send them, or serves Hatchdoor under a path such as `/notes`, set **Public address** in **Settings** → **Agent access (MCP)** instead.
 
-## If your notes are in a Windows folder, on ZFS or on a FUSE mount
+## If your filesystem cannot swap two files in one step
 
 Read this if your notes folder is one of these:
 
 - A Windows folder used through Docker Desktop, such as `C:/Users/alex/Documents/Notes`. That is the normal setup on Windows, so it applies to every Windows install.
 - ZFS older than OpenZFS 2.2 (Ubuntu 22.04's standard kernel ships 2.1.5). Check with `zfs version` if you are unsure.
+- btrfs on Linux older than 4.7. Some NAS systems, such as Synology DSM on a Linux 4.4 kernel, fall into this group. Check the kernel version with `uname -r` on the host.
 - A FUSE mount.
+- A USB stick or SD card formatted as exFAT, or as FAT32 on Linux older than 6.0.
 
-On Linux with ext4, XFS, btrfs or ZFS 2.2 or later you can skip it.
+On Linux with ext4, XFS, btrfs on Linux 4.7 or later, or ZFS 2.2 or later, the swap is normally supported.
 
 Hatchdoor normally saves a note by writing the new version beside the old one and swapping the two in a single step. That swap is what lets it notice that you also saved the same note in Obsidian at the same moment, and refuse rather than overwrite your change. Those filesystems cannot do the swap.
 
 Your notes still work there: you can edit, move, rename, archive and delete them. Hatchdoor checks the note and then replaces it, in two steps. Saving over a note that changed since it was read is still refused. What you lose is one narrow case: if another program saves the note in the instant between Hatchdoor's check and its replacement, that change is overwritten instead of reported. If you are the only one editing, or use one app at a time, this costs you nothing.
 
-You do not have to set anything. Hatchdoor tests the filesystem when it opens a Vault, writes one line to its log for each Vault that cannot do the swap, and shows the same warning above the note in the browser.
+You do not have to set anything. Hatchdoor tests the filesystem when it opens a Vault, writes one line to its log for each Vault that cannot do the swap, and shows the same warning above the note in the browser. Closing the warning hides it for that Vault in that browser.
+
+A FAT32 disk on Linux 6.0 or later is a case in between. Saves there use the swap and are fully protected. Renaming, moving, archiving and deleting use the two steps, because FAT32 cannot swap a file into its new place cleanly. The log line at startup says so, and the browser shows no warning.
 
 A Windows folder has one more difference. It does not tell Hatchdoor when a note changes from the Windows side, so a note you add or edit in another program shows up within about a minute instead of within seconds. See [[How indexing and search work#What happens when a note changes]].
 

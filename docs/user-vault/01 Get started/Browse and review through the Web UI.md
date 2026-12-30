@@ -8,8 +8,8 @@ The browser and your agent work on the same notes. In this step you open the not
 
 ## Check the agent's change
 
-1. Open `http://localhost:42824` and enter the web token if it asks. With no note open, Hatchdoor shows a home page: the notes last changed on disk, the notes you last read, and **New note** and **Search**.
-2. In the sidebar, open the note the agent changed. It is also at the top of **Changed on disk**, a folding section at the top of the sidebar.
+1. Open `http://localhost:42824` and enter the web token if it asks. With no note open, Hatchdoor shows a home page: the notes last changed on disk, the notes you last read, and **New note** and **Search**. The list of changed notes starts at six; **Show more** under it adds 25 at a time, until every note is listed.
+2. In the sidebar, open the note the agent changed. It is also at the top of **Changed on disk**, a folding section at the top of the sidebar, unless the section is switched off in **Settings → Layout**. The section shows the fifteen latest, and the link under them, such as **and 147 more**, opens the longer list on the home page.
 3. Find the new bullet and check it sits under the heading you asked for.
 
 If it is there and nothing else changed, your agent works the way it should.
@@ -18,15 +18,37 @@ If it is there and nothing else changed, your agent works the way it should.
 
 Once you have more than one Vault, the **Scope** section at the top of the sidebar is the Vault selector. It starts folded and names the scope you are in. Select it, or press `V`, to open the list, then pick one Vault to narrow the app to it, or **All Vaults** to show every Vault that is turned on. On a phone the selector is the row under the top bar.
 
-Narrowing to one Vault while you are reading a note takes you with it: the note you last had open in that Vault comes back, the same way reopening Hatchdoor returns you to the note you left. Pick a Vault you have not read anything in yet and you land on the home page instead, with that Vault's notes in the sidebar. Choosing **All Vaults**, or switching while you are in Settings, Stats or the graph, leaves the page you are on alone.
+Narrowing to one Vault while you are reading a note takes you with it: the note you last had open in that Vault comes back, the same way reopening Hatchdoor returns you to the note you left. Pick a Vault you have not read anything in yet, or one where you deleted the last note you had open, and you land on the home page instead, with that Vault's notes in the sidebar. Choosing **All Vaults** or the Vault of the note you are on, or switching while you are in Settings, Stats or the graph, leaves the page you are on alone.
 
-If the Vault you narrowed to is paused, stops working or is disconnected (from Settings, another tab or an agent), the selector goes back to **All Vaults** by itself and a notice at the top says why.
+If the Vault you narrowed to is paused, stops working or is disconnected (from Settings, another tab or an agent), the selector goes back to **All Vaults** by itself and a notice in the bottom corner says why.
+
+## Find your place in the sidebar
+
+The sidebar shows the note you have open. Opening one from search, a link, the home page or anywhere else unfolds its Vault and its folders, and scrolls its row into view. One Vault is unfolded at a time, so the one that was open folds. You can fold the Vault or a folder again while you read; it stays folded until you open another note. With the app narrowed to one Vault, a note from another Vault has no row until you go back to **All Vaults**.
+
+From the keyboard, press `Tab` until you reach the folder tree. It takes you to the open note when its row is showing, otherwise to the row you used last, or to the first one. From there:
+
+| Key | What it does |
+| --- | --- |
+| `↓` / `↑` | Next or previous row |
+| `→` | Opens a closed folder, or steps into an open one |
+| `←` | Closes an open folder, or steps out to the folder around it |
+| `Home` / `End` | First or last row |
+| `Enter` | Opens the note, opens or closes the folder, or downloads the canvas |
+| `Space` | Opens or closes the folder |
+| `Tab` | On a folder, goes to its **+** button for a new note there; otherwise leaves the tree |
+
+Moving around never opens a note: that waits until you press `Enter`.
+
+## Find your place in a note
+
+In Reading and Editing, **On this page** lists the note's headings. Select one to jump to it. As you scroll, a vertical line and bold text mark the section you're reading. The introduction has no mark. On a phone, open **On this page** in the top bar to see the current section.
 
 ## Search
 
 Select **Search** in the top bar, or press `/` anywhere outside a text field.
 
-- Normal search finds notes by meaning, so "trip to Japan" can find a note titled "Tokyo itinerary" that never says "trip".
+- Normal search finds notes by meaning, so "trip to Japan" can find a note titled "Tokyo itinerary" that never says "trip". If the list opens with "No close match. These are the nearest notes.", nothing in your notes comes near what you typed; see [[How indexing and search work]].
 - Switch **Mode** to **Keyword** when the exact words matter, such as a hostname, tag, filename, command or ID.
 
 Search always looks in every Vault that is turned on, whichever one the selector is narrowed to. The list down the left of the search panel says how many matching notes each Vault holds, and starts on the Vault you were browsing. Select another Vault to read its matches, or **All results** to see them together. On a phone the same choice is the **Scope** field under the search box.
@@ -36,9 +58,9 @@ Search always looks in every Vault that is turned on, whichever one the selector
 
 ## Edit notes
 
-On a Vault Hatchdoor can write to, you can edit notes in the browser. **New note**, at the bottom of the sidebar, creates a note. The note opens in a live editor: click anywhere in the body and type, with Markdown syntax showing only on the line you are on. **Reading** above the note shows the rendered page instead, and **Source** (or `E`) opens the whole note as Markdown with a Save button; [[How to edit notes with the live editor]] covers it in full. The **…** menu in the top bar holds the other things you can do with the open note: rename, move, copy its text or its link, download it, archive or delete it.
+On a Vault Hatchdoor can write to, you can edit notes in the browser. **New note**, at the bottom of the sidebar, creates a note. So does opening a link to a note that does not exist yet: the same dialog comes up with the name filled in. The note opens in a live editor: click anywhere in the body and type, with Markdown syntax showing only on the line you are on. The switch above the note names the three views and fills in the one on screen: **Editing** is the live editor, **Reading** shows the rendered page instead, and **Source** (or `E`) opens the whole note as Markdown with a Save button; [[How to edit notes with the live editor]] covers it in full. The **…** menu in the top bar holds the other things you can do with the open note: rename, move, copy its text or its link, download it, archive or delete it. Deleting a note moves it to the Vault's hidden `.hatchdoor-trash` folder. Links to it stay in your other notes and show as missing. The notice that reports the delete has an **Undo** button, which puts the note and the attachments that went with it back and opens the note. It has no time limit, but it goes when you close the notice or another notice replaces it. If another file has taken the note's place, Undo changes nothing and tells you which one.
 
-If those controls are missing, the Vault is read-only or the instance is a public demo. If they carry a warning that the Vault's filesystem cannot swap two files in one step, editing still works; [[Install Hatchdoor with Docker Compose#If your notes are in a Windows folder, on ZFS or on a FUSE mount]] explains what that costs.
+If those controls are missing, the Vault is read-only or the instance is a public demo. A note in a read-only Vault says **Read-only** where the switch would be. If they carry a warning that the Vault's filesystem cannot swap two files in one step, editing still works. [[Install Hatchdoor with Docker Compose#If your filesystem cannot swap two files in one step]] explains what that costs. Closing the warning hides it for that Vault in that browser.
 
 Your notes stay plain Markdown files, so you can still open them in Obsidian or any other Markdown app at the same time. Hatchdoor understands both wikilinks and Markdown links between notes, and writes new links in whichever style your Vault already uses.
 
@@ -52,7 +74,7 @@ Select the **?** button in the top bar to open Help, this manual, beside whateve
 
 Help works before you sign in, too. The token prompt links straight to [[Install Hatchdoor with Docker Compose#Where do I find my token?|where to find your token]].
 
-Where you might get stuck, a **How does this work?** link opens Help at the section that explains what you are looking at: the "No Vaults Yet" screen, the search model choice, a Vault list that will not load, each section of **Settings**, the folder list in **Add a Vault**, and a Vault's own page in **Settings**. On a Vault's page the link follows what is going on with that Vault, such as a paused Vault, a folder Hatchdoor cannot read, or a failing Git sync.
+Where you might get stuck, a **How does this work?** link opens Help at the section that explains what you are looking at: the "No Vaults Yet" screen, the search model choice, a Vault list that will not load, the "Sign-in may be required" message, each section of **Settings**, the folder list in **Add a Vault**, and a Vault's own page in **Settings**. On a Vault's page the link follows what is going on with that Vault, such as a paused Vault, a folder Hatchdoor cannot read, or a failing Git sync.
 
 ## The setup checklist
 

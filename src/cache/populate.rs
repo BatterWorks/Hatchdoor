@@ -179,6 +179,12 @@ pub enum UpsertOutcome {
         content: String,
     },
     Unchanged,
+    /// The file is no longer a regular file: a FIFO, device or link swapped
+    /// in after the scan listed it. Its row, chunks and links were dropped,
+    /// so search stops serving text every exact read refuses (#672).
+    Dropped {
+        reason: String,
+    },
     /// The file could not be read as text: non-UTF-8 bytes, a permission
     /// change, or a delete racing the scan that listed it. Reported rather
     /// than returned as `Err` so one unreadable file cannot abort indexing
@@ -202,9 +208,11 @@ const OVERSIZED_NOTE_HASH: &str = "oversized";
 /// (#635): fences and headings follow the note's Section rule, and a stored
 /// fence keeps the note's own marker.
 const CHUNK_STORED_TEXT_SHAPE: &str = "native-fences";
-/// Reparse unchanged notes once after the BOM and bounded-YAML parser upgrade.
-/// Chunk hashes still reuse their vectors; this is not a model/schema change.
-const NOTE_METADATA_SHAPE: &str = "bounded-yaml-bom-v1";
+/// What reading a note's metadata and tags makes of its text. Bump when those
+/// rules change, so unchanged notes are parsed again once. Chunk hashes still
+/// reuse their vectors; this is not a model/schema change. `tags-by-block`
+/// (#982): a hashtag in a code block inside a quote or a list is not a tag.
+const NOTE_METADATA_SHAPE: &str = "tags-by-block";
 
 const FIRST_PROGRESS_LOG_AFTER: Duration = Duration::from_secs(10);
 const PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(60);
@@ -451,6 +459,7 @@ impl SqliteCache {
         let mut chunks_reused: usize = 0;
         let mut per_note_failures: usize = 0;
         let mut unreadable_notes: usize = 0;
+        let mut dropped_notes: usize = 0;
         let mut last_unreadable_reason: Option<String> = None;
         let mut notes_changed: usize = 0;
         let mut notes_unchanged: usize = 0;
@@ -495,6 +504,15 @@ impl SqliteCache {
                     }
                 }
                 UpsertOutcome::Unchanged => notes_unchanged += 1,
+                UpsertOutcome::Dropped { reason } => {
+                    dropped_notes += 1;
+                    tracing::warn!(
+                        path = %entry.relative_path,
+                        reason = %reason,
+                        "Dropping a note that is no longer a regular file; the rest of the Vault still indexes"
+                    );
+                    last_unreadable_reason = Some(reason);
+                }
                 UpsertOutcome::Unreadable { reason } => {
                     per_note_failures += 1;
                     unreadable_notes += 1;
@@ -521,11 +539,12 @@ impl SqliteCache {
         // good one. Losing every note the scan just listed is that case, so it
         // stays fatal and the prior snapshot is retained as stale. A Vault
         // that legitimately holds no notes has nothing to lose and succeeds.
-        if !entries.is_empty() && unreadable_notes == entries.len() {
+        // A note dropped for not being a regular file counts as lost here too.
+        if !entries.is_empty() && unreadable_notes + dropped_notes == entries.len() {
             return Err(format!(
                 "every note in the Vault became unreadable during indexing ({} of {}); \
                  the previous index is kept. Last error: {}",
-                unreadable_notes,
+                unreadable_notes + dropped_notes,
                 entries.len(),
                 last_unreadable_reason.unwrap_or_else(|| "unknown".to_string())
             ));
@@ -597,9 +616,10 @@ impl SqliteCache {
         progress
             .tokens_processed
             .store(resumed_tokens, Ordering::Relaxed);
-        progress
-            .notes_processed
-            .store(notes_unchanged + per_note_failures, Ordering::Relaxed);
+        progress.notes_processed.store(
+            notes_unchanged + per_note_failures + dropped_notes,
+            Ordering::Relaxed,
+        );
         progress
             .failures
             .store(per_note_failures, Ordering::Relaxed);
@@ -635,6 +655,13 @@ impl SqliteCache {
                     // and the candidate it was filling is never published.
                     Err(error) if index_yield.is_some_and(IndexYield::yielded) => {
                         tracing::info!("Pausing embedding; progress is saved");
+                        return Err(error);
+                    }
+                    // The server's failure, not this note's: the candidate
+                    // is never published, and progress already saved stays
+                    // for the retry (ADR-56).
+                    Err(error) if embedder.last_failure_was_server_wide() => {
+                        tracing::warn!(slug = %slug, error = %error, "Embedding stopped; the index is not published until the search model answers");
                         return Err(error);
                     }
                     Err(error) => {
@@ -1237,6 +1264,10 @@ struct CachedNoteState {
     slug: String,
     content_hash: String,
     snapshot: FileSnapshot,
+    /// The file path the row was written from. A rename that changes only
+    /// the extension's case, `Draft.md` to `Draft.MD`, keeps everything else
+    /// (#675).
+    absolute_path: String,
 }
 
 /// Every cached note as `(relative_path, slug)`. The pass needs both: the path
@@ -1262,7 +1293,7 @@ fn cached_note_state(
 ) -> Result<Option<CachedNoteState>, String> {
     tx.query_row(
         r#"
-        SELECT slug, content_hash, mtime_ns, size_bytes
+        SELECT slug, content_hash, mtime_ns, size_bytes, absolute_path
         FROM notes
         WHERE relative_path = ?1
         "#,
@@ -1275,6 +1306,7 @@ fn cached_note_state(
                     mtime_ns: row.get(2)?,
                     size_bytes: row.get(3)?,
                 },
+                absolute_path: row.get(4)?,
             })
         },
     )
@@ -1425,7 +1457,8 @@ fn upsert_note_if_changed(
     // Bounded and non-blocking (#670). A note over `MAX_NOTE_BYTES` is listed
     // unread: it keeps its row, so the explorer still shows it, with no text,
     // so nothing of it is chunked, embedded or left over from before it grew.
-    // One that became a FIFO or device after the scan is skipped unread.
+    // One that became a FIFO or device after the scan loses its row unread,
+    // the way it would on the next scan, which no longer lists it (#672).
     let (content, hash) = match crate::vault::read_note_text(&entry.path) {
         Ok(content) => {
             let hash = content_hash(&content);
@@ -1459,6 +1492,12 @@ fn upsert_note_if_changed(
             );
             (String::new(), OVERSIZED_NOTE_HASH.to_string())
         }
+        Err(error @ crate::vault::BoundedReadError::NotRegular) => {
+            delete_note_by_relative_path(tx, &entry.relative_path)?;
+            return Ok(UpsertOutcome::Dropped {
+                reason: format!("note '{}' is {error}", entry.path.display()),
+            });
+        }
         Err(error) => {
             return Ok(UpsertOutcome::Unreadable {
                 reason: format!("failed reading note '{}': {error}", entry.path.display()),
@@ -1472,7 +1511,10 @@ fn upsert_note_if_changed(
     // be skipped to let the new classification land.
     if !force_layer_refresh {
         let cached_matches_file_and_content = cached.as_ref().is_some_and(|cached| {
-            cached.slug == entry.slug && cached.snapshot == snapshot && cached.content_hash == hash
+            cached.slug == entry.slug
+                && cached.snapshot == snapshot
+                && cached.content_hash == hash
+                && cached.absolute_path == entry.path.to_string_lossy()
         });
         if cached_matches_file_and_content {
             return Ok(UpsertOutcome::Unchanged);
@@ -1692,13 +1734,19 @@ fn rebuild_links(
     tx.execute("DELETE FROM note_links", [])
         .map_err(|error| format!("failed clearing cached note links: {error}"))?;
 
+    // A listed note can have no row: one skipped unreadable on its first
+    // turn, or one dropped because it stopped being a regular file (#672).
+    // A link to or from it is left out rather than failing the whole turn
+    // on the foreign key.
     for entry in entries {
         if let Some(links) = index.note_links(&entry.slug) {
             for link in links.outgoing {
                 tx.execute(
                     r#"
                     INSERT OR IGNORE INTO note_links(source_slug, target_slug)
-                    VALUES (?1, ?2)
+                    SELECT ?1, ?2
+                    WHERE EXISTS (SELECT 1 FROM notes WHERE slug = ?1)
+                      AND EXISTS (SELECT 1 FROM notes WHERE slug = ?2)
                     "#,
                     params![&entry.slug, &link.slug],
                 )
@@ -2065,7 +2113,9 @@ fn embed_prepared_note(
     // The backend pads a batch to its longest input. Keep the batches within a
     // note so vectors retain their original chunk order; the eval harness uses
     // this controlled variant before considering a larger cross-note scheduler.
-    let batch_size = embedding_batch_size.max(1);
+    // An external search model asks for a batch per request (ADR-56); the
+    // built-in models ask for one, which keeps their calls as they were.
+    let batch_size = embedding_batch_size.max(embedder.preferred_batch_size());
     let mut embedding_padded_tokens = 0;
     let embedding_started = Instant::now();
     let mut new_vectors = Vec::with_capacity(texts_to_embed.len());
@@ -2544,6 +2594,41 @@ mod tests {
         .expect("query slug")
     }
 
+    /// Renaming `Draft.md` to `Draft.MD` keeps its relative path, slug,
+    /// content and modification time, so only the stored file path says the
+    /// extension changed; snapshot rows read the extension from it (#675).
+    #[test]
+    fn a_rename_that_only_changes_the_extension_case_updates_the_file_path() {
+        let dir = tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("Draft.md"), "# Draft\n\nbody").expect("note");
+        let cache = SqliteCache::in_memory(384).expect("cache");
+        let embedder = StubEmbedder::new(384);
+        cache
+            .replace_from_index_with_embedder(
+                &VaultIndex::build(dir.path()).expect("index"),
+                &embedder,
+            )
+            .expect("first populate");
+
+        std::fs::rename(dir.path().join("Draft.md"), dir.path().join("Draft.MD")).expect("rename");
+        cache
+            .replace_from_index_with_embedder(
+                &VaultIndex::build(dir.path()).expect("reindex"),
+                &embedder,
+            )
+            .expect("second populate");
+
+        let conn = cache.connection().expect("connection");
+        let stored: String = conn
+            .query_row(
+                "SELECT absolute_path FROM notes WHERE relative_path = 'Draft'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("row");
+        assert!(stored.ends_with("Draft.MD"), "{stored}");
+    }
+
     /// A slug comes from a note's filename alone, so `Archive/Overview.md` and
     /// `Projects/Overview.md` both want `overview`, and the index build hands it
     /// to whichever path sorts first. The loser's cached row still holds that
@@ -2794,6 +2879,57 @@ mod tests {
             crate::vault::make_fifo(path);
         });
         assert_only_odd_skipped(&cache, &lines, "not a regular file");
+    }
+
+    /// A note indexed as text and then swapped for a FIFO after a turn's scan
+    /// listed it loses its row, chunks and search text in that turn, rather
+    /// than search serving the old text that every exact read refuses (#672).
+    #[cfg(unix)]
+    #[test]
+    fn a_note_that_became_a_fifo_after_indexing_drops_its_old_text() {
+        let dir = tempdir().expect("temp dir");
+        let note = dir.path().join("Odd.md");
+        // Linked both ways, so the dropped row is a link source and target.
+        std::fs::write(&note, "# Odd\n\nzanzibarquux body [[Home]]").expect("note");
+        std::fs::write(dir.path().join("Home.md"), "# Home\n\nhome body [[Odd]]").expect("note");
+        let cache = SqliteCache::in_memory(384).expect("cache");
+        let embedder = StubEmbedder::new(384);
+        cache
+            .replace_from_index_with_embedder(
+                &VaultIndex::build(dir.path()).expect("index"),
+                &embedder,
+            )
+            .expect("first populate");
+        assert!(chunk_count(&cache, "odd") > 0);
+        assert_eq!(fts_matches(&cache, "zanzibarquux"), 1);
+
+        // The scan lists the note as a file, then it becomes a FIFO.
+        let index = VaultIndex::build(dir.path()).expect("index");
+        std::fs::remove_file(&note).expect("remove");
+        crate::vault::make_fifo(&note);
+        cache
+            .replace_from_index_with_embedder(&index, &embedder)
+            .expect("one dropped note must not fail the turn");
+
+        assert_eq!(cached_slug_for_path(&cache, "Odd"), None);
+        assert_eq!(chunk_count(&cache, "odd"), 0);
+        assert_eq!(fts_matches(&cache, "zanzibarquux"), 0);
+        assert_eq!(
+            cached_slug_for_path(&cache, "Home").as_deref(),
+            Some("home")
+        );
+    }
+
+    fn fts_matches(cache: &SqliteCache, word: &str) -> i64 {
+        cache
+            .connection()
+            .expect("connection")
+            .query_row(
+                "SELECT COUNT(*) FROM note_fts WHERE note_fts MATCH ?1",
+                params![word],
+                |row| row.get(0),
+            )
+            .expect("count FTS matches")
     }
 
     /// Reads the `layer` column for a note by slug directly from the notes table.

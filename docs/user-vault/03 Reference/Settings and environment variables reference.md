@@ -39,6 +39,40 @@ Hatchdoor reads these once, when it starts. The Compose file already sets most o
 | --- | --- | --- |
 | `HATCHDOOR_WEB_BEARER_TOKEN` | unset | Protects the browser and the HTTP API. Required whenever `HOST` is not a loopback address. A Docker first run without it saves a newly generated token in `new-web-token.env` in the state folder and refuses to start. Without it on a loopback address, Hatchdoor answers only requests addressed to this computer or to `HATCHDOOR_PUBLIC_URL`, and refuses changes sent from other websites. See [[The security model]] and [[How to troubleshoot common problems]]. |
 | `HATCHDOOR_DEMO_MODE` | `false` | Turns the instance into a public, read-only demo: Settings and model setup are removed, Vault reads become public, and writes are refused. A link to a demo page shared in a chat app shows a preview with the page's title and a short description; set `HATCHDOOR_PUBLIC_URL` for the preview to include a picture. Hatchdoor refuses to start with this and `HATCHDOOR_MCP_ENABLED=true` both set. |
+| `HATCHDOOR_DEMO_UMAMI_SCRIPT` | unset | A demo only: the address of the Umami script that counts the demo's visits, such as `https://umami.example.com/script.js`. Needs `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` too. Every page of the demo then loads it, returning visitors included. An `http://` or `https://` address with a host name or IPv4 address and no query; anything else counts nothing and logs one warning at startup. Ignored outside demo mode, so a regular install never loads an outside script. No cookie, no consent prompt. |
+| `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` | unset | A demo only: the website ID Umami gave the site, a UUID. Needs `HATCHDOOR_DEMO_UMAMI_SCRIPT` too; one without the other counts nothing and logs one warning at startup. Ignored outside demo mode. |
+
+## External search model (environment-only)
+
+Off by default. With none of these set, Hatchdoor downloads and runs its own search model, as [[How indexing and search work]] describes. Set the first two to use a search model running on another server instead: any server that speaks the OpenAI embeddings call, such as Lemonade Server, Ollama, llama.cpp's server or a paid cloud API. Hatchdoor then skips the first-run model screen, the Gemma terms and the download. None of these can be set from **Settings** or by an agent; **Settings** shows the model and its address, read-only, under **Notes handling**.
+
+> [!warning] Your notes leave Hatchdoor
+> Every note and every search query is sent to the address you set, which may be another machine or a paid service. Hatchdoor logs a line saying so at every start. Hatchdoor has not tested the external model's search quality and does not vouch for it; it vouches only for its built-in models.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HATCHDOOR_SEARCH_MODEL_URL` | unset | The server's base address in the OpenAI convention, the part before `/embeddings`: `http://localhost:11434/v1` for Ollama, `http://localhost:13305/v1` for Lemonade Server. Hatchdoor posts to `<address>/embeddings`. It must be `http://` or `https://` and must not carry a user name, a password, a query (`?…`) or a fragment (`#…`). Inside Docker, `localhost` is the Hatchdoor container itself: use the other machine's address, or `host.docker.internal` with `extra_hosts: ["host.docker.internal:host-gateway"]` in `compose.yaml` for a server on the same computer. |
+| `HATCHDOOR_SEARCH_MODEL_NAME` | unset | The model name sent with each request, as the server knows it, such as `nomic-embed-text`. Needed with the address: one without the other stops Hatchdoor at startup with a message naming both. |
+| `HATCHDOOR_SEARCH_MODEL_API_KEY` | unset | Sent as `Authorization: Bearer <key>`, for a server that asks for one. Never shown in **Settings**, logged or stored with the index. |
+| `HATCHDOOR_SEARCH_MODEL_QUERY_PREFIX` | empty | Text put in front of every search query, for a model trained with one, such as `search_query: ` for Nomic Embed Text. Kept exactly as written, trailing space included, so quote it in `.env`. |
+| `HATCHDOOR_SEARCH_MODEL_DOCUMENT_PREFIX` | empty | Text put in front of every piece of a note, such as `search_document: ` for Nomic Embed Text. |
+
+A key or a prefix set without the address is ignored, with one warning at startup. Changing the address, the name or either prefix, or going back to a built-in model by removing them, rebuilds every Vault's index at the next start. So does a server that starts answering with vectors of another size: each start asks it for up to 5 seconds. While the server cannot be reached, browsing and exact-word search keep working and search by meaning says it is unavailable; [[How to troubleshoot common problems]] covers that.
+
+## HTTPS certificates
+
+Hatchdoor uses the system's trusted certificate authorities for the external search model, update checks and usage reports. In Docker and Podman the system is the container. Adding a certificate to the host alone won't change what Hatchdoor trusts.
+
+If your model server or HTTPS proxy uses a private certificate authority, put its public CA certificate and the public roots you still need in one PEM file. Leave private keys out. On Linux, add these entries to the Hatchdoor service in your Compose file, keeping any existing mounts and settings.
+
+```yaml
+volumes:
+  - ./roots.pem:/etc/hatchdoor/roots.pem:ro
+environment:
+  SSL_CERT_FILE: /etc/hatchdoor/roots.pem
+```
+
+Make sure the container user can read the file. Recreate the container to apply the change. The bundle affects all three connections, including any update checks and usage reports you enable. The server certificate must still match the name in the address.
 
 ## Live settings
 
@@ -50,6 +84,16 @@ These live in `settings.json`. Leave them out of `.env` to manage them from **Se
 | --- | --- | --- | --- |
 | `HATCHDOOR_ARCHIVE_PREFIX` | `90-archive/` | instant | The instance-wide default archive folder `archive_note` moves a note into, when a Vault doesn't override it with its own `archive_folder`. |
 | `HATCHDOOR_EMBED_LAYERS` | `true` | reindex | Whether notes on a demoted [[The layer system\|layer]] can be found by meaning. Off, they are still found by exact words, and the index is smaller and faster to build. Changing it rebuilds every Vault that's turned on, one at a time. |
+
+**Layout**
+
+| Key | Default | Class | Purpose |
+| --- | --- | --- | --- |
+| `HATCHDOOR_SIDEBAR_CHANGED_ON_DISK` | `true` | instant | Shown in Settings as **Show Changed on disk**. Off removes the **Changed on disk** list from the sidebar, the phone's drawer and Home, for everyone. Hatchdoor keeps noticing changes, so turning it back on shows them all, folded or unfolded as each browser last left it. |
+| `HATCHDOOR_SIDEBAR_RECENTLY_VIEWED` | `true` | instant | Shown in Settings as **Show Recently viewed**. Off removes the **Recently viewed** list from the sidebar, the phone's drawer and Home, for everyone. Each browser keeps its own list underneath, so turning it back on shows it as it was. |
+| `HATCHDOOR_NOTE_WIDTH` | `default` | instant | Shown in Settings as **Note width**. How wide a note's text may run in the Reading view and the editor, for everyone: `default` keeps about 80 characters a line, `wide` about 100, and `full` uses the whole pane. Each is an upper limit, so on a screen narrower than it all three look the same. **Source** keeps its own wider column unless this is `full`. Wide tables and code blocks still scroll sideways. The manual in the Help panel always reads at the default width. A browser picks up a change the next time it draws a note, with no reload. |
+
+A public demo (`HATCHDOOR_DEMO_MODE=true`) has no Settings, so it always shows both lists and the default note width, whatever these settings say.
 
 **Agent access (MCP)**
 
@@ -101,7 +145,7 @@ These configured a single-Vault deployment before the Vault registry existed. Re
 `HATCHDOOR_GIT_AUTHOR_NAME` and `HATCHDOOR_GIT_AUTHOR_EMAIL` are the one pair still in use. Hatchdoor signs commits with them in any Vault that has no `commit_identity` of its own. Changing either in **Settings** applies to the next commit Hatchdoor makes in such a Vault, with no restart. A Vault that has its own `commit_identity` ignores them.
 
 > [!warning]
-> Remove these from `.env`. Hatchdoor logs a warning at startup naming any that are still set, because they do nothing there. Saving any of them except the two author keys through the settings API is refused, and every start removes them from the settings file, logging a warning that names each one it found. An install from 2.4.x or earlier that still stores the retired Git settings (every key above except `HATCHDOOR_EXCLUDE` and the two author keys) in its settings file, with no Vault registry, refuses to start: upgrade it to a 2.5.0 to 2.7.x release first, which imports them, then to this version. See the [legacy single-Vault upgrade guide](https://github.com/BatterWorks/Hatchdoor/blob/main/docs/migrations/legacy-single-vault.md) in the repository.
+> Remove these from `.env`, except the two author keys. Hatchdoor logs a warning at startup naming any of the others that are still set, because they do nothing there. Saving any of them except the two author keys through the settings API is refused, and every start removes them from the settings file, logging a warning that names each one it found. An install from 2.4.x or earlier that still stores the retired Git settings (every key above except `HATCHDOOR_EXCLUDE` and the two author keys) in its settings file, with no Vault registry, refuses to start: upgrade it to a 2.5.0 to 2.7.x release first, which imports them, then to this version. See the [legacy single-Vault upgrade guide](https://github.com/BatterWorks/Hatchdoor/blob/main/docs/migrations/legacy-single-vault.md) in the repository.
 
 ## Logging (environment-only)
 

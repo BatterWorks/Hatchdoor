@@ -1,11 +1,12 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -89,6 +90,69 @@ describe("NoteEditor frontmatter properties", () => {
   });
 });
 
+describe("NoteEditor frontmatter round trip (#817)", () => {
+  const NOTE =
+    '---\ntitle: Example\ntags: [debops, ansible]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body';
+
+  it("leaves the frontmatter exactly as it was when only the body is typed in", () => {
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness initialContent={NOTE} onSaveContent={saveContent} />,
+    );
+
+    fireEvent.change(
+      screen.getByRole("textbox", { name: "Markdown content" }),
+      {
+        target: { value: "# Body\nMore" },
+      },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(saveContent).toHaveBeenCalledWith(
+      '---\ntitle: Example\ntags: [debops, ansible]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body\nMore',
+    );
+  });
+
+  it("keeps a comma typed at the end of a list field while typing goes on", () => {
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness initialContent={NOTE} onSaveContent={saveContent} />,
+    );
+
+    const field = screen.getByLabelText("Property tags");
+    fireEvent.focus(field);
+    fireEvent.change(field, { target: { value: "debops, ansible," } });
+    expect(field).toHaveValue("debops, ansible,");
+    fireEvent.change(field, { target: { value: "debops, ansible, python" } });
+    fireEvent.blur(field);
+    expect(field).toHaveValue("debops, ansible, python");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(saveContent).toHaveBeenCalledWith(
+      '---\ntitle: Example\ntags: [debops, ansible, python]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body',
+    );
+  });
+
+  it("edits a flow-style tag list as a list and keeps its brackets", () => {
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness initialContent={NOTE} onSaveContent={saveContent} />,
+    );
+
+    expect(screen.getByLabelText("Property tags")).toHaveValue(
+      "debops, ansible",
+    );
+    fireEvent.change(screen.getByLabelText("Property tags"), {
+      target: { value: "debops, ansible, python" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(saveContent).toHaveBeenCalledWith(
+      '---\ntitle: Example\ntags: [debops, ansible, python]\nfirst_seen: "2026-11-23"\nversion: "1.0"\n---\n# Body',
+    );
+  });
+});
+
 describe("NoteEditor attachment uploads", () => {
   it("uploads a pasted image and inserts an Obsidian image embed", async () => {
     const uploadAttachment = vi.fn().mockResolvedValue({
@@ -119,6 +183,37 @@ describe("NoteEditor attachment uploads", () => {
     await screen.findByText("Inserted attachment: Attachments/pasted.png");
     expect(uploadAttachment).toHaveBeenCalledWith(file);
     expect(textarea).toHaveValue("# Body\n![[Attachments/pasted.png]]");
+  });
+
+  it("puts the embed under the properties as they are when the upload ends", async () => {
+    let finish: (uploaded: UploadedAttachment) => void = () => {};
+    const saveContent = vi.fn();
+    render(
+      <FrontmatterHarness
+        initialContent={"---\ntitle: Old\n---\nBody"}
+        onSaveContent={saveContent}
+        uploadAttachment={() => new Promise((resolve) => (finish = resolve))}
+      />,
+    );
+    const textarea =
+      screen.getByLabelText<HTMLTextAreaElement>("Markdown content");
+    textarea.setSelectionRange(4, 4);
+    fireEvent.paste(textarea, {
+      clipboardData: {
+        files: [new File(["x"], "photo.png", { type: "image/png" })],
+        items: [],
+      },
+    });
+    await screen.findByText("Uploading attachment...");
+    fireEvent.change(screen.getByDisplayValue("Old"), {
+      target: { value: "New" },
+    });
+    finish({ path: "photo.png", embed: "![[photo.png]]" });
+    await screen.findByText("Inserted attachment: photo.png");
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    const saved = saveContent.mock.calls[0][0];
+    expect(saved).toContain("title: New");
+    expect(saved).toContain("Body![[photo.png]]");
   });
 
   it("uploads Safari pasted images exposed only through clipboard items", async () => {
@@ -515,5 +610,114 @@ describe("NoteEditor link style (ADR-33)", () => {
 
     await screen.findByText("Inserted attachment: Attachments/pasted.png");
     expect(textarea).toHaveValue("# Body\n![](Attachments/pasted.png)");
+  });
+});
+
+describe("an upload that ends late (#1006)", () => {
+  function setUp(content = "One two.\n") {
+    let answer: () => void = () => {};
+    let replace: (text: string) => void = () => {};
+    const upload = vi.fn(
+      () =>
+        new Promise<UploadedAttachment>((resolve) => {
+          answer = () => resolve({ path: "a.png", embed: "![[a.png]]" });
+        }),
+    );
+    function Harness() {
+      const [text, setText] = useState(content);
+      useEffect(() => {
+        replace = setText;
+      }, []);
+      return (
+        <NoteEditor
+          content={text}
+          saving={false}
+          error={null}
+          onChange={setText}
+          onSave={() => {}}
+          onCancel={() => {}}
+          onUploadAttachment={upload}
+          renderPreview={(value) => <pre data-testid="preview">{value}</pre>}
+        />
+      );
+    }
+    render(<Harness />);
+    const field = () =>
+      screen.getByRole("textbox", {
+        name: "Markdown content",
+      }) as HTMLTextAreaElement;
+    return {
+      field,
+      replace: (text: string) => act(() => replace(text)),
+      tab: (name: string) => fireEvent.click(screen.getByRole("tab", { name })),
+      async drop(start: number, end = start) {
+        field().setSelectionRange(start, end);
+        fireEvent.paste(field(), {
+          clipboardData: {
+            files: [new File(["png"], "a.png", { type: "image/png" })],
+          },
+        });
+        await waitFor(() => expect(upload).toHaveBeenCalled());
+      },
+      async answer() {
+        answer();
+        await screen.findByText("Inserted attachment: a.png");
+      },
+    };
+  }
+
+  it("adds the embed to the text typed since, after Preview and back", async () => {
+    const { field, tab, drop, answer } = setUp();
+    await drop(3);
+    tab("Preview");
+    tab("Write");
+    fireEvent.change(field(), { target: { value: "One two. Three.\n" } });
+    field().setSelectionRange(15, 15);
+    await answer();
+    expect(field()).toHaveValue("One two. Three.![[a.png]]\n");
+  });
+
+  it.each([false, true])(
+    "adds it where the caret was, still in Preview: %s",
+    async (inPreview) => {
+      const { field, tab, drop, answer } = setUp();
+      await drop(3);
+      tab("Preview");
+      if (!inPreview) tab("Write");
+      await answer();
+      if (inPreview) {
+        expect(screen.getByTestId("preview")).toHaveTextContent(
+          "One![[a.png]] two.",
+        );
+        tab("Write");
+      }
+      expect(field()).toHaveValue("One![[a.png]] two.\n");
+    },
+  );
+
+  it("adds it at the end of a text that replaced the one in Preview", async () => {
+    const { drop, tab, replace, answer } = setUp();
+    await drop(3);
+    tab("Preview");
+    replace("Another version.");
+    await answer();
+    expect(screen.getByTestId("preview")).toHaveTextContent(
+      "Another version.![[a.png]]",
+    );
+  });
+
+  it("replaces the selection it was pasted over", async () => {
+    const { field, drop, answer } = setUp();
+    await drop(4, 7);
+    await answer();
+    expect(field()).toHaveValue("One ![[a.png]].\n");
+  });
+
+  it("leaves text selected later in place", async () => {
+    const { field, drop, answer } = setUp();
+    await drop(8);
+    field().setSelectionRange(0, 3);
+    await answer();
+    expect(field()).toHaveValue("One![[a.png]] two.\n");
   });
 });

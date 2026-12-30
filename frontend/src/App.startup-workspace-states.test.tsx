@@ -304,6 +304,14 @@ describe("VaultApp when Vault discovery fails (#333)", () => {
     );
   }
 
+  /** The page's own block. The sidebar can say the same beside it a moment
+   * later, with a Try again of its own (#975). */
+  async function vaultsUnavailable() {
+    const title = await screen.findByText("Vaults Unavailable");
+    expect(title).toBeVisible();
+    return within(title.closest("section") as HTMLElement);
+  }
+
   it("renders a server error as an error with Try again, never as No Vaults Yet", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(
       async (input: RequestInfo | URL) => {
@@ -319,9 +327,9 @@ describe("VaultApp when Vault discovery fails (#333)", () => {
     );
     renderApp();
 
-    expect(await screen.findByText("Vaults Unavailable")).toBeVisible();
-    expect(screen.getByText(/Bad gateway/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    const block = await vaultsUnavailable();
+    expect(block.getByText(/Bad gateway/)).toBeVisible();
+    expect(block.getByRole("button", { name: "Try again" })).toBeVisible();
     expect(screen.queryByText("No Vaults Yet")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Add a Vault" }),
@@ -343,29 +351,22 @@ describe("VaultApp when Vault discovery fails (#333)", () => {
       });
     renderApp();
 
-    const title = await screen.findByText("Vaults Unavailable");
-    const block = title.closest("section") as HTMLElement;
+    const block = await vaultsUnavailable();
+    expect(block.getByText(/^Failed loading Vaults: 502\.$/)).toBeVisible();
+    expect(block.getByText("What this means")).toBeVisible();
     expect(
-      within(block).getByText(/^Failed loading Vaults: 502\.$/),
-    ).toBeVisible();
-    expect(within(block).getByText("What this means")).toBeVisible();
-    expect(
-      within(block).getByText(
+      block.getByText(
         "The browser could not reach Hatchdoor. The server is offline or restarting, or a proxy in front of it answered with an error. Your Vaults and notes are untouched.",
       ),
     ).toBeVisible();
-    expect(within(block).getByText("What to try")).toBeVisible();
-    const steps = within(within(block).getByRole("list")).getAllByRole(
-      "listitem",
-    );
+    expect(block.getByText("What to try")).toBeVisible();
+    const steps = within(block.getByRole("list")).getAllByRole("listitem");
     expect(steps.map((step) => step.textContent)).toEqual([
       "Check that Hatchdoor is running and reachable from this device.",
       "Press Try again.",
       "Or wait: the app reloads the list by itself when the connection comes back.",
     ]);
-    expect(
-      within(block).getByRole("button", { name: "Try again" }),
-    ).toBeVisible();
+    expect(block.getByRole("button", { name: "Try again" })).toBeVisible();
     const requested = fetchMock.mock.calls.map(([input]) => String(input));
     expect(requested.some((url) => url.includes("/docs"))).toBe(false);
   });
@@ -412,16 +413,17 @@ describe("VaultApp when Vault discovery fails (#333)", () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText("Vaults Unavailable")).toBeVisible();
+    const block = await vaultsUnavailable();
     expect(
-      screen.getByText(/Could not reach the Hatchdoor server\./),
+      block.getByText(/Could not reach the Hatchdoor server\./),
     ).toBeVisible();
-    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    const tryAgain = block.getByRole("button", { name: "Try again" });
+    expect(tryAgain).toBeVisible();
     expect(screen.queryByText("No Vaults Yet")).not.toBeInTheDocument();
 
     // Back online, Try again brings the workspace back.
     network.online = true;
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(tryAgain);
     expect(
       await screen.findByRole("heading", { level: 1, name: "Notes" }),
     ).toBeVisible();
@@ -438,11 +440,11 @@ describe("VaultApp when Vault discovery fails (#333)", () => {
     mockThreeVaultServer(network);
     renderApp();
 
-    expect(await screen.findByText("Vaults Unavailable")).toBeVisible();
+    const block = await vaultsUnavailable();
     expect(window.localStorage.getItem(LAST_NOTE_KEY)).toBe(stored);
 
     network.online = true;
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(block.getByRole("button", { name: "Try again" }));
 
     expect(
       await screen.findByRole("heading", { level: 2, name: "Alpha Home" }),

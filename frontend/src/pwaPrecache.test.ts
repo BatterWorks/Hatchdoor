@@ -1,6 +1,14 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { findLazyChunks, type ChunkGraphNode } from "../vite.config.ts";
+import {
+  findLazyChunks,
+  NAVIGATION_DENYLIST,
+  SIGN_IN_TRIP_SCRIPT,
+  type ChunkGraphNode,
+} from "../vite.config.ts";
+import { signInAddress } from "./api/proxySignIn";
 
 function chunk(
   fileName: string,
@@ -83,5 +91,63 @@ describe("service-worker precache wiring", () => {
     expect(viteConfig).toMatch(
       /cacheName:\s*"hatchdoor-lazy-chunks"[\s\S]*handler|handler:\s*"CacheFirst"[\s\S]*cacheName:\s*"hatchdoor-lazy-chunks"/,
     );
+  });
+});
+
+// Workbox tests a navigation's path and query against the denylist; a match
+// goes to the network instead of the precached shell.
+function reachesNetwork(href: string): boolean {
+  const url = new URL(href);
+  return NAVIGATION_DENYLIST.some((pattern) =>
+    pattern.test(url.pathname + url.search),
+  );
+}
+
+describe("service-worker navigations", () => {
+  it("hands the generated worker this denylist", async () => {
+    const { default: viteConfig } = await import("../vite.config.ts?raw");
+    expect(viteConfig).toMatch(
+      /navigateFallbackDenylist:\s*NAVIGATION_DENYLIST,/,
+    );
+  });
+
+  it("loads the script that follows a sign-in trip (#814)", async () => {
+    const { default: viteConfig } = await import("../vite.config.ts?raw");
+    expect(viteConfig).toMatch(/importScripts:\s*\[SIGN_IN_TRIP_SCRIPT\],/);
+    // A changed script is a new address, so an updated worker never loads the
+    // browser's cached copy of the old one.
+    const script = readFileSync(
+      `${import.meta.dirname}/../public/sign-in-trip.js`,
+    );
+    const [path, version] = SIGN_IN_TRIP_SCRIPT.split("?v=");
+    expect(path).toBe("sign-in-trip.js");
+    expect(version).toMatch(/^[0-9a-f]{12}$/);
+    expect(
+      createHash("sha256").update(script).digest("hex").startsWith(version),
+    ).toBe(true);
+    // The browser keeps it with the worker, so it stays out of the precache.
+    expect(viteConfig).toMatch(/globIgnores:\s*\[[^\]]*"sign-in-trip\.js"/);
+  });
+
+  it("lets the navigation meant for a sign-in proxy reach the network (#812)", () => {
+    expect(
+      reachesNetwork(
+        signInAddress("a1", "https://notes.example/v/main/n/garden"),
+      ),
+    ).toBe(true);
+    expect(
+      reachesNetwork(signInAddress("a1", "https://notes.example/?view=read")),
+    ).toBe(true);
+  });
+
+  it("answers an ordinary navigation from the installed shell", () => {
+    for (const href of [
+      "https://notes.example/",
+      "https://notes.example/v/main/n/garden?view=read",
+      "https://notes.example/v/main/n/hatchdoor-sign-in",
+      "https://notes.example/?not-hatchdoor-sign-in=1",
+    ]) {
+      expect(reachesNetwork(href), href).toBe(false);
+    }
   });
 });

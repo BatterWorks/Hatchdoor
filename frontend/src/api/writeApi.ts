@@ -1,7 +1,10 @@
+import { isSameText } from "../lib/writeDrafts";
 import { apiFetch } from "./api";
+import { readJson } from "./apiError";
 import type {
   AttachmentOutcome,
   VaultId,
+  VaultQualifiedNote,
   WriteCapabilities,
   WriteOutcome,
 } from "../types";
@@ -24,13 +27,18 @@ export function describeWriteOutcome(outcome: WriteOutcome): string | null {
 
   const qualityWarnings = outcome.quality_warnings ?? [];
   if (qualityWarnings.length > 0) {
-    parts.push(`Write quality: ${qualityWarnings.join(" ")}`);
+    // Said as what happened to the note: "Write quality:" read as a verdict
+    // on the writer, with the changes run together unpunctuated (#844).
+    parts.push(`Tidied on save: ${qualityWarnings.join("; ")}.`);
   }
   if (outcome.rewritten_notes > 0) {
+    const plural = outcome.rewritten_notes === 1 ? "" : "s";
+    // A delete leaves links alone (#848): the notes it updates are the ones
+    // that show a file now in the trash.
     parts.push(
-      `Updated ${outcome.rewritten_notes} linking note${
-        outcome.rewritten_notes === 1 ? "" : "s"
-      }.`,
+      outcome.trashed_path
+        ? `Updated ${outcome.rewritten_notes} note${plural} using its files.`
+        : `Updated ${outcome.rewritten_notes} linking note${plural}.`,
     );
   }
   if (outcome.moved_assets > 0) {
@@ -45,6 +53,18 @@ export function describeWriteOutcome(outcome: WriteOutcome): string | null {
   }
 
   return parts.length > 0 ? parts.join(" ") : null;
+}
+
+/** What an Undo put back, and any note the server says it left alone. */
+export function describeUndoneDelete(outcome: WriteOutcome): string {
+  const files =
+    outcome.moved_assets > 0
+      ? ` with ${outcome.moved_assets} file${outcome.moved_assets === 1 ? "" : "s"}`
+      : "";
+  return [
+    `Put back ${outcome.relative_path ?? "the note"}${files}.`,
+    ...(outcome.quality_warnings ?? []),
+  ].join(" ");
 }
 
 async function parseError(
@@ -91,6 +111,31 @@ export function isNoteMovedError(error: unknown): boolean {
   );
 }
 
+export const NOTE_NOT_FOUND_CODE = "note_not_found";
+
+/** The slug names no note: it was deleted, or it answers at another address
+ * now (#974). True of a refused read as well, whose error carries the same
+ * code. */
+export function isNoteNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string | null }).code === NOTE_NOT_FOUND_CODE
+  );
+}
+
+/** The note changed since the version the write was made against. */
+export function isConflictError(error: unknown): boolean {
+  return error instanceof Error && error.name === "ConflictError";
+}
+
+/** The server answered that it would not make this write, so nothing was
+ * written. A failure on its side, or no answer at all, leaves that open. */
+export function isRefusedWrite(error: unknown): boolean {
+  const status =
+    error instanceof Error && (error as Error & { status?: number }).status;
+  return typeof status === "number" && status >= 400 && status < 500;
+}
+
 function statusFallbackText(res: Response): string {
   if (res.statusText.trim()) {
     return res.statusText.trim();
@@ -122,7 +167,10 @@ function statusFallbackText(res: Response): string {
 }
 
 function makeWriteError(message: string, status: number, code?: string): Error {
-  const error = new Error(message) as Error & { code?: string };
+  const error = new Error(message) as Error & {
+    code?: string;
+    status?: number;
+  };
   // A moved note is a 409 too, but nothing about it is a conflict to review:
   // autosave and the source editor would offer the other note's text as "the
   // version on disk" (#627).
@@ -133,6 +181,7 @@ function makeWriteError(message: string, status: number, code?: string): Error {
         ? "ConflictError"
         : "WriteApiError";
   error.code = code;
+  error.status = status;
   return error;
 }
 
@@ -156,7 +205,7 @@ function vaultNotesUrl(vaultId: VaultId): string {
   return `/api/v1/vaults/${encodeURIComponent(vaultId)}/notes`;
 }
 
-function vaultNoteUrl(vaultId: VaultId, slug: string): string {
+export function vaultNoteUrl(vaultId: VaultId, slug: string): string {
   return `${vaultNotesUrl(vaultId)}/${encodeURIComponent(slug)}`;
 }
 
@@ -276,6 +325,58 @@ export function updateNote(
   });
 }
 
+/** `updateNote`, where a refusal because the note changed counts as saved when
+ * the note now holds this very text: another tab saved it, or an earlier send
+ * landed with its answer lost (#1010). The outcome names that version, which
+ * the next save goes against. */
+export async function saveNoteText(
+  vaultId: VaultId,
+  slug: string,
+  content: string,
+  expectedContentHash: string,
+  options: UpdateNoteOptions & { expectedRelativePath: string | undefined },
+): Promise<WriteOutcome> {
+  try {
+    return await updateNote(
+      vaultId,
+      slug,
+      content,
+      expectedContentHash,
+      options,
+    );
+  } catch (error) {
+    if (!isConflictError(error)) {
+      throw error;
+    }
+    const disk = await readJson<VaultQualifiedNote>(
+      vaultNoteUrl(vaultId, slug),
+      "Failed loading note",
+    ).then(
+      (read) => read.note,
+      () => null,
+    );
+    if (
+      !disk ||
+      disk.relative_path !== options.expectedRelativePath ||
+      !isSameText(content, disk.content)
+    ) {
+      throw error;
+    }
+    return {
+      vault_id: vaultId,
+      ok: true,
+      slug: disk.slug,
+      relative_path: disk.relative_path,
+      content_hash: disk.content_hash,
+      quality_warnings: [],
+      rewritten_notes: 0,
+      moved_assets: 0,
+      trashed_path: null,
+      layer: disk.layer,
+    };
+  }
+}
+
 export function renameNote(
   vaultId: VaultId,
   slug: string,
@@ -326,4 +427,30 @@ export function deleteNote(
     method: "DELETE",
     body: JSON.stringify({ expected_content_hash: expectedContentHash }),
   });
+}
+
+/** The code the server sends once it can no longer take a delete back (#848). */
+export const UNDO_UNAVAILABLE_CODE = "undo_unavailable";
+
+/** The server no longer holds what this Undo needs: pressing it again cannot
+ * help (#848). */
+export function isUndoUnavailableError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string }).code === UNDO_UNAVAILABLE_CODE
+  );
+}
+
+/** Take back a delete, named by the `trashed_path` it returned. */
+export function undoDelete(
+  vaultId: VaultId,
+  trashedPath: string,
+): Promise<WriteOutcome> {
+  return requestJson(
+    `/api/v1/vaults/${encodeURIComponent(vaultId)}/undo-delete`,
+    {
+      method: "POST",
+      body: JSON.stringify({ trashed_path: trashedPath }),
+    },
+  );
 }

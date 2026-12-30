@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use crate::cache::parse::{frontmatter_span, parse_fence_marker, parse_frontmatter_metadata};
-use crate::vault::slugify;
+use crate::vault::{slugify, wikilinks};
 
 /// Every page, by its path under `docs/user-vault`. A page added to that
 /// folder and missing here fails `every_manual_page_is_bundled`.
@@ -757,7 +757,8 @@ impl LinkTargets {
 /// `markdown` with every wikilink outside code rewritten to a Markdown link
 /// whose target is a page name, plus a `#heading` anchor when the link names
 /// a heading. `[[Page]]` becomes `[Page](name)`, `[[Page|label]]` becomes
-/// `[label](name)`, `[[Page#Heading]]` becomes `[Page > Heading](name#heading)`
+/// `[label](name)`, `[[Page#Heading]]` becomes `[Page > Heading](name#heading)`,
+/// `[[Page#^id]]`, a link to a block, becomes `[Page](name#^id)`
 /// and `[[#Heading]]` points into `this_page`. Embeds (`![[...]]`) and links
 /// that name no bundled page are left as written and returned in the second
 /// value, so a test can insist there are none.
@@ -786,72 +787,22 @@ fn rewrite_wikilinks_with(
 ) -> (String, Vec<String>) {
     let mut out = String::with_capacity(markdown.len());
     let mut unresolved = Vec::new();
-    for (line, in_code) in fenced_lines(markdown) {
-        if in_code {
-            out.push_str(line);
-        } else {
-            rewrite_line(
-                line,
-                this_page,
-                targets,
-                &destination,
-                &mut out,
-                &mut unresolved,
-            );
+    let mut done = 0;
+    for written in wikilinks(markdown) {
+        let link = (!written.embed)
+            .then(|| link_markdown(written.body, this_page, targets, &destination))
+            .flatten();
+        match link {
+            Some(link) => {
+                out.push_str(&markdown[done..written.span.start]);
+                out.push_str(&link);
+                done = written.span.end;
+            }
+            None => unresolved.push(markdown[written.span].to_string()),
         }
     }
+    out.push_str(&markdown[done..]);
     (out, unresolved)
-}
-
-/// One prose line of [`rewrite_wikilinks`]: copies `line` to `out`, rewriting
-/// each wikilink that sits outside an inline code span.
-fn rewrite_line(
-    line: &str,
-    this_page: &str,
-    targets: &LinkTargets,
-    destination: &dyn Fn(&str, Option<&str>) -> Option<String>,
-    out: &mut String,
-    unresolved: &mut Vec<String>,
-) {
-    let bytes = line.as_bytes();
-    let mut code_ticks = 0usize;
-    let mut copied = 0usize;
-    let mut at = 0usize;
-    while at < bytes.len() {
-        if bytes[at] == b'`' {
-            let run = bytes[at..].iter().take_while(|byte| **byte == b'`').count();
-            if code_ticks == 0 {
-                code_ticks = run;
-            } else if run == code_ticks {
-                code_ticks = 0;
-            }
-            at += run;
-            continue;
-        }
-        if code_ticks == 0 && bytes[at..].starts_with(b"[[") {
-            let Some(close) = line[at + 2..].find("]]") else {
-                break;
-            };
-            let inner = &line[at + 2..at + 2 + close];
-            let end = at + 2 + close + 2;
-            let embed = at > 0 && bytes[at - 1] == b'!';
-            match (!embed)
-                .then(|| link_markdown(inner, this_page, targets, destination))
-                .flatten()
-            {
-                Some(link) => {
-                    out.push_str(&line[copied..at]);
-                    out.push_str(&link);
-                    copied = end;
-                }
-                None => unresolved.push(line[at..end].to_string()),
-            }
-            at = end;
-            continue;
-        }
-        at += 1;
-    }
-    out.push_str(&line[copied..]);
 }
 
 /// The Markdown link for one wikilink's inner text, or `None` when it names
@@ -879,13 +830,18 @@ fn link_markdown(
     } else {
         targets.resolve(page_part)?
     };
+    // `#^id` names a block, not a heading (#578): the reader anchors the
+    // block as `^id`, so the id goes through as written and stays out of a
+    // label that has a page name to show.
+    let block = heading.is_some_and(|heading| heading.starts_with('^'));
     let label = match (alias, heading) {
         (Some(alias), _) if !alias.is_empty() => alias.to_string(),
         (_, Some(heading)) if page_part.is_empty() => heading.to_string(),
-        (_, Some(heading)) => format!("{page_part} > {heading}"),
+        (_, Some(heading)) if !block => format!("{page_part} > {heading}"),
         _ => page_part.to_string(),
     };
     let anchor = match heading {
+        Some(heading) if block => Some(heading.to_string()),
         Some(heading) if !heading.is_empty() => Some(slugify(heading)),
         _ => None,
     };
@@ -1004,7 +960,16 @@ mod tests {
                 let target = page(name).unwrap_or_else(|| {
                     panic!("{path} links to {destination}, which is not a bundled page")
                 });
-                if !anchor.is_empty() {
+                if let Some(block_id) = anchor.strip_prefix('^') {
+                    assert!(
+                        target
+                            .markdown
+                            .lines()
+                            .any(|line| line.trim_end().ends_with(&format!(" ^{block_id}"))),
+                        "{path} links to {destination}, but {} has no such block",
+                        target.name
+                    );
+                } else if !anchor.is_empty() {
                     assert!(
                         target
                             .markdown
@@ -1019,19 +984,12 @@ mod tests {
         }
     }
 
-    /// The destination of every inline Markdown link outside code.
+    /// The destination of every Markdown link and definition outside code.
     fn link_destinations(markdown: &str) -> Vec<String> {
-        let mut found = Vec::new();
-        crate::cache::parse::for_non_code_line(markdown, |line| {
-            let mut rest = line;
-            while let Some(open) = rest.find("](") {
-                let after = &rest[open + 2..];
-                let Some(close) = after.find(')') else { break };
-                found.push(after[..close].to_string());
-                rest = &after[close..];
-            }
-        });
-        found
+        crate::vault::file_destinations(markdown)
+            .into_iter()
+            .map(|file| markdown[file.destination.span].to_string())
+            .collect()
     }
 
     #[test]
@@ -1058,6 +1016,22 @@ mod tests {
              [The layer system > Demoted layers](concepts/the-layer-system#demoted-layers) \
              and [Upward](concepts/here#upward).\n\
              | a | [layer](concepts/the-layer-system) |\n"
+        );
+    }
+
+    #[test]
+    fn a_block_link_keeps_its_id_as_the_anchor() {
+        let targets = LinkTargets::new(["Home.md", "Guides/Setup.md"].into_iter());
+        let (markdown, unresolved) = rewrite_wikilinks(
+            "[[Setup#^a1b2c3]], [[Setup#^a1b2c3|that step]] and [[Setup#abc]].\n",
+            "home",
+            &targets,
+        );
+        assert!(unresolved.is_empty());
+        assert_eq!(
+            markdown,
+            "[Setup](guides/setup#^a1b2c3), [that step](guides/setup#^a1b2c3) \
+             and [Setup > abc](guides/setup#abc).\n"
         );
     }
 

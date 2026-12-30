@@ -1,7 +1,7 @@
 // The bundled manual as Help reads it: the public `/docs/` addresses (ADR-38),
 // and for a private page the app address `/api/v1/docs/`, which shares the
 // What's new route's guard (#582). These requests never go through
-// `apiFetch`. A 401 or 403 here only means a private page, and must not raise
+// `apiFetch`. A marked 401 or a 403 here only means a private page, and must not raise
 // the token prompt the way a Vault request does.
 
 import { getToken } from "../../api/api";
@@ -134,7 +134,13 @@ async function fetchPageAt(
   if (response.status === 404) {
     return { kind: "missing" };
   }
-  if (response.status === 401 || response.status === 403) {
+  // Only Hatchdoor's own 401 is marked (#812). An unmarked one came from a
+  // sign-in proxy in front of it and says nothing about the page.
+  if (
+    (response.status === 401 &&
+      response.headers.get("X-Hatchdoor-Auth") === "required") ||
+    response.status === 403
+  ) {
     return { kind: "private" };
   }
   return { kind: "error" };
