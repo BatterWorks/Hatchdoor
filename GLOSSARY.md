@@ -65,7 +65,7 @@ The one folder on the server under which Hatchdoor looks for folders to turn int
 _Avoid_: Vault root (that is one vault's own top folder), data folder, notes folder
 
 **State folder**:
-The folder on the server where an instance keeps the records it cannot rebuild from the notes: the list of its Vaults, its settings, and, from 3.0, its people, groups, grants, agent keys and activity record. It holds secrets, is backed up together with the notes, and may never contain a Vault. Distinct from the cache folder, whose search data Hatchdoor rebuilds and which may be deleted.
+The folder on the server where an instance keeps the records it cannot rebuild from the notes: the list of its Vaults, its settings, and, from 3.0, its people, groups, grants, agent keys and activity record. It holds secrets, is backed up together with the notes, and may hold no Vault except one Hatchdoor cloned into it from a Git address. Distinct from the cache folder, whose search data Hatchdoor rebuilds and which may be deleted.
 _Avoid_: Data folder, config folder, database
 
 **Degraded vault**:
@@ -174,7 +174,7 @@ A person who manages the other people on an instance and can reach every Vault. 
 _Avoid_: Superuser, root, owner (an owner holds one Vault, an admin the instance)
 
 **Home folder**:
-The folder on the server that belongs to one person, made when that person is added. A person adds Vaults only inside it, either empty under a name they choose or cloned from a Git address, and never points Hatchdoor at any other folder. It is named after the sign-in name the person was added under and keeps that name if the person is renamed.
+The folder on the server that belongs to one person, made when that person is added. A person who is not an admin adds Vaults only inside it, either empty under a name they choose or cloned from a Git address, and never points Hatchdoor at any other folder. It is named after the sign-in name the person was added under and keeps that name if the person is renamed.
 _Avoid_: Personal Vault (a home folder holds Vaults, it is not one), user directory
 
 **People folder**:
@@ -182,7 +182,7 @@ The one folder on the server that holds every home folder, set by the operator a
 _Avoid_: Users folder, home (a home folder is one person's)
 
 **Owner**:
-The person a Vault belongs to: the one whose home folder holds it, or the admin who added it from a folder elsewhere on the server. The owner and the admin decide who else is granted that Vault. A Vault whose owner was removed has no owner, and any admin manages it.
+The person a Vault belongs to: the one who added it, or the one an admin gave it to. It is recorded, not read off the folder the Vault sits in. After an update from 2.x the first admin owns every Vault already there. The owner and the admin decide who else is granted that Vault. A Vault whose owner was removed has no owner, and any admin manages it.
 _Avoid_: Creator, author
 
 **Grant**:
@@ -194,7 +194,7 @@ A named list of people, kept by the admins, that a Vault can be granted to. A pe
 _Avoid_: Team, role, circle, member (say a person in the group)
 
 **Sign-in name**:
-The short name a person types, with their password, to sign in to an instance. The admin who adds the person picks it. It is not an email address, and an instance asks for none. A sign-in name that was ever used on an instance is never given to another person, so it always means the same one.
+The short name a person types, with their password, to sign in to an instance. The admin who adds the person picks it. It is not an email address, and an instance asks for none. A sign-in name that was ever used to sign in to an instance is never given to another person, so it always means the same one.
 _Avoid_: Username, login, handle, email
 
 **Outside sign-in service**:
