@@ -429,7 +429,7 @@ it("knows who signed in last, in this tab or another", async () => {
       new Response(
         JSON.stringify({
           state: "signed_in",
-          person: { sign_in_name: name, admin: true },
+          person: { id: `id-${name}`, sign_in_name: name, admin: true },
         }),
       ),
     );

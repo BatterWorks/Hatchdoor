@@ -8,6 +8,7 @@ import noteContentCss from "./styles/note-content.css?raw";
 import noteEditorSource from "./components/NoteEditor.tsx?raw";
 import signingInCss from "./features/signing-in/signing-in.css?raw";
 import wikilinksSource from "./components/note-page/wikilinks.ts?raw";
+import unattendedSource from "./lib/unattended.ts?raw";
 import mainSource from "./main.tsx?raw";
 import helpCss from "./features/help/help.css?raw";
 import graphCss from "./styles/graph.css?raw";
@@ -86,7 +87,11 @@ describe("client audit launch contracts", () => {
     expect(mainSource).toContain("isAppReloadHeld");
     expect(mainSource).toContain("onNeedReload");
     expect(mainSource).toMatch(
-      /onNeedReload\(\)\s*{\s*whenAppReloadReleased\(\(\)\s*=>\s*{\s*noteOwnReload\(\);\s*window\.location\.reload\(\);\s*}\)/s,
+      /onNeedReload\(\)\s*{\s*whenAppReloadReleased\(reloadByItself\)/s,
+    );
+    // Without the first half, a forgotten tab would count as a visit.
+    expect(unattendedSource).toMatch(
+      /function reloadByItself\(\): void {\s*noteOwnReload\(\);\s*window\.location\.reload\(\);\s*}/,
     );
     expect(mainSource).not.toMatch(
       /onNeedRefresh\(\)\s*{\s*window\.location\.reload\(\)/s,

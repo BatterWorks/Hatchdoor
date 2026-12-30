@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  forgetSignedInPerson,
+  noteSignedInPerson,
+  resetAppPerson,
+  takeAppPerson,
+} from "../lib/appPerson";
+import {
   apiFetch,
   DEFAULT_FETCH_TIMEOUT_MS,
   noteSignedIn,
@@ -45,6 +51,28 @@ describe("apiFetch", () => {
     expect(await said()).toBeNull();
     vi.advanceTimersByTime(11 * 60_000);
     expect(await said()).toBe("1");
+  });
+
+  it("says whose page it is, once it knows (#1062)", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response("ok"));
+    const said = async () => {
+      await apiFetch("/api/v1/vaults");
+      const headers = new Headers(fetchSpy.mock.calls.at(-1)?.[1]?.headers);
+      return headers.get("X-Hatchdoor-Person");
+    };
+    try {
+      expect(await said()).toBeNull();
+      noteSignedInPerson("id-lotte");
+      takeAppPerson();
+      // Somebody else in another tab does not change whose page this is.
+      noteSignedInPerson("id-bram");
+      expect(await said()).toBe("id-lotte");
+    } finally {
+      forgetSignedInPerson();
+      resetAppPerson();
+    }
   });
 
   it("aborts requests that never settle", async () => {

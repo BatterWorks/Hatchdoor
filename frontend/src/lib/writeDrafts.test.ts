@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  forgetSignedInPerson,
+  noteSignedInPerson,
+  resetAppPerson,
+  takeAppPerson,
+} from "./appPerson";
+import {
+  claimDrafts,
+  clearCreateDraft,
   clearNoteDraft,
   collectLegacyHeldDrafts,
   createDraftKey,
@@ -8,11 +16,14 @@ import {
   listHeldDrafts,
   dropMovedCopy,
   guardDraft,
+  holdNoteDraft,
+  loadCreateDraft,
   loadNoteDraft,
   newDraftWriter,
   noteDraftKey,
   onDraftHeld,
   pruneNoteDrafts,
+  saveCreateDraft,
   saveNoteDraft,
   type DraftWriter,
 } from "./writeDrafts";
@@ -262,7 +273,7 @@ describe("writeDrafts", () => {
     const held = collectLegacyHeldDrafts();
     expect(held).toEqual([
       {
-        id: "create",
+        id: "create:3000",
         kind: "create",
         folder: "10-topics",
         name: "In Progress",
@@ -593,6 +604,264 @@ describe("two tabs with a draft of the same note (#1006)", () => {
     expect(heard).toHaveBeenCalledTimes(1);
     stop();
     fire("hatchdoor:heldDraft:x");
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("whose a draft is (#1062)", () => {
+  /** A page that loads with `id` signed in, or with nobody known. */
+  const openAs = (id: string | null) => {
+    if (id === null) forgetSignedInPerson();
+    else noteSignedInPerson(id);
+    resetAppPerson();
+  };
+  afterEach(() => openAs(null));
+
+  let clock = 0;
+  const type = (content: string, base = "h0") => {
+    const draft = {
+      vaultId: "v",
+      relativePath: "Plan",
+      content,
+      baseContentHash: base,
+      savedAt: (clock += 1),
+      writer: newDraftWriter(),
+    };
+    expect(saveNoteDraft("v", "Plan", draft)).toBe(true);
+    return draft;
+  };
+  const kept = () => loadNoteDraft("v", "Plan");
+  const held = () => listHeldDrafts().map((entry) => entry.content);
+  const newNote = (name: string) => ({
+    vaultId: "v",
+    folder: "Trips",
+    name,
+    savedAt: 1,
+  });
+
+  it("gives a note's draft to its writer only, whatever others type", () => {
+    openAs("lotte");
+    const lottes = type("Lotte's.");
+
+    openAs("bram");
+    expect(kept()).toBeNull();
+    type("Bram's.", "h1");
+    type("Bram's, and on.", "h2");
+    clearNoteDraft("v", "Plan");
+    expect(kept()).toBeNull();
+    // Bram's own, displaced by a newer base.
+    expect(held()).toEqual(["Bram's."]);
+
+    openAs("lotte");
+    expect(kept()).toEqual(lottes);
+    expect(held()).toEqual([]);
+  });
+
+  it("gives a half-filled new note to its writer only", () => {
+    openAs("lotte");
+    saveCreateDraft(newNote("Lisbon"));
+
+    openAs("bram");
+    collectLegacyHeldDrafts();
+    expect(loadCreateDraft()).toBeNull();
+    saveCreateDraft(newNote("Oslo"));
+    clearCreateDraft();
+
+    openAs("lotte");
+    collectLegacyHeldDrafts();
+    expect(loadCreateDraft()).toEqual(newNote("Lisbon"));
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  it("lists a held draft to its writer only, who alone can discard it", () => {
+    openAs("lotte");
+    type("Lotte's.");
+    expect(holdNoteDraft("v", "Plan")).toBe(true);
+    const [lottes] = listHeldDrafts();
+
+    openAs("bram");
+    expect(listHeldDrafts()).toEqual([]);
+    discardHeldDraft(lottes.id);
+
+    openAs("lotte");
+    expect(listHeldDrafts()).toEqual([lottes]);
+    discardHeldDraft(lottes.id);
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  it("gives drafts that name nobody to the first person known", () => {
+    openAs(null);
+    type("From before.");
+    saveCreateDraft(newNote("Lisbon"));
+    window.localStorage.setItem(
+      "hatchdoor:heldDraft:note:old",
+      JSON.stringify({
+        id: "note:old",
+        kind: "note",
+        slug: "old",
+        content: "Held before.",
+        baseContentHash: "h",
+        savedAt: 1,
+      }),
+    );
+    const heard = vi.fn();
+    const stop = onDraftHeld(heard);
+    claimDrafts();
+    expect(kept()?.content).toBe("From before.");
+
+    noteSignedInPerson("lotte");
+    takeAppPerson();
+    claimDrafts();
+    stop();
+    expect(heard).toHaveBeenCalled();
+    expect(kept()?.content).toBe("From before.");
+    expect(loadCreateDraft()?.name).toBe("Lisbon");
+    expect(held()).toEqual(["Held before."]);
+
+    openAs("bram");
+    claimDrafts();
+    expect(kept()).toBeNull();
+    expect(loadCreateDraft()).toBeNull();
+    expect(held()).toEqual([]);
+  });
+
+  it("keeps both when a draft that names nobody meets one of theirs", () => {
+    const meet = (first: () => void, second: () => void) => {
+      window.localStorage.clear();
+      first();
+      second();
+      openAs("lotte");
+      const heard = vi.fn();
+      const stop = onDraftHeld(heard);
+      claimDrafts();
+      stop();
+      expect(heard).toHaveBeenCalled();
+      return [kept()?.content, ...held()];
+    };
+    const lottes = () => (openAs("lotte"), type("Lotte's."));
+    const nobodys = () => (openAs(null), type("From before.", "h1"));
+    // The one typed last stays with the note.
+    expect(meet(lottes, nobodys)).toEqual(["From before.", "Lotte's."]);
+    expect(meet(nobodys, lottes)).toEqual(["Lotte's.", "From before."]);
+  });
+
+  it("loses neither when there is hardly any room left", () => {
+    for (let room = 0; room <= 400; room += 10) {
+      window.localStorage.clear();
+      openAs("lotte");
+      type("Lotte's.");
+      openAs(null);
+      type("From before.", "h1");
+      noteSignedInPerson("lotte");
+      takeAppPerson();
+      const size = () =>
+        Object.entries({ ...window.localStorage }).reduce(
+          (sum, [key, value]) => sum + key.length + value.length,
+          0,
+        );
+      const most = size() + room;
+      const setItem = Storage.prototype.setItem;
+      const full = vi
+        .spyOn(Storage.prototype, "setItem")
+        .mockImplementation(function (this: Storage, key, value) {
+          const before = this.getItem(key);
+          setItem.call(this, key, value);
+          if (size() > most) {
+            if (before === null) this.removeItem(key);
+            else setItem.call(this, key, before);
+            throw new DOMException("full", "QuotaExceededError");
+          }
+        });
+      claimDrafts();
+      full.mockRestore();
+      const all = Object.values({ ...window.localStorage }).join();
+      expect(all, `${room} free`).toContain("Lotte's.");
+      expect(all, `${room} free`).toContain("From before.");
+    }
+  });
+
+  it("leaves an old draft where it is when there is no room to move it", () => {
+    openAs("lotte");
+    const old = {
+      "hatchdoor:draft:note:v:plan": JSON.stringify({
+        vaultId: "v",
+        slug: "plan",
+        content: "Old text.",
+        baseContentHash: "h",
+        savedAt: 1,
+      }),
+      "hatchdoor:draft:create": JSON.stringify(newNote("Lisbon")),
+    };
+    Object.entries(old).forEach(([key, value]) =>
+      window.localStorage.setItem(key, value),
+    );
+    const setItem = Storage.prototype.setItem;
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key.includes("heldDraft")) {
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        setItem.call(this, key, value);
+      });
+    collectLegacyHeldDrafts();
+    full.mockRestore();
+    expect({ ...window.localStorage }).toMatchObject(old);
+    expect(collectLegacyHeldDrafts()).toHaveLength(2);
+  });
+
+  it("loses no draft it has no room to claim", () => {
+    openAs(null);
+    type("From before.");
+    noteSignedInPerson("lotte");
+    takeAppPerson();
+    const setItem = Storage.prototype.setItem;
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key.startsWith("hatchdoor:person:")) {
+          throw new DOMException("full", "QuotaExceededError");
+        }
+        setItem.call(this, key, value);
+      });
+    claimDrafts();
+    full.mockRestore();
+    expect(kept()).toBeNull();
+    claimDrafts();
+    expect(kept()?.content).toBe("From before.");
+  });
+
+  it("drops everybody's old drafts, and nobody's recent ones", () => {
+    openAs("lotte");
+    type("Lotte's.");
+    openAs("bram");
+    type("Bram's.");
+    openAs(null);
+    type("Nobody's.");
+    expect(pruneNoteDrafts(1000, clock + 500)).toBe(0);
+    expect(pruneNoteDrafts(1000, clock + 5000)).toBe(3);
+    openAs("lotte");
+    expect(kept()).toBeNull();
+  });
+
+  it("hears of its own held drafts, not of somebody else's", () => {
+    openAs("lotte");
+    type("Lotte's.");
+    holdNoteDraft("v", "Plan");
+    const lottesKey = Object.keys(window.localStorage).find((key) =>
+      key.includes("heldDraft"),
+    )!;
+    const heard = vi.fn();
+    const fire = () =>
+      window.dispatchEvent(new StorageEvent("storage", { key: lottesKey }));
+    let stop = onDraftHeld(heard);
+    fire();
+    expect(heard).toHaveBeenCalledTimes(1);
+    stop();
+    openAs("bram");
+    stop = onDraftHeld(heard);
+    fire();
+    stop();
     expect(heard).toHaveBeenCalledTimes(1);
   });
 });

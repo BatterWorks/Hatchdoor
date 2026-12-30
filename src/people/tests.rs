@@ -237,9 +237,15 @@ async fn a_script_finishes_the_setup_once_and_is_signed_in() {
     assert_eq!(lost.status(), StatusCode::GONE);
 
     let cookie = sign_in_cookie_of(&won);
+    // The id the browser keeps somebody's unsaved text under (#1062).
+    let on_file: Value =
+        serde_json::from_slice(&std::fs::read(state_file(&data, "people.json")).expect("people"))
+            .expect("JSON");
+    let id = on_file["people"][0]["id"].clone();
+    assert!(id.is_string());
     let me = json!({
         "state": "signed_in",
-        "person": {"sign_in_name": FIRST_ADMIN, "admin": true},
+        "person": {"id": id, "sign_in_name": FIRST_ADMIN, "admin": true},
     });
     assert_eq!(body(won).await, me);
     assert_eq!(session(&instance.app, Some(&cookie)).await, me);
@@ -805,6 +811,51 @@ async fn a_page_left_open_does_not_keep_a_sign_in_going() {
             "{uri}"
         );
     }
+    instance.stop().await;
+}
+
+/// A page says whose it is, and somebody else may have signed in to the
+/// browser since it loaded (#1062).
+#[tokio::test]
+async fn a_page_of_somebody_else_is_refused() {
+    let data = data_folder();
+    let instance = start(&data, &stopped_clock()).await;
+    instance.set_up(data.path()).await;
+    let cookie = sign_in_cookie_of(&sign_in(&instance, FIRST_ADMIN, FIRST_PASSWORD, false).await);
+    let me = session(&instance.app, Some(&cookie)).await;
+    let id = me["person"]["id"].as_str().expect("id");
+    let ask = async |uri: &str, person: &str| {
+        let method = if uri.ends_with("/attachments") {
+            "POST"
+        } else {
+            "GET"
+        };
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "localhost")
+            .header("cookie", &cookie)
+            .header("x-hatchdoor-person", person)
+            .body(Body::empty())
+            .expect("request");
+        let response = instance.app.clone().oneshot(request).await;
+        response.expect("answer")
+    };
+    // Each has a guard of its own.
+    for uri in [
+        GUARDED,
+        "/api/v1/vaults/none/attachments",
+        "/api/v1/vaults/none/assets/a.png",
+    ] {
+        let status = ask(uri, id).await.status();
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{uri}");
+        let refused = ask(uri, "somebody-else").await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED, "{uri}");
+        assert_eq!(refused.headers()["x-hatchdoor-auth"], "required", "{uri}");
+    }
+    // How the page finds out who it is.
+    let session = body(ask("/api/v1/session", "somebody-else").await).await;
+    assert_eq!(session, me);
     instance.stop().await;
 }
 

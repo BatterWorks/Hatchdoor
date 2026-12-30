@@ -1,7 +1,11 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { resetAppPerson } from "../lib/appPerson";
+import { knowPerson } from "../test/knownPerson";
 import { READ_ONLY_VAULT_MESSAGE, useWriteMode } from "./useWriteMode";
+
+beforeEach(knowPerson);
 
 afterEach(() => {
   cleanup();
@@ -26,6 +30,18 @@ function mockCapabilities(
     );
   });
 }
+
+it("lets nobody type before it is known whose text it would be (#1062)", async () => {
+  window.localStorage.clear();
+  resetAppPerson();
+  mockCapabilities();
+  const { result } = renderHook(() => useWriteMode("vault-a"));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  expect(result.current.writeEnabled).toBe(false);
+  expect(result.current.writeRefused).toBe(false);
+  act(knowPerson);
+  await waitFor(() => expect(result.current.writeEnabled).toBe(true));
+});
 
 it("remembers only the swap warning for the Vault across reloads", async () => {
   mockCapabilities();

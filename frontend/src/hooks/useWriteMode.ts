@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getWriteCapabilities, isDemoReadOnlyError } from "../api/writeApi";
+import { appPersonKnown } from "../lib/appPerson";
 import { safeGetItem, safeSetItem } from "../lib/storage";
 import type { VaultId } from "../types";
 
@@ -107,6 +108,11 @@ export function useWriteMode(
 
     void (async () => {
       try {
+        // Nothing is typed before the page knows whose text it is (#1062).
+        await appPersonKnown();
+        if (cancelled) {
+          return;
+        }
         const capabilities = await getWriteCapabilities(vaultId);
         if (!cancelled) {
           answeredVaultRef.current = vaultId;

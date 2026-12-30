@@ -7,12 +7,18 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   acceptGemma: vi.fn(),
   useVaultCollection: vi.fn(),
+  reloadByItself: vi.fn(),
+}));
+
+vi.mock("./lib/unattended", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./lib/unattended")>()),
+  reloadByItself: mocks.reloadByItself,
 }));
 
 vi.mock("./vaults", () => ({
@@ -36,10 +42,13 @@ vi.mock("./startup/useStartupStatus", () => ({
 }));
 
 import { App } from "./App";
+import { SIGNED_IN_ID_KEY } from "./app/constants";
 import { holdAppReload, resetAppReloadHolds } from "./lib/reloadGuard";
 import { notifyUnauthorized, onSignedInAgain } from "./api/api";
 import { LeaveDialog } from "./app/LeaveGuard";
-import { forgetSignedInAs } from "./features/signing-in/signInApi";
+import { forgetSignedInAs, readSession } from "./features/signing-in/signInApi";
+import { appPerson, resetAppPerson } from "./lib/appPerson";
+import { loadCreateDraft } from "./lib/writeDrafts";
 
 const originalScrollIntoView = Element.prototype.scrollIntoView;
 
@@ -49,7 +58,9 @@ afterEach(() => {
   resetAppReloadHolds();
   window.localStorage.clear();
   forgetSignedInAs();
+  resetAppPerson();
   vi.restoreAllMocks();
+  mocks.reloadByItself.mockReset();
   mocks.acceptGemma.mockReset();
   mocks.useVaultCollection.mockReset();
 });
@@ -140,8 +151,8 @@ function screenIs(width: number) {
     } as unknown as MediaQueryList;
   });
 }
-const SIGNED_IN: Answer = () =>
-  json({ state: "signed_in", person: { sign_in_name: "lotte", admin: true } });
+const LOTTE = { id: "id-lotte", sign_in_name: "lotte", admin: true };
+const SIGNED_IN: Answer = () => json({ state: "signed_in", person: LOTTE });
 
 const MODEL_BUTTON = { name: "Accept terms and set up Gemma" };
 
@@ -161,10 +172,17 @@ async function openRefused() {
   fireEvent.click(await screen.findByRole("button", MODEL_BUTTON));
 }
 
+/** Where the app is, for what is not on the screen. */
+function Address() {
+  const { pathname, hash } = useLocation();
+  return <output data-testid="address">{pathname + hash}</output>;
+}
+
 function openSetup(code = "the-code") {
   mocks.useVaultCollection.mockReturnValue(collection);
   render(
     <MemoryRouter initialEntries={[`/setup${code ? `#${code}` : ""}`]}>
+      <Address />
       <App />
     </MemoryRouter>,
   );
@@ -473,6 +491,176 @@ describe("a sign-in that ends over an edit (#1035)", () => {
     stop();
     expect(back).not.toHaveBeenCalled();
     expect(window.localStorage.getItem("hatchdoor.signedInAs")).toBe("lotte");
+  });
+});
+
+describe("a browser that becomes somebody else's (#1062)", () => {
+  /** A page that loaded in the browser of the person with this id. */
+  const loadedFor = (id: string) => {
+    window.localStorage.setItem(SIGNED_IN_ID_KEY, id);
+    resetAppPerson();
+  };
+  const inAnotherTab = (id: string | null) => {
+    if (id === null) window.localStorage.removeItem(SIGNED_IN_ID_KEY);
+    else window.localStorage.setItem(SIGNED_IN_ID_KEY, id);
+    act(
+      () =>
+        void window.dispatchEvent(
+          new StorageEvent("storage", { key: SIGNED_IN_ID_KEY }),
+        ),
+    );
+  };
+
+  it("loads the page again once somebody else signs in, and not for its own", async () => {
+    loadedFor("id-lotte");
+    serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": SIGNED_IN,
+    });
+    await openRefused();
+    await screen.findByLabelText("Sign-in name");
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(mocks.reloadByItself).not.toHaveBeenCalled();
+    cleanup();
+
+    loadedFor("id-bram");
+    await openRefused();
+    await screen.findByLabelText("Sign-in name");
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    await waitFor(() => expect(mocks.reloadByItself).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("takes the app off the screen when another tab signs somebody else in", async () => {
+    loadedFor("id-bram");
+    serve({ "GET /api/v1/session": () => new Response("", { status: 502 }) });
+    openApp();
+    await screen.findByRole("button", MODEL_BUTTON);
+    // Signed out there: what this tab asks for next is refused, and that has
+    // a page of its own.
+    inAnotherTab(null);
+    inAnotherTab("id-bram");
+    expect(screen.getByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(mocks.reloadByItself).not.toHaveBeenCalled();
+
+    inAnotherTab("id-lotte");
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(mocks.reloadByItself).toHaveBeenCalledOnce();
+  });
+
+  it("finds out about it when a page that slept is shown again", async () => {
+    loadedFor("id-bram");
+    serve({ "GET /api/v1/session": () => new Response("", { status: 502 }) });
+    openApp();
+    await screen.findByRole("button", MODEL_BUTTON);
+    window.localStorage.setItem(SIGNED_IN_ID_KEY, "id-lotte");
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    expect(mocks.reloadByItself).toHaveBeenCalledOnce();
+  });
+
+  it("believes the server over what the browser remembers", async () => {
+    loadedFor("id-bram");
+    serve({ "GET /api/v1/session": SIGNED_IN });
+    openApp();
+    await waitFor(() => expect(mocks.reloadByItself).toHaveBeenCalledOnce());
+  });
+
+  it("does not hand a kept edit to somebody who got its writer's name", async () => {
+    loadedFor("id-old-lotte");
+    window.localStorage.setItem("hatchdoor.signedInAs", "lotte");
+    serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": SIGNED_IN,
+    });
+    holdAppReload("note:one", true, {
+      note: "Plan",
+      person: "lotte",
+      savesItself: true,
+    });
+    await openRefused();
+    await screen.findByLabelText("Password");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    await waitFor(() => expect(mocks.reloadByItself).toHaveBeenCalledOnce());
+  });
+
+  it("asks again who is signed in until it knows", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let session: Answer = () => new Response("", { status: 502 });
+    serve({ "GET /api/v1/session": () => session() });
+    openApp();
+    await screen.findByRole("button", MODEL_BUTTON);
+    expect(appPerson()).toBeNull();
+    session = SIGNED_IN;
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    vi.useRealTimers();
+    expect(appPerson()).toBe("id-lotte");
+  });
+
+  it("does not go by an answer from before somebody else signed in", async () => {
+    loadedFor("id-lotte");
+    const answers = [SIGNED_IN, () => json({ state: "signed_out" })];
+    serve({
+      "GET /api/v1/session": () => {
+        window.localStorage.setItem(SIGNED_IN_ID_KEY, "id-bram");
+        return answers.shift()!();
+      },
+    });
+    expect(await readSession()).toEqual({ state: "signed_out" });
+    expect(window.localStorage.getItem(SIGNED_IN_ID_KEY)).toBe("id-bram");
+  });
+
+  it("loads again when a refusal turns out to be somebody else's sign-in", async () => {
+    loadedFor("id-bram");
+    // No answer at first, as the page then only hears of it by the refusal.
+    let session: Answer = () => new Response("", { status: 502 });
+    serve({ "GET /api/v1/session": () => session() });
+    openApp();
+    await screen.findByRole("button", MODEL_BUTTON);
+    session = SIGNED_IN;
+    act(() => notifyUnauthorized());
+    await waitFor(() => expect(mocks.reloadByItself).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("leaves the setup link before it loads again", async () => {
+    loadedFor("id-bram");
+    serve({
+      "POST /api/v1/setup/check": () => new Response(null, { status: 204 }),
+      "POST /api/v1/setup": SIGNED_IN,
+    });
+    const from: string[] = [];
+    mocks.reloadByItself.mockImplementation(() =>
+      from.push(screen.getByTestId("address").textContent ?? ""),
+    );
+    openSetup();
+    await screen.findByRole("heading", { name: "Set up this Hatchdoor" });
+    type("Sign-in name", "lotte");
+    press("Next");
+    type("Password", "three brown foxes");
+    press("Next");
+    await waitFor(() => expect(from).toEqual(["/"]));
+  });
+
+  it("gives drafts that name nobody to the person who turns out to be signed in", async () => {
+    const draft = { folder: "Trips", name: "Lisbon", savedAt: 1 };
+    window.localStorage.setItem(
+      "hatchdoor:draft:create",
+      JSON.stringify(draft),
+    );
+    serve({ "GET /api/v1/session": SIGNED_IN });
+    openApp();
+    await waitFor(() =>
+      expect(window.localStorage.getItem("hatchdoor:draft:create")).toBeNull(),
+    );
+    expect(loadCreateDraft()).toEqual(draft);
+    loadedFor("id-bram");
+    expect(loadCreateDraft()).toBeNull();
   });
 });
 

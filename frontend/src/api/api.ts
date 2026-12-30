@@ -2,6 +2,7 @@
 // browser sends along by itself and no script can read (ADR-58), so nothing
 // here holds or attaches a credential.
 
+import { appPerson } from "../lib/appPerson";
 import { isUnattended } from "../lib/unattended";
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
@@ -39,6 +40,11 @@ export function onSignedInAgain(resume: () => void): () => void {
  * src/auth.rs). */
 const UNATTENDED_HEADER = "X-Hatchdoor-Unattended";
 
+/** Whose page asks (`PERSON_HEADER` in src/auth.rs). The server refuses it once
+ * the browser is signed in as somebody else, so nothing one person typed is
+ * saved as another's (#1062). */
+const PERSON_HEADER = "X-Hatchdoor-Person";
+
 /** Who refused a request: Hatchdoor itself, which wants a sign-in, or a
  * sign-in proxy in front of it, which wants one of its own (#812). */
 export type AuthRefusal = "hatchdoor" | "proxy";
@@ -75,9 +81,15 @@ export async function apiFetch(
   init?: ApiFetchInit,
 ): Promise<Response> {
   const { timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, ...requestInit } = init ?? {};
-  if (isUnattended()) {
+  const said = {
+    ...(isUnattended() && { [UNATTENDED_HEADER]: "1" }),
+    ...(appPerson() !== null && { [PERSON_HEADER]: appPerson()! }),
+  };
+  if (Object.keys(said).length > 0) {
     const headers = new Headers(requestInit.headers);
-    headers.set(UNATTENDED_HEADER, "1");
+    for (const [name, value] of Object.entries(said)) {
+      headers.set(name, value);
+    }
     requestInit.headers = headers;
   }
   const sentAfter = signIns;

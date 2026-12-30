@@ -18,6 +18,9 @@ import {
   SCOPE_ZONE_COLLAPSED_KEY,
 } from "./app/constants";
 import { discoveryResponse, THREE_VAULTS } from "./test/fixtures/vaults";
+import { knowPerson } from "./test/knownPerson";
+
+knowPerson();
 
 const [ALPHA, BETA] = THREE_VAULTS;
 

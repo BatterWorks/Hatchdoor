@@ -3,6 +3,11 @@
 
 import { apiFetch } from "../../api/api";
 import { SIGNED_IN_AS_KEY } from "../../app/constants";
+import {
+  forgetSignedInPerson,
+  noteSignedInPerson,
+  signedInPerson,
+} from "../../lib/appPerson";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "../../lib/storage";
 
 /** What the server says about whoever is asking. */
@@ -10,7 +15,8 @@ export type Session =
   | { state: "not_set_up" | "signed_out" | "damaged" }
   | { state: "signed_in"; person: Person };
 
-export type Person = { sign_in_name: string; admin: boolean };
+/** `id` outlives a rename. */
+export type Person = { id: string; sign_in_name: string; admin: boolean };
 
 /** Why the server did not do what was asked. `field` names the field at
  * fault, when one is. `null` for a code means the answer was not Hatchdoor's:
@@ -46,11 +52,13 @@ function remember(person: Person): void {
   // With no room for the new name, the one before must not stay.
   safeRemoveItem(SIGNED_IN_AS_KEY);
   safeSetItem(SIGNED_IN_AS_KEY, person.sign_in_name);
+  noteSignedInPerson(person.id);
 }
 
 export function forgetSignedInAs(): void {
   signedInAs = null;
   safeRemoveItem(SIGNED_IN_AS_KEY);
+  forgetSignedInPerson();
 }
 
 /** The sign-in name last signed in here, in any tab: they share the sign-in.
@@ -63,12 +71,18 @@ export function lastSignedInAs(): string | null {
 /** Who is signed in, or why nobody is. `null` when the server gave no such
  * answer: it is away, or it is a demo, which has no sign-in. */
 export async function readSession(): Promise<Session | null> {
+  const before = signedInPerson();
   try {
     const response = await apiFetch("/api/v1/session");
     if (!response.ok) {
       return null;
     }
     const session = (await response.json()) as Session;
+    if (signedInPerson() !== before) {
+      // Somebody signed in or out meanwhile, maybe in another tab, and this
+      // answer can be from before that.
+      return await readSession();
+    }
     if (session.state === "signed_in") {
       remember(session.person);
     }

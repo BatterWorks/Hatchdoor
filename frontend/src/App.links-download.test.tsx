@@ -12,6 +12,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { VaultApp as App } from "./App";
 import { escapeMarkdownLabel } from "./lib/markdown";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
+import { knowPerson } from "./test/knownPerson";
+
+knowPerson();
 
 const VAULT = healthyVault("Vault");
 const VAULT_ID = VAULT.vault_id;
