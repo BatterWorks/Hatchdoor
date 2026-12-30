@@ -3,9 +3,11 @@
 ## Unreleased
 
 ### Added
+- The manual's upgrade guide says what Hatchdoor 3.0 will ask when it comes out: a sign-in name, a password and an authenticator code the first time you open it, an agent key for each agent within 30 days, and HTTPS in front of an install reached from the internet. It also says how to stay on 2.x by naming a 2.x version in the `image:` line. Nothing in 2.x behaves differently. [#1031]
 - The manual's troubleshooting page explains why some of the calls an agent sends together through `mcp-remote` fail with "Session not found" after five quiet minutes. The fault is in `mcp-remote`, and updating it to 0.20.1 or later fixes it. [#1025]
 
 [#1025]: https://github.com/BatterWorks/Hatchdoor/issues/1025
+[#1031]: https://github.com/BatterWorks/Hatchdoor/issues/1031
 
 ## v2.12.0 - 2026-12-27
 
