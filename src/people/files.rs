@@ -34,6 +34,63 @@ pub struct Person {
     /// one secret here that is no fingerprint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authenticator: Option<Authenticator>,
+    /// The browsers and scripts this person signed in from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<KnownDevice>,
+    /// What they still have to be told, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<Notice>,
+}
+
+/// A browser or script by the mark it keeps after a sign-in ends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KnownDevice {
+    /// Of the mark in its cookie.
+    pub fingerprint: String,
+    /// The person's first, or one they said was theirs on another of these. It
+    /// answers a notice for all their devices, any other for itself alone.
+    pub vouched_for: bool,
+    pub last_signed_in_at: String,
+}
+
+/// Something that happened to how a person gets in, for "Since you were last
+/// here".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub id: String,
+    pub what: NoticeOf,
+    pub at: String,
+    /// The device it happened on, as [`SignIn::known_as`] names it. Whoever
+    /// sits there is not asked about it.
+    pub on: String,
+    /// Devices nobody vouched for that answered it, for themselves alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answered_on: Vec<String>,
+    #[serde(flatten)]
+    pub from: CameFrom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeOf {
+    NewDevice,
+    PasswordChanged,
+    /// Someone who had no authenticator app on file added one.
+    AuthenticatorAdded,
+    AuthenticatorReplaced,
+}
+
+/// Where a request came from and how it described itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CameFrom {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// It came with a header only a proxy adds, so the address is the
+    /// proxy's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub through_proxy: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 impl Person {
@@ -44,7 +101,7 @@ impl Person {
     pub fn password_fingerprint(&self) -> Option<&str> {
         self.ways_in
             .iter()
-            .map(|WayIn::Password { fingerprint }| fingerprint.as_str())
+            .map(|WayIn::Password { fingerprint, .. }| fingerprint.as_str())
             .next()
     }
 }
@@ -54,7 +111,12 @@ impl Person {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WayIn {
-    Password { fingerprint: String },
+    Password {
+        fingerprint: String,
+        /// `None` for the one the person began with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        changed_at: Option<String>,
+    },
 }
 
 /// One signed-in browser or script.
@@ -72,10 +134,24 @@ pub struct SignIn {
     /// says nothing, which counts as no.
     #[serde(default)]
     pub second_step: bool,
+    /// Which of the person's devices it is on. One from before devices were
+    /// told apart says nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub address: Option<String>,
+    pub device_fingerprint: Option<String>,
+    /// When the person last proved here that it is really them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub device: Option<String>,
+    pub proved_at: Option<String>,
+    #[serde(flatten)]
+    pub from: CameFrom,
+}
+
+impl SignIn {
+    /// What tells its device from the person's others.
+    pub fn known_as(&self) -> &str {
+        self.device_fingerprint
+            .as_deref()
+            .unwrap_or(&self.fingerprint)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

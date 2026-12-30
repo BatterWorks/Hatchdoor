@@ -24,9 +24,20 @@ pub struct Entry {
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// The person's other devices that this signed out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signed_out: Vec<SignedOut>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
+pub struct SignedOut {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// The first admin was made, and signed in by it.
@@ -34,6 +45,10 @@ pub enum Action {
     SignedIn,
     /// Someone who had no authenticator app on file added one.
     AuthenticatorAdded,
+    AuthenticatorReplaced,
+    PasswordChanged,
+    /// Someone ended sign-ins of their own on other devices.
+    SignInsEnded,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -96,12 +111,16 @@ pub fn log(entry: &Entry) {
         Action::SetupFinished => "setup finished",
         Action::SignedIn => "signed in",
         Action::AuthenticatorAdded => "added an authenticator app",
+        Action::AuthenticatorReplaced => "moved to another authenticator app",
+        Action::PasswordChanged => "changed the password",
+        Action::SignInsEnded => "signed out other devices",
     };
     tracing::info!(
         person = %entry.actor.sign_in_name,
         way_in = entry.way_in,
         address = entry.address.as_deref().unwrap_or("unknown"),
         device = entry.device.as_deref().unwrap_or("unknown"),
+        signed_out = entry.signed_out.len(),
         "Activity: {what}"
     );
 }

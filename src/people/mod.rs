@@ -14,8 +14,10 @@
 mod activity;
 mod actor;
 mod authenticator;
+mod device;
 mod files;
 mod fingerprint;
+mod own_page;
 mod password_rules;
 mod setup_link;
 mod sign_in_name;
@@ -28,12 +30,16 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 
 pub use actor::{Actor, PersonRef};
+pub use own_page::{NewPassword, OwnPage};
 
 use crate::clock::Clock;
 use crate::instance_state::InstanceStateStore;
 use activity::{Action, Entry};
 use authenticator::{Authenticator, Key, WrongCode};
-use files::{Loaded, Person, Records, SignIn, WayIn, read_time, written_time};
+use files::{
+    CameFrom, KnownDevice, Loaded, Notice, NoticeOf, Person, Records, SignIn, WayIn, read_time,
+    written_time,
+};
 
 /// How long a sign-in lasts at most, however much it is used (ADR-58
 /// decision 5).
@@ -56,6 +62,15 @@ const PASSWORD: &str = "password";
 /// 120.
 const DEVICE_MAX_CHARS: usize = 300;
 
+/// How many devices of one person are remembered. A script that keeps no
+/// cookies is a new one at each sign-in.
+const DEVICES_REMEMBERED: usize = 50;
+/// How many of those can be ones nobody vouched for before they make room for
+/// each other. Below that the oldest of the others goes.
+const STRANGERS_REMEMBERED: usize = 25;
+/// How many things a person is told about at once. The oldest go first.
+const NOTICES_KEPT: usize = 20;
+
 /// The section of the instance state file that says the people files were
 /// written here. From then on, files that are gone are damage and not a fresh
 /// install (ADR-61 decision 8).
@@ -75,8 +90,27 @@ pub enum Standing {
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
     pub address: Option<IpAddr>,
+    /// The request has a header that only a proxy adds.
+    pub through_proxy: bool,
     /// The browser's or script's own description of itself.
     pub user_agent: Option<String>,
+    /// The marks this instance gave it at earlier sign-ins. Usually one.
+    pub device_marks: Vec<String>,
+}
+
+impl Caller {
+    fn came_from(&self) -> CameFrom {
+        CameFrom {
+            address: self
+                .address
+                .map(|address| address.to_canonical().to_string()),
+            through_proxy: self.through_proxy,
+            device: self
+                .user_agent
+                .as_deref()
+                .and_then(|raw| crate::instance_state::clean_line(raw, DEVICE_MAX_CHARS)),
+        }
+    }
 }
 
 /// What someone picks or signs in with, and whether they asked to stay signed
@@ -127,6 +161,8 @@ pub struct NewSignIn {
     pub code: String,
     pub keep: bool,
     pub actor: Actor,
+    /// What the browser keeps, after the sign-in ends too, to be known by.
+    pub device_mark: String,
 }
 
 /// What becomes of a change the disk does not take.
@@ -138,7 +174,8 @@ enum Unsaved {
     Kept,
 }
 
-/// Why nobody was signed in, or no setup was finished.
+/// Why nobody was signed in, no setup was finished, or a person's change to
+/// their own sign-in was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// A wrong name, a wrong password or a removed person: one answer for all
@@ -159,6 +196,19 @@ pub enum Refused {
         field: &'static str,
         message: &'static str,
     },
+    /// The sign-in the change came with has ended meanwhile.
+    SignInEnded,
+    /// The change needs proof that it is really them, and nobody gave any
+    /// here in the last 15 minutes.
+    ProofNeeded,
+    WrongProof(WrongCode),
+    WrongCurrentPassword,
+    /// The new app does not hold the key it was given.
+    WrongNewCode(WrongCode),
+    /// It would leave the person with no way to sign in.
+    LastWayIn,
+    /// The person is not signed in there.
+    NoSuchSignIn,
     /// The people files cannot be read.
     Damaged,
     /// The state folder did not take the change. The reason is for the log.
@@ -383,8 +433,11 @@ impl PeopleAccess {
             removed_at: None,
             ways_in: vec![WayIn::Password {
                 fingerprint: password,
+                changed_at: None,
             }],
             authenticator: Some(authenticator),
+            devices: Vec::new(),
+            notices: Vec::new(),
         };
         let signed_in = self.sign_in_person(&person, chosen.keep, caller, |records| {
             // Asked again now that nobody else can change the answer: two
@@ -410,10 +463,7 @@ impl PeopleAccess {
             let offered = NewAuthenticator::for_person(sign_in_name)?;
             return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
         };
-        let key = Key::read(key).ok_or(Refused::Unusable {
-            field: "authenticator_key",
-            message: "An authenticator key is 26 or more letters and digits, as Hatchdoor gives it.",
-        })?;
+        let key = read_key(key)?;
         Authenticator::proved(key, code, self.inner.clock.now()).map_err(Refused::WrongCode)
     }
 
@@ -484,41 +534,60 @@ impl PeopleAccess {
         also: impl FnOnce(&mut Records) -> Result<Vec<Action>, Refused>,
     ) -> Result<NewSignIn, Refused> {
         let code = fingerprint::new_code().map_err(Refused::Failed)?;
+        let sign_in = fingerprint::of_code(&code);
+        let fresh_mark = fingerprint::new_code().map_err(Refused::Failed)?;
         let now = self.inner.clock.now();
-        let address = caller
-            .address
-            .map(|address| address.to_canonical().to_string());
-        let device = caller
-            .user_agent
-            .as_deref()
-            .and_then(|raw| crate::instance_state::clean_line(raw, DEVICE_MAX_CHARS));
-        let actor = Actor::person_signed_in(person_ref(person));
+        let from = caller.came_from();
+        let actor = Actor::person_signed_in(person_ref(person), sign_in.clone());
+        let mut device_mark = String::new();
         self.change(Unsaved::Undone, |records| {
-            let entries = also(records)?
-                .into_iter()
-                .map(|action| Entry {
-                    at: written_time(now),
-                    action,
-                    actor: actor.person().into(),
-                    way_in: PASSWORD,
-                    address: address.clone(),
-                    device: device.clone(),
-                })
-                .collect();
+            let actions = also(records)?;
+            // Only a mark given out here is kept, so that nobody can choose
+            // the one a browser will be known by.
+            device_mark = caller
+                .device_marks
+                .iter()
+                .find(|mark| records.knows_device(&fingerprint::of_code(mark)))
+                .cloned()
+                .unwrap_or(fresh_mark);
+            let device = fingerprint::of_code(&device_mark);
+            let was_in = records
+                .sign_ins
+                .iter()
+                .any(|each| each.person_id == person.id && each.second_step);
+            let here = records.person_mut(&person.id).ok_or(Refused::SignInEnded)?;
+            // Nobody is told of the device they began on. Someone from before
+            // devices were told apart has signed in without one on file.
+            let first_ever = here.devices.is_empty() && !was_in;
+            if here.signed_in_from(&device, first_ever, now) && !first_ever {
+                here.tell(NoticeOf::NewDevice, &device, &from, now)?;
+            }
+            if actions.contains(&Action::AuthenticatorAdded) {
+                here.tell(NoticeOf::AuthenticatorAdded, &device, &from, now)?;
+            }
             records.sign_ins.push(SignIn {
-                fingerprint: fingerprint::of_code(&code),
+                fingerprint: sign_in,
                 person_id: person.id.clone(),
                 keep,
                 made_at: written_time(now),
                 last_used_at: written_time(now),
                 way_in: PASSWORD.to_string(),
                 second_step: true,
-                address,
-                device,
+                device_fingerprint: Some(device),
+                proved_at: None,
+                from: from.clone(),
             });
-            Ok(entries)
+            Ok(actions
+                .into_iter()
+                .map(|action| entry(action, &actor, &from, now))
+                .collect())
         })?;
-        Ok(NewSignIn { code, keep, actor })
+        Ok(NewSignIn {
+            code,
+            keep,
+            actor,
+            device_mark,
+        })
     }
 
     /// What tells this instance's cookie from that of another Hatchdoor at
@@ -539,7 +608,9 @@ impl PeopleAccess {
         let (sign_in, person) = codes
             .iter()
             .find_map(|code| on_file.records.as_ref()?.standing_sign_in(code, now))?;
-        let actor = Actor::person_signed_in(person_ref(person));
+        let records = on_file.records.as_ref()?;
+        let fingerprint = records.sign_ins[sign_in].fingerprint.clone();
+        let actor = Actor::person_signed_in(person_ref(person), fingerprint);
         if !in_use {
             return Some(actor);
         }
@@ -648,6 +719,9 @@ impl PeopleAccess {
         let mut after = before.clone();
         after.sign_ins.retain(|sign_in| !has_ended(sign_in, now));
         let entries = change(&mut after)?;
+        if after.took_the_last_way_in_since(&before) {
+            return Err(Refused::LastWayIn);
+        }
         let mut answer = Ok(());
         if let Some(state_dir) = &self.inner.state_dir {
             let written = (|| {
@@ -706,6 +780,32 @@ impl Records {
         }
     }
 
+    fn person_mut(&mut self, id: &str) -> Option<&mut Person> {
+        self.people
+            .iter_mut()
+            .find(|person| person.id == id && person.is_here())
+    }
+
+    /// Whether anybody here ever signed in from it.
+    fn knows_device(&self, fingerprint: &str) -> bool {
+        self.people
+            .iter()
+            .flat_map(|person| &person.devices)
+            .any(|device| device.fingerprint == fingerprint)
+    }
+
+    /// No change may lock someone out who could get in before it.
+    fn took_the_last_way_in_since(&self, before: &Self) -> bool {
+        self.people.iter().any(|person| {
+            person.is_here()
+                && person.ways_in.is_empty()
+                && before
+                    .people
+                    .iter()
+                    .any(|earlier| earlier.id == person.id && !earlier.ways_in.is_empty())
+        })
+    }
+
     /// The sign-in behind `code`, by its place in the list, and whose it is.
     fn standing_sign_in(&self, code: &str, now: SystemTime) -> Option<(usize, &Person)> {
         let fingerprint = fingerprint::of_code(code);
@@ -723,12 +823,88 @@ impl Records {
     }
 }
 
+impl Person {
+    /// Remember the device they signed in from, `vouched_for` when it is the
+    /// first they ever had. Whether it is a new one.
+    fn signed_in_from(&mut self, fingerprint: &str, vouched_for: bool, now: SystemTime) -> bool {
+        let known = self
+            .devices
+            .iter()
+            .position(|device| device.fingerprint == fingerprint);
+        let mut device = match known {
+            Some(place) => self.devices.remove(place),
+            None => KnownDevice {
+                fingerprint: fingerprint.to_string(),
+                vouched_for,
+                last_signed_in_at: String::new(),
+            },
+        };
+        device.last_signed_in_at = written_time(now);
+        self.devices.push(device);
+        if self.devices.len() > DEVICES_REMEMBERED {
+            // Many sign-ins from new devices cannot push out all of theirs, and
+            // the one that just signed in, the last, always stays.
+            let strangers = |device: &&KnownDevice| !device.vouched_for;
+            let full = self.devices.iter().filter(strangers).count() > STRANGERS_REMEMBERED;
+            let oldest = self
+                .devices
+                .iter()
+                .position(|device| device.vouched_for != full);
+            self.devices.remove(oldest.unwrap_or(0));
+        }
+        known.is_none()
+    }
+
+    /// Tell them at their next visit from another device than `on`.
+    fn tell(
+        &mut self,
+        what: NoticeOf,
+        on: &str,
+        from: &CameFrom,
+        now: SystemTime,
+    ) -> Result<(), Refused> {
+        self.notices.push(Notice {
+            id: new_id()?,
+            what,
+            at: written_time(now),
+            on: on.to_string(),
+            answered_on: Vec::new(),
+            from: from.clone(),
+        });
+        keep_newest(&mut self.notices, NOTICES_KEPT);
+        Ok(())
+    }
+}
+
+fn keep_newest<T>(list: &mut Vec<T>, most: usize) {
+    list.drain(..list.len().saturating_sub(most));
+}
+
+fn entry(action: Action, actor: &Actor, from: &CameFrom, now: SystemTime) -> Entry {
+    Entry {
+        at: written_time(now),
+        action,
+        actor: actor.person().into(),
+        way_in: PASSWORD,
+        address: from.address.clone(),
+        device: from.device.clone(),
+        signed_out: Vec::new(),
+    }
+}
+
 fn person_ref(person: &Person) -> PersonRef {
     PersonRef {
         id: person.id.clone(),
         sign_in_name: person.sign_in_name.clone(),
         admin: person.admin,
     }
+}
+
+fn read_key(key: &str) -> Result<Key, Refused> {
+    Key::read(key).ok_or(Refused::Unusable {
+        field: "authenticator_key",
+        message: "An authenticator key is 26 or more letters and digits, as Hatchdoor gives it.",
+    })
 }
 
 /// A sign-in whose dates cannot be read has ended.
@@ -746,7 +922,7 @@ fn has_ended(sign_in: &SignIn, now: SystemTime) -> bool {
 fn new_id() -> Result<String, Refused> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes)
-        .map_err(|error| Refused::Failed(format!("could not make a person's ID: {error}")))?;
+        .map_err(|error| Refused::Failed(format!("could not make an ID: {error}")))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
@@ -797,6 +973,8 @@ mod for_tests {
                 removed_at: None,
                 ways_in: Vec::new(),
                 authenticator: None,
+                devices: Vec::new(),
+                notices: Vec::new(),
             };
             let sign_in = SignIn {
                 fingerprint: fingerprint::of_code("test-sign-in"),
@@ -807,8 +985,9 @@ mod for_tests {
                 last_used_at: now,
                 way_in: PASSWORD.to_string(),
                 second_step: true,
-                address: None,
-                device: None,
+                device_fingerprint: None,
+                proved_at: None,
+                from: CameFrom::default(),
             };
             Self::holding(
                 None,

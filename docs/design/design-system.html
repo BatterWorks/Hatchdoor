@@ -1881,6 +1881,8 @@
     <a href="#settings">Settings</a>
     <a href="#gate">Startup gate</a>
     <a href="#signing-in">Sign-in pages</a>
+    <a href="#open-line">Line that opens a page</a>
+    <a href="#proof">Field for the proof</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -3961,6 +3963,61 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="tag-row">
         <span class="key">features/signing-in/SignInPage.tsx</span><span class="key">features/signing-in/SetupPage.tsx</span><span class="key">features/signing-in/AccessBox.tsx</span><span class="key">features/signing-in/AddAuthenticator.tsx</span><span class="key">features/signing-in/signing-in.css</span>
         <span class="key">.access-page</span><span class="key">.access-column</span><span class="key">.modal-panel.access-box</span><span class="key">.access-step</span><span class="key">.access-text</span><span class="key">.access-error</span><span class="key">.access-hint</span><span class="key">.access-password</span><span class="key">.access-digits</span><span class="key">.access-todo</span><span class="key">.access-scan</span><span class="key">.access-key</span><span class="key">.access-tick</span><span class="key">.access-submit</span><span class="key">.access-more</span><span class="key">.access-foot</span>
+      </div>
+    </section>
+
+    <!-- ───────── LINE THAT OPENS A PAGE ───────── -->
+    <section class="doc-section" id="open-line">
+      <div class="doc-section-num">&sect;39</div>
+      <h2>Line that opens a page</h2>
+      <p class="blurb"><b>A Settings page with several parts starts as a short list of them</b> (#1023, option D). Each part is one line, <span class="key">.settings-open-line</span>: its name in 620 1rem <span class="key">--font-display</span>, under it a summary in <span class="key">--muted</span> at 0.8rem that already answers the usual question, and <span class="key">&rsaquo;</span> in mono at the right edge. Reading the list is often enough, and nothing has to be opened to learn that you are signed in on three devices.</p>
+
+      <div class="stage">
+        <div style="max-width:36rem;">
+          <div style="display:flex; gap:0.9rem; align-items:center; padding:1rem 0.4rem; border-bottom:1px solid var(--rule);"><span style="flex:1;"><b style="font:620 1rem var(--font-display);">How you sign in</b><small style="display:block; margin-top:0.15rem; font-size:0.8rem; line-height:1.5; color:var(--muted);">A password and a code from your phone</small></span><span style="font:1.2rem var(--font-mono); color:var(--muted);">&rsaquo;</span></div>
+          <div style="display:flex; gap:0.9rem; align-items:center; padding:1rem 0.4rem; border-bottom:1px solid var(--rule); background:var(--paper);"><span style="flex:1;"><b style="font:620 1rem var(--font-display);">Where you are signed in</b><small style="display:block; margin-top:0.15rem; font-size:0.8rem; line-height:1.5; color:var(--muted);">3 devices, this one included</small></span><span style="font:1.2rem var(--font-mono); color:var(--hot);">&rsaquo;</span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>The whole line is the button</b>, edge to edge between <span class="key">--rule</span> hairlines, and never holds a second control. Hovered or focused it lies on <span class="key">--paper</span> and the mark turns <span class="key">--hot</span>. The summary is a fact in a few words with no full stop, never a description of the page behind it.</p>
+
+      <p class="blurb"><b>The page it opens replaces the list</b> and has an address of its own, so Back and a reload work. It starts with a text link naming where it came from, <i>&lsaquo; Your sign-in</i>, above an ordinary section head. A form reached from there, such as a new password, is a page too: its link reads <i>&lsaquo; Back</i>, its column is at most 38rem wide, and its buttons stand at the left with the one that does it first. A question that fits in two sentences stays a dialog.</p>
+
+      <p class="blurb"><b>Behind the line, each thing is a row</b>, <span class="key">.settings-line</span>: what it is in <span class="key">.settings-row-label</span>, what is known about it in <span class="key">.settings-row-help</span>, and one <span class="key">.settings-mini</span> at the right for what can be done with it. <span class="key">.settings-tag</span>, a mono word in a <span class="key">--rule-strong</span> box, takes that place on the row that is the reader&rsquo;s own, <i>this device</i>. On a phone the control drops under the text and keeps to the right.</p>
+
+      <p class="blurb"><b>What a change did stays on the page</b> as a <span class="key">.settings-notice</span> at its top, with a <i>Close</i> text link, until it is closed or the reader goes elsewhere. It sticks to the top while the page scrolls.</p>
+
+      <div class="tag-row">
+        <span class="key">features/settings/OpenLine.tsx</span><span class="key">.settings-open-line</span><span class="key">.settings-line</span><span class="key">.settings-tag</span><span class="key">.settings-back</span><span class="key">.settings-notice.is-kept</span><span class="key">.settings-form</span>
+      </div>
+    </section>
+
+    <!-- ───────── FIELD FOR THE PROOF ───────── -->
+    <section class="doc-section" id="proof">
+      <div class="doc-section-num">&sect;40</div>
+      <h2>Field for the proof</h2>
+      <p class="blurb"><b>A change that somebody else could misuse asks for the code from your phone in the same form as the change</b> (ADR-58, #1036), and then not again for 15 minutes. The field is the last thing before the buttons, under a <span class="key">--rule-strong</span> line that sets it apart from what is being changed: the label <i>The code from your phone</i>, the six digits of <a href="#signing-in">&sect;38</a> at 500 1.5rem in a box of at most 13rem, and <i>Then not again for 15 minutes.</i> in <span class="key">--muted</span>. While an earlier proof counts, the whole block is absent, line included.</p>
+
+      <div class="stage" style="padding: 2rem 1rem;">
+        <div class="modal-panel-demo" style="width:min(32rem,100%); margin:0 auto; box-sizing:border-box; padding:1.2rem 1.3rem;">
+          <h2 style="margin:0 0 0.6rem; font-size:0.9rem;">Sign out Chrome on Windows?</h2>
+          <p style="margin:0 0 1rem; font-size:0.86rem; line-height:1.55;">It loses your notes at once and needs your sign-in to get back.</p>
+          <div style="border-top:1px solid var(--rule-strong); padding-top:1rem; margin-bottom:1rem; display:grid; gap:0.35rem;">
+            <span style="font:620 0.9rem var(--font-display);">The code from your phone</span>
+            <input class="field-input" value="000000" style="max-width:13rem; padding:0.45rem 0.8rem; font:500 1.5rem var(--font-mono); letter-spacing:0.3em;">
+            <span style="font-size:0.78rem; line-height:1.45; color:var(--err-fg);">That code isn&rsquo;t right, or it just changed. Type the one your app shows now.</span>
+            <span style="font-size:0.8rem; line-height:1.5; color:var(--muted);">Then not again for 15 minutes.</span>
+          </div>
+          <div style="display:flex; gap:0.5rem; justify-content:flex-end;"><button class="ui-btn">Cancel</button><button class="ui-btn" style="color:var(--err-fg); border-color:var(--err-border);">Sign it out</button></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>A wrong code says so under the field</b>, in <span class="key">--err-fg</span>, and the field is emptied and takes the focus. Whatever else was typed stays. A proof that was right counts even when the change is refused for another reason, so the field is gone at the second try. In a dialog it has the focus on a computer; on a phone the keyboard would cover the question.</p>
+
+      <p class="blurb"><b>A change that starts with the phone asks before it opens.</b> Moving the codes to a new phone needs the old one, which may be put away by the time the form is filled in. A dialog titled <i>The code from your phone</i> then says why, holds this field, and goes on by itself at the sixth digit.</p>
+
+      <div class="tag-row">
+        <span class="key">features/signing-in/Proof.tsx</span><span class="key">.proof-field</span><span class="key">.access-digits</span>
       </div>
     </section>
 

@@ -3,6 +3,7 @@ import { useState, type Ref } from "react";
 import { copyText } from "../../lib/clipboard";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { DigitsField } from "./AccessBox";
+import { LOOKS } from "./looks";
 import type { NewAuthenticator } from "./signInApi";
 
 /** The empty squares a camera needs around a code to scan. */
@@ -19,34 +20,43 @@ export function AddAuthenticator({
   digits,
   onDigits,
   digitsRef,
+  replacing = false,
+  error = null,
 }: {
   authenticator: NewAuthenticator;
   digits: string;
   onDigits: (digits: string) => void;
   digitsRef: Ref<HTMLInputElement>;
+  /** On the Settings page that moves the codes to another phone, where the
+   * page itself says what this is for. */
+  replacing?: boolean;
+  /** What is wrong with the digits, said under them. */
+  error?: string | null;
 }) {
+  const look = replacing ? "settings" : "access";
+  const { hint, link, button, copy } = LOOKS[look];
   const onPhone = useIsMobile(640);
   // The key on a computer, the code to scan on a phone.
   const [otherShown, setOtherShown] = useState(false);
   const other = (label: string) => (
-    <button
-      type="button"
-      className="help-link"
-      onClick={() => setOtherShown(true)}
-    >
+    <button type="button" className={link} onClick={() => setOtherShown(true)}>
       {label}
     </button>
   );
   return (
     <>
-      <p className="access-text">
-        Besides your password, Hatchdoor asks for six digits that only your
-        phone shows. You set this up once.
-      </p>
+      {replacing ? null : (
+        <p className="access-text">
+          Besides your password, Hatchdoor asks for six digits that only your
+          phone shows. You set this up once.
+        </p>
+      )}
       <ol className="access-todo">
         <li>
-          <b>Open an authenticator app on your phone.</b>
-          <p className="access-hint">
+          <b>
+            Open an authenticator app on {replacing ? "the new" : "your"} phone.
+          </b>
+          <p className={hint}>
             Any of them works, such as Aegis, 2FAS or Google Authenticator. On
             an iPhone, the Passwords app does it too.
           </p>
@@ -54,13 +64,13 @@ export function AddAuthenticator({
         {onPhone ? (
           <li>
             <b>Add Hatchdoor to it.</b>
-            <a className="ui-button access-submit" href={address}>
+            <a className={button} href={address}>
               Open my authenticator app
             </a>
-            <p className="access-hint">
+            <p className={hint}>
               Nothing opens? Copy this key and paste it in the app.
             </p>
-            <KeyToCopy value={key} />
+            <KeyToCopy value={key} copy={copy} />
             {otherShown ? (
               <CodeToScan rows={scan} />
             ) : (
@@ -73,8 +83,8 @@ export function AddAuthenticator({
             <CodeToScan rows={scan} />
             {otherShown ? (
               <>
-                <p className="access-hint">Or type this key in the app.</p>
-                <KeyToCopy value={key} />
+                <p className={hint}>Or type this key in the app.</p>
+                <KeyToCopy value={key} copy={copy} />
               </>
             ) : (
               other("Can't scan it? Show the key")
@@ -87,6 +97,10 @@ export function AddAuthenticator({
             value={digits}
             onChange={onDigits}
             inputRef={digitsRef}
+            error={error}
+            label={replacing ? "Six digits from the new phone" : undefined}
+            labelHidden={replacing}
+            look={look}
             // On a phone the keyboard would cover what to do first.
             autoFocus={!onPhone}
           />
@@ -116,14 +130,14 @@ function CodeToScan({ rows }: { rows: string[] }) {
   );
 }
 
-function KeyToCopy({ value }: { value: string }) {
+function KeyToCopy({ value, copy }: { value: string; copy: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="access-key">
       <code>{value.match(/.{1,4}/g)?.join(" ")}</code>
       <button
         type="button"
-        className="help-link"
+        className={copy}
         onClick={() => void copyText(value).then(setCopied)}
       >
         {copied ? "Copied" : "Copy"}

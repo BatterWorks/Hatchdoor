@@ -9,6 +9,9 @@
 - A new password is checked against a built-in list of the most common ones, and the password field counts the characters still missing. It needs at least 8, and no mix of letters, digits and signs. [#1035]
 - When a sign-in ends while you are writing, Hatchdoor hides the note, names it and asks you to sign in again. The text stays in that browser and is saved once you are back, or waits for Save in Source. A page left open notices within a minute that its sign-in ended, and does not count as use of it while nobody touches it. A sign-in that a nightly build made with a password alone no longer works. [#1035]
 - Hatchdoor keeps an activity record, `activity.jsonl` in the state folder. It gets one line when the setup is finished, one for each sign-in and one when somebody adds an authenticator app at a sign-in, with the time, the person, the address and the browser. Each entry is a line in the log too. [#1034]
+- **Settings** → **Your sign-in** shows how you sign in and where. **Where you are signed in** lists each device with its address, when it signed in and when it was last used, and signs out any one of them, or everything except the device in front of you. **How you sign in** changes your password and moves your codes to a new phone. Either signs your other devices out unless you untick that. These changes ask for the code from your phone in the same form, and then not again for 15 minutes. [#1036]
+- The next time you open Hatchdoor after your password or your codes changed on another device, or after a device signed in as you for the first time, a dialog says what happened, when and where. **That was me** closes it, and **That wasn't me** leads you through signing out everywhere else and changing your password. To know a device again, each browser gets a second cookie that signs nobody in. [#1036]
+- The activity record has a line for each change of password or phone, and one when somebody signs out other devices of theirs. Scripts reach the same page at `/api/v1/me`, which the HTTP API reference describes. [#1036]
 
 ### Changed
 - **Breaking:** the shared web token is gone. `HATCHDOOR_WEB_BEARER_TOKEN` does nothing any more, and neither an `Authorization: Bearer` header holding it nor `?access_token=` in an address opens the web app or the HTTP API. An install that comes from 2.x opens as one nobody has set up yet, with its Vaults and settings as they were, and is set up once with its setup link. A script that used the web token signs in and sends the cookie instead. Agents and their MCP password are not affected, and neither are transfer links or a public demo. [#1034]
@@ -20,6 +23,7 @@
 
 [#1034]: https://github.com/BatterWorks/Hatchdoor/issues/1034
 [#1035]: https://github.com/BatterWorks/Hatchdoor/issues/1035
+[#1036]: https://github.com/BatterWorks/Hatchdoor/issues/1036
 
 ## v2.12.1 - 2026-12-30
 

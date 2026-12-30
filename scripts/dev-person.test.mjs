@@ -63,6 +63,8 @@ test("the test person sets up an instance nobody has, and signs in after that", 
     assert.equal((await devSignIn(at)).value, FAKE_TOKEN);
     assert.ok(people.asked.includes("/api/v1/sign-in"));
     assert.deepEqual(kept(at.devDir), person);
+    // As the same device, or the app would open on a dialog about a new one.
+    assert.equal(people.newDevices, 1);
   });
 });
 

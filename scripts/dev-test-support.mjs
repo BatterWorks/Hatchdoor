@@ -15,7 +15,7 @@ export const FAKE_TOKEN = "fake-token-3f9c1e7a5b2d";
 // and says whether it did. `state` is what the session route tells; setting it
 // up or signing in with `password` and an unused code of `key` gives the
 // sign-in `FAKE_TOKEN`. Without a `key` on file, a sign-in adds the one it
-// brings.
+// brings. `newDevices` counts the sign-ins from a browser it did not know.
 export function fakePeople({ state = "not_set_up", code = "the-code", password, key } = {}) {
   const used = new Set();
   const people = {
@@ -23,6 +23,7 @@ export function fakePeople({ state = "not_set_up", code = "the-code", password, 
     password,
     key,
     asked: [],
+    newDevices: 0,
     isSignedIn: (request) =>
       request.headers.cookie === `hatchdoor_sign_in_f4ke=${FAKE_TOKEN}`,
     async answer(request, response) {
@@ -61,9 +62,14 @@ export function fakePeople({ state = "not_set_up", code = "the-code", password, 
       people.key = known;
       people.state = "signed_out";
       people.password = body.password;
+      const device = "hatchdoor_device_f4ke=the-device";
+      people.newDevices += request.headers.cookie?.includes(device) ? 0 : 1;
       response
         .writeHead(200, {
-          "set-cookie": `hatchdoor_sign_in_f4ke=${FAKE_TOKEN}; Path=/; HttpOnly`,
+          "set-cookie": [
+            `hatchdoor_sign_in_f4ke=${FAKE_TOKEN}; Path=/; HttpOnly`,
+            `${device}; Path=/; HttpOnly`,
+          ],
         })
         .end("{}");
       return true;

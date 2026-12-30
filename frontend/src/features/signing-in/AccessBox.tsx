@@ -11,6 +11,8 @@ import { Brand, ThemeCycler } from "../../components/Brand";
 import { UiButton } from "../../components/ui";
 import { useHelp, type HelpLocation } from "../help";
 import { onlyDigits } from "./digits";
+import { ErrorLine } from "./ErrorLine";
+import { LOOKS, type Look } from "./looks";
 
 type FootLink = { label: string; onClick: () => void };
 
@@ -156,13 +158,17 @@ export function NameField({
 }
 
 export function PasswordField({
+  label = "Password",
   value,
   onChange,
   inputRef,
   fresh = false,
   autoFocus = false,
   hint,
+  error = null,
+  look = "access",
 }: {
+  label?: string;
   value: string;
   onChange: (value: string) => void;
   inputRef?: Ref<HTMLInputElement>;
@@ -170,19 +176,23 @@ export function PasswordField({
   fresh?: boolean;
   autoFocus?: boolean;
   hint?: string;
+  /** What is wrong with it, for a form that says so at the field. */
+  error?: string | null;
+  look?: Look;
 }) {
   const id = useId();
+  const classes = LOOKS[look];
   const [shown, setShown] = useState(false);
   return (
-    <div className="field">
-      <label className="field-label" htmlFor={id}>
-        Password
+    <div className={classes.field}>
+      <label className={classes.label} htmlFor={id}>
+        {label}
       </label>
       <div className="access-password">
         <input
           ref={inputRef}
           id={id}
-          className="field-input"
+          className={classes.input}
           type={shown ? "text" : "password"}
           name="password"
           autoComplete={fresh ? "new-password" : "current-password"}
@@ -190,21 +200,23 @@ export function PasswordField({
           autoCorrect="off"
           spellCheck={false}
           autoFocus={autoFocus}
-          aria-describedby={hint ? `${id}-hint` : undefined}
+          aria-invalid={error !== null || undefined}
+          aria-describedby={describedBy(id, error, hint)}
           value={value}
           onChange={(event) => onChange(event.target.value)}
         />
         <button
           type="button"
-          className="help-link"
-          aria-label={shown ? "Hide the password" : "Show the password"}
+          className={classes.link}
+          aria-label={`${shown ? "Hide" : "Show"} the ${label.toLowerCase()}`}
           onClick={() => setShown((current) => !current)}
         >
           {shown ? "Hide" : "Show"}
         </button>
       </div>
+      <ErrorLine id={`${id}-error`} message={error} />
       {hint ? (
-        <p id={`${id}-hint`} className="access-hint">
+        <p id={`${id}-hint`} className={classes.hint}>
           {hint}
         </p>
       ) : null}
@@ -212,28 +224,50 @@ export function PasswordField({
   );
 }
 
+const describedBy = (id: string, error: string | null, hint?: string) =>
+  [error ? `${id}-error` : "", hint ? `${id}-hint` : ""]
+    .filter(Boolean)
+    .join(" ") || undefined;
+
 /** The six digits an authenticator app shows. */
 export function DigitsField({
+  label = "Six digits",
+  labelHidden = false,
   value,
   onChange,
   inputRef,
   autoFocus = false,
+  hint,
+  error = null,
+  look = "access",
 }: {
+  label?: string;
+  /** Where the text above the field already says it. */
+  labelHidden?: boolean;
   value: string;
   onChange: (value: string) => void;
   inputRef?: Ref<HTMLInputElement>;
   autoFocus?: boolean;
+  hint?: string;
+  error?: string | null;
+  look?: Look;
 }) {
   const id = useId();
+  const classes = LOOKS[look];
   return (
-    <div className="field">
-      <label className="field-label" htmlFor={id}>
-        Six digits
-      </label>
+    <div className={classes.field}>
+      {labelHidden ? null : (
+        <label className={classes.label} htmlFor={id}>
+          {label}
+        </label>
+      )}
       <input
         ref={inputRef}
         id={id}
-        className="field-input access-digits"
+        className={`${classes.input} access-digits`}
+        aria-label={labelHidden ? label : undefined}
+        aria-invalid={error !== null || undefined}
+        aria-describedby={describedBy(id, error, hint)}
         type="text"
         name="one-time-code"
         inputMode="numeric"
@@ -243,6 +277,12 @@ export function DigitsField({
         value={value}
         onChange={(event) => onChange(onlyDigits(event.target.value))}
       />
+      <ErrorLine id={`${id}-error`} message={error} />
+      {hint ? (
+        <p id={`${id}-hint`} className={classes.hint}>
+          {hint}
+        </p>
+      ) : null}
     </div>
   );
 }

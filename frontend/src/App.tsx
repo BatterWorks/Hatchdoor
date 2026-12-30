@@ -77,6 +77,7 @@ import {
   lastSignedInAs,
   readSession,
   SetupRoute,
+  SinceLastVisit,
   SignedOutPage,
 } from "./features/signing-in";
 import { useLayoutSettings } from "./features/settings";
@@ -1740,10 +1741,15 @@ function AppSession({ onStartOver }: { onStartOver: () => void }) {
               modelSetupError={startup.actionError}
               onRetryModelSetup={() => void startup.retryModelSetup()}
             />
-            {/* After an upgrade (#418), over the workspace only: the gate holds
+            {/* What happened to how this person signs in (#1036), then what is
+            new after an upgrade (#418), over the workspace only: the gate holds
             its children until discovery has said whether this is a demo,
-            which never shows it (the server refuses it there too). */}
-            {!authRequired && !collection.demoMode ? <WhatsNew /> : null}
+            which never shows either (the server refuses them there too). */}
+            {!authRequired && !collection.demoMode ? (
+              <SinceLastVisit>
+                <WhatsNew />
+              </SinceLastVisit>
+            ) : null}
           </StartupGate>
         </div>
       )}

@@ -32,7 +32,7 @@ export type NewAuthenticator = { key: string; address: string; scan: string[] };
 export type SignInAnswer =
   { person: Person; refused?: undefined } | { refused: Refusal };
 
-const NOT_REACHED: Refusal = {
+export const NOT_REACHED: Refusal = {
   code: null,
   message: "Could not reach the Hatchdoor server. Try again in a moment.",
 };
@@ -160,11 +160,15 @@ async function post(url: string, body: object): Promise<Refusal | null> {
 }
 
 /** Send `body`, for the answer when it was done. */
-async function send(url: string, body: object): Promise<Response | Refusal> {
+export async function send(
+  url: string,
+  body: object,
+  method: "POST" | "PUT" = "POST",
+): Promise<Response | Refusal> {
   let response: Response;
   try {
     response = await apiFetch(url, {
-      method: "POST",
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });

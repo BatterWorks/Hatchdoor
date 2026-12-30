@@ -1,62 +1,425 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import {
+  Link,
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+} from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { onUnauthorized } from "../../api/api";
+import {
+  CHROME,
+  fakeOwnPage,
+  HERE,
+  RIGHT_CODE,
+  RIGHT_PASSWORD,
+  stopTheClock,
+} from "../../test/ownPageServer";
 import { lastSignedInAs, readSession } from "./signInApi";
 import { YourSignIn } from "./YourSignIn";
 
+beforeEach(() => {
+  stopTheClock();
+});
+
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   onUnauthorized(null);
   vi.restoreAllMocks();
 });
 
-const SESSION = {
-  state: "signed_in",
-  person: { sign_in_name: "lotte", admin: true },
-};
+function Address() {
+  const { search } = useLocation();
+  return <p data-testid="address">{search}</p>;
+}
+
+const show = (address = "?page=you") =>
+  render(
+    <MemoryRouter initialEntries={[`/settings${address}`]}>
+      <YourSignIn />
+      <Address />
+    </MemoryRouter>,
+  );
+const press = (name: string | RegExp) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const CODE = "The code from your phone";
 
 it("says who is signed in, and hands over to the sign-in page after signing out", async () => {
   const refused = vi.fn();
   onUnauthorized(refused);
-  const fetchMock = vi
-    .spyOn(globalThis, "fetch")
-    .mockImplementation(async (input) =>
-      String(input) === "/api/v1/session"
-        ? new Response(JSON.stringify(SESSION))
-        : new Response(null, { status: 204 }),
-    );
-  render(<YourSignIn />);
+  fakeOwnPage();
+  show();
   expect(await screen.findByText("lotte")).toBeVisible();
-  expect(refused).not.toHaveBeenCalled();
-  expect(lastSignedInAs()).toBe("lotte");
+  expect(screen.getByText(/You are signed in as/)).toHaveTextContent(
+    "You are signed in as lotte, an admin.",
+  );
 
-  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+  press("Sign out");
 
-  await vi.waitFor(() => expect(refused).toHaveBeenCalledWith("hatchdoor"));
-  expect(fetchMock.mock.calls.at(-1)?.[0]).toBe("/api/v1/sign-out");
+  await waitFor(() => expect(refused).toHaveBeenCalledWith("hatchdoor"));
+  expect(
+    vi
+      .mocked(globalThis.fetch)
+      .mock.calls.map(([url]) => String(url))
+      .filter((url) => url !== "/api/v1/me"),
+  ).toEqual(["/api/v1/sign-out"]);
   // The next person at this browser is not greeted by the name.
   expect(lastSignedInAs()).toBeNull();
   expect(window.localStorage.getItem("hatchdoor.signedInAs")).toBeNull();
 });
 
-it("stays, and says so, when the server could not be reached to sign out", async () => {
+it("stays, and says so, when the server could not be reached", async () => {
   const refused = vi.fn();
   onUnauthorized(refused);
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input) === "/api/v1/session") {
-      return new Response(JSON.stringify(SESSION));
-    }
-    throw new TypeError("Failed to fetch");
-  });
-  render(<YourSignIn />);
-
-  fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
-
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Could not reach the Hatchdoor server.",
+  vi.spyOn(globalThis, "fetch").mockRejectedValue(
+    new TypeError("Failed to fetch"),
   );
+  show();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not read how you sign in.",
+  );
+
+  // The way out stays, whatever else cannot be read.
+  press("Sign out");
+
+  expect(
+    await screen.findByText(/Could not reach the Hatchdoor server/),
+  ).toBeVisible();
   expect(refused).not.toHaveBeenCalled();
+
+  fakeOwnPage();
+  press("Try again");
+  expect(await screen.findByText("lotte")).toBeVisible();
+});
+
+describe("the lines that open a page", () => {
+  it("sum up what is behind them, and open it at an address of its own", async () => {
+    fakeOwnPage();
+    show();
+    expect(
+      await screen.findByRole("button", { name: /How you sign in/ }),
+    ).toHaveTextContent("A password and a code from your phone");
+    press(/Where you are signed in.*2 devices, this one included/);
+
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      "?page=you&open=devices",
+    );
+    expect(
+      screen.getByRole("heading", { name: "Where you are signed in" }),
+    ).toHaveFocus();
+    press(/Your sign-in/);
+    expect(screen.getByTestId("address")).toHaveTextContent("?page=you");
+  });
+
+  it("say when this is the only device", async () => {
+    fakeOwnPage({ sign_ins: [HERE], admin: false });
+    show();
+    expect(
+      await screen.findByRole("button", { name: /Where you are signed in/ }),
+    ).toHaveTextContent("Only on this device");
+    expect(screen.getByText(/You are signed in as/)).toHaveTextContent(
+      "You are signed in as lotte.",
+    );
+    press(/Where you are signed in/);
+    expect(screen.getByText("You are signed in nowhere else.")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Sign out everywhere else" }),
+    ).toBeNull();
+  });
+});
+
+describe("where you are signed in", () => {
+  it("tells of each device what it is, where, since when and when last used", async () => {
+    fakeOwnPage();
+    show("?page=you&open=devices");
+    const line = (await screen.findByText("Chrome on Windows")).closest(
+      ".settings-line",
+    );
+    expect(line).toHaveTextContent(
+      /Last used 28 December · 203\.0\.113\.40, from outside/,
+    );
+    expect(line).toHaveTextContent(
+      "Signed in on 28 December with your password · ends after a day without use",
+    );
+    const here = screen.getByText("Firefox on Linux").closest(".settings-line");
+    expect(here).toHaveTextContent(
+      "You are using it now · 192.168.1.20, at home",
+    );
+    expect(here).toHaveTextContent("ends on 29 January 2027");
+    expect(within(here as HTMLElement).queryByRole("button")).toBeNull();
+    expect(here).toHaveTextContent("this device");
+  });
+
+  it("signs one out with a code, and the next one without", async () => {
+    const other = { ...CHROME, id: "phone", device: "Safari on an iPhone" };
+    const server = fakeOwnPage({ sign_ins: [HERE, CHROME, other] });
+    show("?page=you&open=devices");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sign out Chrome on Windows" }),
+    );
+    const dialog = screen.getByRole("dialog", {
+      name: "Sign out Chrome on Windows?",
+    });
+    expect(within(dialog).getByLabelText(CODE)).toHaveFocus();
+
+    // Nothing typed, then a wrong one: said at the field, which is emptied.
+    press("Sign it out");
+    expect(server.sent).toEqual([]);
+    expect(screen.getByRole("alert")).toHaveTextContent("six digits");
+    type(CODE, "000000");
+    press("Sign it out");
+    expect(await screen.findByText("That code isn't right.")).toBeVisible();
+    expect(screen.getByLabelText(CODE)).toHaveValue("");
+
+    type(CODE, RIGHT_CODE);
+    press("Sign it out");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Chrome on Windows is signed out.",
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(server.sent.at(-1)).toEqual([
+      "sign-ins/end",
+      { id: "chrome", proof: RIGHT_CODE },
+    ]);
+
+    // What it did stays until it is closed.
+    press("Close");
+    expect(screen.queryByRole("status")).toBeNull();
+
+    press("Sign out Safari on an iPhone");
+    expect(screen.queryByLabelText(CODE)).toBeNull();
+    press("Sign it out");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Safari on an iPhone is signed out.",
+    );
+    expect(server.sent.at(-1)).toEqual(["sign-ins/end", { id: "phone" }]);
+  });
+
+  it("signs out everywhere else", async () => {
+    const server = fakeOwnPage();
+    show("?page=you&open=devices");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sign out everywhere else" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent(
+      "Chrome on Windows is signed out at once.",
+    );
+    type(CODE, RIGHT_CODE);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Sign out everywhere else" }),
+    );
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "You are signed out everywhere except here.",
+    );
+    expect(server.page.sign_ins).toEqual([HERE]);
+  });
+
+  it("asks again when the proof ran out while the question stood", async () => {
+    const server = fakeOwnPage({ proved_until: "2026-12-30T10:15:00Z" });
+    show("?page=you&open=devices");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Sign out Chrome on Windows" }),
+    );
+    expect(screen.queryByLabelText(CODE)).toBeNull();
+    server.page = { ...server.page, proved_until: null };
+    press("Sign it out");
+    expect(await screen.findByText("Type your code first.")).toBeVisible();
+    expect(screen.getByLabelText(CODE)).toHaveFocus();
+    type(CODE, RIGHT_CODE);
+    press("Sign it out");
+    expect(await screen.findByRole("status")).toBeVisible();
+  });
+});
+
+describe("how you sign in", () => {
+  const openPassword = async () => {
+    show("?page=you&open=sign-in");
+    expect(
+      await screen.findByText(
+        "Changed on 3 November. It is your only way in, so it can't be removed.",
+      ),
+    ).toBeVisible();
+    press("Change your password");
+  };
+
+  it("changes the password and signs the other devices out", async () => {
+    const server = fakeOwnPage();
+    await openPassword();
+    press("Change password");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Type the password you have now.",
+    );
+    type("Current password", "not it at all");
+    type("New password", "short");
+    press("Change password");
+    expect(screen.getByLabelText("New password")).toHaveFocus();
+    expect(server.sent).toEqual([]);
+
+    type("New password", "a few words in a row");
+    type(CODE, RIGHT_CODE);
+    press("Change password");
+    expect(
+      await screen.findByText("That isn't your current password."),
+    ).toBeVisible();
+    // The code was right, so it is not asked for again; the rest stays typed.
+    expect(screen.queryByLabelText(CODE)).toBeNull();
+    expect(screen.getByLabelText("New password")).toHaveValue(
+      "a few words in a row",
+    );
+
+    type("Current password", RIGHT_PASSWORD);
+    press("Change password");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Your password is changed. Your other devices are signed out.",
+    );
+    expect(server.sent.at(-1)).toEqual([
+      "password",
+      {
+        current_password: RIGHT_PASSWORD,
+        new_password: "a few words in a row",
+        sign_out_others: true,
+      },
+    ]);
+    expect(screen.getByTestId("address")).toHaveTextContent("open=sign-in");
+  });
+
+  it("leaves the other devices signed in when that is unticked", async () => {
+    const server = fakeOwnPage({ proved_until: "2026-12-30T10:15:00Z" });
+    await openPassword();
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Sign out my other devices/ }),
+    );
+    type("Current password", RIGHT_PASSWORD);
+    type("New password", "a few words in a row");
+    press("Change password");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      /^Your password is changed\.Close$/,
+    );
+    expect(server.sent.at(-1)?.[1].sign_out_others).toBe(false);
+    expect(server.page.sign_ins).toHaveLength(2);
+  });
+
+  it("asks for the old code before it opens the move to a new phone", async () => {
+    const server = fakeOwnPage();
+    show("?page=you&open=sign-in");
+    fireEvent.click(await screen.findByRole("button", { name: "New phone" }));
+    const dialog = screen.getByRole("dialog", { name: CODE });
+    expect(screen.getByTestId("address")).toHaveTextContent("open=sign-in");
+    // The sixth digit sends it.
+    const field = within(dialog).getByRole("textbox", { name: CODE });
+    fireEvent.change(field, { target: { value: "000000" } });
+    expect(await screen.findByText("That code isn't right.")).toBeVisible();
+    fireEvent.change(field, { target: { value: RIGHT_CODE } });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    expect(
+      await screen.findByText(/Open an authenticator app on the new phone/),
+    ).toBeVisible();
+    type("Six digits from the new phone", "654321");
+    press("Use the new phone");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Codes now come from the new phone. The old one no longer works. Your other devices are signed out.",
+    );
+    expect(server.sent.at(-1)).toEqual([
+      "authenticator",
+      {
+        authenticator_key: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+        authenticator_code: "654321",
+        sign_out_others: true,
+      },
+    ]);
+  });
+
+  it("asks for the old code first too when a proof read earlier ran out", async () => {
+    fakeOwnPage({ proved_until: "2026-12-30T10:15:00Z" });
+    show("?page=you&open=sign-in");
+    const newPhone = await screen.findByRole("button", { name: "New phone" });
+    vi.setSystemTime(new Date("2026-12-30T10:15:00Z"));
+    fireEvent.click(newPhone);
+    expect(screen.getByRole("dialog", { name: CODE })).toBeVisible();
+  });
+
+  it("stays out of the way when the answer comes after the reader left", async () => {
+    const server = fakeOwnPage({ proved_until: "2026-12-30T10:15:00Z" });
+    render(
+      <MemoryRouter initialEntries={["/settings?page=you&open=password"]}>
+        <Routes>
+          <Route path="/settings" element={<YourSignIn />} />
+          <Route path="/note" element={<p>A note</p>} />
+        </Routes>
+        <Link to="/note">Leave</Link>
+        <Address />
+      </MemoryRouter>,
+    );
+    fireEvent.change(await screen.findByLabelText("Current password"), {
+      target: { value: RIGHT_PASSWORD },
+    });
+    type("New password", "a few words in a row");
+    press("Change password");
+    fireEvent.click(screen.getByText("Leave"));
+    await waitFor(() =>
+      expect(server.page.password?.changed_at).toBe("2026-12-30T10:00:00Z"),
+    );
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.getByText("A note")).toBeVisible();
+    expect(screen.getByTestId("address")).toBeEmptyDOMElement();
+  });
+
+  it("does not move a reader who went to another part", async () => {
+    const server = fakeOwnPage({ proved_until: "2026-12-30T10:15:00Z" });
+    show("?page=you&open=password");
+    fireEvent.change(await screen.findByLabelText("Current password"), {
+      target: { value: RIGHT_PASSWORD },
+    });
+    type("New password", "a few words in a row");
+    press("Change password");
+    press("‹ Back");
+    press("‹ Your sign-in");
+    await waitFor(() =>
+      expect(server.page.password?.changed_at).toBe("2026-12-30T10:00:00Z"),
+    );
+    await screen.findByText(/^Your password is changed/);
+    expect(screen.getByTestId("address")).not.toHaveTextContent("open=");
+  });
+
+  it("goes by the server's clock when this one is fast", async () => {
+    fakeOwnPage({ proved_until: "2026-12-30T10:15:00Z" });
+    vi.setSystemTime(new Date("2026-12-30T11:00:00Z"));
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (...asked) => {
+      const response = await answer(...asked);
+      response.headers.set("Date", "Wed, 30 Dec 2026 10:00:00 GMT");
+      return response;
+    });
+    show("?page=you&open=sign-in");
+    fireEvent.click(await screen.findByRole("button", { name: "New phone" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("address")).toHaveTextContent("open=new-phone");
+  });
+
+  it("leaves the old phone as it is when the code is not given", async () => {
+    fakeOwnPage();
+    show("?page=you&open=new-phone");
+    const dialog = await screen.findByRole("dialog", { name: CODE });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("address")).toHaveTextContent("open=sign-in"),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });
 
 it("knows who signed in last, in this tab or another", async () => {

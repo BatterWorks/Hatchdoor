@@ -1,0 +1,207 @@
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
+
+import { useIsMobile } from "../../hooks/useIsMobile";
+import { SettingsModal } from "../settings";
+import { DigitsField } from "./AccessBox";
+import { isWholeCode } from "./digits";
+import { ErrorLine } from "./ErrorLine";
+import { prove, say, type OwnPage } from "./ownPage";
+import type { Refusal } from "./signInApi";
+import { useProof, type Proof } from "./useProof";
+import { useStillHere } from "./useStillHere";
+
+const LABEL = "The code from your phone";
+
+export function ProofField({ proof }: { proof: Proof }) {
+  return proof.needed ? (
+    <div className="proof-field">
+      <DigitsField
+        label={LABEL}
+        value={proof.digits}
+        onChange={proof.setDigits}
+        inputRef={proof.field}
+        error={proof.error}
+        hint="Then not again for 15 minutes."
+        look="settings"
+      />
+    </div>
+  ) : null;
+}
+
+/** A question with a sensitive change behind its button, in a dialog. */
+export function ProvedDialog({
+  title,
+  action,
+  page,
+  run,
+  done,
+  onDone,
+  onCancel,
+  children,
+}: {
+  title: string;
+  /** What the button says. */
+  action: string;
+  page: OwnPage;
+  /** Make the change, with the proof while one is needed. */
+  run: (proof?: string) => Promise<Refusal | null>;
+  /** What the page says once it is made. */
+  done: string;
+  onDone: () => void;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  const proof = useProof(page);
+  const stillHere = useStillHere();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  // On a phone the keyboard would cover the question.
+  const onPhone = useIsMobile(640);
+  const heading = useRef<HTMLHeadingElement>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !proof.ready()) {
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    const refusal = await run(proof.given());
+    setBusy(false);
+    if (!refusal) {
+      if (stillHere.current) {
+        onDone();
+      }
+      say(done);
+    } else if (!proof.refused(refusal)) {
+      setError(refusal.message);
+    }
+  };
+  return (
+    <SettingsModal
+      label={title}
+      onClose={onCancel}
+      closeDisabled={busy}
+      initialFocus={proof.needed && !onPhone ? proof.field : heading}
+    >
+      <form
+        className="settings-form"
+        onSubmit={(event) => void submit(event)}
+        noValidate
+      >
+        <h3 ref={heading} tabIndex={-1}>
+          {title}
+        </h3>
+        {children}
+        <ProofField proof={proof} />
+        <ErrorLine message={error} />
+        <div className="settings-modal-actions">
+          <button
+            type="button"
+            className="settings-btn"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="settings-btn settings-btn-danger"
+            disabled={busy}
+          >
+            {action}
+          </button>
+        </div>
+      </form>
+    </SettingsModal>
+  );
+}
+
+/** The proof alone, before a change that cannot ask for it at its end. */
+export function ProofDialog({
+  onProved,
+  onCancel,
+}: {
+  onProved: () => void;
+  onCancel: () => void;
+}) {
+  const proof = useProof(null);
+  const stillHere = useStillHere();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const give = async (digits: string) => {
+    if (busy) {
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    const refusal = await prove(digits);
+    if (!stillHere.current) {
+      return;
+    }
+    setBusy(false);
+    if (!refusal) {
+      onProved();
+    } else if (!proof.refused(refusal)) {
+      setError(refusal.message);
+    }
+  };
+  return (
+    <SettingsModal
+      label={LABEL}
+      onClose={onCancel}
+      closeDisabled={busy}
+      initialFocus={proof.field}
+    >
+      <form
+        className="settings-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (proof.ready()) {
+            void give(proof.digits);
+          }
+        }}
+        noValidate
+      >
+        <h3>{LABEL}</h3>
+        <p>
+          Someone else could misuse this, so Hatchdoor checks that it's really
+          you. Type the six digits your authenticator app shows.
+        </p>
+        <DigitsField
+          label={LABEL}
+          value={proof.digits}
+          onChange={(typed) => {
+            proof.setDigits(typed);
+            // The sixth one sends the code.
+            if (isWholeCode(typed) && typed !== proof.digits) {
+              void give(typed);
+            }
+          }}
+          inputRef={proof.field}
+          error={proof.error ?? error}
+          hint="You won't be asked again for 15 minutes."
+          look="settings"
+        />
+        <div className="settings-modal-actions">
+          <button
+            type="button"
+            className="settings-btn"
+            onClick={onCancel}
+            disabled={busy}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="settings-btn settings-btn-hot"
+            disabled={busy}
+          >
+            Go on
+          </button>
+        </div>
+      </form>
+    </SettingsModal>
+  );
+}

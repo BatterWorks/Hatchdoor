@@ -1408,7 +1408,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036), adding people (#1037), access to Vaults (#1039), agent keys (#1042).
+(#1036, built), adding people (#1037), access to Vaults (#1039), agent keys (#1042).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1419,16 +1419,22 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/actor.rs`
 - `src/people/authenticator.rs`
 - `src/people/common_passwords.txt`
+- `src/people/device.rs`
 - `src/people/files.rs`
 - `src/people/fingerprint.rs`
+- `src/people/own_page.rs`
 - `src/people/password_rules.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
+- `src/people/tests/own_page.rs`
 
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
-`sign_out`), `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
+`sign_out`, and for a person's own page `own_page`, `prove`, `change_password`,
+`offer_authenticator`, `replace_authenticator`,
+`end_sign_in`, `end_other_sign_ins`, `settle_notices`), `OwnPage`,
+`NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
 `Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` for the command on
 the server. On disk, in the state folder: `people.json` and `sign-ins.json`
 (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
@@ -1456,6 +1462,22 @@ where it comes from). A sign-in made without the second step (`second_step` in
 touched for ten minutes (`lib/unattended.ts`, which outlives a reload the page
 does by itself), so that a forgotten tab does not keep a sign-in going.
 
+A person's own page (#1036, `own_page.rs`) works on the actor's person alone.
+`Records::proved` is the one check before a sensitive change (ADR-58 decision
+6), for every later change on that list too: it takes the proof sent, or one
+given on the same sign-in in the last 15 minutes. A right proof is saved on its
+own, so it counts even when the change is refused. `change()` refuses whatever
+would leave a person who had a way in with none. A changed password, a changed
+authenticator app and a first sign-in from a new device leave a `Notice` on the
+person, shown on every device but the one that did it until the person settles
+it: for all devices from one that is `vouched_for`, the very first or one a
+vouched device settled the notice of as the person's own doing, and otherwise for itself alone while a
+vouched one signed in during the last 30 days. The very first device leaves none. A device is known by the mark in a
+cookie of its own (`hatchdoor_device_<mark>`), kept as a fingerprint, the last
+50 of them. `device.rs` turns a `User-Agent` and an address into words, and says
+`proxy` for a request from a home address that carries a forwarding header, until
+a trusted proxy can be named (#1045).
+
 A setup link works once and for 24 hours, and only while nobody is on file. The
 server writes `setup-link.txt` and the command `setup-link-fresh.txt`, so the
 two programs never write one file; the command's link is the one that counts for
@@ -1464,7 +1486,7 @@ without use when the person did not ask to stay signed in. Its last use is
 saved at most every ten minutes.
 
 **Consumers:** runtime composition (`AppState::people`, `--setup-link`), Web
-authentication, and `src/handlers/people.rs`.
+authentication, `src/handlers/people.rs` and `src/handlers/own_page.rs`.
 
 **Consumed dependencies:** `clock::Clock`, `InstanceStateStore` (the `people`
 section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
@@ -1489,8 +1511,8 @@ one every request takes is held only to read or swap what is in memory. A
 sign-out ends the sign-in also when the disk refuses the change.
 
 **Coordination paths:** `src/server.rs`, `src/app_state.rs`, `src/auth.rs`,
-`src/handlers/people.rs`, `src/main.rs`, and `scripts/dev-person.mjs`, which
-copies the file names, the cookie's name, the `people` section, how a code is
+`src/handlers/people.rs`, `src/handlers/own_page.rs`, `src/main.rs`, and
+`scripts/dev-person.mjs`, which copies the file names, the names of both cookies, the `people` section, how a code is
 worked out and the refusals `authenticator_setup_needed` and
 `wrong_authenticator_code`. The manual reads the layout of `people.json` too:
 its troubleshooting page finds a key there by the field name `key`.
@@ -1511,7 +1533,9 @@ extensions. `require_sign_in_or_live_mcp_token` (attachment upload) and
 token. `refuse_changes_from_other_sites` stands in front of all of them.
 `actor_of` answers who a request's cookie belongs to, for the public manual
 routes (`src/handlers/docs.rs`), which show private pages without gating the
-route, and for `GET /api/v1/session`. Crate-internal: `presented_sign_ins`,
+route, and for `GET /api/v1/session`. Crate-internal: `presented_device_marks`
+and `device_cookie`, for the cookie `hatchdoor_device_<mark>` that tells a known
+browser from a new one and signs nobody in (#1036), and `presented_sign_ins`,
 `sign_in_cookie` and `signed_out_cookie`, the one reader and the writers of the
 cookie `hatchdoor_sign_in_<mark>` (`HttpOnly`, `SameSite=Lax`, `Path=/`; ADR-58
 decision 10, whose `Secure` form is #1045's). The mark is the start of the first
@@ -4234,6 +4258,7 @@ vault_runtime`.
 - `src/handlers/downloads.rs`
 - `src/handlers/folders.rs`
 - `src/handlers/link_preview.rs`
+- `src/handlers/own_page.rs`
 - `src/handlers/people.rs`
 - `src/handlers/settings.rs`
 - `src/handlers/spa.rs`
@@ -4258,8 +4283,12 @@ time, and refusals as `{code, error, field?, authenticator?}` with the codes
 `wrong_name_or_password`, `authenticator_code_needed`,
 `authenticator_setup_needed` (the one that carries `authenticator`: `{key,
 address, scan}`), `wrong_authenticator_code` (#1035), `not_set_up`, `setup_link_dead`, `unusable`,
-`people_files_damaged` and `internal_error`. `server.rs` leaves them out in demo
-mode. The one non-handler seam this module used to export
+`people_files_damaged` and `internal_error`. `own_page.rs` (#1036) serves
+`GET /api/v1/me` and the changes under it, behind `require_sign_in`, with
+refusals of the same shape and the codes `proof_needed`, `wrong_proof`,
+`wrong_current_password`, `sign_in_not_found` and `sign_in_ended`
+beside those above; the HTTP API reference in the manual lists every route.
+`server.rs` leaves both out in demo mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
 now belong to the read core (`src/vault_read/assets.rs`), which applies
@@ -5607,7 +5636,7 @@ not verify Rust-to-TypeScript wire compatibility.
 
 ### Signing in
 
-**Status:** Added by #1034. #1036 replaces the small page under Settings.
+**Status:** Added by #1034; #1036 built the person's own page.
 
 **Kind:** product capability/adapter.
 
@@ -5622,31 +5651,47 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/SignInPage.tsx`
 - `frontend/src/features/signing-in/SetupPage.tsx`
 - `frontend/src/features/signing-in/YourSignIn.tsx`
+- `frontend/src/features/signing-in/OwnDevices.tsx`
+- `frontend/src/features/signing-in/OwnWaysIn.tsx`
+- `frontend/src/features/signing-in/Proof.tsx`
+- `frontend/src/features/signing-in/useProof.ts`
+- `frontend/src/features/signing-in/useStillHere.ts`
+- `frontend/src/features/signing-in/SinceLastVisit.tsx`
+- `frontend/src/features/signing-in/ListOf.tsx`
+- `frontend/src/features/signing-in/ErrorLine.tsx`
+- `frontend/src/features/signing-in/looks.ts`
+- `frontend/src/features/signing-in/deviceWords.ts`
+- `frontend/src/features/signing-in/ownPage.ts`
 - `frontend/src/features/signing-in/signing-in.css`
 - `frontend/src/lib/appCovered.ts`
 
 **Public contract:** `SignedOutPage`, what a browser that is not signed in sees
 (the sign-in page, "This Hatchdoor isn't set up yet" or "Nobody can sign in
 right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
-that a setup link opens; `YourSignIn`, the "Your sign-in" page in Settings with
-"Sign out". `signInApi.ts` is the one client of the sign-in routes and owns
+that a setup link opens; `YourSignIn`, the "Your sign-in" page in Settings, whose
+parts are at `?page=you&open=<part>`; `SinceLastVisit`, the dialog at the next
+visit, which shows What's new, its child, only once there is nothing to ask.
+`ownPage.ts` is the one client of `/api/v1/me` and holds the one copy both of
+them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
+the proof, for every later change that needs one. `signInApi.ts` is the one client of the sign-in routes and owns
 their wire types, and keeps the last sign-in name in local storage
 (`lastSignedInAs`) until somebody signs out. `AddAuthenticator` is the one
 drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
-**Consumers:** `App.tsx` (the first two, with `KeptEdit`, `lastSignedInAs` and
+**Consumers:** `App.tsx` (the first two and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
 `readSession`) and
 `features/settings/SettingsPage.tsx` (the third).
 
 **Consumed dependencies:** `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
 `lib/clipboard.ts`, `lib/storage.ts`, `app/constants.ts`,
-`hooks/useIsMobile.ts`, Shared UI and `components/Brand.tsx`, and the Help
-reader's links.
+`hooks/useIsMobile.ts`, Shared UI and `components/Brand.tsx`, the Help
+reader's links, and Settings' `SettingsModal`, `OpenLine`, `SettingsLine`, `formatWhen`
+and form classes.
 
 **Invariants:** the setup code stays behind the `#` of the address, travels in a
 request's body, and leaves the address bar once the setup is finished. A
 password is held in the form's own state and nowhere else. The screens follow
-section 38 of the design system. When a sign-in ends while a note holds an
+sections 38 to 40 of the design system. When a sign-in ends while a note holds an
 unsaved edit, `App.tsx` keeps the app mounted under the page, `inert` and
 hidden, and passes the page a `KeptEdit`: whose edit it is, the note's title, and
 whether it saves by itself. That is decided once, at the first refusal, because
@@ -5659,10 +5704,11 @@ hidden.
 sign-in starts the app over (#1035).
 
 **Coordination paths:** `App.tsx`, `App.css` (which imports the stylesheet),
-`src/handlers/people.rs`, and the manual headings that
+`src/handlers/people.rs`, `src/handlers/own_page.rs`, and the manual headings that
 `features/help/contextualLinks.ts` names.
 
 **Validation:** `App.startup-auth.test.tsx`, `YourSignIn.test.tsx`,
+`SinceLastVisit.test.tsx` (both against `frontend/src/test/ownPageServer.ts`),
 `App.proxy-sign-in.test.tsx`, and full frontend checks.
 
 ### Startup and model setup UI
@@ -7325,11 +7371,13 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/UnsavedDrafts.test.tsx`
 - `frontend/src/features/settings/relativeTime.ts`
 - `frontend/src/features/settings/SettingsModal.tsx`
+- `frontend/src/features/settings/OpenLine.tsx`
 - `frontend/src/features/settings/settings.css`
 - `frontend/src/features/settings/SettingsPage.test.tsx`
 
 **Public contract:** `frontend/src/features/settings/index.ts` is what other
-features may import (#419): `FolderPicker`, `formatWhen`, `createVault`,
+features may import (#419): `FolderPicker`, `formatWhen`, `SettingsModal`,
+`OpenLine` and `SettingsLine` (#1036), `createVault`,
 `baseSourceForKind`, `useLayoutSettings` with its `SidebarSections` and
 `NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings` and
 `generateMcpTokenCandidate`, the one definition of the `PATCH /api/settings`
@@ -7545,7 +7593,10 @@ closes on Escape (held while the dialog's own Cancel is disabled), and
 returns focus to the opener. It follows `NoteActionsDialog.tsx`'s focus-in,
 Tab-wrap and Escape behaviour and adds what that dialog does not: focus
 return to the opener, pulling stray focus back inside, and focusing the
-dialog itself when it holds no focusable control. It portals its backdrop
+dialog itself when it holds no focusable control; `initialFocus` names
+another control to start on (#1036). `OpenLine.tsx` holds the line that opens a
+page and the row behind it (design system, section 39), first used by the
+"Your sign-in" page. The modal portals its backdrop
 onto `document.body` (#448), so a dialog opened from the sticky Settings
 index is not trapped in that index's stacking context. While Help is open
 beside it (#430, from the folder picker's link), its backdrop gives up Help's width,

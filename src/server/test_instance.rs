@@ -185,6 +185,15 @@ impl TestInstance {
         self.code()
     }
 
+    /// The moment the instance goes by.
+    pub(crate) fn now(&self) -> SystemTime {
+        self.clock.now()
+    }
+
+    pub(crate) fn people(&self) -> crate::people::PeopleAccess {
+        self.instance.state.people.clone()
+    }
+
     /// The same router with every request arriving from `address`.
     pub(crate) fn app_from(&self, address: SocketAddr) -> Router {
         arriving_from(address, &self.instance.app)
