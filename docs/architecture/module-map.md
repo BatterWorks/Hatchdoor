@@ -1461,6 +1461,10 @@ where it comes from). A sign-in made without the second step (`second_step` in
 `X-Hatchdoor-Unattended`, which `api/api.ts` sends from a page nobody has
 touched for ten minutes (`lib/unattended.ts`, which outlives a reload the page
 does by itself), so that a forgotten tab does not keep a sign-in going.
+The guards of `auth.rs` also refuse a request whose `X-Hatchdoor-Person` names
+another person than its sign-in does (#1062). `api/api.ts` sends the page's
+`appPerson()` there, since a browser can be signed in as somebody else by then,
+at another port of the same host too, where no tab hears of it.
 
 A person's own page (#1036, `own_page.rs`) works on the actor's person alone.
 `Records::proved` is the one check before a sensitive change (ADR-58 decision
@@ -4277,7 +4281,9 @@ behavior — and nothing else. `demo_analytics.rs` answers
 `Cache-Control: no-store`; `server.rs` mounts it in demo mode only, so a
 regular install answers that address with a bare `404`. `people.rs` (#1034)
 serves `GET /api/v1/session`, `POST /api/v1/setup/check`, `POST
-/api/v1/setup`, `POST /api/v1/sign-in` and `POST /api/v1/sign-out`: open routes,
+/api/v1/setup`, `POST /api/v1/sign-in` and `POST /api/v1/sign-out`, where
+the session, the setup and the sign-in name the person by `id`,
+`sign_in_name` and `admin`: open routes,
 16 KiB a body, `Cache-Control: no-store`, at most four password checks at a
 time, and refusals as `{code, error, field?, authenticator?}` with the codes
 `wrong_name_or_password`, `authenticator_code_needed`,
@@ -5195,7 +5201,7 @@ when the sheet opens (#861). The chip opens a sheet
 of them in the scope sheet's own shell; a pick navigates to the heading's
 fragment, which the note page's own fragment jump follows. Before the tree ever
 renders, `main.tsx` calls `lib/writeDrafts.ts`'s `collectLegacyHeldDrafts`
-and `lib/storage.ts`'s `clearLegacyNoteScopedBrowserState` (#151) once,
+with `claimDrafts` (#1062), and `lib/storage.ts`'s `clearLegacyNoteScopedBrowserState` (#151) once,
 synchronously — the one-time post-#137 sweep and browser-state cleanup, so
 every component's first render already reflects them regardless of which
 route mounts first. `clearLegacyNoteScopedBrowserState` removes Recent
@@ -5664,6 +5670,7 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/ownPage.ts`
 - `frontend/src/features/signing-in/signing-in.css`
 - `frontend/src/lib/appCovered.ts`
+- `frontend/src/lib/appPerson.ts`
 
 **Public contract:** `SignedOutPage`, what a browser that is not signed in sees
 (the sign-in page, "This Hatchdoor isn't set up yet" or "Nobody can sign in
@@ -5675,12 +5682,17 @@ visit, which shows What's new, its child, only once there is nothing to ask.
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
 the proof, for every later change that needs one. `signInApi.ts` is the one client of the sign-in routes and owns
 their wire types, and keeps the last sign-in name in local storage
-(`lastSignedInAs`) until somebody signs out. `AddAuthenticator` is the one
+(`lastSignedInAs`) until somebody signs out, with the person's id beside it.
+`lib/appPerson.ts` holds that id and whose app this page is: `appPerson()` is
+one person from the moment the page knows whom until it loads again, and
+`isSomeoneElseSignedIn()` says that the browser is somebody else's by now, in
+this tab or another (#1062). `AddAuthenticator` is the one
 drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
 **Consumers:** `App.tsx` (the first two and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
-`readSession`) and
-`features/settings/SettingsPage.tsx` (the third).
+`readSession`),
+`features/settings/SettingsPage.tsx` (the third), and for `lib/appPerson.ts`
+`App.tsx`, `lib/writeDrafts.ts`, `api/api.ts` and `NotePage.tsx`.
 
 **Consumed dependencies:** `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
 `lib/clipboard.ts`, `lib/storage.ts`, `app/constants.ts`,
@@ -5701,7 +5713,12 @@ while the page is up, `lib/appCovered.ts` tells the app's shortcuts and the
 unsaved-changes question to stand back, and what the app draws on the body is
 hidden.
 "Not <name>?" unmounts it before anybody else can sign in, and any other
-sign-in starts the app over (#1035).
+sign-in starts the app over (#1035): by a remount for the same person or on a
+page that knew nobody, and for somebody else by taking the app off the screen
+and loading the page again (`reloadByItself`), since a save or a read still on
+its way would go on as the first person's. `App.tsx` also does that when
+another tab signs somebody else in, and when the session it asks for at every
+page load names somebody else than the browser remembers (#1062).
 
 **Coordination paths:** `App.tsx`, `App.css` (which imports the stylesheet),
 `src/handlers/people.rs`, `src/handlers/own_page.rs`, and the manual headings that
@@ -5709,7 +5726,8 @@ sign-in starts the app over (#1035).
 
 **Validation:** `App.startup-auth.test.tsx`, `YourSignIn.test.tsx`,
 `SinceLastVisit.test.tsx` (both against `frontend/src/test/ownPageServer.ts`),
-`App.proxy-sign-in.test.tsx`, and full frontend checks.
+`App.proxy-sign-in.test.tsx`, for `lib/appPerson.ts` also `api.test.ts`,
+`writeDrafts.test.ts` and `NotePage.gone.test.tsx`, and full frontend checks.
 
 ### Startup and model setup UI
 
@@ -7047,6 +7065,16 @@ opener allows only HTTP, HTTPS and mailto, including table links. The
 revision refresh rechecks focus, source editing, pending edits and an edit
 counter when its read returns, keeping the editor and flagging an external
 change rather than replacing text typed during the request.
+Every draft belongs to one person (#1062). `lib/writeDrafts.ts` puts
+`person:<id>:` after `hatchdoor:` in each key it uses, for the person of
+`appPerson()`, so no caller can reach another's, and no person's typing
+displaces another's text. `pruneNoteDrafts` alone looks at everybody's. A key
+without a person is from before that. `useWriteMode` lets nobody edit until
+`appPersonKnown()` settles, so no text is typed on a page that does not know
+whose it is; `claimDrafts` gives the old ones to the page's person, from `main.tsx`
+after the sweep and from `App.tsx` once the person is known. Text of one
+person never lands under another's sign-in, since the server compares
+`X-Hatchdoor-Person` (Signing in).
 Ordinary per-note and create drafts
 (`saveNoteDraft`/`loadNoteDraft`/`clearNoteDraft`/`saveCreateDraft`/
 `loadCreateDraft`/`clearCreateDraft`/`pruneNoteDrafts`) keep their shape, with
@@ -7066,8 +7094,8 @@ its `note_moved` refusal is thrown as `NoteMovedError` (`isNoteMovedError`),
 never as `ConflictError`, so neither autosave nor source mode offers the other
 note's text as the version on disk. `isNoteNotFoundError` (#974) reads
 `note_not_found` off a refused write or a `ReadFailure`; `NotePage` consumes it. Note drafts (`lib/writeDrafts.ts`) are
-keyed by Vault and Vault-relative path under `hatchdoor:draft:note-path:`
-(#627), and `NoteDraft` carries `relativePath` in place of `slug`; every
+keyed by Vault and Vault-relative path under `draft:note-path:`, after the
+person (#627, #1062), and `NoteDraft` carries `relativePath` in place of `slug`; every
 slug-keyed draft under `hatchdoor:draft:note:`, pre-#137 or Vault-qualified, is
 swept into the held-draft store by `collectLegacyHeldDrafts`, and
 `UnsavedDrafts.tsx` files a restored one under the path its destination read
@@ -7204,7 +7232,8 @@ message and carries no instruction either way).
 
 **Consumed dependencies:** shared API/types/UI, router navigation, vault tree
 note candidates, backend HTTP write endpoints, Application shell's
-`lib/storage.ts` safe accessors (#834), and (#544) Note reading and
+`lib/storage.ts` safe accessors (#834), Signing in's `lib/appPerson.ts`
+(#1062), and (#544) Note reading and
 rendering's `MermaidDiagram`, `PdfPreview`, `SavedQueryBlock`,
 `resolveNoteTargets` and `cachedAssetHref`, drawn or called as they are and
 never edited here; (#577) its `highlightColourMarker`, the one list of

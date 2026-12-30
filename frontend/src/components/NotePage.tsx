@@ -27,6 +27,7 @@ import {
 } from "../app/vaultSlotLogic";
 import { DEFAULT_NOTE_WIDTH, type NoteWidth } from "../features/settings";
 import { lastSignedInAs } from "../features/signing-in";
+import { isSomeoneElseSignedIn } from "../lib/appPerson";
 import { parseFrontmatter, stripVaultNoteLinks } from "../lib/markdown";
 import {
   duplicateTitleHeadingLine,
@@ -2336,7 +2337,8 @@ export function NotePage({
     window.addEventListener("pagehide", onPageHide);
     return () => {
       window.removeEventListener("pagehide", onPageHide);
-      leave(false);
+      // The page loads again next when it is somebody else's by now (#1062).
+      leave(isSomeoneElseSignedIn());
     };
   }, [noteKey, holdDraft, holdDraftIfGone, vaultHolds, writeDraftNow]);
 

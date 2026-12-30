@@ -22,8 +22,14 @@ export function isUnattended(): boolean {
   return Date.now() - lastTouchedAt > AFTER_MS;
 }
 
-/** Call right before the page loads itself again, which nobody asked for: the
- * next one then goes on from here. A visit by a person starts afresh. */
+/** Load the page again, which nobody asked for: the next one goes on from
+ * here. A visit by a person starts afresh. */
+export function reloadByItself(): void {
+  noteOwnReload();
+  window.location.reload();
+}
+
+/** The half of {@link reloadByItself} the next page reads. */
 export function noteOwnReload(): void {
   try {
     window.sessionStorage.setItem(LAST_TOUCHED_KEY, String(lastTouchedAt));

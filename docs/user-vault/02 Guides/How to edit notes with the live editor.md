@@ -80,6 +80,10 @@ Opening **Source** and changing nothing keeps no copy, and neither does text you
 
 With the same note open in two tabs, the browser keeps what you type in each. Reopening the note brings back what you typed last, and the other tab's text is under **Unsaved drafts**, as one entry however long you type. That entry goes by itself when its own tab types on, saves, or throws the text away. A text you throw away in one tab is still kept for another tab that shows it unsaved. Once one tab has saved a text, a save of the same text from the other tab counts as saved, and neither tab keeps a copy of it.
 
+The copy waits for the person who typed it. When somebody else signs in on the same browser, they do not get your text back into a note or a half-filled new note, and do not find it under **Unsaved drafts**. What they type in the same note does not replace it. You get it back the next time you sign in there, also when your sign-in name changed meanwhile. A copy of a note's text that nobody comes back for goes after a week; one under **Unsaved drafts** stays. This keeps people's text apart inside Hatchdoor. It does not hide it from somebody who looks through the browser's own storage, so use a browser profile of your own on a computer you do not trust.
+
+If somebody else signs in from another tab, a page you left open loads again as theirs. Nothing you typed is saved under their name.
+
 If your browser cannot store that local copy, in private browsing, with a full disk or with site data blocked, a notice says so, because the save is then the only thing keeping your edit.
 
 Hatchdoor also waits before updating itself. A new version installs in the background and normally takes effect on a reload; while you have an unsaved edit or the editor has focus, that reload is held back until the edit is saved or you leave the note.

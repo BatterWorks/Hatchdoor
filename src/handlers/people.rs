@@ -36,6 +36,8 @@ struct SessionResponse {
 
 #[derive(Serialize)]
 struct PersonResponse {
+    /// Outlives a rename. The web app keeps unsaved text under it.
+    id: String,
     sign_in_name: String,
     admin: bool,
 }
@@ -91,6 +93,7 @@ fn signed_in(actor: &Actor) -> SessionResponse {
     SessionResponse {
         state: "signed_in",
         person: Some(PersonResponse {
+            id: actor.person().id.clone(),
             sign_in_name: actor.person().sign_in_name.clone(),
             admin: actor.person().admin,
         }),

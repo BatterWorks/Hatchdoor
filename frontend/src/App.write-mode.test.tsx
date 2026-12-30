@@ -14,6 +14,9 @@ import { EditorView } from "@codemirror/view";
 import { VaultApp as App } from "./App";
 import { noteDraftKey } from "./lib/writeDrafts";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
+import { knowPerson } from "./test/knownPerson";
+
+knowPerson();
 
 const VAULT = healthyVault("Vault");
 const VAULT_ID = VAULT.vault_id;

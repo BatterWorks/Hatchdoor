@@ -95,7 +95,13 @@ import {
 } from "./vaults";
 import { scopeName } from "./app/vaultSlotLogic";
 import { useWriteMode } from "./hooks/useWriteMode";
-import { pruneNoteDrafts } from "./lib/writeDrafts";
+import {
+  appPerson,
+  isSomeoneElseSignedIn,
+  takeAppPerson,
+} from "./lib/appPerson";
+import { reloadByItself } from "./lib/unattended";
+import { claimDrafts, pruneNoteDrafts } from "./lib/writeDrafts";
 import { isDemoReadOnlyError } from "./api/writeApi";
 import type { NoteHeading } from "./lib/noteHeadings";
 import type { ActiveNoteMeta, RecentNote, VaultId, VaultScope } from "./types";
@@ -1578,18 +1584,60 @@ function formatEtaSeconds(seconds: number | undefined): string | null {
   return `${Math.round(minutes / 60)}h left`;
 }
 
+/** Before a page that does not know whose it is asks again. */
+const ASK_WHO_AGAIN_MS = 5000;
+
+/** Once it is known who is signed in: a page that did not know its person is
+ * theirs, with every draft that names nobody (#1062). */
+function claimApp(): void {
+  takeAppPerson();
+  claimDrafts();
+}
+
 export function App() {
   // Bumped to start the whole app over after signing in: the remount drops
   // every refusal the app had cached, since the collection store starts over
   // once its last subscriber leaves.
   const [session, setSession] = useState(0);
+  // Set once this browser is somebody else's. The app is taken off the screen
+  // first, which writes out what its person typed last, and then the page
+  // loads again, since a save or a read still on its way would go on as
+  // theirs (#1062).
+  const [isSomeoneElses, setIsSomeoneElses] = useState(false);
   const navigate = useNavigate();
+  const giveUpIfSomeoneElses = useCallback(() => {
+    const given = isSomeoneElseSignedIn();
+    if (given) {
+      setIsSomeoneElses(true);
+    }
+    return given;
+  }, []);
   const startOver = () => {
+    if (giveUpIfSomeoneElses()) {
+      return;
+    }
+    claimApp();
     noteSignedIn();
     setSession((current) => current + 1);
   };
-  const app = <AppSession key={session} onStartOver={startOver} />;
-  if (useLocation().pathname !== "/setup") {
+  const inSetup = useLocation().pathname === "/setup";
+  useEffect(() => {
+    // A setup link is done with before the page loads again.
+    if (isSomeoneElses && !inSetup) {
+      reloadByItself();
+    }
+  }, [isSomeoneElses, inSetup]);
+  if (isSomeoneElses) {
+    return null;
+  }
+  const app = (
+    <AppSession
+      key={session}
+      onStartOver={startOver}
+      giveUpIfSomeoneElses={giveUpIfSomeoneElses}
+    />
+  );
+  if (!inSetup) {
     return app;
   }
   return (
@@ -1605,7 +1653,15 @@ export function App() {
   );
 }
 
-function AppSession({ onStartOver }: { onStartOver: () => void }) {
+function AppSession({
+  onStartOver,
+  giveUpIfSomeoneElses,
+}: {
+  onStartOver: () => void;
+  /** Take the app off the screen once this browser is somebody else's, and say
+   * whether it is. */
+  giveUpIfSomeoneElses: () => boolean;
+}) {
   const navigate = useNavigate();
   // Who refused: Hatchdoor, answered by its sign-in page, or a sign-in proxy
   // in front of it, answered by the sign-in prompt (#812).
@@ -1642,16 +1698,47 @@ function AppSession({ onStartOver }: { onStartOver: () => void }) {
   }, [collection.demoMode]);
 
   // Learn whose app this is while it can still be asked: once the sign-in has
-  // ended, an edit is kept for that person only.
+  // ended, an edit is kept for that person only. Asked at every page load, for
+  // a browser that signed in at another address of this Hatchdoor and for a
+  // person who was renamed. Nothing can be typed on a page that does not know
+  // yet, so it goes on asking until it does, or the sign-in page takes over.
   useEffect(() => {
-    if (
-      !collection.loading &&
-      !collection.demoMode &&
-      lastSignedInAs() === null
-    ) {
-      void readSession();
+    if (collection.loading || collection.demoMode) {
+      return;
     }
-  }, [collection.loading, collection.demoMode]);
+    let gone = false;
+    let again: number | undefined;
+    const ask = async () => {
+      const session = await readSession();
+      if (gone) {
+        return;
+      }
+      if (session?.state === "signed_in") {
+        if (!giveUpIfSomeoneElses()) {
+          claimApp();
+        }
+      } else if (appPerson() === null && !refused.current) {
+        again = window.setTimeout(() => void ask(), ASK_WHO_AGAIN_MS);
+      }
+    };
+    void ask();
+    return () => {
+      gone = true;
+      window.clearTimeout(again);
+    };
+  }, [collection.loading, collection.demoMode, giveUpIfSomeoneElses]);
+
+  // Another tab can sign somebody else in, and nothing is refused then. A
+  // phone that had put this page to sleep tells it only by showing it again.
+  useEffect(() => {
+    const look = () => void giveUpIfSomeoneElses();
+    window.addEventListener("storage", look);
+    document.addEventListener("visibilitychange", look);
+    return () => {
+      window.removeEventListener("storage", look);
+      document.removeEventListener("visibilitychange", look);
+    };
+  }, [giveUpIfSomeoneElses]);
 
   // Before anything on the page can be pressed: a refusal that nobody hears
   // brings no sign-in page.
@@ -1706,10 +1793,16 @@ function AppSession({ onStartOver }: { onStartOver: () => void }) {
         <SignedOutPage
           kept={kept}
           onSignedIn={(person) => {
-            if (person.sign_in_name !== kept?.person) {
+            // By id where it is known: a name can change hands (#1062).
+            const isBack =
+              appPerson() === null
+                ? person.sign_in_name === kept?.person
+                : kept !== null && !isSomeoneElseSignedIn();
+            if (!isBack) {
               onStartOver();
               return;
             }
+            claimApp();
             refused.current = false;
             setKept(null);
             setAuthRefusal(null);

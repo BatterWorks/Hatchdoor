@@ -14,6 +14,9 @@ import { App as RootApp, VaultApp as App } from "./App";
 import { holdAppReload, resetAppReloadHolds } from "./lib/reloadGuard";
 import type { StartupStatus } from "./startup/useStartupStatus";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
+import { knowPerson } from "./test/knownPerson";
+
+knowPerson();
 
 // #339: the demo and startup seams. Each test here drives the real shell
 // through the same fetch/SSE seams the browser uses.
@@ -87,7 +90,7 @@ function mockServer(overrides: Partial<Server> = {}): Server {
         server.signedOut = false;
         return jsonResponse({
           state: "signed_in",
-          person: { sign_in_name: "lotte", admin: true },
+          person: { id: "id-tester", sign_in_name: "lotte", admin: true },
         });
       }
       if (server.signedOut && !url.endsWith("/api/startup-status")) {

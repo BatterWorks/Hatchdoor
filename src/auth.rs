@@ -136,6 +136,20 @@ pub(crate) fn actor_of(people: &PeopleAccess, headers: &HeaderMap) -> Option<Act
     people.actor(&presented_sign_ins(people, headers), in_use)
 }
 
+/// The web app names the person its page is for with this header, by id.
+const PERSON_HEADER: &str = "x-hatchdoor-person";
+
+/// [`actor_of`], for a route that reads or changes anything. A page left open
+/// while somebody else signed in to the browser is refused, or what the first
+/// person typed there would be saved as the other's (#1062).
+fn expected_actor(people: &PeopleAccess, headers: &HeaderMap) -> Option<Actor> {
+    let actor = actor_of(people, headers)?;
+    headers
+        .get(PERSON_HEADER)
+        .is_none_or(|id| id.as_bytes() == actor.person().id.as_bytes())
+        .then_some(actor)
+}
+
 /// The `Set-Cookie` that signs a browser in. The page's scripts cannot read
 /// it, and another site's page cannot send it along with a change. A sign-in
 /// that is not kept goes when the browser closes.
@@ -196,7 +210,7 @@ pub(crate) async fn require_sign_in(
     mut request: Request,
     next: Next,
 ) -> Response {
-    match actor_of(&people, request.headers()) {
+    match expected_actor(&people, request.headers()) {
         Some(actor) => {
             request.extensions_mut().insert(actor);
             next.run(request).await
@@ -241,7 +255,7 @@ pub(crate) async fn require_sign_in_or_live_mcp_token(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Some(actor) = actor_of(&accepted.people, request.headers()) {
+    if let Some(actor) = expected_actor(&accepted.people, request.headers()) {
         request.extensions_mut().insert(actor);
         return next.run(request).await;
     }
@@ -312,7 +326,7 @@ pub(crate) async fn require_sign_in_or_live_mcp_read_token(
     mut request: Request,
     next: Next,
 ) -> Response {
-    if let Some(actor) = actor_of(&readers.people, request.headers()) {
+    if let Some(actor) = expected_actor(&readers.people, request.headers()) {
         request.extensions_mut().insert(actor);
         return next.run(request).await;
     }

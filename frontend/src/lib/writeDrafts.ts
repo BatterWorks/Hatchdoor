@@ -1,9 +1,21 @@
+import { appPerson } from "./appPerson";
+
 /** Current note drafts, keyed by Vault and path (#627). */
-const NOTE_DRAFT_PREFIX = "hatchdoor:draft:note-path:";
+const NOTE_DRAFT = "draft:note-path:";
+/** The one half-filled new note. */
+const CREATE_DRAFT = "draft:create";
+const HELD_DRAFT = "heldDraft:";
 /** Earlier note drafts, keyed by slug: `<slug>` before #137, then
  * `<vaultId>:<slug>`. Neither is read as a note's draft any more; both are
  * swept into the held-draft store by `collectLegacyHeldDrafts`. */
-const SLUG_DRAFT_PREFIX = "hatchdoor:draft:note:";
+const SLUG_DRAFT = "draft:note:";
+
+/** The key of one person's drafts (#1062). The person is part of it, so nobody
+ * reads, lists, replaces or removes another's. A key without one is from
+ * before that, or from a page that did not know its person yet, and
+ * `claimDrafts` gives it one. */
+const keyOf = (rest: string, person = appPerson()): string =>
+  person === null ? `hatchdoor:${rest}` : `hatchdoor:person:${person}:${rest}`;
 
 export type NoteDraft = {
   vaultId: string;
@@ -36,11 +48,11 @@ export function newDraftWriter(): DraftWriter {
  * path order (ADR-24), and a draft keyed by it was restored into, and
  * autosaved into, whichever note held the slug next. A path names one file. */
 export function noteDraftKey(vaultId: string, relativePath: string): string {
-  return `${NOTE_DRAFT_PREFIX}${vaultId}:${relativePath}`;
+  return keyOf(`${NOTE_DRAFT}${vaultId}:${relativePath}`);
 }
 
 export function createDraftKey(): string {
-  return "hatchdoor:draft:create";
+  return keyOf(CREATE_DRAFT);
 }
 
 /** A create dialog left half-filled. It carries no body: a note is created
@@ -54,9 +66,12 @@ export type CreateDraft = {
   savedAt: number;
 };
 
-export function loadCreateDraft(): CreateDraft | null {
+export const loadCreateDraft = (): CreateDraft | null =>
+  readCreateDraft(createDraftKey());
+
+function readCreateDraft(key: string): CreateDraft | null {
   try {
-    const raw = window.localStorage.getItem(createDraftKey());
+    const raw = window.localStorage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CreateDraft>;
     if (
@@ -98,10 +113,20 @@ export function loadNoteDraft(
   relativePath: string,
 ): NoteDraft | null {
   try {
-    const raw = window.localStorage.getItem(
-      noteDraftKey(vaultId, relativePath),
+    const draft = readNoteDraft(
+      window.localStorage.getItem(noteDraftKey(vaultId, relativePath)),
     );
-    if (!raw) return null;
+    return draft?.vaultId === vaultId && draft.relativePath === relativePath
+      ? draft
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function readNoteDraft(raw: string | null): NoteDraft | null {
+  if (!raw) return null;
+  try {
     const parsed = JSON.parse(raw) as Partial<NoteDraft>;
     if (
       typeof parsed.vaultId !== "string" ||
@@ -110,9 +135,6 @@ export function loadNoteDraft(
       typeof parsed.baseContentHash !== "string" ||
       typeof parsed.savedAt !== "number"
     ) {
-      return null;
-    }
-    if (parsed.vaultId !== vaultId || parsed.relativePath !== relativePath) {
       return null;
     }
     return {
@@ -255,9 +277,18 @@ export function clearNoteDraft(
   }
 }
 
+/** A note's draft, current or earlier, whoever typed it. */
+const isAnyNoteDraft = (key: string): boolean => {
+  const rest = key.replace(/^hatchdoor:(person:[^:]+:)?/, "");
+  return (
+    rest !== key && (rest.startsWith(NOTE_DRAFT) || rest.startsWith(SLUG_DRAFT))
+  );
+};
+
 /**
  * Remove note drafts older than `maxAgeMs`. Drafts are only meant to bridge an
  * interrupted edit; without pruning they accumulate in localStorage forever.
+ * Everybody's go, since a person may never sign in here again.
  * Returns the number of drafts removed.
  */
 export function pruneNoteDrafts(
@@ -269,12 +300,7 @@ export function pruneNoteDrafts(
     const staleKeys: string[] = [];
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
-      if (
-        !key ||
-        !(
-          key.startsWith(NOTE_DRAFT_PREFIX) || key.startsWith(SLUG_DRAFT_PREFIX)
-        )
-      ) {
+      if (!key || !isAnyNoteDraft(key)) {
         continue;
       }
       const raw = window.localStorage.getItem(key);
@@ -303,7 +329,7 @@ export function pruneNoteDrafts(
  * into. A pre-#137 draft was keyed by slug alone, so it names no Vault; a
  * draft from #137 to #627 was keyed by Vault and slug, and a slug moves to
  * another file when a same-named note appears earlier in path order (ADR-24).
- * The standalone create draft has never carried a Vault at all. All of them
+ * The create draft of old versions carried no Vault at all. All of them
  * move here for explicit recovery rather than being silently reused. Held
  * drafts never age out: `discardHeldDraft` deletes one, and `dropMovedCopy`
  * the copy another tab moved here, once its own writer is done with it.
@@ -331,10 +357,8 @@ export type HeldCreateDraft = {
 
 export type HeldDraft = HeldNoteDraft | HeldCreateDraft;
 
-const HELD_DRAFT_PREFIX = "hatchdoor:heldDraft:";
-
 function heldDraftKey(id: string): string {
-  return `${HELD_DRAFT_PREFIX}${id}`;
+  return keyOf(HELD_DRAFT + id);
 }
 
 const heldListeners = new Set<() => void>();
@@ -350,7 +374,7 @@ export function onDraftHeld(listener: () => void): () => void {
   // The browser tells a tab only of what the others stored. No key means that
   // everything was cleared.
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(HELD_DRAFT_PREFIX)) {
+    if (event.key === null || event.key.startsWith(heldDraftKey(""))) {
       listener();
     }
   };
@@ -430,13 +454,15 @@ function saveHeldDraft(draft: HeldDraft): boolean {
   return true;
 }
 
-/** Every held draft, most recently typed first. Malformed entries are skipped. */
+/** Every held draft of this page's person, most recently typed first.
+ * Malformed entries are skipped. */
 export function listHeldDrafts(): HeldDraft[] {
   const drafts: HeldDraft[] = [];
+  const prefix = heldDraftKey("");
   try {
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
-      if (!key || !key.startsWith(HELD_DRAFT_PREFIX)) {
+      if (!key || !key.startsWith(prefix)) {
         continue;
       }
       const raw = window.localStorage.getItem(key);
@@ -591,8 +617,9 @@ export function discardHeldDraft(id: string): void {
  * Sweep slug-keyed note drafts into the held-draft store: every key under
  * `hatchdoor:draft:note:`, whether pre-#137 (`<slug>`) or Vault-qualified
  * (`<vaultId>:<slug>`). Current drafts live under `hatchdoor:draft:note-path:`
- * and are never touched. The standalone create draft has no Vault-qualified
- * form to compare against, so any existing one is legacy by definition.
+ * and are never touched. A create draft that names nobody goes too: it may
+ * hold the text old versions asked for, which the dialog no longer shows. What
+ * is swept goes to the person this page is for, as `claimDrafts` has it.
  *
  * Idempotent and safe to call unconditionally: every source key this moves is
  * deleted as part of the move, so a second call finds nothing left to do.
@@ -607,20 +634,16 @@ export function discardHeldDraft(id: string): void {
  */
 export function collectLegacyHeldDrafts(): HeldDraft[] {
   try {
-    const staleKeys: string[] = [];
-    const legacyRaw: string[] = [];
+    const legacy: { key: string; raw: string }[] = [];
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
-      if (!key || !key.startsWith(SLUG_DRAFT_PREFIX)) {
+      if (!key || !key.startsWith(keyOf(SLUG_DRAFT, null))) {
         continue;
       }
-      staleKeys.push(key);
-      const raw = window.localStorage.getItem(key);
-      if (raw) {
-        legacyRaw.push(raw);
-      }
+      legacy.push({ key, raw: window.localStorage.getItem(key) ?? "" });
     }
-    for (const raw of legacyRaw) {
+    for (const { key, raw } of legacy) {
+      let held: HeldNoteDraft | null = null;
       try {
         const parsed = JSON.parse(raw) as {
           vaultId?: unknown;
@@ -638,32 +661,31 @@ export function collectLegacyHeldDrafts(): HeldDraft[] {
           // Two Vaults can each have held a draft under the same slug.
           const vaultPart =
             typeof parsed.vaultId === "string" ? `${parsed.vaultId}:` : "";
-          saveHeldDraft({
+          held = {
             id: `note:${vaultPart}${parsed.slug}`,
             kind: "note",
             slug: parsed.slug,
             content: parsed.content,
             baseContentHash: parsed.baseContentHash,
             savedAt: parsed.savedAt,
-          });
+          };
         }
       } catch {
         // Drop malformed legacy entries without holding them.
       }
-    }
-    for (const key of staleKeys) {
-      window.localStorage.removeItem(key);
+      moveFrom(key, () => held === null || saveHeldDraft(held));
     }
 
-    const legacyCreateDraft = loadCreateDraft();
+    const legacyCreateKey = keyOf(CREATE_DRAFT, null);
+    const legacyCreateDraft = readCreateDraft(legacyCreateKey);
     if (legacyCreateDraft) {
       // A create draft written before the dialog dropped its content box may
-      // still hold a typed body. `loadCreateDraft` no longer returns one, so
+      // still hold a typed body. `readCreateDraft` no longer returns one, so
       // it is read straight off the stored entry rather than lost on the way
       // into the held store.
       let content = "";
       try {
-        const raw = window.localStorage.getItem(createDraftKey());
+        const raw = window.localStorage.getItem(legacyCreateKey);
         const parsed = raw ? (JSON.parse(raw) as { content?: unknown }) : null;
         if (typeof parsed?.content === "string") {
           content = parsed.content;
@@ -671,18 +693,89 @@ export function collectLegacyHeldDrafts(): HeldDraft[] {
       } catch {
         // Keep the folder and name; an unreadable body holds as empty.
       }
-      saveHeldDraft({
-        id: "create",
-        kind: "create",
-        folder: legacyCreateDraft.folder,
-        name: legacyCreateDraft.name,
-        content,
-        savedAt: legacyCreateDraft.savedAt,
-      });
-      window.localStorage.removeItem(createDraftKey());
+      moveFrom(legacyCreateKey, () =>
+        saveHeldDraft({
+          id: `create:${legacyCreateDraft.savedAt}`,
+          kind: "create",
+          folder: legacyCreateDraft.folder,
+          name: legacyCreateDraft.name,
+          content,
+          savedAt: legacyCreateDraft.savedAt,
+        }),
+      );
     }
   } catch {
     // Ignore storage failures.
   }
   return listHeldDrafts();
+}
+
+/** Move what `key` holds. It is removed first, since a full store has no room
+ * for both, and put back when `move` says that its text did not land. */
+function moveFrom(key: string, move: () => boolean): void {
+  const value = window.localStorage.getItem(key);
+  if (value === null) return;
+  window.localStorage.removeItem(key);
+  if (!move()) {
+    window.localStorage.setItem(key, value);
+  }
+}
+
+/**
+ * Give the drafts that name nobody to the person this page is for: the first
+ * one known in this browser since drafts name their writer (#1062). Does
+ * nothing while the page does not know its person. Where that person has a
+ * draft of the same note already, the older one goes to Settings. A half-filled new
+ * note takes the place of theirs, as typing one does.
+ */
+export function claimDrafts(): void {
+  if (appPerson() === null) return;
+  const nobodys = keyOf("", null);
+  try {
+    const unclaimed: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const rest = window.localStorage.key(i)?.slice(nobodys.length);
+      if (
+        rest !== undefined &&
+        (rest.startsWith(NOTE_DRAFT) ||
+          rest.startsWith(HELD_DRAFT) ||
+          rest === CREATE_DRAFT)
+      ) {
+        unclaimed.push(rest);
+      }
+    }
+    for (const rest of unclaimed) {
+      const value = window.localStorage.getItem(nobodys + rest);
+      if (value !== null) {
+        moveFrom(nobodys + rest, () => claim(rest, value));
+      }
+    }
+  } catch {
+    // Ignore storage failures.
+  }
+  // Those the person had already show from now on too.
+  tellHeldListeners();
+}
+
+/** Whether the draft landed. When it did not, nothing else was written. */
+function claim(rest: string, value: string): boolean {
+  const draft = rest.startsWith(NOTE_DRAFT) ? readNoteDraft(value) : null;
+  const theirs = draft && loadNoteDraft(draft.vaultId, draft.relativePath);
+  if (theirs && isSameText(theirs.content, draft.content)) {
+    return true;
+  }
+  if (theirs && theirs.savedAt >= draft.savedAt) {
+    return saveHeldDraft(heldFromDraft(draft));
+  }
+  const held = theirs ? heldFromDraft(theirs) : null;
+  if (held && !saveHeldDraft(held)) {
+    return false;
+  }
+  try {
+    window.localStorage.setItem(keyOf(rest), value);
+    return true;
+  } catch {
+    if (held) discardHeldDraft(held.id);
+    return false;
+  }
 }

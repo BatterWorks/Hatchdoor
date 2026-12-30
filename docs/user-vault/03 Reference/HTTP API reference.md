@@ -58,7 +58,7 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"sign_in_name": "alex", "admin": true}}`. |
+| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. |
 | POST | `/api/v1/setup/check` | Whether a setup link still works, without using it up. Body: `{"code"}`, the part of the link after `#`. `204`, or `410 setup_link_dead`. |
 | POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. |
 | POST | `/api/v1/sign-in` | Sign in. Body: `{"sign_in_name", "password", "authenticator_code", "keep_signed_in"?}`, with `authenticator_key` as well for a person who has no code yet. Sets the cookie and answers like `/api/v1/session`. |
@@ -67,6 +67,8 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 `authenticator_code` is the six digits an authenticator app shows: a time-based code (TOTP, RFC 6238) with SHA-1, six digits and steps of 30 seconds. Hatchdoor takes the code of the current step and of the one before and after it, and each code once. `authenticator_key` is the key that app holds, 32 letters and digits in base32 (`A` to `Z` and `2` to `7`). A script can make one itself, or use the one a refusal brings. It is kept once a code made with it was right, and only for a person who has none.
 
 `keep_signed_in` is `false` unless sent. A sign-in lasts 30 days at most; one that is not kept also ends after a day without use. Opening the event stream, or a request with the header `X-Hatchdoor-Unattended`, which the web app sends from a page nobody has touched for ten minutes, does not count as use.
+
+A request can say whose it is meant to be with the header `X-Hatchdoor-Person` and that person's `id`, as the web app does. When the sign-in it carries belongs to somebody else, the answer is the same `401` as without a sign-in, and nothing is changed. The routes that need no sign-in ignore the header.
 
 The two routes that sign in set a second cookie beside the sign-in, `hatchdoor_device_` and the same characters. It opens nothing. Send it back at the next sign-in, and the person is not told that a new device signed in as them.
 

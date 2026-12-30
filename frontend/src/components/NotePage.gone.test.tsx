@@ -13,9 +13,13 @@ import { useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
+import {
+  NOTE_PROPERTIES_COLLAPSED_KEY,
+  SIGNED_IN_ID_KEY,
+} from "../app/constants";
 import { noteSignedInAgain } from "../api/api";
 import { LeaveGuardProvider } from "../app/LeaveGuard";
+import { resetAppPerson, signedInPerson } from "../lib/appPerson";
 import {
   heldEdit,
   resetAppReloadHolds,
@@ -44,6 +48,8 @@ function serve() {
     slug: "plan" as string | null,
     away: false,
     lookupFails: false,
+    /** Hears where the page asks the note went, and gets no answer. */
+    unansweredLookup: undefined as (() => void) | undefined,
     /** Every request is refused for want of a sign-in. */
     signedOut: false,
     /** Awaited before a write is answered. */
@@ -61,7 +67,9 @@ function serve() {
     if (server.away) {
       throw new TypeError("Failed to fetch");
     }
-    if (server.signedOut) {
+    // As `expected_actor` in src/auth.rs does.
+    const person = new Headers(init?.headers).get("X-Hatchdoor-Person");
+    if (server.signedOut || (person !== null && person !== signedInPerson())) {
       return new Response("{}", {
         status: 401,
         headers: { "X-Hatchdoor-Auth": "required" },
@@ -69,6 +77,10 @@ function serve() {
     }
     if (url.includes("/resolve-batch")) {
       const { note_link_targets = [] } = JSON.parse(String(init?.body));
+      if (server.unansweredLookup && note_link_targets.length > 0) {
+        server.unansweredLookup();
+        return new Promise<Response>(() => {});
+      }
       if (server.lookupFails && note_link_targets.length > 0) {
         return json({ code: "vault_read_unavailable", message: "Busy" }, 503);
       }
@@ -238,6 +250,64 @@ describe("typing in a note once the sign-in has ended (#1035)", () => {
     await waitFor(() => expect(server.content).toBe("Typed after.\n"));
     await waitFor(() => expect(heldEdit()).toBeNull());
     expect(loadNoteDraft("v", PATH)).toBeNull();
+  });
+});
+
+describe("a browser that becomes somebody else's (#1062)", () => {
+  /** A page that loads with this person signed in. */
+  const loadFor = (id: string) => {
+    window.localStorage.setItem(SIGNED_IN_ID_KEY, id);
+    resetAppPerson();
+  };
+  afterEach(() => {
+    window.localStorage.clear();
+    resetAppPerson();
+  });
+
+  it("keeps the text for its writer and saves none of it", async () => {
+    loadFor("id-lotte");
+    const server = serve();
+    open();
+    await editor();
+    // Another tab, and nothing told this one yet.
+    window.localStorage.setItem(SIGNED_IN_ID_KEY, "id-bram");
+    await type("Lotte's.\n");
+    await settle();
+    cleanup();
+    await settle();
+    expect(server.writes).toBe(0);
+    expect(server.content).toBe("As it was.\n");
+
+    loadFor("id-bram");
+    open();
+    expect(await editor()).toHaveTextContent("As it was.");
+    expect(loadNoteDraft("v", PATH)).toBeNull();
+    await type("Bram's.\n");
+    await waitFor(() => expect(server.content).toBe("Bram's.\n"));
+    cleanup();
+
+    loadFor("id-lotte");
+    expect(loadNoteDraft("v", PATH)?.content).toBe("Lotte's.\n");
+    open();
+    expect(
+      await screen.findByText(/An unsaved edit to this note is being held/),
+    ).toBeVisible();
+    expect(server.content).toBe("Bram's.\n");
+  });
+
+  it("lists the text of a deleted note at once, as the page loads again next", async () => {
+    loadFor("id-lotte");
+    const server = serve();
+    open();
+    await editor();
+    server.slug = null;
+    const asked = vi.fn();
+    server.unansweredLookup = asked;
+    await type("Lotte's.\n");
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    window.localStorage.setItem(SIGNED_IN_ID_KEY, "id-bram");
+    cleanup();
+    expect(listHeldDrafts()).toMatchObject([{ content: "Lotte's.\n" }]);
   });
 });
 

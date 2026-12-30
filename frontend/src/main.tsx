@@ -13,8 +13,8 @@ import {
   clearLegacyNoteScopedBrowserState,
   safeRemoveItem,
 } from "./lib/storage";
-import { noteOwnReload } from "./lib/unattended";
-import { collectLegacyHeldDrafts } from "./lib/writeDrafts";
+import { reloadByItself } from "./lib/unattended";
+import { claimDrafts, collectLegacyHeldDrafts } from "./lib/writeDrafts";
 
 const SW_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 
@@ -22,6 +22,7 @@ const SW_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 // component's first read of browser state and held drafts must already
 // reflect the migration, regardless of which route mounts first.
 collectLegacyHeldDrafts();
+claimDrafts();
 clearLegacyNoteScopedBrowserState();
 // Hatchdoor 2.x kept its web token here, and nothing reads it any more.
 safeRemoveItem("hatchdoor_web_token");
@@ -65,10 +66,7 @@ registerSW({
   // the editor to let go (#330): a worker discovered by another tab, or
   // installed just before the hold was taken, still gets here.
   onNeedReload() {
-    whenAppReloadReleased(() => {
-      noteOwnReload();
-      window.location.reload();
-    });
+    whenAppReloadReleased(reloadByItself);
   },
 });
 
