@@ -905,6 +905,171 @@
   line-height: 1.5;
 }
 
+/* ── a line that opens a page, and the rows behind it ───────────────────── */
+
+.settings-open-line {
+  display: flex;
+  gap: 0.9rem;
+  align-items: center;
+  width: 100%;
+  padding: 1rem 0.4rem;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
+  background: none;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-open-line > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-open-line b {
+  font: 620 1rem var(--font-display);
+}
+
+.settings-open-line small {
+  display: block;
+  margin-top: 0.15rem;
+  font: 0.8rem/1.5 var(--font-sans);
+  color: var(--muted);
+}
+
+.settings-open-line i {
+  font: 1.2rem var(--font-mono);
+  color: var(--muted);
+}
+
+.settings-open-line:hover,
+.settings-open-line:focus-visible {
+  background: var(--paper);
+}
+
+.settings-open-line:hover i,
+.settings-open-line:focus-visible i {
+  color: var(--hot);
+}
+
+.settings-line {
+  display: flex;
+  gap: 0.6rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.settings-line > div:first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.settings-line .settings-row-help {
+  margin-top: 0.15rem;
+  max-width: 40rem;
+  line-height: 1.55;
+}
+
+.settings-line-end {
+  flex: 0 0 auto;
+}
+
+.settings-line-empty {
+  margin: 0.7rem 0;
+  font-size: 0.86rem;
+  line-height: 1.55;
+}
+
+.settings-tag {
+  padding: 0.1rem 0.35rem;
+  border: 1px solid var(--rule-strong);
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.settings-back {
+  margin: 0 0 0.9rem;
+  font-size: 0.82rem;
+}
+
+.settings-sec-title:focus {
+  outline: none;
+}
+
+/* What a change did, until it is closed. */
+.settings-notice.is-kept {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 0 1rem;
+}
+
+@media (max-width: 640px) {
+  .settings-line {
+    flex-wrap: wrap;
+  }
+
+  .settings-line-end {
+    margin-left: auto;
+  }
+}
+
+/* A link in the middle of a sentence is as large as the sentence. */
+.settings-modal p .settings-link {
+  font-size: inherit;
+}
+
+/* ── a form with labels above its fields, in a dialog or on a page ──────── */
+
+.settings-form.is-page {
+  max-width: 38rem;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.settings-form.is-page > p {
+  margin: 0 0 1rem;
+}
+
+.settings-field {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  margin: 0 0 1.1rem;
+}
+
+.settings-field .settings-input {
+  max-width: none;
+}
+
+.settings-field .settings-row-help {
+  margin: 0;
+}
+
+.settings-form .settings-error,
+.settings-modal p.settings-error {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.settings-form > .settings-error {
+  margin: 0 0 1rem;
+}
+
+.settings-form.is-page > .settings-modal-actions {
+  justify-content: flex-start;
+  margin-top: 1.2rem;
+}
+
 /* ── the confirmation modal ─────────────────────────────────────────────── */
 
 .settings-modal-back {
@@ -958,6 +1123,10 @@
   letter-spacing: 0.04em;
   font-size: 0.9rem;
   margin: 0 0 0.6rem;
+}
+
+.settings-modal h3:focus {
+  outline: none;
 }
 
 .settings-modal p {

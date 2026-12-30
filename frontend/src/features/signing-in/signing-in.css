@@ -225,6 +225,104 @@
   text-align: left;
 }
 
+/* Under the list of Settings pages on a narrow screen. As tall as the screen,
+   so that a short part of it can still be scrolled to its top. */
+@media (max-width: 900px) {
+  .settings-main.own-page {
+    min-height: 100dvh;
+  }
+}
+
+/* The same pieces on a Settings page and in its dialogs. */
+.settings-field .settings-input.access-digits {
+  max-width: 13rem;
+  padding: 0.45rem 0.8rem;
+  font: 500 1.5rem var(--font-mono);
+  letter-spacing: 0.3em;
+}
+
+.settings-field .access-password .settings-input {
+  padding-right: 4rem;
+}
+
+.access-password .settings-link {
+  position: absolute;
+  inset-block: 0;
+  right: 0.7rem;
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.settings-form .access-tick,
+.settings-form .access-todo {
+  margin: 0 0 1.1rem;
+}
+
+.settings-form .access-tick {
+  font-size: 0.88rem;
+}
+
+.settings-form .access-tick small {
+  margin-top: 0.1rem;
+  font-size: 0.78rem;
+}
+
+.settings-form .access-todo > li,
+.own-steps > li {
+  font-size: 0.9rem;
+}
+
+.access-todo .settings-field,
+.access-todo .settings-row-help {
+  margin: 0;
+}
+
+.settings-form .access-todo a.settings-btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.settings-form .access-key .settings-mini {
+  flex: none;
+}
+
+/* The proof that goes with a change: set apart from what is changed. */
+.proof-field {
+  margin: 0.4rem 0 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule-strong);
+}
+
+.proof-field .settings-field {
+  margin: 0;
+}
+
+/* Its two dialogs are as wide as the ones with a sentence in them. */
+.own-dialog {
+  width: min(32rem, 100%);
+}
+
+/* "Since you were last here", one line for each thing that happened. */
+.settings-modal p.own-news {
+  margin: 0;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--rule);
+}
+
+.settings-modal p.own-news:last-of-type {
+  margin-bottom: 1rem;
+}
+
+.settings-modal .own-steps {
+  margin: 0 0 1.1rem;
+}
+
+.own-steps > li[data-done="true"]::before {
+  content: "\2713";
+  color: var(--co-success);
+}
+
 /* Around the app, only so that it can be made inert under the sign-in page. */
 .app-under-sign-in {
   display: contents;

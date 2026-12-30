@@ -35,12 +35,14 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, check_setup_handler, create_folder_handler,
-    create_vault_handler, demo_analytics_handler, demo_read_only_response, disable_vault_handler,
-    disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
-    enable_vault_handler, finish_setup_handler, generate_mcp_token_handler, get_settings_handler,
-    health_handler, list_folders_handler, list_vaults_handler, patch_settings_handler,
-    publish_recovery_branch_handler, refresh_vault_handler, retry_vault_handler, session_handler,
+    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, change_password_handler, check_setup_handler,
+    create_folder_handler, create_vault_handler, demo_analytics_handler, demo_read_only_response,
+    disable_vault_handler, disconnect_vault_handler, docs_router, download_transfer_handler,
+    edit_vault_handler, enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler,
+    finish_setup_handler, generate_mcp_token_handler, get_settings_handler, health_handler,
+    list_folders_handler, list_vaults_handler, offer_authenticator_handler, own_page_handler,
+    patch_settings_handler, prove_handler, publish_recovery_branch_handler, refresh_vault_handler,
+    replace_authenticator_handler, retry_vault_handler, session_handler, settle_notices_handler,
     sign_in_handler, sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
     sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
     vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
@@ -273,6 +275,33 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/v1/sign-out", post(sign_out_handler))
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .route("/setup", get(spa_index_handler))
+    };
+
+    // A person's own sign-in. A demo has nobody to show it to.
+    let own_page = if state.demo_mode {
+        Router::new()
+    } else {
+        Router::new()
+            .route("/api/v1/me", get(own_page_handler))
+            .route("/api/v1/me/proof", post(prove_handler))
+            .route("/api/v1/me/password", put(change_password_handler))
+            .route(
+                "/api/v1/me/authenticator/new-key",
+                post(offer_authenticator_handler),
+            )
+            .route(
+                "/api/v1/me/authenticator",
+                put(replace_authenticator_handler),
+            )
+            .route("/api/v1/me/sign-ins/end", post(end_sign_in_handler))
+            .route(
+                "/api/v1/me/sign-ins/end-others",
+                post(end_other_sign_ins_handler),
+            )
+            .route("/api/v1/me/notices/settle", post(settle_notices_handler))
+            .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
+            .layer(web_activity.clone())
+            .layer(sign_in.clone())
     };
 
     // MCP remains reachable during initial setup. It advertises the full stable
@@ -580,6 +609,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(model_setup)
         .merge(settings)
         .merge(people)
+        .merge(own_page)
         .merge(vaults_v1)
         .merge(vault_assets)
         .merge(vault_attachment)

@@ -15,9 +15,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::app_state::AppState;
 use crate::auth::{
-    AUTH_REQUIRED_HEADER, actor_of, presented_sign_ins, sign_in_cookie, signed_out_cookie,
+    AUTH_REQUIRED_HEADER, actor_of, device_cookie, presented_device_marks, presented_sign_ins,
+    sign_in_cookie, signed_out_cookie,
 };
-use crate::people::{Actor, Caller, Credentials, NewSignIn, PeopleAccess, Refused, Standing};
+use crate::people::{
+    Actor, Caller, Credentials, NewAuthenticator, NewSignIn, PeopleAccess, Refused, Standing,
+};
 
 /// The largest body these routes read, far above a name and a password.
 pub const BODY_LIMIT: usize = 16 * 1024;
@@ -51,11 +54,21 @@ struct RefusedResponse {
 
 /// One key in three forms: to type, to open and to scan.
 #[derive(Serialize)]
-struct AuthenticatorResponse {
+pub(super) struct AuthenticatorResponse {
     key: String,
     address: String,
     /// One string per row, `1` for a dark square.
     scan: Vec<String>,
+}
+
+impl From<NewAuthenticator> for AuthenticatorResponse {
+    fn from(offered: NewAuthenticator) -> Self {
+        Self {
+            key: offered.key.text(),
+            address: offered.address,
+            scan: offered.scan,
+        }
+    }
 }
 
 /// `GET /api/v1/session`
@@ -158,9 +171,11 @@ pub async fn finish_setup_handler(
 /// that says one is needed, and that is how the page knows what to ask next.
 pub async fn sign_in_handler(
     State(state): State<AppState>,
-    RequestCaller(caller): RequestCaller,
+    RequestCaller(mut caller): RequestCaller,
+    headers: HeaderMap,
     request: Result<Json<CredentialsRequest>, JsonRejection>,
 ) -> Response {
+    caller.device_marks = presented_device_marks(&state.people, &headers);
     let Json(request) = match request {
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
@@ -185,23 +200,24 @@ pub async fn sign_out_handler(State(state): State<AppState>, headers: HeaderMap)
 
 fn answer(people: &PeopleAccess, made: Result<NewSignIn, Refused>) -> Response {
     match made {
-        Ok(sign_in) => with_cookie(
-            Json(signed_in(&sign_in.actor)).into_response(),
-            sign_in_cookie(people, &sign_in),
-        ),
+        Ok(sign_in) => {
+            let response = Json(signed_in(&sign_in.actor)).into_response();
+            let response = with_cookie(response, sign_in_cookie(people, &sign_in));
+            with_cookie(response, device_cookie(people, &sign_in))
+        }
         Err(refused) => refusal(refused),
     }
 }
 
 fn with_cookie(mut response: Response, cookie: Option<header::HeaderValue>) -> Response {
     if let Some(cookie) = cookie {
-        response.headers_mut().insert(header::SET_COOKIE, cookie);
+        response.headers_mut().append(header::SET_COOKIE, cookie);
     }
     no_store(response)
 }
 
 /// A body that is not the JSON the route reads.
-fn unreadable(rejection: &JsonRejection) -> Response {
+pub(super) fn unreadable(rejection: &JsonRejection) -> Response {
     let body = RefusedResponse {
         code: "invalid_request",
         error: rejection.body_text(),
@@ -211,7 +227,7 @@ fn unreadable(rejection: &JsonRejection) -> Response {
     no_store((rejection.status(), Json(body)).into_response())
 }
 
-fn refusal(refused: Refused) -> Response {
+pub(super) fn refusal(refused: Refused) -> Response {
     let body = |code, error: &str, field| {
         Json(RefusedResponse {
             code,
@@ -242,11 +258,7 @@ fn refusal(refused: Refused) -> Response {
                     the six digits the app shows as authenticator_code."
                 .to_string(),
             field: Some("authenticator_key"),
-            authenticator: Some(AuthenticatorResponse {
-                key: offered.key.text(),
-                address: offered.address,
-                scan: offered.scan,
-            }),
+            authenticator: Some((*offered).into()),
         })),
         Refused::WrongCode(wrong) => unauthorized(body(
             "wrong_authenticator_code",
@@ -276,6 +288,59 @@ fn refusal(refused: Refused) -> Response {
             body("unusable", message, Some(field)),
         )
             .into_response(),
+        Refused::SignInEnded => {
+            unauthorized(body("sign_in_ended", "Your sign-in has ended. Sign in again.", None))
+        }
+        Refused::ProofNeeded => (
+            StatusCode::FORBIDDEN,
+            body(
+                "proof_needed",
+                "Send the six digits your authenticator app shows for Hatchdoor as proof.",
+                Some("proof"),
+            ),
+        )
+            .into_response(),
+        Refused::WrongProof(wrong) => (
+            StatusCode::FORBIDDEN,
+            body("wrong_proof", wrong.message(), Some("proof")),
+        )
+            .into_response(),
+        Refused::WrongCurrentPassword => (
+            StatusCode::FORBIDDEN,
+            body(
+                "wrong_current_password",
+                "That isn't your current password.",
+                Some("current_password"),
+            ),
+        )
+            .into_response(),
+        Refused::WrongNewCode(wrong) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            body(
+                "wrong_authenticator_code",
+                wrong.message(),
+                Some("authenticator_code"),
+            ),
+        )
+            .into_response(),
+        Refused::LastWayIn => (
+            StatusCode::CONFLICT,
+            body(
+                "last_way_in",
+                "It is your only way in, so it can't be removed.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::NoSuchSignIn => (
+            StatusCode::NOT_FOUND,
+            body(
+                "sign_in_not_found",
+                "That device is signed out already.",
+                None,
+            ),
+        )
+            .into_response(),
         Refused::Damaged => (
             StatusCode::SERVICE_UNAVAILABLE,
             body(
@@ -286,7 +351,7 @@ fn refusal(refused: Refused) -> Response {
         )
             .into_response(),
         Refused::Failed(error) => {
-            tracing::error!("Setup, sign-in or sign-out failed: {error}");
+            tracing::error!("A change to who can sign in failed: {error}");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 body(
@@ -301,7 +366,7 @@ fn refusal(refused: Refused) -> Response {
     no_store(response)
 }
 
-fn no_store(mut response: Response) -> Response {
+pub(super) fn no_store(mut response: Response) -> Response {
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         header::HeaderValue::from_static("no-store"),
@@ -311,7 +376,16 @@ fn no_store(mut response: Response) -> Response {
 
 /// Where a request comes from: the address of its connection, and nothing a
 /// header claims (ADR-58 decision 9).
-pub struct RequestCaller(Caller);
+pub struct RequestCaller(pub(super) Caller);
+
+/// The headers a proxy adds. They say that there is one, whoever sent them,
+/// and what they hold is not read.
+fn came_through_a_proxy(headers: &HeaderMap) -> bool {
+    headers.keys().any(|name| {
+        let name = name.as_str();
+        name == "forwarded" || name == "x-real-ip" || name.starts_with("x-forwarded-")
+    })
+}
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RequestCaller {
     type Rejection = std::convert::Infallible;
@@ -325,10 +399,12 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RequestCaller {
                 .extensions
                 .get::<ConnectInfo<SocketAddr>>()
                 .map(|ConnectInfo(address)| address.ip()),
+            through_proxy: came_through_a_proxy(&parts.headers),
             user_agent: parts
                 .headers
                 .get(header::USER_AGENT)
                 .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
+            device_marks: Vec::new(),
         }))
     }
 }

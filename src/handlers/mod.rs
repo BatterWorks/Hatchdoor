@@ -6,6 +6,7 @@ mod docs;
 mod downloads;
 mod folders;
 mod link_preview;
+mod own_page;
 mod people;
 mod settings;
 mod spa;
@@ -20,6 +21,11 @@ pub use api::health_handler;
 pub use demo_analytics::demo_analytics_handler;
 pub use docs::docs_router;
 pub use folders::{create_folder_handler, list_folders_handler};
+pub use own_page::{
+    change_password_handler, end_other_sign_ins_handler, end_sign_in_handler,
+    offer_authenticator_handler, own_page_handler, prove_handler, replace_authenticator_handler,
+    settle_notices_handler,
+};
 pub use people::{
     BODY_LIMIT as PEOPLE_BODY_LIMIT, check_setup_handler, finish_setup_handler, session_handler,
     sign_in_handler, sign_out_handler,

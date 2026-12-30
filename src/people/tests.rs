@@ -1109,7 +1109,7 @@ async fn a_demo_has_no_sign_in_and_touches_no_people_file() {
             .await
             .expect("start");
         assert_eq!(status(&demo.app, GUARDED, None).await, StatusCode::OK);
-        for uri in ["/api/v1/session", "/api/settings"] {
+        for uri in ["/api/v1/session", "/api/settings", "/api/v1/me"] {
             let unknown = status(&demo.app, uri, Some(&cookie)).await;
             assert_eq!(unknown, StatusCode::NOT_FOUND, "{uri}");
         }
@@ -1361,3 +1361,5 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
     }
     assert_eq!(turns(), all);
 }
+
+mod own_page;

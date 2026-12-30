@@ -145,11 +145,10 @@ pub(crate) fn sign_in_cookie(people: &PeopleAccess, sign_in: &NewSignIn) -> Opti
     } else {
         String::new()
     };
-    set_cookie(people, &sign_in.code, &lasts)
+    set_cookie(&sign_in_cookie_name(people)?, &sign_in.code, &lasts)
 }
 
-fn set_cookie(people: &PeopleAccess, value: &str, lasts: &str) -> Option<HeaderValue> {
-    let name = sign_in_cookie_name(people)?;
+fn set_cookie(name: &str, value: &str, lasts: &str) -> Option<HeaderValue> {
     HeaderValue::from_str(&format!(
         "{name}={value}; Path=/; HttpOnly; SameSite=Lax{lasts}"
     ))
@@ -158,7 +157,36 @@ fn set_cookie(people: &PeopleAccess, value: &str, lasts: &str) -> Option<HeaderV
 
 /// The `Set-Cookie` that takes the sign-in out of a browser.
 pub(crate) fn signed_out_cookie(people: &PeopleAccess) -> Option<HeaderValue> {
-    set_cookie(people, "", "; Max-Age=0")
+    set_cookie(&sign_in_cookie_name(people)?, "", "; Max-Age=0")
+}
+
+/// The start of the name of the cookie a browser is known by after a sign-in
+/// ends. It opens nothing.
+const DEVICE_COOKIE: &str = "hatchdoor_device";
+/// The longest a browser keeps a cookie. Each sign-in starts it again.
+const DEVICE_COOKIE_LASTS: u64 = 400 * 24 * 60 * 60;
+
+fn device_cookie_name(people: &PeopleAccess) -> Option<String> {
+    Some(format!("{DEVICE_COOKIE}_{}", people.cookie_mark()?))
+}
+
+pub(crate) fn presented_device_marks(people: &PeopleAccess, headers: &HeaderMap) -> Vec<String> {
+    device_cookie_name(people)
+        .map(|name| cookies_named(&name, headers))
+        .unwrap_or_default()
+        .into_iter()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The `Set-Cookie` that marks the browser someone signed in from, so that
+/// they hear of one they never used before.
+pub(crate) fn device_cookie(people: &PeopleAccess, sign_in: &NewSignIn) -> Option<HeaderValue> {
+    set_cookie(
+        &device_cookie_name(people)?,
+        &sign_in.device_mark,
+        &format!("; Max-Age={DEVICE_COOKIE_LASTS}"),
+    )
 }
 
 /// Middleware letting only someone who is signed in through. The handler

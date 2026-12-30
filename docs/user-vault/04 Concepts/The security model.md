@@ -42,19 +42,41 @@ A password has at least 8 characters, and would need 15 for a person who has no 
 
 After a correct name, password and code the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log.
 
-A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in**, and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back.
+A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in**, when you sign that device out [[#Your own page|from another one]], and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back.
 
 A wrong name, a wrong password and the name of somebody who was removed all get the same answer, and it takes about as long to give, so the sign-in page does not tell a stranger which names exist.
 
+### Your own page
+
+**Settings** → **Your sign-in** shows how you sign in and every device you are signed in on: what it is, its address, when it signed in and when it was last used. You can sign out any one of them, or everything except the device in front of you. A device that is signed out loses your notes at its next request. [[Browse and review through the Web UI#Manage your own sign-in]] walks through it.
+
+"At home" means that the request came from a private address, such as `192.168.1.20`. Behind a reverse proxy at home, every request arrives from the proxy, so the page says "through a proxy" and shows the proxy's address.
+
+**A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in. **Sign out** on the device in front of you asks for nothing.
+
+**A change of password or phone signs your other devices out**, unless you untick that in the form. You cannot remove your password: it is your only way in.
+
+**You hear about it afterwards.** When your password or your codes changed on another device, or a device signed in as you for the first time, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else and then changing your password. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, any device answers for all.
+
+To know a device again, Hatchdoor gives each browser a second cookie at its first sign-in. That cookie signs nobody in, no script can read it, and it stays for 400 days, also after signing out. A browser that clears its cookies counts as a new device.
+
 ### What is on disk
 
-The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code.
+The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from.
 
 Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
 If one of those files is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
 
-`activity.jsonl` in the same folder is the **activity record**. It gets one line when the setup is finished, one for each successful sign-in and one when somebody adds an authenticator app at a sign-in, with the time, the person, the address and the browser. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
+`activity.jsonl` in the same folder is the **activity record**. It gets one line for each of these, with the time, the person, the address and the browser:
+
+- the setup is finished;
+- somebody signs in;
+- somebody adds an authenticator app at a sign-in, or moves their codes to a new phone;
+- somebody changes their password;
+- somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
+
+**Sign out** on the device you are using is not in it. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
 
 ### Changes sent from another website
 

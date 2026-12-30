@@ -29,6 +29,10 @@ const PEOPLE_FILES = ["people.json", "sign-ins.json"];
 const WRITTEN_SECTION = "people";
 // `SIGN_IN_COOKIE` in `src/auth.rs`, and the instance's own mark after it.
 const COOKIE = /^(hatchdoor_sign_in_[^=]+)=([^;]+)/;
+// `DEVICE_COOKIE` there, set beside it. Sent back at the next sign-in, or
+// each one would count as a new device and the app would open on a dialog
+// about it.
+const DEVICE = /(hatchdoor_device_[^=]+)=([^;]+)/;
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const STEP_MS = 30_000;
@@ -109,15 +113,16 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
   };
   // Send `body` with the code of `key`. When that one was used already, the
   // server also takes the next.
-  const enter = async (route, body, key) => {
+  const enter = async (route, body, key, device) => {
     let answer;
     for (const ahead of [0, STEP_MS]) {
-      answer = await ask(route, {
+      const sent = {
         ...body,
         keep_signed_in: false,
         authenticator_key: key,
         authenticator_code: codeAt(key, Date.now() + ahead),
-      });
+      };
+      answer = await ask(route, sent, signInHeaders(device));
       if (answer.ok || (await refusalOf(answer)) !== "wrong_authenticator_code") {
         break;
       }
@@ -126,7 +131,8 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
   };
   const keep = (person, answer) => {
     const sign_in = cookieOf(answer);
-    savePerson(devDir, { ...person, sign_in });
+    const [, name, value] = DEVICE.exec(answer.headers.get("set-cookie") ?? "") ?? [];
+    savePerson(devDir, { ...person, sign_in, ...(value && { device: { name, value } }) });
     return sign_in;
   };
 
@@ -159,7 +165,7 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
         // One kept from before codes has no key, and adds one here.
         const { sign_in_name, password, authenticator_key = newKey() } = kept;
         const person = { sign_in_name, password };
-        const answer = await enter("/api/v1/sign-in", person, authenticator_key);
+        const answer = await enter("/api/v1/sign-in", person, authenticator_key, kept.device);
         if (answer.ok) {
           return keep({ ...person, authenticator_key }, answer);
         }

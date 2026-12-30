@@ -1,0 +1,272 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { loadOwnPage, type Notice } from "./ownPage";
+import {
+  fakeOwnPage,
+  RIGHT_CODE,
+  RIGHT_PASSWORD,
+  stopTheClock,
+} from "../../test/ownPageServer";
+import { SinceLastVisit } from "./SinceLastVisit";
+import { YourSignIn } from "./YourSignIn";
+
+beforeEach(() => {
+  stopTheClock();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const notice = (over: Partial<Notice> = {}): Notice => ({
+  id: "n1",
+  what: "new_device",
+  device_id: "chrome",
+  at: "2026-12-28T10:00:00Z",
+  device: "Chrome on Windows",
+  address: "203.0.113.40",
+  place: "outside",
+  ...over,
+});
+
+/** The dialog over the app, with the page it sends people to beneath it. */
+function App() {
+  const { pathname } = useLocation();
+  return (
+    <>
+      {pathname === "/settings" ? <YourSignIn /> : <p>A note</p>}
+      <SinceLastVisit>
+        <p>What is new</p>
+      </SinceLastVisit>
+    </>
+  );
+}
+const show = () =>
+  render(
+    <MemoryRouter initialEntries={["/"]}>
+      <App />
+    </MemoryRouter>,
+  );
+const press = (name: string) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+/** Another dialog of the app. */
+function openDialog() {
+  const other = document.createElement("div");
+  other.setAttribute("aria-modal", "true");
+  document.body.append(other);
+  return other;
+}
+/** Until everything under way is drawn, however busy the machine is. */
+const aMoment = () =>
+  act(async () => {
+    await new Promise((done) => setTimeout(done, 50));
+  });
+
+it("says nothing when nothing happened, and lets What's new through", async () => {
+  fakeOwnPage();
+  show();
+  expect(await screen.findByText("What is new")).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("lets What's new through when the page cannot be read", async () => {
+  vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("away"));
+  show();
+  expect(await screen.findByText("What is new")).toBeVisible();
+
+  // It asks as soon as a read works, and What's new is read.
+  const whatIsNew = openDialog();
+  vi.restoreAllMocks();
+  fakeOwnPage({ notices: [notice()] });
+  await act(async () => {
+    await loadOwnPage();
+  });
+  await aMoment();
+  expect(screen.getByText("What is new")).toBeVisible();
+  whatIsNew.remove();
+  expect(await screen.findByText("Since you were last here")).toBeVisible();
+});
+
+it("tells what happened, once, before What's new", async () => {
+  const server = fakeOwnPage({
+    notices: [
+      notice(),
+      notice({ id: "n2", what: "password_changed" }),
+      notice({
+        id: "n3",
+        what: "authenticator_replaced",
+        at: "2026-12-29T10:00:00Z",
+        device_id: "other",
+        device: null,
+        address: "198.51.100.7",
+      }),
+    ],
+  });
+  show();
+  const dialog = await screen.findByRole("dialog", {
+    name: "Since you were last here",
+  });
+  expect(dialog).toHaveTextContent(
+    "A new device signed in as you on 28 December: Chrome on Windows, from outside your home (203.0.113.40).",
+  );
+  expect(dialog).toHaveTextContent(
+    "Your password was changed there the same day.",
+  );
+  expect(dialog).toHaveTextContent(
+    "Your codes were moved to another phone on 29 December, on an unknown device (198.51.100.7).",
+  );
+  expect(screen.queryByText("What is new")).toBeNull();
+  // It can open while somebody types: no button has the focus, and Escape
+  // answers nothing.
+  expect(within(dialog).getByRole("heading")).toHaveFocus();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByRole("dialog")).toBeVisible();
+  // Back from the heading stays inside too.
+  fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+  expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  expect(within(dialog).getByRole("heading")).not.toHaveFocus();
+
+  press("That was me");
+  expect(await screen.findByText("What is new")).toBeVisible();
+  expect(server.sent).toEqual([
+    ["notices/settle", { ids: ["n1", "n2", "n3"], mine: true }],
+  ]);
+});
+
+it("walks somebody who did not do it through shutting the other out", async () => {
+  const server = fakeOwnPage({
+    notices: [notice()],
+    admin: false,
+    other_admins: ["nora"],
+  });
+  show();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "That wasn't me" }),
+  );
+  let steps = screen.getByRole("dialog", { name: "Shut them out" });
+  expect(steps).toHaveTextContent("Tell an admin too: nora.");
+
+  // One: everywhere else.
+  press("Sign out everywhere else");
+  type("The code from your phone", RIGHT_CODE);
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Sign out everywhere else",
+    }),
+  );
+  steps = await screen.findByRole("dialog", { name: "Shut them out" });
+  expect(steps).toHaveTextContent("Done. Only this device is signed in.");
+
+  // What it did stays on the page under the dialog.
+  expect(
+    screen.getByText("You are signed out everywhere except here."),
+  ).toBeInTheDocument();
+
+  // Two: the password, on its own page, and back here after it. Leaving that
+  // page undone comes back too.
+  press("Change password");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  press("Cancel");
+  await screen.findByRole("dialog", { name: "Shut them out" });
+  press("Change password");
+  type("Current password", RIGHT_PASSWORD);
+  type("New password", "a few words in a row");
+  press("Change password");
+  steps = await screen.findByRole("dialog", { name: "Shut them out" });
+  expect(within(steps).queryByRole("button", { name: "Change password" })).toBe(
+    null,
+  );
+
+  // Not settled until the end, so closing the browser half way asks again.
+  expect(server.page.notices).toHaveLength(1);
+  press("Done");
+  await waitFor(() => expect(server.page.notices).toEqual([]));
+  // Not the person's doing, so the device is not made one of theirs.
+  expect(server.sent.at(-1)).toEqual([
+    "notices/settle",
+    { ids: ["n1"], mine: false },
+  ]);
+  expect(await screen.findByText("What is new")).toBeVisible();
+});
+
+it("tells two devices of one kind and address apart", async () => {
+  fakeOwnPage({
+    notices: [
+      notice(),
+      notice({ id: "n2", what: "password_changed", device_id: "other" }),
+    ],
+  });
+  show();
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Your password was changed on 28 December, on Chrome on Windows (203.0.113.40).",
+  );
+});
+
+it.each(["at the first look", "when the app is brought back"])(
+  "waits for another dialog to be answered, %s",
+  async (when) => {
+    const server = fakeOwnPage();
+    let other: HTMLElement;
+    if (when === "at the first look") {
+      server.page = { ...server.page, notices: [notice()] };
+      other = openDialog();
+      show();
+    } else {
+      show();
+      await screen.findByText("What is new");
+      server.page = { ...server.page, notices: [notice()] };
+      other = openDialog();
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    await aMoment();
+    expect(screen.queryByText("Since you were last here")).toBeNull();
+    other.remove();
+    expect(await screen.findByText("Since you were last here")).toBeVisible();
+  },
+);
+
+it("does not wait for a closed sheet of the top bar", async () => {
+  fakeOwnPage({ notices: [notice()] });
+  const sheet = openDialog();
+  sheet.setAttribute("aria-hidden", "true");
+  show();
+  expect(await screen.findByText("Since you were last here")).toBeVisible();
+  sheet.remove();
+});
+
+it("keeps what comes in with a change here for the next visit", async () => {
+  const server = fakeOwnPage();
+  show();
+  await screen.findByText("What is new");
+  server.page = { ...server.page, notices: [notice()] };
+  await act(async () => {
+    await loadOwnPage();
+  });
+  await aMoment();
+  expect(screen.queryByText("Since you were last here")).toBeNull();
+  expect(screen.getByText("What is new")).toBeVisible();
+});
+
+it("looks again when the app is brought back", async () => {
+  const server = fakeOwnPage();
+  show();
+  await screen.findByText("What is new");
+  server.page = { ...server.page, notices: [notice()] };
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(await screen.findByRole("dialog")).toBeVisible();
+});

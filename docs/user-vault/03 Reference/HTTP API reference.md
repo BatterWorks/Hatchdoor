@@ -21,6 +21,7 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | `/health`, `/ready`, `/api/startup-status` | None, always |
 | `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs a sign-in |
 | `/api/v1/session`, `/api/v1/setup*`, `/api/v1/sign-in`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
+| `/api/v1/me*` | A sign-in, see [[#Your own sign-in]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/model/*` | A sign-in. **Absent (`404`) in demo mode** |
 | `/api/settings*` | A sign-in. **Absent (`404`) in demo mode** |
 | `/mcp` | Its own MCP bearer token, see [[Connect your agent]] |
@@ -67,6 +68,8 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 
 `keep_signed_in` is `false` unless sent. A sign-in lasts 30 days at most; one that is not kept also ends after a day without use. Opening the event stream, or a request with the header `X-Hatchdoor-Unattended`, which the web app sends from a page nobody has touched for ten minutes, does not count as use.
 
+The two routes that sign in set a second cookie beside the sign-in, `hatchdoor_device_` and the same characters. It opens nothing. Send it back at the next sign-in, and the person is not told that a new device signed in as them.
+
 A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error`. `authenticator_setup_needed` also brings `authenticator`: `{"key", "address", "scan"}`, a new key, the `otpauth://` address that hands it to an app, and the square code to scan as rows of `0` and `1`. Hatchdoor keeps nothing of it until the key comes back with a code.
 
 | Status | `code` | When |
@@ -83,6 +86,42 @@ A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error
 | `500` | `internal_error` | The state folder did not take the change, so nothing happened. The log says why. |
 
 To set up a fresh install without a browser, read the link from `setup-link.txt` in the state folder, or have `hatchdoor --setup-link` print a fresh one, and send its code to `/api/v1/setup`. [[How to deploy Hatchdoor with an agent]] shows the commands.
+
+### Your own sign-in
+
+What the page **Your sign-in** in Settings uses. Every route here works on the person whose sign-in the request carries, and on nobody else. A change answers `204`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/me` | How this person signs in, where they are signed in, and what they have not been told yet. The fields are below. |
+| POST | `/api/v1/me/proof` | Give proof on its own. Body: `{"proof"}`. |
+| PUT | `/api/v1/me/password` | Change the password. Body: `{"current_password", "new_password", "sign_out_others"?, "proof"?}`. |
+| POST | `/api/v1/me/authenticator/new-key` | A new key for an authenticator app, as `{"key", "address", "scan"}`. Hatchdoor keeps nothing of it, and the old key goes on working. |
+| PUT | `/api/v1/me/authenticator` | Use a new key from now on. Body: `{"authenticator_key", "authenticator_code", "sign_out_others"?, "proof"?}`, the code made with the new key. |
+| POST | `/api/v1/me/sign-ins/end` | End one of the person's other sign-ins. Body: `{"id", "proof"?}`. `POST /api/v1/sign-out` ends the one the request carries. |
+| POST | `/api/v1/me/sign-ins/end-others` | End every sign-in but the one the request carries. Body: `{"proof"?}`. |
+| POST | `/api/v1/me/notices/settle` | Mark notices as read. Body: `{"ids", "mine"?}`. Needs no proof. `mine: true` says that the person did it themselves. The first device, and each one whose `new_device` notice such a device settled as `mine`, answers for all devices. Any other answers for itself only, unless none of those signed in during the last 30 days. |
+
+`proof` is the six digits the person's authenticator app shows. A change without it is refused with `403 proof_needed`, unless this sign-in gave proof in the last 15 minutes. A right code counts for those 15 minutes also when the change is then refused for another reason. `sign_out_others` is `true` unless sent.
+
+`GET /api/v1/me` answers with:
+
+- `sign_in_name`, `admin`, and `other_admins`, the sign-in names of the other admins.
+- `password`: `{"changed_at"}`, and `authenticator`: `{"added_at"}`. The time inside is `null` when it is not known.
+- `proved_until`: until when no change asks for proof, or `null`.
+- `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in`, `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
+- `notices`: `id`, `what` (`new_device`, `password_changed`, `authenticator_added` or `authenticator_replaced`), `at`, `device_id` (the same for two notices about one device), `device`, `address` and `place`.
+
+Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `401` | `sign_in_ended` | The sign-in ended while the request was on its way. |
+| `403` | `proof_needed` | The change needs `proof`, and none was sent. |
+| `403` | `wrong_proof` | The code in `proof` was wrong, is no longer valid or was used before. |
+| `403` | `wrong_current_password` | `current_password` is not the person's password. |
+| `404` | `sign_in_not_found` | No other sign-in of this person has that `id`, or it ended already. |
+| `422` | `wrong_authenticator_code` | The code does not go with the new `authenticator_key`. |
 
 ## Manual
 

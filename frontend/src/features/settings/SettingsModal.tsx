@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
 import { useHelp } from "../help";
@@ -31,12 +31,16 @@ export function SettingsModal({
   onClose,
   closeDisabled = false,
   className,
+  initialFocus,
   children,
 }: {
   label: string;
-  onClose: () => void;
+  /** Left out by a question that waits for an answer: Escape does nothing. */
+  onClose?: () => void;
   closeDisabled?: boolean;
   className?: string;
+  /** What takes the focus when it opens, in place of the first control. */
+  initialFocus?: RefObject<HTMLElement | null>;
   children: ReactNode;
 }) {
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -47,6 +51,7 @@ export function SettingsModal({
   // control mid-typing.
   const onCloseRef = useRef(onClose);
   const closeDisabledRef = useRef(closeDisabled);
+  const initialFocusRef = useRef(initialFocus);
   useEffect(() => {
     onCloseRef.current = onClose;
     closeDisabledRef.current = closeDisabled;
@@ -63,7 +68,7 @@ export function SettingsModal({
     const focusable = () =>
       Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
 
-    (focusable()[0] ?? dialog).focus();
+    (initialFocusRef.current?.current ?? focusable()[0] ?? dialog).focus();
 
     // On the document rather than the dialog, so a key pressed while focus
     // has somehow left the dialog (a click on the backdrop) is still caught
@@ -72,7 +77,7 @@ export function SettingsModal({
       if (event.key === "Escape") {
         event.preventDefault();
         if (helpRef.current.isOpen) helpRef.current.closeHelp();
-        else if (!closeDisabledRef.current) onCloseRef.current();
+        else if (!closeDisabledRef.current) onCloseRef.current?.();
         return;
       }
       if (event.key !== "Tab" || helpRef.current.isOpen) return;
@@ -85,7 +90,13 @@ export function SettingsModal({
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement;
-      if (!(active instanceof Node) || !dialog.contains(active)) {
+      const onControl = items.some((item) => item === active);
+      if (
+        !(active instanceof Node) ||
+        !dialog.contains(active) ||
+        // From a heading that took the focus, back is the last control.
+        (event.shiftKey && !onControl)
+      ) {
         event.preventDefault();
         (event.shiftKey ? last : first).focus();
       } else if (event.shiftKey && active === first) {

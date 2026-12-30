@@ -189,14 +189,25 @@ pub struct Authenticator {
     /// The last 30 seconds a code was used from, counted from 1970. A code
     /// counts once, so neither that one nor an older one is taken again.
     last_step: u64,
+    /// `None` for one added before the date was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    added_at: Option<String>,
 }
 
 impl Authenticator {
     /// The app that holds `key`, proved by the `code` it shows.
     pub fn proved(key: Key, code: &str, now: SystemTime) -> Result<Self, WrongCode> {
-        let mut added = Self { key, last_step: 0 };
+        let mut added = Self {
+            key,
+            last_step: 0,
+            added_at: Some(super::files::written_time(now)),
+        };
         added.take(code, now)?;
         Ok(added)
+    }
+
+    pub fn added_at(&self) -> Option<&str> {
+        self.added_at.as_deref()
     }
 
     /// Accept `code` if the app shows it at `now` and it was not used yet.

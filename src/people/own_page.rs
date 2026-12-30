@@ -1,0 +1,518 @@
+//! A person's own page: how they sign in, where they are signed in, and what
+//! happened to either while they were away.
+//!
+//! Each change here asks first for proof that it is really them (ADR-58
+//! decision 6), because whoever finds a computer signed in could otherwise
+//! take the account over. [`PeopleAccess::prove`] takes the proof and the
+//! change itself checks that it stands, with [`Records::proved`]. A later
+//! sensitive change does the same two things.
+
+use std::time::{Duration, SystemTime};
+
+use serde::Serialize;
+
+use super::activity::SignedOut;
+use super::device::{self, Place};
+use super::*;
+
+/// How long one proof counts, on the device it was given on.
+const PROOF_LASTS: Duration = Duration::from_secs(15 * 60);
+
+/// What the page shows.
+#[derive(Debug, Serialize)]
+pub struct OwnPage {
+    pub sign_in_name: String,
+    pub admin: bool,
+    /// The other admins, whom a person can turn to.
+    pub other_admins: Vec<String>,
+    /// `None` for a person who has none.
+    pub password: Option<OwnPassword>,
+    /// `None` for a person who has none.
+    pub authenticator: Option<OwnAuthenticator>,
+    /// Until when a change asks for no proof on this device.
+    pub proved_until: Option<String>,
+    /// This device first, then the one used last.
+    pub sign_ins: Vec<OwnSignIn>,
+    /// What happened since the person was last here, oldest first.
+    pub notices: Vec<OwnNotice>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OwnPassword {
+    /// `None` while it is the one they began with.
+    pub changed_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OwnAuthenticator {
+    pub added_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OwnSignIn {
+    pub id: String,
+    pub this_device: bool,
+    #[serde(flatten)]
+    pub device: Device,
+    pub way_in: String,
+    pub signed_in_at: String,
+    pub last_used_at: String,
+    /// "Keep me signed in on this device". Without it, a day without use ends
+    /// the sign-in before `ends_at`.
+    pub kept: bool,
+    pub ends_at: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct OwnNotice {
+    pub id: String,
+    pub what: NoticeOf,
+    pub at: String,
+    /// The same for two notices about one device. Its kind and address do not
+    /// tell that: behind a proxy every address is the proxy's.
+    pub device_id: String,
+    #[serde(flatten)]
+    pub device: Device,
+}
+
+/// A device as a person can recognise it.
+#[derive(Debug, Serialize)]
+pub struct Device {
+    /// "Firefox on Linux", or `None` when it did not say.
+    pub device: Option<String>,
+    pub address: Option<String>,
+    pub place: Option<Place>,
+}
+
+impl Device {
+    fn of(from: &CameFrom) -> Self {
+        Self {
+            device: from.device.as_deref().and_then(device::kind),
+            address: from.address.clone(),
+            place: Place::of(from.address.as_deref(), from.through_proxy),
+        }
+    }
+}
+
+/// What someone sends to change their password.
+pub struct NewPassword {
+    pub current: String,
+    pub new: String,
+    pub sign_out_others: bool,
+}
+
+impl PeopleAccess {
+    /// Everything on the page of whoever `actor` is.
+    pub fn own_page(&self, actor: &Actor) -> Result<OwnPage, Refused> {
+        let now = self.inner.clock.now();
+        let on_file = self.on_file();
+        let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+        let (here, person) = records.behind(actor, now)?;
+        let mut sign_ins: Vec<&SignIn> = records
+            .sign_ins
+            .iter()
+            .filter(|each| each.person_id == person.id && each.second_step && !has_ended(each, now))
+            .collect();
+        // Written times of one form sort as text.
+        sign_ins.sort_by(|one, other| {
+            let is_other = |each: &SignIn| each.fingerprint != here.fingerprint;
+            (is_other(one), &other.last_used_at).cmp(&(is_other(other), &one.last_used_at))
+        });
+        Ok(OwnPage {
+            sign_in_name: person.sign_in_name.clone(),
+            admin: person.admin,
+            other_admins: records
+                .people
+                .iter()
+                .filter(|other| other.is_here() && other.admin && other.id != person.id)
+                .map(|other| other.sign_in_name.clone())
+                .collect(),
+            password: person
+                .ways_in
+                .iter()
+                .map(|WayIn::Password { changed_at, .. }| OwnPassword {
+                    changed_at: changed_at.clone(),
+                })
+                .next(),
+            authenticator: person.authenticator.as_ref().map(|app| OwnAuthenticator {
+                added_at: app.added_at().map(str::to_string),
+            }),
+            proved_until: proof_ends(here, now).map(written_time),
+            sign_ins: sign_ins
+                .into_iter()
+                .map(|each| OwnSignIn {
+                    id: public_id(&each.fingerprint),
+                    this_device: each.fingerprint == here.fingerprint,
+                    device: Device::of(&each.from),
+                    way_in: each.way_in.clone(),
+                    signed_in_at: each.made_at.clone(),
+                    last_used_at: each.last_used_at.clone(),
+                    kept: each.keep,
+                    ends_at: read_time(&each.made_at)
+                        .map(|made| written_time(made + LONGEST_SIGN_IN)),
+                })
+                .collect(),
+            notices: person
+                .notices
+                .iter()
+                .filter(|notice| {
+                    let here = here.known_as();
+                    notice.on != here && !notice.answered_on.iter().any(|on| on == here)
+                })
+                .map(|notice| OwnNotice {
+                    id: notice.id.clone(),
+                    what: notice.what,
+                    at: notice.at.clone(),
+                    device_id: public_id(&notice.on),
+                    device: Device::of(&notice.from),
+                })
+                .collect(),
+        })
+    }
+
+    /// Take `proof`, the code the person's app shows, for the changes of the
+    /// next 15 minutes. While an earlier one counts, nothing is asked and a
+    /// code sent all the same is not used up.
+    pub async fn prove(&self, actor: &Actor, proof: Option<String>) -> Result<(), Refused> {
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| {
+            let now = people.inner.clock.now();
+            // Most changes come with a proof that stands. They need no write.
+            if let Some(records) = &people.on_file().records
+                && records.proved(&actor, now).is_ok()
+            {
+                return Ok(());
+            }
+            people.change(Unsaved::Undone, |records| {
+                match records.proved(&actor, now) {
+                    Err(Refused::ProofNeeded) => {}
+                    answered => return answered.map(|()| Vec::new()),
+                }
+                let proof = proof.as_deref().ok_or(Refused::ProofNeeded)?;
+                let person = records
+                    .person_mut(&actor.person().id)
+                    .ok_or(Refused::SignInEnded)?;
+                // Everyone who gets in has an app, until #1046 lets some
+                // people do without. They will type their password here.
+                let app = person.authenticator.as_mut().ok_or(Refused::ProofNeeded)?;
+                app.take(proof, now).map_err(Refused::WrongProof)?;
+                records.sign_in_of(&actor)?.proved_at = Some(written_time(now));
+                // Not a change to anything, so the record has no entry.
+                Ok(Vec::new())
+            })
+        })
+        .await?
+    }
+
+    /// Change the password of someone who knows the one they have.
+    pub async fn change_password(
+        &self,
+        actor: &Actor,
+        given: NewPassword,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let actor = actor.clone();
+        self.with_a_password_turn(move |people| {
+            let before = {
+                let on_file = people.on_file();
+                let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+                // Before the password is looked at, or this would tell anyone
+                // at an open browser whether they guessed it.
+                records.proved(&actor, people.inner.clock.now())?;
+                let (_, person) = records.behind(&actor, people.inner.clock.now())?;
+                person.password_fingerprint().map(str::to_string)
+            };
+            if !fingerprint::password_matches(&given.current, before.as_deref()) {
+                return Err(Refused::WrongCurrentPassword);
+            }
+            let unusable = |message| Refused::Unusable {
+                field: "new_password",
+                message,
+            };
+            password_rules::check(&given.new, true).map_err(unusable)?;
+            if fingerprint::password_matches(&given.new, before.as_deref()) {
+                return Err(unusable(
+                    "That is the password you have now. Choose another one.",
+                ));
+            }
+            let fresh = fingerprint::of_password(&given.new).map_err(Refused::Failed)?;
+            people.change_ways_in(
+                &actor,
+                &caller,
+                (Action::PasswordChanged, NoticeOf::PasswordChanged),
+                given.sign_out_others,
+                |person, now| {
+                    // Another request can have changed it during the check.
+                    if person.password_fingerprint() != before.as_deref() {
+                        return Err(Refused::WrongCurrentPassword);
+                    }
+                    for WayIn::Password {
+                        fingerprint,
+                        changed_at,
+                    } in &mut person.ways_in
+                    {
+                        fingerprint.clone_from(&fresh);
+                        *changed_at = Some(written_time(now));
+                    }
+                    Ok(())
+                },
+            )
+        })
+        .await
+    }
+
+    /// A key for the app on a new phone. Nothing keeps it.
+    pub fn offer_authenticator(&self, actor: &Actor) -> Result<NewAuthenticator, Refused> {
+        NewAuthenticator::for_person(&actor.person().sign_in_name)
+    }
+
+    /// Take the codes from the app that holds `key` from now on, once `code`
+    /// proves that it does.
+    pub async fn replace_authenticator(
+        &self,
+        actor: &Actor,
+        key: String,
+        code: String,
+        sign_out_others: bool,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| {
+            people.change_ways_in(
+                &actor,
+                &caller,
+                (
+                    Action::AuthenticatorReplaced,
+                    NoticeOf::AuthenticatorReplaced,
+                ),
+                sign_out_others,
+                |person, now| {
+                    let app = Authenticator::proved(read_key(&key)?, &code, now)
+                        .map_err(Refused::WrongNewCode)?;
+                    person.authenticator = Some(app);
+                    Ok(())
+                },
+            )
+        })
+        .await?
+    }
+
+    /// Make `change` to how the person of `actor` gets in, tell their other
+    /// devices, and sign those out when asked to.
+    fn change_ways_in(
+        &self,
+        actor: &Actor,
+        caller: &Caller,
+        (action, what): (Action, NoticeOf),
+        sign_out_others: bool,
+        change: impl FnOnce(&mut Person, SystemTime) -> Result<(), Refused>,
+    ) -> Result<(), Refused> {
+        self.change(Unsaved::Undone, |records| {
+            let now = self.inner.clock.now();
+            records.proved(actor, now)?;
+            let on = records.sign_in_of(actor)?.known_as().to_string();
+            let person = records
+                .person_mut(&actor.person().id)
+                .ok_or(Refused::SignInEnded)?;
+            change(person, now)?;
+            let from = caller.came_from();
+            person.tell(what, &on, &from, now)?;
+            let mut entry = entry(action, actor, &from, now);
+            if sign_out_others {
+                entry.signed_out =
+                    records.sign_out(actor, |each| each.fingerprint != actor.sign_in());
+            }
+            Ok(vec![entry])
+        })
+    }
+
+    /// End the sign-in with this `id`, one of the person's others. The one in
+    /// use ends with [`Self::sign_out`].
+    pub async fn end_sign_in(
+        &self,
+        actor: &Actor,
+        id: String,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let here = actor.sign_in().to_string();
+        let ends =
+            move |each: &SignIn| each.fingerprint != here && public_id(&each.fingerprint) == id;
+        self.end_own(actor, caller, ends)
+            .await
+            .and_then(|ended| ended.then_some(()).ok_or(Refused::NoSuchSignIn))
+    }
+
+    /// End every sign-in of the person but the one this came with.
+    pub async fn end_other_sign_ins(&self, actor: &Actor, caller: Caller) -> Result<(), Refused> {
+        let here = actor.sign_in().to_string();
+        self.end_own(actor, caller, move |each| each.fingerprint != here)
+            .await
+            .map(|_| ())
+    }
+
+    /// Whether any sign-in of the person was one that `ends`.
+    async fn end_own(
+        &self,
+        actor: &Actor,
+        caller: Caller,
+        ends: impl Fn(&SignIn) -> bool + Send + 'static,
+    ) -> Result<bool, Refused> {
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| {
+            let mut ended = false;
+            people.change(Unsaved::Undone, |records| {
+                let now = people.inner.clock.now();
+                records.proved(&actor, now)?;
+                let signed_out = records.sign_out(&actor, ends);
+                if signed_out.is_empty() {
+                    return Ok(Vec::new());
+                }
+                ended = true;
+                let mut entry = entry(Action::SignInsEnded, &actor, &caller.came_from(), now);
+                entry.signed_out = signed_out;
+                Ok(vec![entry])
+            })?;
+            Ok(ended)
+        })
+        .await?
+    }
+
+    /// The person has read the notices with these `ids`, and none of their
+    /// devices shows them again. Whoever sits at the device this came from may
+    /// be the one a notice warns about, though. So a notice about that device
+    /// stays, and a device that nobody vouched for answers for itself alone,
+    /// as long as another one can answer for all. `mine` when the person said
+    /// that it was them, which vouches for the new devices among them.
+    pub async fn settle_notices(
+        &self,
+        actor: &Actor,
+        ids: Vec<String>,
+        mine: bool,
+    ) -> Result<(), Refused> {
+        let actor = actor.clone();
+        let now = self.inner.clock.now();
+        self.off_the_async_threads(move |people| {
+            people.change(Unsaved::Undone, |records| {
+                let sign_in = records.sign_in_of(&actor)?;
+                let here = sign_in.known_as().to_string();
+                // One from before devices were told apart is older than any.
+                let from_before = |each: &SignIn| each.device_fingerprint.is_none();
+                let here_from_before = from_before(sign_in);
+                let one_from_before = records
+                    .sign_ins
+                    .iter()
+                    .any(|each| each.person_id == actor.person().id && from_before(each));
+                let person = records
+                    .person_mut(&actor.person().id)
+                    .ok_or(Refused::SignInEnded)?;
+                let vouched_for = here_from_before
+                    || person
+                        .devices
+                        .iter()
+                        .any(|device| device.vouched_for && device.fingerprint == here);
+                let for_all =
+                    vouched_for || !(one_from_before || person.has_a_vouched_device_in_use(now));
+                let mut theirs = Vec::new();
+                person.notices.retain_mut(|notice| {
+                    if notice.on == here || !ids.contains(&notice.id) {
+                        return true;
+                    }
+                    if for_all {
+                        if mine && vouched_for && notice.what == NoticeOf::NewDevice {
+                            theirs.push(notice.on.clone());
+                        }
+                        return false;
+                    }
+                    if !notice.answered_on.contains(&here) {
+                        notice.answered_on.push(here.clone());
+                    }
+                    true
+                });
+                for device in &mut person.devices {
+                    device.vouched_for |= theirs.contains(&device.fingerprint);
+                }
+                Ok(Vec::new())
+            })
+        })
+        .await?
+    }
+}
+
+impl Person {
+    /// Whether one of them signed in within the time a sign-in can last. After
+    /// that nobody may be left to answer for all, as for someone whose browser
+    /// forgets its cookies each time.
+    fn has_a_vouched_device_in_use(&self, now: SystemTime) -> bool {
+        self.devices.iter().any(|device| {
+            device.vouched_for
+                && read_time(&device.last_signed_in_at)
+                    .and_then(|then| now.duration_since(then).ok())
+                    .is_none_or(|passed| passed < LONGEST_SIGN_IN)
+        })
+    }
+}
+
+impl Records {
+    /// The sign-in behind `actor`, which can have ended since the request
+    /// came in, and whose it is.
+    fn behind(&self, actor: &Actor, now: SystemTime) -> Result<(&SignIn, &Person), Refused> {
+        let sign_in = self
+            .sign_ins
+            .iter()
+            .find(|each| each.fingerprint == actor.sign_in() && !has_ended(each, now));
+        let person = self
+            .people
+            .iter()
+            .find(|person| person.id == actor.person().id && person.is_here());
+        sign_in.zip(person).ok_or(Refused::SignInEnded)
+    }
+
+    fn sign_in_of(&mut self, actor: &Actor) -> Result<&mut SignIn, Refused> {
+        self.sign_ins
+            .iter_mut()
+            .find(|each| each.fingerprint == actor.sign_in())
+            .ok_or(Refused::SignInEnded)
+    }
+
+    /// Whether the person of `actor` proved on that device, within the last 15
+    /// minutes, that it is really them. Every sensitive change asks this in
+    /// the same step that makes it.
+    pub(super) fn proved(&self, actor: &Actor, now: SystemTime) -> Result<(), Refused> {
+        let (sign_in, _) = self.behind(actor, now)?;
+        proof_ends(sign_in, now)
+            .map(|_| ())
+            .ok_or(Refused::ProofNeeded)
+    }
+
+    /// End the sign-ins of the person of `actor` that `ends` picks, and say
+    /// where they were.
+    fn sign_out(&mut self, actor: &Actor, ends: impl Fn(&SignIn) -> bool) -> Vec<SignedOut> {
+        let (ended, kept) = std::mem::take(&mut self.sign_ins)
+            .into_iter()
+            .partition(|each: &SignIn| each.person_id == actor.person().id && ends(each));
+        self.sign_ins = kept;
+        ended
+            .into_iter()
+            .map(|SignIn { from, .. }| SignedOut {
+                address: from.address,
+                device: from.device,
+            })
+            .collect()
+    }
+}
+
+/// When the proof given at `sign_in` stops counting, or `None` when it has or
+/// there is none. One from later than now is from before the clock was set
+/// back, and does not count.
+fn proof_ends(sign_in: &SignIn, now: SystemTime) -> Option<SystemTime> {
+    let given = read_time(sign_in.proved_at.as_deref()?)?;
+    let passed = now.duration_since(given).ok()?;
+    (passed < PROOF_LASTS).then(|| given + PROOF_LASTS)
+}
+
+/// What the page calls the sign-in or the device with this fingerprint, which
+/// stays in the state folder itself.
+fn public_id(fingerprint: &str) -> String {
+    let id = fingerprint::of_code(&format!("a name for {fingerprint}"));
+    id.chars().take(16).collect()
+}

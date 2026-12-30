@@ -76,7 +76,11 @@ The key is the 32 letters and digits after `"key":`. Whoever has it can work out
 
 **Your password is not the MCP password.** The MCP password connects an agent. It does not open the browser.
 
+**You have a new phone.** While the old one still shows codes, or a browser is still signed in and you can type one last code, move them in **Settings** → **Your sign-in** → **How you sign in** → **New phone**.
+
 **You forgot your password.** This version has no way to reset it, and no copy that it could show you. The only way back is a backup of the state folder (`data/state`) from a time when you still knew the password. Stop Hatchdoor, put the `people.json` of that backup back, and start it again. A command on the server that prints a link to get back in comes with a later version. Your notes are plain files and stay readable without Hatchdoor.
+
+**You were signed out, and you did not do it.** You, or somebody who knows your password and has a code of yours, may have used **Sign out everywhere else** or changed your password on another device. Sign in again and look at **Settings** → **Your sign-in** → **Where you are signed in**. Sign out what you do not know, and change your password.
 
 **You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it, a sign-in ends when you close the browser, or after a day without use. If you were writing when it ended, Hatchdoor hides the note and asks for your password and a code. What you typed stays on this device and is there again once you are back in. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
 

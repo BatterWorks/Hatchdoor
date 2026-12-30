@@ -1,0 +1,206 @@
+// A person's own page (`GET /api/v1/me`): how they sign in, where, and what
+// they still have to be told. The page in Settings and the dialog at the next
+// visit show one copy of it, read again after every change.
+
+import { useEffect, useSyncExternalStore } from "react";
+
+import { apiFetch } from "../../api/api";
+import {
+  NOT_REACHED,
+  send,
+  type NewAuthenticator,
+  type Refusal,
+} from "./signInApi";
+
+/** A device as its person can recognise it. */
+export type Device = {
+  /** "Firefox on Linux", or `null` when it did not say. */
+  device: string | null;
+  address: string | null;
+  /** `proxy`: the address is that of a proxy, which hides where the device
+   * is. */
+  place: "home" | "outside" | "proxy" | null;
+};
+
+export type OwnSignIn = Device & {
+  id: string;
+  this_device: boolean;
+  way_in: "password";
+  signed_in_at: string;
+  last_used_at: string;
+  /** "Keep me signed in on this device". */
+  kept: boolean;
+  ends_at: string | null;
+};
+
+export type Notice = Device & {
+  id: string;
+  /** The same for two notices about one device. */
+  device_id: string;
+  what:
+    | "new_device"
+    | "password_changed"
+    | "authenticator_added"
+    | "authenticator_replaced";
+  at: string;
+};
+
+export type OwnPage = {
+  sign_in_name: string;
+  admin: boolean;
+  other_admins: string[];
+  password: { changed_at: string | null } | null;
+  authenticator: { added_at: string | null } | null;
+  /** Until when no change asks for proof on this device. */
+  proved_until: string | null;
+  sign_ins: OwnSignIn[];
+  notices: Notice[];
+};
+
+/** `answered` says whether the server was asked yet, whatever it said. */
+type State = {
+  page: OwnPage | null;
+  answered: boolean;
+  /** What the last change did, until it is closed. */
+  said: string | null;
+};
+
+const UNKNOWN: State = { page: null, answered: false, said: null };
+let state = UNKNOWN;
+let reads = 0;
+/** How far this device's clock is ahead of the server's, in milliseconds. */
+let ahead = 0;
+const listeners = new Set<() => void>();
+
+function show(next: Partial<State>): void {
+  if (listeners.size === 0) {
+    return;
+  }
+  state = { ...state, ...next };
+  listeners.forEach((listener) => listener());
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      // The next one to look may be somebody else.
+      reads += 1;
+      state = UNKNOWN;
+    }
+  };
+}
+
+/** What stays at the top of the page after a change. */
+export const say = (said: string | null) => show({ said });
+
+/** Read it again. A failure leaves what was on screen. */
+export async function loadOwnPage(): Promise<OwnPage | null> {
+  reads += 1;
+  const read = reads;
+  let page: OwnPage | null = null;
+  try {
+    const response = await apiFetch("/api/v1/me");
+    const there = Date.parse(response.headers.get("Date") ?? "");
+    ahead = Number.isNaN(there) ? 0 : Date.now() - there;
+    page = response.ok ? ((await response.json()) as OwnPage) : null;
+  } catch {
+    // Away. The caller shows what it has.
+  }
+  if (read === reads) {
+    show({ page: page ?? state.page, answered: true });
+  }
+  return page;
+}
+
+/** The page as last read, for one that asks for it itself. */
+export const useOwnPageAsRead = (): State =>
+  useSyncExternalStore(subscribe, () => state);
+
+/** The page, read when this starts to look. */
+export function useOwnPage(): State {
+  const current = useOwnPageAsRead();
+  useEffect(() => {
+    void loadOwnPage();
+  }, []);
+  return current;
+}
+
+/** Whether a change needs no proof now, as far as can be told here. The server
+ * asks when it disagrees. */
+export const proofStands = ({ proved_until }: OwnPage) =>
+  proved_until !== null && Date.now() - ahead < Date.parse(proved_until);
+
+/** Send a change. Refused or not, it can have taken the proof, so the page is
+ * read again before the answer is given. `null` when it was done. */
+async function change(
+  url: string,
+  body: object,
+  method?: "POST" | "PUT",
+): Promise<Refusal | null> {
+  const answer = await send(`/api/v1/me/${url}`, body, method);
+  await loadOwnPage();
+  return answer instanceof Response ? null : answer;
+}
+
+/** `proof`: the code from the person's phone, while one is needed. */
+export const prove = (proof: string) => change("proof", { proof });
+
+export const changePassword = (given: {
+  current: string;
+  fresh: string;
+  signOutOthers: boolean;
+  proof?: string;
+}) =>
+  change(
+    "password",
+    {
+      current_password: given.current,
+      new_password: given.fresh,
+      sign_out_others: given.signOutOthers,
+      proof: given.proof,
+    },
+    "PUT",
+  );
+
+export const replaceAuthenticator = (given: {
+  key: string;
+  digits: string;
+  signOutOthers: boolean;
+}) =>
+  change(
+    "authenticator",
+    {
+      authenticator_key: given.key,
+      authenticator_code: given.digits,
+      sign_out_others: given.signOutOthers,
+    },
+    "PUT",
+  );
+
+export const endSignIn = (id: string, proof?: string) =>
+  change("sign-ins/end", { id, proof });
+
+export const endOtherSignIns = (proof?: string) =>
+  change("sign-ins/end-others", { proof });
+
+/** The person has read these, so no device shows them again. `mine` when they
+ * say that it was them, which makes a new device one of theirs. */
+export const settleNotices = (notices: Notice[], mine: boolean) =>
+  change("notices/settle", { ids: notices.map(({ id }) => id), mine });
+
+/** A key for the app on a new phone. */
+export async function offerAuthenticator(): Promise<
+  NewAuthenticator | Refusal
+> {
+  const answer = await send("/api/v1/me/authenticator/new-key", {});
+  if (!(answer instanceof Response)) {
+    return answer;
+  }
+  try {
+    return (await answer.json()) as NewAuthenticator;
+  } catch {
+    return NOT_REACHED;
+  }
+}

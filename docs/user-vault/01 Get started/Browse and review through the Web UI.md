@@ -76,6 +76,23 @@ Help works before you sign in, too. The sign-in page links to it, and **Can't si
 
 Where you might get stuck, a **How does this work?** link opens Help at the section that explains what you are looking at: the "No Vaults Yet" screen, the search model choice, a Vault list that will not load, the "Sign-in may be required" message, each section of **Settings**, the folder list in **Add a Vault**, and a Vault's own page in **Settings**. On a Vault's page the link follows what is going on with that Vault, such as a paused Vault, a folder Hatchdoor cannot read, or a failing Git sync.
 
+## Manage your own sign-in
+
+Open **Settings** → **Your sign-in**. **Sign out** at the top ends your sign-in on the device in front of you. The two lines under it say how you sign in and on how many devices, and each opens a page.
+
+**Where you are signed in** lists your devices: what each one is, its address, when it signed in and when it was last used. **Sign out** on a line ends that device's sign-in, and **Sign out everywhere else** ends all of them except the one you are using.
+
+**How you sign in** is where you change your password and your phone:
+
+- **Change**, next to **Password**, asks for the password you have now and a new one.
+- **New phone**, next to **Code from your phone**, first asks for a code from the old phone. Then you add Hatchdoor to the authenticator app on the new one and type the six digits it shows. The old phone keeps working until you select **Use the new phone**.
+
+Both sign your other devices out. Untick **Sign out my other devices** in the form to leave them signed in.
+
+Signing out another device, or changing your password or phone, asks for the code from your phone, and then not again for 15 minutes.
+
+After your password or your codes changed on another device, or a new device signed in as you, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the two steps. [[The security model#Your own page]] says what counts as a new device.
+
 ## The setup checklist
 
 A new install opens on the **Set up Hatchdoor** checklist instead of an empty workspace. It walks through adding your notes, connecting your agent and trying a search, and ticks each step off by itself once it has really happened. Select **Close the checklist** when you are done; that browser then opens on the workspace as usual. To bring it back, open Help and select **Setup checklist** at the top of Help's home page. See [[Connect your agent#The quick way: the setup checklist]] for the agent step.
