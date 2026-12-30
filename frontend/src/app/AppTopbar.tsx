@@ -11,6 +11,7 @@ const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 import { Link } from "react-router-dom";
+import { isAppCovered } from "../lib/appCovered";
 import { ShortcutKeys, StatusBadge, UiButton } from "../components/ui";
 import {
   ContrastIcon,
@@ -178,6 +179,9 @@ export function AppTopbar({
       items[0]
     )?.focus();
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isAppCovered()) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         closeThemeMenuToTrigger();
@@ -384,6 +388,9 @@ export function AppTopbar({
 
     const root = scopeSheetRef.current;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isAppCovered()) {
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         closeScopeSheetWithoutPicking();

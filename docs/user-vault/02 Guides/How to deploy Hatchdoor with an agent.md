@@ -29,7 +29,7 @@ Follow these whatever the user asks during the install:
 - **Never put Hatchdoor on the internet.** Do not open router ports, set up port forwarding, start a tunnel or edit a reverse proxy. If the user asks for access from outside the home, install on this computer or the home network anyway and point them to [[Install Hatchdoor with Docker Compose#Optional: expose Hatchdoor to your LAN]], which explains why and what to use instead.
 - **Never answer the model licence for the user.** Accepting Google's Gemma terms is their decision.
 - **Never install system software without a yes.** That includes Docker.
-- **Write secrets only where this page says:** the user's password and your own sign-in in the two temporary files of step 5, which step 7 deletes, and the MCP token in Hatchdoor's settings (through the API) and in your own MCP client configuration. Not in notes, `.env`, shell profiles, logs, other files or your own memory. One exception: a client that can read its token only from an environment variable cannot hold the MCP token in its configuration, so in that one case the command that creates the token prints it once and the hand-over shows it to the user once, as steps 6 and 7 describe.
+- **Write secrets only where this page says:** the user's password, the key for their sign-in codes and your own sign-in in the temporary files of step 5, which step 7 deletes, and the MCP token in Hatchdoor's settings (through the API) and in your own MCP client configuration. Not in notes, `.env`, shell profiles, logs, other files or your own memory. One exception: a client that can read its token only from an environment variable cannot hold the MCP token in its configuration, so in that one case the command that creates the token prints it once and the hand-over shows it to the user once, as steps 6 and 7 describe.
 - **Never put MCP settings in `.env`.** A setting in `.env` is pinned: it can no longer be changed in Settings, so the user could not allow writes later. Set them through the HTTP API as shown.
 - **Never turn on the usage report without a yes.** Turn the usage report on only if the user answered yes to question 7, and only through the settings API. If the user answered no, or did not answer that question, do not touch the setting. Never write `HATCHDOOR_USAGE_REPORT_ENABLED` to `.env`: the user could then no longer switch it off in Settings.
 - **Never use demo mode** (`HATCHDOOR_DEMO_MODE`). It is for public read-only showcases and refuses to run with MCP.
@@ -75,7 +75,7 @@ Ask all of these in one message, so the user can answer in one go. Show the defa
 
    Only a yes to this question counts as a yes.
 
-8. **Which sign-in name do you want?** It is the name they type in the browser, and other people they add later will see it. The default is their first name, or the name of their user on this computer. No spaces. Tell them you will make a password for it and show it at the end, and do not ask them to type one here.
+8. **Which sign-in name do you want?** It is the name they type in the browser, and other people they add later will see it. The default is their first name, or the name of their user on this computer. No spaces. Tell them you will make a password for it and show it at the end, and do not ask them to type one here. Tell them too that every sign-in asks for a six-digit code from an authenticator app on their phone, such as Aegis, 2FAS, Google Authenticator or the iPhone's Passwords app: they need one of those by the end, and you will give them the key to put in it.
 
 On Linux, if `sudo` asks for a password on this computer, add one sentence to the questions message: you cannot type their password, so part-way through you will give them one line to run in a terminal of their own.
 
@@ -237,15 +237,16 @@ In both cases, first leave out `127.0.0.1` and every address that belongs to Doc
 
 ## 5. Set it up through the API
 
-Point `HD` at Hatchdoor and name the two temporary files, both on the computer you run commands on:
+Point `HD` at Hatchdoor and name the three temporary files, all on the computer you run commands on:
 
 ```bash
 HD=http://127.0.0.1:42824
 PASSWORD_FILE=~/.hatchdoor-first-password
+KEY_FILE=~/.hatchdoor-first-key
 JAR=~/.hatchdoor-agent-sign-in
 ```
 
-For another computer, use its home-network address (see [[#Finding the home-network address]]), for example `HD=http://192.168.1.20:42824`. If your variables do not last between commands, start each command of this step with these three lines.
+For another computer, use its home-network address (see [[#Finding the home-network address]]), for example `HD=http://192.168.1.20:42824`. If your variables do not last between commands, start each command of this step with these four lines.
 
 Wait until Hatchdoor answers:
 
@@ -253,16 +254,27 @@ Wait until Hatchdoor answers:
 until curl -sf "$HD/health" >/dev/null; do sleep 2; done
 ```
 
-**Finish the setup.** A fresh Hatchdoor belongs to whoever opens its one-time setup link first. Have it print a link, make a password, and set it up with the sign-in name from question 8, all without printing the link or the password. `SIGN_IN_NAME` below is a placeholder:
+**Finish the setup.** A fresh Hatchdoor belongs to whoever opens its one-time setup link first. Every sign-in also needs a six-digit code, which an authenticator app works out from a key and the time. Have Hatchdoor print a link, make a password and a key, and set it up with the sign-in name from question 8, all without printing any of them. `six_digits` works out the code the app will show, so that you can finish the setup before the user has added the key to their phone. `SIGN_IN_NAME` below is a placeholder:
 
 ```bash
 SIGN_IN_NAME='alex'
 umask 077
 [ -s "$PASSWORD_FILE" ] || openssl rand -hex 12 > "$PASSWORD_FILE"
+[ -s "$KEY_FILE" ] || openssl rand -base64 200 | LC_ALL=C tr -dc 'A-Z2-7' | cut -c 1-32 > "$KEY_FILE"
+six_digits() {
+  key=$(awk -v abc=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567 '{ for (i = 1; i < 32; i += 4) {
+    v = 0; for (j = 0; j < 4; j++) v = v * 32 + index(abc, substr($0, i + j, 1)) - 1
+    printf "%05x", v } }' "$KEY_FILE")
+  mac=$(printf %b "$(printf '%016x' $(($(date +%s) / 30)) | sed 's/../\\x&/g')" |
+    openssl dgst -sha1 -mac HMAC -macopt "hexkey:$key" | sed 's/.* //')
+  at=$((0x$(printf %s "$mac" | cut -c 40) * 2 + 1))
+  printf '%06d' $(((0x$(printf %s "$mac" | cut -c "$at-$((at + 7))") & 0x7fffffff) % 1000000))
+}
 LINK=$(MSYS_NO_PATHCONV=1 docker exec hatchdoor /app/hatchdoor --setup-link) &&
 curl -sS --fail-with-body -c "$JAR" -X POST "$HD/api/v1/setup" \
   -H "Content-Type: application/json" \
-  -d '{"code": "'"${LINK##*\#}"'", "sign_in_name": "'"$SIGN_IN_NAME"'", "password": "'"$(cat "$PASSWORD_FILE")"'"}'
+  -d '{"code": "'"${LINK##*\#}"'", "sign_in_name": "'"$SIGN_IN_NAME"'", "password": "'"$(cat "$PASSWORD_FILE")"'",
+       "authenticator_key": "'"$(cat "$KEY_FILE")"'", "authenticator_code": "'"$(six_digits)"'"}'
 ```
 
 `MSYS_NO_PATHCONV=1` keeps Git Bash on Windows from rewriting the path, and does nothing elsewhere.
@@ -274,13 +286,15 @@ If you cannot run `docker` yourself, because `sudo` asks for a password, take th
 The answer is `{"state":"signed_in", ...}`, and `$JAR` now holds your sign-in, which every command below sends with `-b "$JAR"`. It ends after a day without use. Anything else:
 
 - **An error with a `field`.** That value has to change: a sign-in name takes no spaces and none of `"`, `,` and `:`. Run the block again after the change.
+- **`wrong_authenticator_code`.** Each code works once and lasts about 30 seconds, so wait 30 seconds and run the block again. If it is refused again, the clock of this computer or of the one running Hatchdoor is wrong: `date -u` on both shows which. Have the user set it right.
 - **An error from `docker` or `ssh`.** No link was made and nothing was sent. Fix what it says, such as a missing `sudo`, and run the block again.
-- **"This Hatchdoor is already set up", or `setup_link_dead`.** Either your own setup went through and its answer got lost, or this Hatchdoor is somebody else's. Sign in with the password you made to find out:
+- **"This Hatchdoor is already set up", or `setup_link_dead`.** Either your own setup went through and its answer got lost, or this Hatchdoor is somebody else's. Sign in with the password and the key you made to find out. This needs `six_digits` from the block above:
 
   ```bash
   curl -sS --fail-with-body -c "$JAR" -X POST "$HD/api/v1/sign-in" \
     -H "Content-Type: application/json" \
-    -d '{"sign_in_name": "'"$SIGN_IN_NAME"'", "password": "'"$(cat "$PASSWORD_FILE")"'"}'
+    -d '{"sign_in_name": "'"$SIGN_IN_NAME"'", "password": "'"$(cat "$PASSWORD_FILE")"'",
+         "authenticator_code": "'"$(six_digits)"'"}'
   ```
 
   `{"state":"signed_in", ...}` means it was yours: go on. If it is refused, stop and ask the user, because this Hatchdoor is already somebody's. The one exception is a copy from `admin-steps.sh` that is more than 24 hours old: `curl -s "$HD/api/v1/session"` then says `not_set_up`, and the user runs the script again.
@@ -432,12 +446,12 @@ In the hand-over, replace the MCP token line under "Where your secrets live" wit
 
 ## 7. Hand over
 
-End with one message that contains exactly this, filled in. It is the only place a password or a token is ever shown to the user, and this message is that place. Read the password with `cat "$PASSWORD_FILE"` and put it on the `Password:` line. Do not send the user to the file for it. In the same command, end your own sign-in and delete both temporary files:
+End with one message that contains exactly this, filled in. It is the only place a password or a token is ever shown to the user, and this message is that place. Read the password with `cat "$PASSWORD_FILE"` and the key with `cat "$KEY_FILE"`, and put them on the `Password:` and `Key:` lines. Do not send the user to the files for them. In the same command, end your own sign-in and delete the temporary files:
 
 ```bash
 curl -s -b "$JAR" -X POST "$HD/api/v1/sign-out"
-cat "$PASSWORD_FILE"
-rm -f "$PASSWORD_FILE" "$JAR"
+cat "$PASSWORD_FILE" "$KEY_FILE"
+rm -f "$PASSWORD_FILE" "$KEY_FILE" "$JAR"
 ```
 
 ```text
@@ -446,12 +460,20 @@ Hatchdoor is installed and running.
 Open it at:  <web address: http://localhost:42824, or http://<home-network address>:42824>
 Sign-in name: <the sign-in name>
 Password:     <the password>
-  Save it in your password manager now. Neither I nor Hatchdoor can show it again,
-  and this version cannot reset a forgotten one.
+  Save it in your password manager now.
+Key:          <the key>
+  Add it to an authenticator app on your phone now: add an account there, choose to
+  type a setup key, name it Hatchdoor and paste the key. Leave the other choices as
+  they are (based on time, six digits). The app then shows the six-digit code that
+  Hatchdoor asks for after your password, at every sign-in.
+Neither I nor Hatchdoor can show these two again, and this version cannot reset them.
+Sign in once while this message is still open, to check that both work. Then delete the
+message if you can: whoever reads it can sign in as you.
 
 Where your secrets live:
-- Hatchdoor keeps only a scrambled form of your password, in <deployment folder>/data/state
-  on <computer>. Back that folder up: without it nobody can sign in.
+- Hatchdoor keeps a scrambled form of your password, and the key for your codes as it
+  is, in <deployment folder>/data/state on <computer>. Back that folder up, because
+  without it nobody can sign in, and let nobody else read it.
 - The MCP token, the separate password I use, is in Hatchdoor's own settings
   (Settings > Agent access (MCP)) and in my MCP configuration.
 

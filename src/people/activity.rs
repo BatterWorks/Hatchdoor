@@ -32,6 +32,8 @@ pub enum Action {
     /// The first admin was made, and signed in by it.
     SetupFinished,
     SignedIn,
+    /// Someone who had no authenticator app on file added one.
+    AuthenticatorAdded,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,12 +51,18 @@ impl From<&PersonRef> for EntryPerson {
     }
 }
 
-/// Add `entry` to the record in `state_dir`.
-pub fn append(state_dir: &Path, entry: &Entry) -> Result<(), String> {
+/// Add `entries`, all from one change, to the record in `state_dir`.
+pub fn append(state_dir: &Path, entries: &[Entry]) -> Result<(), String> {
+    if entries.is_empty() {
+        return Ok(());
+    }
     let path = state_dir.join(ACTIVITY_FILE);
-    let mut line = serde_json::to_vec(entry)
-        .map_err(|error| format!("could not encode an activity record entry: {error}"))?;
-    line.push(b'\n');
+    let mut lines = Vec::new();
+    for entry in entries {
+        serde_json::to_writer(&mut lines, entry)
+            .map_err(|error| format!("could not encode an activity record entry: {error}"))?;
+        lines.push(b'\n');
+    }
     (|| {
         let mut options = std::fs::OpenOptions::new();
         options.read(true).append(true).create(true);
@@ -68,10 +76,10 @@ pub fn append(state_dir: &Path, entry: &Entry) -> Result<(), String> {
             let mut last = [0];
             file.read_exact(&mut last)?;
             if last != *b"\n" {
-                line.insert(0, b'\n');
+                lines.insert(0, b'\n');
             }
         }
-        file.write_all(&line)?;
+        file.write_all(&lines)?;
         file.sync_data()
     })()
     .map_err(|error: std::io::Error| {
@@ -87,6 +95,7 @@ pub fn log(entry: &Entry) {
     let what = match entry.action {
         Action::SetupFinished => "setup finished",
         Action::SignedIn => "signed in",
+        Action::AuthenticatorAdded => "added an authenticator app",
     };
     tracing::info!(
         person = %entry.actor.sign_in_name,

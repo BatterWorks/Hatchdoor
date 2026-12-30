@@ -59,20 +59,25 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 | --- | --- | --- |
 | GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"sign_in_name": "alex", "admin": true}}`. |
 | POST | `/api/v1/setup/check` | Whether a setup link still works, without using it up. Body: `{"code"}`, the part of the link after `#`. `204`, or `410 setup_link_dead`. |
-| POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. |
-| POST | `/api/v1/sign-in` | Sign in. Body: `{"sign_in_name", "password", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. |
+| POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. |
+| POST | `/api/v1/sign-in` | Sign in. Body: `{"sign_in_name", "password", "authenticator_code", "keep_signed_in"?}`, with `authenticator_key` as well for a person who has no code yet. Sets the cookie and answers like `/api/v1/session`. |
 | POST | `/api/v1/sign-out` | End this sign-in, on the server too. `204`, also for a caller who was not signed in. |
 
-`keep_signed_in` is `false` unless sent. A sign-in lasts 30 days at most; one that is not kept also ends after a day without use.
+`authenticator_code` is the six digits an authenticator app shows: a time-based code (TOTP, RFC 6238) with SHA-1, six digits and steps of 30 seconds. Hatchdoor takes the code of the current step and of the one before and after it, and each code once. `authenticator_key` is the key that app holds, 32 letters and digits in base32 (`A` to `Z` and `2` to `7`). A script can make one itself, or use the one a refusal brings. It is kept once a code made with it was right, and only for a person who has none.
 
-A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error`:
+`keep_signed_in` is `false` unless sent. A sign-in lasts 30 days at most; one that is not kept also ends after a day without use. Opening the event stream, or a request with the header `X-Hatchdoor-Unattended`, which the web app sends from a page nobody has touched for ten minutes, does not count as use.
+
+A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error`. `authenticator_setup_needed` also brings `authenticator`: `{"key", "address", "scan"}`, a new key, the `otpauth://` address that hands it to an app, and the square code to scan as rows of `0` and `1`. Hatchdoor keeps nothing of it until the key comes back with a code.
 
 | Status | `code` | When |
 | --- | --- | --- |
 | `401` | `wrong_name_or_password` | The name and the password don't go together. One answer for an unknown name, a wrong password and a removed person. |
+| `401` | `authenticator_code_needed` | The password was right, and the code is missing. |
+| `401` | `authenticator_setup_needed` | The name and the password will do, and the person has no code yet: send `authenticator_key` and `authenticator_code` with them. |
+| `401` | `wrong_authenticator_code` | The code was wrong, is no longer valid or was used before. `error` says which. |
 | `409` | `not_set_up` | Nobody has set this Hatchdoor up, so nobody can sign in. |
 | `410` | `setup_link_dead` | The setup link was used, is older than 24 hours, was replaced by a newer one, or somebody has finished the setup. |
-| `422` | `unusable` | The chosen name or password will not do. `field` is `sign_in_name` or `password`, and `error` says why. A password has at least 8 characters. |
+| `422` | `unusable` | The chosen name, password or key will not do. `field` is `sign_in_name`, `password` or `authenticator_key`, and `error` says why. A password has at least 8 characters and is not one of the most common ones. |
 | `503` | `people_files_damaged` | The files that say who can sign in cannot be read. The log says which. |
 | `400`, `413`, `415`, `422` | `invalid_request` | The body is not the JSON this route reads, or is larger than 16 KiB. |
 | `500` | `internal_error` | The state folder did not take the change, so nothing happened. The log says why. |

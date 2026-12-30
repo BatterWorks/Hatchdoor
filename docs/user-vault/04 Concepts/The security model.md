@@ -4,7 +4,7 @@ tags: [type/explanation, topic/security]
 
 # The security model
 
-People sign in with a name and a password, agents use the MCP password, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent only the MCP password, keep agent writes off until you need them, and never put Hatchdoor directly on the internet.
+People sign in with a name, a password and a code from their phone, agents use the MCP password, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent only the MCP password, keep agent writes off until you need them, and never put Hatchdoor directly on the internet.
 
 The rest of this page is the detail. Hatchdoor has three separate kinds of secret. Each protects a different boundary, and none stands in for another.
 
@@ -12,7 +12,7 @@ The rest of this page is the detail. Hatchdoor has three separate kinds of secre
 
 | Secret | Protects | Where it is set |
 | --- | --- | --- |
-| **Your password** | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install |
+| **Your password**, with the code from your phone | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install |
 | **MCP bearer token** | Agent access via `/mcp`, further split into read and write | `HATCHDOOR_MCP_BEARER_TOKEN`, or **Settings** |
 | **Git HTTPS credentials** | Hatchdoor's own outbound connection to a Git remote | Per-Vault, entered in Settings or via `create_vault`/`edit_vault` |
 
@@ -24,25 +24,37 @@ Every request to the web app and the HTTP API needs a sign-in: Settings, model s
 
 ### The first admin
 
-A fresh install has nobody on file, so nobody can sign in. At its start Hatchdoor writes a one-time **setup link** to `setup-link.txt` in its state folder, readable only by the user Hatchdoor runs as. The log names that file and never shows the link. Whoever opens the link chooses a sign-in name and a password and becomes the first admin. Being able to read that file is the proof that they run the server.
+A fresh install has nobody on file, so nobody can sign in. At its start Hatchdoor writes a one-time **setup link** to `setup-link.txt` in its state folder, readable only by the user Hatchdoor runs as. The log names that file and never shows the link. Whoever opens the link chooses a sign-in name and a password, adds a code from their phone and becomes the first admin. Being able to read that file is the proof that they run the server.
 
 A link works once, for 24 hours, and only the newest one works. `hatchdoor --setup-link`, run on the server, prints a fresh one and keeps it in `setup-link-fresh.txt` beside the first file. Once somebody is on file, no setup link works and the command refuses to make one. Anyone who opens Hatchdoor without the link before that sees a page that says it isn't set up yet, and can read the manual.
 
+### The code from your phone
+
+A password can be guessed, reused or read over a shoulder, so it opens nothing by itself. Every sign-in also asks for six digits from an authenticator app, and there is no way to skip that on a device you trust. The app and Hatchdoor share a key, and both work out the same six digits from it and the time. The digits change every 30 seconds. Hatchdoor takes each code once, so one that somebody saw you type is already spent.
+
+Setup ends with adding that key to your app. Somebody who has no code yet adds one at their next sign-in, before anything else opens.
+
+### Passwords
+
+A password has at least 8 characters, and would need 15 for a person who has no code. Length is what makes one hard to guess, so Hatchdoor asks for no mix of letters, digits and signs, and never makes you change it after a while. It refuses the passwords people use most, from a list built into Hatchdoor. Any character counts, spaces too, long passwords are fine, and a password manager can fill the field in.
+
 ### What a sign-in is
 
-After a correct name and password the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log.
+After a correct name, password and code the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log.
 
-A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in**, and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. It survives a restart of the server.
+A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in**, and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back.
 
 A wrong name, a wrong password and the name of somebody who was removed all get the same answer, and it takes about as long to give, so the sign-in page does not tell a stranger which names exist.
 
 ### What is on disk
 
-The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code. The setup link is the one thing kept readable, because you have to read it there, and it is deleted when the setup is finished.
+The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code.
+
+Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
 If one of those files is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
 
-`activity.jsonl` in the same folder is the **activity record**. It gets one line when the setup is finished and one for each successful sign-in, with the time, the person, the address and the browser. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
+`activity.jsonl` in the same folder is the **activity record**. It gets one line when the setup is finished, one for each successful sign-in and one when somebody adds an authenticator app at a sign-in, with the time, the person, the address and the browser. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
 
 ### Changes sent from another website
 

@@ -12,6 +12,7 @@ Hatchdoor runs on your machine and keeps your notes as ordinary Markdown files. 
 
 - [ ] A computer that can run Docker, with Docker Compose. On Windows and macOS that means [Docker Desktop](https://www.docker.com/products/docker-desktop/).
 - [ ] A folder of Markdown notes, or an empty folder if you are starting from nothing.
+- [ ] An authenticator app on your phone, such as Aegis, 2FAS or Google Authenticator. On an iPhone, the Passwords app works too. Signing in asks for the code it shows.
 - [ ] An AI agent that supports MCP, such as Claude Code, Codex, OpenClaw or Hermes.
 
 > [!note]
@@ -22,7 +23,7 @@ Hatchdoor runs on your machine and keeps your notes as ordinary Markdown files. 
 
 ## The path
 
-1. [[Install Hatchdoor with Docker Compose]]. You start Hatchdoor, choose a sign-in name and a password, and pick a search model.
+1. [[Install Hatchdoor with Docker Compose]]. You start Hatchdoor, choose a sign-in name and a password, add a code from your phone, and pick a search model.
 2. [[Connect your first Vault]]. You pick the folder that holds your notes.
 3. [[Connect your agent]]. You give your agent a read-only connection.
 4. [[Search and change notes with your agent]]. You ask it to find a note, then allow one small change.

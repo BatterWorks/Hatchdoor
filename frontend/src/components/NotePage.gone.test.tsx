@@ -14,7 +14,13 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NOTE_PROPERTIES_COLLAPSED_KEY } from "../app/constants";
+import { noteSignedInAgain } from "../api/api";
 import { LeaveGuardProvider } from "../app/LeaveGuard";
+import {
+  heldEdit,
+  resetAppReloadHolds,
+  whenAppReloadReleased,
+} from "../lib/reloadGuard";
 import {
   listHeldDrafts,
   loadNoteDraft,
@@ -38,6 +44,8 @@ function serve() {
     slug: "plan" as string | null,
     away: false,
     lookupFails: false,
+    /** Every request is refused for want of a sign-in. */
+    signedOut: false,
     /** Awaited before a write is answered. */
     beforeWrite: undefined as Promise<void> | undefined,
     /** Another note answers at the address, as a namesake does. */
@@ -52,6 +60,12 @@ function serve() {
     const url = String(input);
     if (server.away) {
       throw new TypeError("Failed to fetch");
+    }
+    if (server.signedOut) {
+      return new Response("{}", {
+        status: 401,
+        headers: { "X-Hatchdoor-Auth": "required" },
+      });
     }
     if (url.includes("/resolve-batch")) {
       const { note_link_targets = [] } = JSON.parse(String(init?.body));
@@ -195,9 +209,61 @@ const settle = () => act(() => new Promise((r) => setTimeout(r, 30)));
 
 afterEach(() => {
   cleanup();
+  resetAppReloadHolds();
   vi.useRealTimers();
   vi.restoreAllMocks();
   window.localStorage.clear();
+});
+
+describe("typing in a note once the sign-in has ended (#1035)", () => {
+  it("holds the text for its writer and saves it when they are back", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "lotte");
+    const server = serve();
+    open();
+    await editor();
+    server.signedOut = true;
+    await type("Typed after.\n");
+    await waitFor(() =>
+      expect(loadNoteDraft("v", PATH)?.content).toBe("Typed after.\n"),
+    );
+    expect(heldEdit()).toEqual({
+      note: "Plan",
+      person: "lotte",
+      savesItself: true,
+    });
+    expect(server.content).toBe("As it was.\n");
+
+    server.signedOut = false;
+    act(() => noteSignedInAgain());
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    await waitFor(() => expect(heldEdit()).toBeNull());
+    expect(loadNoteDraft("v", PATH)).toBeNull();
+  });
+});
+
+describe("a waiting reload (#330, #1035)", () => {
+  it("does not run when Source is opened over unsaved text", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "lotte");
+    const server = serve();
+    open();
+    await editor();
+    server.away = true;
+    await type("Typed after.\n");
+    await screen.findByText(AWAY);
+    const reload = vi.fn();
+    whenAppReloadReleased(reload);
+    // Somebody else has signed in meanwhile, from another tab.
+    window.localStorage.setItem("hatchdoor.signedInAs", "bram");
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    await waitFor(() =>
+      expect(heldEdit()).toEqual({
+        note: "Plan",
+        person: "lotte",
+        savesItself: false,
+      }),
+    );
+    expect(reload).not.toHaveBeenCalled();
+  });
 });
 
 describe("typing in a note that was deleted (#974)", () => {

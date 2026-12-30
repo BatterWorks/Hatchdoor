@@ -119,9 +119,21 @@ fn cookies_named<'a>(name: &str, headers: &'a HeaderMap) -> Vec<&'a str> {
         .collect()
 }
 
+/// The web app puts this header on what it asks by itself while nobody has
+/// touched the page for a while.
+const UNATTENDED_HEADER: &str = "x-hatchdoor-unattended";
+
 /// Who a request's sign-in belongs to, if it carries one that stands.
+///
+/// A page left open goes on asking whenever a Vault changes, and opens its
+/// event stream again by itself. Neither is a use, or a forgotten tab would
+/// keep a sign-in going that ends after a day without one.
 pub(crate) fn actor_of(people: &PeopleAccess, headers: &HeaderMap) -> Option<Actor> {
-    people.actor(&presented_sign_ins(people, headers))
+    let event_stream = headers
+        .get(header::ACCEPT)
+        .is_some_and(|accept| accept.as_bytes() == b"text/event-stream");
+    let in_use = !event_stream && !headers.contains_key(UNATTENDED_HEADER);
+    people.actor(&presented_sign_ins(people, headers), in_use)
 }
 
 /// The `Set-Cookie` that signs a browser in. The page's scripts cannot read

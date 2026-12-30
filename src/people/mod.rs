@@ -13,8 +13,10 @@
 
 mod activity;
 mod actor;
+mod authenticator;
 mod files;
 mod fingerprint;
+mod password_rules;
 mod setup_link;
 mod sign_in_name;
 
@@ -30,6 +32,7 @@ pub use actor::{Actor, PersonRef};
 use crate::clock::Clock;
 use crate::instance_state::InstanceStateStore;
 use activity::{Action, Entry};
+use authenticator::{Authenticator, Key, WrongCode};
 use files::{Loaded, Person, Records, SignIn, WayIn, read_time, written_time};
 
 /// How long a sign-in lasts at most, however much it is used (ADR-58
@@ -45,6 +48,9 @@ const SAVE_USES_EVERY: Duration = Duration::from_secs(10 * 60);
 /// Checking a password takes 19 MiB and a processor for a moment, and anyone
 /// can ask for it. This many at a time; the others wait.
 const PASSWORD_CHECKS_AT_ONCE: usize = 4;
+
+/// The way in of a sign-in made with a password.
+const PASSWORD: &str = "password";
 
 /// The longest device description kept, in characters. Browsers send about
 /// 120.
@@ -73,12 +79,46 @@ pub struct Caller {
     pub user_agent: Option<String>,
 }
 
-/// The name and password someone picks or signs in with, and whether they
-/// asked to stay signed in.
+/// What someone picks or signs in with, and whether they asked to stay signed
+/// in.
 pub struct Credentials {
     pub sign_in_name: String,
     pub password: String,
+    /// The six digits their authenticator app shows.
+    pub authenticator_code: Option<String>,
+    /// The key they gave that app, from someone who has none on file.
+    pub authenticator_key: Option<String>,
     pub keep: bool,
+}
+
+/// A key someone can add to their authenticator app. Nothing keeps it: it goes
+/// on file once they send it back with the code their app then shows.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NewAuthenticator {
+    /// To type or paste in the app.
+    pub key: Key,
+    /// The `otpauth://` address that opens the app with the key in it.
+    pub address: String,
+    /// That address as a code to scan, one string of `0` and `1` per row.
+    pub scan: Vec<String>,
+}
+
+/// The address and the code to scan hold the key too, so none of it is shown.
+impl std::fmt::Debug for NewAuthenticator {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NewAuthenticator(hidden)")
+    }
+}
+
+impl NewAuthenticator {
+    fn for_person(sign_in_name: &str) -> Result<Self, Refused> {
+        let key = Key::fresh().map_err(Refused::Failed)?;
+        Ok(Self {
+            address: key.address(sign_in_name),
+            scan: key.scan(sign_in_name).map_err(Refused::Failed)?,
+            key,
+        })
+    }
 }
 
 /// A sign-in just made. The code is what the cookie carries, and exists
@@ -104,6 +144,12 @@ pub enum Refused {
     /// A wrong name, a wrong password or a removed person: one answer for all
     /// three.
     WrongNameOrPassword,
+    /// The password is right, and the code of the person's app is missing.
+    CodeNeeded,
+    /// The password will do, and the person has no authenticator app on file.
+    AuthenticatorNeeded(Box<NewAuthenticator>),
+    /// The password is right, and the code is not.
+    WrongCode(WrongCode),
     /// Nobody has set the instance up.
     NotSetUp,
     /// The setup link was used, has ended or never was one.
@@ -323,12 +369,11 @@ impl PeopleAccess {
                 field: "sign_in_name",
                 message: error.message(),
             })?;
-        if fingerprint::password_length(&chosen.password) < fingerprint::MIN_PASSWORD_CHARS {
-            return Err(Refused::Unusable {
-                field: "password",
-                message: "Use at least 8 characters.",
-            });
-        }
+        password_rules::check(&chosen.password, true).map_err(|message| Refused::Unusable {
+            field: "password",
+            message,
+        })?;
+        let authenticator = self.new_authenticator(&chosen, &sign_in_name)?;
         let password = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
         let person = Person {
             id: new_id()?,
@@ -339,27 +384,41 @@ impl PeopleAccess {
             ways_in: vec![WayIn::Password {
                 fingerprint: password,
             }],
+            authenticator: Some(authenticator),
         };
-        let signed_in = self.sign_in_person(
-            &person,
-            chosen.keep,
-            caller,
-            Action::SetupFinished,
-            |records| {
-                // Asked again now that nobody else can change the answer: two
-                // people can have finished the same link's page at once.
-                self.setup_code_is_good(records.standing(), code)?;
-                records.people.push(person.clone());
-                Ok(())
-            },
-        )?;
+        let signed_in = self.sign_in_person(&person, chosen.keep, caller, |records| {
+            // Asked again now that nobody else can change the answer: two
+            // people can have finished the same link's page at once.
+            self.setup_code_is_good(records.standing(), code)?;
+            records.people.push(person.clone());
+            Ok(vec![Action::SetupFinished])
+        })?;
         if let Some(state_dir) = &self.inner.state_dir {
             setup_link::end_all(state_dir);
         }
         Ok(signed_in)
     }
 
-    /// Sign someone in with their name and password.
+    /// The app of someone who has none on file, once a code proves that it
+    /// holds the key they sent. Without the two, a fresh key for them to add.
+    fn new_authenticator(
+        &self,
+        given: &Credentials,
+        sign_in_name: &str,
+    ) -> Result<Authenticator, Refused> {
+        let (Some(key), Some(code)) = (&given.authenticator_key, &given.authenticator_code) else {
+            let offered = NewAuthenticator::for_person(sign_in_name)?;
+            return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
+        };
+        let key = Key::read(key).ok_or(Refused::Unusable {
+            field: "authenticator_key",
+            message: "An authenticator key is 26 or more letters and digits, as Hatchdoor gives it.",
+        })?;
+        Authenticator::proved(key, code, self.inner.clock.now()).map_err(Refused::WrongCode)
+    }
+
+    /// Sign someone in with their name, their password and a code. Someone
+    /// with no authenticator app on file adds one with it.
     pub async fn sign_in(&self, given: Credentials, caller: Caller) -> Result<NewSignIn, Refused> {
         self.with_a_password_turn(move |people| people.check_and_sign_in(&given, &caller))
             .await
@@ -389,27 +448,41 @@ impl PeopleAccess {
             return Err(Refused::WrongNameOrPassword);
         }
         let person = person.ok_or(Refused::WrongNameOrPassword)?;
-        self.sign_in_person(&person, given.keep, caller, Action::SignedIn, |records| {
+        self.sign_in_person(&person, given.keep, caller, |records| {
             // The person can have changed while the password was checked.
-            if find(records).as_ref() == Some(&person) {
-                Ok(())
+            let here = records
+                .people
+                .iter_mut()
+                .find(|here| here.id == person.id && here.is_here())
+                .filter(|here| {
+                    here.sign_in_name == person.sign_in_name
+                        && here.admin == person.admin
+                        && here.ways_in == person.ways_in
+                })
+                .ok_or(Refused::WrongNameOrPassword)?;
+            // Asked here, where codes come one after the other, so that two
+            // requests cannot use the same one.
+            if let Some(app) = &mut here.authenticator {
+                let code = given.authenticator_code.as_deref();
+                app.take(code.ok_or(Refused::CodeNeeded)?, self.inner.clock.now())
+                    .map_err(Refused::WrongCode)?;
+                Ok(vec![Action::SignedIn])
             } else {
-                Err(Refused::WrongNameOrPassword)
+                here.authenticator = Some(self.new_authenticator(given, &here.sign_in_name)?);
+                Ok(vec![Action::AuthenticatorAdded, Action::SignedIn])
             }
         })
     }
 
-    /// Give `person` a sign-in, together with `also`, in one change with one
-    /// entry. Nothing happens when `also` refuses.
+    /// Give `person` a sign-in, together with `also`, in one change. `also`
+    /// says what goes in the activity record. Nothing happens when it refuses.
     fn sign_in_person(
         &self,
         person: &Person,
         keep: bool,
         caller: &Caller,
-        action: Action,
-        also: impl FnOnce(&mut Records) -> Result<(), Refused>,
+        also: impl FnOnce(&mut Records) -> Result<Vec<Action>, Refused>,
     ) -> Result<NewSignIn, Refused> {
-        const WAY_IN: &str = "password";
         let code = fingerprint::new_code().map_err(Refused::Failed)?;
         let now = self.inner.clock.now();
         let address = caller
@@ -420,27 +493,30 @@ impl PeopleAccess {
             .as_deref()
             .and_then(|raw| crate::instance_state::clean_line(raw, DEVICE_MAX_CHARS));
         let actor = Actor::person_signed_in(person_ref(person));
-        let entry = Entry {
-            at: written_time(now),
-            action,
-            actor: actor.person().into(),
-            way_in: WAY_IN,
-            address: address.clone(),
-            device: device.clone(),
-        };
-        self.change(Some(entry), Unsaved::Undone, |records| {
-            also(records)?;
+        self.change(Unsaved::Undone, |records| {
+            let entries = also(records)?
+                .into_iter()
+                .map(|action| Entry {
+                    at: written_time(now),
+                    action,
+                    actor: actor.person().into(),
+                    way_in: PASSWORD,
+                    address: address.clone(),
+                    device: device.clone(),
+                })
+                .collect();
             records.sign_ins.push(SignIn {
                 fingerprint: fingerprint::of_code(&code),
                 person_id: person.id.clone(),
                 keep,
                 made_at: written_time(now),
                 last_used_at: written_time(now),
-                way_in: WAY_IN.to_string(),
+                way_in: PASSWORD.to_string(),
+                second_step: true,
                 address,
                 device,
             });
-            Ok(())
+            Ok(entries)
         })?;
         Ok(NewSignIn { code, keep, actor })
     }
@@ -455,15 +531,18 @@ impl PeopleAccess {
         Some(first.id.chars().take(8).collect())
     }
 
-    /// Who the first of these codes that still is a sign-in belongs to. Counts
-    /// as a use of it.
-    pub fn actor(&self, codes: &[&str]) -> Option<Actor> {
+    /// Who the first of these codes that still is a sign-in belongs to.
+    /// `in_use` says that the person is there, which keeps it going.
+    pub fn actor(&self, codes: &[&str], in_use: bool) -> Option<Actor> {
         let now = self.inner.clock.now();
         let mut on_file = self.on_file();
         let (sign_in, person) = codes
             .iter()
             .find_map(|code| on_file.records.as_ref()?.standing_sign_in(code, now))?;
         let actor = Actor::person_signed_in(person_ref(person));
+        if !in_use {
+            return Some(actor);
+        }
         let records = on_file.records.as_mut()?;
         records.sign_ins[sign_in].last_used_at = written_time(now);
         let due = now
@@ -535,9 +614,9 @@ impl PeopleAccess {
         }
         // A person ending their own sign-in is not on ADR-62's list, so it
         // has no entry.
-        let saved = self.change(None, Unsaved::Kept, |records| {
+        let saved = self.change(Unsaved::Kept, |records| {
             records.sign_ins.retain(stays);
-            Ok(())
+            Ok(Vec::new())
         });
         if let Err(Refused::Failed(error)) = saved {
             tracing::error!(
@@ -554,21 +633,21 @@ impl PeopleAccess {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Make `change`, on disk first, with its activity record entry. When it
-    /// refuses, none of it happened. When any part of it cannot be written,
-    /// that is the answer, and `unsaved` says what becomes of it. Waits for the disk, so it runs off the async threads.
+    /// Make `change`, on disk first, with the activity record entries it
+    /// gives. When it refuses, none of it happened. When any part of it cannot
+    /// be written, that is the answer, and `unsaved` says what becomes of it.
+    /// Waits for the disk, so it runs off the async threads.
     fn change(
         &self,
-        entry: Option<Entry>,
         unsaved: Unsaved,
-        change: impl FnOnce(&mut Records) -> Result<(), Refused>,
+        change: impl FnOnce(&mut Records) -> Result<Vec<Entry>, Refused>,
     ) -> Result<(), Refused> {
         let _changing = self.changing();
         let before = self.on_file().records.clone().ok_or(Refused::Damaged)?;
         let now = self.inner.clock.now();
         let mut after = before.clone();
         after.sign_ins.retain(|sign_in| !has_ended(sign_in, now));
-        change(&mut after)?;
+        let entries = change(&mut after)?;
         let mut answer = Ok(());
         if let Some(state_dir) = &self.inner.state_dir {
             let written = (|| {
@@ -576,10 +655,7 @@ impl PeopleAccess {
                     files::write_people(state_dir, &after.people)?;
                 }
                 files::write_sign_ins(state_dir, &after.sign_ins)?;
-                match &entry {
-                    Some(entry) => activity::append(state_dir, entry),
-                    None => Ok(()),
-                }
+                activity::append(state_dir, &entries)
             })();
             if let Err(error) = written {
                 let put_back = files::write_people(state_dir, &before.people)
@@ -593,9 +669,7 @@ impl PeopleAccess {
                 }
             }
         }
-        if let Some(entry) = &entry {
-            activity::log(entry);
-        }
+        entries.iter().for_each(activity::log);
         let mut on_file = self.on_file();
         // Requests went on meanwhile, and each was a use of its sign-in.
         for sign_in in on_file.records.iter().flat_map(|records| &records.sign_ins) {
@@ -635,10 +709,12 @@ impl Records {
     /// The sign-in behind `code`, by its place in the list, and whose it is.
     fn standing_sign_in(&self, code: &str, now: SystemTime) -> Option<(usize, &Person)> {
         let fingerprint = fingerprint::of_code(code);
-        let place = self
-            .sign_ins
-            .iter()
-            .position(|sign_in| sign_in.fingerprint == fingerprint && !has_ended(sign_in, now))?;
+        let place = self.sign_ins.iter().position(|sign_in| {
+            sign_in.fingerprint == fingerprint
+                // Everyone needs the second step.
+                && sign_in.second_step
+                && !has_ended(sign_in, now)
+        })?;
         let person = self
             .people
             .iter()
@@ -720,6 +796,7 @@ mod for_tests {
                 added_at: now.clone(),
                 removed_at: None,
                 ways_in: Vec::new(),
+                authenticator: None,
             };
             let sign_in = SignIn {
                 fingerprint: fingerprint::of_code("test-sign-in"),
@@ -728,7 +805,8 @@ mod for_tests {
                 // Later than any test runs, so it never ends.
                 made_at: "2999-01-01T00:00:00Z".to_string(),
                 last_used_at: now,
-                way_in: "password".to_string(),
+                way_in: PASSWORD.to_string(),
+                second_step: true,
                 address: None,
                 device: None,
             };
@@ -743,6 +821,8 @@ mod for_tests {
         }
     }
 }
+#[cfg(test)]
+pub(crate) use authenticator::code_shown;
 #[cfg(test)]
 pub(crate) use for_tests::TEST_COOKIE;
 

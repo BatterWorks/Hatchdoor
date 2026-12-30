@@ -17,13 +17,25 @@
  * persisted: the question is only ever about this page, right now.
  */
 
-const holders = new Set<string>();
+/** The edit a hold is for: the title of its note, the sign-in name of whoever
+ * began it, if known, and whether it is saved by itself or waits for Save. */
+export type HeldEdit = {
+  note: string;
+  person: string | null;
+  savesItself: boolean;
+};
+
+const holders = new Map<string, HeldEdit | null>();
 const waiting = new Set<() => void>();
 
 /** Take or release `holder`'s hold on reloading. */
-export function holdAppReload(holder: string, held: boolean): void {
+export function holdAppReload(
+  holder: string,
+  held: boolean,
+  edit: HeldEdit | null = null,
+): void {
   if (held) {
-    holders.add(holder);
+    holders.set(holder, edit);
     return;
   }
   if (!holders.delete(holder) || holders.size > 0) {
@@ -40,6 +52,12 @@ export function holdAppReload(holder: string, held: boolean): void {
 
 export function isAppReloadHeld(): boolean {
   return holders.size > 0;
+}
+
+/** The edit something is holding for, for the page that asks its writer to
+ * sign in again. */
+export function heldEdit(): HeldEdit | null {
+  return [...holders.values()].find((edit) => edit !== null) ?? null;
 }
 
 /**

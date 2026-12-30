@@ -276,8 +276,10 @@ Hatchdoor's own user only, and the log names that file. Read the link:
 sudo cat data/state/setup-link.txt
 ```
 
-Open it in your browser and choose a sign-in name and a password. That makes
-you the first admin and signs you in. The link works once, for 24 hours; this
+Open it in your browser, choose a sign-in name and a password, and scan the
+code it shows with an authenticator app on your phone. That makes you the first
+admin and signs you in; every later sign-in asks for a six-digit code from that
+app too. The link works once, for 24 hours; this
 prints a fresh one:
 
 ```bash

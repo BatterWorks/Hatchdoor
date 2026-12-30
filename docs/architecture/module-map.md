@@ -175,7 +175,8 @@ that production inventory are still checked for stale paths and duplicates.
 - `ShutdownSignal` (`AppState::shutdown`) fires once when the process starts
   shutting down. `server.rs` stops accepting on it, and every response that
   would otherwise stay open forever ends on it: the collection events stream
-  in `handlers/vaults.rs`, MCP `subscriptions/listen` in `mcp/adapter.rs`, and
+  in `handlers/vaults.rs` (which also asks every minute whether its sign-in
+  still stands, and ends when it does not, #1035), MCP `subscriptions/listen` in `mcp/adapter.rs`, and
   legacy MCP sessions through rmcp's cancellation token in `mcp/routes.rs`.
   Graceful shutdown waits for every open connection, so a new long-lived
   response must end on it too (#353).
@@ -1406,7 +1407,7 @@ followed by the full backend checks.
 ### People and access
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
-people programme extend it: codes and password rules (#1035), the "You" page
+people programme extend it: codes and password rules (#1035, built), the "You" page
 (#1036), adding people (#1037), access to Vaults (#1039), agent keys (#1042).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
@@ -1416,8 +1417,11 @@ people programme extend it: codes and password rules (#1035), the "You" page
 - `src/people/mod.rs`
 - `src/people/activity.rs`
 - `src/people/actor.rs`
+- `src/people/authenticator.rs`
+- `src/people/common_passwords.txt`
 - `src/people/files.rs`
 - `src/people/fingerprint.rs`
+- `src/people/password_rules.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
@@ -1425,7 +1429,7 @@ people programme extend it: codes and password rules (#1035), the "You" page
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
 `sign_out`), `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
-`Credentials`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` for the command on
+`Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` for the command on
 the server. On disk, in the state folder: `people.json` and `sign-ins.json`
 (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
 line, only ever added to), `setup-link.txt` and `setup-link-fresh.txt`, all mode
@@ -1436,6 +1440,21 @@ were written once.
 and nothing outside the module can build one. A door hands over what it was
 given and maps the answer; it decides nothing. Every change is made together
 with its activity record entry, which is also a log line (`Activity: ...`).
+
+Nobody gets in on a password alone (#1035). `finish_setup` and `sign_in` look
+at the name and the password first, then answer `Refused::CodeNeeded`, or
+`Refused::AuthenticatorNeeded` with a new key for someone who has none on file,
+or take the six digits. A new key is not kept anywhere until it comes back with
+a code made from it. `authenticator.rs` owns the codes (RFC 6238, SHA-1, 30
+seconds, one step either way, each code once) and the three forms of a key;
+`password_rules.rs` owns what a new password needs, for every place one is
+chosen, with the list in `common_passwords.txt` (`THIRD_PARTY_NOTICES.md` says
+where it comes from). A sign-in made without the second step (`second_step` in
+`sign-ins.json`) does not stand. `actor` takes whether the person is there:
+`auth::actor_of` says no for an event stream and for a request with
+`X-Hatchdoor-Unattended`, which `api/api.ts` sends from a page nobody has
+touched for ten minutes (`lib/unattended.ts`, which outlives a reload the page
+does by itself), so that a forgotten tab does not keep a sign-in going.
 
 A setup link works once and for 24 hours, and only while nobody is on file. The
 server writes `setup-link.txt` and the command `setup-link-fresh.txt`, so the
@@ -1451,11 +1470,13 @@ authentication, and `src/handlers/people.rs`.
 section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
 `instance_state::clean_line` for the device, `auth::generate_bearer_token` for a
-code, `argon2`, `blake3`, `getrandom`, `unicode-normalization` and `chrono`.
+code, `argon2`, `blake3`, `ring` (HMAC-SHA1), `qrcodegen`, `getrandom`,
+`unicode-normalization` and `chrono`.
 
 **Invariants:** no password and no sign-in code on disk or in a log, only
 fingerprints (Argon2id for a password, BLAKE3 for a random code); the setup link
-is the one secret kept readable, and never logged. A wrong name, a wrong
+and the key of a person's authenticator app, in `people.json`, are the secrets
+kept readable, and never logged. A wrong name, a wrong
 password and a removed person get one answer after the same work. Damaged or
 missing people files are never overwritten and let nobody in: files gone after
 they were first written are damage, not a fresh install. Wrong guesses are not
@@ -1469,7 +1490,10 @@ sign-out ends the sign-in also when the disk refuses the change.
 
 **Coordination paths:** `src/server.rs`, `src/app_state.rs`, `src/auth.rs`,
 `src/handlers/people.rs`, `src/main.rs`, and `scripts/dev-person.mjs`, which
-copies the file names, the cookie's name and the `people` section.
+copies the file names, the cookie's name, the `people` section, how a code is
+worked out and the refusals `authenticator_setup_needed` and
+`wrong_authenticator_code`. The manual reads the layout of `people.json` too:
+its troubleshooting page finds a key there by the field name `key`.
 
 **Validation:** `cargo test people`, router tests, `node --test
 scripts/dev-person.test.mjs`.
@@ -4230,8 +4254,10 @@ regular install answers that address with a bare `404`. `people.rs` (#1034)
 serves `GET /api/v1/session`, `POST /api/v1/setup/check`, `POST
 /api/v1/setup`, `POST /api/v1/sign-in` and `POST /api/v1/sign-out`: open routes,
 16 KiB a body, `Cache-Control: no-store`, at most four password checks at a
-time, and refusals as `{code, error, field?}` with the codes
-`wrong_name_or_password`, `not_set_up`, `setup_link_dead`, `unusable`,
+time, and refusals as `{code, error, field?, authenticator?}` with the codes
+`wrong_name_or_password`, `authenticator_code_needed`,
+`authenticator_setup_needed` (the one that carries `authenticator`: `{key,
+address, scan}`), `wrong_authenticator_code` (#1035), `not_set_up`, `setup_link_dead`, `unusable`,
 `people_files_damaged` and `internal_error`. `server.rs` leaves them out in demo
 mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
@@ -5505,6 +5531,7 @@ the client and then owned locally.
 - `frontend/src/api/api.ts`
 - `frontend/src/api/apiError.ts`
 - `frontend/src/api/proxySignIn.ts`
+- `frontend/src/lib/unattended.ts`
 - `frontend/src/components/SignInPrompt.tsx`
 
 **Shared path:** `frontend/src/types.ts`.
@@ -5570,7 +5597,9 @@ consumers. New feature-local types should remain local unless genuinely shared.
 **Invariants:** no credential in an address, in storage or in page memory. The
 unauthorized notification fires only for a refusal answering a request sent
 since the last sign-in (`noteSignedIn`), so answers in flight from before it
-cannot lock the new session (#339).
+cannot lock the new session (#339). `noteSignedInAgain` is that same call over an
+app that stayed mounted, and tells the listeners of `onSignedInAgain`, today
+`NotePage`, to send what was refused meanwhile (#1035).
 
 **Validation:** API/error tests, affected feature/consumer tests, and typecheck.
 `clientAuditContracts.test.ts` audits UI, PWA, and CSS source contracts; it does
@@ -5587,30 +5616,47 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/index.ts`
 - `frontend/src/features/signing-in/signInApi.ts`
 - `frontend/src/features/signing-in/AccessBox.tsx`
+- `frontend/src/features/signing-in/AddAuthenticator.tsx`
+- `frontend/src/features/signing-in/digits.ts`
+- `frontend/src/features/signing-in/passwordRules.ts`
 - `frontend/src/features/signing-in/SignInPage.tsx`
 - `frontend/src/features/signing-in/SetupPage.tsx`
 - `frontend/src/features/signing-in/YourSignIn.tsx`
 - `frontend/src/features/signing-in/signing-in.css`
+- `frontend/src/lib/appCovered.ts`
 
 **Public contract:** `SignedOutPage`, what a browser that is not signed in sees
 (the sign-in page, "This Hatchdoor isn't set up yet" or "Nobody can sign in
 right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
 that a setup link opens; `YourSignIn`, the "Your sign-in" page in Settings with
 "Sign out". `signInApi.ts` is the one client of the sign-in routes and owns
-their wire types.
+their wire types, and keeps the last sign-in name in local storage
+(`lastSignedInAs`) until somebody signs out. `AddAuthenticator` is the one
+drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
-**Consumers:** `App.tsx` (the first two) and
+**Consumers:** `App.tsx` (the first two, with `KeptEdit`, `lastSignedInAs` and
+`readSession`) and
 `features/settings/SettingsPage.tsx` (the third).
 
-**Consumed dependencies:** `api/api.ts`, Shared UI and `components/Brand.tsx`,
-and the Help reader's links.
+**Consumed dependencies:** `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
+`lib/clipboard.ts`, `lib/storage.ts`, `app/constants.ts`,
+`hooks/useIsMobile.ts`, Shared UI and `components/Brand.tsx`, and the Help
+reader's links.
 
 **Invariants:** the setup code stays behind the `#` of the address, travels in a
 request's body, and leaves the address bar once the setup is finished. A
 password is held in the form's own state and nowhere else. The screens follow
 section 38 of the design system. When a sign-in ends while a note holds an
-unsaved edit, `App.tsx` keeps the app mounted under the page, `inert`, so that
-the edit is still there after signing in; otherwise the app starts over.
+unsaved edit, `App.tsx` keeps the app mounted under the page, `inert` and
+hidden, and passes the page a `KeptEdit`: whose edit it is, the note's title, and
+whether it saves by itself. That is decided once, at the first refusal, because
+a hidden page loses its focus and its hold. Only the same person signing in
+gets the app back, and `noteSignedInAgain` then has the note page save;
+while the page is up, `lib/appCovered.ts` tells the app's shortcuts and the
+unsaved-changes question to stand back, and what the app draws on the body is
+hidden.
+"Not <name>?" unmounts it before anybody else can sign in, and any other
+sign-in starts the app over (#1035).
 
 **Coordination paths:** `App.tsx`, `App.css` (which imports the stylesheet),
 `src/handlers/people.rs`, and the manual headings that
@@ -7027,7 +7073,9 @@ service worker from reloading over all of this: `NotePage` holds it while an
 edit is unsaved, a block is open, the source editor is open (#332), or a save
 is in flight, and `main.tsx`
 (coordination path) asks it before pulling an update and before acting on one
-that has already activated.
+that has already activated. A hold may say which edit it is for (`HeldEdit`: the
+note's title, who began it and whether it saves by itself), and `heldEdit()` hands that to the
+page that asks its writer to sign in again (#1035).
 `hooks/useNoteActions.ts`'s Rename, Move and Archive navigate with
 `NoteMovedHere` router state naming the note's old and new path (#627), which
 `NotePage` reads. Its `openCreateDialog` takes an optional second
@@ -7783,8 +7831,9 @@ packet scope:
 - `scripts/**`: repository validation and maintenance tooling.
   `scripts/dev-person.mjs` (#1034) is who the dev helpers sign in as: it sets a
   dev instance nobody has set up as `dev-tester`, with the setup link in
-  `.dev/state`, keeps the password in `.dev/test-person.json` (mode 0600), and
-  takes everybody off again for `just dev-people-reset`. It copies the sign-in
+  `.dev/state`, keeps the password, the key of its authenticator app
+  and its last sign-in in `.dev/test-person.json` (mode 0600), works out the
+  codes itself (#1035), and takes everybody off again for `just dev-people-reset`. It copies the sign-in
   routes, the cookie's name, and the people and setup-link file names of
   `src/people/`. `scripts/dev-browser-sign-in.mjs`, started by `just
   dev-browser-sign-in`, answers the dev frontend's own pages with that person's

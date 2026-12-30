@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { useBlocker, useLocation, type Location } from "react-router-dom";
 
+import { isAppCovered } from "../lib/appCovered";
 import { UiButton } from "../components/ui";
 
 /** Whether the app runs under a router that can hold a navigation back.
@@ -267,6 +268,8 @@ export function LeaveDialog({
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (openQuestions[openQuestions.length - 1] !== panel) return;
+      // Hidden under the sign-in page, it waits.
+      if (isAppCovered()) return;
       // The question has the keyboard to itself: a box behind it holds Tab from
       // the document too, and the app's shortcuts would act behind it (#973).
       event.stopPropagation();

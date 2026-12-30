@@ -2,6 +2,8 @@
 // browser sends along by itself and no script can read (ADR-58), so nothing
 // here holds or attaches a credential.
 
+import { isUnattended } from "../lib/unattended";
+
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 
 /** How often this page has signed in. A request sent before the last time
@@ -12,6 +14,30 @@ let signIns = 0;
 export function noteSignedIn(): void {
   signIns += 1;
 }
+
+const resumers = new Set<() => void>();
+
+/** Say that whoever was signed in here is back, over an app that stayed as it
+ * was. */
+export function noteSignedInAgain(): void {
+  noteSignedIn();
+  for (const resume of [...resumers]) {
+    resume();
+  }
+}
+
+/** Hear of {@link noteSignedInAgain}. Returns the unsubscribe. */
+export function onSignedInAgain(resume: () => void): () => void {
+  resumers.add(resume);
+  return () => {
+    resumers.delete(resume);
+  };
+}
+
+/** Put on a request once nobody has touched this page for a while, so that a
+ * tab left open does not keep a sign-in going (`UNATTENDED_HEADER` in
+ * src/auth.rs). */
+const UNATTENDED_HEADER = "X-Hatchdoor-Unattended";
 
 /** Who refused a request: Hatchdoor itself, which wants a sign-in, or a
  * sign-in proxy in front of it, which wants one of its own (#812). */
@@ -49,6 +75,11 @@ export async function apiFetch(
   init?: ApiFetchInit,
 ): Promise<Response> {
   const { timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, ...requestInit } = init ?? {};
+  if (isUnattended()) {
+    const headers = new Headers(requestInit.headers);
+    headers.set(UNATTENDED_HEADER, "1");
+    requestInit.headers = headers;
+  }
   const sentAfter = signIns;
   const timeoutController = new AbortController();
   const timeoutId = window.setTimeout(() => {

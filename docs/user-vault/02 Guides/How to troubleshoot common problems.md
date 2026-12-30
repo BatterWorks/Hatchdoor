@@ -60,11 +60,25 @@ If you did set Hatchdoor up and it now says it isn't, it is not looking at the s
 
 **"That sign-in name and password don't go together."** One of the two is wrong, and Hatchdoor does not say which, so that nobody can use the page to find out who has an account. Check for a typing mistake: **Show** in the password field shows what you typed. Capital letters count in the password and not in the sign-in name.
 
+**"That code isn't right, or it just changed."** The app shows a new code every 30 seconds. Type the one it shows now, and check that it is the one for Hatchdoor and for this sign-in name. If every code is refused, a clock is wrong: the code depends on the time, and Hatchdoor accepts at most half a minute of difference. Let your phone set its time by itself, and check the time on the server with `date -u`.
+
+**"That code was used already."** Each code works once. Wait for the app to show the next one.
+
+**You are asked to add a code from your phone.** Everyone needs one, and you have none yet. Follow the three steps on the page: open an authenticator app, scan the square code or paste the key, and type the six digits. Nothing in Hatchdoor opens before that works.
+
+**You lost the phone with your codes.** Restore the app on a new phone from the app's own backup. Without such a backup, whoever runs the server can read the key behind the codes and put it in an app on the new phone, with the choice to type a setup key. In the folder with `compose.yaml`:
+
+```bash
+sudo grep '"key"' data/state/people.json
+```
+
+The key is the 32 letters and digits after `"key":`. Whoever has it can work out your codes, so do not leave it in a note or a chat. This version cannot replace the key of a phone that was stolen; that comes with a later version.
+
 **Your password is not the MCP password.** The MCP password connects an agent. It does not open the browser.
 
 **You forgot your password.** This version has no way to reset it, and no copy that it could show you. The only way back is a backup of the state folder (`data/state`) from a time when you still knew the password. Stop Hatchdoor, put the `people.json` of that backup back, and start it again. A command on the server that prints a link to get back in comes with a later version. Your notes are plain files and stay readable without Hatchdoor.
 
-**You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it, a sign-in ends when you close the browser, or after a day without use. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
+**You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it, a sign-in ends when you close the browser, or after a day without use. If you were writing when it ended, Hatchdoor hides the note and asks for your password and a code. What you typed stays on this device and is there again once you are back in. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
 
 ## Nobody can sign in right now
 

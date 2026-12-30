@@ -6,16 +6,22 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 
+import { codeAt } from "./dev-person.mjs";
+
 // A secret no real server has, so finding it in output is always a leak.
 export const FAKE_TOKEN = "fake-token-3f9c1e7a5b2d";
 
 // The people half of a fake backend: answers the routes `dev-person.mjs` uses
 // and says whether it did. `state` is what the session route tells; setting it
-// up or signing in with `password` gives the sign-in `FAKE_TOKEN`.
-export function fakePeople({ state = "not_set_up", code = "the-code", password } = {}) {
+// up or signing in with `password` and an unused code of `key` gives the
+// sign-in `FAKE_TOKEN`. Without a `key` on file, a sign-in adds the one it
+// brings.
+export function fakePeople({ state = "not_set_up", code = "the-code", password, key } = {}) {
+  const used = new Set();
   const people = {
     state,
     password,
+    key,
     asked: [],
     isSignedIn: (request) =>
       request.headers.cookie === `hatchdoor_sign_in_f4ke=${FAKE_TOKEN}`,
@@ -26,7 +32,13 @@ export function fakePeople({ state = "not_set_up", code = "the-code", password }
       }
       people.asked.push(pathname);
       if (pathname === "/api/v1/session") {
-        response.writeHead(200).end(JSON.stringify({ state: people.state }));
+        response.writeHead(200).end(
+          JSON.stringify(
+            people.isSignedIn(request) && people.state === "signed_out"
+              ? { state: "signed_in", person: { sign_in_name: "dev-tester" } }
+              : { state: people.state },
+          ),
+        );
         return true;
       }
       const body = JSON.parse(await bodyOf(request));
@@ -38,6 +50,15 @@ export function fakePeople({ state = "not_set_up", code = "the-code", password }
         response.writeHead(401).end("{}");
         return true;
       }
+      const known = people.key ?? body.authenticator_key;
+      const typed = body.authenticator_code;
+      const shown = [0, 30_000].map((ahead) => codeAt(known, Date.now() + ahead));
+      if (!shown.includes(typed) || used.has(typed)) {
+        response.writeHead(401).end(JSON.stringify({ code: "wrong_authenticator_code" }));
+        return true;
+      }
+      used.add(typed);
+      people.key = known;
       people.state = "signed_out";
       people.password = body.password;
       response

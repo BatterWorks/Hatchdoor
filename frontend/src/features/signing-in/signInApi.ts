@@ -2,6 +2,8 @@
 // cookie the page's scripts cannot read, so nothing here holds a credential.
 
 import { apiFetch } from "../../api/api";
+import { SIGNED_IN_AS_KEY } from "../../app/constants";
+import { safeGetItem, safeRemoveItem, safeSetItem } from "../../lib/storage";
 
 /** What the server says about whoever is asking. */
 export type Session =
@@ -13,19 +15,64 @@ export type Person = { sign_in_name: string; admin: boolean };
 /** Why the server did not do what was asked. `field` names the field at
  * fault, when one is. `null` for a code means the answer was not Hatchdoor's:
  * it is away, or something in front of it answered. */
-export type Refusal = { code: string | null; message: string; field?: string };
+export type Refusal = {
+  code: string | null;
+  message: string;
+  field?: string;
+  /** For someone who has no authenticator app on file yet. */
+  authenticator?: NewAuthenticator;
+};
+
+/** A key to add to an authenticator app, in its three forms: to type, as an
+ * address that opens the app, and as a code to scan, one string of `0` and `1`
+ * per row. It counts once it is sent back with the code the app shows. */
+export type NewAuthenticator = { key: string; address: string; scan: string[] };
+
+/** The answer to a sign-in: who that is, or why not. */
+export type SignInAnswer =
+  { person: Person; refused?: undefined } | { refused: Refusal };
 
 const NOT_REACHED: Refusal = {
   code: null,
   message: "Could not reach the Hatchdoor server. Try again in a moment.",
 };
 
+// The name this tab saw last, for a browser that stores nothing and for a tab
+// that is still open after another one signed out.
+let signedInAs: string | null = null;
+
+function remember(person: Person): void {
+  signedInAs = person.sign_in_name;
+  // With no room for the new name, the one before must not stay.
+  safeRemoveItem(SIGNED_IN_AS_KEY);
+  safeSetItem(SIGNED_IN_AS_KEY, person.sign_in_name);
+}
+
+export function forgetSignedInAs(): void {
+  signedInAs = null;
+  safeRemoveItem(SIGNED_IN_AS_KEY);
+}
+
+/** The sign-in name last signed in here, in any tab: they share the sign-in.
+ * Nobody once they signed out in this tab. */
+export function lastSignedInAs(): string | null {
+  signedInAs = safeGetItem(SIGNED_IN_AS_KEY) ?? signedInAs;
+  return signedInAs;
+}
+
 /** Who is signed in, or why nobody is. `null` when the server gave no such
  * answer: it is away, or it is a demo, which has no sign-in. */
 export async function readSession(): Promise<Session | null> {
   try {
     const response = await apiFetch("/api/v1/session");
-    return response.ok ? ((await response.json()) as Session) : null;
+    if (!response.ok) {
+      return null;
+    }
+    const session = (await response.json()) as Session;
+    if (session.state === "signed_in") {
+      remember(session.person);
+    }
+    return session;
   } catch {
     return null;
   }
@@ -55,38 +102,65 @@ export type Credentials = {
   name: string;
   password: string;
   keep: boolean;
+  /** The six digits the authenticator app shows, once they are asked for. */
+  digits?: string;
+  /** The key given to that app, from someone who had none on file. */
+  key?: string;
 };
 
+const fields = ({ name, password, keep, digits, key }: Credentials) => ({
+  sign_in_name: name,
+  password,
+  keep_signed_in: keep,
+  authenticator_code: digits,
+  authenticator_key: key,
+});
+
+/** Without digits it finishes nothing: the server checks the name and the
+ * password, and its refusal brings the key for the authenticator app. */
 export function finishSetup(
   code: string,
-  { name, password, keep }: Credentials,
-): Promise<Refusal | null> {
-  return post("/api/v1/setup", {
-    code,
-    sign_in_name: name,
-    password,
-    keep_signed_in: keep,
-  });
+  chosen: Credentials,
+): Promise<SignInAnswer> {
+  return enter("/api/v1/setup", { code, ...fields(chosen) });
 }
 
-export function signIn({
-  name,
-  password,
-  keep,
-}: Credentials): Promise<Refusal | null> {
-  return post("/api/v1/sign-in", {
-    sign_in_name: name,
-    password,
-    keep_signed_in: keep,
-  });
+/** Without digits it signs nobody in: a right password is refused with what is
+ * needed next. */
+export function signIn(given: Credentials): Promise<SignInAnswer> {
+  return enter("/api/v1/sign-in", fields(given));
 }
 
-export function signOut(): Promise<Refusal | null> {
-  return post("/api/v1/sign-out", {});
+export async function signOut(): Promise<Refusal | null> {
+  const refused = await post("/api/v1/sign-out", {});
+  if (refused === null) {
+    forgetSignedInAs();
+  }
+  return refused;
+}
+
+async function enter(url: string, body: object): Promise<SignInAnswer> {
+  const answer = await send(url, body);
+  if (!(answer instanceof Response)) {
+    return { refused: answer };
+  }
+  try {
+    const { person } = (await answer.json()) as { person: Person };
+    remember(person);
+    return { person };
+  } catch {
+    return { refused: NOT_REACHED };
+  }
 }
 
 /** Send `body`. `null` when it was done. */
 async function post(url: string, body: object): Promise<Refusal | null> {
+  const answer = await send(url, body);
+  return answer instanceof Response ? null : answer;
+}
+
+/** Send `body`, for the answer when it was done. */
+async function send(url: string, body: object): Promise<Response | Refusal> {
   let response: Response;
   try {
     response = await apiFetch(url, {
@@ -98,19 +172,21 @@ async function post(url: string, body: object): Promise<Refusal | null> {
     return NOT_REACHED;
   }
   if (response.ok) {
-    return null;
+    return response;
   }
   try {
     const refused = (await response.json()) as {
       code?: unknown;
       error?: unknown;
       field?: string;
+      authenticator?: NewAuthenticator;
     };
     if (typeof refused.code === "string") {
       return {
         code: refused.code,
         message: String(refused.error),
         field: refused.field,
+        authenticator: refused.authenticator,
       };
     }
   } catch {

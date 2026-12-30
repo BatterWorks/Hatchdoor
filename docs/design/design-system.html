@@ -3937,17 +3937,30 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         </div>
       </div>
 
-      <p class="blurb"><b>One question at a time.</b> Setup asks for the name, then the password. A hot mono line above the title counts them, <i>Step 1 of 2</i>, and Back sits where the first text link goes. The box holds one full-width <span class="key">.ui-button.is-primary</span>, 2.75rem tall, and never a second button beside it: every other way out is a text link, Help&rsquo;s own <span class="key">.help-link</span>.</p>
+      <p class="blurb"><b>One question at a time.</b> Setup asks for the name, then the password, then the code from the phone, and signing in asks for the code in a second box. A hot mono line above the title counts the steps of a setup, <i>Step 1 of 3</i>, and Back sits where the first text link goes. The box holds one full-width <span class="key">.ui-button.is-primary</span>, 2.75rem tall, and never a second button beside it: every other way out is a text link, Help&rsquo;s own <span class="key">.help-link</span>.</p>
+
+      <p class="blurb"><b>The code box</b> (#1035) holds one field, <i>Six digits</i>, in 500 1.6rem <span class="key">--font-mono</span> spaced 0.35em apart and at most 14rem wide, with <i>000000</i> as its placeholder in <span class="key">--tertiary</span>. It has the focus, and the sixth digit sends it. A refused code is emptied. Under the box stand <i>Lost your phone?</i> and, in place of Help, <i>Sign in as someone else</i>.</p>
+
+      <div class="stage" style="padding: 2rem 1rem;">
+        <div class="modal-panel-demo" style="width:min(25rem,100%); margin:0 auto; box-sizing:border-box; padding:1.4rem 1.4rem 1.5rem; display:grid; gap:1rem;">
+          <h2 style="margin:0;">The code from your phone</h2>
+          <p style="margin:0; font-size:0.94rem; line-height:1.55;">Open your authenticator app and type the six digits it shows for Hatchdoor.</p>
+          <div class="field"><span class="field-label">Six digits</span><input class="field-input is-focus" placeholder="000000" style="max-width:14rem; padding:0.5rem 0.8rem; font:500 1.6rem var(--font-mono); letter-spacing:0.35em;"></div>
+          <button class="ui-btn primary" style="width:100%; min-height:2.75rem;">Sign in</button>
+        </div>
+      </div>
+
+      <p class="blurb"><b>Adding the phone</b> is one list of three things to do, numbered in hot mono in a 1.9rem margin: open an authenticator app, give it the key, type the six digits. On a computer the second one shows the code to scan, 11rem square, and <i>Can&rsquo;t scan it? Show the key</i> under it. On a phone the app is on the same screen, so a full-width <span class="key">.ui-button</span>, <i>Open my authenticator app</i>, comes first, then the key to copy, then <i>Scan with another phone instead</i>. The code to scan is <span class="key">--code-surface</span> on <span class="key">--code-ink</span> in both themes, because some cameras only read dark on light. The key stands in mono, in groups of four, in a dashed <span class="key">--rule-strong</span> box on <span class="key">--paper-2</span> with a <i>Copy</i> text link. Nothing sends itself here.</p>
 
       <p class="blurb"><b>What went wrong stands above the fields</b>, in <span class="key">--err-fg</span> on <span class="key">--err-bg</span> with an <span class="key">--err-border</span>, and says what to do. A refused password is emptied and takes the focus; the name stays. <b>What a field expects</b> stands under it in <span class="key">--muted</span> at 0.82rem. A password field carries a <i>Show</i> text link inside its right edge, which reads <i>Hide</i> while the password is readable.</p>
 
       <p class="blurb"><b>&ldquo;Can&rsquo;t sign in?&rdquo; opens inside the box</b>, under a <span class="key">--rule</span> line, and the link then reads <i>Close this</i>. A page with nothing to type (not set up yet, a setup link that no longer works, damaged people files) is the same box with two short paragraphs and one text link to the manual. When the server does not answer the setup page, the box says so above a <i>Try again</i> button.</p>
 
-      <p class="blurb"><b>The page replaces the app.</b> When a sign-in ends while a note holds an edit that has not been saved, the page covers the app instead, just as opaque, and the edit is still there after signing in.</p>
+      <p class="blurb"><b>The page replaces the app.</b> When a sign-in ends while a note holds an edit that has not been saved, the app stays under the page, hidden, and the edit is still there after signing in. The box is then titled <i>Sign in again</i>, names the person and the note, asks for the password only, and has <i>Not lotte?</i> as its first text link, which lets the note go.</p>
 
       <div class="tag-row">
-        <span class="key">features/signing-in/SignInPage.tsx</span><span class="key">features/signing-in/SetupPage.tsx</span><span class="key">features/signing-in/AccessBox.tsx</span><span class="key">features/signing-in/signing-in.css</span>
-        <span class="key">.access-page</span><span class="key">.access-column</span><span class="key">.modal-panel.access-box</span><span class="key">.access-step</span><span class="key">.access-text</span><span class="key">.access-error</span><span class="key">.access-hint</span><span class="key">.access-password</span><span class="key">.access-tick</span><span class="key">.access-submit</span><span class="key">.access-more</span><span class="key">.access-foot</span>
+        <span class="key">features/signing-in/SignInPage.tsx</span><span class="key">features/signing-in/SetupPage.tsx</span><span class="key">features/signing-in/AccessBox.tsx</span><span class="key">features/signing-in/AddAuthenticator.tsx</span><span class="key">features/signing-in/signing-in.css</span>
+        <span class="key">.access-page</span><span class="key">.access-column</span><span class="key">.modal-panel.access-box</span><span class="key">.access-step</span><span class="key">.access-text</span><span class="key">.access-error</span><span class="key">.access-hint</span><span class="key">.access-password</span><span class="key">.access-digits</span><span class="key">.access-todo</span><span class="key">.access-scan</span><span class="key">.access-key</span><span class="key">.access-tick</span><span class="key">.access-submit</span><span class="key">.access-more</span><span class="key">.access-foot</span>
       </div>
     </section>
 

@@ -1,18 +1,20 @@
 // The test person of the dev server (#1034): who the live-acceptance helpers
 // sign in as. Hatchdoor opens for nobody without a sign-in, so on a dev
 // instance nobody has set up yet, the first helper that needs one finishes the
-// setup as `dev-tester`, with a password it makes up.
+// setup as `dev-tester`, with a password and an authenticator key it makes up.
 //
-// The name and the password are kept in `.dev/test-person.json`, readable by
-// its owner only and ignored by Git, so a person can sign in to the dev app
-// with them too. No helper prints the password or a sign-in.
+// They are kept in `.dev/test-person.json`, readable by its owner only and
+// ignored by Git, so a person can sign in to the dev app with them too: the
+// key goes in any authenticator app. The last sign-in is kept there as well
+// and used while it stands, because the server takes each code once and shows
+// a new one every 30 seconds only. No helper prints any of them.
 //
 //     node scripts/dev-person.mjs reset <dev folder>
 //
 // takes everybody off a stopped dev instance, which then starts as one nobody
 // has set up. `just dev-people-reset` stops and starts it around that.
 
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { BACKEND_PORT, DEV_DIR, DEV_HOST, notAnswering, sleep } from "./dev-common.mjs";
@@ -27,6 +29,9 @@ const PEOPLE_FILES = ["people.json", "sign-ins.json"];
 const WRITTEN_SECTION = "people";
 // `SIGN_IN_COOKIE` in `src/auth.rs`, and the instance's own mark after it.
 const COOKIE = /^(hatchdoor_sign_in_[^=]+)=([^;]+)/;
+
+const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const STEP_MS = 30_000;
 
 const RESET = "`just dev-people-reset` takes everybody off the dev instance";
 
@@ -63,16 +68,37 @@ function setupCodes(devDir) {
   });
 }
 
-// The sign-in cookie of the test person, `{ name, value }`, setting the instance up
-// first when nobody has. `undefined` on a demo, which has no sign-in.
+function newKey() {
+  // 32 letters hold the 20 bytes a key has.
+  return [...randomBytes(32)].map((byte) => BASE32[byte & 31]).join("");
+}
+
+// The six digits an authenticator app holding `key` shows at `moment`
+// (RFC 6238).
+export function codeAt(key, moment) {
+  const bits = [...key]
+    .map((letter) => BASE32.indexOf(letter).toString(2).padStart(5, "0"))
+    .join("");
+  const bytes = bits.match(/.{8}/g).map((byte) => Number.parseInt(byte, 2));
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(moment / STEP_MS)));
+  const tag = createHmac("sha1", Buffer.from(bytes)).update(step).digest();
+  const number = tag.readUInt32BE(tag.at(-1) & 15) & 0x7fffffff;
+  return String(number % 1_000_000).padStart(6, "0");
+}
+
+// The sign-in cookie of the test person, `{ name, value }`, setting the
+// instance up first when nobody has. `undefined` on a demo, which has no
+// sign-in.
 export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR } = {}) {
   const origin = `http://${DEV_HOST}:${backendPort}`;
-  const ask = async (route, body) => {
+  const ask = async (route, body, headers = {}) => {
     try {
       return await fetch(origin + route, {
         method: body ? "POST" : "GET",
         headers: {
           "user-agent": "hatchdoor-dev-helper",
+          ...headers,
           ...(body ? { "content-type": "application/json" } : {}),
         },
         body: body && JSON.stringify(body),
@@ -81,41 +107,68 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
       throw new ToolError(notAnswering("dev server", origin));
     }
   };
+  // Send `body` with the code of `key`. When that one was used already, the
+  // server also takes the next.
+  const enter = async (route, body, key) => {
+    let answer;
+    for (const ahead of [0, STEP_MS]) {
+      answer = await ask(route, {
+        ...body,
+        keep_signed_in: false,
+        authenticator_key: key,
+        authenticator_code: codeAt(key, Date.now() + ahead),
+      });
+      if (answer.ok || (await refusalOf(answer)) !== "wrong_authenticator_code") {
+        break;
+      }
+    }
+    return answer;
+  };
+  const keep = (person, answer) => {
+    const sign_in = cookieOf(answer);
+    savePerson(devDir, { ...person, sign_in });
+    return sign_in;
+  };
 
   // More than once, for a helper beside this one that is finishing the setup
-  // at the same moment.
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const session = await ask("/api/v1/session");
+  // or signing in at the same moment.
+  let left = 10;
+  while (left > 0) {
+    const kept = keptPerson(devDir);
+    const session = await ask("/api/v1/session", undefined, signInHeaders(kept?.sign_in));
     if (session.status === 404) {
       return undefined;
     }
-    const { state } = await session.json().catch(() => ({}));
-    if (state === "not_set_up") {
+    const { state, person: signedIn } = await session.json().catch(() => ({}));
+    if (state === "signed_in" && signedIn?.sign_in_name === kept?.sign_in_name) {
+      return kept.sign_in;
+    } else if (state === "not_set_up") {
       const person = {
         sign_in_name: TEST_PERSON,
         password: randomBytes(24).toString("base64url"),
       };
+      const authenticator_key = newKey();
       for (const code of setupCodes(devDir)) {
-        const answer = await ask("/api/v1/setup", {
-          code,
-          ...person,
-          keep_signed_in: false,
-        });
+        const answer = await enter("/api/v1/setup", { code, ...person }, authenticator_key);
         if (answer.ok) {
-          savePerson(devDir, person);
-          return cookieOf(answer);
+          return keep({ ...person, authenticator_key }, answer);
         }
       }
     } else if (state === "signed_out") {
-      const person = keptPerson(devDir);
-      if (person) {
-        const answer = await ask("/api/v1/sign-in", {
-          sign_in_name: person.sign_in_name,
-          password: person.password,
-          keep_signed_in: false,
-        });
+      if (kept?.password) {
+        // One kept from before codes has no key, and adds one here.
+        const { sign_in_name, password, authenticator_key = newKey() } = kept;
+        const person = { sign_in_name, password };
+        const answer = await enter("/api/v1/sign-in", person, authenticator_key);
         if (answer.ok) {
-          return cookieOf(answer);
+          return keep({ ...person, authenticator_key }, answer);
+        }
+        if (kept.authenticator_key && (await refusalOf(answer)) === "wrong_authenticator_code") {
+          // Both codes were used a moment ago. The next one comes within 30
+          // seconds, and a helper beside this one may sign in before that.
+          left -= 0.25;
+          await sleep(1000);
+          continue;
         }
       }
     } else {
@@ -123,11 +176,18 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
         `the dev server lets nobody sign in (${state ?? `status ${session.status}`}); its log says why, and ${RESET}`,
       );
     }
+    left -= 1;
     await sleep(200);
   }
   throw new ToolError(
     `the test person could not sign in to the dev server: somebody else set it up, or its setup link is gone. ${RESET}`,
   );
+}
+
+// The code of a refusal. Can be asked twice of one answer.
+async function refusalOf(answer) {
+  const body = await answer.clone().json().catch(() => ({}));
+  return body.code;
 }
 
 function cookieOf(answer) {
@@ -138,7 +198,7 @@ function cookieOf(answer) {
   return { name, value };
 }
 
-// The headers that send `signIn` with a request, none on a demo.
+// The headers that send `signIn` with a request, none without one.
 export function signInHeaders(signIn) {
   return signIn ? { cookie: `${signIn.name}=${signIn.value}` } : {};
 }

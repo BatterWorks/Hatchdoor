@@ -186,24 +186,41 @@ first_code=$(podman unshare cat data/state/setup-link.txt 2>/dev/null | link_cod
 # --- 3. Finish the setup -----------------------------------------------------
 
 begin "3. finishing the setup with a fresh link"
+six_digits() {
+    secret=$(awk -v abc=ABCDEFGHIJKLMNOPQRSTUVWXYZ234567 '{ for (i = 1; i < 32; i += 4) {
+        v = 0; for (j = 0; j < 4; j++) v = v * 32 + index(abc, substr($0, i + j, 1)) - 1
+        printf "%05x", v } }' key)
+    mac=$(printf %b "$(printf '%016x' $(($(date +%s) / 30)) | sed 's/../\\x&/g')" |
+        openssl dgst -sha1 -mac HMAC -macopt "hexkey:$secret" | sed 's/.* //')
+    at=$((0x$(printf %s "$mac" | cut -c 40) * 2 + 1))
+    printf '%06d' $(((0x$(printf %s "$mac" | cut -c "$at-$((at + 7))") & 0x7fffffff) % 1000000))
+}
 setup() {
     curl -s -o /dev/null -w '%{http_code}' -c cookies -X POST "$base/api/v1/setup" \
         -H "Content-Type: application/json" \
-        -d '{"code": "'"$1"'", "sign_in_name": "smoke", "password": "'"$password"'"}'
+        -d '{"code": "'"$1"'", "sign_in_name": "smoke", "password": "'"$password"'", "authenticator_key": "'"$(cat key)"'", "authenticator_code": "'"$2"'"}'
 }
 umask 077
 password=$(openssl rand -hex 12)
+openssl rand -base64 200 | LC_ALL=C tr -dc 'A-Z2-7' | cut -c 1-32 >key
 code=$(podman exec "$name" /app/hatchdoor --setup-link 2>/dev/null | link_code)
 [ -n "$code" ] || fail "'hatchdoor --setup-link' printed no link."
-[ "$(setup "$first_code")" = 410 ] || fail "the first link still worked after a fresh one."
-[ "$(setup "$code")" = 200 ] || fail "the setup link did not finish the setup."
-[ "$(setup "$code")" = 410 ] || fail "the setup link worked twice."
+[ "$(setup "$first_code" "$(six_digits)")" = 410 ] || fail "the first link still worked after a fresh one."
+[ "$(setup "$code" "")" = 401 ] || fail "the setup finished without a code from the phone."
+used=$(six_digits)
+[ "$(setup "$code" "$used")" = 200 ] || fail "the setup link did not finish the setup."
+[ "$(setup "$code" "$(six_digits)")" = 410 ] || fail "the setup link worked twice."
 if podman exec "$name" /app/hatchdoor --setup-link >/dev/null 2>&1; then
     fail "'hatchdoor --setup-link' still made a link after the setup."
 fi
+# A code counts once, so the sign-in waits for the one after the setup's.
+for _ in $(seq 1 35); do
+    [ "$(six_digits)" != "$used" ] && break
+    sleep 1
+done
 curl -sf -c cookies -X POST "$base/api/v1/sign-in" -H "Content-Type: application/json" \
-    -d '{"sign_in_name": "smoke", "password": "'"$password"'"}' >/dev/null ||
-    fail "signing in with the new password failed."
+    -d '{"sign_in_name": "smoke", "password": "'"$password"'", "authenticator_code": "'"$(six_digits)"'"}' >/dev/null ||
+    fail "signing in with the new password and a code failed."
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/v1/vaults")" = 401 ] ||
     fail "/api/v1/vaults answered without a sign-in."
 api() {

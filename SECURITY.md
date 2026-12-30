@@ -16,7 +16,8 @@ as sensitive:
 - The web app and the HTTP API need a sign-in, also from the server's own
   computer. The health checks, the startup progress, the manual and the sign-in
   routes themselves are open.
-- Keep the state folder private. It holds fingerprints of passwords and
+- Keep the state folder private. It holds the keys of the sign-in codes,
+  readable, and fingerprints of passwords and
   sign-ins, never the values themselves, but it can hold Git tokens.
 - Enable MCP only for trusted clients and always set
   `HATCHDOOR_MCP_BEARER_TOKEN`.

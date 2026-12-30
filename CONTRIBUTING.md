@@ -128,8 +128,9 @@ Run it at release, where the judgment checklist asks for it, and whenever you
 change the README Quick Start, the deploy guide, `docker-compose.yml`,
 `.env.example`, the refused first start or the setup API. It is not part of
 `just check`: a cold image build takes about 20 minutes, a rebuild after a
-code change 3 to 4 minutes, and the Quick Start itself about 10 seconds. Run
-nothing else heavy alongside it.
+code change 3 to 4 minutes, and the Quick Start itself under a minute,
+up to half of it waiting for the next sign-in code. Run nothing else heavy
+alongside it.
 
 What it needs:
 

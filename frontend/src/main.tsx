@@ -13,6 +13,7 @@ import {
   clearLegacyNoteScopedBrowserState,
   safeRemoveItem,
 } from "./lib/storage";
+import { noteOwnReload } from "./lib/unattended";
 import { collectLegacyHeldDrafts } from "./lib/writeDrafts";
 
 const SW_UPDATE_INTERVAL_MS = 60 * 60 * 1000;
@@ -64,7 +65,10 @@ registerSW({
   // the editor to let go (#330): a worker discovered by another tab, or
   // installed just before the hold was taken, still gets here.
   onNeedReload() {
-    whenAppReloadReleased(() => window.location.reload());
+    whenAppReloadReleased(() => {
+      noteOwnReload();
+      window.location.reload();
+    });
   },
 });
 

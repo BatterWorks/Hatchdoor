@@ -52,9 +52,14 @@ import {
 } from "./lib/storage";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useTheme } from "./hooks/useTheme";
-import { type AuthRefusal, onUnauthorized, noteSignedIn } from "./api/api";
+import {
+  type AuthRefusal,
+  noteSignedIn,
+  noteSignedInAgain,
+  onUnauthorized,
+} from "./api/api";
 import { signInAlreadyTried, startProxySignIn } from "./api/proxySignIn";
-import { isAppReloadHeld } from "./lib/reloadGuard";
+import { heldEdit, isAppReloadHeld } from "./lib/reloadGuard";
 import { copyText } from "./lib/clipboard";
 import { NoteActionsDialog } from "./components/NoteActionsDialog";
 import { WriteNotice } from "./components/WriteNotice";
@@ -64,9 +69,16 @@ import {
   type NotePlaceHandle,
 } from "./components/NotePage";
 import { SignInPrompt } from "./components/SignInPrompt";
+import { isAppCovered } from "./lib/appCovered";
 import { GraphPage } from "./components/graph/GraphPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
-import { SetupRoute, SignedOutPage } from "./features/signing-in";
+import {
+  type KeptEdit,
+  lastSignedInAs,
+  readSession,
+  SetupRoute,
+  SignedOutPage,
+} from "./features/signing-in";
 import { useLayoutSettings } from "./features/settings";
 import { StatsPage } from "./components/StatsPage";
 import { StateBlock } from "./components/ui";
@@ -811,6 +823,10 @@ function VaultWorkspace({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // The sign-in page is over the app, and nothing in it is on screen.
+      if (isAppCovered()) {
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         // The editor took the key for a link around the selection: one
         // press does one thing (#844).
@@ -1594,8 +1610,12 @@ function AppSession({ onStartOver }: { onStartOver: () => void }) {
   // in front of it, answered by the sign-in prompt (#812).
   const [authRefusal, setAuthRefusal] = useState<AuthRefusal | null>(null);
   const authRequired = authRefusal !== null;
-  // An edit that is not in the Vault yet stays mounted under the sign-in page.
-  const [keepsEdit, setKeepsEdit] = useState(false);
+  // An edit that is not in the Vault yet stays mounted under the sign-in page,
+  // hidden, for the one person who was writing it.
+  const [kept, setKept] = useState<KeptEdit | null>(null);
+  // The first refusal decides that. Later ones find the page under it with
+  // nothing focused any more, and would let the edit go.
+  const refused = useRef(false);
   const collection = useVaultCollection();
   const hasRegistryRecovery = Boolean(collection.recovery);
   // Only a discovery that answered can say there are no Vaults; a failed one
@@ -1620,7 +1640,21 @@ function AppSession({ onStartOver }: { onStartOver: () => void }) {
     }
   }, [collection.demoMode]);
 
+  // Learn whose app this is while it can still be asked: once the sign-in has
+  // ended, an edit is kept for that person only.
   useEffect(() => {
+    if (
+      !collection.loading &&
+      !collection.demoMode &&
+      lastSignedInAs() === null
+    ) {
+      void readSession();
+    }
+  }, [collection.loading, collection.demoMode]);
+
+  // Before anything on the page can be pressed: a refusal that nobody hears
+  // brings no sign-in page.
+  useLayoutEffect(() => {
     let leaving = false;
     onUnauthorized((source) => {
       if (leaving) {
@@ -1635,7 +1669,12 @@ function AppSession({ onStartOver }: { onStartOver: () => void }) {
         startProxySignIn();
         return;
       }
-      setKeepsEdit(isAppReloadHeld());
+      if (!refused.current) {
+        refused.current = true;
+        const edit = heldEdit();
+        const person = edit?.person ?? lastSignedInAs();
+        setKept(edit && person !== null ? { ...edit, person } : null);
+      }
       // Hatchdoor's own refusal wins over a proxy's: it is the one the
       // reader can answer here.
       setAuthRefusal((current) => (current === "hatchdoor" ? current : source));
@@ -1664,19 +1703,26 @@ function AppSession({ onStartOver }: { onStartOver: () => void }) {
       ) : null}
       {authRefusal === "hatchdoor" ? (
         <SignedOutPage
-          onSignedIn={() => {
-            if (!keepsEdit) {
+          kept={kept}
+          onSignedIn={(person) => {
+            if (person.sign_in_name !== kept?.person) {
               onStartOver();
               return;
             }
-            noteSignedIn();
+            refused.current = false;
+            setKept(null);
             setAuthRefusal(null);
+            noteSignedInAgain();
             void refreshVaultCollection();
           }}
+          onSomeoneElse={() => setKept(null)}
         />
       ) : null}
-      {authRefusal === "hatchdoor" && !keepsEdit ? null : (
-        <div className="app-under-sign-in" inert={authRequired}>
+      {authRefusal === "hatchdoor" && !kept ? null : (
+        <div
+          className={`app-under-sign-in ${authRefusal === "hatchdoor" ? "is-hidden" : ""}`.trim()}
+          inert={authRequired}
+        >
           <StartupGate
             status={startup.status}
             connectionIssue={startup.connectionIssue}

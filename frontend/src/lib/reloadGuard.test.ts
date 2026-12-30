@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  heldEdit,
   holdAppReload,
   isAppReloadHeld,
   resetAppReloadHolds,
@@ -41,6 +42,16 @@ describe("reloadGuard (#330)", () => {
     holdAppReload("note:two", false);
 
     expect(isAppReloadHeld()).toBe(true);
+  });
+
+  it("names the edit it holds for, until that is let go", () => {
+    holdAppReload("dialog", true);
+    expect(heldEdit()).toBeNull();
+    const edit = { note: "Garden plan", person: "lotte", savesItself: true };
+    holdAppReload("note:one", true, edit);
+    expect(heldEdit()).toEqual(edit);
+    holdAppReload("note:one", false);
+    expect(heldEdit()).toBeNull();
   });
 
   it("keeps a hold taken from inside the drain", () => {

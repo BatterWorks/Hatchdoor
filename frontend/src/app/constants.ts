@@ -8,6 +8,9 @@ export const SCOPE_ZONE_COLLAPSED_KEY = "hatchdoor.scopeZoneCollapsed";
 // Changed on disk is a folding section of the explorer (#530), remembered
 // the same way Recently viewed is; folded unless this reads "0".
 export const CHANGES_COLLAPSED_KEY = "hatchdoor.changesCollapsed";
+// The sign-in name last signed in here, so that the page asking for a
+// sign-in again can say whose it was. Forgotten by signing out.
+export const SIGNED_IN_AS_KEY = "hatchdoor.signedInAs";
 export const LAST_NOTE_KEY = "hatchdoor.lastNote";
 // Every Vault's own last-viewed note, as `vaultId -> slug`. Switching the
 // browsing scope to one Vault reads it to bring back the note that Vault was

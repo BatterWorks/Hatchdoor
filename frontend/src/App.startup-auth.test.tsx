@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -36,7 +37,9 @@ vi.mock("./startup/useStartupStatus", () => ({
 
 import { App } from "./App";
 import { holdAppReload, resetAppReloadHolds } from "./lib/reloadGuard";
-import { notifyUnauthorized } from "./api/api";
+import { notifyUnauthorized, onSignedInAgain } from "./api/api";
+import { LeaveDialog } from "./app/LeaveGuard";
+import { forgetSignedInAs } from "./features/signing-in/signInApi";
 
 const originalScrollIntoView = Element.prototype.scrollIntoView;
 
@@ -44,6 +47,8 @@ afterEach(() => {
   cleanup();
   Element.prototype.scrollIntoView = originalScrollIntoView;
   resetAppReloadHolds();
+  window.localStorage.clear();
+  forgetSignedInAs();
   vi.restoreAllMocks();
   mocks.acceptGemma.mockReset();
   mocks.useVaultCollection.mockReset();
@@ -65,7 +70,7 @@ const collection = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status });
 
-type Answer = () => Response;
+type Answer = () => Response | Promise<Response>;
 
 /** The server: `answers` by "METHOD address", a page of the manual otherwise.
  * Returns the bodies sent, in order. */
@@ -79,7 +84,7 @@ function serve(answers: Record<string, Answer>) {
         sent.push({ to, body: JSON.parse(String(init.body)) });
       }
       return (
-        answers[to]?.() ??
+        (await answers[to]?.()) ??
         new Response(
           "# The manual\n\n## Open the setup link\n\n## Make a fresh setup link\n\n## You cannot sign in",
         )
@@ -97,20 +102,62 @@ const REFUSED: Answer = () =>
     { status: 401, headers: { "X-Hatchdoor-Auth": "required" } },
   );
 const SIGNED_OUT: Answer = () => json({ state: "signed_out" });
+
+const refusedWith = (code: string, error: string, more = {}): Answer => {
+  return () =>
+    new Response(JSON.stringify({ code, error, ...more }), {
+      status: 401,
+      headers: { "X-Hatchdoor-Auth": "required" },
+    });
+};
+const CODE_NEEDED = refusedWith("authenticator_code_needed", "Send a code.");
+const WRONG_CODE = refusedWith(
+  "wrong_authenticator_code",
+  "That code isn't right, or it just changed.",
+);
+const KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const ADDRESS = `otpauth://totp/Hatchdoor:lotte?secret=${KEY}&issuer=Hatchdoor`;
+const PHONE_NEEDED = refusedWith("authenticator_setup_needed", "Add a key.", {
+  authenticator: { key: KEY, address: ADDRESS, scan: ["10", "01"] },
+});
+
+/** A server that answers one address with each of `answers` in turn, and
+ * then goes on with the last. */
+function inTurn(...answers: Answer[]): Answer {
+  let next = 0;
+  return () => answers[Math.min(next++, answers.length - 1)]();
+}
+
+/** The screen is `width` pixels wide. */
+function screenIs(width: number) {
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => {
+    const limit = Number(/max-width: (\d+)px/.exec(query)?.[1] ?? 0);
+    return {
+      matches: width <= limit,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as MediaQueryList;
+  });
+}
 const SIGNED_IN: Answer = () =>
   json({ state: "signed_in", person: { sign_in_name: "lotte", admin: true } });
 
 const MODEL_BUTTON = { name: "Accept terms and set up Gemma" };
 
-/** Open the app and have Hatchdoor refuse what it asks for. */
-async function openRefused() {
+function openApp() {
   mocks.useVaultCollection.mockReturnValue(collection);
-  mocks.acceptGemma.mockImplementation(() => notifyUnauthorized());
   render(
     <MemoryRouter>
       <App />
     </MemoryRouter>,
   );
+}
+
+/** Open the app and have Hatchdoor refuse what it asks for. */
+async function openRefused() {
+  mocks.acceptGemma.mockImplementation(() => notifyUnauthorized());
+  openApp();
   fireEvent.click(await screen.findByRole("button", MODEL_BUTTON));
 }
 
@@ -127,6 +174,307 @@ const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const press = (name: string) =>
   fireEvent.click(screen.getByRole("button", { name }));
+
+describe("the second step (#1035)", () => {
+  async function typePassword() {
+    await openRefused();
+    await screen.findByLabelText("Sign-in name");
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+  }
+
+  it("asks for the code in a second box, which the sixth digit sends", async () => {
+    const { sent } = serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": inTurn(CODE_NEEDED, WRONG_CODE, SIGNED_IN),
+    });
+    await typePassword();
+    expect(
+      await screen.findByRole("heading", { name: "The code from your phone" }),
+    ).toBeVisible();
+    const field = screen.getByLabelText("Six digits");
+    expect(field).toHaveFocus();
+    expect(field).toHaveAttribute("autocomplete", "one-time-code");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    type("Six digits", "12345");
+    press("Sign in");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Type the six digits your app shows.",
+    );
+    expect(sent).toHaveLength(1);
+
+    type("Six digits", "123456");
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "That code isn't right, or it just changed.",
+      ),
+    );
+    expect(screen.getByLabelText("Six digits")).toHaveValue("");
+    expect(screen.getByLabelText("Six digits")).toHaveFocus();
+
+    type("Six digits", "654 321");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    const body = {
+      sign_in_name: "lotte",
+      password: "three brown foxes",
+      keep_signed_in: false,
+    };
+    expect(sent.map((each) => each.body)).toEqual([
+      body,
+      { ...body, authenticator_code: "123456" },
+      { ...body, authenticator_code: "654321" },
+    ]);
+  });
+
+  it("offers a way back to someone else, and help with a lost phone", async () => {
+    serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": CODE_NEEDED,
+    });
+    await typePassword();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Lost your phone?" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "How to get back in" }),
+    ).toBeVisible();
+    press("Sign in as someone else");
+    expect(screen.getByLabelText("Sign-in name")).toHaveValue("");
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+  });
+
+  it("lets nobody else in while an answer is on its way", async () => {
+    let arrive!: (answer: Response) => void;
+    const late = new Promise<Response>((resolve) => (arrive = resolve));
+    serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": inTurn(CODE_NEEDED, () => late),
+    });
+    await typePassword();
+    await screen.findByLabelText("Six digits");
+    type("Six digits", "123456");
+    press("Sign in as someone else");
+    expect(screen.getByLabelText("Six digits")).toBeVisible();
+    arrive(await SIGNED_IN());
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+  });
+
+  it("has someone without a code add their phone before anything else", async () => {
+    screenIs(1200);
+    const { sent } = serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": inTurn(PHONE_NEEDED, WRONG_CODE, SIGNED_IN),
+    });
+    await typePassword();
+    expect(
+      await screen.findByRole("heading", { name: "One more thing, lotte" }),
+    ).toBeVisible();
+    expect(screen.getByLabelText("Six digits")).toHaveFocus();
+    expect(
+      screen.getByRole("img", {
+        name: "Code to scan with your authenticator app",
+      }),
+    ).toBeVisible();
+    // Two dark squares, inside the empty edge a camera needs.
+    expect(document.querySelector(".access-scan path")).toHaveAttribute(
+      "d",
+      "M4 4h1v1h-1zM5 5h1v1h-1z",
+    );
+    expect(
+      screen.queryByRole("link", { name: "Open my authenticator app" }),
+    ).toBeNull();
+    press("Can't scan it? Show the key");
+    expect(
+      screen.getByText("GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ"),
+    ).toBeVisible();
+
+    type("Six digits", "123456");
+    expect(sent).toHaveLength(1);
+    press("Sign in");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "That code isn't right",
+    );
+    type("Six digits", "654321");
+    press("Sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(sent.at(-1)?.body).toMatchObject({
+      authenticator_key: KEY,
+      authenticator_code: "654321",
+    });
+  });
+
+  it("puts the button that opens the app first on a phone", async () => {
+    screenIs(390);
+    const write = vi.fn(async () => {});
+    vi.stubGlobal("navigator", {
+      ...window.navigator,
+      clipboard: { writeText: write },
+    });
+    try {
+      serve({
+        "GET /api/v1/session": SIGNED_OUT,
+        "POST /api/v1/sign-in": PHONE_NEEDED,
+      });
+      await typePassword();
+      expect(
+        await screen.findByRole("link", { name: "Open my authenticator app" }),
+      ).toHaveAttribute("href", ADDRESS);
+      expect(
+        screen.getByRole("heading", { name: "One more thing, lotte" }),
+      ).toHaveFocus();
+      press("Copy");
+      expect(
+        await screen.findByRole("button", { name: "Copied" }),
+      ).toBeVisible();
+      expect(write).toHaveBeenCalledWith(KEY);
+      expect(screen.queryByRole("img")).toBeNull();
+      press("Scan with another phone instead");
+      expect(screen.getByRole("img")).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a sign-in that ends over an edit (#1035)", () => {
+  const holdEdit = (savesItself = true) =>
+    holdAppReload("note:one", true, {
+      note: "Garden plan",
+      person: null,
+      savesItself,
+    });
+
+  it("hides the note, names it, and gives it back after signing in", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "lotte");
+    const { sent } = serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": inTurn(CODE_NEEDED, SIGNED_IN),
+    });
+    holdEdit();
+    await openRefused();
+    expect(
+      await screen.findByRole("heading", { name: "Sign in again" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("main", { name: "Sign in again" }),
+    ).toHaveTextContent(
+      "Your sign-in ended, lotte. What you were writing in Garden plan is kept on this device and saves once you're back in.",
+    );
+    expect(screen.queryByLabelText("Sign-in name")).toBeNull();
+    expect(screen.getByLabelText("Password")).toHaveFocus();
+    const app = screen.getByText(MODEL_BUTTON.name);
+    expect(app.closest("[inert]")).toHaveClass("is-hidden");
+
+    press("Sign in");
+    expect(screen.getByRole("alert")).toHaveTextContent("Type your password.");
+    // The hidden note loses the focus, and with it the hold.
+    holdAppReload("note:one", false);
+    notifyUnauthorized();
+    type("Password", "three brown foxes");
+    press("Sign in");
+    await screen.findByLabelText("Six digits");
+    const back = vi.fn();
+    const stop = onSignedInAgain(back);
+    type("Six digits", "123456");
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Six digits")).toBeNull(),
+    );
+    stop();
+    expect(back).toHaveBeenCalledOnce();
+    // The very same element: nothing under the page was thrown away.
+    expect(screen.getByText(MODEL_BUTTON.name)).toBe(app);
+    expect(app.closest("[inert], .is-hidden")).toBeNull();
+    expect(sent[0].body).toMatchObject({ sign_in_name: "lotte" });
+  });
+
+  it("asks whose app it is while it still can", async () => {
+    // A browser that kept no name: its cookie alone signed it in.
+    const session = inTurn(SIGNED_IN, SIGNED_OUT);
+    serve({ "GET /api/v1/session": session });
+    openApp();
+    await waitFor(() =>
+      expect(window.localStorage.getItem("hatchdoor.signedInAs")).toBe("lotte"),
+    );
+    holdEdit();
+    act(() => notifyUnauthorized());
+    expect(
+      await screen.findByRole("button", { name: "Not lotte?" }),
+    ).toBeVisible();
+  });
+
+  it("names whoever began the edit, whoever signed in since", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "bram");
+    serve({ "GET /api/v1/session": SIGNED_OUT });
+    holdAppReload("note:one", true, {
+      note: "Garden plan",
+      person: "lotte",
+      savesItself: true,
+    });
+    await openRefused();
+    expect(
+      await screen.findByRole("button", { name: "Not lotte?" }),
+    ).toBeVisible();
+  });
+
+  it("leaves the keys alone that the app under the page listens for", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "lotte");
+    serve({ "GET /api/v1/session": SIGNED_OUT });
+    holdEdit();
+    await openRefused();
+    await screen.findByRole("heading", { name: "Sign in again" });
+    const stay = vi.fn();
+    render(
+      <LeaveDialog
+        message="Save?"
+        onSave={stay}
+        onLeave={stay}
+        onStay={stay}
+      />,
+    );
+    // Not prevented: Tab goes on, and Escape is for Help.
+    expect(fireEvent.keyDown(document.body, { key: "Tab" })).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
+    expect(stay).not.toHaveBeenCalled();
+  });
+
+  it("does not promise a save that waits for the Save button", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "lotte");
+    serve({ "GET /api/v1/session": SIGNED_OUT });
+    holdEdit(false);
+    await openRefused();
+    await screen.findByRole("heading", { name: "Sign in again" });
+    expect(
+      screen.getByRole("main", { name: "Sign in again" }),
+    ).toHaveTextContent(
+      "is kept on this device and is there once you're back in.",
+    );
+  });
+
+  it("gives the note to nobody else", async () => {
+    window.localStorage.setItem("hatchdoor.signedInAs", "bram");
+    serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": SIGNED_IN,
+    });
+    holdEdit();
+    await openRefused();
+    fireEvent.click(await screen.findByRole("button", { name: "Not bram?" }));
+    // Gone already, before anyone else can be signed in over it.
+    expect(screen.queryByText(MODEL_BUTTON.name)).toBeNull();
+    const back = vi.fn();
+    const stop = onSignedInAgain(back);
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    stop();
+    expect(back).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("hatchdoor.signedInAs")).toBe("lotte");
+  });
+});
 
 describe("signing in (#1034)", () => {
   it("replaces the app with the sign-in page, and starts it over after", async () => {
@@ -183,29 +531,6 @@ describe("signing in (#1034)", () => {
     expect(screen.getByLabelText("Sign-in name")).toHaveValue("lotte");
     expect(screen.getByLabelText("Password")).toHaveValue("");
     expect(screen.getByLabelText("Password")).toHaveFocus();
-  });
-
-  it("keeps an unsaved edit under the page, out of reach until signed in", async () => {
-    serve({
-      "GET /api/v1/session": SIGNED_OUT,
-      "POST /api/v1/sign-in": SIGNED_IN,
-    });
-    holdAppReload("note:one", true);
-    await openRefused();
-    await screen.findByLabelText("Sign-in name");
-    const app = screen.getByText(MODEL_BUTTON.name);
-    expect(app.closest("[inert]")).not.toBeNull();
-
-    type("Sign-in name", "lotte");
-    type("Password", "three brown foxes");
-    press("Sign in");
-
-    await waitFor(() =>
-      expect(screen.queryByLabelText("Sign-in name")).toBeNull(),
-    );
-    // The very same element: nothing under the page was thrown away.
-    expect(screen.getByText(MODEL_BUTTON.name)).toBe(app);
-    expect(app.closest("[inert]")).toBeNull();
   });
 
   it("lets the app back in once another tab has signed in", async () => {
@@ -268,10 +593,31 @@ describe("the setup link (#1034)", () => {
   const DEAD: Answer = () =>
     json({ code: "setup_link_dead", error: "This link is dead." }, 410);
 
-  it("asks for a name, then a password, and opens the app", async () => {
+  /** From the first box to the one with the digits. */
+  async function toThePhone() {
+    await screen.findByRole("heading", { name: "Set up this Hatchdoor" });
+    type("Sign-in name", "lotte");
+    press("Next");
+    type("Password", "three brown foxes");
+    press("Next");
+    await screen.findByLabelText("Six digits");
+  }
+
+  async function finishWithDigits() {
+    await screen.findByLabelText("Six digits");
+    type("Six digits", "123456");
+    press("Finish setup");
+  }
+
+  it("asks for a name, a password and a code, and opens the app", async () => {
+    const common = () =>
+      json(
+        { code: "unusable", error: "Choose another.", field: "password" },
+        422,
+      );
     const { sent } = serve({
       "POST /api/v1/setup/check": LIVE,
-      "POST /api/v1/setup": SIGNED_IN,
+      "POST /api/v1/setup": inTurn(common, PHONE_NEEDED, SIGNED_IN),
     });
     openSetup();
 
@@ -290,49 +636,89 @@ describe("the setup link (#1034)", () => {
     type("Sign-in name", "lotte");
     press("Next");
 
-    expect(screen.getByText("Step 2 of 2")).toBeVisible();
+    expect(screen.getByText("Step 2 of 3")).toBeVisible();
     type("Password", "foxes");
     expect(
       screen.getByText("At least 8 characters. 3 more to go."),
     ).toBeVisible();
-    press("Finish setup");
+    press("Next");
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Use at least 8 characters.",
     );
-    type("Password", "three brown foxes");
+    type("Password", "football");
     expect(
       screen.getByText("At least 8 characters. Long enough."),
     ).toBeVisible();
+    press("Next");
+    expect(await screen.findByText("Choose another.")).toBeVisible();
+    type("Password", "three brown foxes");
+    press("Next");
+
+    expect(await screen.findByText("Step 3 of 3")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Add a code from your phone" }),
+    ).toBeVisible();
+    press("Finish setup");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Type the six digits your app shows.",
+    );
+    type("Six digits", "123456");
+    fireEvent.click(screen.getByRole("checkbox"));
     press("Finish setup");
 
     expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
-    expect(sent).toEqual([
-      { to: "POST /api/v1/setup/check", body: { code: "the-code" } },
+    const chosen = {
+      code: "the-code",
+      sign_in_name: "lotte",
+      password: "three brown foxes",
+      keep_signed_in: false,
+    };
+    expect(sent.map((each) => each.body)).toEqual([
+      { code: "the-code" },
+      { ...chosen, password: "football" },
+      chosen,
       {
-        to: "POST /api/v1/setup",
-        body: {
-          code: "the-code",
-          sign_in_name: "lotte",
-          password: "three brown foxes",
-          keep_signed_in: false,
-        },
+        ...chosen,
+        keep_signed_in: true,
+        authenticator_key: KEY,
+        authenticator_code: "123456",
       },
     ]);
   });
 
+  it("keeps the key someone scanned when they go back and forth", async () => {
+    const other = refusedWith("authenticator_setup_needed", "Add a key.", {
+      authenticator: {
+        key: "OTHER",
+        address: ADDRESS.replace(KEY, "OTHER"),
+        scan: ["1"],
+      },
+    });
+    const { sent } = serve({
+      "POST /api/v1/setup/check": LIVE,
+      "POST /api/v1/setup": inTurn(PHONE_NEEDED, other, WRONG_CODE),
+    });
+    openSetup();
+    await toThePhone();
+    press("Back");
+    expect(screen.getByLabelText("Password")).toHaveValue("three brown foxes");
+    press("Next");
+    await finishWithDigits();
+    await screen.findByRole("alert");
+    expect(sent.at(-1)?.body).toMatchObject({ authenticator_key: KEY });
+  });
+
   it("opens the sign-in page when a setup went through but its answer was lost", async () => {
-    let answer: Answer = () => new Response("", { status: 502 });
+    let answer: Answer = PHONE_NEEDED;
     serve({
       "POST /api/v1/setup/check": LIVE,
       "POST /api/v1/setup": () => answer(),
       "GET /api/v1/session": SIGNED_OUT,
     });
     openSetup();
-    await screen.findByRole("heading", { name: "Set up this Hatchdoor" });
-    type("Sign-in name", "lotte");
-    press("Next");
-    type("Password", "three brown foxes");
-    press("Finish setup");
+    await toThePhone();
+    answer = () => new Response("", { status: 502 });
+    await finishWithDigits();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Could not reach the Hatchdoor server.",
     );
@@ -365,7 +751,7 @@ describe("the setup link (#1034)", () => {
     type("Sign-in name", "a,b");
     press("Next");
     type("Password", "three brown foxes");
-    press("Finish setup");
+    press("Next");
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Leave out the comma.",
@@ -384,7 +770,7 @@ describe("the setup link (#1034)", () => {
       type("Sign-in name", "lotte");
       press("Next");
       type("Password", "three brown foxes");
-      press("Finish setup");
+      press("Next");
     }
 
     expect(

@@ -208,7 +208,7 @@ async function main() {
   try {
     if (await devSignIn({ backendPort: ports.backendPort, devDir })) {
       console.log(
-        `${TEST_PERSON} can sign in; the password is in ${path.relative(process.cwd(), personFile(devDir))}`,
+        `${TEST_PERSON} can sign in; the password and the authenticator key are in ${path.relative(process.cwd(), personFile(devDir))}`,
       );
     }
   } catch (error) {

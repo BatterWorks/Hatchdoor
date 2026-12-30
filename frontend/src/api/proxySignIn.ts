@@ -23,6 +23,8 @@
 // the trip is also noted in session storage for a minute. The marker alone
 // still guards when the browser blocks site data.
 
+import { noteOwnReload } from "../lib/unattended";
+
 /** The query parameter that marks a navigation meant for the proxy. Its
  * pattern in the worker's denylist must match it. */
 export const SIGN_IN_MARKER = "hatchdoor-sign-in";
@@ -86,6 +88,7 @@ export function startProxySignIn(): void {
   } catch {
     // Site data blocked: the marker still guards.
   }
+  noteOwnReload();
   window.location.replace(signInAddress(id));
 }
 
