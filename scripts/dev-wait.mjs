@@ -3,6 +3,9 @@
 // wait loop of its own. `just dev-start` returns while the backend is still
 // compiling.
 //
+// It also signs the test person up when nobody has set the dev instance up
+// yet (`dev-person.mjs`), and says where their name and password are.
+//
 // It fails, naming the half that did not come, when the time limit runs out,
 // and at once when that half is not running at all: a backend that was
 // stopped, or one whose build failed, will never answer.
@@ -20,6 +23,7 @@ import {
   sleep,
   takeOption,
 } from "./dev-common.mjs";
+import { TEST_PERSON, devSignIn, personFile } from "./dev-person.mjs";
 import { ToolError, run } from "./proto-common.mjs";
 
 const DEFAULT_SECONDS = 600;
@@ -175,6 +179,10 @@ async function main() {
     frontendPort: portFrom(takeOption(args, "--frontend-port"), FRONTEND_PORT),
   };
   const devDir = takeOption(args, "--dev-dir") ?? DEV_DIR;
+  const nobody = args.includes("--nobody");
+  if (nobody) {
+    args.splice(args.indexOf("--nobody"), 1);
+  }
   const [limit, ...extra] = args.filter((arg) => arg !== "");
   const seconds = limit === undefined ? DEFAULT_SECONDS : Number(limit);
   if (
@@ -193,6 +201,22 @@ async function main() {
   console.log(
     `the ${names.join(" and the ")} ${names.length > 1 ? "answer" : "answers"} (${took} s)`,
   );
+  if (nobody || !names.includes("backend")) {
+    return;
+  }
+  // The server is up either way, so a sign-in that fails is said and no more.
+  try {
+    if (await devSignIn({ backendPort: ports.backendPort, devDir })) {
+      console.log(
+        `${TEST_PERSON} can sign in; the password is in ${path.relative(process.cwd(), personFile(devDir))}`,
+      );
+    }
+  } catch (error) {
+    if (!(error instanceof ToolError)) {
+      throw error;
+    }
+    console.log(`nobody was signed in: ${error.message}`);
+  }
 }
 
 if (process.argv[1] === import.meta.filename) {

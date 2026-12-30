@@ -48,8 +48,8 @@ pub struct AppState {
     pub runtime_embedder: Arc<crate::embed::RuntimeEmbedder>,
     pub model_setup: Arc<crate::model_setup::ModelSetup>,
     pub model_setup_started: Arc<std::sync::atomic::AtomicBool>,
-    /// True when the web API is protected by `HATCHDOOR_WEB_BEARER_TOKEN`.
-    pub web_auth_enabled: bool,
+    /// Who can sign in, and who a request acts as (ADR-58).
+    pub people: crate::people::PeopleAccess,
     /// True when public demo browsing is enabled and app-level writes are blocked.
     pub demo_mode: bool,
     /// The Umami script a demo counts its visits with (ADR-55). Always `None`

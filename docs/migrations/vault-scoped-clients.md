@@ -26,8 +26,10 @@ HTTP:
 
 ```http
 GET /api/v1/vaults
-Authorization: Bearer <web-token>
+Cookie: hatchdoor_sign_in_<mark>=<sign-in>
 ```
+
+Send the cookie under the name it came with when you signed in: its end differs per install.
 
 MCP:
 
@@ -88,7 +90,7 @@ enabled Vault with usable local Markdown, use the authenticated control route:
 
 ```http
 POST /api/v1/vaults/550e8400-e29b-41d4-a716-446655440000/refresh
-Authorization: Bearer <web-token>
+Cookie: hatchdoor_sign_in_<mark>=<sign-in>
 ```
 
 It returns `202 Accepted` immediately and never builds a snapshot in the HTTP

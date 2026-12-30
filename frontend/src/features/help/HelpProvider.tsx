@@ -11,7 +11,7 @@ type Visit = HelpLocation & {
 
 /**
  * Owns the Help panel (#417): whether it is open, which page it shows, and
- * the pages behind it for Back. Mounted above the token prompt and the
+ * the pages behind it for Back. Mounted above the sign-in pages and the
  * workspace, so either can open it, signed in or not.
  */
 export function HelpProvider({
@@ -22,7 +22,7 @@ export function HelpProvider({
 }: {
   children: ReactNode;
   demoMode?: boolean;
-  /** The token prompt is up; Help then sits above it. */
+  /** A sign-in page is up; Help then sits above it. */
   signedOut?: boolean;
   /** Reopens the first-run checklist (#419). Home lists a "Setup checklist"
    * entry only when this is given. */

@@ -111,9 +111,9 @@ databases, or local model caches.
 with rootless Podman, in a throwaway folder under `/tmp` (or
 `HATCHDOOR_SMOKE_TMPDIR`). It builds the image
 from your checkout with Docker, as the release does, loads it into Podman and
-runs it there. It copies `docker-compose.yml` and `.env.example`, expects the
-first start to stop and save a web token, adds the token to `.env`, starts
-again, picks the English-only search model, adds a Vault holding one note,
+runs it there. It copies `docker-compose.yml` and `.env.example`, starts it,
+expects a setup link in the state folder, finishes the setup with it, checks
+that the link then no longer works, picks the English-only search model, adds a Vault holding one note,
 turns on agent access and checks that one MCP search finds that note. Each
 step prints its name. A failure names the step, keeps the folder with the
 container's log and exits non-zero; a pass removes the container, its network

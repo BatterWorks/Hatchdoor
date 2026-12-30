@@ -166,38 +166,48 @@ printf '# %s\n\nThis note proves an agent can search a fresh install.\n' \
 chmod 755 vault
 chmod 644 "vault/$note_title.md"
 
-# --- 2. Start Hatchdoor: the safe refusal -----------------------------------
+# --- 2. Start Hatchdoor and find the setup link ------------------------------
 
-begin "2. first start stops safely and saves a web token"
+begin "2. first start leaves a setup link"
 started=1
-compose up -d
-for _ in $(seq 1 60); do
-    state=$(podman inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo missing)
-    [ "$state" = "exited" ] && break
-    sleep 1
-done
-[ "$state" = "exited" ] || fail "the first start did not stop (state: $state)."
-podman unshare cat data/state/new-web-token.env 2>/dev/null |
-    grep -q '^HATCHDOOR_WEB_BEARER_TOKEN=.' ||
-    fail "data/state/new-web-token.env holds no HATCHDOOR_WEB_BEARER_TOKEN= line."
-
-# --- 3. Add the token and start again ---------------------------------------
-
-begin "3. second start with the token in .env"
-podman unshare cat data/state/new-web-token.env >>.env
 compose up -d
 for _ in $(seq 1 120); do
     curl -sf "$base/health" >/dev/null && break
     state=$(podman inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo missing)
     [ "$state" = "running" ] || [ "$state" = "created" ] ||
-        fail "the second start stopped (state: $state) before /health answered."
+        fail "the first start stopped (state: $state) before /health answered."
     sleep 1
 done
 curl -sf "$base/health" >/dev/null || fail "/health did not answer within 120 seconds."
+link_code() { sed -n 's/^http.*\/setup#//p'; }
+first_code=$(podman unshare cat data/state/setup-link.txt 2>/dev/null | link_code)
+[ -n "$first_code" ] || fail "data/state/setup-link.txt holds no setup link."
 
-web_token=$(sed -n 's/^HATCHDOOR_WEB_BEARER_TOKEN=//p' .env | tail -n 1)
+# --- 3. Finish the setup -----------------------------------------------------
+
+begin "3. finishing the setup with a fresh link"
+setup() {
+    curl -s -o /dev/null -w '%{http_code}' -c cookies -X POST "$base/api/v1/setup" \
+        -H "Content-Type: application/json" \
+        -d '{"code": "'"$1"'", "sign_in_name": "smoke", "password": "'"$password"'"}'
+}
+umask 077
+password=$(openssl rand -hex 12)
+code=$(podman exec "$name" /app/hatchdoor --setup-link 2>/dev/null | link_code)
+[ -n "$code" ] || fail "'hatchdoor --setup-link' printed no link."
+[ "$(setup "$first_code")" = 410 ] || fail "the first link still worked after a fresh one."
+[ "$(setup "$code")" = 200 ] || fail "the setup link did not finish the setup."
+[ "$(setup "$code")" = 410 ] || fail "the setup link worked twice."
+if podman exec "$name" /app/hatchdoor --setup-link >/dev/null 2>&1; then
+    fail "'hatchdoor --setup-link' still made a link after the setup."
+fi
+curl -sf -c cookies -X POST "$base/api/v1/sign-in" -H "Content-Type: application/json" \
+    -d '{"sign_in_name": "smoke", "password": "'"$password"'"}' >/dev/null ||
+    fail "signing in with the new password failed."
+[ "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/v1/vaults")" = 401 ] ||
+    fail "/api/v1/vaults answered without a sign-in."
 api() {
-    curl -sf "$@" -H "Authorization: Bearer $web_token"
+    curl -sf "$@" -b cookies
 }
 
 # --- 4. Model, Vault, agent access, one search ------------------------------

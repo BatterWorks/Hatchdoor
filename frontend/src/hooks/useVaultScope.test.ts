@@ -1,7 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { clearToken } from "../api/api";
 import { VAULT_SCOPE_KEY } from "../app/constants";
 import {
   collectionEnvelope,
@@ -20,7 +19,6 @@ afterEach(() => {
   cleanup();
   resetVaultCollection();
   vi.restoreAllMocks();
-  clearToken();
   window.localStorage.clear();
 });
 

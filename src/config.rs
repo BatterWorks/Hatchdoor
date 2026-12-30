@@ -139,9 +139,6 @@ pub struct AppConfig {
     pub cache_db_path: PathBuf,
     pub host: String,
     pub port: u16,
-    /// When set, every `/api/*`, asset, and download request must present this
-    /// token (Bearer header or `access_token` query parameter).
-    pub web_bearer_token: Option<String>,
     /// Public demo mode: allows unauthenticated public browsing while disabling
     /// every app-level write surface.
     pub demo_mode: bool,
@@ -182,9 +179,6 @@ impl AppConfig {
             .unwrap_or_else(|| "./data/cache/hatchdoor-cache.sqlite3".to_string());
         let host = setting("HOST").unwrap_or_else(|| "127.0.0.1".to_string());
         let port_raw = setting("PORT").unwrap_or_else(|| "42824".to_string());
-        let web_bearer_token = setting("HATCHDOOR_WEB_BEARER_TOKEN")
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
         let demo_mode = setting("HATCHDOOR_DEMO_MODE")
             .is_some_and(|value| crate::runtime_config::is_truthy(&value));
         // ADR-55: outside demo mode the two settings are never read.
@@ -208,7 +202,6 @@ impl AppConfig {
             cache_db_path: PathBuf::from(cache_db_path),
             host,
             port,
-            web_bearer_token,
             demo_mode,
             demo_analytics,
             archive_prefix: "90-archive/".to_string(),
@@ -487,6 +480,13 @@ pub fn init_logging() {
     log_subscriber(filter, std::io::stdout).init();
 }
 
+/// The same for a command whose standard output is its answer.
+pub fn init_logging_beside_the_answer() {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("hatchdoor=warn"));
+    log_subscriber(filter, std::io::stderr).init();
+}
+
 /// The process's log output under `filter`, written to `writer`, with the
 /// MCP library capped by `within_mcp_library_cap`. `init_logging` and the
 /// cap's test both build it here, so the test checks what ships.
@@ -750,7 +750,6 @@ mod tests {
                 cache_db_path: PathBuf::from("./data/cache/hatchdoor-cache.sqlite3"),
                 host: host.to_string(),
                 port: 42824,
-                web_bearer_token: None,
                 demo_mode: true,
                 demo_analytics: Ok(None),
                 archive_prefix: "90-archive/".to_string(),

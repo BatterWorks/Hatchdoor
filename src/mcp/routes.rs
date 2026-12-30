@@ -480,7 +480,7 @@ mod tests {
                 tmp.path().join("models"),
             )),
             model_setup_started: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            web_auth_enabled: false,
+            people: crate::people::PeopleAccess::for_tests(),
             demo_mode: false,
             demo_analytics: None,
             runtime_config: mcp_runtime_config(false),
@@ -4993,7 +4993,7 @@ mod tests {
             methods[1]["auth"]
                 .as_str()
                 .expect("auth guidance")
-                .contains("MCP token is accepted only while MCP and MCP write mode are both currently enabled")
+                .contains("accepted only while MCP and MCP write mode are both currently enabled")
         );
     }
 
@@ -5590,6 +5590,7 @@ mod tests {
             axum::extract::State(demo.clone()),
             None,
             axum::extract::Path((vault_id.to_string(), "sources/clip.png".to_string())),
+            axum::http::HeaderMap::new(),
         )
         .await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);

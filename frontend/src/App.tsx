@@ -52,12 +52,7 @@ import {
 } from "./lib/storage";
 import { useIsMobile } from "./hooks/useIsMobile";
 import { useTheme } from "./hooks/useTheme";
-import {
-  type AuthRefusal,
-  onUnauthorized,
-  setToken,
-  withAccessToken,
-} from "./api/api";
+import { type AuthRefusal, onUnauthorized, noteSignedIn } from "./api/api";
 import { signInAlreadyTried, startProxySignIn } from "./api/proxySignIn";
 import { isAppReloadHeld } from "./lib/reloadGuard";
 import { copyText } from "./lib/clipboard";
@@ -69,9 +64,9 @@ import {
   type NotePlaceHandle,
 } from "./components/NotePage";
 import { SignInPrompt } from "./components/SignInPrompt";
-import { TokenPrompt } from "./components/TokenPrompt";
 import { GraphPage } from "./components/graph/GraphPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
+import { SetupRoute, SignedOutPage } from "./features/signing-in";
 import { useLayoutSettings } from "./features/settings";
 import { StatsPage } from "./components/StatsPage";
 import { StateBlock } from "./components/ui";
@@ -80,7 +75,11 @@ import { useNoteActions } from "./hooks/useNoteActions";
 import { useChangedRows } from "./hooks/useChangedRows";
 import { useVaultTree } from "./hooks/useVaultTree";
 import { resolvePrimaryVaultId, useVaultScope } from "./hooks/useVaultScope";
-import { useVaultCollection, useVaultProjection } from "./vaults";
+import {
+  refreshVaultCollection,
+  useVaultCollection,
+  useVaultProjection,
+} from "./vaults";
 import { scopeName } from "./app/vaultSlotLogic";
 import { useWriteMode } from "./hooks/useWriteMode";
 import { pruneNoteDrafts } from "./lib/writeDrafts";
@@ -1042,9 +1041,7 @@ function VaultWorkspace({
     if (!activeNote) {
       return;
     }
-    const url = withAccessToken(
-      `/api/v1/vaults/${encodeURIComponent(activeNote.vaultId)}/notes/${encodeURIComponent(activeNote.slug)}/download`,
-    );
+    const url = `/api/v1/vaults/${encodeURIComponent(activeNote.vaultId)}/notes/${encodeURIComponent(activeNote.slug)}/download`;
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.setAttribute("download", "");
@@ -1565,25 +1562,40 @@ function formatEtaSeconds(seconds: number | undefined): string | null {
 }
 
 export function App() {
-  // Bumped to remount the whole app in place. Unlock does that instead of a
-  // page reload when the browser refused to store the token (#339): a reload
-  // would forget it, and the remount drops every cached 401 all the same,
-  // since the collection store starts over once its last subscriber leaves.
+  // Bumped to start the whole app over after signing in: the remount drops
+  // every refusal the app had cached, since the collection store starts over
+  // once its last subscriber leaves.
   const [session, setSession] = useState(0);
+  const navigate = useNavigate();
+  const startOver = () => {
+    noteSignedIn();
+    setSession((current) => current + 1);
+  };
+  const app = <AppSession key={session} onStartOver={startOver} />;
+  if (useLocation().pathname !== "/setup") {
+    return app;
+  }
   return (
-    <AppSession
-      key={session}
-      onUnlockInPlace={() => setSession((current) => current + 1)}
-    />
+    <HelpProvider signedOut>
+      <SetupRoute
+        demo={app}
+        onSignedIn={() => {
+          startOver();
+          void navigate("/", { replace: true });
+        }}
+      />
+    </HelpProvider>
   );
 }
 
-function AppSession({ onUnlockInPlace }: { onUnlockInPlace: () => void }) {
+function AppSession({ onStartOver }: { onStartOver: () => void }) {
   const navigate = useNavigate();
-  // Which prompt a refusal raised: Hatchdoor's wants the web token, a sign-in
-  // proxy's the sign-in prompt (#812).
+  // Who refused: Hatchdoor, answered by its sign-in page, or a sign-in proxy
+  // in front of it, answered by the sign-in prompt (#812).
   const [authRefusal, setAuthRefusal] = useState<AuthRefusal | null>(null);
   const authRequired = authRefusal !== null;
+  // An edit that is not in the Vault yet stays mounted under the sign-in page.
+  const [keepsEdit, setKeepsEdit] = useState(false);
   const collection = useVaultCollection();
   const hasRegistryRecovery = Boolean(collection.recovery);
   // Only a discovery that answered can say there are no Vaults; a failed one
@@ -1623,6 +1635,7 @@ function AppSession({ onUnlockInPlace }: { onUnlockInPlace: () => void }) {
         startProxySignIn();
         return;
       }
+      setKeepsEdit(isAppReloadHeld());
       // Hatchdoor's own refusal wins over a proxy's: it is the one the
       // reader can answer here.
       setAuthRefusal((current) => (current === "hatchdoor" ? current : source));
@@ -1646,43 +1659,48 @@ function AppSession({ onUnlockInPlace }: { onUnlockInPlace: () => void }) {
       {authRefusal === "proxy" ? (
         <SignInPrompt
           onTrySignIn={startProxySignIn}
-          onEnterToken={() => setAuthRefusal("hatchdoor")}
+          onSignIn={() => setAuthRefusal("hatchdoor")}
         />
       ) : null}
       {authRefusal === "hatchdoor" ? (
-        <TokenPrompt
-          onSubmit={(token) => {
-            setAuthRefusal(null);
-            if (setToken(token)) {
-              window.location.reload();
-            } else {
-              onUnlockInPlace();
+        <SignedOutPage
+          onSignedIn={() => {
+            if (!keepsEdit) {
+              onStartOver();
+              return;
             }
+            noteSignedIn();
+            setAuthRefusal(null);
+            void refreshVaultCollection();
           }}
         />
       ) : null}
-      <StartupGate
-        status={startup.status}
-        connectionIssue={startup.connectionIssue}
-        hasSteppedPastGate={startup.hasSteppedPastGate}
-        discoveryLoading={collection.loading}
-        hasRegistryRecovery={hasRegistryRecovery}
-        hasNoVaults={hasNoVaults}
-        demoMode={collection.demoMode}
-        actionError={startup.actionError}
-        onAcceptGemma={() => void startup.acceptGemma()}
-        onDeclineGemma={() => void startup.declineGemma()}
-      >
-        <VaultWorkspace
-          startupStatus={startup.status}
-          modelSetupError={startup.actionError}
-          onRetryModelSetup={() => void startup.retryModelSetup()}
-        />
-        {/* After an upgrade (#418), over the workspace only: the gate holds
+      {authRefusal === "hatchdoor" && !keepsEdit ? null : (
+        <div className="app-under-sign-in" inert={authRequired}>
+          <StartupGate
+            status={startup.status}
+            connectionIssue={startup.connectionIssue}
+            hasSteppedPastGate={startup.hasSteppedPastGate}
+            discoveryLoading={collection.loading}
+            hasRegistryRecovery={hasRegistryRecovery}
+            hasNoVaults={hasNoVaults}
+            demoMode={collection.demoMode}
+            actionError={startup.actionError}
+            onAcceptGemma={() => void startup.acceptGemma()}
+            onDeclineGemma={() => void startup.declineGemma()}
+          >
+            <VaultWorkspace
+              startupStatus={startup.status}
+              modelSetupError={startup.actionError}
+              onRetryModelSetup={() => void startup.retryModelSetup()}
+            />
+            {/* After an upgrade (#418), over the workspace only: the gate holds
             its children until discovery has said whether this is a demo,
             which never shows it (the server refuses it there too). */}
-        {!authRequired && !collection.demoMode ? <WhatsNew /> : null}
-      </StartupGate>
+            {!authRequired && !collection.demoMode ? <WhatsNew /> : null}
+          </StartupGate>
+        </div>
+      )}
     </HelpProvider>
   );
 }

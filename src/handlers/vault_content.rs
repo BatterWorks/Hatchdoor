@@ -18,7 +18,7 @@
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
@@ -27,7 +27,7 @@ use crate::api_types::{
 };
 use crate::app_state::{AppState, internal_error};
 use crate::handlers::api::MAX_RESOLVE_BATCH;
-use crate::handlers::assets::{asset_error_parts, asset_response};
+use crate::handlers::assets::{asset_error_parts, asset_response, guarded_asset_response};
 use crate::handlers::downloads::{ExportError, NoteExport, build_note_export, download_response};
 use crate::handlers::vaults::{
     VaultApiError, internal_error_response, json_rejection_response, parse_vault_id,
@@ -425,12 +425,13 @@ pub async fn vault_scoped_asset_handler(
     State(state): State<AppState>,
     mcp_read: Option<axum::Extension<crate::auth::McpAssetRead>>,
     Path((raw_vault_id, path)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     // Present only when the auth layer admitted this request on the MCP bearer
     // token (#176). That credential's ceiling for attachment bytes is
     // `HATCHDOOR_MCP_MAX_BASE64_BYTES`, which also bounds `get_attachment`'s base64
     // encoding (held further to what one reply carries, #632); without this the `download_url` the same tool advertises would
-    // be a way around it, up to this route's own far larger bound. A web-token
+    // be a way around it, up to this route's own far larger bound. A signed-in
     // request carries no marker and keeps the route's bound.
     let mcp_max_bytes = mcp_read.map(|axum::Extension(read)| read.max_bytes);
     let vault_id = match parse_vault_id(&raw_vault_id) {
@@ -471,7 +472,11 @@ pub async fn vault_scoped_asset_handler(
         Ok(AssetOutcome::Bytes {
             content_type,
             bytes,
-        }) => asset_response(content_type, bytes),
+        }) if state.demo_mode => asset_response(content_type, bytes),
+        Ok(AssetOutcome::Bytes {
+            content_type,
+            bytes,
+        }) => guarded_asset_response(&headers, content_type, bytes),
         Ok(AssetOutcome::PathError(kind)) => vault_asset_error_response(kind, &path, vault_id),
         Ok(AssetOutcome::Internal(message)) => internal_error(message).into_response(),
         Err(error) => read_error_response(error),

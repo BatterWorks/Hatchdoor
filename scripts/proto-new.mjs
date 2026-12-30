@@ -16,8 +16,8 @@
 // build script can write option pages anywhere in the folder and they still
 // find it. `just proto-serve` serves the folder as that root.
 //
-// The browser signs in with the dev web token, read the way the backend reads
-// it, and never prints it. A canvas, such as the graph, is captured empty.
+// The browser signs in as the dev server's test person (`dev-person.mjs`),
+// with a cookie no page can read, so no page can hold it. A canvas, such as the graph, is captured empty.
 // Running it again with more paths adds to the folder and redraws the index.
 
 import { spawnSync } from "node:child_process";
@@ -25,7 +25,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { WEB_TOKEN_SETTING, devSetting } from "./dev-common.mjs";
 import {
   chromePath,
   contextOptions,
@@ -33,6 +32,7 @@ import {
   settle,
   storedState,
 } from "./dev-browser.mjs";
+import { browserCookies, devSignIn } from "./dev-person.mjs";
 import {
   PROTOTYPES_DIR,
   ROOT,
@@ -42,10 +42,6 @@ import {
   run,
 } from "./proto-common.mjs";
 
-// The query parameter `withAccessToken` (`frontend/src/api/api.ts`) puts the
-// web token in, on note images among others. A prototype is served to the
-// whole LAN, so it is cut from every address before anything is written.
-const ACCESS_TOKEN_PARAM = /([?&])access_token=[^&#"'\s]*(&?)/g;
 // A path as part of a file name: `/notes/a b?x=1` is `notes-a-b-x-1`.
 export function slugOf(route) {
   const slug = route.replace(/[^A-Za-z0-9_]+/g, "-").replace(/^-+|-+$/g, "");
@@ -63,23 +59,6 @@ export function mediaName(src) {
     dot > 0 ? [safe.slice(0, dot), safe.slice(dot)] : [safe, ""];
   const hash = createHash("sha256").update(pathname).digest("hex").slice(0, 8);
   return `${stem}-${hash}${extension}`;
-}
-
-// `text` with every `access_token` parameter cut out. Refuses outright when
-// the token is still there in any other form, so a page that carries it is
-// never written.
-export function withoutToken(text, token) {
-  // `?access_token=x&y` keeps `?y`, `&access_token=x&y` keeps `&y`, and a
-  // last parameter goes with its separator.
-  const cut = text.replace(ACCESS_TOKEN_PARAM, (_, lead, trail) =>
-    trail ? lead : "",
-  );
-  if (token && (cut.includes(token) || cut.includes(encodeURIComponent(token)))) {
-    throw new ToolError(
-      "a captured page still holds the web token, so it was not written",
-    );
-  }
-  return cut;
 }
 
 function escaped(text) {
@@ -259,7 +238,6 @@ async function main() {
       `a path starts with a slash, as in /graph: ${strays.join(" ")}`,
     );
   }
-  const token = devSetting(WEB_TOKEN_SETTING);
   try {
     await fetch(origin);
   } catch {
@@ -276,6 +254,7 @@ async function main() {
   console.log("building the stylesheet the app ships...");
   buildStylesheet(folder);
 
+  const cookies = browserCookies(await devSignIn(), origin);
   const browser = await playwright().chromium.launch({
     executablePath: chromePath(),
   });
@@ -287,15 +266,16 @@ async function main() {
     for (const size of Object.keys(SIZES)) {
       for (const theme of THEMES) {
         const context = await browser.newContext(
-          contextOptions({ size, theme, token }),
+          contextOptions({ size, theme }),
         );
+        await context.addCookies(cookies);
         await context.addInitScript(
           (stored) => {
             for (const [key, value] of stored) {
               localStorage.setItem(key, value);
             }
           },
-          storedState({ token, theme }),
+          storedState({ theme }),
         );
         const page = await context.newPage();
         page.on("pageerror", (error) =>
@@ -332,7 +312,7 @@ async function main() {
           );
           fs.writeFileSync(
             file,
-            withoutToken(pageOf({ ...got, htmlAttributes, body }), token),
+            pageOf({ ...got, htmlAttributes, body }),
           );
           console.log(path.relative(ROOT, file));
         }

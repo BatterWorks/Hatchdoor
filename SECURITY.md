@@ -10,9 +10,14 @@ image, `battermanz/hatchdoor:latest`.
 Hatchdoor serves a private Markdown vault. Treat every network-exposed instance
 as sensitive:
 
-- Set `HATCHDOOR_WEB_BEARER_TOKEN` before binding to a non-loopback interface.
-- Docker Compose binds Hatchdoor to `0.0.0.0` inside the container, so a web
-  bearer token is required there.
+- Finish the setup before other people can reach the instance. Whoever opens the
+  setup link first becomes the admin; the link is in a file in the state folder
+  that only the server's own user can read.
+- The web app and the HTTP API need a sign-in, also from the server's own
+  computer. The health checks, the startup progress, the manual and the sign-in
+  routes themselves are open.
+- Keep the state folder private. It holds fingerprints of passwords and
+  sign-ins, never the values themselves, but it can hold Git tokens.
 - Enable MCP only for trusted clients and always set
   `HATCHDOOR_MCP_BEARER_TOKEN`.
 - Keep the SQLite cache outside the Markdown vault. The cache is disposable, but

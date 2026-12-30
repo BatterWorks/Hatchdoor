@@ -1,10 +1,8 @@
 //! HTTP adapter for the live server-settings surface.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::Extension;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{StatusCode, header};
@@ -235,21 +233,6 @@ fn update_check_status(
     )
 }
 
-/// A viewer who already authenticated with the web bearer token gains no new
-/// capability by seeing it. The response is deliberately non-cacheable and is
-/// not part of the ordinary settings document, which never contains secrets.
-pub async fn reveal_web_token_handler(Extension(token): Extension<Option<Arc<str>>>) -> Response {
-    let Some(token) = token else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let mut response = Json(serde_json::json!({ "value": token.to_string() })).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    response
-}
-
 /// Produce an MCP token candidate for the browser to place in its current
 /// draft. It is intentionally neither saved nor made live by this endpoint.
 pub async fn generate_mcp_token_handler() -> Response {
@@ -257,28 +240,6 @@ pub async fn generate_mcp_token_handler() -> Response {
         Ok(value) => no_store_json(serde_json::json!({ "value": value })),
         Err(error) => crate::app_state::internal_error(error).into_response(),
     }
-}
-
-/// A settings viewer may see the MCP token only when its web credential is the
-/// same credential, which means revealing it gives the viewer no new access.
-pub async fn reveal_mcp_token_handler(
-    State(state): State<AppState>,
-    Extension(web_token): Extension<Option<Arc<str>>>,
-) -> Response {
-    let Some(web_token) = web_token else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let config = match AppState::runtime_mcp_config(&state.runtime_snapshot()) {
-        Ok(config) => config,
-        Err(error) => return crate::app_state::internal_error(error).into_response(),
-    };
-    let may_reveal = config.bearer_token.as_deref().is_some_and(|mcp_token| {
-        crate::auth::constant_time_eq(mcp_token.as_bytes(), web_token.as_bytes())
-    });
-    if !may_reveal {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    no_store_json(serde_json::json!({ "value": web_token.to_string() }))
 }
 
 fn no_store_json(value: serde_json::Value) -> Response {
@@ -610,6 +571,7 @@ mod tests {
     use crate::runtime_config::{Environment, RuntimeConfig, live_settings_defaults};
     use crate::vault_registry::{NewVaultDefinition, VaultRegistryState, VaultSource};
     use crate::vault_work::{VaultWorkKind, VaultWorkWorker};
+    use std::sync::Arc;
     use tempfile::tempdir;
 
     /// A minimal `AppState` for the settings save path's collection-lane
@@ -643,7 +605,7 @@ mod tests {
                 directory.path().join("models"),
             )),
             model_setup_started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            web_auth_enabled: false,
+            people: crate::people::PeopleAccess::for_tests(),
             demo_mode: false,
             demo_analytics: None,
             runtime_config: RuntimeConfig::for_tests(),

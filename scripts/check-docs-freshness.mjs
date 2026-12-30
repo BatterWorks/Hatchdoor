@@ -214,7 +214,7 @@ const SURFACES = [
   {
     id: "security",
     label: "Authentication and the security model",
-    paths: ["src/auth.rs", "src/mcp/auth.rs"],
+    paths: ["src/auth.rs", "src/mcp/auth.rs", "src/people/"],
     notes: [
       `${CONCEPTS}/The security model.md`,
       `${GET_STARTED}/Understand where your data lives.md`,

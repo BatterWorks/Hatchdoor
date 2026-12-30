@@ -263,13 +263,13 @@ export default defineConfig({
   ],
   server: {
     port: 5173,
-    proxy: {
-      "/api": DEV_BACKEND,
-      "/health": DEV_BACKEND,
-      "/vault-assets": DEV_BACKEND,
-      "/docs/": DEV_BACKEND,
-      "/llms.txt": DEV_BACKEND,
-    },
+    proxy: Object.fromEntries(
+      ["/api", "/health", "/vault-assets", "/docs/", "/llms.txt"].map(
+        // The backend compares the address a request came from with the one it
+        // was sent to (ADR-58), so it has to see the frontend's.
+        (path) => [path, { target: DEV_BACKEND, changeOrigin: false }],
+      ),
+    ),
   },
   test: {
     environment: "jsdom",

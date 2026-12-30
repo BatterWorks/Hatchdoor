@@ -269,18 +269,22 @@ values that always remain environment-only.
 docker compose up -d
 ```
 
-Docker Compose binds Hatchdoor to a non-loopback container interface, so a
-first run without a web token stops safely and saves a fresh token, readable by
-its owner only, in `data/state/new-web-token.env`. The token never goes to the
-log. Add it to `.env`:
+The first start writes a one-time setup link to a file, readable by
+Hatchdoor's own user only, and the log names that file. Read the link:
 
 ```bash
-sudo cat data/state/new-web-token.env >> .env
+sudo cat data/state/setup-link.txt
 ```
 
-Then start again with `docker compose up -d`, or set any long random value as
-`HATCHDOOR_WEB_BEARER_TOKEN` yourself. Once the server is running, open
-`http://localhost:42824` and enter it in the browser prompt.
+Open it in your browser and choose a sign-in name and a password. That makes
+you the first admin and signs you in. The link works once, for 24 hours; this
+prints a fresh one:
+
+```bash
+docker compose exec hatchdoor /app/hatchdoor --setup-link
+```
+
+From then on, open `http://localhost:42824` and sign in.
 
 ### 4. Choose Your Search Model
 
@@ -395,10 +399,10 @@ per Vault through Settings, the HTTP API, or MCP, not through `.env`.
 
 Two defaults worth knowing before you deploy:
 
-- Hatchdoor refuses to start on `HOST=0.0.0.0` or another non-loopback bind
-  unless `HATCHDOOR_WEB_BEARER_TOKEN` is set. On refusal it saves a fresh token
-  in `data/state/new-web-token.env`, as the `.env` line to add; that's the fix,
-  not a bug.
+- The web app and the HTTP API need a sign-in, also from the server's own
+  computer. Until somebody has finished the setup, the app shows a page that
+  says it isn't set up yet. The manual and the health checks are open, and
+  agents use the MCP password. No variable holds a sign-in password.
 - `HATCHDOOR_DEMO_MODE=true` runs a read-only, unauthenticated instance for
   public browsing. It has no rate limiting of its own (search embeds every
   query, note downloads bundle attachments in memory), so put a
@@ -427,8 +431,8 @@ system](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0bcb
 ## MCP Agent Access
 
 The embedded MCP endpoint is disabled by default, at `http://127.0.0.1:42824/mcp`.
-It has its own bearer token, separate from the web token, required even for
-read-only access, because `/mcp` bypasses the web auth layer. Turn it on and
+It has its own bearer token, separate from anyone's password, required even for
+read-only access, because `/mcp` does not go through the web sign-in. Turn it on and
 generate a token in **Settings → Agent access (MCP)**; turn on write access
 separately, only once you trust what the agent will do with it. Changes apply
 to new MCP requests immediately, no restart required.
@@ -509,11 +513,12 @@ models in `./models` by default, so no model-prefetch command is required.
 
 ## Troubleshooting
 
-### Hatchdoor refuses to start on `0.0.0.0`
+### The browser says "This Hatchdoor isn't set up yet"
 
-Set `HATCHDOOR_WEB_BEARER_TOKEN`, bind to `127.0.0.1`, or enable
-`HATCHDOOR_DEMO_MODE=true` for a read-only public demo. This is intentional: a
-non-loopback bind can expose your vault to the network.
+Nobody has opened the setup link. It is in `data/state/setup-link.txt` on the
+server; `docker compose exec hatchdoor /app/hatchdoor --setup-link` prints a
+fresh one, and the one in that file then no longer works. An install that comes from 2.x is set up the same way once, and
+`HATCHDOOR_WEB_BEARER_TOKEN` no longer does anything.
 
 ### The app opens with no Vaults, or your notes folder is not in the list
 
@@ -527,7 +532,9 @@ reference](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0
 
 ## Security Notes
 
-- Use a long random `HATCHDOOR_WEB_BEARER_TOKEN`.
+- Choose a password nobody could guess; a few words in a row work well.
+- Back up `data/state` and keep it private. It says who can sign in, and it can
+  hold Git tokens.
 - Do not expose Hatchdoor publicly without HTTPS in front of it.
 - Use `HATCHDOOR_DEMO_MODE=true` only for browse-only public test instances.
 - Keep MCP disabled unless you need it.

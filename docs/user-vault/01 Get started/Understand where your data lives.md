@@ -11,14 +11,14 @@ Each row below is a folder on the computer running Hatchdoor. The defaults are r
 | Folder (setting in `.env`) | What is in it | What to do with it |
 | --- | --- | --- |
 | Your notes (`HOST_VAULT_PATH`, default `./vault`) | Your Markdown notes and their attachments | Back it up. This is your data. |
-| `./data/state` (`HOST_STATE_PATH`) | The list of your Vaults (`vaults.json`), including any Git sign-in tokens, plus two small bookkeeping files: `vault-runtime.json` (when each Git-backed Vault last checked its remote) and `instance.json` (which version ran before this one, which agent last connected, with the update check on, the newest release it found, and, with the usage report on, its install ID, the last day each part of Hatchdoor was used and when the last report was sent). The clones Hatchdoor makes of managed Git Vaults are in its `vaults` folder. After a first start without a web token it also holds `new-web-token.env`, the token Hatchdoor made for you; you can delete it once that line is in `.env` | Keep it across upgrades. Back it up, and treat it as secret because it can hold tokens. |
+| `./data/state` (`HOST_STATE_PATH`) | The list of your Vaults (`vaults.json`), including any Git sign-in tokens, plus two small bookkeeping files: `vault-runtime.json` (when each Git-backed Vault last checked its remote) and `instance.json` (which version ran before this one, which agent last connected, with the update check on, the newest release it found, and, with the usage report on, its install ID, the last day each part of Hatchdoor was used and when the last report was sent). The clones Hatchdoor makes of managed Git Vaults are in its `vaults` folder. The others are about signing in: `people.json` (who can sign in, with a scrambled form of each password that cannot be turned back), `sign-ins.json` (which browsers are signed in, scrambled the same way), `activity.jsonl` (when somebody set Hatchdoor up or signed in, and from where) and, until somebody has set Hatchdoor up, `setup-link.txt` and `setup-link-fresh.txt` with the links that do | Keep it across upgrades. Back it up, and treat it as secret because it can hold tokens. Without `people.json` nobody can sign in. |
 | `./data/cache` (`HOST_CACHE_PATH`) | The search data, which Hatchdoor rebuilds from your notes, and `settings.json` | The search data needs no backup. Keep `settings.json`. |
 | `./models` (`HOST_MODELS_PATH`) | The downloaded search model and your Gemma terms choice | Keep it to avoid downloading the model again. |
 
 > [!warning]
 > `settings.json` holds your Settings, including the MCP password. It is not throwaway cache, even though it sits in the cache folder. Keep it with the rest of the deployment and protect it like a password.
 
-The web token lives in the `.env` file next to `compose.yaml`. Keep that file too.
+Keep the `.env` file next to `compose.yaml` too. It says where your folders are.
 
 ## Deleting is recoverable
 

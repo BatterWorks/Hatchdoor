@@ -874,7 +874,7 @@ pub(super) async fn attachment_import_config_tool(
                 path_note: "Relative path — resolve it against the same scheme, host, and port as this MCP endpoint.",
                 max_bytes: config.max_attachment_bytes,
                 recommended_for: "clients that already hold a bearer token and the server's address; an agent inside an MCP client usually holds neither, so use create_upload_link instead",
-                auth: "Send `Authorization: Bearer <token>` with either the web bearer token (HATCHDOOR_WEB_BEARER_TOKEN) or this session's MCP token. The MCP token is accepted only while MCP and MCP write mode are both currently enabled, checked per request: if an operator disables either one, this credential loses upload access immediately even though the same token still reads. No token is required when neither is configured.",
+                auth: "Send `Authorization: Bearer <token>` with this session's MCP token. It is accepted only while MCP and MCP write mode are both currently enabled, checked per request: if an operator disables either one, it loses upload access immediately even though the same token still reads.",
                 requires: "ability to make an HTTP request outside MCP (e.g. shell/curl)",
                 usage: "POST multipart/form-data with fields `target_relative_path` and `file`.",
             },

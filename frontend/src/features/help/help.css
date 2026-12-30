@@ -22,7 +22,7 @@
   outline: none;
 }
 
-/* Signed out, the token prompt is up; Help opens above it. */
+/* Signed out, the sign-in page is up; Help opens above it. */
 .help-panel.is-above-dialogs {
   z-index: 1001;
 }
@@ -216,7 +216,7 @@
   border-color: var(--rule-strong);
 }
 
-/* A text link that is really a button: the token prompt's Help links and
+/* A text link that is really a button: the sign-in page's Help links and
    the panel's own "go elsewhere" actions. */
 .help-link {
   padding: 0;

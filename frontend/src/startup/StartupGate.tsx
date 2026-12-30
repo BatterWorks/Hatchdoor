@@ -1,10 +1,8 @@
 import type { ReactNode } from "react";
 
 import { CONTEXTUAL_HELP, ContextualHelpLink } from "../features/help";
-import { useTheme } from "../hooks/useTheme";
+import { Brand, ThemeCycler } from "../components/Brand";
 import type { StartupStatus } from "./useStartupStatus";
-
-const THEME_ICON = { auto: "◑", light: "○", dark: "●" } as const;
 
 /**
  * The full-screen model-setup gate (#150). It shrinks to exactly the model
@@ -50,8 +48,6 @@ export function StartupGate({
   onDeclineGemma: () => void;
   children: ReactNode;
 }) {
-  const { theme, cycleTheme } = useTheme();
-
   const statusExpected = !hasRegistryRecovery && !hasNoVaults;
   const deciding =
     discoveryLoading || (statusExpected && status === null && !connectionIssue);
@@ -96,23 +92,11 @@ export function StartupGate({
     <div className="startup-shell">
       <div className="hotbar" aria-hidden="true" />
       <header className="startup-topbar">
-        <div className="startup-brand" aria-label="Hatchdoor">
-          <span className="startup-brand-mark" aria-hidden="true">
-            [<i />]
-          </span>
-          <span>HATCHDOOR</span>
-        </div>
+        <Brand />
         <span className="startup-crumb">
           {termsRequired ? "Model setup" : "Preparing vault"}
         </span>
-        <button
-          type="button"
-          className="icon-button startup-theme"
-          onClick={cycleTheme}
-          aria-label={`Theme: ${theme}`}
-        >
-          {THEME_ICON[theme]}
-        </button>
+        <ThemeCycler />
       </header>
 
       <main className="startup-main">

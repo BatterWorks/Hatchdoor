@@ -162,8 +162,7 @@ describe("rewriteWikilinks line counts", () => {
 });
 
 describe("rewriteWikilinks with files", () => {
-  // The address holds the web token, so it never enters the text (#970): the
-  // renderer finds it from the path once the Markdown is parsed.
+  // The address never enters the text (#970): the renderer finds it from the path once the Markdown is parsed.
   const files = (markdown: string, assets: [string, string | null][] = []) =>
     rewriteWikilinks(VAULT_ID, markdown, new Map(), new Map(assets));
 
@@ -513,7 +512,7 @@ describe("rewriteWikilinks with Markdown note links (ADR-28)", () => {
 
 describe("rewriteWikilinks with Markdown paths to files", () => {
   // The page's text can show a destination, in code or a line that only looks
-  // like a definition, and an asset address carries the web token.
+  // like a definition, and an asset's address means nothing to a reader.
   it("leaves every one as written, for the renderer to look up", () => {
     const markdown = [
       "![](c.png) [Read](c.pdf)",

@@ -59,6 +59,27 @@ export const CONTEXTUAL_HELP = {
     heading: "start-with-a-new-empty-folder",
     topic: "Making a new folder",
   },
+  /** The sign-in and setup pages, which name each link in their own words. */
+  setupLink: {
+    page: "get-started/install-hatchdoor-with-docker-compose",
+    heading: "open-the-setup-link",
+    topic: "Finding the setup link",
+  },
+  freshSetupLink: {
+    page: "get-started/install-hatchdoor-with-docker-compose",
+    heading: "make-a-fresh-setup-link",
+    topic: "Making a fresh setup link",
+  },
+  gettingBackIn: {
+    page: TROUBLESHOOTING,
+    heading: "you-cannot-sign-in",
+    topic: "Getting back in",
+  },
+  damagedPeopleFiles: {
+    page: TROUBLESHOOTING,
+    heading: "nobody-can-sign-in-right-now",
+    topic: "Damaged sign-in files",
+  },
   /** A sign-in proxy in front of Hatchdoor still refuses after a trip to sign
    * in (#812). */
   signInRequired: {

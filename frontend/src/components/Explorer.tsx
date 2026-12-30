@@ -8,7 +8,6 @@ import type {
   RecentNote,
   VaultSummary,
 } from "../types";
-import { withAccessToken } from "../api/api";
 import { useTreeKeys } from "../hooks/useTreeKeys";
 import type { TreeMemory } from "../hooks/useTreeMemory";
 import { AddIcon, CanvasIcon } from "./icons";
@@ -405,12 +404,10 @@ const FileNode = memo(function FileNode({
         aria-level={level}
         tabIndex={-1}
         data-row-key={`file:${file.vault_id}/${file.relative_path}`}
-        href={withAccessToken(
-          `/api/v1/vaults/${encodeURIComponent(file.vault_id)}/assets/${file.relative_path
-            .split("/")
-            .map(encodeURIComponent)
-            .join("/")}`,
-        )}
+        href={`/api/v1/vaults/${encodeURIComponent(file.vault_id)}/assets/${file.relative_path
+          .split("/")
+          .map(encodeURIComponent)
+          .join("/")}`}
         download={file.name}
         title={`Download ${file.name}`}
       >

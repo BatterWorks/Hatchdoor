@@ -36,7 +36,7 @@ vi.mock("./api/proxySignIn", async (importOriginal) => ({
 }));
 
 import { App } from "./App";
-import { apiFetch, clearToken } from "./api/api";
+import { apiFetch } from "./api/api";
 import { resetProxySignIn, takeSignInMarker } from "./api/proxySignIn";
 import { holdAppReload, resetAppReloadHolds } from "./lib/reloadGuard";
 
@@ -71,7 +71,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  clearToken();
   resetProxySignIn();
   resetAppReloadHolds();
   window.history.replaceState(null, "", "/");
@@ -94,14 +93,12 @@ async function refuse() {
   );
 }
 
-it("goes to the proxy once to sign in, and never asks for the web token", async () => {
+it("goes to the proxy once to sign in, and never shows Hatchdoor's own sign-in", async () => {
   await refuse();
 
   await vi.waitFor(() => expect(mocks.startProxySignIn).toHaveBeenCalled());
   expect(mocks.startProxySignIn).toHaveBeenCalledOnce();
-  expect(
-    screen.queryByRole("dialog", { name: "Access token required" }),
-  ).toBeNull();
+  expect(screen.queryByLabelText("Sign-in name")).toBeNull();
 });
 
 it("asks before going again when the proxy still refuses after a trip", async () => {
@@ -119,18 +116,16 @@ it("asks before going again when the proxy still refuses after a trip", async ()
   expect(prompt).toBeVisible();
 });
 
-it("still lets the reader enter the web token from the sign-in prompt", async () => {
+it("still lets the reader sign in to Hatchdoor from the sign-in prompt", async () => {
   window.history.replaceState(null, "", "/?hatchdoor-sign-in=1");
   takeSignInMarker();
 
   await refuse();
   fireEvent.click(
-    await screen.findByRole("button", { name: "Enter web token" }),
+    await screen.findByRole("button", { name: "Sign in to Hatchdoor" }),
   );
 
-  expect(
-    await screen.findByRole("dialog", { name: "Access token required" }),
-  ).toBeVisible();
+  expect(await screen.findByLabelText("Sign-in name")).toBeVisible();
   expect(
     screen.queryByRole("dialog", { name: "Sign-in may be required" }),
   ).toBeNull();

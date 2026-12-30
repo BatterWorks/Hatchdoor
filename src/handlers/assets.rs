@@ -13,14 +13,50 @@ use axum::response::{IntoResponse, Response};
 
 use crate::vault_read::AssetPathError;
 
+/// An asset for someone who had to be let in. The browser keeps it and asks
+/// before each use, so that it shows nothing after a sign-out, and an asset
+/// that did not change costs no second download. A demo, open to all, keeps
+/// the plain hour of [`asset_response`].
+pub(crate) fn guarded_asset_response(
+    request: &HeaderMap,
+    content_type: &'static str,
+    bytes: Vec<u8>,
+) -> Response {
+    let tag = format!("\"{}\"", &blake3::hash(&bytes).to_hex()[..32]);
+    let known = request
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        // A proxy that compresses marks the tag as weak.
+        .is_some_and(|tags| {
+            tags.split(',')
+                .any(|known| known.trim().trim_start_matches("W/") == tag)
+        });
+    let mut response = asset_response(content_type, bytes);
+    if known {
+        // With every header of the full answer: a browser puts these over the
+        // ones it kept, an SVG's sandbox among them.
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        *response.body_mut() = axum::body::Body::empty();
+    }
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-cache"),
+    );
+    if let Ok(tag) = HeaderValue::from_str(&tag) {
+        headers.insert(header::ETAG, tag);
+    }
+    response
+}
+
 /// Shared response shape for a resolved, in-bounds asset/attachment file,
 /// used by the Vault-scoped route in `handlers/vault_content.rs`.
 pub(crate) fn asset_response(content_type: &'static str, bytes: Vec<u8>) -> Response {
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     // Cacheable in the browser (assets re-render on every note view) but never
-    // in shared caches: authenticated deployments carry ?access_token= in the
-    // asset URL, which must not be stored by a proxy.
+    // in shared caches: only the person who is signed in may see it, which a
+    // proxy's cache does not check.
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, max-age=3600"),
@@ -106,6 +142,19 @@ mod tests {
         );
         let pdf = asset_response("application/pdf", b"%PDF".to_vec());
         assert_eq!(pdf.headers().get(header::CONTENT_DISPOSITION), None);
+    }
+
+    #[test]
+    fn an_svg_that_did_not_change_keeps_its_sandbox() {
+        let svg = || b"<svg/>".to_vec();
+        let first = guarded_asset_response(&HeaderMap::new(), "image/svg+xml", svg());
+        let mut request = HeaderMap::new();
+        request.insert(header::IF_NONE_MATCH, first.headers()[header::ETAG].clone());
+        let again = guarded_asset_response(&request, "image/svg+xml", svg());
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(first.headers(), again.headers());
+        assert_eq!(again.headers()[header::CONTENT_SECURITY_POLICY], "sandbox");
     }
 
     #[test]

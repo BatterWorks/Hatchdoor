@@ -18,7 +18,7 @@
 //! a broken screen.
 //!
 //! The answer names the running version, so `src/server.rs` mounts the route
-//! behind the web token and refuses it in demo mode (ADR-38 decision 6).
+//! behind a sign-in and refuses it in demo mode (ADR-38 decision 6).
 
 use std::sync::LazyLock;
 
@@ -482,11 +482,12 @@ mod tests {
         assert!(versions("not a version").is_empty());
     }
 
-    async fn get(uri: &str, token: Option<&str>) -> (StatusCode, String) {
-        let router: axum::Router = crate::handlers::docs_router(Some("web-secret".into()));
+    async fn get(uri: &str, cookie: Option<&str>) -> (StatusCode, String) {
+        let router: axum::Router =
+            crate::handlers::docs_router(crate::people::PeopleAccess::for_tests());
         let mut request = Request::builder().uri(uri);
-        if let Some(token) = token {
-            request = request.header("authorization", format!("Bearer {token}"));
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
         }
         let response = router
             .oneshot(request.body(Body::empty()).expect("request"))
@@ -503,8 +504,11 @@ mod tests {
     async fn the_page_stays_off_the_public_docs_addresses() {
         let address = format!("/docs/{PAGE}.md");
         assert_eq!(get(&address, None).await.0, StatusCode::UNAUTHORIZED);
-        assert_eq!(get(&address, Some("web-secret")).await.0, StatusCode::OK);
-        for token in [None, Some("web-secret")] {
+        assert_eq!(
+            get(&address, Some(crate::people::TEST_COOKIE)).await.0,
+            StatusCode::OK
+        );
+        for token in [None, Some(crate::people::TEST_COOKIE)] {
             let (_, llms) = get("/llms.txt", token).await;
             assert!(!llms.contains(PAGE), "llms.txt lists {PAGE}");
         }

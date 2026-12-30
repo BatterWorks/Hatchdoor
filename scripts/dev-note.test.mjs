@@ -13,7 +13,14 @@ import {
   slugOnceIndexed,
   vaultFrom,
 } from "./dev-note.mjs";
-import { FAKE_TOKEN, freePort, runNode, serve } from "./dev-test-support.mjs";
+import {
+  FAKE_TOKEN,
+  fakePeople,
+  freePort,
+  runNode,
+  serve,
+  writeSetupLink,
+} from "./dev-test-support.mjs";
 import { ToolError } from "./proto-common.mjs";
 
 const SCRIPT = path.join(import.meta.dirname, "dev-note.mjs");
@@ -61,7 +68,7 @@ function fixture() {
       },
     },
   };
-  fs.mkdirSync(path.join(devDir, "state"));
+  writeSetupLink(devDir);
   fs.writeFileSync(
     path.join(devDir, "state", "vaults.json"),
     JSON.stringify(registry),
@@ -97,7 +104,7 @@ function filesIn(folder, prefix = "") {
 
 // A stand-in for the dev backend: the tree and the notes of whatever is on
 // disk under a Vault, once `indexed()` says so.
-function fakeBackend(vaults, indexed = () => true) {
+function fakeBackend(vaults, indexed = () => true, refuses = false) {
   const folders = { [HEALTHY]: "healthy", [READONLY]: "readonly" };
   const slugOf = (file) => path.basename(file).replace(/\.md$/i, "").toLowerCase().replace(/\W+/g, "-");
   const notes = (folder) =>
@@ -106,11 +113,15 @@ function fakeBackend(vaults, indexed = () => true) {
           .filter((file) => /\.md$/i.test(file))
           .sort()
       : [];
-  const seen = { bearers: new Set() };
-  return serve((request, response) => {
-    seen.bearers.add(request.headers.authorization);
-    if (request.headers.authorization !== `Bearer ${FAKE_TOKEN}`) {
-      response.writeHead(401).end(`no such token: ${request.headers.authorization}`);
+  const seen = { cookies: new Set() };
+  const people = fakePeople();
+  return serve(async (request, response) => {
+    if (await people.answer(request, response)) {
+      return;
+    }
+    seen.cookies.add(request.headers.cookie);
+    if (refuses || !people.isSignedIn(request)) {
+      response.writeHead(401).end(`no such sign-in: ${request.headers.cookie}`);
       return;
     }
     const json = (status, body) =>
@@ -130,7 +141,7 @@ function fakeBackend(vaults, indexed = () => true) {
     const folder = path.join(vaults, folders[id]);
     if (rest === "tree") {
       if (!indexed()) {
-        json(503, { code: "vault_unavailable", message: `no snapshot for ${request.headers.authorization}`, retryable: true });
+        json(503, { code: "vault_unavailable", message: `no snapshot for ${request.headers.cookie}`, retryable: true });
         return;
       }
       json(200, {
@@ -327,7 +338,7 @@ test("the stand-in backend lists a Vault's own notes, never what a link leads to
   try {
     const answer = await fetch(
       `http://127.0.0.1:${backend.port}/api/v1/vaults/${HEALTHY}/tree`,
-      { headers: { authorization: `Bearer ${FAKE_TOKEN}` } },
+      { headers: { cookie: `hatchdoor_sign_in_f4ke=${FAKE_TOKEN}` } },
     );
     const { data } = await answer.json();
     // Through `escape` it would also have `outside`, and `homelab` again and
@@ -353,10 +364,9 @@ test("dev-note places, waits for the index, and prints the slug and address", as
     devDir,
     ...extra,
   ];
-  const env = { HATCHDOOR_WEB_BEARER_TOKEN: FAKE_TOKEN };
   try {
     const source = path.join(devDir, "outside.md");
-    const healthy = await runNode(options(["healthy", source, "Inbox/Acceptance note.md"]), { env });
+    const healthy = await runNode(options(["healthy", source, "Inbox/Acceptance note.md"]));
     assert.equal(healthy.status, 0, healthy.stderr);
     assert.match(healthy.stdout, /^placed healthy\/Inbox\/Acceptance note\.md$/m);
     assert.match(healthy.stdout, /^slug   acceptance-note$/m);
@@ -364,19 +374,17 @@ test("dev-note places, waits for the index, and prints the slug and address", as
       healthy.stdout,
       new RegExp(`^url    http://127\\.0\\.0\\.1:5173/v/${HEALTHY}/n/acceptance-note$`, "m"),
     );
-    assert.deepEqual([...backend.seen.bearers], [`Bearer ${FAKE_TOKEN}`]);
+    assert.deepEqual([...backend.seen.cookies], [`hatchdoor_sign_in_f4ke=${FAKE_TOKEN}`]);
 
     // An upper-case extension is placed as given and found by the wait (#766).
-    const upper = await runNode(options(["healthy", "-", "Folder/Upper.MD"]), {
-      env,
-      input: "# Upper\n",
+    const upper = await runNode(options(["healthy", "-", "Folder/Upper.MD"]), { input: "# Upper\n",
     });
     assert.equal(upper.status, 0, upper.stderr);
     assert.match(upper.stdout, /^placed healthy\/Folder\/Upper\.MD$/m);
     assert.match(upper.stdout, /^slug   upper$/m);
     assert.ok(fs.existsSync(path.join(vaults, "healthy", "Folder", "Upper.MD")));
 
-    const readonly = await runNode(options(["readonly", "-"]), { env, input: "from stdin\n" });
+    const readonly = await runNode(options(["readonly", "-"]), { input: "from stdin\n" });
     assert.equal(readonly.status, 0, readonly.stderr);
     assert.match(readonly.stdout, /^slug   dev-note-[0-9a-f]{8}$/m);
     assert.equal(modeOf(path.join(vaults, "readonly")), 0o555);
@@ -387,10 +395,10 @@ test("dev-note places, waits for the index, and prints the slug and address", as
       "healthy/Inbox/Acceptance note.md",
     );
 
-    const again = await runNode(options(["healthy", source, "Inbox/Acceptance note.md"]), { env });
+    const again = await runNode(options(["healthy", source, "Inbox/Acceptance note.md"]));
     assert.equal(again.status, 1);
     assert.match(again.stderr, /already there/);
-    const existing = await runNode(options(["healthy", source, "30-areas/Homelab.md"]), { env });
+    const existing = await runNode(options(["healthy", source, "30-areas/Homelab.md"]));
     assert.equal(existing.status, 1);
     assert.equal(
       fs.readFileSync(path.join(vaults, "healthy/30-areas/Homelab.md"), "utf8"),
@@ -399,7 +407,7 @@ test("dev-note places, waits for the index, and prints the slug and address", as
 
     // An index that never has the note: placed, and said so, within the limit.
     indexed = false;
-    const slow = await runNode(options(["--timeout", "1", "readonly", source, "Slow.md"]), { env });
+    const slow = await runNode(options(["--timeout", "1", "readonly", source, "Slow.md"]));
     assert.equal(slow.status, 1);
     assert.match(slow.stderr, /Slow\.md is in the Read-only Vault, but the index did not have it within 1 seconds/);
     assert.match(slow.stderr, /search is unavailable, its index turn waiting/);
@@ -416,18 +424,17 @@ test("dev-note places, waits for the index, and prints the slug and address", as
 test("dev-note writes nothing when the dev server refuses to list the Vault", async () => {
   const { devDir, vaults, registry, remove } = fixture();
   const backend = await fakeBackend(vaults);
-  const run = (env, ...rest) =>
+  const refusing = await fakeBackend(vaults, () => true, true);
+  const run = (server, ...rest) =>
     runNode(
-      [SCRIPT, "--backend-port", String(backend.port), "--dev-dir", devDir, ...rest],
-      { env, input: "x" },
+      [SCRIPT, "--backend-port", String(server.port), "--dev-dir", devDir, ...rest],
+      { input: "x" },
     );
   try {
-    // A token the server does not hold.
-    const wrong = "wrong-token-77aa";
-    const refused = await run({ HATCHDOOR_WEB_BEARER_TOKEN: wrong }, "healthy", "-", "Refused.md");
+    const refused = await run(refusing, "healthy", "-", "Refused.md");
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /refused to list the Healthy Vault \(401.*nothing was written/);
-    assert.doesNotMatch(refused.stdout + refused.stderr, new RegExp(wrong));
+    assert.doesNotMatch(refused.stdout + refused.stderr, new RegExp(FAKE_TOKEN));
     assert.equal(fs.existsSync(path.join(vaults, "healthy", "Refused.md")), false);
 
     // A backend started before the fixtures were rebuilt: it has no such Vault.
@@ -437,7 +444,7 @@ test("dev-note writes nothing when the dev server refuses to list the Vault", as
     delete moved.vaults[HEALTHY];
     fs.writeFileSync(stale, JSON.stringify(moved));
     const unknown = await run(
-      { HATCHDOOR_WEB_BEARER_TOKEN: FAKE_TOKEN },
+      backend,
       "--registry",
       stale,
       "healthy",
@@ -449,6 +456,7 @@ test("dev-note writes nothing when the dev server refuses to list the Vault", as
     assert.equal(fs.existsSync(path.join(vaults, "healthy", "Unknown.md")), false);
     assert.equal(fs.existsSync(path.join(vaults, PLACED_LIST)), false);
   } finally {
+    await refusing.close();
     await backend.close();
     remove();
   }
@@ -456,22 +464,21 @@ test("dev-note writes nothing when the dev server refuses to list the Vault", as
 
 test("dev-note writes nothing when the dev server is down or the Vault unknown", async () => {
   const { devDir, vaults, remove } = fixture();
-  const env = { HATCHDOOR_WEB_BEARER_TOKEN: FAKE_TOKEN };
   try {
     const down = await runNode(
       [SCRIPT, "--backend-port", String(await freePort()), "--dev-dir", devDir, "healthy", "-", "Down.md"],
-      { env, input: "x" },
+      { input: "x" },
     );
     assert.equal(down.status, 1);
     assert.match(down.stderr, /did not answer.*just dev-start/);
     assert.equal(fs.existsSync(path.join(vaults, "healthy", "Down.md")), false);
     assert.equal(fs.existsSync(path.join(vaults, PLACED_LIST)), false);
 
-    const unknown = await runNode([SCRIPT, "--dev-dir", devDir, "nope", "-"], { env });
+    const unknown = await runNode([SCRIPT, "--dev-dir", devDir, "nope", "-"]);
     assert.equal(unknown.status, 1);
     assert.match(unknown.stderr, /no dev fixture Vault named nope/);
 
-    const usage = await runNode([SCRIPT, "--dev-dir", devDir, "healthy"], { env });
+    const usage = await runNode([SCRIPT, "--dev-dir", devDir, "healthy"]);
     assert.equal(usage.status, 1);
     assert.match(usage.stderr, /usage: just dev-note/);
     for (const run of [down, unknown, usage]) {

@@ -8,7 +8,7 @@ The browser and your agent work on the same notes. In this step you open the not
 
 ## Check the agent's change
 
-1. Open `http://localhost:42824` and enter the web token if it asks. With no note open, Hatchdoor shows a home page: the notes last changed on disk, the notes you last read, and **New note** and **Search**. The list of changed notes starts at six; **Show more** under it adds 25 at a time, until every note is listed.
+1. Open `http://localhost:42824` and sign in if it asks. With no note open, Hatchdoor shows a home page: the notes last changed on disk, the notes you last read, and **New note** and **Search**. The list of changed notes starts at six; **Show more** under it adds 25 at a time, until every note is listed.
 2. In the sidebar, open the note the agent changed. It is also at the top of **Changed on disk**, a folding section at the top of the sidebar, unless the section is switched off in **Settings → Layout**. The section shows the fifteen latest, and the link under them, such as **and 147 more**, opens the longer list on the home page.
 3. Find the new bullet and check it sits under the heading you asked for.
 
@@ -72,7 +72,7 @@ A note can also hold a saved query: a fenced `base` block that lists matching no
 
 Select the **?** button in the top bar to open Help, this manual, beside whatever you are doing. On a phone, Help is the last button at the bottom of the sidebar drawer instead, and takes the whole screen. Help always shows the manual for the version of Hatchdoor you are running. Its search box finds pages by the words in them, and **Open full width** gives a long page the whole screen. Press `Escape` or select **Close** to go back where you were.
 
-Help works before you sign in, too. The token prompt links straight to [[Install Hatchdoor with Docker Compose#Where do I find my token?|where to find your token]].
+Help works before you sign in, too. The sign-in page links to it, and **Can't sign in?** there says [[How to troubleshoot common problems#You cannot sign in|what you can do]].
 
 Where you might get stuck, a **How does this work?** link opens Help at the section that explains what you are looking at: the "No Vaults Yet" screen, the search model choice, a Vault list that will not load, the "Sign-in may be required" message, each section of **Settings**, the folder list in **Add a Vault**, and a Vault's own page in **Settings**. On a Vault's page the link follows what is going on with that Vault, such as a paused Vault, a folder Hatchdoor cannot read, or a failing Git sync.
 

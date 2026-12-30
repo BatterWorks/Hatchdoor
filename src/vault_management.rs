@@ -1450,7 +1450,7 @@ pub(crate) mod test_support {
                 directory.path().join("models"),
             )),
             model_setup_started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            web_auth_enabled: false,
+            people: crate::people::PeopleAccess::for_tests(),
             demo_mode: false,
             demo_analytics: None,
             runtime_config: crate::runtime_config::RuntimeConfig::for_tests(),

@@ -19,7 +19,7 @@ cargo_tmp_dir := env_var_or_default("HATCHDOOR_TMPDIR", cargo_target_dir + "/tmp
 # that way (#976). `cargo run` by hand keeps the product's 42824.
 backend_port := "24824"
 frontend_port := "5173"
-browser_token_port := "24825"
+browser_sign_in_port := "24825"
 dev_dir := ".dev"
 dev_root := absolute_path(dev_dir)
 # What `_start-backend` runs; the tests of these recipes put a stand-in here.
@@ -135,7 +135,7 @@ _provision profile: _prepare-cargo
 
 # Stop the tracked backend/frontend, whole process group (catches vite's
 # npm -> sh -> node child chain, not just the top PID).
-dev-stop: _kill-stale _stop-browser-token
+dev-stop: _kill-stale _stop-browser-sign-in
     @echo "stopped"
 
 # Fails naming the half that did not answer, at once when that half is not
@@ -179,33 +179,46 @@ dev-note *args:
 mcp-call $tool $arguments="{}":
     @node scripts/mcp-call.mjs --port {{backend_port}} "${tool}" "${arguments}"
 
-# Serves the web token on 127.0.0.1, to the dev frontend's pages only, so it
-# never passes through a tool call or a transcript. Stops by itself after 15
-# minutes. The key in the printed line is TOKEN_KEY in frontend/src/api/api.ts.
+# Answers the dev frontend's pages with the sign-in of the test person as a
+# cookie, so it never passes through a tool call or a transcript. Stops by
+# itself after 15 minutes (scripts/dev-browser-sign-in.mjs).
 #
 # Sign a test browser in to the dev app; run the line it prints in the page.
-dev-browser-token: _stop-browser-token
+dev-browser-sign-in: _stop-browser-sign-in
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p {{dev_dir}}
-    setsid python3 scripts/dev-browser-token.py --port {{browser_token_port}} \
+    setsid node scripts/dev-browser-sign-in.mjs --port {{browser_sign_in_port}} \
+        --backend-port {{backend_port}} --dev-dir "{{dev_dir}}" \
         --origin http://127.0.0.1:{{frontend_port}} --origin http://localhost:{{frontend_port}} \
-        > {{dev_dir}}/browser-token.log 2>&1 &
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        fuser {{browser_token_port}}/tcp >/dev/null 2>&1 && break
-        sleep 0.3
+        > {{dev_dir}}/browser-sign-in.log 2>&1 &
+    helper=$!
+    for _ in $(seq 1 25); do
+        fuser {{browser_sign_in_port}}/tcp >/dev/null 2>&1 && break
+        kill -0 "$helper" 2>/dev/null || break
+        sleep 0.2
     done
-    if ! fuser {{browser_token_port}}/tcp >/dev/null 2>&1; then
-        cat {{dev_dir}}/browser-token.log >&2
+    if ! fuser {{browser_sign_in_port}}/tcp >/dev/null 2>&1; then
+        cat {{dev_dir}}/browser-sign-in.log >&2
         exit 1
     fi
     echo "open http://127.0.0.1:{{frontend_port}} in the test browser, then run this in the page:"
-    echo "  localStorage.setItem('hatchdoor_web_token', await (await fetch('http://127.0.0.1:{{browser_token_port}}/')).text()); location.reload()"
-    echo "'just dev-browser-token-stop' when the check is done"
+    echo "  await fetch('http://' + location.hostname + ':{{browser_sign_in_port}}/', { credentials: 'include' }); location.reload()"
+    echo "'just dev-browser-sign-in-stop' when the check is done"
 
-# Stop the helper `dev-browser-token` started.
-dev-browser-token-stop: _stop-browser-token
+# Stop the helper `dev-browser-sign-in` started.
+dev-browser-sign-in-stop: _stop-browser-sign-in
     @echo "stopped"
+
+# For a check of the setup page or of the setup link. The next helper that
+# needs a sign-in signs the test person up again (scripts/dev-person.mjs).
+#
+# Take everybody off the dev instance: it starts as one nobody has set up.
+dev-people-reset: _require-dev-vaults _prepare-cargo (_stop-tracked "backend" backend_port)
+    node scripts/dev-person.mjs reset "{{dev_dir}}"
+    {{this_just}} _start-backend
+    node scripts/dev-wait.mjs --only backend --nobody --backend-port {{backend_port}} --dev-dir "{{dev_dir}}"
+    @echo "the setup link is in {{dev_dir}}/state/setup-link.txt"
 
 # Start a prototype for a `needs-a-choice` ticket (#602): .dev/prototypes/<name>/
 # holding each path as the dev instance draws it today, at phone, tablet and
@@ -230,12 +243,12 @@ proto-serve $name $port:
 
 # By port, like the dev ports below: nothing to go stale once the helper has
 # stopped by itself.
-_stop-browser-token:
+_stop-browser-sign-in:
     #!/usr/bin/env bash
     set -uo pipefail
-    fuser -k -TERM {{browser_token_port}}/tcp >/dev/null 2>&1 || true
+    fuser -k -TERM {{browser_sign_in_port}}/tcp >/dev/null 2>&1 || true
     for _ in 1 2 3 4 5 6 7 8 9 10; do
-        fuser {{browser_token_port}}/tcp >/dev/null 2>&1 || break
+        fuser {{browser_sign_in_port}}/tcp >/dev/null 2>&1 || break
         sleep 0.2
     done
 
@@ -318,8 +331,8 @@ dev-status:
             echo "${name}: not running"
         fi
     done
-    if fuser {{browser_token_port}}/tcp >/dev/null 2>&1; then
-        echo "browser-token: running (just dev-browser-token-stop to stop)"
+    if fuser {{browser_sign_in_port}}/tcp >/dev/null 2>&1; then
+        echo "browser-sign-in: running (just dev-browser-sign-in-stop to stop)"
     fi
     if [ -d "$CARGO_TARGET_DIR" ]; then
         echo "cargo target dir ($CARGO_TARGET_DIR): $(du -sh "$CARGO_TARGET_DIR" 2>/dev/null | cut -f1)"

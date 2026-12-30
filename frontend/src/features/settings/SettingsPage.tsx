@@ -11,7 +11,6 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 
-import { apiFetch } from "../../api/api";
 import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
 import { StateBlock } from "../../components/ui";
 import { useRunningSave } from "../../hooks/useRunningSave";
@@ -32,6 +31,7 @@ import {
   type HeldDraft,
 } from "../../lib/writeDrafts";
 import { refreshVaultCollection } from "../../vaults";
+import { YourSignIn } from "../signing-in";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
@@ -231,7 +231,7 @@ const COPY: Record<
   HATCHDOOR_MCP_ALLOWED_ORIGINS: {
     section: "agents",
     label: "Websites allowed to connect",
-    help: "Assistants running inside a browser must come from one of these addresses. With no web token set, pages from these addresses may also change notes. Separated by commas.",
+    help: "Assistants running inside a browser must come from one of these addresses. Separated by commas.",
   },
   HATCHDOOR_PUBLIC_URL: {
     section: "agents",
@@ -412,8 +412,6 @@ export function SettingsPage({
   const [busy, setBusy] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [webToken, setWebToken] = useState<string | null>(null);
-  const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [replacing, setReplacing] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [runningSave, trackSave] = useRunningSave();
@@ -428,6 +426,7 @@ export function SettingsPage({
   const selectedVaultId = searchParams.get("vault");
   const active: SectionId =
     SECTIONS.find((item) => item.id === pageParam)?.id ?? "notes";
+  const showYou = !selectedVaultId && pageParam === "you";
   const showDrafts =
     !selectedVaultId && pageParam === "drafts" && heldDrafts.length > 0;
   // Below 900px the index stacks above the page it opens, so choosing a row
@@ -483,7 +482,6 @@ export function SettingsPage({
     setUsageReport(payload.usage_report ?? null);
     setDrafts({});
     setErrors({});
-    setRevealed({});
     setReplacing({});
   };
 
@@ -639,7 +637,6 @@ export function SettingsPage({
           ),
         ),
       );
-      setRevealed((old) => withoutKeys(old, sentKeys));
       setReplacing((old) => withoutKeys(old, sentKeys));
       // Unless a password was generated meanwhile, whose note still holds.
       setSaved((note) => note ?? "Saved");
@@ -770,50 +767,10 @@ export function SettingsPage({
       const response = await generateMcpTokenCandidate();
       const payload = (await response.json()) as { value?: string };
       if (!response.ok || !payload.value) throw new Error();
-      // A candidate lives in the drafts alone, never among the revealed
-      // values: revealed means "this is the saved password", and a candidate
-      // shown that way survived Discard as if it were in use (#645).
       edit("HATCHDOOR_MCP_BEARER_TOKEN", payload.value);
       setSaved("A new password is ready. It is not in use until you save.");
     } catch {
       setBanner("The MCP password could not be generated.");
-    }
-  };
-
-  const revealMcpToken = async () => {
-    setBanner(null);
-    try {
-      const response = await apiFetch("/api/settings/mcp-token/reveal", {
-        method: "POST",
-      });
-      const payload = (await response.json()) as { value?: string };
-      if (!response.ok || !payload.value) {
-        setBanner("This MCP password cannot be shown to this session.");
-        return;
-      }
-      setRevealed((old) => ({
-        ...old,
-        HATCHDOOR_MCP_BEARER_TOKEN: payload.value!,
-      }));
-    } catch {
-      setBanner("The MCP password could not be shown.");
-    }
-  };
-
-  const revealWebToken = async () => {
-    setBanner(null);
-    try {
-      const response = await apiFetch("/api/settings/web-token/reveal", {
-        method: "POST",
-      });
-      if (!response.ok) {
-        setBanner("No web access token is set for this server.");
-        return;
-      }
-      const payload = (await response.json()) as { value?: string };
-      setWebToken(payload.value ?? null);
-    } catch {
-      setBanner("The web access token could not be shown.");
     }
   };
 
@@ -888,9 +845,7 @@ export function SettingsPage({
     if (setting.kind === "secret") {
       const isMcp = setting.key === "HATCHDOOR_MCP_BEARER_TOKEN";
       const draft = drafts[setting.key];
-      const shown = revealed[setting.key];
-      const masked =
-        draft === undefined && shown === undefined && setting.configured;
+      const masked = draft === undefined && setting.configured;
       const editing = !masked || replacing[setting.key];
       return (
         <div className="settings-inline">
@@ -899,37 +854,10 @@ export function SettingsPage({
             type="text"
             aria-label={copy.label}
             placeholder="not set"
-            value={draft ?? shown ?? (masked ? "••••••••••••••••" : "")}
+            value={draft ?? (masked ? "••••••••••••••••" : "")}
             readOnly={masked && !replacing[setting.key]}
             onChange={(event) => edit(setting.key, event.target.value)}
           />
-          {isMcp &&
-          setting.configured &&
-          shown === undefined &&
-          draft === undefined ? (
-            <button
-              type="button"
-              className="settings-mini"
-              onClick={() => void revealMcpToken()}
-            >
-              Show
-            </button>
-          ) : null}
-          {shown !== undefined && draft === undefined ? (
-            <button
-              type="button"
-              className="settings-mini"
-              onClick={() =>
-                setRevealed((old) => {
-                  const next = { ...old };
-                  delete next[setting.key];
-                  return next;
-                })
-              }
-            >
-              Hide
-            </button>
-          ) : null}
           {!editing ? (
             <button
               type="button"
@@ -1005,6 +933,20 @@ export function SettingsPage({
             autoOpenCreation={autoOpenCreation}
             serverAwaySaid={loadFailure?.serverAway}
           />
+          <p className="settings-index-group">You</p>
+          <nav aria-label="You">
+            <button
+              type="button"
+              className="settings-index-item"
+              data-active={showYou}
+              onClick={() => {
+                setSearchParams({ page: "you" });
+                revealOpenedPage();
+              }}
+            >
+              <span className="settings-index-title">Your sign-in</span>
+            </button>
+          </nav>
           <p className="settings-index-group">This server</p>
           <nav aria-label="Settings sections">
             {heldDrafts.length > 0 ? (
@@ -1036,7 +978,10 @@ export function SettingsPage({
                   // A Vault's page is open instead while one is selected, and
                   // the row lit up beside it claimed two pages at once.
                   data-active={
-                    !showDrafts && !selectedVaultId && item.id === active
+                    !showDrafts &&
+                    !showYou &&
+                    !selectedVaultId &&
+                    item.id === active
                   }
                   onClick={() => {
                     setSearchParams({ page: item.id });
@@ -1061,7 +1006,7 @@ export function SettingsPage({
             {loadFailure ? (
               // A section's page says it in full, where its rows would be. A
               // Vault's page and the drafts have rows of their own.
-              selectedVaultId || showDrafts ? (
+              selectedVaultId || showDrafts || showYou ? (
                 <p>
                   {loadFailureSentence}{" "}
                   <button
@@ -1084,17 +1029,6 @@ export function SettingsPage({
                 <code>.env</code>.
               </p>
             )}
-            <button
-              type="button"
-              className="settings-link"
-              onClick={() => {
-                if (webToken) setWebToken(null);
-                else void revealWebToken();
-              }}
-            >
-              {webToken ? "Hide web access token" : "Show web access token"}
-            </button>
-            {webToken ? <code>{webToken}</code> : null}
           </div>
         </aside>
 
@@ -1126,6 +1060,8 @@ export function SettingsPage({
             }}
             onDisconnect={() => setSearchParams({}, { replace: true })}
           />
+        ) : showYou ? (
+          <YourSignIn />
         ) : showDrafts ? (
           <UnsavedDrafts
             drafts={heldDrafts}

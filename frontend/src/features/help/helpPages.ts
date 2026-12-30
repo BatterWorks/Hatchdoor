@@ -1,10 +1,8 @@
-// The bundled manual as Help reads it: the public `/docs/` addresses (ADR-38),
-// and for a private page the app address `/api/v1/docs/`, which shares the
-// What's new route's guard (#582). These requests never go through
-// `apiFetch`. A marked 401 or a 403 here only means a private page, and must not raise
-// the token prompt the way a Vault request does.
+// The bundled manual as Help reads it, at the public `/docs/` addresses
+// (ADR-38). These requests never go through `apiFetch`: a marked 401 or a 403
+// here only means a private page, and must not raise the sign-in page the way
+// a Vault request does.
 
-import { getToken } from "../../api/api";
 import { stripHighlights } from "../../lib/markdownSyntax";
 import { hideComments } from "../../lib/noteComments";
 
@@ -90,38 +88,13 @@ export function plainExcerpt(excerpt: string): string {
     .trim();
 }
 
-function docsRequest(signal?: AbortSignal): RequestInit {
-  const token = getToken();
-  return {
-    signal,
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-  };
-}
-
-/**
- * A page from its public address. A private page refused there is asked for
- * again at the app address, which serves it to the signed-in app even on an
- * instance with no web token, where the public address never can. It refuses
- * a signed-out reader and demo mode, so the page stays private there.
- */
 export async function fetchHelpPage(
   page: string,
   signal?: AbortSignal,
 ): Promise<HelpPageResult> {
-  const result = await fetchPageAt(`/docs/${page}.md`, signal);
-  if (result.kind !== "private") {
-    return result;
-  }
-  return fetchPageAt(`/api/v1/docs/${page}.md`, signal);
-}
-
-async function fetchPageAt(
-  address: string,
-  signal?: AbortSignal,
-): Promise<HelpPageResult> {
   let response: Response;
   try {
-    response = await fetch(address, docsRequest(signal));
+    response = await fetch(`/docs/${page}.md`, { signal });
   } catch (error) {
     if (signal?.aborted) {
       throw error;
@@ -152,7 +125,7 @@ export async function searchHelp(
   signal?: AbortSignal,
 ): Promise<HelpSearchHit[]> {
   const params = new URLSearchParams({ q: query });
-  const response = await fetch(`/docs/search?${params}`, docsRequest(signal));
+  const response = await fetch(`/docs/search?${params}`, { signal });
   if (!response.ok) {
     throw new Error(`Help search failed with ${response.status}`);
   }

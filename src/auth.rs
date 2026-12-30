@@ -1,15 +1,19 @@
+//! The guards in front of the web routes: which credential a request carries,
+//! and which site it came from. Who a sign-in belongs to is `people`'s answer.
+
 use std::sync::Arc;
 
 #[cfg(test)]
 use std::cell::Cell;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 
 use crate::api_types::ErrorResponse;
+use crate::people::{Actor, NewSignIn, PeopleAccess};
 
 #[cfg(test)]
 thread_local! {
@@ -78,94 +82,93 @@ pub(crate) fn presented_bearer(headers: &HeaderMap) -> Option<&str> {
         .and_then(bearer_credential)
 }
 
-/// Token required to access protected web routes, shared into the auth layer.
-#[derive(Clone)]
-pub struct WebToken(pub Arc<str>);
+/// The start of the name of the cookie a sign-in lives in; the instance's own
+/// mark follows. A sign-in made over HTTPS will get another name (ADR-58
+/// decision 10), once Hatchdoor can tell that it was.
+const SIGN_IN_COOKIE: &str = "hatchdoor_sign_in";
 
-/// The routes that take the web token as an `access_token` query parameter
-/// (ADR-08), for a `GET` only: the ones the browser reaches through an `<img>`,
-/// a download link or an `EventSource`, none of which can send a header. Every
-/// other route takes the header alone, so a URL that leaks with the token in it
-/// can fetch a file or follow the event stream but cannot write or reveal a
-/// token (#703). `{name}` matches one non-empty path segment and `{*name}` one
-/// or more. A test holds every `withAccessToken` call in the frontend to this
-/// list.
-pub(crate) const QUERY_TOKEN_ROUTES: [&str; 3] = [
-    "/api/v1/vaults/{vault_id}/assets/{*path}",
-    "/api/v1/vaults/{vault_id}/notes/{slug}/download",
-    "/api/v1/vaults/events",
-];
-
-/// Whether a request may present the web token in its query string.
-fn query_token_allowed(method: &Method, path: &str) -> bool {
-    method == Method::GET
-        && QUERY_TOKEN_ROUTES
-            .iter()
-            .any(|route| route_matches(route, path))
+fn sign_in_cookie_name(people: &PeopleAccess) -> Option<String> {
+    Some(format!("{SIGN_IN_COOKIE}_{}", people.cookie_mark()?))
 }
 
-/// Whether `path` is an address of `route`, a pattern in
-/// [`QUERY_TOKEN_ROUTES`]' notation. Compares the raw, still percent-encoded
-/// segments, the same ones the router matched the request on.
-fn route_matches(route: &str, path: &str) -> bool {
-    let mut segments = path.split('/');
-    for expected in route.split('/') {
-        if expected.starts_with("{*") {
-            let rest: Vec<&str> = segments.by_ref().collect();
-            return !rest.is_empty() && rest.iter().all(|segment| !segment.is_empty());
-        }
-        let Some(segment) = segments.next() else {
-            return false;
-        };
-        let matches = if expected.starts_with('{') {
-            !segment.is_empty()
-        } else {
-            segment == expected
-        };
-        if !matches {
-            return false;
-        }
-    }
-    segments.next().is_none()
+/// The codes in a request's sign-in cookies. Usually one: a browser can hold
+/// an older one of the same name beside it.
+pub(crate) fn presented_sign_ins<'a>(
+    people: &PeopleAccess,
+    headers: &'a HeaderMap,
+) -> Vec<&'a str> {
+    sign_in_cookie_name(people)
+        .map(|name| cookies_named(&name, headers))
+        .unwrap_or_default()
 }
 
-/// Middleware enforcing the web bearer token on protected routes. The token
-/// arrives as an `Authorization: Bearer <token>` header, or as an
-/// `access_token` query parameter on the [`QUERY_TOKEN_ROUTES`] alone.
-pub async fn require_web_token(
-    State(token): State<WebToken>,
-    request: Request,
+/// Read as bytes: another app at the same host name can have set a cookie
+/// that is no plain text, and it comes in the same header.
+fn cookies_named<'a>(name: &str, headers: &'a HeaderMap) -> Vec<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b';'))
+        .filter_map(|cookie| {
+            let code = cookie
+                .trim_ascii()
+                .strip_prefix(name.as_bytes())?
+                .strip_prefix(b"=")?;
+            std::str::from_utf8(code).ok()
+        })
+        .collect()
+}
+
+/// Who a request's sign-in belongs to, if it carries one that stands.
+pub(crate) fn actor_of(people: &PeopleAccess, headers: &HeaderMap) -> Option<Actor> {
+    people.actor(&presented_sign_ins(people, headers))
+}
+
+/// The `Set-Cookie` that signs a browser in. The page's scripts cannot read
+/// it, and another site's page cannot send it along with a change. A sign-in
+/// that is not kept goes when the browser closes.
+pub(crate) fn sign_in_cookie(people: &PeopleAccess, sign_in: &NewSignIn) -> Option<HeaderValue> {
+    let lasts = if sign_in.keep {
+        format!("; Max-Age={}", crate::people::LONGEST_SIGN_IN.as_secs())
+    } else {
+        String::new()
+    };
+    set_cookie(people, &sign_in.code, &lasts)
+}
+
+fn set_cookie(people: &PeopleAccess, value: &str, lasts: &str) -> Option<HeaderValue> {
+    let name = sign_in_cookie_name(people)?;
+    HeaderValue::from_str(&format!(
+        "{name}={value}; Path=/; HttpOnly; SameSite=Lax{lasts}"
+    ))
+    .ok()
+}
+
+/// The `Set-Cookie` that takes the sign-in out of a browser.
+pub(crate) fn signed_out_cookie(people: &PeopleAccess) -> Option<HeaderValue> {
+    set_cookie(people, "", "; Max-Age=0")
+}
+
+/// Middleware letting only someone who is signed in through. The handler
+/// finds the [`Actor`] among the request's extensions.
+pub(crate) async fn require_sign_in(
+    State(people): State<PeopleAccess>,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    if request_is_authorized(&request, token.0.as_bytes()) {
-        next.run(request).await
-    } else {
-        unauthorized()
+    match actor_of(&people, request.headers()) {
+        Some(actor) => {
+            request.extensions_mut().insert(actor);
+            next.run(request).await
+        }
+        None => unauthorized(),
     }
 }
 
-pub(crate) fn request_is_authorized(request: &Request, expected: &[u8]) -> bool {
-    if let Some(presented) = presented_bearer(request.headers())
-        && constant_time_eq(presented.as_bytes(), expected)
-    {
-        return true;
-    }
-
-    if query_token_allowed(request.method(), request.uri().path())
-        && let Some(presented) = request.uri().query().and_then(access_token_from_query)
-        && constant_time_eq(presented.as_bytes(), expected)
-    {
-        return true;
-    }
-
-    false
-}
-
-/// Rewrite every credential in a query string to `REDACTED`: the web token's
-/// `access_token`, which rides in the query for `<img>`/download navigations,
-/// and a transfer link's `signature` (ADR-27). The request trace span logs the
-/// full URI (at debug level), so neither may reach the span. Other query
-/// parameters are preserved.
+/// Rewrite every credential in a query string to `REDACTED`: a transfer
+/// link's `signature` (ADR-27), and the `access_token` of an address kept
+/// from 2.x. The request trace span logs the full URI (at debug level), so
+/// neither may reach the span. Other query parameters are preserved.
 pub fn redact_query_token(query: &str) -> String {
     query
         .split('&')
@@ -179,55 +182,36 @@ pub fn redact_query_token(query: &str) -> String {
         .join("&")
 }
 
-/// Tokens accepted by the attachment routes, inbound and outbound. The web
-/// credential is fixed at startup, while the MCP credential is read from a
-/// live snapshot per request so an operator can rotate it without leaving the
-/// old one authorized.
+/// What the attachment upload route accepts: a sign-in, or the MCP token,
+/// read from a live snapshot per request so an operator can rotate it without
+/// leaving the old one authorized.
 #[derive(Clone)]
-pub(crate) struct WebOrLiveMcpToken {
-    pub(crate) web: Option<Arc<str>>,
+pub(crate) struct SignInOrLiveMcpToken {
+    pub(crate) people: PeopleAccess,
     pub(crate) runtime_config: crate::runtime_config::RuntimeConfig,
 }
 
-/// Middleware enforcing either the web bearer token or the current MCP bearer
-/// token. Unlike [`require_web_token`], this does not fall back to an
-/// `access_token` query parameter — the routes it guards are hit by
-/// out-of-band HTTP clients (e.g. `curl`), not `<img>`/download navigations.
+/// Middleware for the upload route: a sign-in or the current MCP bearer token.
 ///
-/// Accepts a matching MCP bearer token only while MCP and MCP writes are both
-/// enabled. This keeps runtime disablement as an immediate revocation of that
-/// credential's attachment-write capability. A matching web bearer token is
-/// independent of MCP write mode.
-///
-/// A deployment with no web token configured serves the route openly, exactly
-/// as the rest of the web API and the asset *read* route do (#327). The MCP
-/// credential can only ever add access to a gated route, never start demanding
-/// one: the browser's paste-to-upload flow has no MCP token to send, so letting
-/// a live MCP token turn this gate on would break it the moment an operator set
-/// MCP up.
-pub(crate) async fn require_web_or_live_mcp_token(
-    State(tokens): State<WebOrLiveMcpToken>,
-    request: Request,
+/// The MCP token counts only while MCP and MCP writes are both enabled, so
+/// turning either off revokes its uploads at once. A sign-in does not depend
+/// on either.
+pub(crate) async fn require_sign_in_or_live_mcp_token(
+    State(accepted): State<SignInOrLiveMcpToken>,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    if tokens.web.is_none() {
+    if let Some(actor) = actor_of(&accepted.people, request.headers()) {
+        request.extensions_mut().insert(actor);
         return next.run(request).await;
     }
-    let presented = presented_bearer(request.headers());
-
-    let mcp = match crate::mcp::McpConfig::from_snapshot(&tokens.runtime_config.snapshot()) {
+    let mcp = match crate::mcp::McpConfig::from_snapshot(&accepted.runtime_config.snapshot()) {
         Ok(config) => config,
         // A malformed runtime configuration must never turn this security gate
         // into an unauthenticated attachment route.
         Err(_) => return unauthorized(),
     };
-    let matches_web = presented.is_some_and(|presented| {
-        tokens
-            .web
-            .as_deref()
-            .is_some_and(|expected| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
-    });
-    let matches_mcp = presented.is_some_and(|presented| {
+    let matches_mcp = presented_bearer(request.headers()).is_some_and(|presented| {
         mcp.enabled
             && mcp
                 .bearer_token
@@ -235,7 +219,7 @@ pub(crate) async fn require_web_or_live_mcp_token(
                 .is_some_and(|expected| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
     });
 
-    if matches_web || (matches_mcp && mcp.write_enabled) {
+    if matches_mcp && mcp.write_enabled {
         next.run(request).await
     } else if matches_mcp {
         forbidden()
@@ -244,42 +228,37 @@ pub(crate) async fn require_web_or_live_mcp_token(
     }
 }
 
-/// State for the asset-read gate: the web credential, the live snapshot the MCP
-/// credential is read from, and the `/mcp` transport's own rate limiter, shared
-/// so an MCP-authenticated asset read spends the same budget a tool call does.
+/// State for the asset-read gate: the people who can sign in, the live
+/// snapshot the MCP credential is read from, and the `/mcp` transport's own
+/// rate limiter, shared so an MCP-authenticated asset read spends the same
+/// budget a tool call does.
 #[derive(Clone)]
-pub struct AssetReadTokens {
-    pub(crate) web: Arc<str>,
+pub(crate) struct AssetReaders {
+    pub(crate) people: PeopleAccess,
     pub(crate) runtime_config: crate::runtime_config::RuntimeConfig,
     pub(crate) limiter: Arc<crate::mcp::limits::RateLimiter>,
 }
 
-/// Marks a request admitted on the MCP bearer token rather than the web one, and
+/// Marks a request admitted on the MCP bearer token rather than a sign-in, and
 /// carries the byte ceiling that credential is allowed to read through this
-/// route. Absent on a web-token request, which keeps the route's own larger
+/// route. Absent on a signed-in request, which keeps the route's own larger
 /// bound.
 #[derive(Clone, Copy)]
 pub struct McpAssetRead {
     pub(crate) max_bytes: u64,
 }
 
-/// Middleware enforcing either the web bearer token or the current MCP bearer
-/// token on the asset *read* route, which `get_attachment`'s default
-/// `download_url` points at (#176).
+/// Middleware for the asset *read* route, which `get_attachment`'s default
+/// `download_url` points at (#176): a sign-in or the current MCP bearer token.
 ///
-/// Three differences from [`require_web_or_live_mcp_token`], all following from
-/// this being a read rather than a write:
+/// Two differences from [`require_sign_in_or_live_mcp_token`], both following
+/// from this being a read rather than a write:
 ///
-/// - The web token may still arrive as an `access_token` query parameter, because
-///   the browser reaches this route through `<img>` tags and download
-///   navigations that cannot set headers. The MCP token is header-only: an MCP
-///   client is always an out-of-band HTTP client, and keeping the credential out
-///   of the query string keeps it out of the request trace span.
 /// - A matching MCP bearer token is accepted whenever MCP is enabled, without
 ///   requiring write mode. Disabling MCP is still an immediate revocation,
 ///   checked per request.
-/// - Admission on the MCP token is *not* equivalent to admission on the web
-///   token, and the two guards below are what make the difference safe. An MCP
+/// - Admission on the MCP token is *not* equivalent to a sign-in, and the two
+///   guards below are what make the difference safe. An MCP
 ///   client reading attachment bytes over `/mcp` is bounded by
 ///   `HATCHDOOR_MCP_MAX_BASE64_BYTES` (and, inline, by what one reply can carry,
 ///   #632) and by the #171 tool quota and concurrency
@@ -288,21 +267,22 @@ pub struct McpAssetRead {
 ///   credential a way around both limits. So an MCP-admitted request spends the
 ///   same quota and concurrency budget a tool call spends, and carries
 ///   [`McpAssetRead`] so the handler applies the same byte ceiling.
-pub(crate) async fn require_web_or_live_mcp_read_token(
-    State(tokens): State<AssetReadTokens>,
+pub(crate) async fn require_sign_in_or_live_mcp_read_token(
+    State(readers): State<AssetReaders>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let mcp = match crate::mcp::McpConfig::from_snapshot(&tokens.runtime_config.snapshot()) {
+    if let Some(actor) = actor_of(&readers.people, request.headers()) {
+        request.extensions_mut().insert(actor);
+        return next.run(request).await;
+    }
+
+    let mcp = match crate::mcp::McpConfig::from_snapshot(&readers.runtime_config.snapshot()) {
         Ok(config) => config,
         // A malformed runtime configuration must never turn this security gate
         // into an unauthenticated asset route.
         Err(_) => return unauthorized(),
     };
-
-    if request_is_authorized(&request, tokens.web.as_bytes()) {
-        return next.run(request).await;
-    }
 
     let presented = presented_bearer(request.headers()).map(str::to_string);
     let matches_mcp = presented.as_deref().is_some_and(|presented| {
@@ -327,7 +307,7 @@ pub(crate) async fn require_web_or_live_mcp_read_token(
     let token = crate::mcp::subscriptions::McpBearerToken(Arc::from(
         presented.expect("an MCP match presented a token"),
     ));
-    let guard = match tokens.limiter.admit_tool_call(&token).await {
+    let guard = match readers.limiter.admit_tool_call(&token).await {
         Ok(guard) => guard,
         Err(retry_in) => return too_many_requests(retry_in),
     };
@@ -336,149 +316,88 @@ pub(crate) async fn require_web_or_live_mcp_read_token(
     response
 }
 
-/// Middleware for an instance serving with no web token, which ADR-07 allows
-/// only on a loopback bind. Without a token, the address a request was sent to
-/// and the page that sent it are all that separate the local user from any web
-/// page: a page on an attacker's domain whose DNS answer flips to 127.0.0.1
-/// becomes same-origin with the API (DNS rebinding), and a cross-site form can
-/// post a multipart upload without rebinding at all (#629).
+/// Middleware refusing a change another website asks for (ADR-58 decision 10):
+/// a browser sends the sign-in cookie along by itself, so the page that asked
+/// is all that tells the reader's own click from a trap.
 ///
-/// So two checks, read from the live settings on every request:
+/// Anything but `GET`, `HEAD` and `OPTIONS` counts as a change.
+/// `Sec-Fetch-Site` decides when the browser sends it: only `same-origin` and
+/// `none` (an address typed in) pass. A browser leaves it out on a plain HTTP
+/// address other than this machine's, and there `Origin` decides: it has to
+/// be the address the request was sent to, or `HATCHDOOR_PUBLIC_URL`'s, for a
+/// proxy that rewrites `Host`. A request with neither is no browser page's,
+/// such as `curl`'s, and passes: it still needs a credential.
 ///
-/// - The `Host` must name this machine (`localhost`, `127.0.0.1`, `[::1]`, any
-///   port) or the host of `HATCHDOOR_PUBLIC_URL`. A rebinding page always sends
-///   its own name. A request with no `Host` at all (HTTP/1.0, in-process tests)
-///   cannot come from a browser and passes.
-/// - A state-changing request (anything but `GET`, `HEAD` and `OPTIONS`) must
-///   not come from another site. Its `Origin`, when present, must be this
-///   request's own origin, `HATCHDOOR_PUBLIC_URL`'s, or one the MCP allow-list
-///   accepts ([`crate::mcp::auth::is_allowed_origin`], ADR-09). Without an
-///   `Origin`, `Sec-Fetch-Site: cross-site` is refused. `curl` sends neither and
-///   passes.
-///
-/// It is layered only when no web token is configured and demo mode is off;
-/// `/mcp` keeps its own Origin check and is not behind it.
-pub(crate) async fn require_local_host_and_origin(
+/// `/mcp` keeps its own Origin check (ADR-09) and is not behind this one.
+pub(crate) async fn refuse_changes_from_other_sites(
     State(runtime_config): State<crate::runtime_config::RuntimeConfig>,
     request: Request,
     next: Next,
 ) -> Response {
-    let mcp = match crate::mcp::McpConfig::from_snapshot(&runtime_config.snapshot()) {
-        Ok(config) => config,
-        // A malformed runtime configuration must never open this gate.
-        Err(_) => return forbidden_request(FORBIDDEN_HOST),
-    };
-    let public_url = mcp.public_url.as_deref();
-    let host = request_host(&request);
-
-    if let Some(host) = host
-        && !host_is_local_or_public(host, public_url)
-    {
-        return forbidden_request(FORBIDDEN_HOST);
-    }
-
-    if !matches!(
+    if matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
     ) {
-        let headers = request.headers();
-        let origin = headers.get(header::ORIGIN).map(|value| value.to_str());
-        let refused = match origin {
-            Some(Ok(origin)) => !origin_is_allowed(origin, host, public_url, &mcp.allowed_origins),
-            Some(Err(_)) => true,
-            None => headers
-                .get("sec-fetch-site")
-                .and_then(|value| value.to_str().ok())
-                .is_some_and(|site| site.trim().eq_ignore_ascii_case("cross-site")),
-        };
-        if refused {
-            return forbidden_request(FORBIDDEN_ORIGIN);
-        }
+        return next.run(request).await;
     }
-
-    next.run(request).await
+    let headers = request.headers();
+    let from_here = if let Some(site) = headers.get("sec-fetch-site") {
+        matches!(site.as_bytes(), b"same-origin" | b"none")
+    } else if let Some(origin) = headers.get(header::ORIGIN) {
+        origin.to_str().is_ok_and(|origin| {
+            let public_url = crate::mcp::McpConfig::from_snapshot(&runtime_config.snapshot())
+                .ok()
+                .and_then(|config| config.public_url);
+            origin_is_own(origin, request_host(&request), public_url.as_deref())
+        })
+    } else {
+        true
+    };
+    if from_here {
+        next.run(request).await
+    } else {
+        forbidden_request("Hatchdoor refuses changes sent from another website.")
+    }
 }
-
-const FORBIDDEN_HOST: &str = "This Hatchdoor has no web token, so it only answers requests \
-     addressed to localhost, 127.0.0.1, [::1] or HATCHDOOR_PUBLIC_URL. Set \
-     HATCHDOOR_WEB_BEARER_TOKEN or HATCHDOOR_PUBLIC_URL to reach it under another name.";
-const FORBIDDEN_ORIGIN: &str = "This Hatchdoor has no web token, so it refuses changes \
-     sent from another website.";
 
 /// The `Host` a request was addressed to: the header, or the URI's authority
 /// for an HTTP/2 request that carries it there instead.
 fn request_host(request: &Request) -> Option<&str> {
-    request
-        .headers()
-        .get(header::HOST)
-        // A Host that is not text cannot name this machine: compare it as
-        // empty, which nothing allows, rather than skip the check.
-        .map(|value| value.to_str().unwrap_or_default())
-        .or_else(|| {
-            request
-                .uri()
-                .authority()
-                .map(|authority| authority.as_str())
-        })
-        .map(str::trim)
+    match request.headers().get(header::HOST) {
+        Some(host) => host.to_str().ok(),
+        None => request
+            .uri()
+            .authority()
+            .map(|authority| authority.as_str()),
+    }
+    .map(str::trim)
 }
 
-/// `authority` without its port: `[::1]:42824` gives `[::1]`, `localhost:5173`
-/// gives `localhost`.
-fn host_name(authority: &str) -> &str {
-    if authority.starts_with('[') {
-        return authority
-            .find(']')
-            .map_or(authority, |end| &authority[..=end]);
-    }
-    match authority.rsplit_once(':') {
-        Some((name, port)) if port.chars().all(|ch| ch.is_ascii_digit()) => name,
-        _ => authority,
-    }
-}
-
-/// The authority (`host[:port]`) of an absolute `http`/`https` address.
-fn url_authority(url: &str) -> Option<&str> {
+/// The authority (`host[:port]`) of an absolute `http`/`https` address,
+/// without the port its scheme stands for, and that port.
+fn url_authority(url: &str) -> Option<(&str, &'static str)> {
     let (scheme, rest) = url.split_once("://")?;
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
-        return None;
-    }
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return None,
+    };
     let authority = rest.split(['/', '?', '#']).next()?;
-    (!authority.is_empty()).then_some(authority)
+    let authority = authority.strip_suffix(default_port).unwrap_or(authority);
+    (!authority.is_empty()).then_some((authority, default_port))
 }
 
-fn host_is_local_or_public(host: &str, public_url: Option<&str>) -> bool {
-    let name = host_name(host);
-    if ["localhost", "127.0.0.1", "[::1]"]
-        .iter()
-        .any(|local| name.eq_ignore_ascii_case(local))
-    {
-        return true;
-    }
-    public_url
-        .and_then(url_authority)
-        .is_some_and(|public| host_name(public).eq_ignore_ascii_case(name))
-}
-
-fn origin_is_allowed(
-    origin: &str,
-    host: Option<&str>,
-    public_url: Option<&str>,
-    allowed_origins: &[String],
-) -> bool {
-    let origin = origin.trim();
-    if let (Some(authority), Some(host)) = (url_authority(origin), host)
-        && authority.eq_ignore_ascii_case(host)
-    {
-        return true;
-    }
-    if let (Some(origin_authority), Some(public_authority)) =
-        (url_authority(origin), public_url.and_then(url_authority))
-        && origin_authority.eq_ignore_ascii_case(public_authority)
-    {
-        return true;
-    }
-    crate::mcp::auth::is_allowed_origin(origin, allowed_origins)
+fn origin_is_own(origin: &str, host: Option<&str>, public_url: Option<&str>) -> bool {
+    let Some((origin, default_port)) = url_authority(origin.trim()) else {
+        return false;
+    };
+    // `Host` has no scheme, so the page's own says which port may be left out.
+    let host = host.map(|host| host.strip_suffix(default_port).unwrap_or(host));
+    let public_url = public_url.and_then(url_authority).map(|(own, _)| own);
+    [host, public_url]
+        .into_iter()
+        .flatten()
+        .any(|own| own.eq_ignore_ascii_case(origin))
 }
 
 fn forbidden_request(message: &str) -> Response {
@@ -504,52 +423,10 @@ pub(crate) fn too_many_requests(retry_in: std::time::Duration) -> Response {
         .into_response()
 }
 
-fn access_token_from_query(query: &str) -> Option<String> {
-    query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        if key == "access_token" {
-            Some(percent_decode(value))
-        } else {
-            None
-        }
-    })
-}
-
-/// Minimal percent-decoding for the query token (handles `%XX` and `+`).
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'%' if i + 2 < bytes.len() => {
-                let hi = (bytes[i + 1] as char).to_digit(16);
-                let lo = (bytes[i + 2] as char).to_digit(16);
-                if let (Some(hi), Some(lo)) = (hi, lo) {
-                    out.push((hi * 16 + lo) as u8);
-                    i += 3;
-                } else {
-                    out.push(bytes[i]);
-                    i += 1;
-                }
-            }
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            other => {
-                out.push(other);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Marks a `401` as Hatchdoor's own refusal for want of a token. A sign-in
-/// proxy in front of Hatchdoor answers `401` too; the web app opens its token
-/// prompt only for a marked one and sends the browser to sign in otherwise
-/// (#812). The private manual pages and MCP's token gate carry it as well.
+/// Marks a `401` as Hatchdoor's own refusal for want of a sign-in. A sign-in
+/// proxy in front of Hatchdoor answers `401` too; the web app opens its own
+/// sign-in page only for a marked one and sends the browser to the proxy's
+/// otherwise (#812). The private manual pages and MCP's token gate carry it as well.
 pub(crate) const AUTH_REQUIRED_HEADER: (header::HeaderName, &str) = (
     header::HeaderName::from_static("x-hatchdoor-auth"),
     "required",
@@ -609,47 +486,6 @@ mod tests {
     }
 
     #[test]
-    fn web_bearer_authorization_keeps_header_and_query_credentials_strict() {
-        let expected = b"an arbitrary configured bearer token";
-        for (uri, header, accepted) in [
-            (
-                "/protected",
-                Some("Bearer an arbitrary configured bearer token"),
-                true,
-            ),
-            (
-                "/protected",
-                Some("Bearer an arbitrary configured bearer tokem"),
-                false,
-            ),
-            ("/protected", Some("Bearer wrong"), false),
-            (
-                "/api/v1/vaults/events?access_token=an%20arbitrary%20configured%20bearer%20token",
-                None,
-                true,
-            ),
-            (
-                "/api/v1/vaults/events?access_token=an%20arbitrary%20configured%20bearer%20tokem",
-                None,
-                false,
-            ),
-            // #703: a route outside `QUERY_TOKEN_ROUTES` takes the header only.
-            (
-                "/protected?access_token=an%20arbitrary%20configured%20bearer%20token",
-                None,
-                false,
-            ),
-        ] {
-            let mut request = Request::builder().uri(uri);
-            if let Some(header) = header {
-                request = request.header(header::AUTHORIZATION, header);
-            }
-            let request = request.body(axum::body::Body::empty()).expect("request");
-            assert_eq!(request_is_authorized(&request, expected), accepted, "{uri}");
-        }
-    }
-
-    #[test]
     fn bearer_scheme_is_case_insensitive_and_whitespace_tolerant() {
         for (value, credential) in [
             ("Bearer abc", Some("abc")),
@@ -668,58 +504,64 @@ mod tests {
     }
 
     #[test]
-    fn host_names_drop_only_a_numeric_port() {
-        assert_eq!(host_name("localhost:5173"), "localhost");
-        assert_eq!(host_name("[::1]:42824"), "[::1]");
-        assert_eq!(host_name("[::1]"), "[::1]");
-        assert_eq!(host_name("notes.example.com"), "notes.example.com");
-        assert!(!host_is_local_or_public("localhost.attacker.example", None));
-        assert!(
-            !host_is_local_or_public("::1", None),
-            "an IPv6 Host is bracketed"
-        );
-        assert!(host_is_local_or_public(
-            "notes.example.com:443",
-            Some("https://notes.example.com/sub")
-        ));
+    fn the_sign_in_is_found_among_other_cookies() {
+        let headers = |values: &[&str]| {
+            let mut headers = HeaderMap::new();
+            for value in values {
+                let value = HeaderValue::from_bytes(value.as_bytes()).expect("cookie");
+                headers.append(header::COOKIE, value);
+            }
+            headers
+        };
+        for (cookies, codes) in [
+            (&["mine=abc"][..], &["abc"][..]),
+            (&["a=1; mine=abc; b=2"], &["abc"]),
+            (&["a=1", "mine=abc"], &["abc"]),
+            (&["mine=old; mine=abc"], &["old", "abc"]),
+            // Another app's cookie that is no plain text.
+            (&["a=\u{e9}; mine=abc"], &["abc"]),
+            (&["not_mine=abc; mine_too=abc"], &[]),
+            (&["mine"], &[]),
+            (&[], &[]),
+        ] {
+            assert_eq!(
+                cookies_named("mine", &headers(cookies)),
+                codes,
+                "{cookies:?}"
+            );
+        }
     }
 
     #[test]
-    fn origins_are_allowed_by_sameness_public_url_or_the_mcp_list() {
-        let list = vec![
-            "http://127.0.0.1".to_string(),
-            "http://localhost".to_string(),
-        ];
-        assert!(origin_is_allowed(
-            "http://127.0.0.1:42824",
-            Some("127.0.0.1:42824"),
-            None,
-            &[]
-        ));
-        assert!(origin_is_allowed(
-            "http://localhost:5173",
-            None,
-            None,
-            &list
-        ));
-        assert!(origin_is_allowed(
+    fn an_origin_is_ours_when_it_is_the_address_asked_or_the_public_one() {
+        let public = Some("https://notes.example.com/hatchdoor");
+        for (origin, host, own) in [
+            ("http://192.168.1.5:42824", "192.168.1.5:42824", true),
+            ("http://Server.lan", "server.lan", true),
+            ("http://server.lan", "server.lan:42824", false),
+            // A proxy may spell out the port that goes without saying.
+            ("http://server.lan", "server.lan:80", true),
+            ("https://server.lan", "server.lan:443", true),
+            ("https://server.lan", "server.lan:80", false),
+            ("https://notes.example.com", "hatchdoor:42824", true),
+            ("https://evil.example", "192.168.1.5:42824", false),
+            // Another program on the same machine is another site.
+            ("http://localhost:3000", "localhost:42824", false),
+            ("null", "192.168.1.5:42824", false),
+            ("", "192.168.1.5:42824", false),
+        ] {
+            assert_eq!(
+                origin_is_own(origin, Some(host), public),
+                own,
+                "{origin} on {host}"
+            );
+        }
+        assert!(origin_is_own(
             "https://notes.example.com",
-            Some("127.0.0.1:42824"),
-            Some("https://notes.example.com/hatchdoor"),
-            &[]
-        ));
-        assert!(!origin_is_allowed(
-            "https://evil.example",
-            Some("127.0.0.1:42824"),
             None,
-            &list
+            Some("https://notes.example.com:443")
         ));
-        assert!(!origin_is_allowed(
-            "null",
-            Some("127.0.0.1:42824"),
-            None,
-            &list
-        ));
+        assert!(!origin_is_own("http://server.lan", None, None));
     }
 
     #[test]
@@ -741,165 +583,5 @@ mod tests {
             redact_query_token("expires=1&replace=false&nonce=n&signature=s3cr3t"),
             "expires=1&replace=false&nonce=n&signature=REDACTED"
         );
-    }
-
-    #[test]
-    fn access_token_from_query_extracts_and_decodes() {
-        assert_eq!(
-            access_token_from_query("foo=1&access_token=a%20b&bar=2").as_deref(),
-            Some("a b")
-        );
-        assert_eq!(access_token_from_query("foo=1").as_deref(), None);
-    }
-
-    #[test]
-    fn the_query_token_is_allowed_on_the_listed_get_routes_only() {
-        let vault = "00000000-0000-4000-8000-000000000000";
-        for (method, path, allowed) in [
-            (
-                Method::GET,
-                format!("/api/v1/vaults/{vault}/assets/a.png"),
-                true,
-            ),
-            (
-                Method::GET,
-                format!("/api/v1/vaults/{vault}/assets/dir/sub/a%20b.pdf"),
-                true,
-            ),
-            (
-                Method::GET,
-                format!("/api/v1/vaults/{vault}/notes/home/download"),
-                true,
-            ),
-            (Method::GET, "/api/v1/vaults/events".to_string(), true),
-            // Not a GET.
-            (Method::POST, "/api/v1/vaults/events".to_string(), false),
-            (
-                Method::PUT,
-                format!("/api/v1/vaults/{vault}/assets/a.png"),
-                false,
-            ),
-            // Near misses on the path.
-            (
-                Method::GET,
-                format!("/api/v1/vaults/{vault}/assets/"),
-                false,
-            ),
-            (Method::GET, format!("/api/v1/vaults/{vault}/assets"), false),
-            (
-                Method::GET,
-                format!("/api/v1/vaults/{vault}/notes/home"),
-                false,
-            ),
-            (
-                Method::GET,
-                format!("/api/v1/vaults/{vault}/notes/home/download/x"),
-                false,
-            ),
-            (
-                Method::GET,
-                "/api/v1/vaults//notes/home/download".to_string(),
-                false,
-            ),
-            (Method::GET, "/api/v1/vaults/events/x".to_string(), false),
-            (Method::GET, "/api/v1/vaults".to_string(), false),
-            (Method::GET, "/api/settings".to_string(), false),
-            (
-                Method::POST,
-                "/api/settings/web-token/reveal".to_string(),
-                false,
-            ),
-            (Method::GET, "/api/v1/folders".to_string(), false),
-        ] {
-            assert_eq!(
-                query_token_allowed(&method, &path),
-                allowed,
-                "{method} {path}"
-            );
-        }
-    }
-
-    /// Every `withAccessToken(...)` call in the frontend builds an address on
-    /// one of [`QUERY_TOKEN_ROUTES`]: a call that puts the token on any other
-    /// route would get `401` from the server and leak the token into a URL for
-    /// nothing (#703). Each call must pass a string or template literal, read
-    /// here with every `${...}` stood in for by one path segment.
-    #[test]
-    fn every_frontend_query_token_url_is_on_an_allowed_route() {
-        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            for entry in std::fs::read_dir(dir).expect("read frontend dir") {
-                let path = entry.expect("dir entry").path();
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if path.is_dir() {
-                    sources(&path, out);
-                } else if (name.ends_with(".ts") || name.ends_with(".tsx"))
-                    && !name.contains(".test.")
-                {
-                    out.push(path);
-                }
-            }
-        }
-
-        /// The literal that opens `rest`, with each interpolation replaced by
-        /// `x`, or `None` when `rest` does not open with a literal.
-        fn literal_url(rest: &str) -> Option<String> {
-            let rest = rest.trim_start();
-            let quote = rest.chars().next()?;
-            if !matches!(quote, '"' | '\'' | '`') {
-                return None;
-            }
-            let mut url = String::new();
-            let mut chars = rest[1..].chars().peekable();
-            while let Some(ch) = chars.next() {
-                if ch == quote {
-                    return Some(url);
-                }
-                if quote == '`' && ch == '$' && chars.peek() == Some(&'{') {
-                    chars.next();
-                    let mut depth = 1;
-                    for inner in chars.by_ref() {
-                        match inner {
-                            '{' => depth += 1,
-                            '}' => depth -= 1,
-                            _ => {}
-                        }
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    url.push('x');
-                } else {
-                    url.push(ch);
-                }
-            }
-            None
-        }
-
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/src");
-        let mut files = Vec::new();
-        sources(&root, &mut files);
-        let mut calls = 0;
-        for file in files {
-            let text = std::fs::read_to_string(&file).expect("read source");
-            for (at, _) in text.match_indices("withAccessToken(") {
-                if text[..at].ends_with("function ") {
-                    continue;
-                }
-                calls += 1;
-                let rest = &text[at + "withAccessToken(".len()..];
-                let url = literal_url(rest).unwrap_or_else(|| {
-                    panic!(
-                        "{}: withAccessToken must be given a string or template literal",
-                        file.display()
-                    )
-                });
-                assert!(
-                    query_token_allowed(&Method::GET, &url),
-                    "{}: withAccessToken builds {url:?}, which is not on QUERY_TOKEN_ROUTES",
-                    file.display()
-                );
-            }
-        }
-        assert!(calls >= 4, "found only {calls} withAccessToken calls");
     }
 }

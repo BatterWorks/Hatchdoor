@@ -14,6 +14,7 @@
 @import "./features/help/help.css";
 @import "./features/whats-new/whats-new.css";
 @import "./features/first-run/first-run.css";
+@import "./features/signing-in/signing-in.css";
 
 .write-notice {
   display: flex;
@@ -541,19 +542,18 @@ textarea.field-input {
   }
 }
 
-/* The access token prompt is the dialog and field above, plus two things of
-   its own (#547). It sits over everything the app can draw except Help, which
+/* The sign-in prompt is the dialog above, plus two things of its own. It sits over everything the app can draw except Help, which
    it links to and which opens above it. */
-.modal-backdrop.token-prompt {
+.modal-backdrop.sign-in-prompt {
   z-index: 1000;
 }
 
-.token-prompt-lede {
+.sign-in-prompt-lede {
   margin: 0;
   font-size: 0.9rem;
 }
 
-.token-prompt-help {
+.sign-in-prompt-help {
   display: flex;
   justify-content: space-between;
   gap: var(--space-3);

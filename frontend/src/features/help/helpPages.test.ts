@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { setToken } from "../../api/api";
 import helpCss from "./help.css?raw";
 import {
   fetchHelpPage,
@@ -103,8 +102,7 @@ describe("plainExcerpt", () => {
 });
 
 describe("fetchHelpPage", () => {
-  it("fetches the public address and sends the web token when there is one", async () => {
-    setToken("web-token");
+  it("fetches the public address", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response("# Page", { status: 200 }));
@@ -112,75 +110,24 @@ describe("fetchHelpPage", () => {
     const result = await fetchHelpPage("guides/a-page");
 
     expect(result).toEqual({ kind: "page", markdown: "# Page" });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe("/docs/guides/a-page.md");
-    expect(new Headers(init?.headers).get("Authorization")).toBe(
-      "Bearer web-token",
-    );
-  });
-
-  it("sends no token when signed out", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(new Response("# Page", { status: 200 }));
-
-    await fetchHelpPage("index");
-
-    const [, init] = fetchMock.mock.calls[0];
-    expect(new Headers(init?.headers).has("Authorization")).toBe(false);
-  });
-
-  it("reads a private page from the app address, which needs no token on an instance without one", async () => {
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(hatchdoorRefusal())
-      .mockResolvedValueOnce(new Response("# What's new", { status: 200 }));
-
-    const result = await fetchHelpPage("whats-new");
-
-    expect(result).toEqual({ kind: "page", markdown: "# What's new" });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-      "/docs/whats-new.md",
-      "/api/v1/docs/whats-new.md",
+      "/docs/guides/a-page.md",
     ]);
   });
 
-  it("sends the web token to the app address too", async () => {
-    setToken("web-token");
-    const fetchMock = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(hatchdoorRefusal())
-      .mockResolvedValueOnce(new Response("# What's new", { status: 200 }));
-
-    await fetchHelpPage("whats-new");
-
-    const [, init] = fetchMock.mock.calls[1];
-    expect(new Headers(init?.headers).get("Authorization")).toBe(
-      "Bearer web-token",
-    );
-  });
-
-  it("calls a page private when the app address refuses it as well", async () => {
+  it("calls a page private when it is refused, a demo's 403 included", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
-    for (const refusal of [401, 403]) {
-      fetchMock
-        .mockResolvedValueOnce(hatchdoorRefusal())
-        .mockResolvedValueOnce(
-          refusal === 401
-            ? hatchdoorRefusal()
-            : new Response("", { status: refusal }),
-        );
-      expect(await fetchHelpPage("whats-new")).toEqual({ kind: "private" });
-    }
+    fetchMock.mockResolvedValueOnce(hatchdoorRefusal());
+    expect(await fetchHelpPage("whats-new")).toEqual({ kind: "private" });
+    fetchMock.mockResolvedValueOnce(new Response("", { status: 403 }));
+    expect(await fetchHelpPage("whats-new")).toEqual({ kind: "private" });
   });
 
   it("names a missing page, a private page and a failure apart", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch");
     fetchMock.mockResolvedValueOnce(new Response("", { status: 404 }));
     expect(await fetchHelpPage("nope")).toEqual({ kind: "missing" });
-    fetchMock
-      .mockResolvedValueOnce(hatchdoorRefusal())
-      .mockResolvedValueOnce(hatchdoorRefusal());
+    fetchMock.mockResolvedValueOnce(hatchdoorRefusal());
     expect(await fetchHelpPage("whats-new")).toEqual({ kind: "private" });
     fetchMock.mockResolvedValueOnce(new Response("", { status: 500 }));
     expect(await fetchHelpPage("index")).toEqual({ kind: "error" });

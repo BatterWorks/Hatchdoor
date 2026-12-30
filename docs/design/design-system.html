@@ -1880,6 +1880,7 @@
     <h3>Pages</h3>
     <a href="#settings">Settings</a>
     <a href="#gate">Startup gate</a>
+    <a href="#signing-in">Sign-in pages</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -2789,7 +2790,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         </div>
       </div>
       <p class="blurb">The path line is live: nothing else in the dialog says what is about to be created or where, and it surfaces the numeric folder prefixes at the moment they matter.</p>
-      <p class="blurb"><b>The access token prompt is this dialog</b> (#547): <span class="key">.modal-backdrop</span>, <span class="key">.modal-panel</span>, one <span class="key">.field-input</span> and a default button in <span class="key">.modal-actions</span>. It used to style itself inline from custom properties the app never defined, so it showed a grey panel and a blue button in both themes. Its only additions are a stacking order above everything except Help, which it links to, and a row for its two help links. <b>The sign-in prompt</b> (#812), shown when a sign-in proxy keeps refusing, is the same dialog with two buttons in <span class="key">.modal-actions</span> in place of the field.</p>
+      <p class="blurb"><b>The sign-in prompt is this dialog</b> (#812). It shows when a sign-in proxy in front of Hatchdoor keeps refusing: one sentence, two buttons in <span class="key">.modal-actions</span>, and a row for its two help links. It stacks above everything except Help, which it links to. Hatchdoor&rsquo;s own sign-in is a page, not a dialog: <a href="#signing-in">&sect;38</a>.</p>
       <div class="tag-row"><span class="key">.field</span><span class="key">.field-label</span><span class="key">.field-input</span><span class="key">.field-input:focus</span><span class="key">.field-path</span><span class="key">.modal-panel</span><span class="key">.modal-actions</span></div>
     </section>
 
@@ -3728,7 +3729,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
 
       <p class="blurb"><b>Full width covers the work area, not the topbar,</b> with the reading column held to 46rem and centred. <b>Below 920px there is no side:</b> the panel covers the whole screen, topbar included, the full-width toggle goes away, and Close gains its label in a bordered button so it can be found with a thumb. On phones the way in is the first item of the topbar's &hellip; menu, because the phone topbar has no room for another icon; on wider screens it is a <span class="key">?</span> icon button beside the theme cycler. While Help is open it takes the filled state every expanded <span class="key">.icon-button</span> already has, with its glyph in <span class="key">--hot</span>.</p>
 
-      <p class="blurb"><b>Signed out it sits above the token prompt.</b> The prompt's two links open Help, so the panel takes <code>z-index: 1001</code> there, one above the prompt; everywhere else it is 50, above the topbar and under the search dialog, menus and form dialogs.</p>
+      <p class="blurb"><b>Signed out it sits above the sign-in page.</b> The links on that page (<a href="#signing-in">&sect;38</a>) open Help, so the panel takes <code>z-index: 1001</code> there, one above the page; everywhere else it is 50, above the topbar and under the search dialog, menus and form dialogs.</p>
 
       <p class="blurb"><b>A stuck screen links to the page that explains it</b> (#423). The link reads <i>How does this work?</i> and is Help&rsquo;s own text-link button, <span class="key">.help-link</span>: underlined in <span class="key">--hot</span>, in the ink and size of the sentence it follows, with nothing added. Those words are all a reader sees, but several of these links can share a screen, so the button&rsquo;s accessible name adds what it explains: <i>How does this work? Adding your notes</i> (#460). The visible words come first in that name, so voice control still answers to what is on screen, and the topic comes from the link&rsquo;s entry in <span class="key">CONTEXTUAL_HELP</span>, never from text written in place. It sits at the end of that sentence, on its own line under a <span class="key">.state-block</span>&rsquo;s description, or after the key in a Settings &ldquo;Managed outside this page&rdquo; entry, never as a button beside the block&rsquo;s actions. One link per explanation: where a Vault&rsquo;s Git console explains a sync failure, the condition line above it carries none.</p>
 
@@ -3915,6 +3916,40 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="tag-row"><span class="key">app/HomePage.tsx</span><span class="key">.home-page</span><span class="key">.home-head</span><span class="key">.home-list</span><span class="key">.home-note-title</span><span class="key">.home-note-meta</span><span class="key">.home-more</span><span class="key">.home-show-more</span></div>
     </section>
 
+    <!-- ───────── SIGNING IN ───────── -->
+    <section class="doc-section" id="signing-in">
+      <div class="doc-section-num">&sect;38</div>
+      <h2>Sign-in pages</h2>
+      <p class="blurb"><b>A small box on an empty page</b> (#1022, option A). Signing in, setting up, and the two pages that say why neither is possible yet are one shape: the brand mark of <a href="#gate">&sect;33</a>, a <span class="key">.modal-panel</span> 25rem wide under it, and one line of text links under the box. The column is centred both ways on <span class="key">--bg</span>. There is no topbar, no sidebar and nothing of a Vault: whoever sees this page may not be allowed to know what is behind it. The theme cycler sits in the top right corner, as on the startup gate, for the same reason.</p>
+
+      <div class="stage" style="padding: 2rem 1rem;">
+        <div style="width:min(25rem,100%); margin:0 auto; display:grid; gap:1.1rem;">
+          <div style="text-align:center; font-family:var(--font-display); font-weight:800; letter-spacing:-0.04em;"><span style="font-family:var(--font-mono);">[<i style="display:inline-block; width:0.42rem; height:0.42rem; margin:0 0.2rem; background:var(--hot);"></i>]</span> HATCHDOOR</div>
+          <div class="modal-panel-demo" style="width:100%; box-sizing:border-box; padding:1.4rem 1.4rem 1.5rem; display:grid; gap:1rem;">
+            <h2 style="margin:0;">Sign in</h2>
+            <p style="margin:0; padding:0.65rem 0.8rem; border:1px solid var(--err-border); background:var(--err-bg); color:var(--err-fg); font-size:0.88rem; line-height:1.5;">That sign-in name and password don&rsquo;t go together. Check both, then try again.</p>
+            <div class="field"><span class="field-label">Sign-in name</span><input class="field-input" value="lotte"></div>
+            <div class="field"><span class="field-label">Password</span><input class="field-input is-focus" type="password"></div>
+            <label style="display:flex; gap:0.65rem; align-items:flex-start; font-size:0.92rem; line-height:1.4;"><input type="checkbox" style="width:1.15rem; height:1.15rem; margin:0.05rem 0 0; accent-color:var(--hot); flex:none;"><span>Keep me signed in on this device<small style="display:block; font-size:0.8rem; color:var(--muted);">For 30 days. Leave it off on a computer you share.</small></span></label>
+            <button class="ui-btn primary" style="width:100%; min-height:2.75rem;">Sign in</button>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:0.85rem;"><span style="text-decoration:underline; text-decoration-color:var(--hot); text-underline-offset:3px;">Can&rsquo;t sign in?</span><span style="text-decoration:underline; text-decoration-color:var(--hot); text-underline-offset:3px;">Help</span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>One question at a time.</b> Setup asks for the name, then the password. A hot mono line above the title counts them, <i>Step 1 of 2</i>, and Back sits where the first text link goes. The box holds one full-width <span class="key">.ui-button.is-primary</span>, 2.75rem tall, and never a second button beside it: every other way out is a text link, Help&rsquo;s own <span class="key">.help-link</span>.</p>
+
+      <p class="blurb"><b>What went wrong stands above the fields</b>, in <span class="key">--err-fg</span> on <span class="key">--err-bg</span> with an <span class="key">--err-border</span>, and says what to do. A refused password is emptied and takes the focus; the name stays. <b>What a field expects</b> stands under it in <span class="key">--muted</span> at 0.82rem. A password field carries a <i>Show</i> text link inside its right edge, which reads <i>Hide</i> while the password is readable.</p>
+
+      <p class="blurb"><b>&ldquo;Can&rsquo;t sign in?&rdquo; opens inside the box</b>, under a <span class="key">--rule</span> line, and the link then reads <i>Close this</i>. A page with nothing to type (not set up yet, a setup link that no longer works, damaged people files) is the same box with two short paragraphs and one text link to the manual. When the server does not answer the setup page, the box says so above a <i>Try again</i> button.</p>
+
+      <p class="blurb"><b>The page replaces the app.</b> When a sign-in ends while a note holds an edit that has not been saved, the page covers the app instead, just as opaque, and the edit is still there after signing in.</p>
+
+      <div class="tag-row">
+        <span class="key">features/signing-in/SignInPage.tsx</span><span class="key">features/signing-in/SetupPage.tsx</span><span class="key">features/signing-in/AccessBox.tsx</span><span class="key">features/signing-in/signing-in.css</span>
+        <span class="key">.access-page</span><span class="key">.access-column</span><span class="key">.modal-panel.access-box</span><span class="key">.access-step</span><span class="key">.access-text</span><span class="key">.access-error</span><span class="key">.access-hint</span><span class="key">.access-password</span><span class="key">.access-tick</span><span class="key">.access-submit</span><span class="key">.access-more</span><span class="key">.access-foot</span>
+      </div>
+    </section>
 
   </main>
 </div>

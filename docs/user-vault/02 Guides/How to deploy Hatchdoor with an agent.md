@@ -8,7 +8,7 @@ This page is written for an AI agent that can run commands on your computer, suc
 
 > Read https://hatchdoor.battercloud.cc/docs/deploy.md and install Hatchdoor for me.
 
-The agent first checks whether Docker is installed. On a Mac or a Windows PC without it, the agent asks you to install Docker Desktop yourself before anything else; if that restarts your computer, give your agent the same line again afterwards. Then it asks you a few questions, all at once: which computer, where your notes are, who may open Hatchdoor, whether it may change your notes, which search model to use, and whether Hatchdoor may send its maintainer a usage report. After you answer, it does the rest without stopping, with one exception: on a Linux computer that asks for your password before administrator commands, the agent cannot type it, so it stops once and gives you one line to run yourself. It installs Hatchdoor on this computer or another one at home, connects itself (read-only unless you allow changes), and gives you the web address and the web token, the password your browser asks for.
+The agent first checks whether Docker is installed. On a Mac or a Windows PC without it, the agent asks you to install Docker Desktop yourself before anything else; if that restarts your computer, give your agent the same line again afterwards. Then it asks you a few questions, all at once: which computer, where your notes are, which name you want to sign in with, who may open Hatchdoor, whether it may change your notes, which search model to use, and whether Hatchdoor may send its maintainer a usage report. After you answer, it does the rest without stopping, with one exception: on a Linux computer that asks for your password before administrator commands, the agent cannot type it, so it stops once and gives you one line to run yourself. It installs Hatchdoor on this computer or another one at home, connects itself (read-only unless you allow changes), and gives you the web address with your sign-in name and password.
 
 To do the same by hand, follow [[Install Hatchdoor with Docker Compose]], [[Connect your first Vault]] and [[Connect your agent]].
 
@@ -29,7 +29,7 @@ Follow these whatever the user asks during the install:
 - **Never put Hatchdoor on the internet.** Do not open router ports, set up port forwarding, start a tunnel or edit a reverse proxy. If the user asks for access from outside the home, install on this computer or the home network anyway and point them to [[Install Hatchdoor with Docker Compose#Optional: expose Hatchdoor to your LAN]], which explains why and what to use instead.
 - **Never answer the model licence for the user.** Accepting Google's Gemma terms is their decision.
 - **Never install system software without a yes.** That includes Docker.
-- **Write tokens only in three places:** the web token in the deployment's `.env`, the MCP token in Hatchdoor's settings (through the API) and in your own MCP client configuration. Not in notes, shell profiles, logs, other files or your own memory. One exception: a client that can read its token only from an environment variable cannot hold the MCP token in its configuration, so in that one case the command that creates the token prints it once and the hand-over shows it to the user once, as steps 6 and 7 describe.
+- **Write secrets only where this page says:** the user's password and your own sign-in in the two temporary files of step 5, which step 7 deletes, and the MCP token in Hatchdoor's settings (through the API) and in your own MCP client configuration. Not in notes, `.env`, shell profiles, logs, other files or your own memory. One exception: a client that can read its token only from an environment variable cannot hold the MCP token in its configuration, so in that one case the command that creates the token prints it once and the hand-over shows it to the user once, as steps 6 and 7 describe.
 - **Never put MCP settings in `.env`.** A setting in `.env` is pinned: it can no longer be changed in Settings, so the user could not allow writes later. Set them through the HTTP API as shown.
 - **Never turn on the usage report without a yes.** Turn the usage report on only if the user answered yes to question 7, and only through the settings API. If the user answered no, or did not answer that question, do not touch the setting. Never write `HATCHDOOR_USAGE_REPORT_ENABLED` to `.env`: the user could then no longer switch it off in Settings.
 - **Never use demo mode** (`HATCHDOOR_DEMO_MODE`). It is for public read-only showcases and refuses to run with MCP.
@@ -75,6 +75,8 @@ Ask all of these in one message, so the user can answer in one go. Show the defa
 
    Only a yes to this question counts as a yes.
 
+8. **Which sign-in name do you want?** It is the name they type in the browser, and other people they add later will see it. The default is their first name, or the name of their user on this computer. No spaces. Tell them you will make a password for it and show it at the end, and do not ask them to type one here.
+
 On Linux, if `sudo` asks for a password on this computer, add one sentence to the questions message: you cannot type their password, so part-way through you will give them one line to run in a terminal of their own.
 
 After the user answers, do not stop to ask anything else until the hand-over in step 7, unless something fails that you cannot fix. The one planned stop is that line, on a Linux computer whose `sudo` asks for a password.
@@ -92,6 +94,14 @@ You cannot type the user's password, so you cannot run any `sudo` command yourse
    - The `chown` line from step 4.
    - The `setfacl` line from step 4, only for an existing notes folder and only if `setfacl` is installed.
    - `docker compose up -d`, after a `cd` into the deployment folder.
+   - A copy of the setup link the user, and so you, can read, because Hatchdoor keeps the link in a file only its own user can open. Hatchdoor can make one a moment after its first start, so wait for that. Once Hatchdoor is set up there is no link, and the script goes on without one:
+
+     ```bash
+     for i in $(seq 1 60); do [ -s /home/alex/hatchdoor/data/state/people.json ] && break; sleep 1; done
+     rm -f /home/alex/.hatchdoor-setup-link
+     (umask 077; docker exec hatchdoor /app/hatchdoor --setup-link > /home/alex/.hatchdoor-setup-link) || true
+     chown "$SUDO_USER" /home/alex/.hatchdoor-setup-link
+     ```
    - A last line that prints that it finished.
 
    Running it a second time must do no harm.
@@ -104,7 +114,7 @@ You cannot type the user's password, so you cannot run any `sudo` command yourse
    For another computer, the line is `ssh -t alex@homeserver 'sudo bash ~/hatchdoor/admin-steps.sh'`.
 4. When they say it finished, carry on with step 5. If it failed, ask for the last lines it printed, fix the script and ask them to run it again. If `sudo` refuses them altogether, they are not an administrator on that computer, and someone who is has to run the line.
 
-The script holds no token and may stay in the folder. If a later `docker` command needs `sudo`, for example to read the logs after a failure, ask the user to run it the same way.
+The script holds no secret and may stay in the folder. If a later `docker` command needs `sudo`, for example to read the logs after a failure, ask the user to run it the same way.
 
 ## 3. Install Docker, if needed
 
@@ -122,7 +132,7 @@ Do not add the user to the `docker` group; that is a change they did not ask for
 
 For another computer, run the commands in this step there, over SSH. API calls in step 5 run from wherever you are.
 
-Your tool may run each command in a new shell, where the variables and functions an earlier command set are gone. Keep the lines that set one in the same command as the lines that use it: `NOTES` in this step, `REV` and `MCP_TOKEN` in step 5, `SID` and `mcp` in step 6. `HD` and `WEB_TOKEN` are used all through steps 5 and 6, so set them again at the start of each command with the two lines step 5 opens with. Never write a token to a temporary file to carry it from one command to the next.
+Your tool may run each command in a new shell, where the variables and functions an earlier command set are gone. Keep the lines that set one in the same command as the lines that use it: `NOTES` in this step, `REV` and `MCP_TOKEN` in step 5, `SID` and `mcp` in step 6. `HD` and `JAR` are used all through steps 5 and 6, so set them again at the start of each command with the lines step 5 opens with. Apart from the two files those lines name, never write a password or a token to a temporary file to carry it from one command to the next.
 
 Create the deployment folder:
 
@@ -165,12 +175,11 @@ services:
 
 If the answer to question 3 is the home network, change the `ports` line to `- "42824:42824"`. Leave `HOST: 0.0.0.0` as it is either way: it is the listener inside the container, and only the `ports` line decides who can connect.
 
-Write `.env` with a new web token, readable only by its owner:
+Write `.env`. It has to exist, even when nothing goes in it:
 
 ```bash
 umask 077
-printf 'HATCHDOOR_WEB_BEARER_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env
-chmod 600 .env
+touch .env
 ```
 
 If the notes are an existing folder, set `NOTES` to its full path (the example is a placeholder) and add it:
@@ -228,14 +237,15 @@ In both cases, first leave out `127.0.0.1` and every address that belongs to Doc
 
 ## 5. Set it up through the API
 
-Point `HD` at Hatchdoor and load the web token into your shell, without printing it. On this computer:
+Point `HD` at Hatchdoor and name the two temporary files, both on the computer you run commands on:
 
 ```bash
 HD=http://127.0.0.1:42824
-WEB_TOKEN=$(sed -n 's/^HATCHDOOR_WEB_BEARER_TOKEN=//p' ~/hatchdoor/.env)
+PASSWORD_FILE=~/.hatchdoor-first-password
+JAR=~/.hatchdoor-agent-sign-in
 ```
 
-For another computer, use its home-network address (see [[#Finding the home-network address]]), for example `HD=http://192.168.1.20:42824`, and read the token over SSH: `WEB_TOKEN=$(ssh alex@homeserver "sed -n 's/^HATCHDOOR_WEB_BEARER_TOKEN=//p' ~/hatchdoor/.env")`.
+For another computer, use its home-network address (see [[#Finding the home-network address]]), for example `HD=http://192.168.1.20:42824`. If your variables do not last between commands, start each command of this step with these three lines.
 
 Wait until Hatchdoor answers:
 
@@ -243,21 +253,53 @@ Wait until Hatchdoor answers:
 until curl -sf "$HD/health" >/dev/null; do sleep 2; done
 ```
 
+**Finish the setup.** A fresh Hatchdoor belongs to whoever opens its one-time setup link first. Have it print a link, make a password, and set it up with the sign-in name from question 8, all without printing the link or the password. `SIGN_IN_NAME` below is a placeholder:
+
+```bash
+SIGN_IN_NAME='alex'
+umask 077
+[ -s "$PASSWORD_FILE" ] || openssl rand -hex 12 > "$PASSWORD_FILE"
+LINK=$(MSYS_NO_PATHCONV=1 docker exec hatchdoor /app/hatchdoor --setup-link) &&
+curl -sS --fail-with-body -c "$JAR" -X POST "$HD/api/v1/setup" \
+  -H "Content-Type: application/json" \
+  -d '{"code": "'"${LINK##*\#}"'", "sign_in_name": "'"$SIGN_IN_NAME"'", "password": "'"$(cat "$PASSWORD_FILE")"'"}'
+```
+
+`MSYS_NO_PATHCONV=1` keeps Git Bash on Windows from rewriting the path, and does nothing elsewhere.
+
+For another computer, run the `docker exec` part there: `LINK=$(ssh alex@homeserver "docker exec hatchdoor /app/hatchdoor --setup-link") &&`.
+
+If you cannot run `docker` yourself, because `sudo` asks for a password, take the link from the copy `admin-steps.sh` made instead: `LINK=$(tail -n 1 ~/.hatchdoor-setup-link) &&`, or `LINK=$(ssh alex@homeserver 'tail -n 1 ~/.hatchdoor-setup-link') &&` when Hatchdoor is on another computer. Delete that copy once the setup is done.
+
+The answer is `{"state":"signed_in", ...}`, and `$JAR` now holds your sign-in, which every command below sends with `-b "$JAR"`. It ends after a day without use. Anything else:
+
+- **An error with a `field`.** That value has to change: a sign-in name takes no spaces and none of `"`, `,` and `:`. Run the block again after the change.
+- **An error from `docker` or `ssh`.** No link was made and nothing was sent. Fix what it says, such as a missing `sudo`, and run the block again.
+- **"This Hatchdoor is already set up", or `setup_link_dead`.** Either your own setup went through and its answer got lost, or this Hatchdoor is somebody else's. Sign in with the password you made to find out:
+
+  ```bash
+  curl -sS --fail-with-body -c "$JAR" -X POST "$HD/api/v1/sign-in" \
+    -H "Content-Type: application/json" \
+    -d '{"sign_in_name": "'"$SIGN_IN_NAME"'", "password": "'"$(cat "$PASSWORD_FILE")"'"}'
+  ```
+
+  `{"state":"signed_in", ...}` means it was yours: go on. If it is refused, stop and ask the user, because this Hatchdoor is already somebody's. The one exception is a copy from `admin-steps.sh` that is more than 24 hours old: `curl -s "$HD/api/v1/session"` then says `not_set_up`, and the user runs the script again.
+
 **Apply the model choice** from question 5. Hatchdoor starts downloading the model in the background.
 
 ```bash
 # Gemma:
-curl -sf -X POST "$HD/api/model/accept-gemma" -H "Authorization: Bearer $WEB_TOKEN"
+curl -sf -X POST "$HD/api/model/accept-gemma" -b "$JAR"
 # or Nomic:
-curl -sf -X POST "$HD/api/model/decline-gemma" -H "Authorization: Bearer $WEB_TOKEN"
+curl -sf -X POST "$HD/api/model/decline-gemma" -b "$JAR"
 ```
 
-**Turn on agent access** with its own token. Never reuse the web token. Set `HATCHDOOR_MCP_WRITE_ENABLED` to `"true"` only if the answer to question 4 was yes. Set it that way for a Git repository too, although that Vault starts read-only: the setting then already matches the user's answer on the day they switch the Vault to Two-way. If your client can read its token only from an environment variable, skip this block for now: step 6 says when to run it.
+**Turn on agent access** with its own token. Never use the user's password for it. Set `HATCHDOOR_MCP_WRITE_ENABLED` to `"true"` only if the answer to question 4 was yes. Set it that way for a Git repository too, although that Vault starts read-only: the setting then already matches the user's answer on the day they switch the Vault to Two-way. If your client can read its token only from an environment variable, skip this block for now: step 6 says when to run it.
 
 ```bash
 MCP_TOKEN=$(openssl rand -hex 32)
 curl -sf -X PATCH "$HD/api/settings" \
-  -H "Authorization: Bearer $WEB_TOKEN" \
+  -b "$JAR" \
   -H "Content-Type: application/json" \
   -d '{"updates": {
         "HATCHDOOR_MCP_ENABLED": "true",
@@ -266,13 +308,13 @@ curl -sf -X PATCH "$HD/api/settings" \
       }}'
 ```
 
-The MCP token exists only in the `MCP_TOKEN` variable until your client configuration holds it. If your variables do not last between commands, save it there in this same command, once the `curl` has succeeded: for Claude Code, that is the `claude mcp add` line from step 6. When you need the token again, read it from that configuration into a variable, as `WEB_TOKEN` is read from `.env`. Do not use a command that prints it, such as `claude mcp get`. The one command that may print it is the last one of step 6, for a client that reads its token only from an environment variable.
+The MCP token exists only in the `MCP_TOKEN` variable until your client configuration holds it. If your variables do not last between commands, save it there in this same command, once the `curl` has succeeded: for Claude Code, that is the `claude mcp add` line from step 6. When you need the token again, read it from that configuration into a variable. Do not use a command that prints it, such as `claude mcp get`. The one command that may print it is the last one of step 6, for a client that reads its token only from an environment variable.
 
 **Turn on the usage report, only on a yes.** Run this only if the user answered yes to question 7. On a no, or when that question went unanswered, skip it and send nothing: the setting is off already. This is the only way you may turn the report on. Do not add the variable to `.env`.
 
 ```bash
 curl -sf -X PATCH "$HD/api/settings" \
-  -H "Authorization: Bearer $WEB_TOKEN" \
+  -b "$JAR" \
   -H "Content-Type: application/json" \
   -d '{"updates": {"HATCHDOOR_USAGE_REPORT_ENABLED": "true"}}'
 ```
@@ -280,7 +322,7 @@ curl -sf -X PATCH "$HD/api/settings" \
 **Create the Vault.** A fresh install has none, and Hatchdoor never creates one by itself. Every change to the Vault list must name the list's current `registry_revision`, so read it first:
 
 ```bash
-REV=$(curl -sf "$HD/api/v1/vaults" -H "Authorization: Bearer $WEB_TOKEN" \
+REV=$(curl -sf "$HD/api/v1/vaults" -b "$JAR" \
   | sed -n 's/.*"registry_revision":\([0-9]*\).*/\1/p')
 ```
 
@@ -288,7 +330,7 @@ For an empty start or an existing folder, the Vault is the whole mounted folder:
 
 ```bash
 curl -sf -X POST "$HD/api/v1/vaults" \
-  -H "Authorization: Bearer $WEB_TOKEN" \
+  -b "$JAR" \
   -H "Content-Type: application/json" \
   -d '{"expected_registry_revision": '"$REV"', "name": "Notes",
        "source": {"type": "local", "path": "/data/vault"}}'
@@ -298,7 +340,7 @@ For a Git repository, Hatchdoor clones it into its own data folder and pulls cha
 
 ```bash
 curl -sf -X POST "$HD/api/v1/vaults" \
-  -H "Authorization: Bearer $WEB_TOKEN" \
+  -b "$JAR" \
   -H "Content-Type: application/json" \
   -d '{"expected_registry_revision": '"$REV"', "name": "Notes",
        "source": {"type": "managed_git",
@@ -318,7 +360,7 @@ until curl -sf "$HD/ready" >/dev/null; do sleep 5; done
 On Windows, expect the long end of that. After the model's download has finished, loading it took about 17 minutes on a slow test computer. All that time `/ready` answers `503` and the Vault shows `"search": "unavailable"`. `docker logs hatchdoor` says `Search model is still loading` every 30 seconds, with the time it has taken so far. That is slow, not stuck. Keep waiting: if your tool ends a command that runs too long, run the same wait again. Do not restart the container, because that starts the loading over. While the model downloads, the log says `Search model is still downloading` every 30 seconds instead, and `GET $HD/api/startup-status` shows `"step": "download"` with the bytes so far; once it is loading, `"step": "load"`. A download that receives no data for 60 seconds is stopped. Stop waiting only when the Vault list, read with the next command, shows an error, or the log has a line that starts `Model download/load failed`. That line means the download broke or stalled and Hatchdoor has given up on it. Start it again without restarting the container; it continues from the files already fetched. Then go back to waiting:
 
 ```bash
-curl -sf -X POST "$HD/api/model/retry" -H "Authorization: Bearer $WEB_TOKEN"
+curl -sf -X POST "$HD/api/model/retry" -b "$JAR"
 ```
 
 The log on Windows also warns that compare-and-swap is unavailable on the Vault's filesystem. Every Windows folder used through Docker Desktop gets that warning. It needs no action and no line in the hand-over. [[Install Hatchdoor with Docker Compose#If your filesystem cannot swap two files in one step]] explains it.
@@ -326,7 +368,7 @@ The log on Windows also warns that compare-and-swap is unavailable on the Vault'
 Then read the Vault list once more:
 
 ```bash
-curl -sf "$HD/api/v1/vaults" -H "Authorization: Bearer $WEB_TOKEN"
+curl -sf "$HD/api/v1/vaults" -b "$JAR"
 ```
 
 The Vault should show `"search": "ready"`. `"local_content": "read_write"` means Hatchdoor can write to the notes folder. `"read_only"` means it can read the folder but not write to it, so neither the browser nor an agent can change notes, whatever the answer to question 4 was (see the `setfacl` note above). Step 7 has the lines to give the user in that case. A Git Vault is the exception to reading this field: it shows `"local_content": "read_write"` and still refuses every change, because it is `pull_only`. Go by the fact that you created the Vault from a Git repository, and use the Git lines in step 7. A Vault that failed shows the reason in `activation_error`, `search_error` or `git_error`. Fix what you can, and say what you could not in the hand-over. [[Vault lifecycle states]] explains each state.
@@ -378,7 +420,7 @@ Such a client has nowhere allowed to keep the MCP token: not its configuration, 
 1. In step 5, skip the **Turn on agent access** block. Do everything else, and note the Vault's `vault_id` from the Vault list. Until the command in item 3 of this list runs, no MCP token exists and agent access stays off.
 2. Add Hatchdoor to your client configuration with the name of the variable in place of the token, the way [[Connect your agent#Configure your MCP client]] shows for your client. Do not set the variable.
 3. As your last action before the hand-over, run **one command** made of these parts, in this order:
-   - the two lines that set `HD` and `WEB_TOKEN`, from the start of step 5;
+   - the lines that set `HD` and `JAR`, from the start of step 5;
    - the **Turn on agent access** block from step 5, with `>/dev/null || exit 1` added to the end of its `curl`, so that nothing after it runs, and no token is printed, when the settings call fails;
    - the proof above: its whole first code block (the `SID` and `mcp` lines, `notifications/initialized` and `list_vaults`), then the `search_notes` call with the `vault_id` you noted;
    - a last line that prints the token: `printf 'MCP token: %s\n' "$MCP_TOKEN"`.
@@ -386,21 +428,30 @@ Such a client has nowhere allowed to keep the MCP token: not its configuration, 
 
 The command is the only place the token is created, and it needs no temporary file and no variable that outlives it. If the proof fails, fix the cause and run the whole command again: it makes a new token that replaces the old one.
 
-In the hand-over, replace the MCP token line under "Where your tokens live" with the lines step 7 gives for this case.
+In the hand-over, replace the MCP token line under "Where your secrets live" with the lines step 7 gives for this case.
 
 ## 7. Hand over
 
-End with one message that contains exactly this, filled in. It is the only place a token is ever shown to the user, and this message is that place. Read the web token's value from `.env` with the `sed` command of step 5 and put it on the `Web token:` line. Do not send the user to the file for it.
+End with one message that contains exactly this, filled in. It is the only place a password or a token is ever shown to the user, and this message is that place. Read the password with `cat "$PASSWORD_FILE"` and put it on the `Password:` line. Do not send the user to the file for it. In the same command, end your own sign-in and delete both temporary files:
+
+```bash
+curl -s -b "$JAR" -X POST "$HD/api/v1/sign-out"
+cat "$PASSWORD_FILE"
+rm -f "$PASSWORD_FILE" "$JAR"
+```
 
 ```text
 Hatchdoor is installed and running.
 
 Open it at:  <web address: http://localhost:42824, or http://<home-network address>:42824>
-Web token:   <the web token>
-  This is the password your browser asks for. Copy it now: I won't show it again.
+Sign-in name: <the sign-in name>
+Password:     <the password>
+  Save it in your password manager now. Neither I nor Hatchdoor can show it again,
+  and this version cannot reset a forgotten one.
 
-Where your tokens live:
-- The web token is in <deployment folder>/.env on <computer>, readable only by your user.
+Where your secrets live:
+- Hatchdoor keeps only a scrambled form of your password, in <deployment folder>/data/state
+  on <computer>. Back that folder up: without it nobody can sign in.
 - The MCP token, the separate password I use, is in Hatchdoor's own settings
   (Settings > Agent access (MCP)) and in my MCP configuration.
 
@@ -447,13 +498,13 @@ For me to change notes as well: Settings > Agent access (MCP) > Let assistants c
 must also be on. <It is off, as you asked. | It is already on, as you asked.>
 ```
 
-If your client reads its token only from an environment variable, replace the MCP token line under "Where your tokens live" with these, and say which file or screen the variable goes in for the user's system:
+If your client reads its token only from an environment variable, replace the MCP token line under "Where your secrets live" with these, and say which file or screen the variable goes in for the user's system:
 
 ```text
 - The MCP token, the separate password I use, is in Hatchdoor's own settings
   (Settings > Agent access (MCP)). I cannot store it myself, so you have to:
   MCP token:   <the MCP token>
-  Copy it now: like the web token, I won't show it again.
+  Copy it now: like the password, I won't show it again.
   Set it as the variable <variable name> in <where to set it>, then restart me.
 ```
 

@@ -22,7 +22,7 @@ Hatchdoor runs on your machine and keeps your notes as ordinary Markdown files. 
 
 ## The path
 
-1. [[Install Hatchdoor with Docker Compose]]. You start Hatchdoor, sign in with the web token, and choose a search model.
+1. [[Install Hatchdoor with Docker Compose]]. You start Hatchdoor, choose a sign-in name and a password, and pick a search model.
 2. [[Connect your first Vault]]. You pick the folder that holds your notes.
 3. [[Connect your agent]]. You give your agent a read-only connection.
 4. [[Search and change notes with your agent]]. You ask it to find a note, then allow one small change.

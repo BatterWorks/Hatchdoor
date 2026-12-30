@@ -97,7 +97,7 @@ describe("note markdown asset renderer", () => {
       );
     }
     // Text that only looks like a link shows as written, never as the asset
-    // address, which carries the web token.
+    // address.
     expect(document.body.textContent).not.toContain("/api/v1");
   });
 

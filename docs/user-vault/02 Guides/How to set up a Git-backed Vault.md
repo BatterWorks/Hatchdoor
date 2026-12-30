@@ -45,7 +45,7 @@ Every commit Hatchdoor names this way ends with one `Hatchdoor-Origin:` line for
 
 | Value | The commit holds |
 |---|---|
-| `web` | A change made in the web UI, or by anything else that uses the web token. |
+| `web` | A change made in the web UI, or by a script that signs in the way the web UI does. |
 | `mcp/<name>` | A change made by an agent over MCP. `<name>` is the name the agent's client gave, such as `mcp/claude-code`. |
 | `mcp` | A change made over MCP by a client that gave no name. |
 | `unknown` | At least one changed file that Hatchdoor has no record of writing. Usually an edit made in the Vault folder itself, in Obsidian for instance. A write made just before Hatchdoor restarted shows up the same way. |

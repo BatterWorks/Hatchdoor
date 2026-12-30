@@ -274,7 +274,7 @@ fn parent_error(error: FolderListingError) -> FolderCreateError {
 /// One path segment the listing would show: not empty, not hidden (which
 /// rules out `.` and `..`), no separator or control character, and no space
 /// at either end, which some filesystems drop without saying.
-fn is_plain_name(name: &str) -> bool {
+pub(crate) fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_NAME_BYTES
         && name.trim() == name
