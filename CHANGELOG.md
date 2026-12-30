@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- The manual's troubleshooting page explains why some of the calls an agent sends together through `mcp-remote` fail with "Session not found" after five quiet minutes. The fault is in `mcp-remote`, and updating it to 0.20.1 or later fixes it. [#1025]
+
+[#1025]: https://github.com/BatterWorks/Hatchdoor/issues/1025
+
 ## v2.12.0 - 2026-12-27
 
 ### Added
