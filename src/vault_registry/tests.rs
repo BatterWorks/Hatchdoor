@@ -48,7 +48,7 @@ fn initialize_empty_registry_persists_intentional_zero_vault_state() {
 #[test]
 fn default_store_uses_the_authoritative_instance_state_path() {
     assert_eq!(
-        VaultRegistryStore::at_default_path().path(),
+        VaultRegistryStore::at_configured_path(None).path(),
         std::path::Path::new(DEFAULT_VAULT_REGISTRY_PATH)
     );
     assert_eq!(DEFAULT_VAULT_REGISTRY_PATH, "/data/state/vaults.json");

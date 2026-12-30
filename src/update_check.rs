@@ -260,6 +260,7 @@ impl UpdateChecker {
 /// runs on the blocking pool, since the request blocks.
 pub fn spawn(
     checker: UpdateChecker,
+    clock: crate::clock::Clock,
     shutdown: crate::app_state::ShutdownSignal,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -272,11 +273,12 @@ pub fn spawn(
                 () = shutdown.wait() => return,
             }
             let checker = checker.clone();
+            let now = clock.now();
             let tick = tokio::task::spawn_blocking(move || {
                 checker
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .tick(SystemTime::now());
+                    .tick(now);
             });
             if let Err(error) = tick.await {
                 tracing::warn!("The update check tick failed: {error}");

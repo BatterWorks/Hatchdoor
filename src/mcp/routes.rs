@@ -485,6 +485,7 @@ mod tests {
             demo_analytics: None,
             runtime_config: mcp_runtime_config(false),
             startup: crate::startup::StartupTracker::ready(),
+            clock: Default::default(),
             transfer_links: Default::default(),
             // Every fixture's Vaults sit under `tmp`, as a deployment's sit
             // under `VAULT_PATH`, so the agent rule of ADR-54 admits them.

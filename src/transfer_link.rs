@@ -38,6 +38,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 
+use crate::clock::Clock;
 use crate::runtime_config::RuntimeConfig;
 use crate::vault_read::encode_relative_path;
 use crate::vault_registry::VaultId;
@@ -59,6 +60,8 @@ const NONCE_BYTES: usize = 16;
 
 /// The process's link-signing state. One instance lives in `AppState`.
 pub struct TransferLinks {
+    /// What decides when a link expires.
+    clock: Clock,
     master_key: [u8; 32],
     /// Upload links already redeemed, by nonce, with the Unix second each one
     /// expires at. An entry is dropped once its link could no longer verify.
@@ -191,13 +194,23 @@ impl TransferLinks {
     /// A fresh random key. Panics only if the operating system cannot supply
     /// randomness, in which case the process cannot mint tokens of any kind.
     pub fn new() -> Self {
+        Self::with_clock(Clock::default())
+    }
+
+    /// [`TransferLinks::new`], with `clock` deciding when a link expires.
+    pub fn with_clock(clock: Clock) -> Self {
         let mut master_key = [0_u8; 32];
         getrandom::fill(&mut master_key).expect("operating system randomness");
         Self {
+            clock,
             master_key,
             spent_uploads: Mutex::new(HashMap::new()),
             upload_requests: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn now(&self) -> u64 {
+        unix_seconds(self.clock.now())
     }
 
     /// The key a request works under. `mcp_token` is the token the request
@@ -220,7 +233,14 @@ impl TransferLinks {
         vault_id: VaultId,
         relative_path: &str,
     ) -> MintedLink {
-        mint(key, base, vault_id, relative_path, Grant::Download, now())
+        mint(
+            key,
+            base,
+            vault_id,
+            relative_path,
+            Grant::Download,
+            self.now(),
+        )
     }
 
     /// An upload link for one target path under one overwrite rule. For a
@@ -243,7 +263,7 @@ impl TransferLinks {
             vault_id,
             target_relative_path,
             Grant::Upload { overwrite, nonce },
-            now(),
+            self.now(),
         );
         self.remember_request(nonce, &link, request);
         link
@@ -270,7 +290,7 @@ impl TransferLinks {
                 expected_content_hash: expected_content_hash.to_string(),
                 nonce,
             },
-            now(),
+            self.now(),
         );
         self.remember_request(nonce, &link, request);
         link
@@ -313,7 +333,7 @@ impl TransferLinks {
         if presented.grant != Grant::Download {
             return Err(LinkRefusal::Invalid);
         }
-        check(key, vault_id, relative_path, &presented, now())
+        check(key, vault_id, relative_path, &presented, self.now())
     }
 
     /// Check a presented upload link and spend it. The rule returned is
@@ -328,7 +348,7 @@ impl TransferLinks {
         target_relative_path: &str,
         query: Option<&str>,
     ) -> Result<RedeemedLink<bool>, LinkRefusal> {
-        self.redeem_upload_at(key, vault_id, target_relative_path, query, now())
+        self.redeem_upload_at(key, vault_id, target_relative_path, query, self.now())
     }
 
     fn redeem_upload_at(
@@ -357,7 +377,8 @@ impl TransferLinks {
         target_relative_path: &str,
         query: Option<&str>,
     ) -> Result<RedeemedLink<NoteUploadRule>, LinkRefusal> {
-        let redeemed = self.redeem_any_upload(key, vault_id, target_relative_path, query, now())?;
+        let redeemed =
+            self.redeem_any_upload(key, vault_id, target_relative_path, query, self.now())?;
         let RedeemedLink {
             rule,
             client_name,
@@ -612,8 +633,9 @@ fn decode(text: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn now() -> u64 {
-    SystemTime::now()
+/// `moment` as the whole Unix seconds a link carries.
+fn unix_seconds(moment: SystemTime) -> u64 {
+    moment
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0)
@@ -686,7 +708,7 @@ mod tests {
     fn a_link_is_absolute_on_the_transfer_route_with_the_asset_encoding() {
         let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
-        let before = now();
+        let before = links.now();
         let link = links.mint_download(
             &links.key(&config, TOKEN),
             "https://notes.example.com",
@@ -702,7 +724,7 @@ mod tests {
         );
         let lifetime = LINK_LIFETIME.as_secs();
         assert!(
-            (before + lifetime..=now() + lifetime).contains(&link.expires_at),
+            (before + lifetime..=links.now() + lifetime).contains(&link.expires_at),
             "a link lives five minutes"
         );
     }
@@ -767,7 +789,7 @@ mod tests {
         let config = RuntimeConfig::for_tests();
         let links = TransferLinks::new();
         let key = links.key(&config, TOKEN);
-        let issued = now() - LINK_LIFETIME.as_secs() - 1;
+        let issued = links.now() - LINK_LIFETIME.as_secs() - 1;
         let link = mint(&key, BASE, vault(), "a.pdf", Grant::Download, issued);
         let query = query_of(&link);
         assert_eq!(

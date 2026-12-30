@@ -859,7 +859,7 @@ pub struct UsageReportStatus {
 
 /// The status for a settings response under `snapshot`.
 pub async fn status(state: &AppState, snapshot: &ConfigSnapshot) -> UsageReportStatus {
-    let report = current_report(state, snapshot, &Build::current(), SystemTime::now()).await;
+    let report = current_report(state, snapshot, &Build::current(), state.clock.now()).await;
     UsageReportStatus {
         enabled: setting_enabled(snapshot),
         install_id: usable_install_id(state, snapshot),
@@ -994,7 +994,8 @@ pub fn spawn(
                 _ = ticks.tick() => {}
                 () = shutdown.wait() => return,
             }
-            reporter.tick(SystemTime::now()).await;
+            let now = reporter.state.clock.now();
+            reporter.tick(now).await;
         }
     }))
 }

@@ -1,7 +1,7 @@
 //! Environment-driven application configuration and logging setup. Parsed once
 //! at startup; the resulting values are threaded into `AppState`.
 
-use std::env;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
@@ -163,35 +163,36 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub fn from_env() -> Result<Self, String> {
-        let removed_source_keys = removed_startup_source_environment_keys(env::vars());
+    /// Interpret the deployment settings in `environment`, the variables
+    /// an instance starts from.
+    pub fn from_environment(environment: &BTreeMap<String, String>) -> Result<Self, String> {
+        let setting = |key: &str| environment.get(key).cloned();
+        let removed_source_keys = removed_startup_source_environment_keys(environment.clone());
         if !removed_source_keys.is_empty() {
             return Err(format!(
                 "These development-only managed-startup variables were removed: {}. Remove them and configure the Git-backed Vault in Settings or with the edit_vault MCP tool.",
                 removed_source_keys.join(", ")
             ));
         }
-        let vault_path = env::var("VAULT_PATH").unwrap_or_else(|_| "./vault".to_string());
+        let vault_path = setting("VAULT_PATH").unwrap_or_else(|| "./vault".to_string());
         let vault_source = VaultSource::Local {
             vault_path: PathBuf::from(vault_path),
         };
-        let cache_db_path = env::var("HATCHDOOR_CACHE_DB")
-            .unwrap_or_else(|_| "./data/cache/hatchdoor-cache.sqlite3".to_string());
-        let host = env::var("HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
-        let port_raw = env::var("PORT").unwrap_or_else(|_| "42824".to_string());
-        let web_bearer_token = env::var("HATCHDOOR_WEB_BEARER_TOKEN")
-            .ok()
+        let cache_db_path = setting("HATCHDOOR_CACHE_DB")
+            .unwrap_or_else(|| "./data/cache/hatchdoor-cache.sqlite3".to_string());
+        let host = setting("HOST").unwrap_or_else(|| "127.0.0.1".to_string());
+        let port_raw = setting("PORT").unwrap_or_else(|| "42824".to_string());
+        let web_bearer_token = setting("HATCHDOOR_WEB_BEARER_TOKEN")
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
-        let demo_mode = env::var("HATCHDOOR_DEMO_MODE")
-            .map(|value| crate::runtime_config::is_truthy(&value))
-            .unwrap_or(false);
+        let demo_mode = setting("HATCHDOOR_DEMO_MODE")
+            .is_some_and(|value| crate::runtime_config::is_truthy(&value));
         // ADR-55: outside demo mode the two settings are never read.
         let demo_analytics = if demo_mode {
             DemoAnalytics::from_settings(
                 true,
-                env::var(DEMO_UMAMI_SCRIPT).ok().as_deref(),
-                env::var(DEMO_UMAMI_WEBSITE_ID).ok().as_deref(),
+                setting(DEMO_UMAMI_SCRIPT).as_deref(),
+                setting(DEMO_UMAMI_WEBSITE_ID).as_deref(),
             )
         } else {
             Ok(None)
@@ -200,7 +201,7 @@ impl AppConfig {
         let ExternalSearchModelSettings {
             model: external_search_model,
             warnings: external_search_model_warnings,
-        } = external_search_model_from_settings(|key| env::var(key).ok())?;
+        } = external_search_model_from_settings(setting)?;
 
         Ok(Self {
             vault_source,

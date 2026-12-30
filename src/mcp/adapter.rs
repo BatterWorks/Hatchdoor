@@ -90,7 +90,7 @@ impl HatchdoorMcpHandler {
     /// caller.
     fn record_agent_connection(&self, context: &RequestContext<RoleServer>) {
         let client = context.client_info();
-        let now = std::time::SystemTime::now();
+        let now = self.state.clock.now();
         // The usage report (ADR-45) reads the name the client sends, not its
         // display title, and keeps only the agent family it maps onto.
         let usage_report = &self.state.usage_report;
