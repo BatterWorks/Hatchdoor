@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "hatchdoor"
-version = "2.12.0"
+version = "2.12.1"
 dependencies = [
  "ahash",
  "arc-swap",

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v2.12.1 - 2026-12-30
 
 ### Added
 - The manual's upgrade guide says what Hatchdoor 3.0 will ask when it comes out: a sign-in name, a password and an authenticator code the first time you open it, an agent key for each agent within 30 days, and HTTPS in front of an install reached from the internet. It also says how to stay on 2.x by naming a 2.x version in the `image:` line. Nothing in 2.x behaves differently. [#1031]

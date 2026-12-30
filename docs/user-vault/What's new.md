@@ -9,6 +9,11 @@ What changed in each Hatchdoor release, in a few plain lines, newest release fir
 
 Agents read this page with `read_docs` and the page name `whats-new`.
 
+## v2.12.1 - 2026-12-30
+
+- The manual's upgrade guide says what Hatchdoor 3.0 will ask when it comes out: a sign-in name, a password and an authenticator code the first time you open it, an agent key for each agent within 30 days, and HTTPS in front of an install reached from the internet.
+- The manual's troubleshooting page explains why some of the calls an agent sends together through `mcp-remote` fail with "Session not found" after five quiet minutes.
+
 ## v2.12.0 - 2026-12-27
 
 - **Action needed:** If you use `battermanz/hatchdoor:podman-latest`, switch to `battermanz/hatchdoor:latest` to keep getting updates.
