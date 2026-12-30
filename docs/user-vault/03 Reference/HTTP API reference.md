@@ -20,8 +20,9 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | --- | --- |
 | `/health`, `/ready`, `/api/startup-status` | None, always |
 | `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs a sign-in |
-| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/sign-in`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
+| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/sign-in`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
 | `/api/v1/me*` | A sign-in, see [[#Your own sign-in]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
+| `/api/v1/people*` | A sign-in, and for every change an admin's, see [[#People]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/model/*` | A sign-in. **Absent (`404`) in demo mode** |
 | `/api/settings*` | A sign-in. **Absent (`404`) in demo mode** |
 | `/mcp` | Its own MCP bearer token, see [[Connect your agent]] |
@@ -36,7 +37,7 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 > [!warning]
 > In demo mode the settings, model setup and sign-in routes do not exist (`404`, or `405` for a `POST`), and every Vault-scoped route does: reads are public, and writes and Vault control answer `403 demo_read_only`. A `404` on a `/api/v1/vaults/...` path does not mean the route is missing. Check the method and the mode first.
 
-A sign-in is a cookie, which `POST /api/v1/sign-in` and `POST /api/v1/setup` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. The MCP bearer token is sent as `Authorization: Bearer <token>`, where the word `Bearer` may be in any case.
+A sign-in is a cookie, which `POST /api/v1/sign-in`, `POST /api/v1/setup` and `POST /api/v1/invite` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. The MCP bearer token is sent as `Authorization: Bearer <token>`, where the word `Bearer` may be in any case.
 
 Every authentication `401` Hatchdoor sends, the manual's private pages and `/mcp` included, carries `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor can answer `401` too: the web app opens its sign-in page only when the header is there, and otherwise sends the browser to sign in with the proxy. See [[How to troubleshoot common problems#Sign-in may be required]].
 
@@ -61,6 +62,8 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 | GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. |
 | POST | `/api/v1/setup/check` | Whether a setup link still works, without using it up. Body: `{"code"}`, the part of the link after `#`. `204`, or `410 setup_link_dead`. |
 | POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. |
+| POST | `/api/v1/invite/check` | Whom an invite link is for, without using it up. Body: `{"code"}`, the part of the link after `#`. `{"sign_in_name", "invited_by"}`, or `410 invite_link_dead`. |
+| POST | `/api/v1/invite` | Join with an invite link, and be signed in. Body: `{"code", "sign_in_name"?, "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. Send the `sign_in_name` that the check gave, and a person whom an admin renamed meanwhile is told so instead of joining under a name they never saw. |
 | POST | `/api/v1/sign-in` | Sign in. Body: `{"sign_in_name", "password", "authenticator_code", "keep_signed_in"?}`, with `authenticator_key` as well for a person who has no code yet. Sets the cookie and answers like `/api/v1/session`. |
 | POST | `/api/v1/sign-out` | End this sign-in, on the server too. `204`, also for a caller who was not signed in. |
 
@@ -70,7 +73,7 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 
 A request can say whose it is meant to be with the header `X-Hatchdoor-Person` and that person's `id`, as the web app does. When the sign-in it carries belongs to somebody else, the answer is the same `401` as without a sign-in, and nothing is changed. The routes that need no sign-in ignore the header.
 
-The two routes that sign in set a second cookie beside the sign-in, `hatchdoor_device_` and the same characters. It opens nothing. Send it back at the next sign-in, and the person is not told that a new device signed in as them.
+The routes that sign in set a second cookie beside the sign-in, `hatchdoor_device_` and the same characters. It opens nothing. Send it back at the next sign-in, and the person is not told that a new device signed in as them.
 
 A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error`. `authenticator_setup_needed` also brings `authenticator`: `{"key", "address", "scan"}`, a new key, the `otpauth://` address that hands it to an app, and the square code to scan as rows of `0` and `1`. Hatchdoor keeps nothing of it until the key comes back with a code.
 
@@ -82,6 +85,8 @@ A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error
 | `401` | `wrong_authenticator_code` | The code was wrong, is no longer valid or was used before. `error` says which. |
 | `409` | `not_set_up` | Nobody has set this Hatchdoor up, so nobody can sign in. |
 | `410` | `setup_link_dead` | The setup link was used, is older than 24 hours, was replaced by a newer one, or somebody has finished the setup. |
+| `409` | `sign_in_name_changed` | An admin gave the person another name since they opened their invite link. `error` says which, and the link still works. |
+| `410` | `invite_link_dead` | The invite link was used, is older than 7 days, was replaced by a newer one, or an admin removed the person. One answer for all of them. |
 | `422` | `unusable` | The chosen name, password or key will not do. `field` is `sign_in_name`, `password` or `authenticator_key`, and `error` says why. A password has at least 8 characters and is not one of the most common ones. |
 | `503` | `people_files_damaged` | The files that say who can sign in cannot be read. The log says which. |
 | `400`, `413`, `415`, `422` | `invalid_request` | The body is not the JSON this route reads, or is larger than 16 KiB. |
@@ -124,6 +129,39 @@ Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 | `403` | `wrong_current_password` | `current_password` is not the person's password. |
 | `404` | `sign_in_not_found` | No other sign-in of this person has that `id`, or it ended already. |
 | `422` | `wrong_authenticator_code` | The code does not go with the new `authenticator_key`. |
+
+### People
+
+What the page **People and groups** in Settings uses. Everyone who is signed in reads the list. A change needs an admin's sign-in, and gets `403 not_an_admin` from anyone else.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/people` | Who is on this server, as `{"people": [...]}`, in the order they were added. The fields are below. |
+| POST | `/api/v1/people` | Add a person. Body: `{"sign_in_name"}`. `201` with `{"id", "sign_in_name", "code", "link", "ends_at"}`: the invite link, which no later answer shows again. |
+| POST | `/api/v1/people/{person_id}/invite` | Make a new invite link for someone who has not joined yet, and end the one before it. `{"code", "link", "ends_at"}`. |
+| PUT | `/api/v1/people/{person_id}/sign-in-name` | Rename a person. Body: `{"sign_in_name"}`. `204`. |
+| PUT | `/api/v1/people/{person_id}/admin` | Make a person an admin, or take the role away. Body: `{"admin", "proof"?}`. `204`. |
+| POST | `/api/v1/people/{person_id}/remove` | Remove a person and end their sign-ins. Body: `{"proof"?}`, which only the removal of an admin needs. `204`. |
+
+`link` starts with the public address, and is `null` when none is set. The link is then `/invite#` and the `code`, after whatever address people open this server at. `proof` works as it does [[#Your own sign-in|for your own sign-in]].
+
+Each person in the list has:
+
+- `id`, which stays the same when the name changes, `sign_in_name`, `admin`, and `you`, `true` for the person who asks.
+- `invite`, only for someone who has not joined yet: `{"ends_at", "ran_out"}`.
+- `signs_in_with`, only when an admin asks: `password` and `authenticator`, as far as the person has them.
+
+These refusals come on top of the ones above:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `403` | `not_an_admin` | Only an admin can make this change. |
+| `404` | `person_not_found` | Nobody on this server has that `id`. |
+| `409` | `last_admin` | The change would leave the server without an admin. |
+| `409` | `not_joined` | Someone who has not joined yet cannot be an admin. |
+| `409` | `already_joined` | The person has joined, so they get no invite link. |
+| `409` | `sign_in_name_taken` | Somebody on this server has that name, in these or other capitals. |
+| `409` | `sign_in_name_used` | Somebody else had that name before, so it is not given out again. |
 
 ## Manual
 

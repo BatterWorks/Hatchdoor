@@ -997,6 +997,14 @@
   font-size: 0.82rem;
 }
 
+/* Under the list of Settings pages on a narrow screen. As tall as the screen,
+   so that a short part of it can still be scrolled to its top. */
+@media (max-width: 900px) {
+  .settings-main.is-part {
+    min-height: 100dvh;
+  }
+}
+
 .settings-sec-title:focus {
   outline: none;
 }

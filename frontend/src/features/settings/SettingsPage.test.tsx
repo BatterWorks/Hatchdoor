@@ -272,6 +272,15 @@ function mockPage(
       });
     if (url.includes("/recent?limit=1"))
       return json({ data: [{ mtime_ns: 0 }] });
+    if (url === "/api/v1/people")
+      return json({
+        people: ["nora", "tomas"].map((name) => ({
+          id: name,
+          sign_in_name: name,
+          admin: name === "nora",
+          you: name === "nora",
+        })),
+      });
     // `/api/index-status` and `/api/git-status` were retired with their
     // consoles (#183): a request to either is now an unexpected request and
     // fails this stub, which is how the page is held to never polling again.
@@ -351,6 +360,27 @@ describe("SettingsPage", () => {
     ).toBeVisible();
   });
 
+  it("opens People and groups first under This server, with how many there are", async () => {
+    mockPage();
+    renderSettingsPage();
+    const row = await screen.findByRole("button", {
+      name: /People and groups/,
+    });
+    await waitFor(() => expect(row).toHaveTextContent("01People and groups2"));
+    const sections = screen.getByRole("navigation", {
+      name: "Settings sections",
+    });
+    expect(within(sections).getAllByRole("button")[0]).toBe(row);
+    fireEvent.click(row);
+    expect(
+      await screen.findByRole("heading", { name: "People and groups" }),
+    ).toBeVisible();
+    expect(row).toHaveAttribute("data-active", "true");
+    expect(
+      screen.getByRole("button", { name: /Notes handling/ }),
+    ).toHaveAttribute("data-active", "false");
+  });
+
   it("keeps a paused Vault in Settings and nowhere in the server section", async () => {
     mockPage([vault("Field notes"), vault("Archive", false)]);
     renderSettingsPage();
@@ -362,7 +392,7 @@ describe("SettingsPage", () => {
     expect(screen.getByText("This server")).toBeVisible();
     expect(
       screen.getByRole("button", { name: /Notes handling/ }),
-    ).toHaveTextContent("01");
+    ).toHaveTextContent("02");
     expect(
       screen.queryByRole("button", { name: "Versioning" }),
     ).not.toBeInTheDocument();
@@ -402,15 +432,15 @@ describe("SettingsPage", () => {
     expect(screen.getByText(/16 editable here, 0 set in/)).toBeVisible();
   });
 
-  it("offers the sidebar's two switches in their own section, second (#684)", async () => {
+  it("offers the sidebar's two switches in their own section, after Notes handling (#684)", async () => {
     mockPage();
     renderSettingsPage();
 
     const index = await screen.findByRole("button", { name: /Layout/ });
-    expect(index).toHaveTextContent("02");
+    expect(index).toHaveTextContent("03");
     expect(
       screen.getByRole("button", { name: /Agent access/ }),
-    ).toHaveTextContent("03");
+    ).toHaveTextContent("04");
     fireEvent.click(index);
 
     expect(screen.getByRole("heading", { name: /Layout/ })).toBeVisible();

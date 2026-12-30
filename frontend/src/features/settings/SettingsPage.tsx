@@ -31,6 +31,7 @@ import {
   type HeldDraft,
 } from "../../lib/writeDrafts";
 import { refreshVaultCollection } from "../../vaults";
+import { PeopleAndGroups, usePeople } from "../people";
 import { YourSignIn } from "../signing-in";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
@@ -96,11 +97,12 @@ const PER_VAULT_SETTING_KEYS = new Set([
   "HATCHDOOR_GIT_BRANCH",
 ]);
 
-/** Section order mirrors .env.example (#59), so one vocabulary spans both. */
+/** Section order mirrors .env.example (#59), so one vocabulary spans both.
+ * "People and groups" is 01, and no list of settings. */
 const SECTIONS = [
   {
     id: "notes",
-    number: "01",
+    number: "02",
     title: "Notes handling",
     blurb:
       "How this server indexes notes, and who its recorded changes are signed by.",
@@ -108,7 +110,7 @@ const SECTIONS = [
   },
   {
     id: "layout",
-    number: "02",
+    number: "03",
     title: "Layout",
     blurb:
       "Which lists sit above the Vault tree and how wide notes run, for everyone who uses this server.",
@@ -116,28 +118,28 @@ const SECTIONS = [
   },
   {
     id: "agents",
-    number: "03",
+    number: "04",
     title: "Agent access (MCP)",
     blurb: "Whether AI assistants can reach this vault, and what they may do.",
     manual: CONTEXTUAL_HELP.agentSettings,
   },
   {
     id: "uploads",
-    number: "04",
+    number: "05",
     title: "Uploads",
     blurb: "How large a file may be attached to a note.",
     manual: CONTEXTUAL_HELP.uploadSettings,
   },
   {
     id: "updates",
-    number: "05",
+    number: "06",
     title: "Updates",
     blurb: "Whether Hatchdoor tells you when a newer version is out.",
     manual: CONTEXTUAL_HELP.upgrade,
   },
   {
     id: "usage",
-    number: "06",
+    number: "07",
     title: "Usage report",
     blurb:
       "Whether this server tells Hatchdoor's maintainer how it is set up. This is telemetry, and it is off unless you turn it on.",
@@ -236,7 +238,7 @@ const COPY: Record<
   HATCHDOOR_PUBLIC_URL: {
     section: "agents",
     label: "Public address",
-    help: "The address people and assistants use to reach this server. Assistants download and upload files through short-lived links built on it. Left empty, links use the address the assistant connected to, as reported by a proxy's forwarded headers (Forwarded, or X-Forwarded-Proto and X-Forwarded-Host). Set it when the proxy sends none of those or serves Hatchdoor under a path; when set, it always wins.",
+    help: "The address people and assistants use to reach this server. Assistants download and upload files through short-lived links built on it, and an invite link starts with it. Left empty, an invite link starts with the address in your browser, and the other links use the address the assistant connected to, as reported by a proxy's forwarded headers (Forwarded, or X-Forwarded-Proto and X-Forwarded-Host). Set it when the proxy sends none of those or serves Hatchdoor under a path; when set, it always wins.",
     example: "https://notes.example.com",
   },
   HATCHDOOR_MAX_ATTACHMENT_BYTES: {
@@ -427,8 +429,13 @@ export function SettingsPage({
   const active: SectionId =
     SECTIONS.find((item) => item.id === pageParam)?.id ?? "notes";
   const showYou = !selectedVaultId && pageParam === "you";
+  const showPeople = !selectedVaultId && pageParam === "people";
   const showDrafts =
     !selectedVaultId && pageParam === "drafts" && heldDrafts.length > 0;
+  /** Whether the page is a section of settings. */
+  const showSection =
+    !selectedVaultId && !showYou && !showPeople && !showDrafts;
+  const { people } = usePeople();
   // Below 900px the index stacks above the page it opens, so choosing a row
   // changed nothing on screen (#844): bring the opened page into view.
   const indexRef = useRef<HTMLElement>(null);
@@ -664,8 +671,8 @@ export function SettingsPage({
     const { keys } = outcome;
     const concerns = (id: SectionId, among: string[]) =>
       among.some((key) => COPY[key]?.section === id);
-    const onSection = !selectedVaultId && !showDrafts;
-    if (onSection && (keys.length === 0 || concerns(active, keys))) return null;
+    if (showSection && (keys.length === 0 || concerns(active, keys)))
+      return null;
     const among = keys.length > 0 ? keys : Object.keys(updates);
     const target = SECTIONS.find((item) => concerns(item.id, among));
     return target ? () => setSearchParams({ page: target.id }) : null;
@@ -949,6 +956,21 @@ export function SettingsPage({
           </nav>
           <p className="settings-index-group">This server</p>
           <nav aria-label="Settings sections">
+            <button
+              type="button"
+              className="settings-index-item"
+              data-active={showPeople}
+              onClick={() => {
+                setSearchParams({ page: "people" });
+                revealOpenedPage();
+              }}
+            >
+              <span className="settings-index-num">01</span>
+              <span className="settings-index-title">People and groups</span>
+              {people ? (
+                <span className="settings-index-count">{people.length}</span>
+              ) : null}
+            </button>
             {heldDrafts.length > 0 ? (
               <button
                 type="button"
@@ -977,12 +999,7 @@ export function SettingsPage({
                   className="settings-index-item"
                   // A Vault's page is open instead while one is selected, and
                   // the row lit up beside it claimed two pages at once.
-                  data-active={
-                    !showDrafts &&
-                    !showYou &&
-                    !selectedVaultId &&
-                    item.id === active
-                  }
+                  data-active={showSection && item.id === active}
                   onClick={() => {
                     setSearchParams({ page: item.id });
                     revealOpenedPage();
@@ -1006,7 +1023,7 @@ export function SettingsPage({
             {loadFailure ? (
               // A section's page says it in full, where its rows would be. A
               // Vault's page and the drafts have rows of their own.
-              selectedVaultId || showDrafts || showYou ? (
+              !showSection ? (
                 <p>
                   {loadFailureSentence}{" "}
                   <button
@@ -1062,6 +1079,8 @@ export function SettingsPage({
           />
         ) : showYou ? (
           <YourSignIn />
+        ) : showPeople ? (
+          <PeopleAndGroups />
         ) : showDrafts ? (
           <UnsavedDrafts
             drafts={heldDrafts}

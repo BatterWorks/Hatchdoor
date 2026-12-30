@@ -56,6 +56,10 @@ Nobody has chosen a sign-in name and a password on this Hatchdoor yet. The perso
 
 If you did set Hatchdoor up and it now says it isn't, it is not looking at the state folder it used before. Check that `HOST_STATE_PATH` in `.env` and the `volumes` lines in `compose.yaml` still name that folder.
 
+## "This invite no longer works"
+
+An invite link works once, for 7 days, and only the newest one works. If you already chose your password with it, open Hatchdoor at its normal address and sign in. Otherwise ask the admin who sent it for a new one. [[How to add people and choose admins#"This invite no longer works"|Admins make one]] on your page in **Settings** → **People and groups**.
+
 ## You cannot sign in
 
 **"That sign-in name and password don't go together."** One of the two is wrong, and Hatchdoor does not say which, so that nobody can use the page to find out who has an account. Check for a typing mistake: **Show** in the password field shows what you typed. Capital letters count in the password and not in the sign-in name.
@@ -69,16 +73,16 @@ If you did set Hatchdoor up and it now says it isn't, it is not looking at the s
 **You lost the phone with your codes.** Restore the app on a new phone from the app's own backup. Without such a backup, whoever runs the server can read the key behind the codes and put it in an app on the new phone, with the choice to type a setup key. In the folder with `compose.yaml`:
 
 ```bash
-sudo grep '"key"' data/state/people.json
+sudo grep -E '"(sign_in_name|key)"' data/state/people.json
 ```
 
-The key is the 32 letters and digits after `"key":`. Whoever has it can work out your codes, so do not leave it in a note or a chat. This version cannot replace the key of a phone that was stolen; that comes with a later version.
+It prints each person's sign-in name with their key on the line below, the 32 letters and digits after `"key":`. Take the one under your own name. Whoever has it can work out your codes, so do not leave it in a note or a chat. This version cannot replace the key of a phone that was stolen; that comes with a later version.
 
 **Your password is not the MCP password.** The MCP password connects an agent. It does not open the browser.
 
 **You have a new phone.** While the old one still shows codes, or a browser is still signed in and you can type one last code, move them in **Settings** → **Your sign-in** → **How you sign in** → **New phone**.
 
-**You forgot your password.** This version has no way to reset it, and no copy that it could show you. The only way back is a backup of the state folder (`data/state`) from a time when you still knew the password. Stop Hatchdoor, put the `people.json` of that backup back, and start it again. A command on the server that prints a link to get back in comes with a later version. Your notes are plain files and stay readable without Hatchdoor.
+**You forgot your password.** This version has no way to reset it, and no copy that it could show you. The only way back is a backup of the state folder (`data/state`) from a time when you still knew the password. Stop Hatchdoor, put the `people.json` of that backup back, and start it again. That also undoes, for everyone, what changed since: people added, renamed or removed, and new passwords and phones. A command on the server that prints a link to get back in comes with a later version. Your notes are plain files and stay readable without Hatchdoor.
 
 **You were signed out, and you did not do it.** You, or somebody who knows your password and has a code of yours, may have used **Sign out everywhere else** or changed your password on another device. Sign in again and look at **Settings** → **Your sign-in** → **Where you are signed in**. Sign out what you do not know, and change your password.
 

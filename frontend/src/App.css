@@ -15,6 +15,7 @@
 @import "./features/whats-new/whats-new.css";
 @import "./features/first-run/first-run.css";
 @import "./features/signing-in/signing-in.css";
+@import "./features/people/people.css";
 
 .write-notice {
   display: flex;

@@ -1,0 +1,34 @@
+/* "People and groups" in Settings: only what the pages of Settings and the
+   sign-in pages do not have already. */
+.person-dialog {
+  width: min(32rem, 100%);
+}
+
+.person-invite {
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.person-invite .settings-mini {
+  flex: none;
+}
+
+.settings-modal .invite-link {
+  margin: 0 0 1rem;
+}
+
+.invite-link .settings-mini {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .person-invite {
+    flex-wrap: wrap;
+  }
+
+  .person-actions .settings-btn-danger {
+    margin-left: 0;
+  }
+}

@@ -1,0 +1,394 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { stopTheClock } from "../../test/ownPageServer";
+import {
+  fakePeople,
+  INES,
+  NORA,
+  RIGHT_CODE,
+  TOMAS,
+} from "../../test/peopleServer";
+import { lastSignedInAs } from "../signing-in/signInApi";
+import { PeopleAndGroups } from "./PeopleAndGroups";
+
+beforeEach(() => {
+  stopTheClock();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  window.localStorage.clear();
+});
+
+function Address() {
+  const { search } = useLocation();
+  return <p data-testid="address">{search}</p>;
+}
+
+/** The page in one router, which the reader can leave. */
+const Elsewhere = ({ isIn }: { isIn: boolean }) => (
+  <MemoryRouter initialEntries={["/settings?page=people"]}>
+    {isIn ? <PeopleAndGroups /> : null}
+    <Address />
+  </MemoryRouter>
+);
+
+const show = (address = "?page=people") =>
+  render(
+    <MemoryRouter initialEntries={[`/settings${address}`]}>
+      <PeopleAndGroups />
+      <Address />
+    </MemoryRouter>,
+  );
+const showPerson = async (name: string) => {
+  show(`?page=people&person=id-${name}`);
+  await screen.findByRole("heading", { name: new RegExp(`^${name}`) });
+};
+const press = (name: string | RegExp) =>
+  fireEvent.click(screen.getByRole("button", { name }));
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const inDialog = () => within(screen.getByRole("dialog"));
+const answer = (name: string) =>
+  fireEvent.click(inDialog().getByRole("button", { name }));
+const lineOf = (name: string) =>
+  screen.getByText(name).closest(".settings-line");
+const CODE = "The code from your phone";
+
+describe("the list", () => {
+  it("shows an admin who is here and how far each invite is", async () => {
+    fakePeople();
+    show();
+    expect(await screen.findByText("nora (you)")).toBeVisible();
+    expect(lineOf("nora (you)")).toHaveTextContent(
+      "Signs in with a password and an authenticator codeadmin",
+    );
+    expect(lineOf("lotte")).toHaveTextContent(
+      "Has not used the invite link yet. It runs out in 5 daysinvited",
+    );
+    expect(lineOf("bram")).toHaveTextContent(
+      "The invite link ran out before it was usedran out",
+    );
+
+    press("tomas");
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      "?page=people&person=id-tomas",
+    );
+    press("‹ People and groups");
+    expect(screen.getByRole("button", { name: "Add a person" })).toBeVisible();
+  });
+
+  it("gives someone who is no admin the names and no button", async () => {
+    fakePeople([
+      { ...NORA, you: false, signs_in_with: undefined },
+      { ...TOMAS, you: true, signs_in_with: undefined },
+    ]);
+    // Not at the address of a person either.
+    show("?page=people&person=id-nora");
+    expect(await screen.findByText("tomas (you)")).toBeVisible();
+    expect(screen.getByText("nora")).toBeVisible();
+    expect(
+      screen.getByText("Who is on this server. Admins add and remove people."),
+    ).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("says that it cannot be read, and reads it again", async () => {
+    const server = fakePeople();
+    server.isAway = true;
+    show();
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not read who is on this server.",
+    );
+    server.isAway = false;
+    press("Try again");
+    expect(await screen.findByText("nora (you)")).toBeVisible();
+  });
+});
+
+describe("adding a person", () => {
+  it("shows the link once, on the page of the new person", async () => {
+    const server = fakePeople([NORA]);
+    show();
+    await screen.findByText("nora (you)");
+    press("Add a person");
+    answer("Add and make a link");
+    expect(screen.getByRole("alert")).toHaveTextContent("Type a sign-in name.");
+    expect(server.sent).toEqual([]);
+
+    type("Sign-in name", " greet ");
+    answer("Add and make a link");
+    expect(
+      await screen.findByRole("heading", { name: "Invite link for greet" }),
+    ).toBeVisible();
+    expect(server.sent).toEqual([["POST", "", { sign_in_name: "greet" }]]);
+    const link = `${window.location.origin}/invite#fresh`;
+    expect(screen.getByText(link)).toBeVisible();
+    // It is gone once closed, so only its button closes it.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByText(link)).toBeVisible();
+
+    answer("Done");
+    expect(screen.queryByText(link)).toBeNull();
+    expect(screen.getByTestId("address")).toHaveTextContent("person=id-new");
+    expect(
+      screen.getByText(/greet has not used the invite link yet/),
+    ).toHaveTextContent("It runs out in 7 days.");
+    // They have nothing to sign in with yet.
+    expect(screen.queryByRole("button", { name: "Admin" })).toBeNull();
+  });
+
+  it("puts the name in small letters and says what they can open", async () => {
+    const server = fakePeople([NORA]);
+    show();
+    await screen.findByText("nora (you)");
+    press("Add a person");
+    expect(
+      inDialog().getByText(/can open every Vault and change every setting/),
+    ).toBeVisible();
+    type("Sign-in name", "Greet");
+    answer("Add and make a link");
+    await screen.findByRole("heading", { name: "Invite link for greet" });
+    expect(server.sent).toEqual([["POST", "", { sign_in_name: "greet" }]]);
+  });
+
+  it("leaves a reader alone who went elsewhere before the answer", async () => {
+    fakePeople([NORA]);
+    const { rerender } = render(<Elsewhere isIn />);
+    await screen.findByText("nora (you)");
+    press("Add a person");
+    type("Sign-in name", "greet");
+    answer("Add and make a link");
+    rerender(<Elsewhere isIn={false} />);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(screen.getByTestId("address")).toHaveTextContent(/^\?page=people$/);
+  });
+
+  it("keeps the dialog and the name when the server refuses it", async () => {
+    const server = fakePeople();
+    server.refusal = {
+      code: "sign_in_name_used",
+      error: "greet was used on this server before.",
+      field: "sign_in_name",
+    };
+    show();
+    await screen.findByText("nora (you)");
+    press("Add a person");
+    type("Sign-in name", "greet");
+    answer("Add and make a link");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "greet was used on this server before.",
+    );
+    expect(screen.getByLabelText("Sign-in name")).toHaveValue("greet");
+    expect(screen.getByLabelText("Sign-in name")).toHaveFocus();
+    expect(screen.getByLabelText("Sign-in name")).toBeInvalid();
+  });
+
+  it("makes a new link in place of one that waits, at the public address", async () => {
+    const server = fakePeople();
+    server.address = "https://notes.example.org";
+    await showPerson("lotte");
+    press("Make a new link");
+    expect(
+      inDialog().getByText(/The link you made for lotte before stops working/),
+    ).toBeVisible();
+    expect(server.sent).toEqual([]);
+    answer("Make a new link");
+    expect(
+      await screen.findByText("https://notes.example.org/invite#again"),
+    ).toBeVisible();
+    expect(server.sent).toEqual([["POST", "id-lotte/invite", {}]]);
+  });
+});
+
+describe("the admin role", () => {
+  it("is given after a proof, and says so", async () => {
+    const server = fakePeople();
+    await showPerson("tomas");
+    const toggle = () => screen.getByRole("button", { name: "Admin" });
+    expect(toggle()).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(toggle());
+    answer("Make admin");
+    expect(server.sent).toEqual([]);
+    type(CODE, RIGHT_CODE);
+    answer("Make admin");
+    expect(await screen.findByText("tomas is an admin now.")).toBeVisible();
+    expect(server.sent).toEqual([
+      ["PUT", "id-tomas/admin", { admin: true, proof: RIGHT_CODE }],
+    ]);
+    expect(toggle()).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("is given up only while somebody else keeps it, and takes the buttons along", async () => {
+    fakePeople();
+    await showPerson("nora");
+    press("Admin");
+    expect(
+      inDialog().getByText("ines", { exact: false, selector: "p" }),
+    ).toHaveTextContent("Only ines can make you an admin again.");
+    type(CODE, RIGHT_CODE);
+    answer("Stop being an admin");
+    expect(
+      await screen.findByText("You are no longer an admin."),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull();
+  });
+
+  it("cannot be taken from the last admin, who cannot be removed", async () => {
+    fakePeople([NORA, TOMAS]);
+    await showPerson("nora");
+    expect(screen.getByRole("button", { name: "Admin" })).toBeDisabled();
+    expect(
+      screen.getByText(/You are the only admin, and a server always needs one/),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+  });
+
+  it("keeps its words when the other admin goes meanwhile", async () => {
+    const server = fakePeople();
+    await showPerson("nora");
+    press("Admin");
+    server.refusal = { code: "last_admin", error: "Someone has to be admin." };
+    server.people = [NORA, TOMAS];
+    type(CODE, RIGHT_CODE);
+    answer("Stop being an admin");
+    expect(await inDialog().findByRole("alert")).toHaveTextContent(
+      "Someone has to be admin.",
+    );
+    expect(
+      inDialog().getByText("ines", { exact: false, selector: "p" }),
+    ).toHaveTextContent("Only ines can make you an admin again.");
+  });
+
+  it("says why nothing happened to someone who is gone", async () => {
+    const server = fakePeople();
+    await showPerson("tomas");
+    press("Rename");
+    server.refusal = {
+      code: "person_not_found",
+      error: "That person is not on this server any more.",
+    };
+    server.people = [NORA, INES];
+    type("New sign-in name", "thomas");
+    answer("Rename");
+    expect(
+      await screen.findByText("That person is not on this server any more."),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("says why nothing happened to someone who lost the role meanwhile", async () => {
+    const server = fakePeople();
+    await showPerson("tomas");
+    server.refusal = {
+      code: "not_an_admin",
+      error: "Only an admin can do that.",
+    };
+    server.people = [{ ...NORA, admin: false }, INES, TOMAS];
+    press("Remove tomas");
+    answer("Remove tomas");
+    expect(await screen.findByText("Only an admin can do that.")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("renaming", () => {
+  it("shows the new name, also to the sign-in page when it is the reader's", async () => {
+    const server = fakePeople();
+    await showPerson("nora");
+    press("Rename");
+    expect(screen.getByLabelText("New sign-in name")).toHaveValue("nora");
+    type("New sign-in name", "eleanor");
+    answer("Rename");
+    expect(
+      await screen.findByText("nora is now called eleanor."),
+    ).toBeVisible();
+    expect(server.sent).toEqual([
+      ["PUT", "id-nora/sign-in-name", { sign_in_name: "eleanor" }],
+    ]);
+    expect(
+      screen.getByRole("heading", { name: "eleanor (you)" }),
+    ).toBeVisible();
+    await waitFor(() => expect(lastSignedInAs()).toBe("eleanor"));
+  });
+
+  it.each([
+    ["lotte", "They have not signed in yet. The invite link they have keeps"],
+    ["bram", "They have not signed in yet, and their invite link ran out."],
+  ])("says how the invite of %s stands", async (name, words) => {
+    fakePeople();
+    await showPerson(name);
+    press("Rename");
+    expect(inDialog().getByText(words, { exact: false })).toBeVisible();
+  });
+});
+
+describe("removing", () => {
+  it("lets an admin go themselves while another stays", async () => {
+    const server = fakePeople();
+    await showPerson("nora");
+    press("Remove yourself");
+    expect(
+      inDialog().getByText(/You are signed out everywhere, here too/),
+    ).toBeVisible();
+    type(CODE, RIGHT_CODE);
+    answer("Remove yourself");
+    await waitFor(() =>
+      expect(server.sent).toEqual([
+        ["POST", "id-nora/remove", { proof: RIGHT_CODE }],
+      ]),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("asks no proof for someone who is no admin, and goes back to the list", async () => {
+    const server = fakePeople();
+    await showPerson("tomas");
+    press("Remove tomas");
+    expect(screen.queryByLabelText(CODE)).toBeNull();
+    expect(
+      inDialog().getByText(
+        "The name tomas can't be given to anyone else later.",
+      ),
+    ).toBeVisible();
+    answer("Remove tomas");
+    expect(
+      await screen.findByText("tomas was removed. No note was deleted."),
+    ).toBeVisible();
+    expect(server.sent).toEqual([["POST", "id-tomas/remove", {}]]);
+    expect(screen.queryByRole("button", { name: "tomas" })).toBeNull();
+    expect(screen.getByRole("button", { name: "ines" })).toBeVisible();
+  });
+
+  it("asks a proof for an admin", async () => {
+    fakePeople();
+    await showPerson("ines");
+    press("Remove ines");
+    expect(screen.getByLabelText(CODE)).toBeVisible();
+  });
+
+  it("says that an invite stops, and not that the name is spent", async () => {
+    fakePeople();
+    await showPerson("bram");
+    expect(
+      screen.getByText("The invite link ran out before bram used it."),
+    ).toBeVisible();
+    press("Remove bram");
+    expect(
+      inDialog().getByText(/Their invite link stops working/),
+    ).toBeVisible();
+    expect(inDialog().queryByText(/can't be given/)).toBeNull();
+  });
+});

@@ -76,6 +76,7 @@ import {
   type KeptEdit,
   lastSignedInAs,
   readSession,
+  InviteRoute,
   SetupRoute,
   SinceLastVisit,
   SignedOutPage,
@@ -1620,13 +1621,15 @@ export function App() {
     noteSignedIn();
     setSession((current) => current + 1);
   };
-  const inSetup = useLocation().pathname === "/setup";
+  // The two addresses a one-time link opens, which nobody is signed in for.
+  const { pathname } = useLocation();
+  const onLink = pathname === "/setup" || pathname === "/invite";
   useEffect(() => {
-    // A setup link is done with before the page loads again.
-    if (isSomeoneElses && !inSetup) {
+    // The link is done with before the page loads again.
+    if (isSomeoneElses && !onLink) {
       reloadByItself();
     }
-  }, [isSomeoneElses, inSetup]);
+  }, [isSomeoneElses, onLink]);
   if (isSomeoneElses) {
     return null;
   }
@@ -1637,18 +1640,21 @@ export function App() {
       giveUpIfSomeoneElses={giveUpIfSomeoneElses}
     />
   );
-  if (!inSetup) {
+  if (!onLink) {
     return app;
   }
+  const leave = () => void navigate("/", { replace: true });
+  const enter = () => {
+    startOver();
+    leave();
+  };
   return (
     <HelpProvider signedOut>
-      <SetupRoute
-        demo={app}
-        onSignedIn={() => {
-          startOver();
-          void navigate("/", { replace: true });
-        }}
-      />
+      {pathname === "/setup" ? (
+        <SetupRoute demo={app} onSignedIn={enter} />
+      ) : (
+        <InviteRoute demo={app} onSignedIn={enter} onLeave={leave} />
+      )}
     </HelpProvider>
   );
 }

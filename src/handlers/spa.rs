@@ -89,7 +89,7 @@ fn page(state: &AppState, html: String, path: &str, preview: Option<LinkPreview>
 /// The operator's `HATCHDOOR_PUBLIC_URL`, read live. It is the only source of
 /// an absolute address: nothing here reads a request header (ADR-47
 /// decision 5).
-fn public_url(state: &AppState) -> Option<String> {
+pub(super) fn public_url(state: &AppState) -> Option<String> {
     let snapshot = state.runtime_snapshot();
     let raw = &snapshot.setting("HATCHDOOR_PUBLIC_URL")?.value;
     parse_public_url(raw).ok().flatten()

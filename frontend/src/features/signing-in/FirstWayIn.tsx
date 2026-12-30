@@ -1,0 +1,104 @@
+import type { ReactNode } from "react";
+
+import {
+  AccessError,
+  AccessPage,
+  KeepSignedIn,
+  PasswordField,
+  SubmitButton,
+} from "./AccessBox";
+import { AddAuthenticator } from "./AddAuthenticator";
+import { passwordHint } from "./passwordRules";
+import type { JoiningSteps } from "./useFirstWayIn";
+
+const ASK = "Choose a password";
+
+/** The two pages on which someone who joins chooses a password and adds their
+ * authenticator app. */
+export function FirstWayIn({
+  joining,
+  name,
+  steps: [passwordStep, phoneStep],
+  welcome,
+  end,
+  onBack,
+}: {
+  joining: JoiningSteps;
+  /** Their sign-in name. */
+  name: string;
+  /** "Step 2 of 3" on each of them. */
+  steps: [string, string];
+  /** What the first says before it asks anything, when nothing came before
+   * it. */
+  welcome?: { title: string; text: ReactNode };
+  /** What the last button says. */
+  end: string;
+  /** To what came before the password. */
+  onBack?: () => void;
+}) {
+  const { busy, error } = joining;
+  // Not while an answer is on its way, which says itself where to go.
+  const back = (go: () => void) => ({
+    label: "Back",
+    onClick: () => {
+      if (!busy) {
+        go();
+      }
+    },
+  });
+  if (joining.step === "phone" && joining.authenticator) {
+    return (
+      <AccessPage
+        key="phone"
+        step={phoneStep}
+        title="Add a code from your phone"
+        takesFocus
+        footLink={back(joining.backToPassword)}
+      >
+        <form onSubmit={joining.takeDigits} noValidate>
+          <AccessError message={error} />
+          <AddAuthenticator
+            authenticator={joining.authenticator}
+            digits={joining.digits}
+            onDigits={joining.setDigits}
+            digitsRef={joining.digitsField}
+          />
+          <KeepSignedIn checked={joining.keep} onChange={joining.setKeep} />
+          <SubmitButton busy={busy}>{end}</SubmitButton>
+        </form>
+      </AccessPage>
+    );
+  }
+  return (
+    <AccessPage
+      key="password"
+      step={passwordStep}
+      title={welcome?.title ?? ASK}
+      footLink={onBack && back(onBack)}
+    >
+      {welcome?.text}
+      <form onSubmit={joining.takePassword} noValidate>
+        {welcome ? <h3 className="access-ask">{ASK}</h3> : null}
+        <AccessError message={error} />
+        {/* For a password manager, which saves the two together. */}
+        <input
+          type="text"
+          name="username"
+          autoComplete="username"
+          value={name}
+          readOnly
+          hidden
+        />
+        <PasswordField
+          value={joining.password}
+          onChange={joining.setPassword}
+          inputRef={joining.passwordField}
+          fresh
+          autoFocus
+          hint={passwordHint(joining.password)}
+        />
+        <SubmitButton busy={busy}>Next</SubmitButton>
+      </form>
+    </AccessPage>
+  );
+}

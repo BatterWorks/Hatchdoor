@@ -67,6 +67,11 @@
   line-height: 1.55;
 }
 
+.access-ask {
+  margin: 0;
+  font: 650 1rem var(--font-display);
+}
+
 .access-error {
   padding: 0.65rem 0.8rem;
   border: 1px solid var(--err-border);
@@ -223,14 +228,6 @@
 
 .access-page .help-link {
   text-align: left;
-}
-
-/* Under the list of Settings pages on a narrow screen. As tall as the screen,
-   so that a short part of it can still be scrolled to its top. */
-@media (max-width: 900px) {
-  .settings-main.own-page {
-    min-height: 100dvh;
-  }
 }
 
 /* The same pieces on a Settings page and in its dialogs. */

@@ -570,6 +570,8 @@ async fn the_command_prints_a_fresh_link_and_ends_the_one_before() {
 async fn every_web_route_needs_a_sign_in() {
     const OPEN: &[&str] = &[
         "/api/startup-status",
+        "/api/v1/invite",
+        "/api/v1/invite/check",
         "/api/v1/session",
         "/api/v1/setup",
         "/api/v1/setup/check",
@@ -596,6 +598,7 @@ async fn every_web_route_needs_a_sign_in() {
         let uri = route
             .replace("{vault_id}", "00000000-0000-4000-8000-000000000000")
             .replace("{slug}", "home")
+            .replace("{person_id}", "nobody")
             .replace("{*path}", "scan.png");
         let mut refused = 0;
         for method in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
@@ -1160,15 +1163,25 @@ async fn a_demo_has_no_sign_in_and_touches_no_people_file() {
             .await
             .expect("start");
         assert_eq!(status(&demo.app, GUARDED, None).await, StatusCode::OK);
-        for uri in ["/api/v1/session", "/api/settings", "/api/v1/me"] {
+        for uri in [
+            "/api/v1/session",
+            "/api/settings",
+            "/api/v1/me",
+            "/api/v1/people",
+        ] {
             let unknown = status(&demo.app, uri, Some(&cookie)).await;
             assert_eq!(unknown, StatusCode::NOT_FOUND, "{uri}");
         }
-        assert_eq!(
-            status(&demo.app, "/setup", None).await,
-            StatusCode::NOT_FOUND
-        );
-        for uri in ["/api/v1/setup", "/api/v1/sign-in", "/api/v1/sign-out"] {
+        for page in ["/setup", "/invite"] {
+            let answer = status(&demo.app, page, None).await;
+            assert_eq!(answer, StatusCode::NOT_FOUND, "{page}");
+        }
+        for uri in [
+            "/api/v1/setup",
+            "/api/v1/invite",
+            "/api/v1/sign-in",
+            "/api/v1/sign-out",
+        ] {
             let answer = send(&demo.app, post_json(uri, json!({}))).await;
             // The web app's setup page knows a demo by this answer.
             assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED, "{uri}");
@@ -1240,7 +1253,13 @@ async fn a_first_start_cut_short_is_finished_by_the_next() {
 async fn a_body_that_is_no_request_is_refused_in_json() {
     let data = data_folder();
     let instance = start(&data, &stopped_clock()).await;
-    for uri in ["/api/v1/setup/check", "/api/v1/setup", "/api/v1/sign-in"] {
+    for uri in [
+        "/api/v1/setup/check",
+        "/api/v1/setup",
+        "/api/v1/invite/check",
+        "/api/v1/invite",
+        "/api/v1/sign-in",
+    ] {
         let answer = send(&instance.app, post_json(uri, json!({"code": 1}))).await;
         assert_eq!(answer.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
         assert_eq!(answer.headers()["cache-control"], "no-store", "{uri}");
@@ -1413,4 +1432,5 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
     assert_eq!(turns(), all);
 }
 
+mod managing;
 mod own_page;

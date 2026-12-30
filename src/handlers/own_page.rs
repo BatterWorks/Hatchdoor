@@ -8,14 +8,13 @@
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 
-use super::people::{AuthenticatorResponse, RequestCaller, no_store, refusal, unreadable};
+use super::people::{AuthenticatorResponse, RequestCaller, done, no_store, refusal, unreadable};
 use crate::app_state::AppState;
-use crate::people::{Actor, NewPassword, Refused};
+use crate::people::{Actor, NewPassword};
 
 /// `GET /api/v1/me`
 pub async fn own_page_handler(
@@ -189,11 +188,4 @@ pub async fn settle_notices_handler(
         .people
         .settle_notices(&actor, request.ids, request.mine);
     done(settled.await)
-}
-
-fn done(outcome: Result<(), Refused>) -> Response {
-    match outcome {
-        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
-        Err(refused) => refusal(refused),
-    }
 }

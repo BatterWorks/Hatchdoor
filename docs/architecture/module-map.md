@@ -1408,7 +1408,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037), access to Vaults (#1039), agent keys (#1042).
+(#1036, built), adding people (#1037, built), access to Vaults (#1039), agent keys (#1042).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1422,18 +1422,24 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/device.rs`
 - `src/people/files.rs`
 - `src/people/fingerprint.rs`
+- `src/people/invite.rs`
+- `src/people/managing.rs`
 - `src/people/own_page.rs`
 - `src/people/password_rules.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
+- `src/people/tests/managing.rs`
 - `src/people/tests/own_page.rs`
 
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
 `sign_out`, and for a person's own page `own_page`, `prove`, `change_password`,
 `offer_authenticator`, `replace_authenticator`,
-`end_sign_in`, `end_other_sign_ins`, `settle_notices`), `OwnPage`,
+`end_sign_in`, `end_other_sign_ins`, `settle_notices`, for the people of the
+instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
+`remove_person`, and for an invite link `check_invite` and `join`), `OwnPage`,
+`PeopleList`, `Added`, `InviteLink`, `Invited`, `Joining`,
 `NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
 `Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` for the command on
 the server. On disk, in the state folder: `people.json` and `sign-ins.json`
@@ -1482,6 +1488,22 @@ cookie of its own (`hatchdoor_device_<mark>`), kept as a fingerprint, the last
 `proxy` for a request from a home address that carries a forwarding header, until
 a trusted proxy can be named (#1045).
 
+Managing people (#1037, `managing.rs`) is an admin's. `Records::admin_behind` is
+the one check, made again in the step that makes the change, because the role can
+go while a request waits. `change()` refuses whatever would leave the instance
+without an admin, so no caller checks that. Making or unmaking an admin, a
+removal included, asks for the proof above. A sign-in name is compared without
+capitals against every name on file, the earlier names of everyone and the names
+of removed people included, and `free_name` is the one place that says whether it
+can be given out. Someone who joined and is removed keeps their record with the
+names and loses the ways in, the authenticator, the devices and the notices;
+someone who never joined leaves no record.
+
+An invite link (`invite.rs`) is a random code on the person's record, kept as a
+fingerprint, for 7 days. A person has not joined for as long as the record has
+one (`Person::has_joined`), and `join` takes it away in the step that saves the
+way in. `check_invite` changes nothing. Every dead link gets `Refused::DeadInvite`.
+
 A setup link works once and for 24 hours, and only while nobody is on file. The
 server writes `setup-link.txt` and the command `setup-link-fresh.txt`, so the
 two programs never write one file; the command's link is the one that counts for
@@ -1490,7 +1512,8 @@ without use when the person did not ask to stay signed in. Its last use is
 saved at most every ten minutes.
 
 **Consumers:** runtime composition (`AppState::people`, `--setup-link`), Web
-authentication, `src/handlers/people.rs` and `src/handlers/own_page.rs`.
+authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs` and
+`src/handlers/people_page.rs`.
 
 **Consumed dependencies:** `clock::Clock`, `InstanceStateStore` (the `people`
 section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
@@ -1515,7 +1538,8 @@ one every request takes is held only to read or swap what is in memory. A
 sign-out ends the sign-in also when the disk refuses the change.
 
 **Coordination paths:** `src/server.rs`, `src/app_state.rs`, `src/auth.rs`,
-`src/handlers/people.rs`, `src/handlers/own_page.rs`, `src/main.rs`, and
+`src/handlers/people.rs`, `src/handlers/own_page.rs`,
+`src/handlers/people_page.rs`, `src/main.rs`, and
 `scripts/dev-person.mjs`, which copies the file names, the names of both cookies, the `people` section, how a code is
 worked out and the refusals `authenticator_setup_needed` and
 `wrong_authenticator_code`. The manual reads the layout of `people.json` too:
@@ -4264,6 +4288,7 @@ vault_runtime`.
 - `src/handlers/link_preview.rs`
 - `src/handlers/own_page.rs`
 - `src/handlers/people.rs`
+- `src/handlers/people_page.rs`
 - `src/handlers/settings.rs`
 - `src/handlers/spa.rs`
 - `src/handlers/transfer.rs`
@@ -4293,8 +4318,13 @@ address, scan}`), `wrong_authenticator_code` (#1035), `not_set_up`, `setup_link_
 `GET /api/v1/me` and the changes under it, behind `require_sign_in`, with
 refusals of the same shape and the codes `proof_needed`, `wrong_proof`,
 `wrong_current_password`, `sign_in_not_found` and `sign_in_ended`
-beside those above; the HTTP API reference in the manual lists every route.
-`server.rs` leaves both out in demo mode. The one non-handler seam this module used to export
+beside those above. `people_page.rs` (#1037) serves `/api/v1/people` and the
+changes under it behind `require_sign_in`, and the open routes `POST
+/api/v1/invite/check` and `POST /api/v1/invite`, with the codes `not_an_admin`,
+`last_admin`, `person_not_found`, `not_joined`, `already_joined`,
+`sign_in_name_taken`, `sign_in_name_used`, `sign_in_name_changed` and
+`invite_link_dead`. The HTTP API
+reference in the manual lists every route. `server.rs` leaves all three out in demo mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
 now belong to the read core (`src/vault_read/assets.rs`), which applies
@@ -5656,6 +5686,9 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/passwordRules.ts`
 - `frontend/src/features/signing-in/SignInPage.tsx`
 - `frontend/src/features/signing-in/SetupPage.tsx`
+- `frontend/src/features/signing-in/InvitePage.tsx`
+- `frontend/src/features/signing-in/FirstWayIn.tsx`
+- `frontend/src/features/signing-in/useFirstWayIn.ts`
 - `frontend/src/features/signing-in/YourSignIn.tsx`
 - `frontend/src/features/signing-in/OwnDevices.tsx`
 - `frontend/src/features/signing-in/OwnWaysIn.tsx`
@@ -5675,12 +5708,17 @@ not verify Rust-to-TypeScript wire compatibility.
 **Public contract:** `SignedOutPage`, what a browser that is not signed in sees
 (the sign-in page, "This Hatchdoor isn't set up yet" or "Nobody can sign in
 right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
-that a setup link opens; `YourSignIn`, the "Your sign-in" page in Settings, whose
+that a setup link opens; `InviteRoute`, the page `/invite` that an invite link
+opens (#1037), which asks first when somebody else is signed in; `YourSignIn`, the "Your sign-in" page in Settings, whose
 parts are at `?page=you&open=<part>`; `SinceLastVisit`, the dialog at the next
 visit, which shows What's new, its child, only once there is nothing to ask.
 `ownPage.ts` is the one client of `/api/v1/me` and holds the one copy both of
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
-the proof, for every later change that needs one. `signInApi.ts` is the one client of the sign-in routes and owns
+the proof, for every later change that needs one. `useFirstWayIn` with
+`FirstWayIn` is the choice of a password and an authenticator app, for the setup
+and for an invite. For `features/people/`: `ProvedDialog`, `ErrorLine`, `ListOf`,
+`useStillHere`, `useOwnPage`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
+`NOT_REACHED`. `signInApi.ts` is the one client of the sign-in routes and owns
 their wire types, and keeps the last sign-in name in local storage
 (`lastSignedInAs`) until somebody signs out, with the person's id beside it.
 `lib/appPerson.ts` holds that id and whose app this page is: `appPerson()` is
@@ -5689,19 +5727,20 @@ one person from the moment the page knows whom until it loads again, and
 this tab or another (#1062). `AddAuthenticator` is the one
 drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
-**Consumers:** `App.tsx` (the first two and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
+**Consumers:** `App.tsx` (`SignedOutPage`, `SetupRoute`, `InviteRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
 `readSession`),
-`features/settings/SettingsPage.tsx` (the third), and for `lib/appPerson.ts`
+`features/settings/SettingsPage.tsx` (`YourSignIn`), `features/people/`, and for `lib/appPerson.ts`
 `App.tsx`, `lib/writeDrafts.ts`, `api/api.ts` and `NotePage.tsx`.
 
 **Consumed dependencies:** `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
 `lib/clipboard.ts`, `lib/storage.ts`, `app/constants.ts`,
 `hooks/useIsMobile.ts`, Shared UI and `components/Brand.tsx`, the Help
-reader's links, and Settings' `SettingsModal`, `OpenLine`, `SettingsLine`, `formatWhen`
+reader's links, and Settings' `SettingsModal`, `SettingsPart`, `KeptNotice`, `OpenLine`, `SettingsLine`, `formatWhen`
 and form classes.
 
-**Invariants:** the setup code stays behind the `#` of the address, travels in a
-request's body, and leaves the address bar once the setup is finished. A
+**Invariants:** the code of a setup or invite link stays behind the `#` of the
+address, travels in a request's body, and leaves the address bar once the person
+is in. A
 password is held in the form's own state and nowhere else. The screens follow
 sections 38 to 40 of the design system. When a sign-in ends while a note holds an
 unsaved edit, `App.tsx` keeps the app mounted under the page, `inert` and
@@ -5728,6 +5767,46 @@ page load names somebody else than the browser remembers (#1062).
 `SinceLastVisit.test.tsx` (both against `frontend/src/test/ownPageServer.ts`),
 `App.proxy-sign-in.test.tsx`, for `lib/appPerson.ts` also `api.test.ts`,
 `writeDrafts.test.ts` and `NotePage.gone.test.tsx`, and full frontend checks.
+
+### People and groups
+
+**Status:** Added by #1037. Reset links (#1038), Vaults and groups (#1039, #1040)
+extend it.
+
+**Kind:** product capability/adapter.
+
+**Owned paths:**
+
+- `frontend/src/features/people/index.ts`
+- `frontend/src/features/people/people.ts`
+- `frontend/src/features/people/words.ts`
+- `frontend/src/features/people/PeopleAndGroups.tsx`
+- `frontend/src/features/people/PersonPage.tsx`
+- `frontend/src/features/people/NameDialog.tsx`
+- `frontend/src/features/people/InviteLinkDialog.tsx`
+- `frontend/src/features/people/people.css`
+
+**Public contract:** `PeopleAndGroups`, the page `?page=people` in Settings, with a
+person's page at `&person=<id>` for an admin; `usePeople`, the list, for the count
+in the index of Settings. `people.ts` is the one client of `/api/v1/people` and
+holds the one copy of the list, read again after every change.
+
+**Consumers:** `features/settings/SettingsPage.tsx`.
+
+**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, Settings'
+`SettingsModal`, `SettingsPart`, `KeptNotice`, `SettingsLine` and form classes, and
+Signing in's proof, own page and request helpers.
+
+**Invariants:** an invite link is held in the page's state until its dialog is
+closed, and nowhere else. The buttons only follow the role the list gives; the
+server decides. The screens follow sections 32 and 39 to 41 of the design system.
+
+**Coordination paths:** `SettingsPage.tsx`, `App.css` (which imports the
+stylesheet), `src/handlers/people_page.rs`.
+
+**Validation:** `PeopleAndGroups.test.tsx` (against
+`frontend/src/test/peopleServer.ts`), `SettingsPage.test.tsx`, and full frontend
+checks.
 
 ### Startup and model setup UI
 
@@ -7401,12 +7480,14 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/relativeTime.ts`
 - `frontend/src/features/settings/SettingsModal.tsx`
 - `frontend/src/features/settings/OpenLine.tsx`
+- `frontend/src/features/settings/SettingsPart.tsx`
 - `frontend/src/features/settings/settings.css`
 - `frontend/src/features/settings/SettingsPage.test.tsx`
 
 **Public contract:** `frontend/src/features/settings/index.ts` is what other
 features may import (#419): `FolderPicker`, `formatWhen`, `SettingsModal`,
-`OpenLine` and `SettingsLine` (#1036), `createVault`,
+`OpenLine` and `SettingsLine` (#1036), `SettingsPart` and `KeptNotice` (the frame
+of a page in Settings that is no list of settings, #1037), `createVault`,
 `baseSourceForKind`, `useLayoutSettings` with its `SidebarSections` and
 `NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings` and
 `generateMcpTokenCandidate`, the one definition of the `PATCH /api/settings`
@@ -7540,7 +7621,9 @@ When `GET /api/v1/vaults` reports `recovery` (the registry file itself is
 unreadable, #150), `VaultSettingsIndex.tsx` replaces its whole `Vaults`
 group with the same documented error block `App.tsx`'s note-pane shows,
 omitting `Add a Vault`; `You` (#1034, the page `?page=you`, drawn by `features/signing-in`'s
-`YourSignIn`) and `This server` are separate groups and keep working.
+`YourSignIn`) and `This server` are separate groups and keep working. `This server`
+starts with `People and groups` (#1037, the page `?page=people`, drawn by
+`features/people`), numbered 01 before the sections of settings.
 
 `VaultCreation.tsx`'s `VaultCreationDialog` (issue #153) is the one creation
 flow both `Add a Vault` entry points open: the settings index's own button
@@ -7656,7 +7739,8 @@ here.
 **Consumed dependencies:** authenticated `apiFetch` and `readJson`, the settings HTTP
 contract, the folder listing `GET /api/v1/folders` (for `FolderPicker.tsx`,
 #430), (for `UnsavedDrafts.tsx`) `lib/writeDrafts.ts`'s held-draft
-functions, `app/LeaveGuard.tsx` and `hooks/useRunningSave.ts` (for
+functions, `features/signing-in`'s `YourSignIn` and `features/people`'s
+`PeopleAndGroups` and `usePeople` (for `SettingsPage.tsx`), `app/LeaveGuard.tsx` and `hooks/useRunningSave.ts` (for
 `SettingsPage.tsx` and `VaultSettingsIndex.tsx`), and the Help reader's `useHelp` (for `SettingsModal.tsx`), `ContextualHelpLink`, `CONTEXTUAL_HELP`,
 `vaultConditionHelp` and `gitConsoleHelp` (#423).
 

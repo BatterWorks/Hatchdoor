@@ -17,6 +17,8 @@ mod authenticator;
 mod device;
 mod files;
 mod fingerprint;
+mod invite;
+mod managing;
 mod own_page;
 mod password_rules;
 mod setup_link;
@@ -30,6 +32,8 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 
 pub use actor::{Actor, PersonRef};
+pub use invite::{InviteLink, Invited, Joining};
+pub use managing::{Added, PeopleList};
 pub use own_page::{NewPassword, OwnPage};
 
 use crate::clock::Clock;
@@ -174,8 +178,8 @@ enum Unsaved {
     Kept,
 }
 
-/// Why nobody was signed in, no setup was finished, or a person's change to
-/// their own sign-in was not made.
+/// Why nobody was signed in, no setup or invite was finished, or a change to
+/// a person was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     /// A wrong name, a wrong password or a removed person: one answer for all
@@ -209,6 +213,24 @@ pub enum Refused {
     LastWayIn,
     /// The person is not signed in there.
     NoSuchSignIn,
+    /// The invite link was used, ran out, was replaced or cancelled, or never
+    /// was one: one answer for all of them.
+    DeadInvite,
+    /// An admin gave whoever is joining this other name meanwhile.
+    Renamed(String),
+    /// Only an admin does this.
+    NotAnAdmin,
+    /// It would leave the instance without an admin.
+    LastAdmin,
+    NoSuchPerson,
+    /// Someone here has that sign-in name.
+    NameTaken(String),
+    /// Someone signed in with that name before, and it stays theirs.
+    NameUsedBefore(String),
+    /// The person never signed in yet.
+    NotJoined,
+    /// The person has no use for an invite link any more.
+    AlreadyJoined,
     /// The people files cannot be read.
     Damaged,
     /// The state folder did not take the change. The reason is for the log.
@@ -414,30 +436,17 @@ impl PeopleAccess {
         caller: &Caller,
     ) -> Result<NewSignIn, Refused> {
         self.setup_code_is_good(self.standing(), code)?;
-        let sign_in_name =
-            sign_in_name::accept(&chosen.sign_in_name).map_err(|error| Refused::Unusable {
-                field: "sign_in_name",
-                message: error.message(),
-            })?;
-        password_rules::check(&chosen.password, true).map_err(|message| Refused::Unusable {
-            field: "password",
-            message,
-        })?;
-        let authenticator = self.new_authenticator(&chosen, &sign_in_name)?;
-        let password = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
-        let person = Person {
-            id: new_id()?,
+        let sign_in_name = accept_name(&chosen.sign_in_name)?;
+        let chosen = Credentials {
             sign_in_name,
+            ..chosen
+        };
+        let (way_in, authenticator) = self.first_way_in(&chosen)?;
+        let person = Person {
             admin: true,
-            added_at: written_time(self.inner.clock.now()),
-            removed_at: None,
-            ways_in: vec![WayIn::Password {
-                fingerprint: password,
-                changed_at: None,
-            }],
+            ways_in: vec![way_in],
             authenticator: Some(authenticator),
-            devices: Vec::new(),
-            notices: Vec::new(),
+            ..Person::new(new_id()?, chosen.sign_in_name, self.inner.clock.now())
         };
         let signed_in = self.sign_in_person(&person, chosen.keep, caller, |records| {
             // Asked again now that nobody else can change the answer: two
@@ -450,6 +459,22 @@ impl PeopleAccess {
             setup_link::end_all(state_dir);
         }
         Ok(signed_in)
+    }
+
+    /// What someone who joins signs in with from now on: the password they
+    /// chose, and the app a code proves they hold.
+    fn first_way_in(&self, chosen: &Credentials) -> Result<(WayIn, Authenticator), Refused> {
+        password_rules::check(&chosen.password, true).map_err(|message| Refused::Unusable {
+            field: "password",
+            message,
+        })?;
+        let authenticator = self.new_authenticator(chosen, &chosen.sign_in_name)?;
+        let fingerprint = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
+        let password = WayIn::Password {
+            fingerprint,
+            changed_at: None,
+        };
+        Ok((password, authenticator))
     }
 
     /// The app of someone who has none on file, once a code proves that it
@@ -722,6 +747,9 @@ impl PeopleAccess {
         if after.took_the_last_way_in_since(&before) {
             return Err(Refused::LastWayIn);
         }
+        if before.has_an_admin() && !after.has_an_admin() {
+            return Err(Refused::LastAdmin);
+        }
         let mut answer = Ok(());
         if let Some(state_dir) = &self.inner.state_dir {
             let written = (|| {
@@ -806,6 +834,21 @@ impl Records {
         })
     }
 
+    /// Nobody who has yet to join can be one ([`PeopleAccess::set_admin`]), so
+    /// every admin here can sign in.
+    fn has_an_admin(&self) -> bool {
+        self.people
+            .iter()
+            .any(|person| person.is_here() && person.admin)
+    }
+
+    /// The person with this `id`, while they are here.
+    fn person(&self, id: &str) -> Option<&Person> {
+        self.people
+            .iter()
+            .find(|person| person.id == id && person.is_here())
+    }
+
     /// The sign-in behind `code`, by its place in the list, and whose it is.
     fn standing_sign_in(&self, code: &str, now: SystemTime) -> Option<(usize, &Person)> {
         let fingerprint = fingerprint::of_code(code);
@@ -886,6 +929,8 @@ fn entry(action: Action, actor: &Actor, from: &CameFrom, now: SystemTime) -> Ent
         action,
         actor: actor.person().into(),
         way_in: PASSWORD,
+        person: None,
+        new_name: None,
         address: from.address.clone(),
         device: from.device.clone(),
         signed_out: Vec::new(),
@@ -898,6 +943,13 @@ fn person_ref(person: &Person) -> PersonRef {
         sign_in_name: person.sign_in_name.clone(),
         admin: person.admin,
     }
+}
+
+fn accept_name(raw: &str) -> Result<String, Refused> {
+    sign_in_name::accept(raw).map_err(|error| Refused::Unusable {
+        field: "sign_in_name",
+        message: error.message(),
+    })
 }
 
 fn read_key(key: &str) -> Result<Key, Refused> {
@@ -966,15 +1018,12 @@ mod for_tests {
         pub(crate) fn for_tests() -> Self {
             let now = "2027-01-15T08:00:00Z".to_string();
             let person = Person {
-                id: "test-admin".to_string(),
-                sign_in_name: "tester".to_string(),
                 admin: true,
-                added_at: now.clone(),
-                removed_at: None,
-                ways_in: Vec::new(),
-                authenticator: None,
-                devices: Vec::new(),
-                notices: Vec::new(),
+                ..Person::new(
+                    "test-admin".to_string(),
+                    "tester".to_string(),
+                    read_time(&now).expect("time"),
+                )
             };
             let sign_in = SignIn {
                 fingerprint: fingerprint::of_code("test-sign-in"),

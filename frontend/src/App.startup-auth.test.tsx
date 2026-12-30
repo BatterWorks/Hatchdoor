@@ -178,10 +178,12 @@ function Address() {
   return <output data-testid="address">{pathname + hash}</output>;
 }
 
-function openSetup(code = "the-code") {
+const openSetup = (code?: string) => openLink("/setup", code);
+
+function openLink(page: string, code = "the-code") {
   mocks.useVaultCollection.mockReturnValue(collection);
   render(
-    <MemoryRouter initialEntries={[`/setup${code ? `#${code}` : ""}`]}>
+    <MemoryRouter initialEntries={[`${page}${code ? `#${code}` : ""}`]}>
       <Address />
       <App />
     </MemoryRouter>,
@@ -833,6 +835,10 @@ describe("the setup link (#1034)", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Use at least 8 characters.",
     );
+    // Going back leaves the complaint behind.
+    press("Back");
+    press("Next");
+    expect(screen.queryByRole("alert")).toBeNull();
     type("Password", "football");
     expect(
       screen.getByText("At least 8 characters. Long enough."),
@@ -995,5 +1001,182 @@ describe("the setup link (#1034)", () => {
     expect(
       screen.queryByRole("heading", { name: "Set up this Hatchdoor" }),
     ).toBeNull();
+  });
+});
+
+describe("an invite link (#1037)", () => {
+  const LIVE: Answer = () =>
+    json({ sign_in_name: "lotte", invited_by: "nora" });
+  const DEAD: Answer = () =>
+    json({ code: "invite_link_dead", error: "This link is dead." }, 410);
+  const openInvite = (code?: string) => openLink("/invite", code);
+  const WELCOME = { name: "Welcome, lotte" };
+
+  it("says who it is from, takes a password and a code, and opens the app", async () => {
+    const { sent } = serve({
+      "POST /api/v1/invite/check": LIVE,
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/invite": inTurn(PHONE_NEEDED, SIGNED_IN),
+    });
+    openInvite();
+
+    expect(await screen.findByRole("heading", WELCOME)).toBeVisible();
+    expect(screen.getByText("Step 1 of 2")).toBeVisible();
+    expect(screen.getByText(/added you to this Hatchdoor/)).toHaveTextContent(
+      "nora added you to this Hatchdoor. Choose a password, and you're in.",
+    );
+    expect(screen.queryByLabelText("Sign-in name")).toBeNull();
+    type("Password", "three brown foxes");
+    press("Next");
+
+    expect(await screen.findByText("Step 2 of 2")).toBeVisible();
+    type("Six digits", "123456");
+    fireEvent.click(screen.getByRole("checkbox"));
+    press("Start using Hatchdoor");
+
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(screen.getByTestId("address")).toHaveTextContent(/^\/$/);
+    const chosen = {
+      code: "the-code",
+      sign_in_name: "lotte",
+      password: "three brown foxes",
+    };
+    expect(sent.map((each) => each.body)).toEqual([
+      { code: "the-code" },
+      { ...chosen, keep_signed_in: false },
+      {
+        ...chosen,
+        keep_signed_in: true,
+        authenticator_key: KEY,
+        authenticator_code: "123456",
+      },
+    ]);
+  });
+
+  it("says so when an admin renames them while the page is open", async () => {
+    let name = "lotte";
+    const { sent } = serve({
+      "POST /api/v1/invite/check": () =>
+        json({ sign_in_name: name, invited_by: "nora" }),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/invite": inTurn(
+        () =>
+          json(
+            {
+              code: "sign_in_name_changed",
+              error: "An admin changed your sign-in name to charlotte.",
+              field: "sign_in_name",
+            },
+            409,
+          ),
+        PHONE_NEEDED,
+      ),
+    });
+    openInvite();
+    await screen.findByRole("heading", WELCOME);
+    type("Password", "three brown foxes");
+    name = "charlotte";
+    press("Next");
+    expect(
+      await screen.findByRole("heading", { name: "Welcome, charlotte" }),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "An admin changed your sign-in name to charlotte.",
+    );
+    expect(screen.getByLabelText("Password")).toHaveValue("three brown foxes");
+    press("Next");
+    expect(await screen.findByText("Step 2 of 2")).toBeVisible();
+    expect(sent.at(-1)?.body).toMatchObject({ sign_in_name: "charlotte" });
+  });
+
+  it("does not take a session it cannot read for nobody signed in", async () => {
+    let session: Answer = () => json({}, 502);
+    serve({
+      "POST /api/v1/invite/check": LIVE,
+      "GET /api/v1/session": () => session(),
+    });
+    openInvite();
+    expect(
+      await screen.findByText(/Could not reach the Hatchdoor server/),
+    ).toBeVisible();
+    session = SIGNED_IN;
+    press("Try again");
+    expect(
+      await screen.findByRole("heading", { name: "This invite is for lotte" }),
+    ).toBeVisible();
+  });
+
+  it("signs somebody else out only when they say so, and then loads again", async () => {
+    window.localStorage.setItem(SIGNED_IN_ID_KEY, "id-nora");
+    resetAppPerson();
+    let session: Answer = () =>
+      json({
+        state: "signed_in",
+        person: { id: "id-nora", sign_in_name: "nora", admin: true },
+      });
+    const { sent } = serve({
+      "POST /api/v1/invite/check": LIVE,
+      "GET /api/v1/session": () => session(),
+      "POST /api/v1/sign-out": () => {
+        session = SIGNED_OUT;
+        return new Response(null, { status: 204 });
+      },
+      "POST /api/v1/invite": inTurn(PHONE_NEEDED, SIGNED_IN),
+    });
+    openInvite();
+
+    expect(
+      await screen.findByRole("heading", { name: "This invite is for lotte" }),
+    ).toBeVisible();
+    expect(screen.getByText(/You are signed in as/)).toHaveTextContent(
+      "You are signed in as nora in this browser.",
+    );
+    expect(sent.map((each) => each.to)).toEqual(["POST /api/v1/invite/check"]);
+
+    press("Sign nora out and go on as lotte");
+    expect(await screen.findByRole("heading", WELCOME)).toBeVisible();
+    type("Password", "three brown foxes");
+    press("Next");
+    await screen.findByLabelText("Six digits");
+    type("Six digits", "123456");
+    press("Start using Hatchdoor");
+    await waitFor(() => expect(mocks.reloadByItself).toHaveBeenCalledOnce());
+  });
+
+  it("lets somebody else go back to their notes, still signed in", async () => {
+    const { sent } = serve({
+      "POST /api/v1/invite/check": LIVE,
+      "GET /api/v1/session": SIGNED_IN,
+    });
+    openInvite();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Back to my notes" }),
+    );
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(sent.map((each) => each.to)).toEqual(["POST /api/v1/invite/check"]);
+  });
+
+  it.each([
+    ["before it is used", DEAD, LIVE],
+    ["while it is used", LIVE, DEAD],
+  ])("says a link no longer works %s", async (_, check, join) => {
+    serve({
+      "POST /api/v1/invite/check": check,
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/invite": join,
+    });
+    openInvite();
+    if (check === LIVE) {
+      await screen.findByRole("heading", WELCOME);
+      type("Password", "three brown foxes");
+      press("Next");
+    }
+    expect(
+      await screen.findByRole("heading", {
+        name: "This invite no longer works",
+      }),
+    ).toBeVisible();
+    press("Go to sign-in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
   });
 });
