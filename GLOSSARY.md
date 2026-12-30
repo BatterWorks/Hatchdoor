@@ -61,7 +61,7 @@ an existing Git checkout, or a managed Git checkout cloned from a remote.
 _Avoid_: Remote vault, Git repository as vault
 
 **Vault mount**:
-The one folder on the server under which Hatchdoor looks for folders to turn into vaults, set by the operator when Hatchdoor is installed. The folder picker lists what is under it and can make a new, empty folder there; Hatchdoor shows and creates nothing outside it. A vault added by typing its path, or cloned by Hatchdoor from a Git remote, may live elsewhere. The mount may itself be one vault, or a parent folder holding several.
+The one folder on the server under which Hatchdoor looks for folders to turn into vaults, set by the operator when Hatchdoor is installed. The folder picker lists what is under it and can make a new, empty folder there; Hatchdoor lists nothing outside it, and from 3.0 makes folders elsewhere only inside a home folder. A vault added by typing its path, or cloned by Hatchdoor from a Git remote, may live elsewhere. The mount may itself be one vault, or a parent folder holding several.
 _Avoid_: Vault root (that is one vault's own top folder), data folder, notes folder
 
 **State folder**:
@@ -170,7 +170,7 @@ Someone who uses an instance under their own sign-in, with agents of their own. 
 _Avoid_: User, account, member (when meant as the human)
 
 **Admin**:
-A person who manages the other people on an instance and can reach every Vault. An instance has at least one admin, and all its admins have the same powers. Only an admin can add a Vault from a folder that already exists on the server, and the admin who does owns it.
+A person who manages the other people on an instance and every Vault on it. An admin reads the Vaults they own or have been granted, like anyone, and can grant themselves any other. An instance has at least one admin, and all its admins have the same powers. Only an admin can add a Vault from a folder that already exists on the server, and the admin who does owns it.
 _Avoid_: Superuser, root, owner (an owner holds one Vault, an admin the instance)
 
 **Home folder**:
@@ -204,6 +204,10 @@ _Avoid_: Identity provider, IdP, SSO provider, OIDC provider, external login
 **Tie**:
 The lasting link between one person and one account at the outside sign-in service, made once by the person signing in there. It belongs to the service it was made with and opens nothing for any other, so it waits unused while that service is not the one connected. One account is tied to one person at most. The person or an admin can remove it.
 _Avoid_: Linked account, connection, mapping, federated identity
+
+**Way in**:
+How a person signs in: their password, or their tie to the outside sign-in service. A person has at least one and can never remove their own last one.
+_Avoid_: Credential, login method, authentication factor (the second step is not a way in)
 
 **One-time link**:
 An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them. A reset link is made for a person who can no longer sign in, by an admin or by a command run on the server.
@@ -250,7 +254,7 @@ An instance its operator has switched, on the server, to be open to anyone witho
 _Avoid_: Public instance, read-only mode, showcase
 
 **Visitor** (working name):
-Someone who reaches an instance and is not signed in. On a demo instance a visitor sees what the demo person sees. On any other instance a visitor gets the sign-in page and nothing else.
+Someone who reaches an instance and is not signed in. On a demo instance a visitor sees what the demo person sees. On any other instance a visitor gets the sign-in page and the manual, and no Vault.
 _Avoid_: Guest, anonymous user, public user
 
 **Demo person** (working name):
