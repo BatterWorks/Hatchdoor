@@ -61,8 +61,12 @@ an existing Git checkout, or a managed Git checkout cloned from a remote.
 _Avoid_: Remote vault, Git repository as vault
 
 **Vault mount**:
-The one folder on the server under which Hatchdoor looks for folders to turn into vaults, set by the operator when Hatchdoor is installed. The folder picker lists what is under it and can make a new, empty folder there; Hatchdoor shows and creates nothing outside it. A vault added by typing its path, or cloned by Hatchdoor from a Git remote, may live elsewhere. The mount may itself be one vault, or a parent folder holding several.
+The one folder on the server under which Hatchdoor looks for folders to turn into vaults, set by the operator when Hatchdoor is installed. The folder picker lists what is under it and can make a new, empty folder there; Hatchdoor lists nothing outside it, and from 3.0 makes folders elsewhere only inside a home folder. A vault added by typing its path, or cloned by Hatchdoor from a Git remote, may live elsewhere. The mount may itself be one vault, or a parent folder holding several.
 _Avoid_: Vault root (that is one vault's own top folder), data folder, notes folder
+
+**State folder**:
+The folder on the server where an instance keeps the records it cannot rebuild from the notes: the list of its Vaults, its settings, and, from 3.0, its people, groups, grants, agent keys and activity record. It holds secrets, is backed up together with the notes, and may hold no Vault except one Hatchdoor cloned into it from a Git address. Distinct from the cache folder, whose search data Hatchdoor rebuilds and which may be deleted.
+_Avoid_: Data folder, config folder, database
 
 **Degraded vault**:
 A usable local vault with an impaired supporting capability, such as Git
@@ -158,3 +162,101 @@ _Avoid_: Analytics, statistics, phone-home, diagnostics
 **Install ID**:
 The random identifier a usage report carries so that reports from one instance count as one install. It exists only while the usage report is on, is derived from nothing on the machine, and is replaced by a new one each time the report is turned off and on again. Distinct from a Vault ID, which never leaves the instance.
 _Avoid_: Instance ID, device ID, user ID
+
+### People and access (planned for 3.0)
+
+**Person**:
+Someone who uses an instance under their own sign-in, with agents of their own. A person reaches only the Vaults they own or have been granted, on their own or through a group. Every instance has at least one person, and someone who uses an instance alone is its admin.
+_Avoid_: User, account, member (when meant as the human)
+
+**Admin**:
+A person who manages the other people on an instance and every Vault on it. An admin reads the Vaults they own or have been granted, like anyone, and can grant themselves any other. An instance has at least one admin, and all its admins have the same powers. Only an admin can add a Vault from a folder that already exists on the server, and the admin who does owns it.
+_Avoid_: Superuser, root, owner (an owner holds one Vault, an admin the instance)
+
+**Home folder**:
+The folder on the server that belongs to one person, made when that person is added. A person who is not an admin adds Vaults only inside it, either empty under a name they choose or cloned from a Git address, and never points Hatchdoor at any other folder. It is named after the sign-in name the person was added under and keeps that name if the person is renamed.
+_Avoid_: Personal Vault (a home folder holds Vaults, it is not one), user directory
+
+**People folder**:
+The one folder on the server that holds every home folder, set by the operator and kept apart from the Vault mount and from the state folder. An instance without one still runs, but only an admin can add a Vault to it.
+_Avoid_: Users folder, home (a home folder is one person's)
+
+**Owner**:
+The person a Vault belongs to: the one who added it, or the one an admin gave it to. It is recorded, not read off the folder the Vault sits in. After an update from 2.x the first admin owns every Vault already there. The owner and the admin decide who else is granted that Vault. A Vault whose owner was removed has no owner, and any admin manages it.
+_Avoid_: Creator, author
+
+**Grant**:
+Access to one whole Vault given to one person or one group, at one of two levels: read, or read and write. A person granted the same Vault more than once, on their own and through groups, holds the highest of those levels. A grant never lets its holder share the Vault or change its settings; those stay with the owner and the admin.
+_Avoid_: Permission, share, role, ACL
+
+**Group**:
+A named list of people, kept by the admins, that a Vault can be granted to. A person in a group holds every grant the group holds, for as long as they are in it. A group lists people only, never another group. It owns no Vault and makes nobody an admin.
+_Avoid_: Team, role, circle, member (say a person in the group)
+
+**Sign-in name**:
+The short name a person types, with their password, to sign in to an instance. The admin who adds the person picks it. It is not an email address, and an instance asks for none. A sign-in name that was ever used to sign in to an instance is never given to another person, so it always means the same one.
+_Avoid_: Username, login, handle, email
+
+**Outside sign-in service**:
+A separate program, run by whoever runs the instance, where people sign in once for several apps and which then vouches for them to Hatchdoor. An admin may connect one to an instance. It lets in only people an admin has already added, and a person who uses it needs no password of their own on the instance. It says who someone is and can ask the instance to sign them out, and nothing more: groups, admins and sign-in names are kept on the instance, and a person removed at the service is still a person on the instance.
+_Avoid_: Identity provider, IdP, SSO provider, OIDC provider, external login
+
+**Tie**:
+The lasting link between one person and one account at the outside sign-in service, made once by the person signing in there. It belongs to the service it was made with and opens nothing for any other, so it waits unused while that service is not the one connected. One account is tied to one person at most. The person or an admin can remove it.
+_Avoid_: Linked account, connection, mapping, federated identity
+
+**Way in**:
+How a person signs in: their password, or their tie to the outside sign-in service. A person gets their first one when they open their invite link, and can never remove their own last one.
+_Avoid_: Credential, login method, authentication factor (the second step is not a way in)
+
+**One-time link**:
+An address that lets whoever opens it choose how they sign in, once, before it expires. A setup link makes the first admin of an instance that has no people yet. An invite link is made when an admin adds a person, and the admin passes it on to them. A reset link is made for a person who can no longer sign in, by an admin or by a command run on the server.
+_Avoid_: Magic link, activation code, temporary password, recovery link, token
+
+**Second step**:
+What a person gives after their password to finish signing in: a six-digit code from an authenticator app. Every person has one unless an admin has let the people who are not admins choose, and an admin always has one. Signing in through the outside sign-in service with a passkey, or with that service's own second step, counts as having given it.
+_Avoid_: 2FA, MFA, two-factor, TOTP, one-time password
+
+**Sign-in**:
+One browser or device signed in as a person, from the moment they sign in until it ends: when they sign out, when its time runs out, or when the person or an admin ends it from elsewhere. A person sees their sign-ins as a list of devices.
+_Avoid_: Session, login, token, cookie
+
+**Trusted proxy**:
+A program in front of an instance, such as a reverse proxy or a tunnel, that an admin has named so the instance believes what it reports about each request: the address it arrives from and whether it used HTTPS. An instance with none named believes nothing a request says about where it comes from.
+_Avoid_: Real IP, forwarded headers, proxy trust
+
+**Agent key**:
+A secret a person makes on an instance and pastes into one agent app, so that the agent's requests count as that person's. Each key has a name, a key level and the Vaults it reaches: every Vault its person can reach, or the ones the person picked. A key never reaches further than its person. It stops working when it is cancelled, when its end date passes, or when its person is removed.
+_Avoid_: API key, token, MCP token (the one shared secret before 3.0), password
+
+**Key level**:
+How much an agent key lets its agent do. There are four, each including the one before: read, read and write, manage, and admin. The first two match a grant's two levels. Manage adds what a Vault's owner can do, on the Vaults the key's person owns. On any Vault a key acts at the lower of its own level and what its person holds there.
+_Avoid_: Scope (a Vault scope is which Vaults a read covers), permission, role
+
+**Admin key**:
+An agent key at the admin level, which only an admin can make and which always has an end date. Its agent can add and remove people, keep the groups, share any Vault, and help people who are not admins with their sign-in and their keys. It cannot change who is an admin, an admin's sign-in or keys, or how the instance signs people in and protects itself.
+_Avoid_: Root key, master key, service account
+
+**Carried-over key**:
+The agent key an instance makes from its one shared MCP token when it is updated from 2.x, so that the agents holding that token keep working. It belongs to the first admin, ends 30 days after the update, and can be cut short but never extended. Every agent that held the token uses it, so the instance cannot tell them apart, and a change made through it has the key alone as its actor.
+_Avoid_: Legacy token, old token, shared key
+
+**Actor**:
+Who an instance knows made a change: the person, and the agent key as well when one of their agents made it. It is written with the names as they were on the day of the change. Distinct from an origin, which is the label a write arrived under and proves nothing.
+_Avoid_: Author (a Git commit's author is the Vault's commit identity), user, origin, identity
+
+**Activity record**:
+The lasting record an instance keeps of actions that are not note edits, such as sharing a Vault, changing its Git settings, adding a person or making an agent key, each with its actor. An admin reads all of it, an owner the entries about their own Vaults, and a person the entries about themselves. A note edit is recorded in its Vault's Git history instead, when the Vault has one.
+_Avoid_: Audit log, activity feed, event log, history (a Vault's history is its Git history)
+
+**Demo instance** (working name):
+An instance its operator has switched, on the server, to be open to anyone without signing in. Nobody signs in to it and nothing in it can be changed. What it shows depends on its demo person: with one, the whole app as that person sees it, and with none, the notes of its Vaults and nothing else. It is the one kind of instance that may have no people.
+_Avoid_: Public instance, read-only mode, showcase
+
+**Visitor** (working name):
+Someone who reaches an instance and is not signed in. On a demo instance a visitor sees what the demo person sees. On any other instance a visitor gets the sign-in page and the manual, and no Vault.
+_Avoid_: Guest, anonymous user, public user
+
+**Demo person** (working name):
+The one person on file whose view every visitor of a demo instance gets, picked by an admin. Visitors see that person's Vaults, settings and agent keys and can change none of them. The people a demo instance shows are ordinary people with invented names, and the demo person is one of them.
+_Avoid_: Demo account, persona, guest, stand-in
