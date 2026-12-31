@@ -19,12 +19,19 @@ pub struct Entry {
     pub action: Action,
     /// Who did it.
     pub actor: EntryPerson,
+    /// Whom an admin did it to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<EntryPerson>,
+    /// What that person is called from then on, at a rename.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
     pub way_in: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
-    /// The person's other devices that this signed out.
+    /// The devices that this signed out: the actor's other ones, or those of
+    /// the person it was done to.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub signed_out: Vec<SignedOut>,
 }
@@ -49,6 +56,15 @@ pub enum Action {
     PasswordChanged,
     /// Someone ended sign-ins of their own on other devices.
     SignInsEnded,
+    /// An admin added someone and made their invite link.
+    PersonAdded,
+    InviteMadeAgain,
+    /// Whoever was invited joined, and was signed in by it.
+    InviteUsed,
+    PersonRenamed,
+    AdminMade,
+    AdminUnmade,
+    PersonRemoved,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -114,9 +130,18 @@ pub fn log(entry: &Entry) {
         Action::AuthenticatorReplaced => "moved to another authenticator app",
         Action::PasswordChanged => "changed the password",
         Action::SignInsEnded => "signed out other devices",
+        Action::PersonAdded => "added a person",
+        Action::InviteMadeAgain => "made a new invite link",
+        Action::InviteUsed => "joined with an invite link",
+        Action::PersonRenamed => "renamed a person",
+        Action::AdminMade => "made a person an admin",
+        Action::AdminUnmade => "took the admin role away",
+        Action::PersonRemoved => "removed a person",
     };
     tracing::info!(
         person = %entry.actor.sign_in_name,
+        done_to = entry.person.as_ref().map(|person| person.sign_in_name.as_str()),
+        new_name = entry.new_name.as_deref(),
         way_in = entry.way_in,
         address = entry.address.as_deref().unwrap_or("unknown"),
         device = entry.device.as_deref().unwrap_or("unknown"),

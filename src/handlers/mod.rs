@@ -8,6 +8,7 @@ mod folders;
 mod link_preview;
 mod own_page;
 mod people;
+mod people_page;
 mod settings;
 mod spa;
 mod transfer;
@@ -29,6 +30,10 @@ pub use own_page::{
 pub use people::{
     BODY_LIMIT as PEOPLE_BODY_LIMIT, check_setup_handler, finish_setup_handler, session_handler,
     sign_in_handler, sign_out_handler,
+};
+pub use people_page::{
+    add_person_handler, check_invite_handler, invite_again_handler, join_handler,
+    list_people_handler, remove_person_handler, rename_person_handler, set_admin_handler,
 };
 // No asset re-export: the contained-resource seam the MCP `get_attachment`
 // tool used to consume from here moved to the read core in #188, so no MCP

@@ -32,26 +32,34 @@ export function ProofField({ proof }: { proof: Proof }) {
 export function ProvedDialog({
   title,
   action,
+  isDanger = true,
   page,
+  isProofAsked = true,
   run,
   done,
   onDone,
   onCancel,
+  className,
   children,
 }: {
   title: string;
   /** What the button says. */
   action: string;
-  page: OwnPage;
+  /** Whether it takes something away. */
+  isDanger?: boolean;
+  page: OwnPage | null;
+  /** Whether this change asks for the proof. */
+  isProofAsked?: boolean;
   /** Make the change, with the proof while one is needed. */
   run: (proof?: string) => Promise<Refusal | null>;
-  /** What the page says once it is made. */
-  done: string;
+  /** What the page says once it is made, if anything. */
+  done: string | null;
   onDone: () => void;
   onCancel: () => void;
+  className?: string;
   children: ReactNode;
 }) {
-  const proof = useProof(page);
+  const proof = useProof(page, isProofAsked);
   const stillHere = useStillHere();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -80,6 +88,7 @@ export function ProvedDialog({
   return (
     <SettingsModal
       label={title}
+      className={className}
       onClose={onCancel}
       closeDisabled={busy}
       initialFocus={proof.needed && !onPhone ? proof.field : heading}
@@ -106,7 +115,7 @@ export function ProvedDialog({
           </button>
           <button
             type="submit"
-            className="settings-btn settings-btn-danger"
+            className={`settings-btn settings-btn-${isDanger ? "danger" : "hot"}`}
             disabled={busy}
           >
             {action}

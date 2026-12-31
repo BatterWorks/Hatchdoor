@@ -21,15 +21,19 @@ export type Proof = {
   refused: (refusal: Refusal) => boolean;
 };
 
-/** `page`: `null` to ask whatever proof there is. */
-export function useProof(page: OwnPage | null): Proof {
+/** `page`: `null` to ask whatever proof there is. `isAsked`: whether this
+ * change asks for one at all, as far as the page knows. The server can still
+ * ask. */
+export function useProof(page: OwnPage | null, isAsked = true): Proof {
   const [digits, setDigits] = useState("");
   const [error, setError] = useState<string | null>(null);
   // Whether one that was read as standing no longer does.
-  const [ranOut, setRanOut] = useState(() => !page || !proofStands(page));
+  const [ranOut, setRanOut] = useState(
+    () => isAsked && (!page || !proofStands(page)),
+  );
   const [askedAgain, setAskedAgain] = useState(false);
   const field = useRef<HTMLInputElement>(null);
-  const needed = ranOut || !page?.proved_until;
+  const needed = ranOut || (isAsked && !page?.proved_until);
   // It was not in the form until the server asked for it.
   useEffect(() => {
     if (askedAgain) {

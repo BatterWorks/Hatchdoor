@@ -97,11 +97,14 @@ export type SetupLink = "live" | "dead" | "demo" | "damaged" | "unreachable";
 /** Whether the code of a setup link still opens the setup. */
 export async function checkSetupCode(code: string): Promise<SetupLink> {
   const refused = await post("/api/v1/setup/check", { code });
-  if (refused === null) {
-    return "live";
-  }
+  return refused === null ? "live" : whyNot(refused);
+}
+
+/** Why a one-time link opens nothing. */
+function whyNot(refused: Refusal): Exclude<SetupLink, "live"> {
   switch (refused.code) {
     case "setup_link_dead":
+    case "invite_link_dead":
       return "dead";
     case "people_files_damaged":
       return "damaged";
@@ -109,6 +112,24 @@ export async function checkSetupCode(code: string): Promise<SetupLink> {
       return "demo";
     default:
       return "unreachable";
+  }
+}
+
+/** Whom an invite link is for, and who sent it. */
+export type Invited = { sign_in_name: string; invited_by: string };
+
+export type CheckedInvite = Invited | Exclude<SetupLink, "live">;
+
+/** Whom the invite link with this code is for. Asking does not use it up. */
+export async function checkInvite(code: string): Promise<CheckedInvite> {
+  const answer = await send("/api/v1/invite/check", { code });
+  if (!(answer instanceof Response)) {
+    return whyNot(answer);
+  }
+  try {
+    return (await answer.json()) as Invited;
+  } catch {
+    return "unreachable";
   }
 }
 
@@ -137,6 +158,12 @@ export function finishSetup(
   chosen: Credentials,
 ): Promise<SignInAnswer> {
   return enter("/api/v1/setup", { code, ...fields(chosen) });
+}
+
+/** The same for whoever holds an invite link. The name is the one an admin
+ * chose, and the server refuses when it is another one by now. */
+export function join(code: string, chosen: Credentials): Promise<SignInAnswer> {
+  return enter("/api/v1/invite", { code, ...fields(chosen) });
 }
 
 /** Without digits it signs nobody in: a right password is refused with what is

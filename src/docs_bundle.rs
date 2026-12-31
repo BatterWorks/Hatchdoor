@@ -51,6 +51,10 @@ const PAGES: &[(&str, &str)] = &[
         include_str!("../docs/user-vault/01 Get started/Welcome to Hatchdoor.md"),
     ),
     (
+        "02 Guides/How to add people and choose admins.md",
+        include_str!("../docs/user-vault/02 Guides/How to add people and choose admins.md"),
+    ),
+    (
         "02 Guides/How to choose a folder layout.md",
         include_str!("../docs/user-vault/02 Guides/How to choose a folder layout.md"),
     ),

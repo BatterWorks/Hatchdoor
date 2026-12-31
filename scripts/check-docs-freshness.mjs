@@ -221,6 +221,17 @@ const SURFACES = [
     ],
   },
   {
+    id: "people",
+    label: "People, invites and admins",
+    paths: [
+      "src/people/invite.rs",
+      "src/people/managing.rs",
+      "src/handlers/people_page.rs",
+      "frontend/src/features/people/",
+    ],
+    notes: [`${GUIDES}/How to add people and choose admins.md`],
+  },
+  {
     id: "web-ui",
     label: "Web UI",
     paths: ["frontend/src/"],

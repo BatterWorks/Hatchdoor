@@ -1883,6 +1883,7 @@
     <a href="#signing-in">Sign-in pages</a>
     <a href="#open-line">Line that opens a page</a>
     <a href="#proof">Field for the proof</a>
+    <a href="#people">People and groups</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -3574,9 +3575,10 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
             <div class="set-index-item set-index-vault" data-off="true"><span>Work (old employer)</span><span class="set-index-count">paused</span></div>
             <div class="set-index-item set-index-add"><span>Add a Vault</span></div>
             <p class="set-index-group">This server</p>
-            <div class="set-index-item" data-active="true"><span class="set-index-num">01</span><span>Notes handling</span><span class="set-index-count">1/2</span></div>
-            <div class="set-index-item"><span class="set-index-num">02</span><span>Agent access (MCP)</span><span class="set-index-count">0/4</span></div>
-            <div class="set-index-item"><span class="set-index-num">03</span><span>Uploads</span><span class="set-index-count">0/2</span></div>
+            <div class="set-index-item"><span class="set-index-num">01</span><span>People and groups</span><span class="set-index-count">4</span></div>
+            <div class="set-index-item" data-active="true"><span class="set-index-num">02</span><span>Notes handling</span><span class="set-index-count">1/2</span></div>
+            <div class="set-index-item"><span class="set-index-num">03</span><span>Agent access (MCP)</span><span class="set-index-count">0/4</span></div>
+            <div class="set-index-item"><span class="set-index-num">04</span><span>Uploads</span><span class="set-index-count">0/2</span></div>
           </nav>
 
           <div>
@@ -3941,6 +3943,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
 
       <p class="blurb"><b>One question at a time.</b> Setup asks for the name, then the password, then the code from the phone, and signing in asks for the code in a second box. A hot mono line above the title counts the steps of a setup, <i>Step 1 of 3</i>, and Back sits where the first text link goes. The box holds one full-width <span class="key">.ui-button.is-primary</span>, 2.75rem tall, and never a second button beside it: every other way out is a text link, Help&rsquo;s own <span class="key">.help-link</span>.</p>
 
+      <p class="blurb"><b>An invite</b> (#1037) starts on the password, so its first box also welcomes: the title is <i>Welcome, lotte</i>, two short paragraphs say who added them and under what name, and the question follows as an <span class="key">.access-ask</span>, 650 1rem <span class="key">--font-display</span>. Opened where somebody else is signed in, the box asks which of two people is there. That is the one page with two buttons, the plain one under the hot one, and the hot one changes nothing.</p>
+
       <p class="blurb"><b>The code box</b> (#1035) holds one field, <i>Six digits</i>, in 500 1.6rem <span class="key">--font-mono</span> spaced 0.35em apart and at most 14rem wide, with <i>000000</i> as its placeholder in <span class="key">--tertiary</span>. It has the focus, and the sixth digit sends it. A refused code is emptied. Under the box stand <i>Lost your phone?</i> and, in place of Help, <i>Sign in as someone else</i>.</p>
 
       <div class="stage" style="padding: 2rem 1rem;">
@@ -3961,8 +3965,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb"><b>The page replaces the app.</b> When a sign-in ends while a note holds an edit that has not been saved, the app stays under the page, hidden, and the edit is still there after signing in. The box is then titled <i>Sign in again</i>, names the person and the note, asks for the password only, and has <i>Not lotte?</i> as its first text link, which lets the note go.</p>
 
       <div class="tag-row">
-        <span class="key">features/signing-in/SignInPage.tsx</span><span class="key">features/signing-in/SetupPage.tsx</span><span class="key">features/signing-in/AccessBox.tsx</span><span class="key">features/signing-in/AddAuthenticator.tsx</span><span class="key">features/signing-in/signing-in.css</span>
-        <span class="key">.access-page</span><span class="key">.access-column</span><span class="key">.modal-panel.access-box</span><span class="key">.access-step</span><span class="key">.access-text</span><span class="key">.access-error</span><span class="key">.access-hint</span><span class="key">.access-password</span><span class="key">.access-digits</span><span class="key">.access-todo</span><span class="key">.access-scan</span><span class="key">.access-key</span><span class="key">.access-tick</span><span class="key">.access-submit</span><span class="key">.access-more</span><span class="key">.access-foot</span>
+        <span class="key">features/signing-in/SignInPage.tsx</span><span class="key">features/signing-in/SetupPage.tsx</span><span class="key">features/signing-in/InvitePage.tsx</span><span class="key">features/signing-in/FirstWayIn.tsx</span><span class="key">features/signing-in/AccessBox.tsx</span><span class="key">features/signing-in/AddAuthenticator.tsx</span><span class="key">features/signing-in/signing-in.css</span>
+        <span class="key">.access-page</span><span class="key">.access-column</span><span class="key">.modal-panel.access-box</span><span class="key">.access-step</span><span class="key">.access-ask</span><span class="key">.access-text</span><span class="key">.access-error</span><span class="key">.access-hint</span><span class="key">.access-password</span><span class="key">.access-digits</span><span class="key">.access-todo</span><span class="key">.access-scan</span><span class="key">.access-key</span><span class="key">.access-tick</span><span class="key">.access-submit</span><span class="key">.access-more</span><span class="key">.access-foot</span>
       </div>
     </section>
 
@@ -4018,6 +4022,30 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
 
       <div class="tag-row">
         <span class="key">features/signing-in/Proof.tsx</span><span class="key">.proof-field</span><span class="key">.access-digits</span>
+      </div>
+    </section>
+
+    <!-- ───────── PEOPLE ───────── -->
+    <section class="doc-section" id="people">
+      <div class="doc-section-num">&sect;41</div>
+      <h2>People and groups</h2>
+      <p class="blurb"><b>A list of people, and a page for each</b> (#843, option D; #1037). It is the first row under <i>This server</i> in Settings, numbered 01, with how many people there are in the count column. Each person is a <span class="key">.settings-line</span> of <a href="#open-line">&sect;39</a> whose name is a <span class="key">.settings-link</span> to their page. The right end says what is special about them, and stays empty for most: <span class="key">.settings-tag</span> reads <i>admin</i> or <i>invited</i>, and an invite that ran out is a warning, so it takes &sect;27&rsquo;s amber word instead. Someone who is not an admin reads the same list with the names as plain text and no button.</p>
+
+      <div class="stage">
+        <div style="max-width:36rem;">
+          <div style="display:flex; gap:1rem; align-items:center; padding:0.75rem 0; border-bottom:1px solid var(--rule);"><span style="flex:1;"><span style="font:620 0.95rem var(--font-display); color:var(--hot); text-decoration:underline;">nora (you)</span><small style="display:block; margin-top:0.15rem; font-size:0.8rem; line-height:1.55; color:var(--muted);">Signs in with a password and an authenticator code</small></span><span style="padding:0.1rem 0.35rem; border:1px solid var(--rule-strong); font:0.62rem var(--font-mono); color:var(--muted);">admin</span></div>
+          <div style="display:flex; gap:1rem; align-items:center; padding:0.75rem 0; border-bottom:1px solid var(--rule);"><span style="flex:1;"><span style="font:620 0.95rem var(--font-display); color:var(--hot); text-decoration:underline;">bram</span><small style="display:block; margin-top:0.15rem; font-size:0.8rem; line-height:1.55; color:var(--muted);">The invite link ran out before it was used</small></span><span style="font:0.62rem var(--font-mono); color:var(--warn-fg);">ran out</span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>A person&rsquo;s page holds everything that can be done to them</b>, one line each, with removing them apart at the foot, at the right edge and on a phone at the left. An invite that waits is a <span class="key">.settings-notice</span> at the top with <i>Make a new link</i> in it, amber once it ran out. A switch that cannot be used stays on the line, and the line says why in place of what it does.</p>
+
+      <p class="blurb"><b>Every action asks in a dialog 32rem wide</b> that says what will change, and the page then says what did. The button that does it is hot, and in <span class="key">--err-fg</span> only when it removes someone.</p>
+
+      <p class="blurb"><b>A link that is shown once</b> stands in mono in the dashed box of <a href="#signing-in">&sect;38</a>&rsquo;s key, with a <span class="key">.settings-mini</span> <i>Copy</i> that then reads <i>Copied</i>. The words <i>You see it only now</i> are bold. Escape does not close this dialog, since the link would be gone.</p>
+
+      <div class="tag-row">
+        <span class="key">features/people/PeopleAndGroups.tsx</span><span class="key">features/people/PersonPage.tsx</span><span class="key">features/people/InviteLinkDialog.tsx</span><span class="key">features/people/people.css</span><span class="key">.person-invite</span><span class="key">.person-dialog</span><span class="key">.person-actions</span><span class="key">.invite-link</span>
       </div>
     </section>
 

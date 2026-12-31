@@ -201,7 +201,7 @@ pub async fn sign_out_handler(State(state): State<AppState>, headers: HeaderMap)
     )
 }
 
-fn answer(people: &PeopleAccess, made: Result<NewSignIn, Refused>) -> Response {
+pub(super) fn answer(people: &PeopleAccess, made: Result<NewSignIn, Refused>) -> Response {
     match made {
         Ok(sign_in) => {
             let response = Json(signed_in(&sign_in.actor)).into_response();
@@ -344,6 +344,93 @@ pub(super) fn refusal(refused: Refused) -> Response {
             ),
         )
             .into_response(),
+        Refused::DeadInvite => (
+            StatusCode::GONE,
+            body(
+                "invite_link_dead",
+                "This invite no longer works. It was used already, it is more than 7 days old, or an admin made a newer one or cancelled it.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::Renamed(name) => (
+            StatusCode::CONFLICT,
+            body(
+                "sign_in_name_changed",
+                &format!(
+                    "An admin changed your sign-in name to {name}. That is what you sign in with \
+                     from now on."
+                ),
+                Some("sign_in_name"),
+            ),
+        )
+            .into_response(),
+        Refused::NotAnAdmin => (
+            StatusCode::FORBIDDEN,
+            body(
+                "not_an_admin",
+                "Only an admin can do that.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::LastAdmin => (
+            StatusCode::CONFLICT,
+            body(
+                "last_admin",
+                "A server always needs an admin, and this is the only one. Make someone else an admin first.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::NoSuchPerson => (
+            StatusCode::NOT_FOUND,
+            body(
+                "person_not_found",
+                "That person is not on this server any more.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::NotJoined => (
+            StatusCode::CONFLICT,
+            body(
+                "not_joined",
+                "They have not joined yet. Make them an admin once they have.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::AlreadyJoined => (
+            StatusCode::CONFLICT,
+            body(
+                "already_joined",
+                "They joined already, so they need no invite link.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::NameTaken(name) => (
+            StatusCode::CONFLICT,
+            body(
+                "sign_in_name_taken",
+                &format!("{name} is already on this server."),
+                Some("sign_in_name"),
+            ),
+        )
+            .into_response(),
+        Refused::NameUsedBefore(name) => (
+            StatusCode::CONFLICT,
+            body(
+                "sign_in_name_used",
+                &format!(
+                    "{name} was used on this server before, so it can't be given to someone new. \
+                     Pick another name."
+                ),
+                Some("sign_in_name"),
+            ),
+        )
+            .into_response(),
         Refused::Damaged => (
             StatusCode::SERVICE_UNAVAILABLE,
             body(
@@ -367,6 +454,13 @@ pub(super) fn refusal(refused: Refused) -> Response {
         }
     };
     no_store(response)
+}
+
+pub(super) fn done(outcome: Result<(), Refused>) -> Response {
+    match outcome {
+        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
+        Err(refused) => refusal(refused),
+    }
 }
 
 pub(super) fn no_store(mut response: Response) -> Response {

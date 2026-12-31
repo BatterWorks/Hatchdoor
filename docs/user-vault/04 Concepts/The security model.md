@@ -12,7 +12,7 @@ The rest of this page is the detail. Hatchdoor has three separate kinds of secre
 
 | Secret | Protects | Where it is set |
 | --- | --- | --- |
-| **Your password**, with the code from your phone | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install |
+| **Your password**, with the code from your phone | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install, or with an invite link |
 | **MCP bearer token** | Agent access via `/mcp`, further split into read and write | `HATCHDOOR_MCP_BEARER_TOKEN`, or **Settings** |
 | **Git HTTPS credentials** | Hatchdoor's own outbound connection to a Git remote | Per-Vault, entered in Settings or via `create_vault`/`edit_vault` |
 
@@ -27,6 +27,15 @@ Every request to the web app and the HTTP API needs a sign-in: Settings, model s
 A fresh install has nobody on file, so nobody can sign in. At its start Hatchdoor writes a one-time **setup link** to `setup-link.txt` in its state folder, readable only by the user Hatchdoor runs as. The log names that file and never shows the link. Whoever opens the link chooses a sign-in name and a password, adds a code from their phone and becomes the first admin. Being able to read that file is the proof that they run the server.
 
 A link works once, for 24 hours, and only the newest one works. `hatchdoor --setup-link`, run on the server, prints a fresh one and keeps it in `setup-link-fresh.txt` beside the first file. Once somebody is on file, no setup link works and the command refuses to make one. Anyone who opens Hatchdoor without the link before that sees a page that says it isn't set up yet, and can read the manual.
+
+### More people, and who is an admin
+
+An admin adds a person under a sign-in name, and Hatchdoor shows an **invite link** once. The admin passes it on. It works once, for 7 days, and a newer one ends the one before. Whoever holds it chooses the password and adds the code from their own phone, so the admin never knows either. Like the setup link, it carries its code behind a `#`, which a browser does not send to a server, so it lands in no proxy's log. A link that no longer works gets one answer, whatever the reason.
+
+Admins add, rename and remove people and decide who else is one. All of them are equal. Hatchdoor refuses a change that would leave no admin, and asks for the code from the admin's phone before somebody becomes an admin or stops being one. A sign-in name that somebody used is never given to anyone else, so that an old line in the record below means one person for good. [[How to add people and choose admins]] walks through all of it.
+
+> [!warning] An admin is not yet the only one with a say
+> In this version everyone who can sign in can open and change every Vault, and change Settings. Being an admin decides only who manages people. Sharing a Vault with some people and not with others comes later.
 
 ### The code from your phone
 
@@ -62,7 +71,7 @@ To know a device again, Hatchdoor gives each browser a second cookie at its firs
 
 ### What is on disk
 
-The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from.
+The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from. An invite link leaves a fingerprint in `people.json` too, so nobody can read a working link back from the disk.
 
 Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
@@ -74,6 +83,8 @@ If one of those files is damaged or missing, Hatchdoor lets nobody in and says s
 - somebody signs in;
 - somebody adds an authenticator app at a sign-in, or moves their codes to a new phone;
 - somebody changes their password;
+- an admin adds a person, makes a new invite link, renames or removes someone, or decides who is an admin, with the name that person had then;
+- somebody joins with an invite link;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
 
 **Sign out** on the device you are using is not in it. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.

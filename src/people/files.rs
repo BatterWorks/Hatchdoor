@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::authenticator::Authenticator;
+use super::invite::Invite;
 
 pub const PEOPLE_FILE: &str = "people.json";
 pub const SIGN_INS_FILE: &str = "sign-ins.json";
@@ -18,16 +19,23 @@ pub const SIGN_INS_FILE: &str = "sign-ins.json";
 /// The on-disk shape this build writes and understands.
 const SCHEMA_VERSION: u32 = 1;
 
-/// Everyone who was ever added. A removed person stays, because their name is
-/// never given to someone else (ADR-60 decision 4).
+/// Everyone who ever joined, or still can. A removed person stays, because
+/// their name is never given to someone else (ADR-60 decision 4). Only one
+/// removed before they ever signed in is gone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Person {
     pub id: String,
     pub sign_in_name: String,
+    /// What they were called before they were renamed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_names: Vec<String>,
     pub admin: bool,
     pub added_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<String>,
+    /// The link they can join with. It stays, run out or not, until they do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite: Option<Invite>,
     /// None at all for a person who was added and never signed in.
     pub ways_in: Vec<WayIn>,
     /// The second step. It opens nothing without a way in, and it holds the
@@ -94,8 +102,30 @@ pub struct CameFrom {
 }
 
 impl Person {
+    /// Someone with nothing but a name yet.
+    pub fn new(id: String, sign_in_name: String, now: SystemTime) -> Self {
+        Self {
+            id,
+            sign_in_name,
+            earlier_names: Vec::new(),
+            admin: false,
+            added_at: super::written_time(now),
+            removed_at: None,
+            invite: None,
+            ways_in: Vec::new(),
+            authenticator: None,
+            devices: Vec::new(),
+            notices: Vec::new(),
+        }
+    }
+
     pub fn is_here(&self) -> bool {
         self.removed_at.is_none()
+    }
+
+    /// Whether they ever signed in.
+    pub fn has_joined(&self) -> bool {
+        self.invite.is_none()
     }
 
     pub fn password_fingerprint(&self) -> Option<&str> {

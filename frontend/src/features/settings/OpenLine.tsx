@@ -36,7 +36,9 @@ export function SettingsLine({
     <div className="settings-line">
       <div>
         <span className="settings-row-label">{title}</span>
-        <span className="settings-row-help">{children}</span>
+        {children ? (
+          <span className="settings-row-help">{children}</span>
+        ) : null}
       </div>
       <div className="settings-line-end">{control}</div>
     </div>

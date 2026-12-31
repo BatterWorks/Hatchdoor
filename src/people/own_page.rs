@@ -319,8 +319,9 @@ impl PeopleAccess {
             person.tell(what, &on, &from, now)?;
             let mut entry = entry(action, actor, &from, now);
             if sign_out_others {
-                entry.signed_out =
-                    records.sign_out(actor, |each| each.fingerprint != actor.sign_in());
+                entry.signed_out = records.sign_out(&actor.person().id, |each| {
+                    each.fingerprint != actor.sign_in()
+                });
             }
             Ok(vec![entry])
         })
@@ -363,7 +364,7 @@ impl PeopleAccess {
             people.change(Unsaved::Undone, |records| {
                 let now = people.inner.clock.now();
                 records.proved(&actor, now)?;
-                let signed_out = records.sign_out(&actor, ends);
+                let signed_out = records.sign_out(&actor.person().id, ends);
                 if signed_out.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -455,7 +456,11 @@ impl Person {
 impl Records {
     /// The sign-in behind `actor`, which can have ended since the request
     /// came in, and whose it is.
-    fn behind(&self, actor: &Actor, now: SystemTime) -> Result<(&SignIn, &Person), Refused> {
+    pub(super) fn behind(
+        &self,
+        actor: &Actor,
+        now: SystemTime,
+    ) -> Result<(&SignIn, &Person), Refused> {
         let sign_in = self
             .sign_ins
             .iter()
@@ -484,12 +489,12 @@ impl Records {
             .ok_or(Refused::ProofNeeded)
     }
 
-    /// End the sign-ins of the person of `actor` that `ends` picks, and say
-    /// where they were.
-    fn sign_out(&mut self, actor: &Actor, ends: impl Fn(&SignIn) -> bool) -> Vec<SignedOut> {
+    /// End the sign-ins of the person with this `id` that `ends` picks, and
+    /// say where they were.
+    pub(super) fn sign_out(&mut self, id: &str, ends: impl Fn(&SignIn) -> bool) -> Vec<SignedOut> {
         let (ended, kept) = std::mem::take(&mut self.sign_ins)
             .into_iter()
-            .partition(|each: &SignIn| each.person_id == actor.person().id && ends(each));
+            .partition(|each: &SignIn| each.person_id == id && ends(each));
         self.sign_ins = kept;
         ended
             .into_iter()

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
 import { notifyUnauthorized } from "../../api/api";
-import { OpenLine } from "../settings";
+import { KeptNotice, OpenLine, SettingsPart } from "../settings";
 import { othersOf } from "./deviceWords";
 import { ErrorLine } from "./ErrorLine";
 import { EndOtherSignIns, EndSignIn, OwnDevices } from "./OwnDevices";
@@ -60,7 +60,7 @@ export function YourSignIn() {
 
   if (!page) {
     return (
-      <Section title="Your sign-in" actions={<SignOut />}>
+      <SettingsPart title="Your sign-in" actions={<SignOut />}>
         {answered ? (
           <div className="settings-notice settings-notice-err" role="alert">
             Could not read how you sign in.{" "}
@@ -73,22 +73,17 @@ export function YourSignIn() {
             </button>
           </div>
         ) : null}
-      </Section>
+      </SettingsPart>
     );
   }
   const others = othersOf(page);
   const kept = said ? (
-    <div className="settings-notice is-kept" role="status">
-      <span>{said}</span>
-      <button type="button" className="settings-link" onClick={() => say(null)}>
-        Close
-      </button>
-    </div>
+    <KeptNotice said={said} onClose={() => say(null)} />
   ) : null;
   switch (open) {
     case "sign-in":
       return (
-        <Section
+        <SettingsPart
           key={open}
           title="How you sign in"
           notice={kept}
@@ -112,11 +107,11 @@ export function YourSignIn() {
               onCancel={() => setAsking(null)}
             />
           ) : null}
-        </Section>
+        </SettingsPart>
       );
     case "devices":
       return (
-        <Section
+        <SettingsPart
           key={open}
           title="Where you are signed in"
           blurb="A device you no longer use can be signed out from here."
@@ -159,11 +154,11 @@ export function YourSignIn() {
               onChangePassword={() => goTo("password")}
             />
           ) : null}
-        </Section>
+        </SettingsPart>
       );
     case "password":
       return (
-        <Section
+        <SettingsPart
           key={open}
           title="Change your password"
           back={{ label: "Back", onClick: () => goTo(back) }}
@@ -173,11 +168,11 @@ export function YourSignIn() {
             onCancel={() => goTo(back)}
             onDone={() => goTo(back)}
           />
-        </Section>
+        </SettingsPart>
       );
     case "new-phone":
       return (
-        <Section
+        <SettingsPart
           key={open}
           title="Move your codes to a new phone"
           back={{ label: "Back", onClick: () => goTo(back) }}
@@ -187,11 +182,11 @@ export function YourSignIn() {
             onCancel={() => goTo(back)}
             onDone={() => goTo(back)}
           />
-        </Section>
+        </SettingsPart>
       );
     default:
       return (
-        <Section
+        <SettingsPart
           key="you"
           title="Your sign-in"
           blurb={
@@ -217,71 +212,13 @@ export function YourSignIn() {
             }
             onOpen={() => goTo("devices")}
           />
-        </Section>
+        </SettingsPart>
       );
   }
 }
 
 const waysIn = ({ authenticator }: OwnPage) =>
   authenticator ? "A password and a code from your phone" : "A password";
-
-function Section({
-  title,
-  blurb,
-  notice,
-  back,
-  actions,
-  children,
-}: {
-  title: string;
-  blurb?: ReactNode;
-  notice?: ReactNode;
-  back?: { label: string; onClick: () => void };
-  actions?: ReactNode;
-  children: ReactNode;
-}) {
-  const main = useRef<HTMLDivElement>(null);
-  const heading = useRef<HTMLHeadingElement>(null);
-  const opened = back !== undefined;
-  // The line that was pressed is gone with the list it stood in.
-  useEffect(() => {
-    if (!opened) {
-      return;
-    }
-    if (document.activeElement === document.body) {
-      heading.current?.focus({ preventScroll: true });
-    }
-    if (window.matchMedia("(max-width: 900px)").matches) {
-      main.current?.scrollIntoView?.({ block: "start" });
-    }
-  }, [opened]);
-  return (
-    <div className="settings-main own-page" ref={main}>
-      {back ? (
-        <p className="settings-back">
-          <button
-            type="button"
-            className="settings-link"
-            onClick={back.onClick}
-          >
-            ‹ {back.label}
-          </button>
-        </p>
-      ) : null}
-      {notice}
-      <div className="settings-sec-head">
-        <div>
-          <h2 className="settings-sec-title" ref={heading} tabIndex={-1}>
-            {title}
-          </h2>
-          {blurb ? <p className="settings-sec-blurb">{blurb}</p> : null}
-        </div>
-        {actions ? <div className="settings-sec-actions">{actions}</div> : null}
-      </div>
-      {children}
-    </div>
-  );
-}
 
 function SignOut() {
   const [error, setError] = useState<string | null>(null);

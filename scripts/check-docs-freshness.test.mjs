@@ -533,7 +533,10 @@ test("the update client names the upgrade guide and trust settings", async () =>
   const result = run(root);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /How to upgrade Hatchdoor\.md/);
-  assert.match(result.stderr, /Settings and environment variables reference\.md/);
+  assert.match(
+    result.stderr,
+    /Settings and environment variables reference\.md/,
+  );
 });
 
 test("a usage report change names its reference page", async () => {
@@ -556,6 +559,27 @@ test("a change to people and access names the security model", async () => {
   const result = run(root);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /The security model\.md/);
+});
+
+test("a change to managing people names its guide", async () => {
+  const guide =
+    "docs/user-vault/02 Guides/How to add people and choose admins.md";
+  for (const file of [
+    "src/people/managing.rs",
+    "frontend/src/features/people/PersonPage.tsx",
+  ]) {
+    const root = await fixture();
+    git(root, ["switch", "--quiet", "development"]);
+    await write(root, guide);
+    await commit(root, "guide");
+    git(root, ["switch", "--quiet", "-c", "people"]);
+    await write(root, file, "// a new action\n");
+    await commit(root, "people");
+
+    const result = run(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /How to add people and choose admins\.md/);
+  }
 });
 
 // #486: the Docker Hub overview is published from this repository and repeats

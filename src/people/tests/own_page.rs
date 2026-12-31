@@ -5,24 +5,25 @@ use super::*;
 use crate::people::code_shown;
 
 const MINUTE: Duration = Duration::from_secs(60);
-const NEW_PASSWORD: &str = "four green herons";
+pub(super) const NEW_PASSWORD: &str = "four green herons";
 /// The key in the app on the new phone.
-const SECOND_KEY: &str = "MFRGGZDFMZTWQ2LKMFRGGZDFMZTWQ2LK";
+pub(super) const SECOND_KEY: &str = "MFRGGZDFMZTWQ2LKMFRGGZDFMZTWQ2LK";
 
-const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0";
-const CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like \
+pub(super) const FIREFOX: &str =
+    "Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0";
+pub(super) const CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like \
                       Gecko) Chrome/143.0.0.0 Safari/537.36";
 
 /// One browser: what it calls itself, where it is, and the cookies it holds.
-struct Browser {
+pub(super) struct Browser {
     app: Router,
     user_agent: &'static str,
     headers: Vec<(&'static str, &'static str)>,
-    cookies: Vec<(String, String)>,
+    pub(super) cookies: Vec<(String, String)>,
 }
 
 impl Browser {
-    fn at(instance: &TestInstance, address: &str, user_agent: &'static str) -> Self {
+    pub(super) fn at(instance: &TestInstance, address: &str, user_agent: &'static str) -> Self {
         Self {
             app: instance.app_from(format!("{address}:50001").parse().expect("address")),
             user_agent,
@@ -31,7 +32,7 @@ impl Browser {
         }
     }
 
-    async fn ask(&mut self, method: &str, uri: &str, sent: Option<Value>) -> Response {
+    pub(super) async fn ask(&mut self, method: &str, uri: &str, sent: Option<Value>) -> Response {
         let cookies: Vec<String> = self
             .cookies
             .iter()
@@ -91,19 +92,24 @@ impl Browser {
         self.sign_in_with(instance, FIRST_PASSWORD, FIRST_KEY).await;
     }
 
-    async fn page(&mut self) -> Value {
+    pub(super) async fn page(&mut self) -> Value {
         let page = self.ask("GET", "/api/v1/me", None).await;
         assert_eq!(page.status(), StatusCode::OK);
         assert_eq!(page.headers()["cache-control"], "no-store");
         body(page).await
     }
 
-    async fn is_in(&mut self) -> bool {
+    pub(super) async fn is_in(&mut self) -> bool {
         self.ask("GET", GUARDED, None).await.status() == StatusCode::OK
     }
 
     /// Ask for a change. Its status, and the code of a refusal.
-    async fn change(&mut self, method: &str, uri: &str, sent: Value) -> (StatusCode, String) {
+    pub(super) async fn change(
+        &mut self,
+        method: &str,
+        uri: &str,
+        sent: Value,
+    ) -> (StatusCode, String) {
         let answer = self.ask(method, uri, Some(sent)).await;
         let status = answer.status();
         if status == StatusCode::NO_CONTENT {
@@ -121,7 +127,7 @@ impl Browser {
         (status, code)
     }
 
-    async fn prove(&mut self, instance: &TestInstance) {
+    pub(super) async fn prove(&mut self, instance: &TestInstance) {
         let proof = json!({ "proof": instance.next_code() });
         let given = self.change("POST", "/api/v1/me/proof", proof).await;
         assert_eq!(given.0, StatusCode::NO_CONTENT, "{given:?}");
@@ -140,7 +146,7 @@ impl Browser {
 }
 
 /// An instance with its first admin signed in on a computer at home.
-async fn begun(data: &TempDir, clock: &Clock) -> (TestInstance, Browser) {
+pub(super) async fn begun(data: &TempDir, clock: &Clock) -> (TestInstance, Browser) {
     let instance = start(data, clock).await;
     let mut laptop = Browser::at(&instance, "192.168.1.20", FIREFOX);
     let answer = laptop
@@ -164,11 +170,11 @@ fn said(what: &str, device: &str) -> (String, String) {
     (what.to_string(), device.to_string())
 }
 
-fn refused(status: StatusCode, code: &str) -> (StatusCode, String) {
+pub(super) fn refused(status: StatusCode, code: &str) -> (StatusCode, String) {
     (status, code.to_string())
 }
 
-fn made() -> (StatusCode, String) {
+pub(super) fn made() -> (StatusCode, String) {
     refused(StatusCode::NO_CONTENT, "")
 }
 

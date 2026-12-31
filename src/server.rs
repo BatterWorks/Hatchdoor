@@ -35,19 +35,22 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, change_password_handler, check_setup_handler,
-    create_folder_handler, create_vault_handler, demo_analytics_handler, demo_read_only_response,
-    disable_vault_handler, disconnect_vault_handler, docs_router, download_transfer_handler,
-    edit_vault_handler, enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler,
-    finish_setup_handler, generate_mcp_token_handler, get_settings_handler, health_handler,
-    list_folders_handler, list_vaults_handler, offer_authenticator_handler, own_page_handler,
-    patch_settings_handler, prove_handler, publish_recovery_branch_handler, refresh_vault_handler,
-    replace_authenticator_handler, retry_vault_handler, session_handler, settle_notices_handler,
-    sign_in_handler, sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
-    sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
-    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
-    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
-    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_person_handler, change_password_handler,
+    check_invite_handler, check_setup_handler, create_folder_handler, create_vault_handler,
+    demo_analytics_handler, demo_read_only_response, disable_vault_handler,
+    disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
+    enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler, finish_setup_handler,
+    generate_mcp_token_handler, get_settings_handler, health_handler, invite_again_handler,
+    join_handler, list_folders_handler, list_people_handler, list_vaults_handler,
+    offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_handler,
+    publish_recovery_branch_handler, refresh_vault_handler, remove_person_handler,
+    rename_person_handler, replace_authenticator_handler, retry_vault_handler, session_handler,
+    set_admin_handler, settle_notices_handler, sign_in_handler, sign_out_handler,
+    spa_index_handler, spa_not_found_handler, spa_note_handler, sync_vault_handler,
+    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
+    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
+    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
+    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
@@ -271,10 +274,13 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/v1/session", get(session_handler))
             .route("/api/v1/setup/check", post(check_setup_handler))
             .route("/api/v1/setup", post(finish_setup_handler))
+            .route("/api/v1/invite/check", post(check_invite_handler))
+            .route("/api/v1/invite", post(join_handler))
             .route("/api/v1/sign-in", post(sign_in_handler))
             .route("/api/v1/sign-out", post(sign_out_handler))
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .route("/setup", get(spa_index_handler))
+            .route("/invite", get(spa_index_handler))
     };
 
     // A person's own sign-in. A demo has nobody to show it to.
@@ -299,6 +305,33 @@ pub fn build_router(state: AppState) -> Router {
                 post(end_other_sign_ins_handler),
             )
             .route("/api/v1/me/notices/settle", post(settle_notices_handler))
+            .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
+            .layer(web_activity.clone())
+            .layer(sign_in.clone())
+    };
+
+    // Who is on the instance. A demo publishes nobody.
+    let people_page = if state.demo_mode {
+        Router::new()
+    } else {
+        Router::new()
+            .route(
+                "/api/v1/people",
+                get(list_people_handler).post(add_person_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/invite",
+                post(invite_again_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/sign-in-name",
+                put(rename_person_handler),
+            )
+            .route("/api/v1/people/{person_id}/admin", put(set_admin_handler))
+            .route(
+                "/api/v1/people/{person_id}/remove",
+                post(remove_person_handler),
+            )
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .layer(web_activity.clone())
             .layer(sign_in.clone())
@@ -610,6 +643,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(settings)
         .merge(people)
         .merge(own_page)
+        .merge(people_page)
         .merge(vaults_v1)
         .merge(vault_assets)
         .merge(vault_attachment)
@@ -11174,6 +11208,7 @@ mod tests {
             ("/stats".to_string(), StatusCode::OK),
             ("/settings".to_string(), StatusCode::OK),
             ("/setup".to_string(), StatusCode::OK),
+            ("/invite".to_string(), StatusCode::OK),
             (format!("/v/{vault_id}/n/beacon-launch"), StatusCode::OK),
             (format!("/v/{vault_id}/n/no-such-note"), StatusCode::OK),
             ("/nope".to_string(), StatusCode::NOT_FOUND),

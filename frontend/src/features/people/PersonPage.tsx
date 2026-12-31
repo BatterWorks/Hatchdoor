@@ -1,0 +1,323 @@
+import { useState, type ReactNode } from "react";
+
+import { SettingsLine, SettingsPart } from "../settings";
+import {
+  ListOf,
+  ProvedDialog,
+  say,
+  useOwnPage,
+  type Refusal,
+} from "../signing-in";
+import { NameDialog } from "./NameDialog";
+import {
+  inviteAgain,
+  removePerson,
+  renamePerson,
+  setAdmin,
+  type InviteLink,
+  type ListedPerson,
+} from "./people";
+import { timeLeft, waysIn } from "./words";
+
+type Question = "invite" | "rename" | "admin" | "remove";
+
+/** One person, with everything an admin does to them. */
+export function PersonPage({
+  person,
+  people,
+  notice,
+  onBack,
+  onInvited,
+}: {
+  person: ListedPerson;
+  people: ListedPerson[];
+  notice: ReactNode;
+  onBack: () => void;
+  /** A new link was made, to show once. */
+  onInvited: (link: InviteLink) => void;
+}) {
+  const [asking, setAsking] = useState<Question | null>(null);
+  const { sign_in_name: name, invite } = person;
+  const otherAdmins = people.filter(
+    (other) => other.admin && other.id !== person.id,
+  );
+  const isLastAdmin = person.admin && otherAdmins.length === 0;
+  const ask = (question: Question) => {
+    say(null);
+    setAsking(question);
+  };
+  const close = () => setAsking(null);
+  return (
+    <SettingsPart
+      title={person.you ? `${name} (you)` : name}
+      blurb={[person.admin ? "Admin" : null, waysIn(person)]
+        .filter(Boolean)
+        .join(" · ")}
+      notice={notice}
+      back={{ label: "People and groups", onClick: onBack }}
+    >
+      {invite ? (
+        <div
+          className={`settings-notice person-invite${
+            invite.ran_out ? " settings-notice-warn" : ""
+          }`}
+        >
+          <span>
+            {invite.ran_out
+              ? `The invite link ran out before ${name} used it.`
+              : `${name} has not used the invite link yet. It runs out in ${timeLeft(invite.ends_at)}.`}
+          </span>
+          <button
+            type="button"
+            className="settings-mini"
+            onClick={() => ask("invite")}
+          >
+            Make a new link
+          </button>
+        </div>
+      ) : null}
+      <SettingsLine
+        title="Sign-in name"
+        control={
+          <button
+            type="button"
+            className="settings-mini"
+            onClick={() => ask("rename")}
+          >
+            Rename
+          </button>
+        }
+      >
+        What they type to sign in, and the name on their changes.
+      </SettingsLine>
+      {invite ? null : (
+        <SettingsLine
+          title="Admin"
+          control={
+            <button
+              type="button"
+              className="settings-toggle"
+              aria-label="Admin"
+              aria-pressed={person.admin}
+              disabled={isLastAdmin}
+              onClick={() => ask("admin")}
+            >
+              <span className="settings-toggle-track">
+                <span className="settings-toggle-knob" />
+              </span>
+              <span>{person.admin ? "On" : "Off"}</span>
+            </button>
+          }
+        >
+          {isLastAdmin
+            ? "You are the only admin, and a server always needs one. Make someone else an admin first."
+            : "Can open every Vault, manage people and change this server's settings."}
+        </SettingsLine>
+      )}
+      {person.you ? (
+        <SettingsLine title="Your sign-in" control={null}>
+          You change your own password, code and devices on your own page.
+        </SettingsLine>
+      ) : null}
+      {isLastAdmin ? null : (
+        <div className="settings-vault-actions person-actions">
+          <button
+            type="button"
+            className="settings-btn settings-btn-danger"
+            onClick={() => ask("remove")}
+          >
+            Remove {person.you ? "yourself" : name}
+          </button>
+        </div>
+      )}
+      {asking === "invite" ? (
+        <InviteAgain person={person} onCancel={close} onInvited={onInvited} />
+      ) : asking === "rename" ? (
+        <Rename person={person} onClose={close} />
+      ) : asking === "admin" ? (
+        <ChangeAdmin
+          person={person}
+          otherAdmins={otherAdmins.map((other) => other.sign_in_name)}
+          onClose={close}
+        />
+      ) : asking === "remove" ? (
+        <Remove person={person} onCancel={close} onRemoved={onBack} />
+      ) : null}
+    </SettingsPart>
+  );
+}
+
+function InviteAgain({
+  person,
+  onCancel,
+  onInvited,
+}: {
+  person: ListedPerson;
+  onCancel: () => void;
+  onInvited: (link: InviteLink) => void;
+}) {
+  const { page } = useOwnPage();
+  const { sign_in_name: name, invite } = person;
+  const make = async (): Promise<Refusal | null> => {
+    const made = await inviteAgain(person);
+    if ("url" in made) {
+      onInvited(made);
+      return null;
+    }
+    return made;
+  };
+  return (
+    <ProvedDialog
+      className="person-dialog"
+      title={`Make a new link for ${name}?`}
+      action="Make a new link"
+      isDanger={false}
+      page={page}
+      isProofAsked={false}
+      run={make}
+      done={null}
+      onDone={onCancel}
+      onCancel={onCancel}
+    >
+      <p>
+        {invite?.ran_out
+          ? "It works once, for 7 days."
+          : `The link you made for ${name} before stops working. The new one works once, for 7 days.`}
+      </p>
+    </ProvedDialog>
+  );
+}
+
+function Rename({
+  person,
+  onClose,
+}: {
+  person: ListedPerson;
+  onClose: () => void;
+}) {
+  // As it was when the question came up: it is another one once it is done.
+  const [{ sign_in_name: name, you, invite }] = useState(person);
+  return (
+    <NameDialog
+      title={`Rename ${name}`}
+      label="New sign-in name"
+      initial={name}
+      action="Rename"
+      onCancel={onClose}
+      run={async (wanted) => {
+        const refusal = await renamePerson(person, wanted);
+        if (!refusal) {
+          onClose();
+          say(wanted === name ? null : `${name} is now called ${wanted}.`);
+        }
+        return refusal;
+      }}
+    >
+      <p>
+        {invite?.ran_out
+          ? "They have not signed in yet, and their invite link ran out. Make a new one for them after this."
+          : invite
+            ? "They have not signed in yet. The invite link they have keeps working."
+            : `${you ? "You" : "They"} sign in with the new name from now on. Older changes keep the name ${name}, and nobody else can ever get it.`}
+      </p>
+    </NameDialog>
+  );
+}
+
+function ChangeAdmin({
+  person,
+  otherAdmins: othersNow,
+  onClose,
+}: {
+  person: ListedPerson;
+  otherAdmins: string[];
+  onClose: () => void;
+}) {
+  const { page } = useOwnPage();
+  // As it was when the question came up.
+  const [{ admin, sign_in_name: name, you }] = useState(person);
+  const [otherAdmins] = useState(othersNow);
+  const words = !admin
+    ? {
+        title: `Make ${name} an admin?`,
+        action: "Make admin",
+        done: `${name} is an admin now.`,
+        what: `${name} will be able to open every Vault, add and remove people, and change every setting of this server. An admin can also take the role away from you.`,
+      }
+    : you
+      ? {
+          title: "Stop being an admin?",
+          action: "Stop being an admin",
+          done: "You are no longer an admin.",
+          what: "You can no longer add, rename or remove people, or choose who is an admin.",
+        }
+      : {
+          title: `Take the admin role from ${name}?`,
+          action: "Take the role away",
+          done: `${name} is no longer an admin.`,
+          what: `${name} can no longer add, rename or remove people, or choose who is an admin.`,
+        };
+  return (
+    <ProvedDialog
+      className="person-dialog"
+      title={words.title}
+      action={words.action}
+      isDanger={false}
+      page={page}
+      run={(proof) => setAdmin(person, !admin, proof)}
+      done={words.done}
+      onDone={onClose}
+      onCancel={onClose}
+    >
+      <p>{words.what}</p>
+      {admin && you ? (
+        <p>
+          Only <ListOf names={otherAdmins} last="or" /> can make you an admin
+          again.
+        </p>
+      ) : null}
+    </ProvedDialog>
+  );
+}
+
+function Remove({
+  person,
+  onCancel,
+  onRemoved,
+}: {
+  person: ListedPerson;
+  onCancel: () => void;
+  onRemoved: () => void;
+}) {
+  const { page } = useOwnPage();
+  const { sign_in_name: name, you, invite, admin } = person;
+  return (
+    <ProvedDialog
+      className="person-dialog"
+      title={you ? "Remove yourself?" : `Remove ${name}?`}
+      action={you ? "Remove yourself" : `Remove ${name}`}
+      page={page}
+      isProofAsked={admin}
+      run={async (proof) => {
+        const refusal = await removePerson(person, proof);
+        // Gone meanwhile, which is what was asked for.
+        return refusal?.code === "person_not_found" ? null : refusal;
+      }}
+      done={`${name} was removed. No note was deleted.`}
+      onDone={onRemoved}
+      onCancel={onCancel}
+    >
+      <p>
+        {invite
+          ? "They have not signed in yet. Their invite link stops working."
+          : you
+            ? "You are signed out everywhere, here too."
+            : "They are signed out everywhere."}{" "}
+        No note is deleted.
+      </p>
+      {invite ? null : (
+        <p>The name {name} can't be given to anyone else later.</p>
+      )}
+    </ProvedDialog>
+  );
+}
