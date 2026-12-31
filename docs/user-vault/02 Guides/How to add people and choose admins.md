@@ -75,6 +75,10 @@ Everyone needs a code from their phone, unless you turn that off in **Settings**
 
 A guessed or reused password is then enough to get in as that person, so leave it on when Hatchdoor can be reached from the internet. [[The security model#The code from your phone]] has the details.
 
+## Let people sign in with an account they already have
+
+If you run a sign-in service such as Pocket ID or Authelia, people can use their account there in place of the password: [[How to connect a sign-in service]]. You still add each of them here first, and each connects their own account. A person's page then says so, as in *Signs in with a password, an authenticator code and Pocket ID (nora)*.
+
 ## Look after agent keys
 
 Everyone makes keys for their own agents ([[Connect your agent]]). **Settings** → **Agent access (MCP)** lists all of them, sorted by person, and so does **Agent keys** on each person's page. **Cancel** stops a key at once. You see what a key may do, never the key itself.
@@ -87,7 +91,7 @@ Two switches on **Agent access (MCP)** count for every key on the server, and bo
 
 ## Remove someone
 
-Select **Remove** at the bottom of the person's page. They are signed out everywhere at their next request, their agent keys stop at once, and their password and codes are gone. No note is deleted. Everything shared with them ends, they leave every group, and [[How to share a Vault#When someone is removed|the Vaults they owned]] go to the care of the admins. Hatchdoor lists those Vaults before you confirm. Their home folder stays on disk. Their name stays on file, so nobody else gets it, nor the folder.
+Select **Remove** at the bottom of the person's page. They are signed out everywhere at their next request, their agent keys stop at once, and their password, their codes and the account they connected at [[How to connect a sign-in service|a sign-in service]] are gone. It does not work the other way around: somebody removed at that service is still a person here. No note is deleted. Everything shared with them ends, they leave every group, and [[How to share a Vault#When someone is removed|the Vaults they owned]] go to the care of the admins. Hatchdoor lists those Vaults before you confirm. Their home folder stays on disk. Their name stays on file, so nobody else gets it, nor the folder.
 
 If they never joined, their invite link stops working and the name is free again. Whoever gets it next gets the home folder of that name too. Removing an admin asks for the code from your phone.
 

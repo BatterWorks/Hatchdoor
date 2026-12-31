@@ -590,6 +590,9 @@ async fn every_web_route_needs_a_sign_in() {
         "/api/v1/setup",
         "/api/v1/setup/check",
         "/api/v1/sign-in",
+        "/api/v1/sign-in-service/code",
+        "/api/v1/sign-in-service/leave",
+        "/api/v1/sign-in-service/return",
         "/api/v1/sign-out",
         // Its own signature is the credential.
         "/api/v1/vaults/{vault_id}/transfers/{*path}",
@@ -1469,6 +1472,8 @@ mod other_peoples_vaults;
 mod own_page;
 mod own_vaults;
 mod security;
+mod sign_in_service;
+pub(super) mod stand_in_service;
 mod vault_access;
 mod who_did_what;
 mod wrong_guesses;

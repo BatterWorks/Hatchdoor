@@ -4,6 +4,7 @@
 import { vi } from "vitest";
 
 import type {
+  ConnectedService,
   SecurityReport,
   SeenArrival,
 } from "../features/security/security";
@@ -83,6 +84,9 @@ export function fakeSecurity({
       guessing_from: 30,
       without_a_code: [],
       agent_keys: 0,
+      service: null,
+      an_admin_has_a_password: true,
+      shipped_strong_words: ["phr", "phrh", "mfa"],
       arrival: AT_HOME,
       ...over,
       wrong_tries: { ...NO_TRIES, ...wrong_tries },
@@ -96,6 +100,8 @@ export function fakeSecurity({
     slowedFor: null as number | null,
     /** What the next save is refused with. */
     refusal: null as string | null,
+    /** What the next service is refused with, by field. */
+    serviceRefusal: null as { field: string; error: string } | null,
     isAway: false,
     provedUntil: null as string | null,
     /** The changes sent, as `[route, body]`. */
@@ -151,7 +157,25 @@ export function fakeSecurity({
       server.report = { ...server.report, arrival };
       return json({ settings: settings() });
     }
-    return lacksProof(body.proof) ?? new Response(null, { status: 204 });
+    const refused = lacksProof(body.proof);
+    if (refused || route !== "/api/v1/security/sign-in-service") {
+      return refused ?? new Response(null, { status: 204 });
+    }
+    if (server.serviceRefusal) {
+      return json({ code: "unusable", ...server.serviceRefusal }, 422);
+    }
+    const { name, address, client_id, strong_words } =
+      body as unknown as ConnectedService;
+    const service: ConnectedService = {
+      name: name || "id.example.org",
+      address,
+      client_id,
+      strong_words,
+      set_on_server: false,
+      people: 0,
+    };
+    server.report = { ...server.report, service };
+    return new Response(null, { status: 204 });
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     if (server.isAway) {
@@ -178,6 +202,8 @@ export function fakeSecurity({
           password: { changed_at: "2026-11-03T10:00:00Z" },
           authenticator: { added_at: "2026-11-03T10:00:00Z" },
           code_needed: true,
+          tie: null,
+          sign_in_service: server.report.service?.name ?? null,
           proved_until: server.provedUntil,
           sign_ins: [],
           agent_keys: [],

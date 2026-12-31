@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
+import { UiButton } from "../../components/ui";
 import type { HeldEdit } from "../../lib/reloadGuard";
 import { CONTEXTUAL_HELP } from "../help";
 import {
@@ -14,6 +15,7 @@ import {
 } from "./AccessBox";
 import { AddAuthenticator } from "./AddAuthenticator";
 import { isWholeCode, NOT_A_CODE } from "./digits";
+import { leaveToSignIn, noteTripFailure, tripFailure } from "./serviceTrip";
 import {
   readSession,
   signIn,
@@ -39,6 +41,7 @@ export function SignedOutPage({
   onSomeoneElse: () => void;
 }) {
   const [state, setState] = useState<Session["state"] | null>(null);
+  const [service, setService] = useState<string | null>(null);
   const signedIn = useRef(onSignedIn);
   useEffect(() => {
     signedIn.current = onSignedIn;
@@ -56,6 +59,7 @@ export function SignedOutPage({
         // Without an answer the form is the best guess, and says itself
         // when the server is away.
         setState(session?.state ?? "signed_out");
+        setService(session?.sign_in_service ?? null);
         if (session?.state === "signed_in") {
           signedIn.current(session.person);
         }
@@ -80,6 +84,7 @@ export function SignedOutPage({
     default:
       return (
         <SignInPage
+          service={service}
           kept={kept}
           onSignedIn={onSignedIn}
           onSomeoneElse={onSomeoneElse}
@@ -94,10 +99,13 @@ type Step =
   | { at: "phone"; authenticator: NewAuthenticator };
 
 function SignInPage({
+  service,
   kept,
   onSignedIn,
   onSomeoneElse,
 }: {
+  /** The outside sign-in service of this server, by name. */
+  service: string | null;
   kept: KeptEdit | null;
   onSignedIn: (person: Person) => void;
   onSomeoneElse: () => void;
@@ -107,7 +115,9 @@ function SignInPage({
   const [password, setPassword] = useState("");
   const [digits, setDigits] = useState("");
   const [keep, setKeep] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // The outside service can have sent the reader back without signing them in.
+  const [error, setError] = useState(() => tripFailure()?.message ?? null);
+  useEffect(() => () => noteTripFailure(null), []);
   const [busy, setBusy] = useState(false);
   const slowed = useSlowed();
   const [helpOpen, setHelpOpen] = useState(false);
@@ -190,6 +200,14 @@ function SignInPage({
       return;
     }
     void send();
+  };
+
+  const goToService = async () => {
+    setError(null);
+    setBusy(true);
+    const refused = await leaveToSignIn({ keep });
+    setBusy(false);
+    setError(refused?.message ?? null);
   };
 
   const takeDigits = (typed: string) => {
@@ -315,6 +333,18 @@ function SignInPage({
           Sign in
         </SubmitButton>
       </form>
+      {service ? (
+        <>
+          <p className="access-or">or</p>
+          <UiButton
+            className="access-submit"
+            disabled={busy}
+            onClick={() => void goToService()}
+          >
+            Sign in with {service}
+          </UiButton>
+        </>
+      ) : null}
       {help}
     </AccessPage>
   );

@@ -8,6 +8,8 @@ pub struct Actor {
     person: PersonRef,
     /// The fingerprint of the sign-in the request came with.
     sign_in: String,
+    /// How that sign-in was made, for the activity record.
+    way_in: &'static str,
 }
 
 /// The person behind an actor, as the web app shows them.
@@ -19,8 +21,20 @@ pub struct PersonRef {
 }
 
 impl Actor {
-    pub(super) fn person_signed_in(person: PersonRef, sign_in: String) -> Self {
-        Self { person, sign_in }
+    pub(super) fn person_signed_in(
+        person: PersonRef,
+        sign_in: String,
+        way_in: &'static str,
+    ) -> Self {
+        Self {
+            person,
+            sign_in,
+            way_in,
+        }
+    }
+
+    pub(super) fn way_in(&self) -> &'static str {
+        self.way_in
     }
 
     pub(super) fn sign_in(&self) -> &str {

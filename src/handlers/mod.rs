@@ -14,6 +14,7 @@ mod people_page;
 mod removed_vaults;
 mod security;
 mod settings;
+mod sign_in_service;
 pub(crate) mod spa;
 mod transfer;
 pub(crate) mod vault_collection_reads;
@@ -61,6 +62,10 @@ pub use security::{
     saw_security_handler, security_handler, security_news_handler, sign_everyone_out_handler,
 };
 pub use settings::{get_settings_handler, patch_settings_handler};
+pub use sign_in_service::{
+    CALLBACK_PATH, code_after_service_handler, connect_service_handler, leave_to_sign_in_handler,
+    leave_to_tie_handler, return_handler, untie_handler,
+};
 #[cfg(test)]
 pub(crate) use spa::serve_test_index;
 pub use spa::{spa_index_handler, spa_not_found_handler, spa_note_handler};

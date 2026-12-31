@@ -62,11 +62,27 @@ Off by default. With none of these set, Hatchdoor downloads and runs its own sea
 
 A key or a prefix set without the address is ignored, with one warning at startup. Changing the address, the name or either prefix, or going back to a built-in model by removing them, rebuilds every Vault's index at the next start. So does a server that starts answering with vectors of another size: each start asks it for up to 5 seconds. While the server cannot be reached, browsing and exact-word search keep working and search by meaning says it is unavailable; [[How to troubleshoot common problems]] covers that.
 
+## The outside sign-in service
+
+Off by default. An admin connects a service such as Pocket ID, Authelia, Keycloak or authentik in **Settings** → **Security**, or you name it here. [[How to connect a sign-in service]] walks through both. A service named here always wins: **Settings** then shows it, without the secret, and cannot change it. It counts from the next start.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HATCHDOOR_SIGN_IN_SERVICE_URL` | unset | The address of the service, which starts with `https://`. It is the *issuer* of OpenID Connect: Hatchdoor reads the rest from `<address>/.well-known/openid-configuration`. |
+| `HATCHDOOR_SIGN_IN_SERVICE_CLIENT_ID` | unset | The client ID the service gave Hatchdoor. |
+| `HATCHDOOR_SIGN_IN_SERVICE_CLIENT_SECRET` | unset | The client secret that goes with it. Never shown in **Settings**, logged or written to the state folder. |
+| `HATCHDOOR_SIGN_IN_SERVICE_NAME` | the host name in the address | The name on the button, as in "Sign in with Pocket ID". |
+| `HATCHDOOR_SIGN_IN_SERVICE_STRONG_WORDS` | empty | Words, separated by commas, that say somebody signed in with a passkey or a second step. They are added to `phr`, `phrh` and `mfa`. See [[How to connect a sign-in service#When Hatchdoor still asks for a code]]. |
+
+The first three go together: Hatchdoor does not start with only one or two of them, nor with a name or words and no service. The log names the variable that is wrong. No agent can change any of these.
+
+A start with other values than the start before writes a line in the [[The security model#What is on disk|activity record]] and marks the Settings button for every admin. Remove the lines to disconnect the service. That, and another address, signs out everyone who came in through it, because another address is another service. The accounts people connected then wait until the old address is back.
+
 ## HTTPS certificates
 
-Hatchdoor uses the system's trusted certificate authorities for the external search model, update checks and usage reports. In Docker and Podman the system is the container. Adding a certificate to the host alone won't change what Hatchdoor trusts.
+Hatchdoor uses the system's trusted certificate authorities for the external search model, an outside sign-in service, update checks and usage reports. In Docker and Podman the system is the container. Adding a certificate to the host alone won't change what Hatchdoor trusts.
 
-If your model server or HTTPS proxy uses a private certificate authority, put its public CA certificate and the public roots you still need in one PEM file. Leave private keys out. On Linux, add these entries to the Hatchdoor service in your Compose file, keeping any existing mounts and settings.
+If your model server, sign-in service or HTTPS proxy uses a private certificate authority, put its public CA certificate and the public roots you still need in one PEM file. Leave private keys out. On Linux, add these entries to the Hatchdoor service in your Compose file, keeping any existing mounts and settings.
 
 ```yaml
 volumes:
@@ -75,7 +91,7 @@ environment:
   SSL_CERT_FILE: /etc/hatchdoor/roots.pem
 ```
 
-Make sure the container user can read the file. Recreate the container to apply the change. The bundle affects all three connections, including any update checks and usage reports you enable. The server certificate must still match the name in the address.
+Make sure the container user can read the file. Recreate the container to apply the change. The bundle affects all of these connections, including any update checks and usage reports you enable. The server certificate must still match the name in the address.
 
 ## Live settings
 

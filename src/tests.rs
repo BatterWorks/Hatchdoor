@@ -44,6 +44,7 @@ fn serve_https(ip: &str) -> (String, Vec<u8>) {
     let tls = tls.build();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("https://{}", listener.local_addr().unwrap());
+    let its_url = url.clone();
     // The child exits as soon as its clients finish, taking the listener with it.
     std::thread::spawn(move || {
         for socket in listener.incoming() {
@@ -65,7 +66,11 @@ fn serve_https(ip: &str) -> (String, Vec<u8>) {
                 }
             }
             reader.read_exact(&mut vec![0; size]).unwrap();
-            let body = r#"{"tag_name":"v1.0.0","data":[{"embedding":[1,0]}]}"#;
+            let body = format!(
+                r#"{{"tag_name":"v1.0.0","data":[{{"embedding":[1,0]}}],"issuer":"{its_url}",
+                "authorization_endpoint":"{its_url}/a","token_endpoint":"{its_url}/t",
+                "jwks_uri":"{its_url}/k"}}"#
+            );
             write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
         }
     });
@@ -113,7 +118,8 @@ fn outbound_https_trust() {
         user_agent: "test",
         body: "{}".into(),
     });
-    let results = [probe, batch, update, report];
+    let service = crate::people::reach_a_sign_in_service(url);
+    let results = [probe, batch, update, report, service];
 
     for result in results {
         if case == "trusted" {

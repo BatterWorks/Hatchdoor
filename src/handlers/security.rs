@@ -27,6 +27,10 @@ struct SecurityResponse {
     arrival: SeenArrival,
     /// The settings the page is about, as `GET /api/settings` gives them.
     settings: Vec<SettingResponse>,
+    /// `HATCHDOOR_PUBLIC_URL`, for the addresses an outside sign-in service has
+    /// to be given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    public_url: Option<String>,
 }
 
 /// `GET /api/v1/security`
@@ -42,6 +46,7 @@ pub async fn security_handler(
                 report,
                 arrival: SeenArrival::of(&extensions, &headers),
                 settings: for_the_security_page(&state.runtime_snapshot()),
+                public_url: super::spa::public_url(&state),
             };
             no_store(Json(page).into_response())
         }

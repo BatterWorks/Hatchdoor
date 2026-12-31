@@ -80,6 +80,8 @@ import {
   HttpsNeededPage,
   InviteRoute,
   ResetRoute,
+  SERVICE_PATHS,
+  ServiceReturnRoute,
   SetupRoute,
   SinceLastVisit,
   SignedOutPage,
@@ -1666,9 +1668,15 @@ export function App() {
     noteSignedIn();
     setSession((current) => current + 1);
   };
-  // The addresses a one-time link opens, which nobody is signed in for.
+  // The addresses a one-time link opens, which nobody is signed in for, and the
+  // one the outside sign-in service sends a browser back to.
   const { pathname } = useLocation();
-  const onLink = ["/setup", "/invite", "/reset"].includes(pathname);
+  const onLink = [
+    "/setup",
+    "/invite",
+    "/reset",
+    SERVICE_PATHS.callback,
+  ].includes(pathname);
   useEffect(() => {
     // The link is done with before the page loads again.
     if (isSomeoneElses && !onLink) {
@@ -1708,7 +1716,17 @@ export function App() {
         <InviteRoute demo={app} onSignedIn={enter} onLeave={leave} />
       ) : pathname === "/reset" ? (
         <ResetRoute demo={app} onSignedIn={enter} onLeave={leave} />
-      ) : null}
+      ) : (
+        <ServiceReturnRoute
+          onSignedIn={(to) => {
+            startOver();
+            void navigate(to, { replace: true });
+          }}
+          onLeave={(to, said) =>
+            void navigate(to, { replace: true, state: { left: said } })
+          }
+        />
+      )}
     </HelpProvider>
   );
 }

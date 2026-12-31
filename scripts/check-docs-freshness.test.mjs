@@ -615,6 +615,33 @@ test("a change to who can open a Vault names the guide on sharing", async () => 
   }
 });
 
+test("a change to the outside sign-in service names its guide", async () => {
+  const guides = [
+    "docs/user-vault/02 Guides/How to connect a sign-in service.md",
+    // The rest of the Security page's own reading list.
+    "docs/user-vault/02 Guides/How to add people and choose admins.md",
+    "docs/user-vault/02 Guides/How to get back in when you are locked out.md",
+  ];
+  for (const file of [
+    "src/people/tie.rs",
+    "src/handlers/sign_in_service.rs",
+    "frontend/src/features/security/SignInService.tsx",
+    "frontend/src/features/signing-in/OwnService.tsx",
+  ]) {
+    const root = await fixture();
+    git(root, ["switch", "--quiet", "development"]);
+    for (const guide of guides) await write(root, guide);
+    await commit(root, "guides");
+    git(root, ["switch", "--quiet", "-c", "service"]);
+    await write(root, file, "// a new word\n");
+    await commit(root, "service");
+
+    const result = run(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /How to connect a sign-in service\.md/);
+  }
+});
+
 test("a change to home folders names where data lives and the pages that set them up", async () => {
   const pages = [
     "01 Get started/Install Hatchdoor with Docker Compose.md",

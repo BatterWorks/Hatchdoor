@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 
 use crate::api_types::ErrorResponse;
 use crate::arrival::Arrival;
-use crate::people::{Actor, Agent, NewSignIn, PeopleAccess, Refused, VaultAccess};
+use crate::people::{Actor, Agent, NewSignIn, PeopleAccess, Refused, TRIP_LASTS, VaultAccess};
 
 #[cfg(test)]
 thread_local! {
@@ -236,6 +236,35 @@ pub(crate) fn device_cookie(
     )
 }
 
+/// The start of the name of the cookie a browser carries to the outside sign-in
+/// service and back, and until a code that is still missing.
+const TRIP_COOKIE: &str = "hatchdoor_trip";
+
+/// What a browser kept of its trip to the outside sign-in service.
+pub(crate) fn presented_trip(
+    people: &PeopleAccess,
+    https: bool,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let name = cookie_name(people, TRIP_COOKIE, https)?;
+    cookies_named(&name, headers)
+        .first()
+        .map(|it| it.to_string())
+}
+
+/// The `Set-Cookie` with that, or the one that takes it away. The browser comes
+/// back from another site, so the cookie has to be one that comes along then.
+pub(crate) fn trip_cookie(
+    people: &PeopleAccess,
+    https: bool,
+    value: Option<&str>,
+) -> Option<HeaderValue> {
+    let lasts = value.map_or(0, |_| TRIP_LASTS.as_secs());
+    let name = cookie_name(people, TRIP_COOKIE, https)?;
+    let lasts = format!("; Max-Age={lasts}");
+    set_cookie(&name, https, value.unwrap_or_default(), &lasts)
+}
+
 /// Leave the [`Actor`] and the Vaults they reach among the request's
 /// extensions, where the handler finds them.
 fn admit(people: &PeopleAccess, actor: Actor, request: &mut Request) {
@@ -289,14 +318,18 @@ pub(crate) async fn require_sign_in(
 }
 
 /// Rewrite every credential in a query string to `REDACTED`: a transfer
-/// link's `signature` (ADR-27), and the `access_token` of an address kept
-/// from 2.x. The request trace span logs the full URI (at debug level), so
-/// neither may reach the span. Other query parameters are preserved.
+/// link's `signature` (ADR-27), the `access_token` of an address kept from
+/// 2.x, and what the outside sign-in service sends a browser back with. The
+/// request trace span logs the full URI (at debug level), so none of them may
+/// reach the span. Other query parameters are preserved.
 pub fn redact_query_token(query: &str) -> String {
     query
         .split('&')
         .map(|pair| match pair.split_once('=') {
-            Some((key @ ("access_token" | crate::transfer_link::SIGNATURE_PARAM), _)) => {
+            Some((
+                key @ ("access_token" | "code" | "state" | crate::transfer_link::SIGNATURE_PARAM),
+                _,
+            )) => {
                 format!("{key}=REDACTED")
             }
             _ => pair.to_string(),
@@ -704,6 +737,14 @@ mod tests {
         assert_eq!(
             redact_query_token("expires=1&replace=false&nonce=n&signature=s3cr3t"),
             "expires=1&replace=false&nonce=n&signature=REDACTED"
+        );
+    }
+
+    #[test]
+    fn redact_query_token_hides_what_the_sign_in_service_sends_along() {
+        assert_eq!(
+            redact_query_token("code=one-time&state=s3cr3t&iss=https%3A%2F%2Fid.example.org"),
+            "code=REDACTED&state=REDACTED&iss=https%3A%2F%2Fid.example.org"
         );
     }
 }

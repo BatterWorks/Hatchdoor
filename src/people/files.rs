@@ -17,6 +17,8 @@ use super::getting_back_in::AdminLink;
 use super::groups::GroupOnFile;
 use super::invite::Invite;
 use super::rules::SignInRules;
+use super::sign_in_service::SignInService;
+use super::tie::{Through, Tie};
 use super::vault_access::VaultOnFile;
 
 pub const PEOPLE_FILE: &str = "people.json";
@@ -27,6 +29,10 @@ pub const VAULT_ACCESS_FILE: &str = "vault-access.json";
 /// Apart from the people, because the moment of a key's last use is saved in it
 /// up to once a minute.
 pub const AGENT_KEYS_FILE: &str = "agent-keys.json";
+
+/// The outside sign-in service an admin connected, with its secret (ADR-61
+/// decision 3). There is none while nobody connected one here.
+pub const SERVICE_FILE: &str = "sign-in-service.json";
 
 /// The on-disk shape this build writes and understands.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -108,6 +114,9 @@ pub struct Notice {
     /// The agent key it is about, as it was then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<NoticedKey>,
+    /// The outside sign-in service it is about, by its name of then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     #[serde(flatten)]
     pub from: CameFrom,
 }
@@ -132,6 +141,9 @@ pub enum NoticeOf {
     KeyMade,
     KeyChanged,
     KeyCancelled,
+    /// An account at the outside sign-in service lets them in from then on.
+    TieMade,
+    TieRemoved,
 }
 
 /// Where a request came from and how it described itself.
@@ -179,10 +191,10 @@ impl Person {
     }
 
     pub fn password_fingerprint(&self) -> Option<&str> {
-        self.ways_in
-            .iter()
-            .map(|WayIn::Password { fingerprint, .. }| fingerprint.as_str())
-            .next()
+        self.ways_in.iter().find_map(|way| match way {
+            WayIn::Password { fingerprint, .. } => Some(fingerprint.as_str()),
+            WayIn::Tie(_) => None,
+        })
     }
 }
 
@@ -197,6 +209,8 @@ pub enum WayIn {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         changed_at: Option<String>,
     },
+    /// Their account at the outside sign-in service. One at most.
+    Tie(Tie),
 }
 
 /// One signed-in browser or script.
@@ -210,6 +224,9 @@ pub struct SignIn {
     pub made_at: String,
     pub last_used_at: String,
     pub way_in: String,
+    /// The outside sign-in service it was made through, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<Through>,
     /// Whether the second step was given too. It was not by someone an admin
     /// excused from it. One from before there was one says nothing, which
     /// counts as no.
@@ -245,6 +262,9 @@ pub struct Records {
     /// Not in these files: the settings have them, and
     /// [`PeopleAccess::follow_settings`](super::PeopleAccess) puts them here.
     pub rules: SignInRules,
+    /// The service that is connected. From its own file, or from the
+    /// environment, which wins.
+    pub service: Option<SignInService>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -275,12 +295,18 @@ struct AgentKeysFile {
     keys: Vec<KeyOnFile>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct ServiceFile {
+    schema_version: u32,
+    service: SignInService,
+}
+
 /// What the state folder holds about people.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Loaded {
     /// Neither file exists.
     Missing,
-    Usable(Records),
+    Usable(Box<Records>),
     /// The sentence names the file and what is wrong with it.
     Damaged(String),
 }
@@ -298,22 +324,25 @@ pub fn load(state_dir: &Path) -> Loaded {
         Ok(file) => file.map(|file| file.keys).unwrap_or_default(),
         Err(damage) => return Loaded::Damaged(damage),
     };
+    let service = match read::<ServiceFile>(&state_dir.join(SERVICE_FILE)) {
+        Ok(file) => file.map(|file| file.service),
+        Err(damage) => return Loaded::Damaged(damage),
+    };
     match (people, sign_ins) {
         (Ok(None), Ok(None)) => Loaded::Missing,
-        (Ok(Some(people)), Ok(Some(sign_ins))) => Loaded::Usable(Records {
+        (Ok(Some(people)), Ok(Some(sign_ins))) => Loaded::Usable(Box::new(Records {
             people: people.people,
             groups: people.groups,
             sign_ins: sign_ins.sign_ins,
             vaults,
             keys,
             rules: SignInRules::default(),
-        }),
+            service,
+        })),
         (Err(damage), _) | (_, Err(damage)) => Loaded::Damaged(damage),
         // Nobody is on file, so there is no sign-in to miss: a first start that
         // was cut between its two writes.
-        (Ok(Some(people)), Ok(None)) if people.people.is_empty() => {
-            Loaded::Usable(Records::default())
-        }
+        (Ok(Some(people)), Ok(None)) if people.people.is_empty() => Loaded::Usable(Box::default()),
         (Ok(None), Ok(Some(_))) => Loaded::Damaged(missing(&state_dir.join(PEOPLE_FILE))),
         (Ok(Some(_)), Ok(None)) => Loaded::Damaged(missing(&state_dir.join(SIGN_INS_FILE))),
     }
@@ -408,6 +437,23 @@ pub fn write_keys(state_dir: &Path, keys: &[KeyOnFile]) -> Result<(), String> {
         },
         None,
     )
+}
+
+pub fn write_service(state_dir: &Path, service: Option<&SignInService>) -> Result<(), String> {
+    let path = state_dir.join(SERVICE_FILE);
+    let Some(service) = service else {
+        return match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("could not delete '{}': {error}", path.display()))
+            }
+            _ => Ok(()),
+        };
+    };
+    let file = ServiceFile {
+        schema_version: SCHEMA_VERSION,
+        service: service.clone(),
+    };
+    write_json(&path, &file, None)
 }
 
 /// `owned_like` is as in [`replace`].

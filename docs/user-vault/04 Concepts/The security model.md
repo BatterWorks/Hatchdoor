@@ -76,6 +76,22 @@ Setup ends with adding that key to your app. Somebody who has no code yet adds o
 
 A password has at least 8 characters, and at least 15 for a person who signs in with a password alone. Somebody whose password is shorter than that adds a code at their next sign-in, also while the rule above lets them off. Length is what makes one hard to guess, so Hatchdoor asks for no mix of letters, digits and signs, and never makes you change it after a while. It refuses the passwords people use most, from a list built into Hatchdoor. Any character counts, spaces too, long passwords are fine, and a password manager can fill the field in.
 
+### An outside sign-in service
+
+An admin can connect one service of their own, such as Pocket ID, where people sign in for several apps. It speaks OpenID Connect. [[How to connect a sign-in service]] is the guide, and this is what it can and cannot do to you.
+
+**It vouches for an account, and Hatchdoor decides what that opens.** A person connects their own account while they are signed in here, after a proof. The link is between that person and the number the service gave the account, at that service alone. Nothing is matched by name or email address, so nobody gets in by taking somebody's name there. An account that belongs to nobody here opens a page that says so, and no person is made. The service cannot make anybody an admin, put them in a group or add them.
+
+**Hatchdoor does the asking itself.** The browser goes to the service and comes back with a code that works once. The server trades it for a signed statement about the account, checks the signature, for whom it was made and when, and gives the browser the same cookie as after a password. The client secret and the statement never reach the browser. A trip has to end in the browser that began it, within ten minutes, so a link from somebody else cannot sign you in as them. One that connects an account counts only for the person who began it, also when somebody else signs in on that browser meanwhile.
+
+**A weak sign-in there still needs your code here.** Only a word that says a passkey or a second step was used takes the place of [[#The code from your phone|the code]].
+
+**What you accept with it:**
+
+- Whoever takes over the service can sign in as anyone who connected an account there, an admin included.
+- Somebody you remove at the service stays a person here, with their password, their open sign-ins and their agent keys. Remove them in Hatchdoor too.
+- Hatchdoor's server now contacts one more address: the service, when an admin connects it, when somebody connects their account and at each sign-in through it.
+
 ### What a sign-in is
 
 After a correct name, password and code the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log. A cookie from a sign-in over HTTPS is also marked `Secure`, so the browser never sends it over plain HTTP. On a plain home address that mark is not possible, so somebody who can listen on your home network can copy the cookie. HTTPS at home closes that too.
@@ -110,13 +126,14 @@ An IPv6 visitor counts by the first half of their address, because one connectio
 
 - **What was tried** has the wrong guesses of the last 30 days, the people whose names were tried, and the changes to who can get in. A name that nobody here has is counted and never shown, because people sometimes type their password in the name field. Thirty or more wrong tries at one person, today and yesterday together, count as somebody guessing. So do thirty at names nobody here has, which put no square on the Settings button.
 - **Signing in** has the rule about the code and the longest sign-in.
+- **No outside sign-in service**, or the name of the one that is connected, is where you [[How to connect a sign-in service|connect one]]. It says how many people use it, and warns when no admin has a password.
 - **How people reach this server** shows the address that Hatchdoor sees you at, the [[#Where a visitor comes from|trusted proxy]] and [[#HTTPS|"HTTPS only"]].
 
 **Sign everyone out**, on the first of those pages, ends every sign-in on the server except the one in front of you. For one person, use **Sign out everywhere** on their page under **People and groups**. An admin never sees which devices somebody else has. Neither one stops agents: cancel their keys for that.
 
-**A small square on the Settings button** means that something happened since you last opened the page: somebody keeps guessing at a name, there is a new admin or admin key, people were let off the code, or somebody's password or code was reset. The button then opens **Security**, and the square goes away for you. Other admins keep theirs until they look.
+**A small square on the Settings button** means that something happened since you last opened the page: somebody keeps guessing at a name, there is a new admin or admin key, people were let off the code, somebody's password or code was reset, or the sign-in service was connected or changed. The button then opens **Security**, and the square goes away for you. Other admins keep theirs until they look.
 
-Letting people off the code, asking for it again, naming a proxy and "HTTPS only" ask for the code from your phone. No agent can change anything on this page, not even with an admin key.
+Letting people off the code, asking for it again, naming a proxy, "HTTPS only" and connecting a sign-in service ask for the code from your phone. No agent can change anything on this page, not even with an admin key.
 
 ### Your own page
 
@@ -124,13 +141,13 @@ Letting people off the code, asking for it again, naming a proxy and "HTTPS only
 
 "At home" means that the request came from a [[#Where a visitor comes from|home address]], such as `192.168.1.20`. Behind a reverse proxy, every request arrives from the proxy. Until you name that proxy, the page says "through a proxy" and shows the proxy's address. From then on it shows the visitor's own.
 
-**A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. So do setting up a code, no longer using one, making an agent key and letting one do more. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in or to let an agent in. **Sign out** on the device in front of you asks for nothing, and neither does cancelling a key: stopping something is never held up.
+**A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. So do setting up a code, no longer using one, connecting an account at a sign-in service or removing it, making an agent key and letting one do more. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in or to let an agent in. **Sign out** on the device in front of you asks for nothing, and neither does cancelling a key: stopping something is never held up.
 
 **Without a code, your password is the proof.** Somebody [[#The code from your phone|whom the rule lets off]] types their password again where others type a code.
 
-**A change of password or phone signs your other devices out**, unless you untick that in the form. So does it when you stop using a code. You cannot remove your password: it is your only way in.
+**A change of password or phone signs your other devices out**, unless you untick that in the form. So does it when you stop using a code. You cannot remove your password. An account at a [[#An outside sign-in service|sign-in service]] can be removed as long as you have a password.
 
-**You hear about it afterwards.** When your password or your codes changed on another device, your code was switched off there, somebody used a reset link for you, an admin removed your code, a device signed in as you for the first time, or an agent key of yours was made, changed or cancelled on another device or by an admin, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else, changing your password and looking at your agent keys, because signing out stops no agent. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, or the fewer days an admin lets a sign-in last, any device answers for all.
+**You hear about it afterwards.** When your password or your codes changed on another device, your code was switched off there, somebody used a reset link for you, an admin removed your code, a device signed in as you for the first time, an account at a sign-in service was connected to your sign-in or removed from it, or an agent key of yours was made, changed or cancelled on another device or by an admin, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else, changing your password, removing an account that somebody connected, and looking at your agent keys, because signing out stops no agent. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, or the fewer days an admin lets a sign-in last, any device answers for all.
 
 To know a device again, Hatchdoor gives each browser a second cookie at its first sign-in. That cookie signs nobody in, no script can read it, and it stays for 400 days, also after signing out. A browser that clears its cookies counts as a new device.
 
@@ -138,11 +155,11 @@ To know a device again, Hatchdoor gives each browser a second cookie at its firs
 
 The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from. An invite link and a reset link leave a fingerprint in `people.json` too, and one the command on the server printed leaves it in `reset-links.json`, so nobody can read a working link back from the disk. `agent-keys.json` does the same with each agent key.
 
-Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
+Beside a [[#The three secrets|Git token]], three things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. So is the client secret of an outside sign-in service that an admin connected in Settings, in `sign-in-service.json`, because Hatchdoor shows it to the service at each sign-in. One from `.env` is written to no file. Only the user Hatchdoor runs as can open those files. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
 `vault-access.json` says who owns each Vault and which people and groups it is shared with, with no names in it, and which folders Hatchdoor cloned a repository into. `vaults-on-the-move.json` says where from and where to a Vault's folder is moving, and goes away once the old folder is gone. `removed-vaults.json` keeps what it takes to bring a removed Vault back, its Git token included, so only the user Hatchdoor runs as can open it, like `vaults.json`. The groups and who is in them are in `people.json`.
 
-If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
+If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is damaged or missing, or `sign-in-service.json` is damaged, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
 
 `activity.jsonl` in the same folder is the **activity record**. It gets one line for each of these, with the time, the person, the address and the browser:
 
@@ -150,6 +167,8 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 - somebody signs in;
 - somebody adds an authenticator app at a sign-in, or moves their codes to a new phone;
 - somebody changes their password, or stops using a code;
+- somebody connects their account at the outside sign-in service, or removes it, with the name of the service and a list of the devices that signed out;
+- an admin connects an outside sign-in service. When the environment names one, another one or none any more, the next start writes the line and names the server as the one who did it;
 - an admin adds a person, makes a new invite link, renames or removes someone, or decides who is an admin, with the name that person had then;
 - somebody joins with an invite link;
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
@@ -355,7 +374,7 @@ This token signs Hatchdoor in to the remote. It signs nobody in to Hatchdoor, an
 
 The manual is open too. Every instance serves this manual as plain Markdown at `/docs/<page>.md`, with an index at `/docs/index.md`, a word search at `/docs/search`, and an `llms.txt` list of pages, so an agent can read it with an ordinary web fetch. These addresses serve only the manual built into the running version. They never serve Vault content, Vault names or paths, settings or tokens, and you cannot turn them off. A page of the manual can be marked private: such a page answers only somebody who is signed in, and never shows up in `llms.txt`, the index or search for anyone else. This is how a page that names the running version stays off the open addresses.
 
-The page and the routes for signing in are open as well, since they are how you come to have a sign-in. They say whether this Hatchdoor is set up, and nothing else about it.
+The page and the routes for signing in are open as well, since they are how you come to have a sign-in. They say whether this Hatchdoor is set up, how many days a sign-in lasts and the name of the sign-in service on the button, and nothing else about it.
 
 ## An external search model
 

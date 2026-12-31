@@ -210,6 +210,76 @@ impl Refused {
                 "This Vault is not shared with them any more.".to_string(),
                 None,
             ),
+            Refused::NoService => (
+                "no_sign_in_service",
+                "No outside sign-in service is connected to this Hatchdoor. Sign in with your password.".to_string(),
+                None,
+            ),
+            Refused::ServiceSetOnServer => (
+                "set_on_the_server",
+                "The sign-in service comes from the server's settings file, which always wins. To change it, edit that file and restart Hatchdoor.".to_string(),
+                None,
+            ),
+            Refused::HasAService(name) => (
+                "sign_in_service_there",
+                format!("{name} is connected already."),
+                None,
+            ),
+            Refused::NothingThere(address) => (
+                "no_sign_in_service_there",
+                format!("Nothing answered at {address}. Check the address, and that this server can reach it."),
+                Some("address"),
+            ),
+            Refused::NoServiceThere(address) => (
+                "no_sign_in_service_there",
+                format!("Something answered at {address}, but not as a sign-in service. Check the address. The server's log says more."),
+                Some("address"),
+            ),
+            Refused::ServiceIsElsewhere(other) => (
+                "sign_in_service_elsewhere",
+                format!("The service there says that its address is {other}. Type that one."),
+                Some("address"),
+            ),
+            Refused::ServiceDown(name) => (
+                "sign_in_service_down",
+                format!("Hatchdoor can't reach {name} right now. If you have a password, you can use it here."),
+                None,
+            ),
+            Refused::ServiceNotTrusted(name) => (
+                "sign_in_service_answer",
+                format!("{name} gave an answer Hatchdoor can't use. Ask an admin to look at the server's log. If you have a password, you can use it here."),
+                None,
+            ),
+            Refused::ServiceRefusesAddress(name) => (
+                "sign_in_service_refuses_address",
+                format!("{name} doesn't accept sign-ins from this Hatchdoor's address yet. An admin has to allow it at {name}. If you have a password, you can use it here."),
+                None,
+            ),
+            Refused::ServiceRefused(name) => (
+                "sign_in_service_refused",
+                format!("{name} didn't sign you in. Try again. If you have a password, you can use it here."),
+                None,
+            ),
+            Refused::DeadTrip => (
+                "sign_in_trip_ended",
+                "That took too long, or it began in another window. Try again.".to_string(),
+                None,
+            ),
+            Refused::AccountTaken(name) => (
+                "account_taken",
+                format!("That {name} account already belongs to someone here. Sign in there with your own account."),
+                None,
+            ),
+            Refused::TiedAlready(name) => (
+                "tied_already",
+                format!("You connected an account at {name} already. Remove that one first."),
+                None,
+            ),
+            Refused::NoTie => (
+                "no_tie",
+                "Your account there is removed already.".to_string(),
+                None,
+            ),
             Refused::TooManyTries(_) => (
                 "too_many_tries",
                 "Too many wrong tries. Wait a moment, then try again. Nobody gets locked out.".to_string(),

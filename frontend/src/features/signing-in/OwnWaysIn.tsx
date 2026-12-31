@@ -25,6 +25,7 @@ import {
   tooShort,
   WITH_A_CODE,
 } from "./passwordRules";
+import { OwnServiceLines } from "./OwnService";
 import { ProofDialog, ProofField } from "./Proof";
 import type { NewAuthenticator } from "./signInApi";
 import { useProof } from "./useProof";
@@ -35,12 +36,16 @@ export function OwnWaysIn({
   onChangePassword,
   onNewPhone,
   onNoCode,
+  onTie,
+  onUntie,
 }: {
   page: OwnPage;
   onChangePassword: () => void;
   onNewPhone: () => void;
   /** Someone an admin excused from a code stops using theirs. */
   onNoCode: () => void;
+  onTie: () => void;
+  onUntie: () => void;
 }) {
   const changed = page.password?.changed_at;
   const added = page.authenticator?.added_at;
@@ -59,8 +64,10 @@ export function OwnWaysIn({
           </button>
         }
       >
-        {changed ? `Changed on ${onDay(changed)}. ` : ""}It is your only way in,
-        so it can't be removed.
+        {changed ? `Changed on ${onDay(changed)}. ` : ""}
+        {page.tie && !page.tie.waiting
+          ? ""
+          : "It is your only way in, so it can't be removed."}
       </SettingsLine>
       <SettingsLine
         title="Code from your phone"
@@ -91,6 +98,7 @@ export function OwnWaysIn({
             ? "None yet. You set one up the next time you sign in."
             : `An admin decided you don't need one. With a code, a password of ${WITH_A_CODE} characters is enough.`}
       </SettingsLine>
+      <OwnServiceLines page={page} onTie={onTie} onUntie={onUntie} />
     </>
   );
 }

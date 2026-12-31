@@ -41,7 +41,7 @@ impl Doer {
     /// what they do it to.
     pub(super) fn entry(&self, action: Action, from: &CameFrom, now: SystemTime) -> Entry {
         let (actor, way_in) = match self {
-            Self::Person(actor) => (EntryActor::Person(actor.person().into()), PASSWORD),
+            Self::Person(actor) => (EntryActor::Person(actor.person().into()), actor.way_in()),
             Self::Agent { agent, .. } => {
                 let actor = EntryActor::Agent {
                     person: agent.person().into(),

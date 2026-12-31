@@ -358,6 +358,20 @@ describe("getting someone back in", () => {
     expect(screen.queryByText("Ways in")).toBeNull();
   });
 
+  it("says who signs in through the outside service (#1047)", async () => {
+    const tie = { service: "Pocket ID", account: "tom", waiting: false };
+    fakePeople([
+      { ...NORA, tie: { ...tie, waiting: true } },
+      { ...TOMAS, tie },
+    ]);
+    show();
+    await screen.findByText("tomas");
+    expect(lineOf("tomas")).toHaveTextContent(
+      "Signs in with a password, an authenticator code and Pocket ID (tom)",
+    );
+    expect(lineOf("nora (you)")).not.toHaveTextContent("Pocket ID");
+  });
+
   it("says in the list that a link waits, and lets the reader end their own", async () => {
     const reset_link = {
       ends_at: "2026-12-31T07:00:00Z",

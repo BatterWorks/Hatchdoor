@@ -22,7 +22,7 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | --- | --- |
 | `/health`, `/ready`, `/api/startup-status` | None, always |
 | `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs a sign-in |
-| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
+| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-in-service/*`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
 | `/api/v1/me*` | A sign-in, see [[#Your own sign-in]] and [[#Agent keys]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/v1/people*` | A sign-in, and for every change an admin's, see [[#People]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/model/*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
@@ -70,7 +70,7 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. `sign_in_days` is how long a sign-in lasts here at most. The routes below that answer like this one leave it out. |
+| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. `sign_in_days` is how long a sign-in lasts here at most. `sign_in_service` is the name of the outside sign-in service, only for a caller who is signed out and only when one is connected. The routes below that answer like this one leave both out. |
 | POST | `/api/v1/setup/check` | Whether a setup link still works, without using it up. Body: `{"code"}`, the part of the link after `#`. `204`, or `410 setup_link_dead`. |
 | POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. |
 | POST | `/api/v1/invite/check` | Whom an invite link is for, without using it up. Body: `{"code"}`, the part of the link after `#`. `{"sign_in_name", "invited_by", "code_optional"}`, or `410 invite_link_dead`. `code_optional` is `true` for a person who may do without a code from their phone. |
@@ -79,7 +79,17 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 | POST | `/api/v1/reset/prove` | Give the code of the person's authenticator app, when `authenticator_code_needed` is `true`. Body: `{"code", "authenticator_code"}`. `{"proof"}`, which goes with the new password within 15 minutes. |
 | POST | `/api/v1/reset` | Choose a new password with a reset link, and be signed in here and nowhere else. Body: `{"code", "sign_in_name"?, "password", "proof"?, "authenticator_key"?, "authenticator_code"?, "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. A link that needs a code takes the `proof` of the route above. Any other takes a key and its code, and without them finishes nothing and answers `401 authenticator_setup_needed`. `sign_in_name`, `code_optional` and `with_a_code` work as for an invite. |
 | POST | `/api/v1/sign-in` | Sign in. Body: `{"sign_in_name", "password", "authenticator_code"?, "authenticator_key"?, "keep_signed_in"?}`. A person who has a code sends it. One who has none yet sends a key and its code. One who may do without a code, and whose password has at least 15 characters, sends neither. Sets the cookie and answers like `/api/v1/session`. |
+| POST | `/api/v1/sign-in-service/leave` | Begin a sign-in through the [[How to connect a sign-in service\|outside sign-in service]]. Body: `{"keep_signed_in"?, "another_account"?}`. `{"address"}`, where to send the browser. Sets a cookie that lasts ten minutes and has to come back with the next route. |
+| POST | `/api/v1/sign-in-service/return` | End the trip, with what the service put behind `/auth/callback`. Body: `{"code"?, "state"?, "error"?, "error_description"?}`. The answers are below. |
+| POST | `/api/v1/sign-in-service/code` | Give the code from the phone after `code_needed`. Body: `{"authenticator_code", "authenticator_key"?, "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. |
 | POST | `/api/v1/sign-out` | End this sign-in, on the server too. `204`, also for a caller who was not signed in. |
+
+`POST /api/v1/sign-in-service/return` answers with one of four:
+
+- `{"state": "signed_in", "person"}`, with the cookie of a sign-in.
+- `{"state": "code_needed", "service", "sign_in_name", "words", "authenticator"?}`: the service used no strong word, so the person gives a code to the next route, within ten minutes. `words` are the ones it used. `authenticator` is there for a person who has no code yet, as in `authenticator_setup_needed` below.
+- `{"state": "stranger", "service", "account"?}`: the account belongs to nobody here. Nothing was made.
+- `{"state": "tied", "service"}`: the trip began at `/api/v1/me/sign-in-service/leave`, and the account is the person's own now.
 
 `authenticator_code` is the six digits an authenticator app shows: a time-based code (TOTP, RFC 6238) with SHA-1, six digits and steps of 30 seconds. Hatchdoor takes the code of the current step and of the one before and after it, and each code once. `authenticator_key` is the key that app holds, 32 letters and digits in base32 (`A` to `Z` and `2` to `7`). A script can make one itself, or use the one a refusal brings. It is kept once a code made with it was right, and only for a person who has none.
 
@@ -105,6 +115,12 @@ A refusal is `{"code", "error", "field"?}`, with a sentence for people in `error
 | `403` | `reset_proof_needed` | The reset link takes no password without a `proof` from `/api/v1/reset/prove`, and none was sent, it is older than 15 minutes, or the person's codes come from another app since. |
 | `410` | `reset_link_dead` | The reset link was used, is older than 24 hours, or was replaced or cancelled. One answer for all of them. |
 | `422` | `unusable` | The chosen name, password or key will not do. `field` is `sign_in_name`, `password` or `authenticator_key`, and `error` says why. A password has at least 8 characters, or 15 for a person without a code, and is not one of the most common ones. |
+| `409` | `no_sign_in_service` | No outside sign-in service is connected. |
+| `410` | `sign_in_trip_ended` | The trip to the service took longer than ten minutes, began in another browser or with another sign-in, or ended already. |
+| `403` | `sign_in_service_refuses_address` | The service does not send people back to the address this caller uses. |
+| `403` | `sign_in_service_refused` | The service did not sign the person in, because they turned back for instance. |
+| `503` | `sign_in_service_down` | The service did not answer. |
+| `503` | `sign_in_service_answer` | The service answered with something that cannot be checked or trusted. The log says what. |
 | `503` | `people_files_damaged` | The files that say who can sign in cannot be read. The log says which. |
 | `400`, `413`, `415`, `422` | `invalid_request` | The body is not the JSON this route reads, or is larger than 16 KiB. |
 | `500` | `internal_error` | The state folder did not take the change, so nothing happened. The log says why. |
@@ -123,6 +139,8 @@ What the page **Your sign-in and agent keys** in Settings uses. Every route here
 | POST | `/api/v1/me/authenticator/new-key` | A new key for an authenticator app, as `{"key", "address", "scan"}`. Hatchdoor keeps nothing of it, and the old key goes on working. |
 | PUT | `/api/v1/me/authenticator` | Use a new key from now on. Body: `{"authenticator_key", "authenticator_code", "sign_out_others"?, "proof"?}`, the code made with the new key. |
 | POST | `/api/v1/me/authenticator/remove` | Stop using a code, for a person whom the rule lets off. Body: `{"new_password", "sign_out_others"?, "proof"?}`, a password of at least 15 characters. |
+| POST | `/api/v1/me/sign-in-service/leave` | Begin to connect the person's account at the outside sign-in service. Body: `{"proof"?, "another_account"?}`. `200` with `{"address"}`, where to send the browser, and a cookie. `POST /api/v1/sign-in-service/return` ends the trip within ten minutes, with this same sign-in and without another proof. |
+| POST | `/api/v1/me/sign-in-service/remove` | Take that account off again, and end the other sign-ins made through it. Body: `{"proof"?}`. |
 | POST | `/api/v1/me/sign-ins/end` | End one of the person's other sign-ins. Body: `{"id", "proof"?}`. `POST /api/v1/sign-out` ends the one the request carries. |
 | POST | `/api/v1/me/sign-ins/end-others` | End every sign-in but the one the request carries. Body: `{"proof"?}`. |
 | POST | `/api/v1/me/notices/settle` | Mark notices as read. Body: `{"ids", "mine"?}`. Needs no proof. `mine: true` says that the person did it themselves. The first device, and each one whose `new_device` notice such a device settled as `mine`, answers for all devices. Any other answers for itself only, unless none of those signed in during the last 30 days, or the fewer days a sign-in lasts here. |
@@ -134,11 +152,13 @@ What the page **Your sign-in and agent keys** in Settings uses. Every route here
 - `sign_in_name`, `admin`, and `other_admins`, the sign-in names of the other admins.
 - `password`: `{"changed_at"}`, and `authenticator`: `{"added_at"}`, or `null` for a person without a code. The time inside is `null` when it is not known.
 - `code_needed`: whether this person has to have a code.
+- `tie`: the person's account at an outside sign-in service, or `null`. `{"service", "account"?, "waiting"}`: the name of the service, the account's name there unless the service hides it, and `true` when that service is not the one connected now, so that the account opens nothing.
+- `sign_in_service`: the name of the service that is connected, or `null`.
 - `proved_until`: until when no change asks for proof, or `null`.
-- `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in`, `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
+- `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in` (`password` or `service`), `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
 - `agent_keys`, the person's own, and `agents`: `{"connect", "change_notes"}`, whether the two agent switches are on. See [[#Agent keys]].
 - `home_folders`: `{"ready"}`, whether this server has a place for home folders, so whether a Vault can be added by name. While it has none, an admin also gets what to do about it: `to_add`, `{"volume", "variable"?}`, the line to add under `volumes` in the setup file and, only when that is not enough, one for `environment`, or `in_the_way`, the Vaults that are where the home folders go, each with `vault_id` and `name`.
-- `notices`: `id`, `what` (`new_device`, `password_changed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, or `key_made`, `key_changed` and `key_cancelled` for an agent key), `at`, `by` (the sign-in name of the admin who did it, else `null`), `key` (the agent key the last three are about: `id`, `name`, `level` and `vaults`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
+- `notices`: `id`, `what` (`new_device`, `password_changed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, `tie_made` and `tie_removed` for an account at the outside sign-in service, or `key_made`, `key_changed` and `key_cancelled` for an agent key), `at`, `by` (the sign-in name of the admin who did it, else `null`), `service` (the name of the service, for the two about an account there), `key` (the agent key the last three are about: `id`, `name`, `level` and `vaults`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
 
 Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 
@@ -151,6 +171,10 @@ Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 | `403` | `wrong_current_password` | `current_password` is not the person's password. |
 | `404` | `sign_in_not_found` | No other sign-in of this person has that `id`, or it ended already. |
 | `422` | `wrong_authenticator_code` | The code does not go with the new `authenticator_key`. |
+| `409` | `account_taken` | The account at the service belongs to somebody else here. |
+| `409` | `tied_already` | The person connected an account at this service before. |
+| `404` | `no_tie` | The person has no account at a service on file. |
+| `409` | `last_way_in` | The account is the person's only way in. |
 
 ### People
 
@@ -183,6 +207,7 @@ Each person in the list has:
 - `reset_link`, only when an admin asks and only while one waits: `{"ends_at", "made_on_server"}`, `true` when the command on the server made it.
 - `agent_keys`, only when an admin asks. See [[#Agent keys]].
 - `signs_in_with`, only when an admin asks: `password` and `authenticator`, as far as the person has them.
+- `tie`, only when an admin asks: the person's account at an outside sign-in service, as in `GET /api/v1/me`.
 - `code_optional`, only when an admin asks and only when `true`: the person may do without a code.
 
 Each group has `id`, which stays the same when the name changes, `name`, and `people`, the `id` of each person in it. Everyone who is signed in sees them all.
@@ -212,18 +237,32 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 | GET | `/api/v1/security` | Everything the page shows. The fields are below. |
 | GET | `/api/v1/security/news` | `{"news"}`, whether something happened that this admin has not seen on the page. |
 | POST | `/api/v1/security/seen` | This admin saw the page. Body: `{"as_of"}`, the time in the answer they saw, so that something that happened since stays new. `204`. |
+| POST | `/api/v1/security/sign-in-service` | Connect an outside sign-in service. Body: `{"name"?, "address", "client_id", "client_secret", "strong_words"?, "proof"?}`. Without a `name` it is called after the host in the address, and without `strong_words` it begins with the shipped ones. Hatchdoor asks the service who it is before it answers. `204`. |
 | POST | `/api/v1/security/sign-everyone-out` | End every sign-in on this server but the one the request carries. Body: `{"proof"?}`. `204`. |
 
 `GET /api/v1/security` answers with:
 
 - `as_of`, when this was true.
-- `events`, the newest first: `at`, `what` (`guessing`, `admin_made`, `admin_key_made`, `second_step_lifted`, `way_in_reset` or `code_removed`), `is_new`, and as far as they apply `by` and `person` (sign-in names), `key` (the name of an agent key) and `tries`. `guessing` never has `by`. In any other, no `by` means that the server's command or its environment did it.
+- `events`, the newest first: `at`, `what` (`guessing`, `admin_made`, `admin_key_made`, `second_step_lifted`, `way_in_reset`, `code_removed`, `service_connected`, `service_changed` or `service_disconnected`), `is_new`, and as far as they apply `by` and `person` (sign-in names), `key` (the name of an agent key), `service` (the name of a sign-in service) and `tries`. `guessing` never has `by`. In any other, no `by` means that the server's command or its environment did it.
 - `wrong_tries`, of the last 30 days: `passwords`, `codes`, `agent_keys`, `links`, `made_to_wait`, `plain_http`, `names` (each with `person_id`, `sign_in_name`, `has_code`, `tries`, and `lately` for those since yesterday), and `nobody` with `nobody_lately` for the names that nobody here has.
 - `guessing_from`: from how many tries at one person since yesterday it counts as guessing.
 - `without_a_code`: the sign-in names of the people who have no code and are no admin.
 - `agent_keys`: how many keys work now.
+- `service`: the outside sign-in service, or `null`: `name`, `address`, `client_id`, `strong_words`, `set_on_server` (`true` when the environment names it) and `people`, how many connected their account. Never the secret.
+- `an_admin_has_a_password`: `false` when only the service lets the admins in.
+- `shipped_strong_words`: the words for a strong sign-in that a new service begins with.
+- `public_url`, only when one is set: the public address.
 - `arrival`, how this very request arrived: `address`, `at_home`, `https`, `proxy` (the address of a program that passed it on), `proxy_is_named`, and `claimed_address`, the visitor's address according to a proxy that nobody named.
 - `settings`: the four settings of the page and the two agent switches, as `GET /api/settings` has them.
+
+These refuse the route that connects a service, beside `unusable` with a `field` and those above:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `422` | `no_sign_in_service_there` | Nothing answered at the `address`, or it is no sign-in service. `error` says which. |
+| `422` | `sign_in_service_elsewhere` | The service uses another address for itself, which `error` names. |
+| `409` | `sign_in_service_there` | One is connected already. |
+| `409` | `set_on_the_server` | The environment names the service. |
 
 ### Agent keys
 
@@ -380,7 +419,7 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 | POST | `/api/v1/vaults` | Add a Vault, which the caller then owns. Anyone who is signed in can add one with a `new_folder` or `managed_git` source, and only an admin one with a folder that is on the server already. Body: `CreateVaultRequest` (below). `201` with the new definition. |
 | GET | `/api/v1/vaults/events` | Server-Sent Events stream of collection-revision changes (`vault-collection-revision` events carrying `collection_revision`, affected `vault_ids`, and a change `category`). It names only Vaults the caller reaches. Carries no Note content. |
 | PATCH | `/api/v1/vaults/{vault_id}` | Replace a Vault's whole definition. Resend every field you want to keep. Body: `EditVaultRequest`. |
-| DELETE | `/api/v1/vaults/{vault_id}` | Remove a Vault for everyone. Deletes no files, checkout or Git history. It is kept among the [[#Removed Vaults|removed Vaults]], with its settings and its stored credentials, until an admin brings it back or deletes its files. |
+| DELETE | `/api/v1/vaults/{vault_id}` | Remove a Vault for everyone. Deletes no files, checkout or Git history. It is kept among the [[#Removed Vaults\|removed Vaults]], with its settings and its stored credentials, until an admin brings it back or deletes its files. |
 | PUT | `/api/v1/vaults/{vault_id}/owner` | Give a Vault to another person, for admins, and move its folder into their home folder. See [[#Give a Vault to another person]]. |
 | POST | `/api/v1/vaults/{vault_id}/enable` | Enable a disabled Vault. Query: `expected_registry_revision`. |
 | POST | `/api/v1/vaults/{vault_id}/disable` | Disable a Vault. Same query param. |
@@ -472,7 +511,7 @@ For admins. A Vault that was removed is kept here until its files are deleted, i
 | --- | --- | --- |
 | GET | `/api/v1/removed-vaults` | The removed Vaults, the last one first, as `{"registry_revision", "vaults": [...]}`. Each has `vault_id`, `name`, `removed_at`, `owner` (`{"person_id", "sign_in_name"}`, or `null` when the owner was removed too), `folder`, and `folder_present`, `false` when that folder is not on the server. |
 | POST | `/api/v1/removed-vaults/{vault_id}/bring-back` | Put it on the list again, with the same `vault_id`, its settings and its owner. Nobody else has access until it is shared again. Body: `{"expected_registry_revision"}`. The answer is that of an edit. Refused with `409 duplicate_vault_name` or `409 vault_path_overlap` while another Vault has its name or its folder. |
-| POST | `/api/v1/removed-vaults/{vault_id}/delete-files` | Delete its folder and everything in it, for good. Body: `{"proof"?}`, which works as it does [[#Your own sign-in|for your own sign-in]]. `204`. Another removed Vault on the same folder goes with it. |
+| POST | `/api/v1/removed-vaults/{vault_id}/delete-files` | Delete its folder and everything in it, for good. Body: `{"proof"?}`, which works as it does [[#Your own sign-in\|for your own sign-in]]. `204`. Another removed Vault on the same folder goes with it. |
 | DELETE | `/api/v1/removed-vaults/{vault_id}` | Take it off this list, with the settings kept for it, once its folder is gone from the server. `204`. While the folder is there it is refused with `409 vault_folder_is_there`. |
 
 A deletion is refused with `vault_folder_unavailable`, `vault_folder_holds_another`, `vault_is_part_of_a_repository` and `vault_folder_on_the_move` as above. `500 vault_files_not_deleted` means that the disk refused part of it: the Vault stays in the list, so it can be tried again.

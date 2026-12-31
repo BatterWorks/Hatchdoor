@@ -8,6 +8,8 @@ use super::manage_and_admin_keys::{renamed, vault_in_the_list};
 use super::managing::{finish, invite, name_of, own_id, removal};
 use super::own_page::{Browser, FIREFOX, NEW_PASSWORD, SECOND_KEY};
 use super::own_vaults::{add_by_name, adding, id_of, list_revision, vault_uri};
+use super::sign_in_service::{CONNECT as CONNECT_SERVICE, UNTIE, form, named, ties};
+use super::stand_in_service::{AccountThere, StandIn};
 use super::vault_access::{came_to, share, stop_sharing};
 use super::*;
 use crate::people::{Circle, code_shown};
@@ -418,6 +420,7 @@ fn in_short(entry: &Value) -> String {
         ("group", &entry["group"]["name"]),
         ("key", &entry["key"]["name"]),
         ("now", &entry["new_name"]),
+        ("service", &entry["service"]),
     ] {
         if let Some(about) = about.as_str() {
             line += &format!(", {name} {about}");
@@ -528,7 +531,37 @@ const THE_WALK: &[&str] = &[
     "Robin: vault_sharing_stopped, person Ann, vault Family",
     "Robin: key_cancelled, person Ann, key Keeper",
     "Robin: vault_removed, vault Family",
+    "the server: service_connected, service Authelia",
+    "the server: service_changed, service Authentik",
+    "the server: service_disconnected, service Authentik",
+    "Robin: service_connected, service Pocket ID",
+    "Robin: tie_made, service Pocket ID",
+    "Robin: tie_removed, service Pocket ID",
 ];
+
+/// The server starts with one outside sign-in service, then with another and
+/// then with none, and an admin connects one and an account there.
+async fn meets_sign_in_services(mut here: Shared) -> Shared {
+    let service = StandIn::start();
+    for name in ["Authelia", "Authentik", ""] {
+        let mut settings = named(&service);
+        settings.push(("HATCHDOOR_SIGN_IN_SERVICE_NAME", name.to_string()));
+        settings.retain(|_| !name.is_empty());
+        here = here.starts_again(&settings).await;
+    }
+    here.admin.prove(&here.instance).await;
+    ok(came_to(
+        &mut here.admin,
+        "POST",
+        CONNECT_SERVICE,
+        Some(form(&service)),
+    )
+    .await);
+    let account = AccountThere::new("account-1", "robin.k", "phr");
+    ties(&mut here.admin, &service, &account).await;
+    ok(came_to(&mut here.admin, "POST", UNTIE, Some(json!({}))).await);
+    here
+}
 
 /// Story 142 of the spec: every action but a note edit, from the first to the
 /// last one Hatchdoor knows.
@@ -760,6 +793,7 @@ async fn every_action_is_one_entry_and_one_log_line_and_none_is_ever_lost() {
         vault_uri(&here.family)
     );
     ok(came_to(&mut here.admin, "DELETE", &uri, None).await);
+    let here = meets_sign_in_services(here).await;
     let after = std::fs::read_to_string(&record).expect("the record");
     assert!(after.starts_with(&before));
     // The names of settings, and nothing they are set to.

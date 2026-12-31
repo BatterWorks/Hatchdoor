@@ -8,6 +8,7 @@
 
 use serde::Serialize;
 
+use super::sign_in_service::{SHIPPED_STRONG_WORDS, ServiceReport};
 use super::*;
 
 /// How many events are kept to show. The activity record has all of them.
@@ -28,6 +29,9 @@ pub struct SecurityEvent {
     /// The agent key it was about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The outside sign-in service it was about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     /// How many wrong guesses there were.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tries: Option<u64>,
@@ -45,6 +49,9 @@ pub enum Happened {
     WayInReset,
     /// An admin took somebody's authenticator app off file.
     CodeRemoved,
+    ServiceConnected,
+    ServiceChanged,
+    ServiceDisconnected,
 }
 
 /// One of those, as one admin reads it.
@@ -99,6 +106,12 @@ pub struct SecurityReport {
     pub without_a_code: Vec<String>,
     /// Agent keys that have not ended.
     pub agent_keys: usize,
+    /// The outside sign-in service, when one is connected.
+    pub service: Option<ServiceReport>,
+    /// Whether an admin here has a password, for the day that service is down.
+    pub an_admin_has_a_password: bool,
+    /// The words for a strong sign-in that a new service begins with.
+    pub shipped_strong_words: [&'static str; 3],
 }
 
 impl PeopleAccess {
@@ -136,6 +149,11 @@ impl PeopleAccess {
             agent_keys: (records.keys.iter())
                 .filter(|key| !key.has_ended(now))
                 .count(),
+            service: records.service_report(),
+            an_admin_has_a_password: (records.people.iter()).any(|person| {
+                person.is_here() && person.admin && person.password_fingerprint().is_some()
+            }),
+            shipped_strong_words: SHIPPED_STRONG_WORDS,
         })
     }
 
@@ -329,6 +347,9 @@ fn event_in(entry: &serde_json::Value) -> Option<SecurityEvent> {
         Action::SecondStepLifted => Happened::SecondStepLifted,
         Action::ResetLinkUsed => Happened::WayInReset,
         Action::AuthenticatorRemoved => Happened::CodeRemoved,
+        Action::ServiceConnected => Happened::ServiceConnected,
+        Action::ServiceChanged => Happened::ServiceChanged,
+        Action::ServiceDisconnected => Happened::ServiceDisconnected,
         _ => return None,
     };
     let key = text("/new_name").or_else(|| text("/key/name"));
@@ -338,6 +359,7 @@ fn event_in(entry: &serde_json::Value) -> Option<SecurityEvent> {
         by: text("/actor/sign_in_name"),
         person: text("/person/sign_in_name"),
         key: key.filter(|_| what == Happened::AdminKeyMade),
+        service: text("/service"),
         tries: None,
     })
 }

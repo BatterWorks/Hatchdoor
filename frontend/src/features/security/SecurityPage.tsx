@@ -11,12 +11,21 @@ import {
   SIGN_IN_DAYS,
   TRUSTED_PROXY,
 } from "./security";
+import { ConnectService, SignInService } from "./SignInService";
 import { SignInLength, SigningInRules } from "./SigningInRules";
 import { WhatWasTried } from "./WhatWasTried";
 import { checklist, type Check } from "./words";
 
 /** What is open, in the address as `?page=security&open=...`. */
-const PARTS = ["lately", "codes", "length", "reach", "proxy"] as const;
+const PARTS = [
+  "lately",
+  "codes",
+  "length",
+  "reach",
+  "proxy",
+  "service",
+  "connect-service",
+] as const;
 type Open = (typeof PARTS)[number];
 
 const TITLE = "Security";
@@ -28,7 +37,10 @@ export function SecurityPage() {
   const { page, said } = useOwnPage();
   const [searchParams, setSearchParams] = useSearchParams();
   const asked = searchParams.get("open");
-  const open = PARTS.find((part) => part === asked) ?? null;
+  const asksFor = PARTS.find((part) => part === asked) ?? null;
+  // There is one at a time.
+  const open =
+    asksFor === "connect-service" && report?.service ? "service" : asksFor;
   // What the last change did stays until it is closed or the reader goes on.
   useEffect(() => () => say(null), []);
 
@@ -136,6 +148,58 @@ export function SecurityPage() {
             page={page}
             onDone={() => goTo("reach")}
             onCancel={() => goTo("reach")}
+          />
+        </SettingsPart>
+      );
+    case "service": {
+      const canTie =
+        report.service &&
+        page?.sign_in_service &&
+        (!page.tie || page.tie.waiting);
+      return (
+        <SettingsPart
+          key={open}
+          title="Outside sign-in service"
+          notice={
+            said ? (
+              <KeptNotice said={said} onClose={() => say(null)}>
+                {canTie ? (
+                  <button
+                    type="button"
+                    className="settings-link"
+                    onClick={() =>
+                      setSearchParams({ page: "you", open: "sign-in" })
+                    }
+                  >
+                    Connect yours
+                  </button>
+                ) : null}
+              </KeptNotice>
+            ) : null
+          }
+          back={back}
+        >
+          <SignInService
+            report={report}
+            onConnect={() => goTo("connect-service")}
+            onOpenPeople={() => setSearchParams({ page: "people" })}
+          />
+        </SettingsPart>
+      );
+    }
+    case "connect-service":
+      return (
+        <SettingsPart
+          key={open}
+          title="Connect a sign-in service"
+          back={{ label: "Back", onClick: () => goTo("service") }}
+        >
+          <ConnectService
+            report={report}
+            page={page}
+            onOpenPeople={() => setSearchParams({ page: "people" })}
+            onDone={() => goTo("service")}
+            onCancel={() => goTo("service")}
           />
         </SettingsPart>
       );

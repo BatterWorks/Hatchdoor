@@ -21,6 +21,7 @@ export function AddAuthenticator({
   onDigits,
   digitsRef,
   look = "access",
+  besides = "your password",
   isAnother = false,
   error = null,
 }: {
@@ -30,6 +31,8 @@ export function AddAuthenticator({
   digitsRef: Ref<HTMLInputElement>;
   /** On a Settings page, which says itself what this is for. */
   look?: keyof typeof LOOKS;
+  /** What they sign in with first. */
+  besides?: string;
   /** Whether it takes the place of the app on another phone. */
   isAnother?: boolean;
   /** What is wrong with the digits, said under them. */
@@ -48,8 +51,8 @@ export function AddAuthenticator({
     <>
       {look === "settings" ? null : (
         <p className="access-text">
-          Besides your password, Hatchdoor asks for six digits that only your
-          phone shows. You set this up once.
+          Besides {besides}, Hatchdoor asks for six digits that only your phone
+          shows. You set this up once.
         </p>
       )}
       <ol className="access-todo">

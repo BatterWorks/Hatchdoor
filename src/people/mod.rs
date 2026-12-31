@@ -32,8 +32,13 @@ mod refusals;
 mod rules;
 mod security;
 mod server_settings;
+mod service_exchange;
 mod setup_link;
 mod sign_in_name;
+mod sign_in_service;
+mod tie;
+#[cfg(test)]
+pub(crate) use service_exchange::reach_a_sign_in_service;
 mod vault_access;
 mod wrong_guesses;
 
@@ -61,6 +66,8 @@ pub use rules::{
     LONGEST_SIGN_IN_DAYS, SECOND_STEP, SECOND_STEP_CHOICES, SIGN_IN_DAYS, SignInRules, days,
 };
 pub use security::SecurityReport;
+pub use sign_in_service::{NewService, SignInService};
+pub use tie::{Arrived, CameBack, CodeAlong, Departure, HalfWayIn, TRIP_LASTS};
 pub use vault_access::{
     Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, VaultChange, WhoHasAccess,
 };
@@ -78,6 +85,7 @@ use files::{
 use getting_back_in::ListedReset;
 use managing::Act;
 use security::SecurityEvent;
+use tie::{HalfWay, KeptProvider, Through, TieTrip};
 use vault_access::named_in;
 use wrong_guesses::{Key as CountedUnder, Try, Wrong, WrongGuesses};
 
@@ -91,9 +99,13 @@ const SAVE_USES_EVERY: Duration = Duration::from_secs(10 * 60);
 /// Checking a password takes 19 MiB and a processor for a moment, and anyone
 /// can ask for it. This many at a time; the others wait.
 const PASSWORD_CHECKS_AT_ONCE: usize = 4;
+/// Anyone can also make this server ask the outside sign-in service something.
+const SERVICE_TRIPS_AT_ONCE: usize = 8;
 
 /// The way in of a sign-in made with a password.
 const PASSWORD: &str = "password";
+/// And of one made through the outside sign-in service.
+const SERVICE: &str = "service";
 /// What the activity record calls the way in of whoever ran a command there.
 const ON_THE_SERVER: &str = "server";
 /// And that of an agent.
@@ -320,6 +332,35 @@ pub enum Refused {
     /// It takes a person in the web app, whatever the key: it is about an admin
     /// or an admin key, or [`VaultAccess`] says it needs one.
     NotForAKey,
+    /// No outside sign-in service is connected.
+    NoService,
+    /// The environment names it, so nobody changes it in the web app.
+    ServiceSetOnServer,
+    /// One is connected already, with this name.
+    HasAService(String),
+    /// Nothing answered at the address of a new service.
+    NothingThere(String),
+    /// What answered there is no such service.
+    NoServiceThere(String),
+    /// It is one, and says that its address is this other one.
+    ServiceIsElsewhere(String),
+    /// The connected service, by its name, cannot be reached.
+    ServiceDown(String),
+    /// Its answer does not hold.
+    ServiceNotTrusted(String),
+    /// It takes no app at an http:// address.
+    ServiceRefusesAddress(String),
+    /// It sent the browser back without signing anybody in.
+    ServiceRefused(String),
+    /// The browser came back from a trip to the service that did not begin in
+    /// it, or not lately.
+    DeadTrip,
+    /// The account there belongs to someone else here.
+    AccountTaken(String),
+    /// The person has one at that service already.
+    TiedAlready(String),
+    /// The person has none.
+    NoTie,
     /// Too many wrong guesses came before this try, so nothing it sent was
     /// looked at. It may come again after this long.
     TooManyTries(Duration),
@@ -350,6 +391,13 @@ struct Inner {
     /// changes come one after the other. Always taken before `on_file`.
     changing: Mutex<()>,
     password_checks: Arc<Semaphore>,
+    service_trips: Arc<Semaphore>,
+    /// What the connected service published about itself, for a while.
+    provider: Mutex<Option<KeptProvider>>,
+    /// The sign-ins through it that wait for a code.
+    half_way: Mutex<Vec<HalfWay>>,
+    /// The trips to it that connect an account.
+    tie_trips: Mutex<Vec<TieTrip>>,
     wrong_guesses: Arc<WrongGuesses>,
     /// What happened that the admins hear of on the Security page.
     security_events: Mutex<Vec<SecurityEvent>>,
@@ -391,6 +439,10 @@ impl PeopleAccess {
                 }),
                 changing: Mutex::new(()),
                 password_checks: Arc::new(Semaphore::new(PASSWORD_CHECKS_AT_ONCE)),
+                service_trips: Arc::new(Semaphore::new(SERVICE_TRIPS_AT_ONCE)),
+                provider: Mutex::new(None),
+                half_way: Mutex::new(Vec::new()),
+                tie_trips: Mutex::new(Vec::new()),
                 security_events: Mutex::new(Vec::new()),
             }),
         }
@@ -438,7 +490,7 @@ impl PeopleAccess {
                 files::write_sign_ins(state_dir, &[])?;
                 files::write_vaults(state_dir, &[])?;
                 files::write_keys(state_dir, &[])?;
-                Ok(Records::default())
+                Ok(Box::default())
             }
             Loaded::Damaged(damage) => Err(damage),
         };
@@ -463,7 +515,8 @@ impl PeopleAccess {
                      state folder from a backup, then restart."
                 );
             })
-            .ok();
+            .ok()
+            .map(|records| *records);
         let people = Self::holding(
             Some(state_dir.to_path_buf()),
             Some(instance_state.clone()),
@@ -528,7 +581,23 @@ impl PeopleAccess {
         &self,
         work: impl FnOnce(&Self) -> Result<T, Refused> + Send + 'static,
     ) -> Result<T, Refused> {
-        let turn = Arc::clone(&self.inner.password_checks)
+        self.with_a_turn(&self.inner.password_checks, work).await
+    }
+
+    /// And for work that asks the outside sign-in service something.
+    async fn with_a_service_turn<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> Result<T, Refused> + Send + 'static,
+    ) -> Result<T, Refused> {
+        self.with_a_turn(&self.inner.service_trips, work).await
+    }
+
+    async fn with_a_turn<T: Send + 'static>(
+        &self,
+        turns: &Arc<Semaphore>,
+        work: impl FnOnce(&Self) -> Result<T, Refused> + Send + 'static,
+    ) -> Result<T, Refused> {
+        let turn = Arc::clone(turns)
             .acquire_owned()
             .await
             .map_err(|error| Refused::Failed(error.to_string()))?;
@@ -632,16 +701,17 @@ impl PeopleAccess {
             authenticator,
             ..Person::new(new_id()?, chosen.sign_in_name, self.inner.clock.now())
         };
-        let signed_in = self.sign_in_person(&person, chosen.keep, caller, |records, act| {
-            // Asked again now that nobody else can change the answer: two
-            // people can have finished the same link's page at once.
-            self.setup_code_is_good(records.standing(), code)?;
-            records.people.push(person.clone());
-            // Read here, so that a Vault an agent connects meanwhile is either
-            // in this list or finds the first admin on file.
-            records.give_every_vault_to(&vaults(), &person.id);
-            Ok(act.only(Action::SetupFinished))
-        })?;
+        let signed_in =
+            self.sign_in_person(&person, chosen.keep, None, caller, |records, act| {
+                // Asked again now that nobody else can change the answer: two
+                // people can have finished the same link's page at once.
+                self.setup_code_is_good(records.standing(), code)?;
+                records.people.push(person.clone());
+                // Read here, so that a Vault an agent connects meanwhile is either
+                // in this list or finds the first admin on file.
+                records.give_every_vault_to(&vaults(), &person.id);
+                Ok(act.only(Action::SetupFinished))
+            })?;
         if let Some(state_dir) = &self.inner.state_dir {
             setup_link::end_all(state_dir);
         }
@@ -744,7 +814,7 @@ impl PeopleAccess {
             attempt.was(Wrong::Password, person.as_ref().map(|each| &*each.id));
             return Err(Refused::WrongNameOrPassword);
         };
-        let made = self.sign_in_person(person, given.keep, caller, |records, act| {
+        let made = self.sign_in_person(person, given.keep, None, caller, |records, act| {
             // How long a password is, is not on file. This one was just
             // typed, so here it can count as one that stands alone.
             let stands_alone = password_rules::check(&given.password, false).is_ok()
@@ -758,7 +828,7 @@ impl PeopleAccess {
                 .filter(|here| {
                     here.sign_in_name == person.sign_in_name
                         && here.admin == person.admin
-                        && here.ways_in == person.ways_in
+                        && here.password_fingerprint() == person.password_fingerprint()
                 })
                 .ok_or(Refused::WrongNameOrPassword)?;
             // Asked here, where codes come one after the other, so that two
@@ -771,19 +841,9 @@ impl PeopleAccess {
             } else if stands_alone && !rules.needs_code(here) {
                 Ok(act.only(Action::SignedIn))
             } else {
-                let app = self.new_authenticator(
-                    given.authenticator_key.as_deref(),
-                    given.authenticator_code.as_deref(),
-                    &here.sign_in_name,
-                )?;
-                here.use_authenticator(Some(app));
-                Ok(Along {
-                    entries: vec![
-                        act.own_entry(Action::AuthenticatorAdded),
-                        act.own_entry(Action::SignedIn),
-                    ],
-                    news: vec![(NoticeOf::AuthenticatorAdded, None)],
-                })
+                let key = given.authenticator_key.as_deref();
+                let code = given.authenticator_code.as_deref();
+                self.add_authenticator_at_sign_in(here, key, code, act)
             }
         });
         // Not the code of an app they are adding: its key came with it.
@@ -795,13 +855,35 @@ impl PeopleAccess {
         made
     }
 
+    /// Give someone with no authenticator app on file the one they add as they
+    /// sign in.
+    fn add_authenticator_at_sign_in(
+        &self,
+        person: &mut Person,
+        key: Option<&str>,
+        code: Option<&str>,
+        act: &Act<'_>,
+    ) -> Result<Along, Refused> {
+        let app = self.new_authenticator(key, code, &person.sign_in_name)?;
+        person.use_authenticator(Some(app));
+        Ok(Along {
+            entries: vec![
+                act.own_entry(Action::AuthenticatorAdded),
+                act.own_entry(Action::SignedIn),
+            ],
+            news: vec![(NoticeOf::AuthenticatorAdded, None)],
+        })
+    }
+
     /// Give `person` a sign-in, together with `also`, in one change. `also`
     /// says what goes in the activity record and what the person hears of.
-    /// Nothing happens when it refuses.
+    /// Nothing happens when it refuses. `through` is the outside service they
+    /// came through, or `None` after a password.
     fn sign_in_person(
         &self,
         person: &Person,
         keep: bool,
+        through: Option<Through>,
         caller: &Caller,
         also: impl FnOnce(&mut Records, &Act<'_>) -> Result<Along, Refused>,
     ) -> Result<NewSignIn, Refused> {
@@ -810,7 +892,8 @@ impl PeopleAccess {
         let fresh_mark = fingerprint::new_code().map_err(Refused::Failed)?;
         let now = self.inner.clock.now();
         let from = caller.came_from();
-        let actor = Actor::person_signed_in(person_ref(person), sign_in.clone());
+        let way_in = way_in_through(through.as_ref());
+        let actor = Actor::person_signed_in(person_ref(person), sign_in.clone(), way_in);
         let by = Doer::from(&actor);
         let mut device_mark = String::new();
         self.change(Unsaved::Undone, |records| {
@@ -844,15 +927,18 @@ impl PeopleAccess {
             for (what, by) in news {
                 here.tell(what, by, &device, &from, now)?;
             }
-            // `also` took a code of theirs, or refused.
-            let second_step = here.authenticator.is_some();
+            // `also` took a code of theirs, or refused. A strong sign-in at the
+            // service is the second step too.
+            let vouched_for = through.as_ref().is_some_and(|through| through.strong);
+            let second_step = vouched_for || here.authenticator.is_some();
             records.sign_ins.push(SignIn {
                 fingerprint: sign_in,
                 person_id: person.id.clone(),
                 keep,
                 made_at: written_time(now),
                 last_used_at: written_time(now),
-                way_in: PASSWORD.to_string(),
+                way_in: way_in.to_string(),
+                through,
                 second_step,
                 device_fingerprint: Some(device),
                 proved_at: None,
@@ -887,8 +973,9 @@ impl PeopleAccess {
             .iter()
             .find_map(|code| on_file.records.as_ref()?.standing_sign_in(code, now))?;
         let records = on_file.records.as_ref()?;
-        let fingerprint = records.sign_ins[sign_in].fingerprint.clone();
-        let actor = Actor::person_signed_in(person_ref(person), fingerprint);
+        let found = &records.sign_ins[sign_in];
+        let way_in = way_in_through(found.through.as_ref());
+        let actor = Actor::person_signed_in(person_ref(person), found.fingerprint.clone(), way_in);
         if !in_use {
             return Some(actor);
         }
@@ -1015,6 +1102,7 @@ impl PeopleAccess {
                     files::write_vaults(state_dir, &before.vaults),
                     files::write_people(state_dir, &before.people, &before.groups),
                     files::write_sign_ins(state_dir, &before.sign_ins),
+                    save_service(state_dir, &after, &before),
                 ] {
                     if let Err(second) = put_back {
                         tracing::error!("Could not put the people files back: {second}");
@@ -1086,10 +1174,23 @@ fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<()
         files::write_people(state_dir, &after.people, &after.groups)?;
     }
     files::write_sign_ins(state_dir, &after.sign_ins)?;
+    save_service(state_dir, before, after)?;
     if some_do_more {
         files::write_keys(state_dir, &after.keys)?;
     }
     Ok(())
+}
+
+/// The service that an admin connected. One that the environment names is
+/// written nowhere, and the one on file waits until it names none.
+fn save_service(state_dir: &Path, before: &Records, after: &Records) -> Result<(), String> {
+    let (before, after) = (before.service.as_ref(), after.service.as_ref());
+    let is_on_the_server =
+        |service: Option<&SignInService>| service.is_some_and(|service| service.set_on_server);
+    if before == after || is_on_the_server(before) || is_on_the_server(after) {
+        return Ok(());
+    }
+    files::write_service(state_dir, after)
 }
 
 impl OnFile {
@@ -1132,15 +1233,17 @@ impl Records {
             .any(|device| device.fingerprint == fingerprint)
     }
 
-    /// No change may lock someone out who could get in before it.
+    /// No change to a person may lock them out who could get in before it. Both
+    /// are asked with the service of today: another service locks people out
+    /// without any change to them.
     fn took_the_last_way_in_since(&self, before: &Self) -> bool {
         self.people.iter().any(|person| {
             person.is_here()
-                && person.ways_in.is_empty()
+                && !self.gets_in(person)
                 && before
                     .people
                     .iter()
-                    .any(|earlier| earlier.id == person.id && !earlier.ways_in.is_empty())
+                    .any(|earlier| earlier.id == person.id && self.gets_in(earlier))
         })
     }
 
@@ -1224,11 +1327,18 @@ impl Person {
             on: on.to_string(),
             answered_on: Vec::new(),
             key: None,
+            service: None,
             from: from.clone(),
         });
         keep_newest(&mut self.notices, NOTICES_KEPT);
         Ok(())
     }
+}
+
+/// What the activity record calls the way in of a sign-in: the outside service
+/// it came through, or else a password.
+fn way_in_through(through: Option<&Through>) -> &'static str {
+    through.map_or(PASSWORD, |_| SERVICE)
 }
 
 fn keep_newest<T>(list: &mut Vec<T>, most: usize) {
@@ -1252,6 +1362,7 @@ impl Entry {
             vault: None,
             group: None,
             key: None,
+            service: None,
             level: None,
             earlier_level: None,
             new_name: None,
@@ -1475,6 +1586,7 @@ mod for_tests {
                 made_at: "2999-01-01T00:00:00Z".to_string(),
                 last_used_at: now,
                 way_in: PASSWORD.to_string(),
+                through: None,
                 second_step: true,
                 device_fingerprint: None,
                 proved_at: None,
@@ -1492,6 +1604,7 @@ mod for_tests {
                     vaults: Vec::new(),
                     keys: Vec::new(),
                     rules: SignInRules::default(),
+                    service: None,
                 }),
             )
         }

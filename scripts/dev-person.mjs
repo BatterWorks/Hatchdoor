@@ -39,6 +39,9 @@ const PEOPLE_FILES = ["people.json", "sign-ins.json", "agent-keys.json", VAULT_A
 // `src/people/getting_back_in.rs`.
 const RESET_LINKS_FILE = "reset-links.json";
 const WRITTEN_SECTION = "people";
+// `src/people/sign_in_service.rs`: the file, and what the last start saw.
+const SERVICE_FILE = "sign-in-service.json";
+const SERVICE_SECTION = "sign_in_service";
 // `SIGN_IN_COOKIE` in `src/auth.rs`, and the instance's own mark after it.
 const COOKIE = /^(hatchdoor_sign_in_[^=]+)=([^;]+)/;
 // `DEVICE_COOKIE` there, set beside it. Sent back at the next sign-in, or
@@ -294,7 +297,7 @@ export function browserCookies(signIn, origin) {
 // Take everybody off a stopped dev instance. The activity record stays.
 export function reset(devDir) {
   const state = path.join(devDir, "state");
-  for (const file of [...PEOPLE_FILES, ...LINK_FILES, RESET_LINKS_FILE]) {
+  for (const file of [...PEOPLE_FILES, ...LINK_FILES, RESET_LINKS_FILE, SERVICE_FILE]) {
     fs.rmSync(path.join(state, file), { force: true });
   }
   fs.rmSync(personFile(devDir), { force: true });
@@ -306,6 +309,7 @@ export function reset(devDir) {
     return;
   }
   delete kept[WRITTEN_SECTION];
+  delete kept[SERVICE_SECTION];
   fs.writeFileSync(instance, `${JSON.stringify(kept, null, 2)}\n`);
 }
 

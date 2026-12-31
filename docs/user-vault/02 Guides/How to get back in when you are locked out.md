@@ -29,6 +29,8 @@ The link works once, for 24 hours. The old password keeps working until the link
 
 An admin cannot make a reset link for themselves. Another admin can, and otherwise there is [[#There is no admin to ask|the command on the server]].
 
+If you connected an account at [[How to connect a sign-in service|a sign-in service]], such as Pocket ID, you need nobody's help: sign in with that.
+
 ## You lost your phone
 
 First try the authenticator app's own backup: many of them can restore your codes on a new phone. If the phone was stolen, that is not enough, because whoever has it has your codes too. Once you are in, use **New phone** on your own page, which makes the old codes worthless, or have an admin remove your code.

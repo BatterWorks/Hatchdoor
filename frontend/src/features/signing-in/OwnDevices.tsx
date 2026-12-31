@@ -6,7 +6,7 @@ import {
   nameOf,
   onDay,
   othersOf,
-  WAYS_IN,
+  wayIn,
   whereIs,
 } from "./deviceWords";
 import { ListOf } from "./ListOf";
@@ -52,7 +52,7 @@ export function OwnDevices({
             : `Last used ${lastUsed(signIn.last_used_at)}`}{" "}
           · {whereIs(signIn)}
           <br />
-          Signed in on {onDay(signIn.signed_in_at)} {WAYS_IN[signIn.way_in]} ·{" "}
+          Signed in on {onDay(signIn.signed_in_at)} {wayIn(signIn, page)} ·{" "}
           {signIn.kept && signIn.ends_at
             ? `ends on ${onDay(signIn.ends_at)}`
             : "ends after a day without use"}

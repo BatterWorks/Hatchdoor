@@ -365,7 +365,7 @@ impl PeopleAccess {
             })
             .transpose()?;
         let password = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
-        self.sign_in_person(&person, keep, caller, |records, act| {
+        self.sign_in_person(&person, keep, None, caller, |records, act| {
             // Asked again now that nobody else can change the answer. The link
             // can have been used, replaced or cancelled meanwhile, and the code
             // removed or set up.
@@ -500,8 +500,9 @@ impl Person {
     }
 
     pub(super) fn use_password(&mut self, of_the_new: String, now: SystemTime) {
-        // Another kind of way in, once there is one, has to stay.
-        self.ways_in.retain(|WayIn::Password { .. }| false);
+        // A tie stays.
+        self.ways_in
+            .retain(|way| !matches!(way, WayIn::Password { .. }));
         self.ways_in.push(WayIn::Password {
             fingerprint: of_the_new,
             changed_at: Some(written_time(now)),

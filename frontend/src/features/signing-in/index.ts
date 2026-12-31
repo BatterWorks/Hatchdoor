@@ -8,7 +8,7 @@ export {
   useAmAdmin,
   type Refusal,
 } from "./signInApi";
-export { ManualLink } from "./AccessBox";
+export { ManualLink, PasswordField } from "./AccessBox";
 export { lastUsed, onDay } from "./deviceWords";
 export { ErrorLine } from "./ErrorLine";
 export { FormButtons } from "./FormButtons";
@@ -17,6 +17,8 @@ export { InviteRoute } from "./InvitePage";
 export { joinNames } from "./joinNames";
 export { ListOf } from "./ListOf";
 export { ResetRoute } from "./ResetPage";
+export { ServiceReturnRoute } from "./ServiceReturnPage";
+export { SERVICE_PATHS } from "./serviceTrip";
 export {
   loadOwnPage,
   say,
@@ -25,6 +27,7 @@ export {
   useOwnPageAsRead,
   type HomeFolders,
   type OwnPage,
+  type OwnTie,
 } from "./ownPage";
 export { ProofField, ProvedDialog } from "./Proof";
 export { useProof } from "./useProof";

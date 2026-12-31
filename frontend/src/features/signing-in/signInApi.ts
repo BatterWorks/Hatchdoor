@@ -16,6 +16,8 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from "../../lib/storage";
 export type Session = {
   /** How many days "Keep me signed in" lasts at most. */
   sign_in_days?: number;
+  /** The name of the outside service people can sign in with here. */
+  sign_in_service?: string;
 } & (
   | { state: "not_set_up" | "signed_out" | "damaged" }
   | { state: "signed_in"; person: Person }
@@ -86,7 +88,8 @@ function watchSignInDays(listener: () => void): () => void {
 export const useSignInDays = (): number =>
   useSyncExternalStore(watchSignInDays, () => signInDays);
 
-function remember(person: Person): void {
+/** This browser is signed in as `person` from now on. */
+export function enterWith(person: Person): void {
   signedInAs = person.sign_in_name;
   noteAdmin(person.admin);
   // With no room for the new name, the one before must not stay.
@@ -127,7 +130,7 @@ export async function readSession(): Promise<Session | null> {
       return await readSession();
     }
     if (session.state === "signed_in") {
-      remember(session.person);
+      enterWith(session.person);
     }
     return session;
   } catch {
@@ -280,6 +283,19 @@ export function signIn(given: Credentials): Promise<SignInAnswer> {
   return enter("/api/v1/sign-in", fields(given));
 }
 
+/** The code from the phone, for someone whose sign-in at the outside service
+ * is not enough alone. */
+export const signInAfterService = (given: {
+  digits: string;
+  key?: string;
+  keep: boolean;
+}): Promise<SignInAnswer> =>
+  enter("/api/v1/sign-in-service/code", {
+    authenticator_code: given.digits,
+    authenticator_key: given.key,
+    keep_signed_in: given.keep,
+  });
+
 export async function signOut(): Promise<Refusal | null> {
   const refused = await post("/api/v1/sign-out", {});
   if (refused === null) {
@@ -295,7 +311,7 @@ async function enter(url: string, body: object): Promise<SignInAnswer> {
   }
   try {
     const { person } = (await answer.json()) as { person: Person };
-    remember(person);
+    enterWith(person);
     return { person };
   } catch {
     return { refused: NOT_REACHED };

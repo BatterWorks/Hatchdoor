@@ -253,6 +253,25 @@ const SURFACES = [
     ],
   },
   {
+    id: "sign-in-service",
+    label: "The outside sign-in service",
+    paths: [
+      "src/people/service_exchange.rs",
+      "src/people/sign_in_service.rs",
+      "src/people/tie.rs",
+      "src/handlers/sign_in_service.rs",
+      "frontend/src/features/security/SignInService.tsx",
+      "frontend/src/features/signing-in/OwnService.tsx",
+      "frontend/src/features/signing-in/ServiceReturnPage.tsx",
+      "frontend/src/features/signing-in/serviceTrip.ts",
+    ],
+    notes: [
+      `${GUIDES}/How to connect a sign-in service.md`,
+      `${CONCEPTS}/The security model.md`,
+      `${REFERENCE}/Settings and environment variables reference.md`,
+    ],
+  },
+  {
     id: "vault-access",
     label: "Who can open which Vault",
     paths: ["src/people/vault_access.rs", "frontend/src/features/vault-access/"],

@@ -37,10 +37,13 @@ struct SessionResponse {
     /// How long "Keep me signed in" lasts at most.
     #[serde(skip_serializing_if = "Option::is_none")]
     sign_in_days: Option<u64>,
+    /// The name of the outside service people can sign in with here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_service: Option<String>,
 }
 
 #[derive(Serialize)]
-struct PersonResponse {
+pub(super) struct PersonResponse {
     /// Outlives a rename. The web app keeps unsaved text under it.
     id: String,
     sign_in_name: String,
@@ -85,7 +88,7 @@ pub async fn session_handler(
     headers: HeaderMap,
 ) -> Response {
     let session = match actor_of(&state.people, &arrival, &headers) {
-        Some(actor) => signed_in(&actor),
+        Some(actor) => session_of(&actor),
         None => SessionResponse {
             state: match state.people.standing() {
                 Standing::NotSetUp => "not_set_up",
@@ -94,6 +97,7 @@ pub async fn session_handler(
             },
             person: None,
             sign_in_days: None,
+            sign_in_service: state.people.sign_in_service_name(),
         },
     };
     let session = SessionResponse {
@@ -103,15 +107,20 @@ pub async fn session_handler(
     no_store(Json(session).into_response())
 }
 
-fn signed_in(actor: &Actor) -> SessionResponse {
+fn session_of(actor: &Actor) -> SessionResponse {
     SessionResponse {
         state: "signed_in",
-        person: Some(PersonResponse {
-            id: actor.person().id.clone(),
-            sign_in_name: actor.person().sign_in_name.clone(),
-            admin: actor.person().admin,
-        }),
+        person: Some(signed_in(actor)),
         sign_in_days: None,
+        sign_in_service: None,
+    }
+}
+
+pub(super) fn signed_in(actor: &Actor) -> PersonResponse {
+    PersonResponse {
+        id: actor.person().id.clone(),
+        sign_in_name: actor.person().sign_in_name.clone(),
+        admin: actor.person().admin,
     }
 }
 
@@ -230,13 +239,23 @@ pub(super) fn answer(
 ) -> Response {
     match made {
         Ok(sign_in) => {
-            let response = Json(signed_in(&sign_in.actor)).into_response();
-            let cookie = sign_in_cookie(people, https, &sign_in.code, sign_in.keep);
-            let response = with_cookie(response, cookie);
-            with_cookie(response, device_cookie(people, https, &sign_in))
+            let response = Json(session_of(&sign_in.actor)).into_response();
+            with_sign_in(people, https, &sign_in, response)
         }
         Err(refused) => refusal(refused),
     }
+}
+
+/// `response` with the cookies that sign the browser in.
+pub(super) fn with_sign_in(
+    people: &PeopleAccess,
+    https: bool,
+    sign_in: &NewSignIn,
+    response: Response,
+) -> Response {
+    let cookie = sign_in_cookie(people, https, &sign_in.code, sign_in.keep);
+    let response = with_cookie(response, cookie);
+    with_cookie(response, device_cookie(people, https, sign_in))
 }
 
 pub(super) fn with_cookie(mut response: Response, cookie: Option<header::HeaderValue>) -> Response {
@@ -300,6 +319,7 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::NoSuchPerson
         | Refused::NoVaultAccess(Denied::Unreachable)
         | Refused::NoSuchGroup
+        | Refused::NoTie
         | Refused::NoSuchGrant => StatusCode::NOT_FOUND,
         Refused::ProofNeeded
         | Refused::PasswordProofNeeded
@@ -311,6 +331,8 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::NotAnAdmin
         | Refused::NotYourself
         | Refused::NoVaultAccess(_)
+        | Refused::ServiceRefusesAddress(_)
+        | Refused::ServiceRefused(_)
         | Refused::KeyTooLow { .. }
         | Refused::NotForAKey => StatusCode::FORBIDDEN,
         Refused::NotSetUp
@@ -323,11 +345,25 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::NameTaken(_)
         | Refused::NameUsedBefore(_)
         | Refused::OwnsTheVault
+        | Refused::NoService
+        | Refused::ServiceSetOnServer
+        | Refused::HasAService(_)
+        | Refused::AccountTaken(_)
+        | Refused::TiedAlready(_)
         | Refused::GroupNameTaken(_) => StatusCode::CONFLICT,
-        Refused::DeadSetupLink | Refused::DeadInvite | Refused::DeadReset => StatusCode::GONE,
-        Refused::Unusable { .. } | Refused::WrongNewCode(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        Refused::DeadSetupLink | Refused::DeadInvite | Refused::DeadReset | Refused::DeadTrip => {
+            StatusCode::GONE
+        }
+        Refused::Unusable { .. }
+        | Refused::WrongNewCode(_)
+        | Refused::NothingThere(_)
+        | Refused::NoServiceThere(_)
+        | Refused::ServiceIsElsewhere(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Refused::TooManyTries(_) => StatusCode::TOO_MANY_REQUESTS,
-        Refused::Damaged => StatusCode::SERVICE_UNAVAILABLE,
+        // Not 502: some proxies put a page of their own in the place of one.
+        Refused::Damaged | Refused::ServiceDown(_) | Refused::ServiceNotTrusted(_) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Refused::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }

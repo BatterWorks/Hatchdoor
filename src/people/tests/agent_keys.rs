@@ -118,6 +118,21 @@ pub(super) async fn flip(admin: &mut Browser, instance: &TestInstance, key: &str
 }
 
 impl Shared {
+    /// The server stops and starts with these settings.
+    pub async fn starts_again(mut self, settings: &[(&'static str, String)]) -> Self {
+        let clock = self.instance.clock().clone();
+        self.instance.stop().await;
+        let settings: Vec<_> = settings
+            .iter()
+            .map(|(key, it)| (*key, it.as_str()))
+            .collect();
+        let started = TestInstance::start(self.data.path(), &settings, &clock).await;
+        self.instance = started.expect("start");
+        self.admin.moves_to(&self.instance);
+        self.ann.moves_to(&self.instance);
+        self
+    }
+
     /// A key Ann makes for herself.
     pub async fn anns(&mut self, asked: Value) -> (String, String) {
         make_at(&mut self.ann, &self.instance, SECOND_KEY, KEYS, asked).await

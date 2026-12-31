@@ -91,6 +91,7 @@ The demo's fourth Vault, [Team Docs](https://hatchdoor.battercloud.cc/v/ec49f950
 - [[How to add people and choose admins]]
 - [[How to share a Vault]]
 - [[How to get back in when you are locked out]]
+- [[How to connect a sign-in service]]
 - [[How to set up a Git-backed Vault]]
 - [[How to manage multiple Vaults]]
 - [[How to choose a folder layout]]

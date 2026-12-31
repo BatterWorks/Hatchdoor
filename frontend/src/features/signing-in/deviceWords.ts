@@ -1,7 +1,7 @@
 // A device and a date, in the words of a person's own page.
 
 import { formatWhen } from "../settings";
-import type { Device, OwnPage } from "./ownPage";
+import type { Device, OwnPage, OwnSignIn, OwnTie } from "./ownPage";
 
 /** "28 December", with the year when it is another one. */
 export function onDay(moment: string): string {
@@ -24,8 +24,11 @@ export function lastUsed(last_used_at: string): string {
 
 export const nameOf = ({ device }: Device) => device ?? "An unknown device";
 
-/** How somebody signed in, as the end of "Signed in on 2 December". */
-export const WAYS_IN = { password: "with your password" };
+/** How they signed in there, as the end of "Signed in on 2 December". */
+export const wayIn = ({ way_in }: OwnSignIn, { tie }: OwnPage): string =>
+  way_in === "service"
+    ? `through ${tie?.service ?? "the sign-in service"}`
+    : "with your password";
 
 const PLACES = {
   home: "at home",
@@ -43,3 +46,8 @@ export function whereIs({ address, place }: Device): string {
 
 export const othersOf = (page: OwnPage) =>
   page.sign_ins.filter((signIn) => !signIn.this_device);
+
+/** "Pocket ID: nora", or that it is connected where the service hides the
+ * name. */
+export const tieName = ({ service, account }: OwnTie) =>
+  `${service}: ${account ?? "connected"}`;

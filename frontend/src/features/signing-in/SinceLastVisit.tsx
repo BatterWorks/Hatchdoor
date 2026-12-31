@@ -5,10 +5,11 @@ import { useNamesOf, type NoticedKey } from "../agent-keys";
 import { CONTEXTUAL_HELP } from "../help";
 import { SettingsModal } from "../settings";
 import { ManualLink } from "./AccessBox";
-import { onDay, othersOf } from "./deviceWords";
+import { onDay, othersOf, tieName } from "./deviceWords";
 import { ErrorLine } from "./ErrorLine";
 import { ListOf } from "./ListOf";
 import { EndOtherSignIns } from "./OwnDevices";
+import { RemoveAccount } from "./OwnService";
 import {
   loadOwnPage,
   settleNotices,
@@ -236,6 +237,14 @@ const WHAT_HAPPENED = {
     "Your code from your phone was switched off and your password was changed",
 };
 
+/** What happened to the reader's account at the outside sign-in service. */
+const DONE_TO_TIE = {
+  tie_made: (service: string) =>
+    `An account at ${service} was connected to your sign-in`,
+  tie_removed: (service: string) =>
+    `Your account at ${service} was removed from your sign-in`,
+};
+
 const DONE_TO_KEY = {
   key_made: "made",
   key_changed: "changed",
@@ -352,9 +361,14 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
       </>
     );
   }
-  const what = `${WHAT_HAPPENED[notice.what]}${
-    notice.what === "password_reset" && notice.by ? ` from ${notice.by}` : ""
-  }`;
+  const what =
+    notice.what === "tie_made" || notice.what === "tie_removed"
+      ? DONE_TO_TIE[notice.what](notice.service ?? "the sign-in service")
+      : `${WHAT_HAPPENED[notice.what]}${
+          notice.what === "password_reset" && notice.by
+            ? ` from ${notice.by}`
+            : ""
+        }`;
   return isThere ? (
     <>{what} there the same day.</>
   ) : (
@@ -405,6 +419,7 @@ function ShutThemOut({
   const { settle, busy, error } = useSettle(steps.notices, false, onDone);
   const heading = useRef<HTMLHeadingElement>(null);
   const [ending, setEnding] = useState(false);
+  const [untying, setUntying] = useState(false);
   if (ending) {
     return (
       <EndOtherSignIns
@@ -414,6 +429,18 @@ function ShutThemOut({
       />
     );
   }
+  if (untying && page.tie) {
+    return (
+      <RemoveAccount
+        page={page}
+        tie={page.tie}
+        onCancel={() => setUntying(false)}
+        onDone={() => setUntying(false)}
+      />
+    );
+  }
+  // An account of whoever it was would let them in after all the rest.
+  const theirs = steps.notices.find(({ what }) => what === "tie_made");
   // Whoever signed in here after that has the phone that gives the codes now.
   const since = page.sign_ins.find((signIn) => signIn.this_device);
   const codesGone = steps.notices.some(
@@ -467,6 +494,25 @@ function ShutThemOut({
             </button>
           )}
         </li>
+        {theirs ? (
+          <li data-done={!page.tie}>
+            <b>Remove the {theirs.service} account</b>
+            <span className="settings-row-help">
+              {page.tie
+                ? `${tieName(page.tie)}. It lets its owner in without your password.`
+                : "Done. No account there lets anyone in as you."}
+            </span>
+            {page.tie && page.password ? (
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={() => setUntying(true)}
+              >
+                Remove it
+              </button>
+            ) : null}
+          </li>
+        ) : null}
         <li data-done={steps.keysSeen || page.agent_keys.length === 0}>
           <b>Look at your agent keys</b>
           <span className="settings-row-help">
