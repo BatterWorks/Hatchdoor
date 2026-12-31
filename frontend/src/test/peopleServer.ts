@@ -204,6 +204,9 @@ export function fakePeople(
     if (url === "/api/v1/me") {
       return json({
         sign_in_name: you?.sign_in_name,
+        password: { changed_at: null },
+        authenticator: { added_at: null },
+        tie: null,
         proved_until: server.provedUntil,
         sign_ins: [],
         agent_keys: you?.agent_keys ?? [],

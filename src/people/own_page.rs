@@ -31,7 +31,7 @@ pub struct OwnPage {
     /// `None` for a person who has none.
     pub password: Option<OwnPassword>,
     /// `None` for a person who has none. Their password then proves that it is
-    /// them.
+    /// them, or a fresh sign-in at the outside service.
     pub authenticator: Option<OwnAuthenticator>,
     /// Their account at an outside sign-in service.
     pub tie: Option<ListedTie>,
@@ -256,7 +256,8 @@ impl PeopleAccess {
     }
 
     /// Take `proof` for the changes of the next 15 minutes: the code the
-    /// person's app shows, or their password when they have no app. While an
+    /// person's app shows, or their password when they have no app. Someone with
+    /// neither gives it with [`Self::leave_to_prove`]. While an
     /// earlier one counts, nothing is asked and a code sent all the same is not
     /// used up.
     pub async fn prove(
@@ -379,10 +380,11 @@ impl PeopleAccess {
                 // at an open browser whether they guessed it.
                 records.proved(&actor, people.inner.clock.now())?;
                 let (_, person) = records.behind(&actor, people.inner.clock.now())?;
-                let password = person.password_fingerprint().map(str::to_string);
+                let password = person.password_fingerprint();
+                let password = password.ok_or(Refused::NoPassword)?.to_string();
                 (password, person.authenticator.is_some())
             };
-            if !fingerprint::password_matches(&given.current, before.as_deref()) {
+            if !fingerprint::password_matches(&given.current, Some(&before)) {
                 attempt.was(Wrong::Password, Some(&actor.person().id));
                 return Err(Refused::WrongCurrentPassword);
             }
@@ -391,7 +393,7 @@ impl PeopleAccess {
                 message,
             };
             password_rules::check(&given.new, with_a_code).map_err(unusable)?;
-            if fingerprint::password_matches(&given.new, before.as_deref()) {
+            if fingerprint::password_matches(&given.new, Some(&before)) {
                 return Err(unusable(
                     "That is the password you have now. Choose another one.",
                 ));
@@ -399,7 +401,7 @@ impl PeopleAccess {
             let fresh = fingerprint::of_password(&given.new).map_err(Refused::Failed)?;
             people.change_ways_in(&actor, &caller, given.sign_out_others, |person, now| {
                 // Another request can have changed it during the check.
-                if person.password_fingerprint() != before.as_deref() {
+                if person.password_fingerprint() != Some(&before) {
                     return Err(Refused::WrongCurrentPassword);
                 }
                 person.use_password(fresh, now);
@@ -407,6 +409,75 @@ impl PeopleAccess {
             })
         })
         .await
+    }
+
+    /// Give someone who has no password one, beside the outside service.
+    pub async fn add_password(
+        &self,
+        actor: &Actor,
+        new: String,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let actor = actor.clone();
+        self.with_a_password_turn(move |people| {
+            let with_a_code = {
+                let now = people.inner.clock.now();
+                let on_file = people.on_file();
+                let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+                records.proved(&actor, now)?;
+                let (_, person) = records.behind(&actor, now)?;
+                if person.password_fingerprint().is_some() {
+                    return Err(Refused::HasAPassword);
+                }
+                // Someone who needs one and has none adds it at their first
+                // sign-in with the password.
+                !records.may_do_without_code(person)
+            };
+            password_rules::check(&new, with_a_code).map_err(|message| Refused::Unusable {
+                field: "new_password",
+                message,
+            })?;
+            let fresh = fingerprint::of_password(&new).map_err(Refused::Failed)?;
+            people.change_ways_in(&actor, &caller, false, |person, now| {
+                // Another request can have added one during the check.
+                if person.password_fingerprint().is_some() {
+                    return Err(Refused::HasAPassword);
+                }
+                person.use_password(fresh, now);
+                Ok((Action::PasswordAdded, NoticeOf::PasswordAdded))
+            })
+        })
+        .await
+    }
+
+    /// Take the password of someone off file whom the outside service lets in.
+    /// The devices that came in with it are signed out, except the one this came
+    /// from. [`Self::change`] refuses it to someone with no other way in.
+    pub async fn remove_password(&self, actor: &Actor, caller: Caller) -> Result<(), Refused> {
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| {
+            people.change(Unsaved::Undone, |records| {
+                let now = people.inner.clock.now();
+                records.proved(&actor, now)?;
+                let change = |person: &mut Person, _| {
+                    let had = person.ways_in.len();
+                    person.ways_in.retain(|way| matches!(way, WayIn::Tie(_)));
+                    if person.ways_in.len() == had {
+                        return Err(Refused::NoPassword);
+                    }
+                    Ok((Action::PasswordRemoved, NoticeOf::PasswordRemoved))
+                };
+                let mut entries = records.change_ways_in(&actor, &caller, false, change, now)?;
+                let signed_out = records.sign_out(&actor.person().id, |each| {
+                    each.fingerprint != actor.sign_in() && each.through.is_none()
+                });
+                for entry in &mut entries {
+                    entry.signed_out.clone_from(&signed_out);
+                }
+                Ok(entries)
+            })
+        })
+        .await?
     }
 
     /// A key for the app on a new phone. Nothing keeps it.
@@ -675,7 +746,7 @@ impl Records {
         sign_in.zip(person).ok_or(Refused::SignInEnded)
     }
 
-    fn sign_in_of(&mut self, actor: &Actor) -> Result<&mut SignIn, Refused> {
+    pub(super) fn sign_in_of(&mut self, actor: &Actor) -> Result<&mut SignIn, Refused> {
         self.sign_ins
             .iter_mut()
             .find(|each| each.fingerprint == actor.sign_in())
@@ -689,10 +760,8 @@ impl Records {
         let (sign_in, person) = self.behind(actor, now)?;
         if proof_ends(sign_in, now).is_some() {
             Ok(())
-        } else if person.authenticator.is_some() {
-            Err(Refused::ProofNeeded)
         } else {
-            Err(Refused::PasswordProofNeeded)
+            Err(self.proof_of(person))
         }
     }
 
@@ -703,6 +772,10 @@ impl Records {
         let (_, person) = self.behind(actor, now)?;
         if person.authenticator.is_none() || self.rules.needs_code(person) {
             return Err(Refused::CodeStays);
+        }
+        // The longer password it takes is one in place of another.
+        if person.password_fingerprint().is_none() {
+            return Err(Refused::NoPassword);
         }
         Ok(())
     }

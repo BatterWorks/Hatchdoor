@@ -175,6 +175,9 @@ export async function change(
   return answer;
 }
 
+export const hasPassword = ({ signs_in_with: ways }: ListedPerson) =>
+  ways?.includes("password") ?? false;
+
 export const hasCode = ({ signs_in_with: ways }: ListedPerson) =>
   ways?.includes("authenticator") ?? false;
 

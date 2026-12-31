@@ -18,6 +18,7 @@ export function FirstWayIn({
   name,
   steps: [passwordStep, phoneStep],
   welcome,
+  note,
   isReset = false,
   end,
   onBack,
@@ -30,6 +31,8 @@ export function FirstWayIn({
   /** What the first says before it asks anything, when nothing came before
    * it. */
   welcome?: { title: string; text: ReactNode };
+  /** What it says about the password, when something came before it. */
+  note?: string;
   /** Whether the password takes the place of one they had. */
   isReset?: boolean;
   /** What the last button says. */
@@ -81,6 +84,7 @@ export function FirstWayIn({
       footLink={onBack && back(onBack)}
     >
       {welcome?.text}
+      {note ? <p className="access-text">{note}</p> : null}
       <form onSubmit={joining.takePassword} noValidate>
         {welcome ? <h3 className="access-ask">{ask}</h3> : null}
         <AccessError message={error} slowed={slowed} />

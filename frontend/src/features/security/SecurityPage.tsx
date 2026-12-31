@@ -34,7 +34,7 @@ const TITLE = "Security";
  * list to look down, with a page behind each line. */
 export function SecurityPage() {
   const { report, answered } = useSecurity();
-  const { page, said } = useOwnPage();
+  const { page, answered: isPageRead, said } = useOwnPage();
   const [searchParams, setSearchParams] = useSearchParams();
   const asked = searchParams.get("open");
   const asksFor = PARTS.find((part) => part === asked) ?? null;
@@ -142,13 +142,15 @@ export function SecurityPage() {
           title="Name your proxy"
           back={{ label: "Back", onClick: () => goTo("reach") }}
         >
-          <NameProxy
-            named={valueOf(report, TRUSTED_PROXY)}
-            arrival={report.arrival}
-            page={page}
-            onDone={() => goTo("reach")}
-            onCancel={() => goTo("reach")}
-          />
+          {isPageRead ? (
+            <NameProxy
+              named={valueOf(report, TRUSTED_PROXY)}
+              arrival={report.arrival}
+              page={page}
+              onDone={() => goTo("reach")}
+              onCancel={() => goTo("reach")}
+            />
+          ) : null}
         </SettingsPart>
       );
     case "service": {
@@ -181,6 +183,7 @@ export function SecurityPage() {
         >
           <SignInService
             report={report}
+            page={page}
             onConnect={() => goTo("connect-service")}
             onOpenPeople={() => setSearchParams({ page: "people" })}
           />
@@ -194,13 +197,15 @@ export function SecurityPage() {
           title="Connect a sign-in service"
           back={{ label: "Back", onClick: () => goTo("service") }}
         >
-          <ConnectService
-            report={report}
-            page={page}
-            onOpenPeople={() => setSearchParams({ page: "people" })}
-            onDone={() => goTo("service")}
-            onCancel={() => goTo("service")}
-          />
+          {isPageRead ? (
+            <ConnectService
+              report={report}
+              page={page}
+              onOpenPeople={() => setSearchParams({ page: "people" })}
+              onDone={() => goTo("service")}
+              onCancel={() => goTo("service")}
+            />
+          ) : null}
         </SettingsPart>
       );
     default: {

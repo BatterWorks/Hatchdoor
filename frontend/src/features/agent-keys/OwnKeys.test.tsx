@@ -412,6 +412,24 @@ describe("changing a key", () => {
     expect(address()).toBe("?page=you&open=keys");
   });
 
+  it("warns someone with the outside service only that the form empties", async () => {
+    await serverWith({
+      agent_keys: [aKey({ level: "read" })],
+      password: null,
+      authenticator: null,
+      sign_in_service: "Pocket ID",
+      tie: { service: "Pocket ID", account: "lotte", waiting: false },
+    });
+    show("key&key=key-1");
+    await screen.findByRole("heading", { name: /^Change / });
+    fireEvent.click(screen.getByRole("radio", { name: /^Read and write/ }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    press("Save");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "What you filled in on this form is not kept.",
+    );
+  });
+
   it("asks for the code to raise it or widen it, and only then", async () => {
     const server = await open({
       level: "read",

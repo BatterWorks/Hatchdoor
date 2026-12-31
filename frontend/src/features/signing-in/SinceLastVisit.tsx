@@ -228,6 +228,8 @@ function News({
 
 const WHAT_HAPPENED = {
   password_changed: "Your password was changed",
+  password_added: "A password was added to your sign-in",
+  password_removed: "Your password was removed",
   password_reset: "Your password was changed with a reset link",
   password_reset_from_server:
     "Your password was changed with a reset link made on the server",
@@ -459,7 +461,12 @@ function ShutThemOut({
       <h3 ref={heading} tabIndex={-1}>
         Shut them out
       </h3>
-      <p>Someone may know your password. Do these in order.</p>
+      <p>
+        {page.password
+          ? "Someone may know your password."
+          : `Someone may get in at ${page.tie?.service ?? "the sign-in service"} as you, so change how you sign in there too.`}{" "}
+        Do these in order.
+      </p>
       {codesGone ? <CodesGone admins={page.other_admins} /> : null}
       <ol className="access-todo own-steps">
         <li data-done={alone}>
@@ -479,27 +486,31 @@ function ShutThemOut({
             </button>
           )}
         </li>
-        <li data-done={changed}>
-          <b>Change your password</b>
-          <span className="settings-row-help">
-            {changed ? "Done." : "The old one stops working."}
-          </span>
-          {changed ? null : (
-            <button
-              type="button"
-              className="settings-btn"
-              onClick={onChangePassword}
-            >
-              Change password
-            </button>
-          )}
-        </li>
+        {page.password ? (
+          <li data-done={changed}>
+            <b>Change your password</b>
+            <span className="settings-row-help">
+              {changed ? "Done." : "The old one stops working."}
+            </span>
+            {changed ? null : (
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={onChangePassword}
+              >
+                Change password
+              </button>
+            )}
+          </li>
+        ) : null}
         {theirs ? (
           <li data-done={!page.tie}>
             <b>Remove the {theirs.service} account</b>
             <span className="settings-row-help">
               {page.tie
-                ? `${tieName(page.tie)}. It lets its owner in without your password.`
+                ? page.password
+                  ? `${tieName(page.tie)}. It lets its owner in without your password.`
+                  : `${tieName(page.tie)}. It is your only way in, so choose a password first.`
                 : "Done. No account there lets anyone in as you."}
             </span>
             {page.tie && page.password ? (
@@ -509,6 +520,14 @@ function ShutThemOut({
                 onClick={() => setUntying(true)}
               >
                 Remove it
+              </button>
+            ) : page.tie ? (
+              <button
+                type="button"
+                className="settings-btn"
+                onClick={onChangePassword}
+              >
+                Choose a password
               </button>
             ) : null}
           </li>

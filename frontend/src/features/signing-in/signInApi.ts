@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 
 import { apiFetch } from "../../api/api";
-import { SIGNED_IN_AS_KEY } from "../../app/constants";
+import { SIGNED_IN_AS_KEY, SIGNED_OUT_KEY } from "../../app/constants";
 import {
   forgetSignedInPerson,
   noteSignedInPerson,
@@ -18,6 +18,8 @@ export type Session = {
   sign_in_days?: number;
   /** The name of the outside service people can sign in with here. */
   sign_in_service?: string;
+  /** Go there without a sign-in page in between. */
+  sign_in_direct?: boolean;
 } & (
   | { state: "not_set_up" | "signed_out" | "damaged" }
   | { state: "signed_in"; person: Person }
@@ -88,10 +90,15 @@ function watchSignInDays(listener: () => void): () => void {
 export const useSignInDays = (): number =>
   useSyncExternalStore(watchSignInDays, () => signInDays);
 
+// That the reader signed out, for a browser with no room to keep it.
+let signedOut = false;
+
 /** This browser is signed in as `person` from now on. */
 export function enterWith(person: Person): void {
   signedInAs = person.sign_in_name;
   noteAdmin(person.admin);
+  signedOut = false;
+  safeRemoveItem(SIGNED_OUT_KEY);
   // With no room for the new name, the one before must not stay.
   safeRemoveItem(SIGNED_IN_AS_KEY);
   safeSetItem(SIGNED_IN_AS_KEY, person.sign_in_name);
@@ -138,6 +145,15 @@ export async function readSession(): Promise<Session | null> {
   }
 }
 
+/** Whether this server is a demo, which has nobody to sign in. */
+export async function isDemo(): Promise<boolean> {
+  try {
+    return (await apiFetch("/api/v1/session")).status === 404;
+  } catch {
+    return false;
+  }
+}
+
 export type SetupLink = "live" | "dead" | "demo" | "damaged" | "unreachable";
 
 /** Whether the code of a setup link still opens the setup. */
@@ -169,6 +185,8 @@ export type Invited = {
   invited_by: string;
   /** An admin excused them from a code, if they choose a longer password. */
   code_optional?: boolean;
+  /** The outside service they can choose in place of a password. */
+  sign_in_service?: string;
 };
 
 /** Whom a reset link is for, and whether it asks for the code from their phone
@@ -300,9 +318,15 @@ export async function signOut(): Promise<Refusal | null> {
   const refused = await post("/api/v1/sign-out", {});
   if (refused === null) {
     forgetSignedInAs();
+    safeSetItem(SIGNED_OUT_KEY, "1");
+    signedOut = safeGetItem(SIGNED_OUT_KEY) === null;
   }
   return refused;
 }
+
+/** Whether the reader signed out in this browser and nobody signed in since. */
+export const signedOutHere = () =>
+  signedOut || safeGetItem(SIGNED_OUT_KEY) !== null;
 
 async function enter(url: string, body: object): Promise<SignInAnswer> {
   const answer = await send(url, body);

@@ -2,9 +2,11 @@
 //! they are signed in, and what happened to either.
 //!
 //! A sign-in guards every route here. Each change takes `proof`, the code the
-//! person's app shows or the password of someone without one, which is needed once in 15 minutes and may be left out
-//! until the answer says `proof_needed`. `people` decides all of it. A demo has
-//! none of these routes (`src/server.rs`).
+//! person's app shows or the password of someone without one, which is needed
+//! once in 15 minutes and may be left out until the answer says `proof_needed`.
+//! Someone with neither proves it at the outside sign-in service first
+//! (`handlers::sign_in_service`). `people` decides all of it. A demo has none of
+//! these routes (`src/server.rs`).
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
@@ -108,6 +110,52 @@ pub async fn change_password_handler(
         sign_out_others: request.sign_out_others,
     };
     done(state.people.change_password(&actor, given, caller).await)
+}
+
+#[derive(Deserialize)]
+pub struct FirstPasswordRequest {
+    new_password: String,
+    proof: Option<String>,
+}
+
+/// `POST /api/v1/me/password`: choose a password, for someone who has none.
+pub async fn add_password_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<FirstPasswordRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
+        return refusal(refused);
+    }
+    let added = state
+        .people
+        .add_password(&actor, request.new_password, caller);
+    done(added.await)
+}
+
+/// `POST /api/v1/me/password/remove`: go on with the outside sign-in service
+/// alone.
+pub async fn remove_password_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<ProofRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
+        return refusal(refused);
+    }
+    done(state.people.remove_password(&actor, caller).await)
 }
 
 /// `POST /api/v1/me/authenticator/new-key`: a key to add to another app.

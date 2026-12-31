@@ -349,6 +349,48 @@ describe("getting someone back in", () => {
     );
   });
 
+  it("says what fits someone who has the outside service only (#1048)", async () => {
+    fakePeople([
+      NORA,
+      {
+        ...TOMAS,
+        signs_in_with: [],
+        tie: { service: "Pocket ID", account: "tom", waiting: false },
+      },
+    ]);
+    await showPerson("tomas");
+    expect(lineOf("Password")).toHaveTextContent(
+      "None. A reset link gives them one, for when they can't sign in at Pocket ID.",
+    );
+    expect(lineOf("Authenticator code")).toHaveTextContent(
+      "None. They are asked to set one up when Pocket ID doesn't say",
+    );
+    press("Make a reset link");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "The link gives them a password, and that account stays connected.",
+    );
+    answer("Cancel");
+    press("Admin");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "signed out wherever they came in without a passkey or a code at Pocket ID.",
+    );
+    cleanup();
+    fakePeople([
+      NORA,
+      {
+        ...TOMAS,
+        signs_in_with: ["authenticator"],
+        tie: { service: "Pocket ID", account: "tom", waiting: false },
+      },
+    ]);
+    await showPerson("tomas");
+    press("Remove tomas's authenticator code");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "They get back in at Pocket ID, and set up a new code only when it doesn't say",
+    );
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("their password");
+  });
+
   it("is offered for neither the reader nor someone who has not joined", async () => {
     fakePeople();
     await showPerson("nora");

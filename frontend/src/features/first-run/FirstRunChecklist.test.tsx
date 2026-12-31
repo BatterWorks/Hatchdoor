@@ -66,6 +66,8 @@ function settings({
 }
 
 const OWN_PAGE = {
+  password: { changed_at: null },
+  authenticator: { added_at: null },
   sign_in_name: "nora",
   proved_until: null,
   agent_keys: [],

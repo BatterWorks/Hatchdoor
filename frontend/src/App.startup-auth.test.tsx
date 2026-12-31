@@ -47,7 +47,13 @@ import { SIGNED_IN_ID_KEY } from "./app/constants";
 import { holdAppReload, resetAppReloadHolds } from "./lib/reloadGuard";
 import { notifyUnauthorized, onSignedInAgain } from "./api/api";
 import { LeaveDialog } from "./app/LeaveGuard";
-import { forgetSignedInAs, readSession } from "./features/signing-in/signInApi";
+import {
+  forgetSignedInAs,
+  readSession,
+  signedOutHere,
+  signOut,
+} from "./features/signing-in/signInApi";
+import { lastProofNews, noteProofNews } from "./features/signing-in";
 import { appPerson, resetAppPerson } from "./lib/appPerson";
 import { loadCreateDraft } from "./lib/writeDrafts";
 
@@ -1141,7 +1147,7 @@ describe("the outside sign-in service (#1047)", () => {
       another_account: true,
     });
     press("Go to sign-in");
-    expect(screen.getByTestId("address")).toHaveTextContent(/^\/$/);
+    expect(screen.getByTestId("address")).toHaveTextContent(/^\/sign-in$/);
   });
 
   it.each([
@@ -1208,7 +1214,7 @@ describe("the outside sign-in service (#1047)", () => {
   it("goes to the reader's own page after connecting an account", async () => {
     window.sessionStorage.setItem(
       "hatchdoor_service_trip",
-      JSON.stringify({ to: "/settings?page=you&open=sign-in", ties: true }),
+      JSON.stringify({ to: "/settings?page=you&open=sign-in", purpose: "tie" }),
     );
     serve({ [RETURN]: () => json({ state: "tied", service: "Pocket ID" }) });
     comeBack();
@@ -1236,6 +1242,330 @@ describe("the outside sign-in service (#1047)", () => {
     const { sent } = serve({});
     openLink("/auth/callback", "");
     expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("the outside sign-in service on a link, and straight to it (#1048)", () => {
+  const RETURN = "POST /api/v1/sign-in-service/return";
+  const LEAVE = "POST /api/v1/sign-in-service/leave";
+  const TO_THE_SERVICE: Answer = () => json({ address: "#at-the-service" });
+  const TAKEN: Answer = () =>
+    json(
+      {
+        code: "account_taken",
+        error: "That Pocket ID account already belongs to someone here.",
+      },
+      409,
+    );
+  const CHOICE = { name: "How do you want to sign in?" };
+  const WITH_POCKET_ID = { name: /^With Pocket ID/ };
+  const WITH_A_PASSWORD = { name: /^With a password/ };
+  const SETUP: Record<string, Answer> = {
+    "POST /api/v1/setup/check": () => new Response(null, { status: 204 }),
+    "GET /api/v1/session": () =>
+      json({ state: "not_set_up", sign_in_service: "Pocket ID" }),
+    "POST /api/v1/setup/leave": TO_THE_SERVICE,
+  };
+  const INVITE: Record<string, Answer> = {
+    "POST /api/v1/invite/check": () =>
+      json({
+        sign_in_name: "lotte",
+        invited_by: "nora",
+        sign_in_service: "Pocket ID",
+      }),
+    "GET /api/v1/session": () =>
+      json({ state: "signed_out", sign_in_service: "Pocket ID" }),
+    "POST /api/v1/invite/leave": TO_THE_SERVICE,
+  };
+  const DIRECT: Answer = () =>
+    json({
+      state: "signed_out",
+      sign_in_service: "Pocket ID",
+      sign_in_direct: true,
+    });
+  const atTheService = () =>
+    waitFor(() => expect(window.location.hash).toBe("#at-the-service"));
+
+  let trips = 0;
+  /** Come back on another page load, with what the tab still knows. */
+  function comeBack() {
+    cleanup();
+    const search = `?code=c1&state=l${++trips}`;
+    window.history.replaceState(null, "", `/auth/callback${search}`);
+    openLink("/auth/callback", "", StrictMode);
+  }
+  /** Where the browser is, as the app reads it. */
+  const isAt = (address: string) =>
+    window.history.replaceState(null, "", address);
+
+  afterEach(() => {
+    window.sessionStorage.clear();
+    isAt("/");
+  });
+
+  it("offers a first admin the service as a step of its own", async () => {
+    const { sent } = serve({ ...SETUP, [RETURN]: inTurn(TAKEN, SIGNED_IN) });
+    openSetup();
+    expect(await screen.findByText("Step 1 of 4")).toBeVisible();
+    type("Sign-in name", "lotte");
+    press("Next");
+    expect(screen.getByRole("heading", CHOICE)).toHaveFocus();
+    expect(screen.getByText("Step 2 of 4")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", WITH_A_PASSWORD));
+    expect(screen.getByText("Step 3 of 4")).toBeVisible();
+    press("Back");
+    fireEvent.click(screen.getByRole("button", WITH_POCKET_ID));
+    await atTheService();
+    expect(sent.at(-1)).toEqual({
+      to: "POST /api/v1/setup/leave",
+      body: { code: "the-code", sign_in_name: "lotte", another_account: false },
+    });
+
+    // An account of somebody else: back at the choice, for another one.
+    comeBack();
+    expect(await screen.findByRole("heading", CHOICE)).toBeVisible();
+    expect(screen.getByTestId("address")).toHaveTextContent("/setup#the-code");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "already belongs to someone here",
+    );
+    isAt("/");
+    fireEvent.click(screen.getByRole("button", WITH_POCKET_ID));
+    await atTheService();
+    expect(sent.at(-1)?.body).toEqual({
+      code: "the-code",
+      sign_in_name: "lotte",
+      another_account: true,
+    });
+
+    // Loaded again, the name is still there, until the reader goes back to it.
+    cleanup();
+    openSetup();
+    expect(await screen.findByRole("heading", CHOICE)).toBeVisible();
+    press("Back");
+    expect(screen.getByLabelText("Sign-in name")).toHaveValue("lotte");
+    cleanup();
+    openSetup();
+    expect(await screen.findByLabelText("Sign-in name")).toHaveValue("");
+
+    comeBack();
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(screen.getByTestId("address")).toHaveTextContent(/^\/$/);
+  });
+
+  it("asks an invited person for a code when the sign-in there is weak, and not about staying signed in", async () => {
+    const { sent } = serve({
+      ...INVITE,
+      [RETURN]: () =>
+        json({
+          state: "code_needed",
+          service: "Pocket ID",
+          sign_in_name: "lotte",
+          words: ["otp"],
+          authenticator: { key: KEY, address: ADDRESS, scan: ["10", "01"] },
+        }),
+      "POST /api/v1/sign-in-service/code": SIGNED_IN,
+    });
+    openLink("/invite");
+    expect(
+      await screen.findByRole("heading", { name: "Welcome, lotte" }),
+    ).toBeVisible();
+    expect(screen.getByRole("heading", CHOICE)).toBeVisible();
+    expect(screen.getByText("Step 1 of 3")).toBeVisible();
+    expect(screen.getByText(/added you to this Hatchdoor/)).toHaveTextContent(
+      "Choose how you want to sign in, and you're in.",
+    );
+    fireEvent.click(screen.getByRole("button", WITH_POCKET_ID));
+    await atTheService();
+    comeBack();
+    expect(
+      await screen.findByRole("heading", {
+        name: "Add a code from your phone",
+      }),
+    ).toBeVisible();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText("Step 2 of 2")).toBeVisible();
+    // Loaded again, and by hand: the link goes on.
+    press("Back");
+    expect(await screen.findByRole("heading", CHOICE)).toBeVisible();
+    isAt("/auth/callback");
+    cleanup();
+    openLink("/auth/callback", "");
+    expect(await screen.findByRole("heading", CHOICE)).toBeVisible();
+    comeBack();
+    await screen.findByRole("heading", { name: "Add a code from your phone" });
+    type("Six digits", "123456");
+    press("Start using Hatchdoor");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(sent.at(-1)?.body).toMatchObject({ keep_signed_in: false });
+  });
+
+  it("still takes a password from an invited person, longer without a code", async () => {
+    serve({
+      ...INVITE,
+      "POST /api/v1/invite/check": () =>
+        json({
+          sign_in_name: "lotte",
+          invited_by: "nora",
+          sign_in_service: "Pocket ID",
+          code_optional: true,
+        }),
+    });
+    openLink("/invite");
+    expect(await screen.findByText("Step 1 of 2")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", WITH_A_PASSWORD));
+    expect(screen.getByText("Step 2 of 2")).toBeVisible();
+    expect(
+      screen.getByText(/An admin decided you don't need a code/),
+    ).toBeVisible();
+  });
+
+  it("goes straight to the service, with no form on the way", async () => {
+    const { sent } = serve({
+      "GET /api/v1/session": DIRECT,
+      [LEAVE]: TO_THE_SERVICE,
+    });
+    await openRefused();
+    await atTheService();
+    // This page itself, done loading.
+    fireEvent(window, new PageTransitionEvent("pageshow"));
+    await act(async () => {});
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(sent.map(({ to }) => to)).toEqual([LEAVE]);
+  });
+
+  it("stays, and says why, when the service can't be reached", async () => {
+    const AWAY: Answer = () =>
+      json(
+        {
+          code: "sign_in_service_down",
+          error: "Hatchdoor can't reach Pocket ID.",
+        },
+        502,
+      );
+    const { sent } = serve({ "GET /api/v1/session": DIRECT, [LEAVE]: AWAY });
+    await openRefused();
+    // The server would not send them: the page says why.
+    expect(
+      await screen.findByRole("heading", { name: "Sign in" }),
+    ).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("can't reach");
+    expect(sent).toEqual([
+      { to: LEAVE, body: { keep_signed_in: false, another_account: false } },
+    ]);
+  });
+
+  it("lands on a page that says so after signing out", async () => {
+    const { sent } = serve({
+      "GET /api/v1/session": DIRECT,
+      "POST /api/v1/sign-out": () => new Response(null, { status: 204 }),
+      [LEAVE]: TO_THE_SERVICE,
+      "POST /api/v1/sign-in": SIGNED_IN,
+    });
+    await signOut();
+    await openRefused();
+    expect(
+      await screen.findByRole("heading", { name: "You are signed out" }),
+    ).toHaveFocus();
+    expect(sent.some(({ to }) => to === LEAVE)).toBe(false);
+    press("Sign in with Pocket ID");
+    await atTheService();
+    // Back again from there.
+    fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Use a password" }),
+      ).toBeEnabled(),
+    );
+    press("Use a password");
+    expect(await screen.findByLabelText("Password")).toBeVisible();
+
+    // Whoever signs in next is not told again.
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    await waitFor(() => expect(signedOutHere()).toBe(false));
+  });
+
+  it("stays signed out in a browser with no room to remember it", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const { sent } = serve({
+      "GET /api/v1/session": DIRECT,
+      "POST /api/v1/sign-out": () => new Response(null, { status: 204 }),
+      "POST /api/v1/sign-in": SIGNED_IN,
+    });
+    await signOut();
+    await openRefused();
+    expect(
+      await screen.findByRole("heading", { name: "You are signed out" }),
+    ).toBeVisible();
+    expect(sent.some(({ to }) => to === LEAVE)).toBe(false);
+    press("Use a password");
+    await screen.findByLabelText("Password");
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    await waitFor(() => expect(signedOutHere()).toBe(false));
+  });
+
+  it("has the password box at an address of its own", async () => {
+    const { sent } = serve({
+      "GET /api/v1/session": DIRECT,
+      "POST /api/v1/sign-in": SIGNED_IN,
+    });
+    openLink("/sign-in", "");
+    expect(await screen.findByLabelText("Password")).toBeVisible();
+    expect(sent).toEqual([]);
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(screen.getByTestId("address")).toHaveTextContent(/^\/$/);
+  });
+
+  it.each([
+    [
+      "what a proof came to",
+      () => json({ state: "proved", service: "Pocket ID" }),
+      /^Pocket ID confirmed that it's you/,
+    ],
+    ["why a proof was none", TAKEN, /already belongs to someone here/],
+  ])("keeps %s for the page it was asked on", async (_, answer, news) => {
+    window.sessionStorage.setItem(
+      "hatchdoor_service_trip",
+      JSON.stringify({ to: "/stats", purpose: "proof" }),
+    );
+    serve({ [RETURN]: answer });
+    comeBack();
+    await waitFor(() =>
+      expect(screen.getByTestId("address")).toHaveTextContent("/stats"),
+    );
+    expect(lastProofNews()).toMatch(news);
+    noteProofNews(null);
+  });
+
+  it("shows the app at that address on a demo", async () => {
+    serve({ "GET /api/v1/session": () => new Response(null, { status: 404 }) });
+    openLink("/sign-in", "");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+  });
+
+  it("does not go straight away from an edit that waits", async () => {
+    const { sent } = serve({
+      "GET /api/v1/session": inTurn(SIGNED_IN, DIRECT),
+    });
+    await readSession();
+    holdAppReload("note:one", true, {
+      note: "Garden plans",
+      savesItself: true,
+      person: "lotte",
+    });
+    await openRefused();
+    expect(
+      await screen.findByRole("heading", { name: "Sign in again" }),
+    ).toBeVisible();
     expect(sent).toEqual([]);
   });
 });

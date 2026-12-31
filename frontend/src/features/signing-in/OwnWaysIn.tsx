@@ -10,12 +10,16 @@ import { ErrorLine } from "./ErrorLine";
 import { FormButtons } from "./FormButtons";
 import { ListOf } from "./ListOf";
 import {
+  addPassword,
   changePassword,
   giveUpCode,
+  mayStopCodes,
   offerAuthenticator,
   proofStands,
+  removePassword,
   replaceAuthenticator,
   say,
+  workingTie,
   type OwnPage,
 } from "./ownPage";
 import {
@@ -25,8 +29,8 @@ import {
   tooShort,
   WITH_A_CODE,
 } from "./passwordRules";
-import { OwnServiceLines } from "./OwnService";
-import { ProofDialog, ProofField } from "./Proof";
+import { OwnServiceLines, SignedOutWithIt } from "./OwnService";
+import { ProofDialog, ProofField, ProvedDialog } from "./Proof";
 import type { NewAuthenticator } from "./signInApi";
 import { useProof } from "./useProof";
 import { useStillHere } from "./useStillHere";
@@ -34,13 +38,16 @@ import { useStillHere } from "./useStillHere";
 export function OwnWaysIn({
   page,
   onChangePassword,
+  onRemovePassword,
   onNewPhone,
   onNoCode,
   onTie,
   onUntie,
 }: {
   page: OwnPage;
+  /** Or choose one, for someone who has none. */
   onChangePassword: () => void;
+  onRemovePassword: () => void;
   onNewPhone: () => void;
   /** Someone an admin excused from a code stops using theirs. */
   onNoCode: () => void;
@@ -49,38 +56,59 @@ export function OwnWaysIn({
 }) {
   const changed = page.password?.changed_at;
   const added = page.authenticator?.added_at;
+  const service = workingTie(page);
+  const isWithoutPassword = page.password === null;
   return (
     <>
       <SettingsLine
         title="Password"
         control={
-          <button
-            type="button"
-            className="settings-mini"
-            aria-label="Change your password"
-            onClick={onChangePassword}
-          >
-            Change
-          </button>
+          <>
+            <button
+              type="button"
+              className="settings-mini"
+              aria-label={
+                isWithoutPassword
+                  ? "Choose one: a password"
+                  : "Change your password"
+              }
+              onClick={onChangePassword}
+            >
+              {isWithoutPassword ? "Choose one" : "Change"}
+            </button>
+            {service && !isWithoutPassword ? (
+              <button
+                type="button"
+                className="settings-mini"
+                aria-label="Remove your password"
+                onClick={onRemovePassword}
+              >
+                Remove
+              </button>
+            ) : null}
+          </>
         }
       >
-        {changed ? `Changed on ${onDay(changed)}. ` : ""}
-        {page.tie && !page.tie.waiting
-          ? ""
-          : "It is your only way in, so it can't be removed."}
+        {isWithoutPassword
+          ? `You have none. ${page.tie?.service ?? "The sign-in service"} is your only way in.`
+          : `${changed ? `Changed on ${onDay(changed)}. ` : ""}${
+              service ? "" : "It is your only way in, so it can't be removed."
+            }`}
       </SettingsLine>
       <SettingsLine
         title="Code from your phone"
         control={
           <>
-            <button
-              type="button"
-              className="settings-mini"
-              onClick={onNewPhone}
-            >
-              {page.authenticator ? "New phone" : "Set one up"}
-            </button>
-            {page.authenticator && !page.code_needed ? (
+            {page.authenticator || page.password ? (
+              <button
+                type="button"
+                className="settings-mini"
+                onClick={onNewPhone}
+              >
+                {page.authenticator ? "New phone" : "Set one up"}
+              </button>
+            ) : null}
+            {mayStopCodes(page) ? (
               <button
                 type="button"
                 className="settings-mini"
@@ -93,10 +121,16 @@ export function OwnWaysIn({
         }
       >
         {page.authenticator
-          ? `${added ? `Set up on ${onDay(added)}. ` : ""}Asked after your password, and before a change like the ones on this page.`
-          : page.code_needed
-            ? "None yet. You set one up the next time you sign in."
-            : `An admin decided you don't need one. With a code, a password of ${WITH_A_CODE} characters is enough.`}
+          ? `${added ? `Set up on ${onDay(added)}. ` : ""}${
+              isWithoutPassword
+                ? "Asked before a change like the ones on this page, and when you sign in without a passkey or a second step."
+                : "Asked after your password, and before a change like the ones on this page."
+            }`
+          : isWithoutPassword
+            ? `Not needed. ${page.tie?.service ?? "The sign-in service"} does its own check.`
+            : page.code_needed
+              ? "None yet. You set one up the next time you sign in."
+              : `An admin decided you don't need one. With a code, a password of ${WITH_A_CODE} characters is enough.`}
       </SettingsLine>
       <OwnServiceLines page={page} onTie={onTie} onUntie={onUntie} />
     </>
@@ -138,15 +172,19 @@ const alsoSignedOut = (page: OwnPage, signOutOthers: boolean) =>
 
 export function ChangePassword({
   page,
+  onForgotten,
   onDone,
   onCancel,
 }: {
   page: OwnPage;
+  /** To take it off instead, for someone who still gets in without it. */
+  onForgotten: () => void;
   onDone: () => void;
   onCancel: () => void;
 }) {
   // Without a code the current password is the proof as well.
   const isAlone = !page.authenticator;
+  const service = workingTie(page);
   const proof = useProof(page, !isAlone);
   const stillHere = useStillHere();
   const least = isAlone ? ALONE : WITH_A_CODE;
@@ -236,6 +274,15 @@ export function ChangePassword({
         error={at("current")}
         look="settings"
       />
+      {service ? (
+        <p className="settings-row-help">
+          Forgot it? You still get in with {service}, so you can{" "}
+          <button type="button" className="settings-link" onClick={onForgotten}>
+            remove it
+          </button>{" "}
+          and choose a new one.
+        </p>
+      ) : null}
       <PasswordField
         label="New password"
         value={fresh}
@@ -260,6 +307,149 @@ export function ChangePassword({
         onCancel={onCancel}
       />
     </form>
+  );
+}
+
+/** Choose a password beside the outside sign-in service, which was the only way
+ * in until now. */
+export function AddPassword({
+  page,
+  onDone,
+  onCancel,
+}: {
+  page: OwnPage;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const proof = useProof(page);
+  const stillHere = useStillHere();
+  const least = page.authenticator || page.code_needed ? WITH_A_CODE : ALONE;
+  const [fresh, setFresh] = useState("");
+  const [wrong, setWrong] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const onPhone = useIsMobile(640);
+  const field = useRef<HTMLInputElement>(null);
+  const isWrong = (message: string) => {
+    setWrong(message);
+    field.current?.focus();
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    setError(null);
+    if (missingChars(fresh, least) > 0) {
+      isWrong(tooShort(least));
+      return;
+    }
+    setWrong(null);
+    if (!proof.ready()) {
+      return;
+    }
+    setBusy(true);
+    const refusal = await addPassword(fresh, proof.given());
+    setBusy(false);
+    if (!refusal) {
+      if (stillHere.current) {
+        onDone();
+      }
+      say("Your password is saved. You can now sign in with it too.");
+    } else if (proof.refused(refusal)) {
+      return;
+    } else if (refusal.field === "new_password") {
+      isWrong(refusal.message);
+    } else {
+      setError(refusal.message);
+    }
+  };
+  return (
+    <form
+      className="settings-form is-page"
+      onSubmit={(event) => void submit(event)}
+      noValidate
+    >
+      <p>
+        With a password you can also sign in when{" "}
+        {page.tie?.service ?? "the sign-in service"} is down.
+        {page.code_needed && !page.authenticator
+          ? " Hatchdoor then also asks for a code from your phone, which you set up at your next sign-in with the password."
+          : null}
+      </p>
+      {/* For a password manager, which keeps the two together. */}
+      <input
+        type="text"
+        name="username"
+        autoComplete="username"
+        value={page.sign_in_name}
+        readOnly
+        hidden
+      />
+      <PasswordField
+        value={fresh}
+        onChange={setFresh}
+        inputRef={field}
+        fresh
+        autoFocus={!onPhone}
+        hint={passwordHint(fresh, least)}
+        error={wrong}
+        look="settings"
+      />
+      <ProofField proof={proof} />
+      <ErrorLine message={error} />
+      <FormButtons
+        busy={busy}
+        wait={proof.slowed.wait}
+        action="Save password"
+        onCancel={onCancel}
+      />
+    </form>
+  );
+}
+
+export function RemovePassword({
+  page,
+  service: serviceNow,
+  onDone,
+  onCancel,
+}: {
+  page: OwnPage;
+  /** Which lets them in from then on. */
+  service: string;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  // As they were when the question came up.
+  const [service] = useState(serviceNow);
+  const [signedOut] = useState(() =>
+    othersOf(page)
+      .filter((signIn) => signIn.way_in === "password")
+      .map(nameOf),
+  );
+  return (
+    <ProvedDialog
+      title="Remove your password?"
+      action="Remove password"
+      page={page}
+      run={removePassword}
+      done={`Your password is removed. You sign in with ${service}.`}
+      onDone={onDone}
+      onCancel={onCancel}
+      className="own-dialog"
+    >
+      <p>
+        From then on you sign in with {service} only. Nobody can guess a
+        password you don't have. You can choose a new one here any time.
+      </p>
+      <p>
+        If {service} stops working,{" "}
+        {page.admin
+          ? "you need another admin, or the command on the server, to get in."
+          : "an admin has to help you in."}
+      </p>
+      <SignedOutWithIt devices={signedOut} came="with" />
+    </ProvedDialog>
   );
 }
 

@@ -48,6 +48,10 @@
   text-wrap: balance;
 }
 
+.modal-panel.access-box h2:focus {
+  outline: none;
+}
+
 .modal-panel.access-box form {
   gap: 1rem;
 }
@@ -220,6 +224,45 @@
 /* As drawn in #1022: its countdown has to be readable while it is off. */
 .ui-button.access-submit:disabled {
   opacity: 0.55;
+}
+
+/* A password or the outside sign-in service, on a setup or invite link. */
+.access-choices {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.access-choice {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius-none);
+  background: var(--paper);
+  color: var(--ink);
+  font: 0.95rem var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.access-choice span {
+  font-size: 0.83rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.access-choice:hover:not(:disabled) {
+  border-color: var(--ink);
+}
+
+.access-choice:focus-visible {
+  outline: 2px solid var(--hot);
+  outline-offset: 2px;
+}
+
+.access-choice:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 /* Between the password and the outside sign-in service. */

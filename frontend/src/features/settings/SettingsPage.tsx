@@ -46,6 +46,7 @@ import { formatWhen } from "./relativeTime";
 import { patchSettings, switchAgents } from "./settingsApi";
 import { KeptNotice } from "./SettingsPart";
 import { SettingsModal } from "./SettingsModal";
+import { useNoteUnsavedSettings } from "./unsavedSettings";
 import { UnsavedDrafts, type RestoreCreateDraft } from "./UnsavedDrafts";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
 
@@ -829,6 +830,7 @@ export function SettingsPage({
   const unsavedRows = settings.filter(
     (item) => !item.locked && drafts[item.key] !== undefined,
   );
+  useNoteUnsavedSettings(unsavedRows.length > 0);
   const saveEverything = async (
     opensSection: boolean,
   ): Promise<LeaveSaveAnswer> => {

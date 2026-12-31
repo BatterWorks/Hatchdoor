@@ -1476,7 +1476,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built), that service as the only way in (#1048, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1520,6 +1520,8 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/own_page.rs`
 - `src/people/tests/own_vaults.rs`
 - `src/people/tests/security.rs`
+- `src/people/tests/service_on_links.rs`
+- `src/people/tests/service_without_a_password.rs`
 - `src/people/tests/sign_in_service.rs`
 - `src/people/tests/stand_in_service.rs`
 - `src/people/tests/wrong_guesses.rs`
@@ -1531,7 +1533,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
-`sign_out`, and for a person's own page `own_page`, `prove`, `change_password`,
+`sign_out`, and for a person's own page `own_page`, `prove`, `change_password`, `add_password`, `remove_password`,
 `offer_authenticator`, `replace_authenticator`, `give_up_code`,
 `end_sign_in`, `end_other_sign_ins`, `settle_notices`, for the people of the
 instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
@@ -1546,7 +1548,7 @@ for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 folders `home_folders`, `home_of`, `prove_admin` and `admin_in_person`, for the record `vault_changed` (with its
 `VaultChange`), `settings_changed`, for the Security page `security`, `has_security_news`,
 `saw_security`, `sign_out_person`, `sign_everyone_out`, `longest_sign_in` and `give_a_new_code`, for the outside sign-in service `connect_service`, `begin_with_service`,
-`sign_in_service_name`, `leave_to_sign_in`, `leave_to_tie`, `come_back`, `sign_in_with_the_code` and `untie`, `record_changes_in_the_environment` and `activity` (with its `Circle`), and for agent keys `agent_behind`,
+`offered_service`, `go_straight`, `leave_to_sign_in`, `leave_to_tie`, `leave_to_set_up`, `leave_to_join`, `leave_to_prove`, `come_back`, `sign_in_with_the_code` and `untie`, `record_changes_in_the_environment` and `activity` (with its `Circle`), and for agent keys `agent_behind`,
 `agent_with`, `make_key`, `change_key` and `cancel_key`), `Doer`, `Told` (`Refused::told`), `Agent`, `KeyLevel`, `NewKey`, `KeyChange`, `KeyVaults`,
 `MadeKey`, `ListedKey`, `NoticedKey`, `Holder` (the person
 or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
@@ -1753,14 +1755,18 @@ where each word was read. `service_exchange.rs` is the only code that talks to t
 (OpenID Connect's code flow with PKCE): it checks the signed statement itself, with `ring`,
 and answers with an `Account` or a `Fault`. `tie.rs` is the person's side: a trip leaves
 with a cookie that holds its secrets and comes back within `TRIP_LASTS`. The server remembers
-one that connects an account (`TieTrip`), which ends once and only for the sign-in it began
-with, whose proof holds for the whole trip. The account
+one with an `Errand` (#1048): to connect an account or to prove who somebody is, which end once and
+only for the sign-in they began with, or to come in on a setup or invite link, whose code stays on the
+server and is checked again at the end. A proof counts when the signed statement says that the sign-in
+came after the trip began. The account
 that came with it is looked up by the service's address and permanent identifier alone.
 Its outcome is `Arrived`: signed in, a code still needed (`HalfWay`, kept in memory), a
-stranger, for whom nothing is made, or a tie on the person who began the trip. A tie is a
+stranger, for whom nothing is made, a tie on the person who began the trip, or their proof. A tie is a
 `WayIn` like a password, so `change()` keeps the last one that lets somebody in, and one
 that waits does not count as that. `SignIn::through` remembers the service of a sign-in,
-whether it vouched for the second step, and its own code for it, for #1049.
+whether it vouched for the second step, and its own code for it, for #1049. `offered_service` gives
+the session answer the service's name and whether the web app goes straight there, `go_straight` sets
+that, and `add_password` and `remove_password` are in `own_page.rs`.
 
 **Consumers:** runtime composition (`AppState::people`, `--setup-link`, `--reset-link`), the Vault
 read, search, mutation and management cores (`VaultAccess`), Web
@@ -1832,7 +1838,7 @@ browser from a new one and signs nobody in (#1036), and `presented_sign_ins`,
 cookie `hatchdoor_sign_in_<mark>` (`HttpOnly`, `SameSite=Lax`, `Path=/`; ADR-58
 decision 10). A sign-in over HTTPS has one of its own,
 `__Host-hatchdoor_sign_in_<mark>` with `Secure`, and each counts over its own
-kind of connection only (#1045). `trip_cookie` and `presented_trip` are the same pair for
+kind of connection only (#1045). `TripCookie` is the same for
 `hatchdoor_trip_<mark>`, which lasts as long as a trip to the outside sign-in service (#1047). The mark is the start of the first
 person's ID, because cookies ignore the port and two instances can share a host
 name. Also `bearer_credential` and
@@ -3405,7 +3411,8 @@ manage a Vault what its owner set. `share` and `stop_sharing` change who opens a
 Vault and refuse with `SharingRefused`. `create` records the owner before the
 collection takes the Vault in, and `disconnect` ends its grants and keeps the Vault among
 the removed ones (#1041). `news` is one
-subscriber's `CollectionNews`, which leaves out what they do not see. `finish_setup`
+subscriber's `CollectionNews`, which leaves out what they do not see. `finish_setup`,
+`come_back_from_service`, `sign_in_after_service` (a setup through the outside service, #1048)
 and `remove_person` need the Vault list. `remove_person`, `set_admin`, `add_person`,
 `rename_person`, `add_group` and `change_group` (with its `GroupChange`, #1040) have open
 pages read the Vaults, the people and the groups again, so a door calls these and not
@@ -6122,6 +6129,7 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/OwnDevices.tsx`
 - `frontend/src/features/signing-in/OwnWaysIn.tsx`
 - `frontend/src/features/signing-in/OwnService.tsx`
+- `frontend/src/features/signing-in/ChooseWayIn.tsx`
 - `frontend/src/features/signing-in/ServiceReturnPage.tsx`
 - `frontend/src/features/signing-in/serviceTrip.ts`
 - `frontend/src/features/signing-in/Proof.tsx`
@@ -6148,16 +6156,19 @@ right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
 that a setup link opens; `InviteRoute`, the page `/invite` that an invite link
 opens (#1037), and `ResetRoute`, the page `/reset` that a reset link opens (#1038),
 which both ask first when somebody else is signed in (`SentLink`); `ServiceReturnRoute`, the page `/auth/callback` that the outside sign-in
-service sends a browser back to (#1047), with `SERVICE_PATHS`, the two addresses to give that service; `YourSignIn`, the "Your sign-in and agent keys" page in Settings, whose
+service sends a browser back to (#1047); `SignInRoute`, the page `/sign-in`, where the password box is
+while the app goes straight to the service (#1048); `SERVICE_PATHS`, the two addresses to give that service, `SIGN_IN_PATH`, that of the password box, and `noteProofNews`, which clears what a trip for a proof came to; `YourSignIn`, the "Your sign-in and agent keys" page in Settings, whose
 parts are at `?page=you&open=<part>` (`ownParts.ts`), the agent keys of Agent keys UI
 among them; `SinceLastVisit`, the dialog at the next
 visit, which shows What's new, its child, only once there is nothing to ask.
 `ownPage.ts` is the one client of `/api/v1/me` and holds the one copy both of
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
-the proof, for every later change that needs one: the code, or the password of a person
-without one (#1046). `useFirstWayIn` with
+the proof, for every later change that needs one: the code, the password of a person
+without one (#1046), or for somebody with neither a trip to the service (#1048), whose outcome
+`lastProofNews` keeps for the page they come back to. `useFirstWayIn` with
 `FirstWayIn` is the choice of a password and an authenticator app, for the setup,
-an invite and a reset link. `useSlowed` is the wait after too many wrong tries, for every
+an invite and a reset link. `ChooseWayIn` is the step before it, on the first two, while a service is
+connected (#1048). `useSlowed` is the wait after too many wrong tries, for every
 form that sends a secret: `useProof` carries it as `slowed`, and a form with a button of its own
 gives that button `sendLabel` (#1045). For `features/people/`, `features/security/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
 `joinNames`, `sendLabel`, `ManualLink`, `PasswordField`, `OwnTie`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
@@ -6172,8 +6183,8 @@ one person from the moment the page knows whom until it loads again, and
 this tab or another (#1062). `AddAuthenticator` is the one
 drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
-**Consumers:** `App.tsx` (`SignedOutPage`, `HttpsNeededPage`, `SetupRoute`, `InviteRoute`, `ResetRoute`, `ServiceReturnRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
-`readSession`),
+**Consumers:** `App.tsx` (`SignedOutPage`, `HttpsNeededPage`, `SetupRoute`, `InviteRoute`, `ResetRoute`, `ServiceReturnRoute`, `SignInRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
+`readSession`, `lastProofNews` and `noteProofNews`), `features/security/` (`SERVICE_PATHS` and `SIGN_IN_PATH`),
 `features/settings/SettingsPage.tsx` (`YourSignIn`), `features/settings/settingsApi.ts` (`send`), `features/people/`,
 Agent keys UI, the First-run checklist, and for `lib/appPerson.ts`
 `App.tsx`, `lib/writeDrafts.ts`, `api/api.ts` and `NotePage.tsx`.
@@ -6181,11 +6192,11 @@ Agent keys UI, the First-run checklist, and for `lib/appPerson.ts`
 **Consumed dependencies:** `api/api.ts`, `lib/reloadGuard.ts` (`HeldEdit`),
 `lib/clipboard.ts`, `lib/storage.ts`, `app/constants.ts`,
 `hooks/useIsMobile.ts`, Shared UI and `components/Brand.tsx`, the Help
-reader's links, Agent keys UI (the pages of a person's own keys), and Settings' `SettingsModal`, `SettingsPart`, `KeptNotice`, `OpenLine`, `SettingsLine`, `formatWhen`
+reader's links, Agent keys UI (the pages of a person's own keys), and Settings' `SettingsModal`, `SettingsPart`, `KeptNotice`, `OpenLine`, `SettingsLine`, `formatWhen`, `useHasUnsavedSettings`, `UnsavedAreLost`
 and form classes.
 
 **Invariants:** a trip to the outside service keeps in the tab's storage which page to go on to,
-never an address elsewhere, and no secret; `serviceTrip.ts` hands over once what the service sent,
+never an address elsewhere, and no secret but the code of the setup or invite link it goes back to; `serviceTrip.ts` hands over once what the service sent,
 and the server decides what it came to. The code of a setup, invite or reset link stays behind the `#` of the
 address, travels in a request's body, and leaves the address bar once the person
 is in. A
@@ -8105,6 +8116,8 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/UnsavedDrafts.test.tsx`
 - `frontend/src/features/settings/relativeTime.ts`
 - `frontend/src/features/settings/SettingsModal.tsx`
+- `frontend/src/features/settings/UnsavedAreLost.tsx`
+- `frontend/src/features/settings/unsavedSettings.ts`
 - `frontend/src/features/settings/OpenLine.tsx`
 - `frontend/src/features/settings/SettingsPart.tsx`
 - `frontend/src/features/settings/settings.css`
@@ -8115,7 +8128,8 @@ features may import (#419): `FolderPicker`, `formatWhen`, `SettingsModal`,
 `OpenLine` and `SettingsLine` (#1036), `SettingsPart` and `KeptNotice` (the frame
 of a page in Settings that is no list of settings, #1037, with an `onUndo` for a change that
 can be taken back, #1040, and a next step to offer as its children, #1047), `BackLink` and `Back` (the way back from a page opened from
-another), `createVault`,
+another), `useHasUnsavedSettings` and `UnsavedAreLost` (whether a page in Settings that leaves the app
+would lose changes, and the words for it, #1048), `createVault`,
 `folderSource`, `CopyLine` (one line to copy, in a dialog or on a page), `NoHomeFolders` (what an admin does about a server with no place for home
 folders, #1041), `useLayoutSettings` with its `SidebarSections` and
 `NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings`,

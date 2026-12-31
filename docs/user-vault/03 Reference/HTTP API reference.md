@@ -70,11 +70,13 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. `sign_in_days` is how long a sign-in lasts here at most. `sign_in_service` is the name of the outside sign-in service, only for a caller who is signed out and only when one is connected. The routes below that answer like this one leave both out. |
+| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. `sign_in_days` is how long a sign-in lasts here at most. `sign_in_service` is the name of the outside sign-in service, only for a caller who is not signed in and only when one is connected. `sign_in_direct` is `true` beside it when the web app goes there without showing its sign-in page, and is left out otherwise. The routes below that answer like this one leave all three out. |
 | POST | `/api/v1/setup/check` | Whether a setup link still works, without using it up. Body: `{"code"}`, the part of the link after `#`. `204`, or `410 setup_link_dead`. |
 | POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. |
-| POST | `/api/v1/invite/check` | Whom an invite link is for, without using it up. Body: `{"code"}`, the part of the link after `#`. `{"sign_in_name", "invited_by", "code_optional"}`, or `410 invite_link_dead`. `code_optional` is `true` for a person who may do without a code from their phone. |
+| POST | `/api/v1/setup/leave` | Finish the setup through the outside sign-in service instead, with no password. Body: `{"code", "sign_in_name", "another_account"?}`. Answers like `/api/v1/sign-in-service/leave`. The link is used up only once the person is signed in: by `/api/v1/sign-in-service/return`, or after `code_needed` by `/api/v1/sign-in-service/code`. |
+| POST | `/api/v1/invite/check` | Whom an invite link is for, without using it up. Body: `{"code"}`, the part of the link after `#`. `{"sign_in_name", "invited_by", "code_optional", "sign_in_service"?}`, or `410 invite_link_dead`. `sign_in_service` is the name of the outside sign-in service, when one is connected. `code_optional` is `true` for a person who may do without a code from their phone. |
 | POST | `/api/v1/invite` | Join with an invite link, and be signed in. Body: `{"code", "sign_in_name"?, "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. A person with `code_optional` needs neither and chooses a password of at least 15 characters. With `"with_a_code": true` they set one up like anyone else. Send the `sign_in_name` that the check gave, and a person whom an admin renamed meanwhile is told so instead of joining under a name they never saw. |
+| POST | `/api/v1/invite/leave` | Join through the outside sign-in service instead. Body: `{"code", "another_account"?}`. Works like `/api/v1/setup/leave`. |
 | POST | `/api/v1/reset/check` | Whom a reset link is for, without using it up. Body: `{"code"}`, the part of the link after `#`. `{"sign_in_name", "authenticator_code_needed", "code_optional"}`, or `410 reset_link_dead`. |
 | POST | `/api/v1/reset/prove` | Give the code of the person's authenticator app, when `authenticator_code_needed` is `true`. Body: `{"code", "authenticator_code"}`. `{"proof"}`, which goes with the new password within 15 minutes. |
 | POST | `/api/v1/reset` | Choose a new password with a reset link, and be signed in here and nowhere else. Body: `{"code", "sign_in_name"?, "password", "proof"?, "authenticator_key"?, "authenticator_code"?, "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. A link that needs a code takes the `proof` of the route above. Any other takes a key and its code, and without them finishes nothing and answers `401 authenticator_setup_needed`. `sign_in_name`, `code_optional` and `with_a_code` work as for an invite. |
@@ -84,12 +86,15 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 | POST | `/api/v1/sign-in-service/code` | Give the code from the phone after `code_needed`. Body: `{"authenticator_code", "authenticator_key"?, "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. |
 | POST | `/api/v1/sign-out` | End this sign-in, on the server too. `204`, also for a caller who was not signed in. |
 
-`POST /api/v1/sign-in-service/return` answers with one of four:
+`POST /api/v1/sign-in-service/return` answers with one of five:
 
 - `{"state": "signed_in", "person"}`, with the cookie of a sign-in.
 - `{"state": "code_needed", "service", "sign_in_name", "words", "authenticator"?}`: the service used no strong word, so the person gives a code to the next route, within ten minutes. `words` are the ones it used. `authenticator` is there for a person who has no code yet, as in `authenticator_setup_needed` below.
 - `{"state": "stranger", "service", "account"?}`: the account belongs to nobody here. Nothing was made.
 - `{"state": "tied", "service"}`: the trip began at `/api/v1/me/sign-in-service/leave`, and the account is the person's own now.
+- `{"state": "proved", "service"}`: the trip began at `/api/v1/me/proof/leave`, and counts as proof for 15 minutes.
+
+After a trip that began on a setup or invite link, `signed_in` is the new person, `account_taken`, `setup_link_dead` and `invite_link_dead` below can come back, from this route and from `/api/v1/sign-in-service/code`, and a sign-in is never kept, whatever `keep_signed_in` says.
 
 `authenticator_code` is the six digits an authenticator app shows: a time-based code (TOTP, RFC 6238) with SHA-1, six digits and steps of 30 seconds. Hatchdoor takes the code of the current step and of the one before and after it, and each code once. `authenticator_key` is the key that app holds, 32 letters and digits in base32 (`A` to `Z` and `2` to `7`). A script can make one itself, or use the one a refusal brings. It is kept once a code made with it was right, and only for a person who has none.
 
@@ -135,6 +140,9 @@ What the page **Your sign-in and agent keys** in Settings uses. Every route here
 | --- | --- | --- |
 | GET | `/api/v1/me` | How this person signs in, where they are signed in, and what they have not been told yet. The fields are below. |
 | POST | `/api/v1/me/proof` | Give proof on its own. Body: `{"proof"}`. |
+| POST | `/api/v1/me/proof/leave` | Give proof with a fresh sign-in at the outside sign-in service, for a person who has an account there and no authenticator app. No body. Answers like `/api/v1/me/sign-in-service/leave`. |
+| POST | `/api/v1/me/password` | Choose a password, for a person who has none. Body: `{"new_password", "proof"?}`. At least 8 characters for a person who has a code or has to have one, else 15. Signs nobody out. |
+| POST | `/api/v1/me/password/remove` | Remove the password, and end the other sign-ins made with it. Body: `{"proof"?}`. |
 | PUT | `/api/v1/me/password` | Change the password. Body: `{"current_password", "new_password", "sign_out_others"?, "proof"?}`. |
 | POST | `/api/v1/me/authenticator/new-key` | A new key for an authenticator app, as `{"key", "address", "scan"}`. Hatchdoor keeps nothing of it, and the old key goes on working. |
 | PUT | `/api/v1/me/authenticator` | Use a new key from now on. Body: `{"authenticator_key", "authenticator_code", "sign_out_others"?, "proof"?}`, the code made with the new key. |
@@ -145,12 +153,12 @@ What the page **Your sign-in and agent keys** in Settings uses. Every route here
 | POST | `/api/v1/me/sign-ins/end-others` | End every sign-in but the one the request carries. Body: `{"proof"?}`. |
 | POST | `/api/v1/me/notices/settle` | Mark notices as read. Body: `{"ids", "mine"?}`. Needs no proof. `mine: true` says that the person did it themselves. The first device, and each one whose `new_device` notice such a device settled as `mine`, answers for all devices. Any other answers for itself only, unless none of those signed in during the last 30 days, or the fewer days a sign-in lasts here. |
 
-`proof` is the six digits the person's authenticator app shows, or the password of a person without a code. A change without it is refused with `403 proof_needed`, unless this sign-in gave proof in the last 15 minutes. A right code counts for those 15 minutes also when the change is then refused for another reason. `sign_out_others` is `true` unless sent.
+`proof` is the six digits the person's authenticator app shows, or the password of a person without a code. A person with neither has only `/api/v1/me/proof/leave`. A change without it is refused with `403 proof_needed`, unless this sign-in gave proof in the last 15 minutes. A right code counts for those 15 minutes also when the change is then refused for another reason. `sign_out_others` is `true` unless sent.
 
 `GET /api/v1/me` answers with:
 
 - `sign_in_name`, `admin`, and `other_admins`, the sign-in names of the other admins.
-- `password`: `{"changed_at"}`, and `authenticator`: `{"added_at"}`, or `null` for a person without a code. The time inside is `null` when it is not known.
+- `password`: `{"changed_at"}`, or `null` for a person who signs in through the service alone, and `authenticator`: `{"added_at"}`, or `null` for a person without a code. The time inside is `null` when it is not known.
 - `code_needed`: whether this person has to have a code.
 - `tie`: the person's account at an outside sign-in service, or `null`. `{"service", "account"?, "waiting"}`: the name of the service, the account's name there unless the service hides it, and `true` when that service is not the one connected now, so that the account opens nothing.
 - `sign_in_service`: the name of the service that is connected, or `null`.
@@ -158,7 +166,7 @@ What the page **Your sign-in and agent keys** in Settings uses. Every route here
 - `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in` (`password` or `service`), `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
 - `agent_keys`, the person's own, and `agents`: `{"connect", "change_notes"}`, whether the two agent switches are on. See [[#Agent keys]].
 - `home_folders`: `{"ready"}`, whether this server has a place for home folders, so whether a Vault can be added by name. While it has none, an admin also gets what to do about it: `to_add`, `{"volume", "variable"?}`, the line to add under `volumes` in the setup file and, only when that is not enough, one for `environment`, or `in_the_way`, the Vaults that are where the home folders go, each with `vault_id` and `name`.
-- `notices`: `id`, `what` (`new_device`, `password_changed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, `tie_made` and `tie_removed` for an account at the outside sign-in service, or `key_made`, `key_changed` and `key_cancelled` for an agent key), `at`, `by` (the sign-in name of the admin who did it, else `null`), `service` (the name of the service, for the two about an account there), `key` (the agent key the last three are about: `id`, `name`, `level` and `vaults`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
+- `notices`: `id`, `what` (`new_device`, `password_changed`, `password_added`, `password_removed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, `tie_made` and `tie_removed` for an account at the outside sign-in service, or `key_made`, `key_changed` and `key_cancelled` for an agent key), `at`, `by` (the sign-in name of the admin who did it, else `null`), `service` (the name of the service, for the two about an account there), `key` (the agent key the last three are about: `id`, `name`, `level` and `vaults`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
 
 Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 
@@ -174,7 +182,18 @@ Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 | `409` | `account_taken` | The account at the service belongs to somebody else here. |
 | `409` | `tied_already` | The person connected an account at this service before. |
 | `404` | `no_tie` | The person has no account at a service on file. |
-| `409` | `last_way_in` | The account is the person's only way in. |
+| `409` | `last_way_in` | The account or the password is the person's only way in. An account that waits is no way in. |
+| `404` | `no_password` | The person has no password to change or remove, or to replace by a longer one when they stop using a code. |
+| `409` | `has_a_password` | The person has a password already, so `PUT` changes it. |
+| `403` | `no_proof_possible` | The person has no password and no authenticator app, and their service is no longer connected, so nothing can show that it is them. |
+
+These come from `/api/v1/sign-in-service/return` after a trip for a proof:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `403` | `another_account` | The person signed in with another account than their own. |
+| `403` | `sign_in_not_fresh` | The service did not have them sign in again, or did not say when they did. |
+| `403` | `proof_too_weak` | The person has to have a code, and the service used no strong word. |
 
 ### People
 
@@ -238,6 +257,7 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 | GET | `/api/v1/security/news` | `{"news"}`, whether something happened that this admin has not seen on the page. |
 | POST | `/api/v1/security/seen` | This admin saw the page. Body: `{"as_of"}`, the time in the answer they saw, so that something that happened since stays new. `204`. |
 | POST | `/api/v1/security/sign-in-service` | Connect an outside sign-in service. Body: `{"name"?, "address", "client_id", "client_secret", "strong_words"?, "proof"?}`. Without a `name` it is called after the host in the address, and without `strong_words` it begins with the shipped ones. Hatchdoor asks the service who it is before it answers. `204`. |
+| POST | `/api/v1/security/sign-in-service/direct` | Go straight to the service, or show the sign-in page again. Body: `{"direct", "proof"?}`. `204`, or `409 no_sign_in_service` when none is connected. |
 | POST | `/api/v1/security/sign-everyone-out` | End every sign-in on this server but the one the request carries. Body: `{"proof"?}`. `204`. |
 
 `GET /api/v1/security` answers with:
@@ -246,16 +266,16 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 - `events`, the newest first: `at`, `what` (`guessing`, `admin_made`, `admin_key_made`, `second_step_lifted`, `way_in_reset`, `code_removed`, `service_connected`, `service_changed` or `service_disconnected`), `is_new`, and as far as they apply `by` and `person` (sign-in names), `key` (the name of an agent key), `service` (the name of a sign-in service) and `tries`. `guessing` never has `by`. In any other, no `by` means that the server's command or its environment did it.
 - `wrong_tries`, of the last 30 days: `passwords`, `codes`, `agent_keys`, `links`, `made_to_wait`, `plain_http`, `names` (each with `person_id`, `sign_in_name`, `has_code`, `tries`, and `lately` for those since yesterday), and `nobody` with `nobody_lately` for the names that nobody here has.
 - `guessing_from`: from how many tries at one person since yesterday it counts as guessing.
-- `without_a_code`: the sign-in names of the people who have no code and are no admin.
+- `without_a_code`: the sign-in names of the people who have a password and no code, and are no admin.
 - `agent_keys`: how many keys work now.
-- `service`: the outside sign-in service, or `null`: `name`, `address`, `client_id`, `strong_words`, `set_on_server` (`true` when the environment names it) and `people`, how many connected their account. Never the secret.
+- `service`: the outside sign-in service, or `null`: `name`, `address`, `client_id`, `strong_words`, `direct` (whether the web app goes straight there), `set_on_server` (`true` when the environment names it) and `people`, how many connected their account. Never the secret.
 - `an_admin_has_a_password`: `false` when only the service lets the admins in.
 - `shipped_strong_words`: the words for a strong sign-in that a new service begins with.
 - `public_url`, only when one is set: the public address.
 - `arrival`, how this very request arrived: `address`, `at_home`, `https`, `proxy` (the address of a program that passed it on), `proxy_is_named`, and `claimed_address`, the visitor's address according to a proxy that nobody named.
 - `settings`: the four settings of the page and the two agent switches, as `GET /api/settings` has them.
 
-These refuse the route that connects a service, beside `unusable` with a `field` and those above:
+These refuse the routes that connect a service and go straight to it, beside `unusable` with a `field` and those above:
 
 | Status | `code` | When |
 | --- | --- | --- |

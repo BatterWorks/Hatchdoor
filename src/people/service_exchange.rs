@@ -76,8 +76,8 @@ pub struct Provider {
 }
 
 /// One trip of a browser to the service and back. The browser keeps it in a
-/// cookie that no script reads, so the server remembers nothing about a trip
-/// that nobody finishes.
+/// cookie that no script reads, so the server remembers nothing about somebody
+/// who left to sign in and never came back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trip {
     /// Random. The three values that hold the trip together come from it.
@@ -95,8 +95,8 @@ pub enum Purpose {
         /// "Keep me signed in on this device".
         keep: bool,
     },
-    /// To connect the account to whoever is signed in.
-    Tie,
+    /// What the server remembers for as long as the trip lasts.
+    Errand,
 }
 
 impl Trip {
@@ -146,6 +146,31 @@ pub struct Account {
     pub words: Vec<String>,
     /// The service's code for this sign-in, which its sign-out message names.
     pub session: Option<String>,
+    /// When the person last gave their passkey or password there, as far as the
+    /// service says.
+    signed_in_at: Option<SystemTime>,
+}
+
+impl Account {
+    /// Whether the person signed in there between `left_at`, when their trip
+    /// began, and `now`. Somebody who changed the address their browser went to
+    /// can come back without, and so can one whose service did not listen.
+    pub fn is_signed_in_since(&self, left_at: SystemTime, now: SystemTime) -> bool {
+        self.signed_in_at
+            .is_some_and(|at| at + CLOCKS_APART >= left_at && at <= now + CLOCKS_APART)
+    }
+}
+
+/// What the service is asked to do beside signing somebody in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asking {
+    Nothing,
+    /// To let the person pick another account than the one they are signed in
+    /// to there.
+    AnotherAccount,
+    /// To have them sign in again although they are signed in, and to say when
+    /// that was (OpenID Connect Core, 3.1.2.1).
+    FreshSignIn,
 }
 
 impl Provider {
@@ -174,9 +199,8 @@ impl Provider {
         Ok(provider)
     }
 
-    /// Where the browser goes to sign in. `another`: the person wants to pick
-    /// another account than the one they are signed in to there.
-    pub fn sign_in_address(&self, client_id: &str, trip: &Trip, another: bool) -> String {
+    /// Where the browser goes to sign in.
+    pub fn sign_in_address(&self, client_id: &str, trip: &Trip, asking: Asking) -> String {
         let verifier = trip.part("verifier");
         let challenge = digest::digest(&digest::SHA256, verifier.as_bytes());
         let challenge = URL_SAFE_NO_PAD.encode(challenge);
@@ -191,10 +215,15 @@ impl Provider {
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ];
-        if another {
-            let mut known = self.prompt_values_supported.iter();
-            let picks = known.any(|value| value == "select_account");
-            asked.push(("prompt", if picks { "select_account" } else { "login" }));
+        match asking {
+            Asking::Nothing => {}
+            Asking::AnotherAccount => {
+                let mut known = self.prompt_values_supported.iter();
+                let picks = known.any(|value| value == "select_account");
+                asked.push(("prompt", if picks { "select_account" } else { "login" }));
+            }
+            // The second is what makes a service tell the time of it.
+            Asking::FreshSignIn => asked.extend([("prompt", "login"), ("max_age", "0")]),
         }
         let asked: Vec<String> = asked
             .into_iter()
@@ -266,6 +295,7 @@ impl Provider {
         let clean = |name: String| crate::instance_state::clean_line(&name, LABEL_MAX_CHARS);
         Ok(Account {
             words: claims.words(),
+            signed_in_at: claims.signed_in_at(),
             id: claims.sub,
             label: name.and_then(clean),
             session: claims.sid,
@@ -405,9 +435,17 @@ struct Claims {
     sid: Option<String>,
     #[serde(default)]
     preferred_username: Option<String>,
+    /// In any shape: what is no number is no moment.
+    #[serde(default)]
+    auth_time: serde_json::Value,
 }
 
 impl Claims {
+    fn signed_in_at(&self) -> Option<SystemTime> {
+        let since = Duration::try_from_secs_f64(self.auth_time.as_f64()?).ok()?;
+        SystemTime::UNIX_EPOCH.checked_add(since)
+    }
+
     fn words(&self) -> Vec<String> {
         let list = self.amr.as_array().map(Vec::as_slice);
         let list = list.unwrap_or(std::slice::from_ref(&self.amr));

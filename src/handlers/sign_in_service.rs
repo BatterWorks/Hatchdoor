@@ -20,10 +20,11 @@ use super::people::{
     signed_in, unreadable, with_cookie, with_sign_in,
 };
 use crate::app_state::AppState;
-use crate::auth::{actor_of, presented_device_marks, presented_trip, trip_cookie};
+use crate::auth::{TripCookie, actor_of, presented_device_marks};
 use crate::people::{
     Actor, Arrived, CameBack, CodeAlong, Departure, HalfWayIn, NewService, Refused,
 };
+use crate::vault_management::{come_back_from_service, sign_in_after_service};
 
 /// The page of the web app the service sends a browser back to. Whoever runs
 /// the service types this address in there.
@@ -56,7 +57,8 @@ fn departure(state: &AppState, https: bool, left: Result<Departure, Refused>) ->
     match left {
         Ok(Departure { address, cookie }) => {
             let response = Json(DepartureResponse { address }).into_response();
-            with_cookie(response, trip_cookie(&state.people, https, Some(&cookie)))
+            let trip = TripCookie::of(&state.people, https);
+            with_cookie(response, trip.set(Some(&cookie)))
         }
         Err(refused) => refusal(refused),
     }
@@ -126,6 +128,86 @@ pub async fn leave_to_tie_handler(
     departure(&state, caller.https, left.await)
 }
 
+/// `POST /api/v1/me/proof/leave`: where to go to sign in once more, as the proof
+/// of someone who has no app.
+pub async fn leave_to_prove_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    headers: HeaderMap,
+) -> Response {
+    let Some(callback) = callback_for(caller.https, &headers) else {
+        return no_address();
+    };
+    let left = state.people.leave_to_prove(&actor, callback);
+    departure(&state, caller.https, left.await)
+}
+
+#[derive(Deserialize)]
+pub struct LeaveToSetUpRequest {
+    /// Of the setup link.
+    code: String,
+    sign_in_name: String,
+    /// As in [`LeaveRequest`].
+    #[serde(default)]
+    another_account: bool,
+}
+
+/// `POST /api/v1/setup/leave`: where to go to become the first admin through the
+/// service.
+pub async fn leave_to_set_up_handler(
+    State(state): State<AppState>,
+    RequestCaller(caller): RequestCaller,
+    headers: HeaderMap,
+    request: Result<Json<LeaveToSetUpRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let Some(callback) = callback_for(caller.https, &headers) else {
+        return no_address();
+    };
+    let left = state.people.leave_to_set_up(
+        request.code,
+        request.sign_in_name,
+        callback,
+        request.another_account,
+        caller.address,
+    );
+    departure(&state, caller.https, left.await)
+}
+
+#[derive(Deserialize)]
+pub struct LeaveToJoinRequest {
+    /// Of the invite link.
+    code: String,
+    /// As in [`LeaveRequest`].
+    #[serde(default)]
+    another_account: bool,
+}
+
+/// `POST /api/v1/invite/leave`: where the person an invite link is for goes to
+/// join through the service.
+pub async fn leave_to_join_handler(
+    State(state): State<AppState>,
+    RequestCaller(caller): RequestCaller,
+    headers: HeaderMap,
+    request: Result<Json<LeaveToJoinRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let Some(callback) = callback_for(caller.https, &headers) else {
+        return no_address();
+    };
+    let (code, another) = (request.code, request.another_account);
+    let people = &state.people;
+    let left = people.leave_to_join(code, callback, another, caller.address);
+    departure(&state, caller.https, left.await)
+}
+
 /// What the service put behind the address it sent the browser back to.
 #[derive(Deserialize)]
 pub struct ReturnRequest {
@@ -157,6 +239,9 @@ enum ReturnResponse {
     Tied {
         service: String,
     },
+    Proved {
+        service: String,
+    },
 }
 
 /// `POST /api/v1/sign-in-service/return`: the browser is back.
@@ -174,7 +259,7 @@ pub async fn return_handler(
     let people = &state.people;
     let https = caller.https;
     caller.device_marks = presented_device_marks(people, &headers);
-    let trip = presented_trip(people, https, &headers);
+    let trip = TripCookie::of(people, https);
     let actor = actor_of(people, &arrival, &headers);
     let came = CameBack {
         code: request.code,
@@ -182,13 +267,15 @@ pub async fn return_handler(
         error: request.error,
         error_description: request.error_description,
     };
-    let body = match people.come_back(trip, came, actor, caller).await {
+    let body = match come_back_from_service(&state, trip.presented(&headers), came, actor, caller)
+        .await
+    {
         Ok(Arrived::SignedIn(sign_in)) => {
             let body = ReturnResponse::SignedIn {
                 person: signed_in(&sign_in.actor),
             };
             let response = with_sign_in(people, https, &sign_in, Json(body).into_response());
-            return with_cookie(response, trip_cookie(people, https, None));
+            return with_cookie(response, trip.set(None));
         }
         Ok(Arrived::CodeNeeded(HalfWayIn {
             cookie,
@@ -204,18 +291,19 @@ pub async fn return_handler(
                 authenticator: authenticator.map(|offered| (*offered).into()),
             };
             let response = Json(body).into_response();
-            return with_cookie(response, trip_cookie(people, https, Some(&cookie)));
+            return with_cookie(response, trip.set(Some(&cookie)));
         }
         Ok(Arrived::Stranger { service, account }) => ReturnResponse::Stranger { service, account },
         Ok(Arrived::Tied { service }) => ReturnResponse::Tied { service },
+        Ok(Arrived::Proved { service }) => ReturnResponse::Proved { service },
         // The cookie can be that of a trip which began in another tab since.
         Err(refused @ Refused::DeadTrip) => return refusal(refused),
         Err(refused) => {
-            return with_cookie(refusal(refused), trip_cookie(people, https, None));
+            return with_cookie(refusal(refused), trip.set(None));
         }
     };
     // A trip that is over opens nothing more.
-    with_cookie(Json(body).into_response(), trip_cookie(people, https, None))
+    with_cookie(Json(body).into_response(), trip.set(None))
 }
 
 #[derive(Deserialize)]
@@ -241,17 +329,17 @@ pub async fn code_after_service_handler(
     let people = &state.people;
     let https = caller.https;
     caller.device_marks = presented_device_marks(people, &headers);
-    let trip = presented_trip(people, https, &headers);
+    let trip = TripCookie::of(people, https);
     let given = CodeAlong {
         authenticator_code: request.authenticator_code,
         authenticator_key: request.authenticator_key,
         keep: request.keep_signed_in,
     };
-    let made = people.sign_in_with_the_code(trip, given, caller).await;
+    let made = sign_in_after_service(&state, trip.presented(&headers), given, caller).await;
     let over = made.is_ok();
     let response = answer(people, https, made);
     if over {
-        with_cookie(response, trip_cookie(people, https, None))
+        with_cookie(response, trip.set(None))
     } else {
         response
     }
@@ -313,4 +401,31 @@ pub async fn connect_service_handler(
         Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
         Err(refused) => refusal(refused),
     }
+}
+
+#[derive(Deserialize)]
+pub struct GoStraightRequest {
+    direct: bool,
+    proof: Option<String>,
+}
+
+/// `POST /api/v1/security/sign-in-service/direct`: whether people skip the
+/// sign-in page and go straight to the service, for an admin.
+pub async fn go_straight_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<GoStraightRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let (straight, proof) = (request.direct, request.proof);
+    done(
+        state
+            .people
+            .go_straight(&actor, straight, proof, caller)
+            .await,
+    )
 }

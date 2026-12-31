@@ -41,6 +41,8 @@ export type Notice = Device & {
   what:
     | "new_device"
     | "password_changed"
+    | "password_added"
+    | "password_removed"
     | "authenticator_added"
     | "authenticator_replaced"
     | "authenticator_removed"
@@ -85,7 +87,8 @@ export type OwnPage = {
   other_admins: string[];
   home_folders: HomeFolders;
   password: { changed_at: string | null } | null;
-  /** Without one their password is the proof before a change. */
+  /** Without one their password is the proof before a change, or a fresh sign-in
+   * at the outside service. */
   authenticator: { added_at: string | null } | null;
   /** Whether they have to have one. */
   code_needed: boolean;
@@ -190,6 +193,15 @@ export function useOwnPage(): State {
 export const proofStands = ({ proved_until }: OwnPage) =>
   proved_until !== null && Date.now() - ahead < Date.parse(proved_until);
 
+/** The outside service the reader can sign in at today, by name. */
+export const workingTie = ({ tie }: OwnPage): string | null =>
+  tie && !tie.waiting ? tie.service : null;
+
+/** Whether an admin excused them from the code they have. The password then
+ * stands alone, so there has to be one. */
+export const mayStopCodes = (page: OwnPage) =>
+  page.authenticator !== null && page.password !== null && !page.code_needed;
+
 /** Send a change. Refused or not, it can have taken the proof, so the page is
  * read again before the answer is given. `null` when it was done. */
 async function change(
@@ -222,6 +234,13 @@ export const changePassword = (given: {
     },
     "PUT",
   );
+
+/** For someone who has none yet. */
+export const addPassword = (fresh: string, proof?: string) =>
+  change("password", { new_password: fresh, proof });
+
+export const removePassword = (proof?: string) =>
+  change("password/remove", { proof });
 
 export const replaceAuthenticator = (given: {
   key: string;

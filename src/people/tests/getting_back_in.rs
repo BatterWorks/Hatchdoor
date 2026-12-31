@@ -31,7 +31,7 @@ pub(super) fn losing_the_app(id: &str) -> String {
 }
 
 /// Make a reset link, proving it where asked, and return its code.
-async fn link_for(admin: &mut Browser, instance: &TestInstance, id: &str) -> String {
+pub(super) async fn link_for(admin: &mut Browser, instance: &TestInstance, id: &str) -> String {
     let proof = json!({ "proof": instance.next_code() });
     let (status, link) = answered(admin, &reset_link(id), proof).await;
     assert_eq!(status, StatusCode::OK, "{link}");
@@ -104,7 +104,7 @@ fn dead() -> (StatusCode, String) {
 }
 
 /// The command on the server for `name`: the code of the link it prints.
-fn from_the_server(data: &TempDir, name: &str) -> String {
+pub(super) fn from_the_server(data: &TempDir, name: &str) -> String {
     let link = crate::server::reset_link(&environment(data.path(), &[("PORT", "24824")]), name)
         .expect("a link");
     let code = link.strip_prefix("http://localhost:24824/reset#");

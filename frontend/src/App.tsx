@@ -85,6 +85,10 @@ import {
   SetupRoute,
   SinceLastVisit,
   SignedOutPage,
+  SignInRoute,
+  SIGN_IN_PATH,
+  lastProofNews,
+  noteProofNews,
   useAmAdmin,
 } from "./features/signing-in";
 import { useLayoutSettings } from "./features/settings";
@@ -271,6 +275,15 @@ function VaultWorkspace({
       setWriteNotice(scopeFallbackNotice.message);
     }
   }, [scopeFallbackNotice, setWriteNotice]);
+  // What a sign-in at the outside service came to, asked for as a proof on the
+  // page that is open again now.
+  useEffect(() => {
+    const news = lastProofNews();
+    if (news) {
+      setWriteNotice(news);
+    }
+    return () => noteProofNews(null);
+  }, [setWriteNotice]);
   // `demoMode` defaults to `false` until Vault discovery's fetch resolves
   // (#152) — the same gap the "/settings" route itself guards below.
   // Without `!vaultsLoading` here, the sidebar footer's Settings link would
@@ -1668,13 +1681,15 @@ export function App() {
     noteSignedIn();
     setSession((current) => current + 1);
   };
-  // The addresses a one-time link opens, which nobody is signed in for, and the
-  // one the outside sign-in service sends a browser back to.
+  // The addresses a one-time link opens, which nobody is signed in for, the one
+  // of the sign-in page, and the one the outside sign-in service sends a browser
+  // back to.
   const { pathname } = useLocation();
   const onLink = [
     "/setup",
     "/invite",
     "/reset",
+    SIGN_IN_PATH,
     SERVICE_PATHS.callback,
   ].includes(pathname);
   useEffect(() => {
@@ -1716,6 +1731,8 @@ export function App() {
         <InviteRoute demo={app} onSignedIn={enter} onLeave={leave} />
       ) : pathname === "/reset" ? (
         <ResetRoute demo={app} onSignedIn={enter} onLeave={leave} />
+      ) : pathname === SIGN_IN_PATH ? (
+        <SignInRoute demo={app} onSignedIn={enter} />
       ) : (
         <ServiceReturnRoute
           onSignedIn={(to) => {

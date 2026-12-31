@@ -5,22 +5,21 @@ use super::managing::{answered, joined, last_entries, own_id, people};
 use super::own_page::{
     Browser, CHROME, FIREFOX, NEW_PASSWORD, SECOND_KEY, begun, made, refused, said,
 };
-use super::stand_in_service::{AccountThere, CLIENT_ID, CLIENT_SECRET, Quirk, StandIn, pairs};
+use super::stand_in_service::{
+    AccountThere, CLIENT_ID, CLIENT_SECRET, Quirk, StandIn, pairs, robin,
+};
 use super::*;
 use crate::people::code_shown;
 use crate::server::StartRefused;
 
-const LEAVE: &str = "/api/v1/sign-in-service/leave";
-const RETURN: &str = "/api/v1/sign-in-service/return";
-const CODE: &str = "/api/v1/sign-in-service/code";
+pub(super) const LEAVE: &str = "/api/v1/sign-in-service/leave";
+pub(super) const RETURN: &str = "/api/v1/sign-in-service/return";
+pub(super) const CODE: &str = "/api/v1/sign-in-service/code";
 const TIE: &str = "/api/v1/me/sign-in-service/leave";
 pub(super) const UNTIE: &str = "/api/v1/me/sign-in-service/remove";
 pub(super) const CONNECT: &str = "/api/v1/security/sign-in-service";
+const DIRECT: &str = "/api/v1/security/sign-in-service/direct";
 const FILE: &str = "sign-in-service.json";
-
-fn robin() -> AccountThere {
-    AccountThere::new("account-1", "robin.k", "phr")
-}
 
 pub(super) fn form(service: &StandIn) -> Value {
     json!({
@@ -33,7 +32,11 @@ pub(super) fn form(service: &StandIn) -> Value {
 
 /// An instance with `service` connected in the web app and its first admin
 /// signed in at home, who just proved that it is them.
-async fn connected(data: &TempDir, clock: &Clock, service: &StandIn) -> (TestInstance, Browser) {
+pub(super) async fn connected(
+    data: &TempDir,
+    clock: &Clock,
+    service: &StandIn,
+) -> (TestInstance, Browser) {
     let (instance, mut admin) = begun(data, clock).await;
     admin.prove(&instance).await;
     assert_eq!(admin.change("POST", CONNECT, form(service)).await, made());
@@ -41,13 +44,23 @@ async fn connected(data: &TempDir, clock: &Clock, service: &StandIn) -> (TestIns
 }
 
 /// Go to the service from `uri`, sign in there as `account` and come back.
-async fn trip(
+pub(super) async fn trip(
     browser: &mut Browser,
     service: &StandIn,
     uri: &str,
     account: &AccountThere,
 ) -> (StatusCode, Value) {
-    let (status, left) = answered(browser, uri, json!({})).await;
+    trip_with(browser, service, (uri, json!({})), account).await
+}
+
+/// [`trip`] with something to send along at the departure.
+pub(super) async fn trip_with(
+    browser: &mut Browser,
+    service: &StandIn,
+    (uri, sent): (&str, Value),
+    account: &AccountThere,
+) -> (StatusCode, Value) {
+    let (status, left) = answered(browser, uri, sent).await;
     assert_eq!(status, StatusCode::OK, "{left}");
     let back = service.visit(left["address"].as_str().expect("address"), account);
     answered(browser, RETURN, back).await
@@ -61,7 +74,11 @@ pub(super) async fn ties(browser: &mut Browser, service: &StandIn, account: &Acc
 }
 
 /// The state a trip to sign in ended in, or the code of the refusal.
-async fn arrives(browser: &mut Browser, service: &StandIn, account: &AccountThere) -> String {
+pub(super) async fn arrives(
+    browser: &mut Browser,
+    service: &StandIn,
+    account: &AccountThere,
+) -> String {
     let (_, answer) = trip(browser, service, LEAVE, account).await;
     let told = answer.get("state").or(answer.get("code"));
     told.and_then(Value::as_str).expect("state").to_string()
@@ -71,7 +88,7 @@ fn on_file(data: &TempDir, name: &str) -> Value {
     serde_json::from_slice(&std::fs::read(state_file(data, name)).expect("file")).expect("JSON")
 }
 
-fn edit(data: &TempDir, name: &str, change: impl FnOnce(&mut Value)) {
+pub(super) fn edit(data: &TempDir, name: &str, change: impl FnOnce(&mut Value)) {
     let mut contents = on_file(data, name);
     change(&mut contents);
     std::fs::write(state_file(data, name), contents.to_string()).expect("write");
@@ -89,7 +106,7 @@ pub(super) fn named(service: &StandIn) -> Vec<(&'static str, String)> {
     ]
 }
 
-async fn start_with(
+pub(super) async fn start_with(
     data: &TempDir,
     clock: &Clock,
     settings: &[(&'static str, String)],
@@ -605,7 +622,7 @@ async fn an_admin_connects_a_service_with_proof_and_its_secret_is_shown_nowhere(
     assert_eq!(admin.change("POST", CONNECT, sent).await, made());
     let expected = json!({
         "name": "Pocket ID", "address": service.url, "client_id": CLIENT_ID,
-        "strong_words": ["phr", "mfa", "hwk"], "set_on_server": false, "people": 0,
+        "strong_words": ["phr", "mfa", "hwk"], "direct": false, "set_on_server": false, "people": 0,
     });
     let answer = admin.ask("GET", "/api/v1/security", None).await;
     let report = body(answer).await;
@@ -705,7 +722,7 @@ async fn the_environment_names_the_service_and_the_page_shows_it_as_set_there() 
     let report = body(admin.ask("GET", "/api/v1/security", None).await).await;
     let shown = json!({
         "name": "Authelia", "address": service.url, "client_id": CLIENT_ID,
-        "strong_words": ["phr", "phrh", "mfa", "user", "hwk"], "set_on_server": true, "people": 0,
+        "strong_words": ["phr", "phrh", "mfa", "user", "hwk"], "direct": false, "set_on_server": true, "people": 0,
     });
     assert_eq!(report["service"], shown);
     admin.prove(&instance).await;
@@ -819,10 +836,19 @@ async fn half_a_service_in_the_environment_refuses_the_start_without_a_secret_in
         "HATCHDOOR_SIGN_IN_SERVICE_URL",
         "http://id.example.org".to_string(),
     );
+    let direct = |value: &str| ("HATCHDOOR_SIGN_IN_SERVICE_DIRECT", value.to_string());
     for (settings, told) in [
         (vec![url.clone(), secret.clone()], "have to be set together"),
         (vec![secret.clone()], "have to be set together"),
         (vec![name], "HATCHDOOR_SIGN_IN_SERVICE_NAME is set, but"),
+        (
+            vec![direct("true")],
+            "HATCHDOOR_SIGN_IN_SERVICE_DIRECT is set, but",
+        ),
+        (
+            vec![url.clone(), id.clone(), secret.clone(), direct("yes")],
+            "HATCHDOOR_SIGN_IN_SERVICE_DIRECT has to be true or false",
+        ),
         (
             vec![plain, id.clone(), secret.clone()],
             "SERVICE_URL will not do",
@@ -968,4 +994,118 @@ async fn the_first_start_that_names_a_service_records_it() {
     instance.stop().await;
     let entries = last_entries_of_the_server(&data, before);
     assert_eq!(entries[0]["action"], "service_connected");
+}
+
+/// Whoever is signed out goes straight to the service, once an admin says so.
+#[tokio::test]
+async fn an_admin_sends_people_straight_to_the_service_with_proof() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let service = StandIn::start();
+    let (instance, mut laptop) = begun(&data, &clock).await;
+    let straight = |direct: bool| json!({ "direct": direct });
+    assert_eq!(
+        laptop.change("POST", DIRECT, straight(true)).await,
+        refused(StatusCode::CONFLICT, "no_sign_in_service")
+    );
+    laptop.prove(&instance).await;
+    assert_eq!(laptop.change("POST", CONNECT, form(&service)).await, made());
+    let (_, mut nora) = joined(&instance, &mut laptop, "Nora").await;
+    assert_eq!(
+        nora.change("POST", DIRECT, straight(true)).await,
+        refused(StatusCode::FORBIDDEN, "not_an_admin")
+    );
+    instance.advance(Duration::from_secs(16 * 60));
+    assert_eq!(
+        laptop.change("POST", DIRECT, straight(true)).await,
+        refused(StatusCode::FORBIDDEN, "proof_needed")
+    );
+    assert_eq!(
+        session(&instance.app, None).await.get("sign_in_direct"),
+        None
+    );
+    laptop.prove(&instance).await;
+    let entry = json!({"action": "service_changed", "actor": FIRST_ADMIN, "service": "Pocket ID"});
+    let before = activity(&data).len();
+    // Asked for twice, it is one change.
+    for _ in 0..2 {
+        assert_eq!(laptop.change("POST", DIRECT, straight(true)).await, made());
+    }
+    assert_eq!(activity(&data).len(), before + 1);
+    assert_eq!(last_entries(&data, 1)[0], entry);
+    let report = body(laptop.ask("GET", "/api/v1/security", None).await).await;
+    assert_eq!(report["service"]["direct"], true);
+    let shown = session(&instance.app, None).await;
+    assert_eq!(shown["sign_in_direct"], true);
+    assert_eq!(shown["sign_in_service"], "Pocket ID");
+    // The password box has an address of its own.
+    let page = laptop.ask("GET", "/sign-in", None).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    instance.stop().await;
+
+    let before = activity(&data).len();
+    let instance = start(&data, &clock).await;
+    laptop.moves_to(&instance);
+    assert_eq!(session(&instance.app, None).await["sign_in_direct"], true);
+    assert_eq!(activity(&data).len(), before, "nothing changed");
+    assert_eq!(laptop.change("POST", DIRECT, straight(false)).await, made());
+    assert_eq!(last_entries(&data, 1), [entry]);
+    assert_eq!(
+        session(&instance.app, None).await.get("sign_in_direct"),
+        None
+    );
+    instance.stop().await;
+}
+
+#[tokio::test]
+async fn the_environment_sends_people_straight_there_and_no_key_changes_it() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let service = StandIn::start();
+    let mut settings = named(&service);
+    let instance = start_with(&data, &clock, &settings).await.expect("start");
+    instance.set_up(data.path()).await;
+    instance.stop().await;
+    let before = activity(&data).len();
+    settings.push(("HATCHDOOR_SIGN_IN_SERVICE_DIRECT", "True".to_string()));
+    settings.push(("HATCHDOOR_SIGN_IN_SERVICE_NAME", "Pocket ID".to_string()));
+    let instance = start_with(&data, &clock, &settings).await.expect("start");
+    let changed = json!({"action": "service_changed", "actor": null, "service": "Pocket ID"});
+    assert_eq!(last_entries_of_the_server(&data, before), [changed]);
+    assert_eq!(session(&instance.app, None).await["sign_in_direct"], true);
+
+    let mut admin = Browser::at(&instance, "192.168.1.20", FIREFOX);
+    admin.sign_in(&instance).await;
+    let report = body(admin.ask("GET", "/api/v1/security", None).await).await;
+    assert_eq!(report["service"]["direct"], true);
+    admin.prove(&instance).await;
+    assert_eq!(
+        admin.change("POST", DIRECT, json!({"direct": false})).await,
+        refused(StatusCode::CONFLICT, "set_on_the_server")
+    );
+    super::agent_keys::flip(&mut admin, &instance, super::agent_keys::CONNECT, "true").await;
+    let mut asked = super::agent_keys::asked("Runner", "admin");
+    let end = instance.now() + super::agent_keys::DAY;
+    asked["ends_at"] = json!(crate::people::written_time(end));
+    let secret = super::agent_keys::make_at(
+        &mut admin,
+        &instance,
+        FIRST_KEY,
+        super::agent_keys::KEYS,
+        asked,
+    )
+    .await;
+    for uri in [
+        DIRECT,
+        "/api/v1/me/password",
+        "/api/v1/me/password/remove",
+        "/api/v1/me/proof/leave",
+    ] {
+        let mut request = post_json(uri, json!({"direct": false}));
+        let bearer = format!("Bearer {}", secret.1).parse().expect("header");
+        request.headers_mut().insert("authorization", bearer);
+        let answer = send(&instance.app, request).await;
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    instance.stop().await;
 }

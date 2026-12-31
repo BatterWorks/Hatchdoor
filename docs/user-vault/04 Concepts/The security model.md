@@ -80,11 +80,13 @@ A password has at least 8 characters, and at least 15 for a person who signs in 
 
 An admin can connect one service of their own, such as Pocket ID, where people sign in for several apps. It speaks OpenID Connect. [[How to connect a sign-in service]] is the guide, and this is what it can and cannot do to you.
 
-**It vouches for an account, and Hatchdoor decides what that opens.** A person connects their own account while they are signed in here, after a proof. The link is between that person and the number the service gave the account, at that service alone. Nothing is matched by name or email address, so nobody gets in by taking somebody's name there. An account that belongs to nobody here opens a page that says so, and no person is made. The service cannot make anybody an admin, put them in a group or add them.
+**It vouches for an account, and Hatchdoor decides what that opens.** A person connects their own account while they are signed in here, after a proof, or on the setup or invite link that is for them. That link still has to work when they come back from the service. The link is between that person and the number the service gave the account, at that service alone. Nothing is matched by name or email address, so nobody gets in by taking somebody's name there. An account that belongs to nobody here opens a page that says so, and no person is made. The service cannot make anybody an admin, put them in a group or add them.
 
-**Hatchdoor does the asking itself.** The browser goes to the service and comes back with a code that works once. The server trades it for a signed statement about the account, checks the signature, for whom it was made and when, and gives the browser the same cookie as after a password. The client secret and the statement never reach the browser. A trip has to end in the browser that began it, within ten minutes, so a link from somebody else cannot sign you in as them. One that connects an account counts only for the person who began it, also when somebody else signs in on that browser meanwhile.
+**Hatchdoor does the asking itself.** The browser goes to the service and comes back with a code that works once. The server trades it for a signed statement about the account, checks the signature, for whom it was made and when, and gives the browser the same cookie as after a password. The client secret and the statement never reach the browser. A trip has to end in the browser that began it, within ten minutes, so a link from somebody else cannot sign you in as them. One that connects an account or gives a proof counts only for the person who began it, also when somebody else signs in on that browser meanwhile.
 
 **A weak sign-in there still needs your code here.** Only a word that says a passkey or a second step was used takes the place of [[#The code from your phone|the code]].
+
+**Skipping the sign-in page protects nothing.** With **Go straight to Pocket ID** on, the password box is still open to anyone, at `/sign-in`, and wrong guesses there [[#Wrong guesses|count as always]].
 
 **What you accept with it:**
 
@@ -133,7 +135,7 @@ An IPv6 visitor counts by the first half of their address, because one connectio
 
 **A small square on the Settings button** means that something happened since you last opened the page: somebody keeps guessing at a name, there is a new admin or admin key, people were let off the code, somebody's password or code was reset, or the sign-in service was connected or changed. The button then opens **Security**, and the square goes away for you. Other admins keep theirs until they look.
 
-Letting people off the code, asking for it again, naming a proxy, "HTTPS only" and connecting a sign-in service ask for the code from your phone. No agent can change anything on this page, not even with an admin key.
+Letting people off the code, asking for it again, naming a proxy, "HTTPS only", connecting a sign-in service and going straight to it ask for the code from your phone. No agent can change anything on this page, not even with an admin key.
 
 ### Your own page
 
@@ -143,11 +145,11 @@ Letting people off the code, asking for it again, naming a proxy, "HTTPS only" a
 
 **A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. So do setting up a code, no longer using one, connecting an account at a sign-in service or removing it, making an agent key and letting one do more. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in or to let an agent in. **Sign out** on the device in front of you asks for nothing, and neither does cancelling a key: stopping something is never held up.
 
-**Without a code, your password is the proof.** Somebody [[#The code from your phone|whom the rule lets off]] types their password again where others type a code.
+**Without a code, your password is the proof.** Somebody [[#The code from your phone|whom the rule lets off]] types their password again where others type a code. Somebody with neither signs in at the [[#An outside sign-in service|sign-in service]] once more, and so can somebody without a code who forgot their password. Hatchdoor asks the service to make them really sign in again, and takes it only when the service says that this happened after Hatchdoor asked, give or take a minute for clocks that differ. A service that does not say when gives no proof. Somebody who needs a code has to sign in there with a passkey or a second step. For somebody with an authenticator app the code stays the only proof.
 
-**A change of password or phone signs your other devices out**, unless you untick that in the form. So does it when you stop using a code. You cannot remove your password. An account at a [[#An outside sign-in service|sign-in service]] can be removed as long as you have a password.
+**A change of password or phone signs your other devices out**, unless you untick that in the form. So does it when you stop using a code. You can remove your password once an account at a [[#An outside sign-in service|sign-in service]] lets you in, and that account as long as you have a password. Either one signs out your other devices that came in with it. Nobody can remove their last way in.
 
-**You hear about it afterwards.** When your password or your codes changed on another device, your code was switched off there, somebody used a reset link for you, an admin removed your code, a device signed in as you for the first time, an account at a sign-in service was connected to your sign-in or removed from it, or an agent key of yours was made, changed or cancelled on another device or by an admin, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else, changing your password, removing an account that somebody connected, and looking at your agent keys, because signing out stops no agent. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, or the fewer days an admin lets a sign-in last, any device answers for all.
+**You hear about it afterwards.** When your password or your codes changed on another device, your password was added or removed there, your code was switched off there, somebody used a reset link for you, an admin removed your code, a device signed in as you for the first time, an account at a sign-in service was connected to your sign-in or removed from it, or an agent key of yours was made, changed or cancelled on another device or by an admin, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else, changing your password, removing an account that somebody connected, and looking at your agent keys, because signing out stops no agent. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, or the fewer days an admin lets a sign-in last, any device answers for all.
 
 To know a device again, Hatchdoor gives each browser a second cookie at its first sign-in. That cookie signs nobody in, no script can read it, and it stays for 400 days, also after signing out. A browser that clears its cookies counts as a new device.
 
@@ -163,14 +165,14 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 
 `activity.jsonl` in the same folder is the **activity record**. It gets one line for each of these, with the time, the person, the address and the browser:
 
-- the setup is finished;
+- the setup is finished, with the name of the outside sign-in service when the first admin came in through it;
 - somebody signs in;
 - somebody adds an authenticator app at a sign-in, or moves their codes to a new phone;
-- somebody changes their password, or stops using a code;
+- somebody changes, adds or removes their password, or stops using a code. Removing it lists the devices that signed out;
 - somebody connects their account at the outside sign-in service, or removes it, with the name of the service and a list of the devices that signed out;
-- an admin connects an outside sign-in service. When the environment names one, another one or none any more, the next start writes the line and names the server as the one who did it;
+- an admin connects an outside sign-in service, or changes whether Hatchdoor goes straight to it. When the environment names one, another one or none any more, the next start writes the line and names the server as the one who did it;
 - an admin adds a person, makes a new invite link, renames or removes someone, or decides who is an admin, with the name that person had then;
-- somebody joins with an invite link;
+- somebody joins with an invite link, with the name of the service in the same way;
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
 - somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
 - an admin adds, renames or removes a group, or puts somebody in one or takes them out, with the name it had then. Somebody who is removed gets such a line for each group they were in;

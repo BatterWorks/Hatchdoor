@@ -10,7 +10,8 @@ You forgot your password, lost the phone with your codes, or both. Hatchdoor has
 | --- | --- | --- |
 | You forgot your password | [[#You forgot your password\|A reset link]] | [[#There is no admin to ask\|The command on the server]] |
 | You lost the phone, or it was stolen | [[#You lost your phone\|They remove your code]] | [[#There is no admin to ask\|The command on the server]] |
-| Both | [[#You lost both\|They remove your code and make a reset link]] | [[#There is no admin to ask\|The command on the server]] |
+| You only sign in through a service, and it is down | [[#You only sign in through a service, and it is down\|A reset link]] | [[#There is no admin to ask\|The command on the server]] |
+| You forgot the password and lost the phone | [[#You lost both\|They remove your code and make a reset link]] | [[#There is no admin to ask\|The command on the server]] |
 | "Nobody can sign in right now" | Nobody can | [[#A damaged file stops everyone\|A backup]] |
 
 If you have both and the sign-in page refuses them, [[How to troubleshoot common problems#You cannot sign in]] says what each message means. "Too many wrong tries" is no lock: wait until the button counts down and try again. [[How to troubleshoot common problems#Too many wrong tries]] says what to do when it keeps coming back. If you still have the phone and only bought a new one, you are not locked out: [[Browse and review through the Web UI#Manage your own sign-in|move your codes]] yourself.
@@ -29,7 +30,7 @@ The link works once, for 24 hours. The old password keeps working until the link
 
 An admin cannot make a reset link for themselves. Another admin can, and otherwise there is [[#There is no admin to ask|the command on the server]].
 
-If you connected an account at [[How to connect a sign-in service|a sign-in service]], such as Pocket ID, you need nobody's help: sign in with that.
+If you connected an account at [[How to connect a sign-in service|a sign-in service]], such as Pocket ID, you need nobody's help: sign in with that. Afterwards you can [[How to connect a sign-in service#Live without a password|replace the password]] yourself: remove the old one and choose another. Hatchdoor first asks for the code from your phone. If you have no authenticator app it asks for that password instead, and the link under the field lets you sign in at the service once more in its place.
 
 ## You lost your phone
 
@@ -43,6 +44,12 @@ Without such a backup, ask an admin to remove your code. The admin opens the per
 ## You lost both
 
 An admin first [[#You lost your phone|removes the code]] and then [[#You forgot your password|makes a reset link]]. That link asks for no code, since there is none. It lets the person choose a password and add their new phone. Whoever opens it gets in, so send it only to them, in a way you trust.
+
+## You only sign in through a service, and it is down
+
+If you have no password and [[How to connect a sign-in service|your sign-in service]], such as Pocket ID, does not answer, ask an admin for a **reset link**, as in [[#You forgot your password]]. It gives you a password, and has you add a code from your phone if you need one and have none.
+
+Your account at the service stays connected, so you can use it again as soon as the service is back. Then keep the password for the next time, or [[How to connect a sign-in service#Live without a password|remove it]].
 
 ## There is no admin to ask
 

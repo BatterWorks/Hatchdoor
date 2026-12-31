@@ -126,6 +126,8 @@ pub struct Notice {
 pub enum NoticeOf {
     NewDevice,
     PasswordChanged,
+    PasswordAdded,
+    PasswordRemoved,
     /// Someone who had no authenticator app on file added one.
     AuthenticatorAdded,
     AuthenticatorReplaced,

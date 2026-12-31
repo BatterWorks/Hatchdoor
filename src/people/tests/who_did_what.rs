@@ -536,6 +536,8 @@ const THE_WALK: &[&str] = &[
     "the server: service_disconnected, service Authentik",
     "Robin: service_connected, service Pocket ID",
     "Robin: tie_made, service Pocket ID",
+    "Robin: password_removed",
+    "Robin: password_added",
     "Robin: tie_removed, service Pocket ID",
 ];
 
@@ -559,7 +561,14 @@ async fn meets_sign_in_services(mut here: Shared) -> Shared {
     .await);
     let account = AccountThere::new("account-1", "robin.k", "phr");
     ties(&mut here.admin, &service, &account).await;
-    ok(came_to(&mut here.admin, "POST", UNTIE, Some(json!({}))).await);
+    let password = json!({ "new_password": NEW_PASSWORD });
+    for (uri, sent) in [
+        ("/api/v1/me/password/remove", json!({})),
+        ("/api/v1/me/password", password),
+        (UNTIE, json!({})),
+    ] {
+        ok(came_to(&mut here.admin, "POST", uri, Some(sent)).await);
+    }
     here
 }
 

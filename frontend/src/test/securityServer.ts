@@ -8,6 +8,7 @@ import type {
   SecurityReport,
   SeenArrival,
 } from "../features/security/security";
+import type { OwnPage } from "../features/signing-in/ownPage";
 import { INES, NORA, RIGHT_CODE, TOMAS } from "./peopleServer";
 
 export const AT_HOME: SeenArrival = {
@@ -69,12 +70,15 @@ type Over = Partial<Omit<SecurityReport, "wrong_tries" | "settings">> & {
   values?: Record<string, string>;
   /** Set by the environment. */
   locked?: string[];
+  /** The reader's own page, where it differs. */
+  me?: Partial<OwnPage>;
 };
 
 export function fakeSecurity({
   wrong_tries,
   values = {},
   locked = [],
+  me = {},
   ...over
 }: Over = {}) {
   const server = {
@@ -158,6 +162,11 @@ export function fakeSecurity({
       return json({ settings: settings() });
     }
     const refused = lacksProof(body.proof);
+    const { service: connected } = server.report;
+    if (!refused && connected && route.endsWith("/sign-in-service/direct")) {
+      const service = { ...connected, direct: body.direct === true };
+      server.report = { ...server.report, service };
+    }
     if (refused || route !== "/api/v1/security/sign-in-service") {
       return refused ?? new Response(null, { status: 204 });
     }
@@ -171,6 +180,7 @@ export function fakeSecurity({
       address,
       client_id,
       strong_words,
+      direct: false,
       set_on_server: false,
       people: 0,
     };
@@ -209,6 +219,7 @@ export function fakeSecurity({
           agent_keys: [],
           agents: { connect: true, change_notes: true },
           notices: [],
+          ...me,
         });
       default:
         return json({ state: "signed_in", person: NORA });

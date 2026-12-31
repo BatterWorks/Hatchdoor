@@ -11,6 +11,9 @@ export const CHANGES_COLLAPSED_KEY = "hatchdoor.changesCollapsed";
 // The sign-in name last signed in here, so that the page asking for a
 // sign-in again can say whose it was. Forgotten by signing out.
 export const SIGNED_IN_AS_KEY = "hatchdoor.signedInAs";
+// Set by signing out until the next sign-in, so that a server that goes straight
+// to the outside sign-in service does not sign the reader back in at once.
+export const SIGNED_OUT_KEY = "hatchdoor.signedOut";
 // The same person's id, which a rename leaves as it is (`lib/appPerson.ts`).
 export const SIGNED_IN_ID_KEY = "hatchdoor.signedInId";
 export const LAST_NOTE_KEY = "hatchdoor.lastNote";

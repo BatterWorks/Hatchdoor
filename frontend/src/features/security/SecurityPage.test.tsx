@@ -430,6 +430,7 @@ const POCKET_ID: ConnectedService = {
   address: "https://id.example.org",
   client_id: "hatchdoor",
   strong_words: ["phr", "phrh", "mfa"],
+  direct: false,
   set_on_server: false,
   people: 4,
 };
@@ -546,6 +547,59 @@ describe("the outside sign-in service (#1047)", () => {
     expect(screen.getByTestId("address")).toHaveTextContent("?page=people");
   });
 
+  it("sends people straight there, and shows them the sign-in page again (#1048)", async () => {
+    const server = fakeSecurity({ service: POCKET_ID });
+    show("service");
+    const toggle = { name: "Go straight to Pocket ID" };
+    fireEvent.click(await screen.findByRole("button", toggle));
+    const dialog = screen.getByRole("dialog", {
+      name: "Go straight to Pocket ID?",
+    });
+    expect(dialog).toHaveTextContent(
+      "The password box stays at /sign-in, for the day Pocket ID is down.",
+    );
+    type(CODE, RIGHT_CODE);
+    press("Go straight there");
+    expect(await screen.findByText("Saved.")).toBeVisible();
+    expect(screen.getByRole("button", toggle)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("button", toggle));
+    expect(
+      screen.getByRole("dialog", {
+        name: "Show Hatchdoor's sign-in page again?",
+      }),
+    ).toHaveTextContent(
+      "People then choose between their password and Pocket ID.",
+    );
+    press("Show it");
+    await waitFor(() =>
+      expect(screen.getByRole("button", toggle)).toHaveAttribute(
+        "aria-pressed",
+        "false",
+      ),
+    );
+    const DIRECT = "/api/v1/security/sign-in-service/direct";
+    expect(server.sent.filter(([to]) => to === DIRECT)).toEqual([
+      [DIRECT, { direct: true, proof: RIGHT_CODE }],
+      [DIRECT, { direct: false }],
+    ]);
+  });
+
+  it("only tells whether people go straight there when the server decides (#1048)", async () => {
+    fakeSecurity({
+      service: { ...POCKET_ID, set_on_server: true, direct: true },
+    });
+    show("service");
+    const plaque = (await screen.findByText("Set on the server")).parentElement;
+    expect(plaque).toHaveTextContent(
+      "Go straight to Pocket IDyes, and the password box is at /sign-in",
+    );
+    expect(screen.queryByRole("button", { name: /Go straight/ })).toBeNull();
+  });
+
   it("warns when it is all that lets the admins in", async () => {
     fakeSecurity({ service: POCKET_ID, an_admin_has_a_password: false });
     show();
@@ -582,6 +636,56 @@ describe("the outside sign-in service (#1047)", () => {
         "The server's settings file changed the outside sign-in service, Pocket ID.",
       ),
     ).toBeVisible();
+  });
+});
+
+describe("an admin with the outside service only (#1048)", () => {
+  const ALONE = {
+    password: null,
+    authenticator: null,
+    tie: { service: "Pocket ID", account: "nora", waiting: false },
+    sign_in_service: "Pocket ID",
+  };
+  const PROVED = "2026-12-30T10:15:00Z";
+
+  /** The report is there before the reader's own page is. */
+  function showBeforeOwnPage(open: string) {
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    let goOn = () => {};
+    const held = new Promise<void>((done) => (goOn = done));
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      if (String(input) === "/api/v1/me") {
+        await held;
+      }
+      return answer(input, init);
+    });
+    show(open);
+    return goOn;
+  }
+
+  it.each([
+    ["proxy", "Name your proxy", "Address of the proxy"],
+    ["connect-service", "Connect a sign-in service", "Address"],
+  ])(
+    "comes back to the %s form without another question",
+    async (open, title, field) => {
+      const server = fakeSecurity({ me: { ...ALONE, proved_until: PROVED } });
+      server.provedUntil = PROVED;
+      const goOn = showBeforeOwnPage(open);
+      expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+      goOn();
+      expect(await screen.findByLabelText(field)).toBeVisible();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText(/first checks that it's you/)).toBeNull();
+    },
+  );
+
+  it("is asked at once where nothing was proved", async () => {
+    fakeSecurity({ me: ALONE });
+    show("proxy");
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Sign in at Pocket ID once more",
+    );
   });
 });
 

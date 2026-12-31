@@ -9,14 +9,18 @@ import {
   ManualLink,
   PasswordField,
   ProofField,
+  ProvedDialog,
   say,
   SERVICE_PATHS,
+  SIGN_IN_PATH,
   useProof,
   useStillHere,
   type OwnPage,
 } from "../signing-in";
+import { Toggle } from "./Control";
 import {
   connectService,
+  goStraight,
   type ConnectedService,
   type SecurityReport,
 } from "./security";
@@ -29,10 +33,12 @@ export function SignInService({
     an_admin_has_a_password: hasPassword,
     public_url: publicUrl,
   },
+  page,
   onConnect,
   onOpenPeople,
 }: {
   report: SecurityReport;
+  page: OwnPage | null;
   onConnect: () => void;
   onOpenPeople: () => void;
 }) {
@@ -64,12 +70,102 @@ export function SignInService({
       {service.set_on_server ? (
         <OnTheServer service={service} publicUrl={publicUrl} />
       ) : (
-        <SettingsLine title={service.name} control={null}>
-          {service.address} · {usedBy(service.people)}
-        </SettingsLine>
+        <>
+          <SettingsLine title={service.name} control={null}>
+            {service.address} · {usedBy(service.people)}
+          </SettingsLine>
+          <GoingStraight service={service} page={page} />
+        </>
       )}
       <RemovalNote name={service.name} onOpenPeople={onOpenPeople} />
     </>
+  );
+}
+
+/** Whether people see Hatchdoor's own sign-in page. */
+function GoingStraight({
+  service: { name, direct },
+  page,
+}: {
+  service: ConnectedService;
+  page: OwnPage | null;
+}) {
+  const [isAsking, setIsAsking] = useState(false);
+  const title = `Go straight to ${name}`;
+  return (
+    <>
+      <SettingsLine
+        title={title}
+        control={
+          <Toggle
+            label={title}
+            on={direct}
+            onClick={() => {
+              say(null);
+              setIsAsking(true);
+            }}
+          />
+        }
+      >
+        Skip Hatchdoor's own sign-in page. The password box stays at{" "}
+        {SIGN_IN_PATH}, for the day {name} is down.
+      </SettingsLine>
+      {isAsking ? (
+        <StraightOrNot
+          name={name}
+          direct={direct}
+          page={page}
+          onClose={() => setIsAsking(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function StraightOrNot({
+  name,
+  direct: directNow,
+  page,
+  onClose,
+}: {
+  name: string;
+  direct: boolean;
+  page: OwnPage | null;
+  onClose: () => void;
+}) {
+  // As it was when the question came up.
+  const [direct] = useState(directNow);
+  return (
+    <ProvedDialog
+      className="own-dialog"
+      title={
+        direct
+          ? "Show Hatchdoor's sign-in page again?"
+          : `Go straight to ${name}?`
+      }
+      action={direct ? "Show it" : "Go straight there"}
+      isDanger={false}
+      page={page}
+      run={(proof) => goStraight(!direct, proof)}
+      done="Saved."
+      onDone={onClose}
+      onCancel={onClose}
+    >
+      {direct ? (
+        <p>People then choose between their password and {name}.</p>
+      ) : (
+        <>
+          <p>
+            Whoever opens Hatchdoor and isn't signed in goes to {name} at once.
+            Someone already signed in there gets in without typing anything.
+          </p>
+          <p>
+            The password box stays at <b>{SIGN_IN_PATH}</b>, for the day {name}{" "}
+            is down.
+          </p>
+        </>
+      )}
+    </ProvedDialog>
   );
 }
 
@@ -86,6 +182,10 @@ function OnTheServer({
     ["Client ID", service.client_id],
     ["Client secret", "set"],
     ["Words for a strong sign-in", service.strong_words.join(", ")],
+    [
+      `Go straight to ${service.name}`,
+      service.direct ? `yes, and the password box is at ${SIGN_IN_PATH}` : "no",
+    ],
     ["In use", usedBy(service.people)],
   ];
   return (

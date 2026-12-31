@@ -85,7 +85,7 @@ use files::{
 use getting_back_in::ListedReset;
 use managing::Act;
 use security::SecurityEvent;
-use tie::{HalfWay, KeptProvider, Through, TieTrip};
+use tie::{ErrandTrip, HalfWay, KeptProvider, Through};
 use vault_access::named_in;
 use wrong_guesses::{Key as CountedUnder, Try, Wrong, WrongGuesses};
 
@@ -227,6 +227,42 @@ pub struct NewSignIn {
     pub device_mark: String,
 }
 
+/// How someone who comes in by a one-time link gets in from now on.
+struct FirstWayIn {
+    way_in: WayIn,
+    authenticator: Option<Authenticator>,
+    /// The outside service they came through, or `None` after a password.
+    through: Option<Through>,
+    keep: bool,
+}
+
+impl FirstWayIn {
+    /// Put it on file for `person`.
+    fn give_to(self, person: &mut Person) {
+        person.ways_in = vec![self.way_in];
+        person.use_authenticator(self.authenticator);
+    }
+
+    /// Whether `records` still take it.
+    fn check(&self, records: &Records) -> Result<(), Refused> {
+        match &self.way_in {
+            WayIn::Password { .. } => Ok(()),
+            WayIn::Tie(tie) => records.is_free(tie),
+        }
+    }
+
+    /// What the record says of the link they used.
+    fn entry(&self, act: &Act<'_>, action: Action) -> Along {
+        let mut along = act.only(action);
+        if let WayIn::Tie(tie) = &self.way_in {
+            for entry in &mut along.entries {
+                entry.service = Some(tie.service_name.clone());
+            }
+        }
+        along
+    }
+}
+
 /// What a new sign-in comes with.
 struct Along {
     entries: Vec<Entry>,
@@ -274,11 +310,28 @@ pub enum Refused {
     /// The same of someone with no authenticator app, who proves it with their
     /// password.
     PasswordProofNeeded,
+    /// The same of someone who has only the outside service, by its name. They
+    /// prove it with a fresh sign-in there.
+    ServiceProofNeeded(String),
+    /// And of someone who has nothing left that works, because their service is
+    /// not connected any more.
+    NoProofPossible,
     WrongProof(WrongCode),
     WrongPasswordProof,
+    /// They came back from the service, by its name, with an account that is not
+    /// the one on file.
+    AnotherAccount(String),
+    /// It did not say that they signed in there just now.
+    NotFresh(String),
+    /// It says that they did, in a way that is easy to steal.
+    WeakProof(String),
     /// Someone who needs a code cannot stop using theirs.
     CodeStays,
     WrongCurrentPassword,
+    /// The person has no password to change or remove.
+    NoPassword,
+    /// They have one already, which is changed and not added.
+    HasAPassword,
     /// The new app does not hold the key it was given.
     WrongNewCode(WrongCode),
     /// It would leave the person with no way to sign in.
@@ -357,6 +410,9 @@ pub enum Refused {
     DeadTrip,
     /// The account there belongs to someone else here.
     AccountTaken(String),
+    /// The same for somebody on a setup or invite link, who can choose a
+    /// password too.
+    AccountTakenOnALink(String),
     /// The person has one at that service already.
     TiedAlready(String),
     /// The person has none.
@@ -396,8 +452,8 @@ struct Inner {
     provider: Mutex<Option<KeptProvider>>,
     /// The sign-ins through it that wait for a code.
     half_way: Mutex<Vec<HalfWay>>,
-    /// The trips to it that connect an account.
-    tie_trips: Mutex<Vec<TieTrip>>,
+    /// The trips to it that are for more than to sign in.
+    errand_trips: Mutex<Vec<ErrandTrip>>,
     wrong_guesses: Arc<WrongGuesses>,
     /// What happened that the admins hear of on the Security page.
     security_events: Mutex<Vec<SecurityEvent>>,
@@ -442,7 +498,7 @@ impl PeopleAccess {
                 service_trips: Arc::new(Semaphore::new(SERVICE_TRIPS_AT_ONCE)),
                 provider: Mutex::new(None),
                 half_way: Mutex::new(Vec::new()),
-                tie_trips: Mutex::new(Vec::new()),
+                errand_trips: Mutex::new(Vec::new()),
                 security_events: Mutex::new(Vec::new()),
             }),
         }
@@ -694,23 +750,37 @@ impl PeopleAccess {
             sign_in_name,
             ..chosen
         };
-        let (way_in, authenticator) = self.first_way_in(&chosen, true)?;
-        let person = Person {
+        let way_in = self.first_way_in(&chosen, true)?;
+        self.add_first_admin(code, &chosen.sign_in_name, way_in, vaults, caller)
+    }
+
+    /// Make the first admin under this name, with `way_in`, and sign them in.
+    fn add_first_admin(
+        &self,
+        code: &str,
+        sign_in_name: &str,
+        way_in: FirstWayIn,
+        vaults: impl FnOnce() -> Vec<VaultId>,
+        caller: &Caller,
+    ) -> Result<NewSignIn, Refused> {
+        let mut person = Person {
             admin: true,
-            ways_in: vec![way_in],
-            authenticator,
-            ..Person::new(new_id()?, chosen.sign_in_name, self.inner.clock.now())
+            ..Person::new(new_id()?, sign_in_name.to_string(), self.inner.clock.now())
         };
+        let (keep, through) = (way_in.keep, way_in.through.clone());
         let signed_in =
-            self.sign_in_person(&person, chosen.keep, None, caller, |records, act| {
+            self.sign_in_person(&person.clone(), keep, through, caller, |records, act| {
                 // Asked again now that nobody else can change the answer: two
                 // people can have finished the same link's page at once.
                 self.setup_code_is_good(records.standing(), code)?;
-                records.people.push(person.clone());
+                way_in.check(records)?;
+                let along = way_in.entry(act, Action::SetupFinished);
+                way_in.give_to(&mut person);
                 // Read here, so that a Vault an agent connects meanwhile is either
                 // in this list or finds the first admin on file.
                 records.give_every_vault_to(&vaults(), &person.id);
-                Ok(act.only(Action::SetupFinished))
+                records.people.push(person);
+                Ok(along)
             })?;
         if let Some(state_dir) = &self.inner.state_dir {
             setup_link::end_all(state_dir);
@@ -721,11 +791,7 @@ impl PeopleAccess {
     /// What someone who joins signs in with from now on: the password they
     /// chose and, `with_a_code`, the app a code proves they hold. Without one
     /// the password stands alone, so it has to be longer.
-    fn first_way_in(
-        &self,
-        chosen: &Credentials,
-        with_a_code: bool,
-    ) -> Result<(WayIn, Option<Authenticator>), Refused> {
+    fn first_way_in(&self, chosen: &Credentials, with_a_code: bool) -> Result<FirstWayIn, Refused> {
         accept_password(&chosen.password, with_a_code)?;
         let authenticator = with_a_code
             .then(|| {
@@ -737,11 +803,15 @@ impl PeopleAccess {
             })
             .transpose()?;
         let fingerprint = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
-        let password = WayIn::Password {
-            fingerprint,
-            changed_at: None,
-        };
-        Ok((password, authenticator))
+        Ok(FirstWayIn {
+            way_in: WayIn::Password {
+                fingerprint,
+                changed_at: None,
+            },
+            authenticator,
+            through: None,
+            keep: chosen.keep,
+        })
     }
 
     /// The app of someone who has none on file, once a code proves that it

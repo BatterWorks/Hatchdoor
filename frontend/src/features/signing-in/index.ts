@@ -1,4 +1,4 @@
-export { SignedOutPage, type KeptEdit } from "./SignInPage";
+export { SignedOutPage, SignInRoute, type KeptEdit } from "./SignInPage";
 export {
   lastSignedInAs,
   NOT_REACHED,
@@ -18,7 +18,12 @@ export { joinNames } from "./joinNames";
 export { ListOf } from "./ListOf";
 export { ResetRoute } from "./ResetPage";
 export { ServiceReturnRoute } from "./ServiceReturnPage";
-export { SERVICE_PATHS } from "./serviceTrip";
+export {
+  lastProofNews,
+  noteProofNews,
+  SERVICE_PATHS,
+  SIGN_IN_PATH,
+} from "./serviceTrip";
 export {
   loadOwnPage,
   say,

@@ -583,12 +583,14 @@ async fn every_web_route_needs_a_sign_in() {
         "/api/startup-status",
         "/api/v1/invite",
         "/api/v1/invite/check",
+        "/api/v1/invite/leave",
         "/api/v1/reset",
         "/api/v1/reset/check",
         "/api/v1/reset/prove",
         "/api/v1/session",
         "/api/v1/setup",
         "/api/v1/setup/check",
+        "/api/v1/setup/leave",
         "/api/v1/sign-in",
         "/api/v1/sign-in-service/code",
         "/api/v1/sign-in-service/leave",
@@ -1472,6 +1474,8 @@ mod other_peoples_vaults;
 mod own_page;
 mod own_vaults;
 mod security;
+mod service_on_links;
+mod service_without_a_password;
 mod sign_in_service;
 pub(super) mod stand_in_service;
 mod vault_access;

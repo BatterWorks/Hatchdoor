@@ -1,7 +1,11 @@
 import { useState } from "react";
 
 import { Pill } from "../agent-keys";
-import { SettingsLine } from "../settings";
+import {
+  SettingsLine,
+  UnsavedAreLost,
+  useHasUnsavedSettings,
+} from "../settings";
 import { nameOf, othersOf, tieName } from "./deviceWords";
 import { joinNames } from "./joinNames";
 import { untie, type OwnPage, type OwnTie } from "./ownPage";
@@ -38,9 +42,8 @@ export function OwnServiceLines({
         </SettingsLine>
       ) : tie ? (
         <SettingsLine title={tieName(tie)} control={password ? remove : null}>
-          {password
-            ? "Your account there also lets you in here."
-            : "It is your only way in, so it can't be removed."}
+          Your account there also lets you in here.
+          {password ? null : " It is your only way in, so it can't be removed."}
         </SettingsLine>
       ) : null}
       {service && (!tie || tie.waiting) ? (
@@ -77,6 +80,7 @@ export function ConnectAccount({
   onClose: () => void;
 }) {
   const account = `your ${service} account`;
+  const hasUnsaved = useHasUnsavedSettings();
   return (
     <ProvedDialog
       title={`Connect ${service}`}
@@ -101,6 +105,7 @@ export function ConnectAccount({
       {page.tie?.waiting ? (
         <p>It replaces {page.tie.service}, which this server no longer uses.</p>
       ) : null}
+      {hasUnsaved ? <UnsavedAreLost /> : null}
       {failure ? (
         <p className="settings-notice settings-notice-warn" role="alert">
           {failure.message}
@@ -109,6 +114,24 @@ export function ConnectAccount({
     </ProvedDialog>
   );
 }
+
+/** The devices that a way in takes along when it goes. */
+export const SignedOutWithIt = ({
+  devices,
+  came,
+}: {
+  /** Their names. */
+  devices: string[];
+  came: "through" | "with";
+}) =>
+  devices.length > 0 ? (
+    <p>
+      {devices.length === 1
+        ? `This device came in ${came} it and is signed out: `
+        : `These devices came in ${came} it and are signed out: `}
+      <b>{joinNames(devices)}</b>.
+    </p>
+  ) : null;
 
 export function RemoveAccount({
   page,
@@ -151,14 +174,7 @@ export function RemoveAccount({
           You can no longer sign in with {service}. Your password keeps working.
         </p>
       )}
-      {signedOut.length > 0 ? (
-        <p>
-          {signedOut.length === 1
-            ? "This device came in through it and is signed out: "
-            : "These devices came in through it and are signed out: "}
-          <b>{joinNames(signedOut)}</b>.
-        </p>
-      ) : null}
+      <SignedOutWithIt devices={signedOut} came="through" />
     </ProvedDialog>
   );
 }

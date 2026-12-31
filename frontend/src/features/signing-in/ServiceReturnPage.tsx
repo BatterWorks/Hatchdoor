@@ -14,11 +14,14 @@ import {
   comeBack,
   leaveToSignIn,
   noted,
+  noteProofNews,
   noteTripFailure,
+  SIGN_IN_PATH,
   type Arrival,
   type CodeNeeded,
 } from "./serviceTrip";
-import { signInAfterService } from "./signInApi";
+import { signInAfterService, type Refusal } from "./signInApi";
+import { END_OF_INVITE, END_OF_SETUP } from "./useFirstWayIn";
 import { useSlowed } from "./useSlowed";
 
 // What the service sent along counts once, and React runs an effect twice
@@ -50,8 +53,8 @@ export function ServiceReturnRoute({
   const [search] = useState(() => window.location.search);
   useEffect(() => {
     if (search === "") {
-      // Opened by hand, or loaded again.
-      go.current.onLeave("/");
+      // Opened by hand, or loaded again: a link still works then.
+      go.current.onLeave(noted().to);
       return;
     }
     let gone = false;
@@ -59,10 +62,16 @@ export function ServiceReturnRoute({
       if (gone) {
         return;
       }
-      const { to, ties } = noted();
+      const { to, purpose } = noted();
       switch (came.state) {
         case "signed_in":
-          go.current.onSignedIn(to);
+          go.current.onSignedIn(afterSignIn());
+          break;
+        case "proved":
+          noteProofNews(
+            `${came.service} confirmed that it's you. You can make your change now, and you won't be asked again for 15 minutes.`,
+          );
+          go.current.onLeave(to);
           break;
         case "tied":
           go.current.onLeave(
@@ -71,9 +80,14 @@ export function ServiceReturnRoute({
           );
           break;
         case "refused":
+          if (purpose === "proof") {
+            noteProofNews(came.refused.message);
+            go.current.onLeave(to);
+            break;
+          }
           noteTripFailure({
             message: came.refused.message,
-            ties,
+            purpose,
             taken: came.refused.code === "account_taken",
           });
           go.current.onLeave(to);
@@ -97,9 +111,14 @@ export function ServiceReturnRoute({
       return (
         <CodeAfterService
           needed={arrival}
-          onSignedIn={() => onSignedIn(noted().to)}
-          onDead={(message) => {
-            noteTripFailure({ message, ties: false });
+          onSignedIn={() => onSignedIn(afterSignIn())}
+          onBack={() => onLeave(noted().to)}
+          onDead={({ message, code }) => {
+            noteTripFailure({
+              message,
+              purpose: noted().purpose,
+              taken: code === "account_taken",
+            });
             onLeave(noted().to);
           }}
         />
@@ -109,13 +128,19 @@ export function ServiceReturnRoute({
         <StrangerPage
           service={arrival.service}
           account={arrival.account}
-          onLeave={() => onLeave("/")}
+          onLeave={() => onLeave(SIGN_IN_PATH)}
         />
       );
     default:
       return <div className="access-page" aria-busy="true" />;
   }
 }
+
+/** Where to go on once somebody is in. A link is used up by then. */
+const afterSignIn = () => {
+  const { to, purpose } = noted();
+  return purpose === "link" ? "/" : to;
+};
 
 /** The account there belongs to nobody here, and nobody is made for it. */
 function StrangerPage({
@@ -180,16 +205,35 @@ function whyACode({ service, words }: CodeNeeded): string {
       : `${service} signed you in, but didn't say that you used a passkey, or a password and a code. So Hatchdoor also asks for a code from your phone.`;
 }
 
+const ONLY_ANOTHER_TRIP = [
+  "sign_in_trip_ended",
+  "account_taken",
+  "setup_link_dead",
+  "invite_link_dead",
+];
+
 function CodeAfterService({
   needed,
   onSignedIn,
+  onBack,
   onDead,
 }: {
   needed: CodeNeeded;
   onSignedIn: () => void;
-  /** It waited too long, and only another trip helps. */
-  onDead: (message: string) => void;
+  /** To the page the trip began on. */
+  onBack: () => void;
+  /** It waited too long, or the link or the account went to somebody else
+   * meanwhile. Only another trip helps. */
+  onDead: (refused: Refusal) => void;
 }) {
+  const { purpose, to } = noted();
+  // The steps of a link that led here.
+  const link =
+    purpose !== "link"
+      ? null
+      : to.startsWith("/setup")
+        ? { step: "Step 3 of 3", end: END_OF_SETUP }
+        : { step: "Step 2 of 2", end: END_OF_INVITE };
   const { service, sign_in_name: name, authenticator } = needed;
   const [digits, setDigits] = useState("");
   const [keep, setKeep] = useState(noted().keep);
@@ -220,8 +264,8 @@ function CodeAfterService({
     }
     setBusy(false);
     const { code, message } = answer.refused;
-    if (code === "sign_in_trip_ended") {
-      onDead(message);
+    if (code !== null && ONLY_ANOTHER_TRIP.includes(code)) {
+      onDead(answer.refused);
       return;
     }
     if (!slowed.by(answer.refused)) {
@@ -237,11 +281,31 @@ function CodeAfterService({
     void take(digits);
   };
   return (
-    <AccessPage title={`One more thing, ${name}`} takesFocus>
-      <p className="access-text">{whyACode(needed)}</p>
-      <p className="access-text">
-        Use a passkey at {service} and Hatchdoor won't ask for this.
-      </p>
+    <AccessPage
+      step={link?.step}
+      title={link ? "Add a code from your phone" : `One more thing, ${name}`}
+      takesFocus
+      footLink={
+        link
+          ? {
+              label: "Back",
+              onClick: () => {
+                if (!busy) {
+                  onBack();
+                }
+              },
+            }
+          : undefined
+      }
+    >
+      {link ? null : (
+        <>
+          <p className="access-text">{whyACode(needed)}</p>
+          <p className="access-text">
+            Use a passkey at {service} and Hatchdoor won't ask for this.
+          </p>
+        </>
+      )}
       <form onSubmit={submit} noValidate>
         <AccessError message={error} slowed={slowed} />
         {authenticator ? (
@@ -261,9 +325,9 @@ function CodeAfterService({
             autoFocus
           />
         )}
-        <KeepSignedIn checked={keep} onChange={setKeep} />
+        {link ? null : <KeepSignedIn checked={keep} onChange={setKeep} />}
         <SubmitButton busy={busy} wait={slowed.wait}>
-          Sign in
+          {link?.end ?? "Sign in"}
         </SubmitButton>
       </form>
     </AccessPage>

@@ -1,10 +1,21 @@
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
-import { SettingsModal } from "../settings";
+import {
+  SettingsModal,
+  UnsavedAreLost,
+  useHasUnsavedSettings,
+} from "../settings";
 import { DigitsField, PasswordField } from "./AccessBox";
 import { ErrorLine, SlowedLine } from "./ErrorLine";
 import { prove, say, type OwnPage } from "./ownPage";
+import { leaveToProve } from "./serviceTrip";
 import type { Refusal } from "./signInApi";
 import { useProof, type Proof } from "./useProof";
 import { sendLabel } from "./useSlowed";
@@ -14,6 +25,112 @@ const LABELS = {
   code: "The code from your phone",
   password: "Your password",
 };
+
+/** The question before a trip to the outside sign-in service, whose fresh
+ * sign-in is the proof of someone who has no app. */
+function GoAndProve({
+  service,
+  to,
+  hasTyped = false,
+  onCancel,
+}: {
+  /** `null` once it is not connected any more. */
+  service: string | null;
+  /** Whether the form it is asked on holds something by now. */
+  hasTyped?: boolean;
+  /** Where to go on after it, when that is not this page. */
+  to?: string;
+  onCancel: () => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const stillHere = useStillHere();
+  const hasUnsaved = useHasUnsavedSettings();
+  const title = service
+    ? `Sign in at ${service} once more`
+    : "Hatchdoor can't check that it's you";
+  const go = async () => {
+    setError(null);
+    setBusy(true);
+    const refusal = await leaveToProve(to);
+    if (stillHere.current) {
+      setBusy(false);
+      setError(refusal?.message ?? null);
+    }
+  };
+  return (
+    <SettingsModal
+      label={title}
+      className="own-dialog"
+      onClose={onCancel}
+      closeDisabled={busy}
+      initialFocus={heading}
+    >
+      <h3 ref={heading} tabIndex={-1}>
+        {title}
+      </h3>
+      {service ? (
+        <>
+          <p>
+            Someone else could misuse this, so Hatchdoor checks that it's really
+            you. You come straight back here.
+          </p>
+          {hasTyped ? (
+            <p>What you filled in on this form is not kept.</p>
+          ) : null}
+          {hasUnsaved ? <UnsavedAreLost /> : null}
+          <p className="settings-row-help">
+            You won't be asked again for 15 minutes.
+          </p>
+        </>
+      ) : (
+        <p>
+          The service you sign in with is no longer connected to this server.
+          Ask an admin for a reset link, or run the command on the server that
+          prints one.
+        </p>
+      )}
+      <ErrorLine message={error} />
+      <div className="settings-modal-actions">
+        <button
+          type="button"
+          className="settings-btn"
+          onClick={onCancel}
+          disabled={busy}
+        >
+          Cancel
+        </button>
+        {service ? (
+          <button
+            type="button"
+            className="settings-btn settings-btn-hot"
+            onClick={() => void go()}
+            disabled={busy}
+          >
+            Go to {service}
+          </button>
+        ) : null}
+      </div>
+    </SettingsModal>
+  );
+}
+
+/** For someone who forgot the password that would prove it. */
+const ForgotIt = ({ proof }: { proof: Proof }) =>
+  proof.by === "password" && proof.service ? (
+    <p className="settings-row-help">
+      Forgot it?{" "}
+      <button
+        type="button"
+        className="settings-link"
+        onClick={() => proof.setIsLeaving(true)}
+      >
+        Sign in at {proof.service} once more
+      </button>{" "}
+      instead.
+    </p>
+  ) : null;
 
 /** The field itself: six digits, or the password of someone without a code. */
 function TypedProof({
@@ -29,7 +146,7 @@ function TypedProof({
   onWhole?: (typed: string) => void;
 }) {
   const field = {
-    label: LABELS[proof.by],
+    label: LABELS[proof.by === "password" ? "password" : "code"],
     value: proof.typed,
     onChange: proof.setTyped,
     inputRef: proof.field,
@@ -44,14 +161,61 @@ function TypedProof({
   );
 }
 
-/** The field while the proof is needed, and that the form has to wait. */
-export function ProofField({ proof }: { proof: Proof }) {
+/** The field while the proof is needed, and that the form has to wait. A proof
+ * at the outside service leaves the page, so a form that opens needing one asks
+ * at once, before anything is typed. One nobody opened (`isUnasked`), or that
+ * comes to need it later, says so and asks when it is sent. */
+export function ProofField({
+  proof,
+  isUnasked = false,
+}: {
+  proof: Proof;
+  isUnasked?: boolean;
+}) {
+  const isElsewhere = proof.needed && proof.by === "service";
+  const { setIsLeaving } = proof;
+  const [isAtOnce, setIsAtOnce] = useState(isElsewhere && !isUnasked);
+  useEffect(() => {
+    if (isAtOnce) {
+      setIsLeaving(true);
+    }
+    // As the form opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   return (
     <>
-      {proof.needed ? (
+      {isElsewhere ? (
+        <p className="settings-notice settings-notice-warn">
+          {proof.service ? (
+            <>
+              Hatchdoor first checks that it's you.{" "}
+              <button
+                type="button"
+                className="settings-link"
+                onClick={() => setIsLeaving(true)}
+              >
+                Sign in at {proof.service} once more
+              </button>
+            </>
+          ) : (
+            "Hatchdoor can't check that it's you: the service you sign in with is no longer connected to this server."
+          )}
+        </p>
+      ) : proof.needed ? (
         <div className="proof-field">
           <TypedProof proof={proof} hint="Then not again for 15 minutes." />
+          <ForgotIt proof={proof} />
         </div>
+      ) : null}
+      {proof.needed && proof.isLeaving ? (
+        <GoAndProve
+          service={proof.service}
+          hasTyped={!isAtOnce}
+          onCancel={() => {
+            setIsAtOnce(false);
+            setIsLeaving(false);
+          }}
+        />
       ) : null}
       <SlowedLine slowed={proof.slowed} />
     </>
@@ -118,6 +282,14 @@ export function ProvedDialog({
       setError(refusal.message);
     }
   };
+  if (proof.needed && proof.isLeaving) {
+    return (
+      <GoAndProve
+        service={proof.service}
+        onCancel={() => proof.setIsLeaving(false)}
+      />
+    );
+  }
   return (
     <SettingsModal
       label={title}
@@ -135,7 +307,13 @@ export function ProvedDialog({
           {title}
         </h3>
         {children}
-        <ProofField proof={proof} />
+        {proof.needed && proof.by === "service" && proof.service ? (
+          <p className="settings-row-help">
+            Next, you sign in at {proof.service} once more.
+          </p>
+        ) : (
+          <ProofField proof={proof} isUnasked />
+        )}
         <ErrorLine message={error} />
         <div className="settings-modal-actions">
           <button
@@ -162,15 +340,19 @@ export function ProvedDialog({
 /** The proof alone, before a change that cannot ask for it at its end. */
 export function ProofDialog({
   page,
+  to,
   onProved,
   onCancel,
 }: {
   page: OwnPage;
+  /** Where to go on after a proof at the outside service, when that is not this
+   * page. */
+  to?: string;
   onProved: () => void;
   onCancel: () => void;
 }) {
   const proof = useProof(page);
-  const label = LABELS[proof.by];
+  const label = LABELS[proof.by === "password" ? "password" : "code"];
   const stillHere = useStillHere();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -192,6 +374,17 @@ export function ProofDialog({
       setError(refusal.message);
     }
   };
+  if (proof.by === "service" || proof.isLeaving) {
+    return (
+      <GoAndProve
+        service={proof.service}
+        to={to}
+        onCancel={() =>
+          proof.by === "service" ? onCancel() : proof.setIsLeaving(false)
+        }
+      />
+    );
+  }
   return (
     <SettingsModal
       label={label}
@@ -223,6 +416,7 @@ export function ProofDialog({
           hint="You won't be asked again for 15 minutes."
           onWhole={(typed) => void give(typed)}
         />
+        <ForgotIt proof={proof} />
         <SlowedLine slowed={proof.slowed} />
         <div className="settings-modal-actions">
           <button

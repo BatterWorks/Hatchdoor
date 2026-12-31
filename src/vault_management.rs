@@ -44,8 +44,8 @@ pub use removed_and_given::{RemovedVaultOwner, RemovedVaultSummary, RemovedVault
 use crate::app_state::AppState;
 use crate::git::GitPollingClock;
 use crate::people::{
-    Actor, Added, AddedGroup, Caller, Credentials, Doer, Holder, KeyLevel, Level, NamedVault, Need,
-    NewSignIn, Refused, VaultAccess, VaultChange, WhoHasAccess,
+    Actor, Added, AddedGroup, Arrived, Caller, CameBack, CodeAlong, Credentials, Doer, Holder,
+    KeyLevel, Level, NamedVault, Need, NewSignIn, Refused, VaultAccess, VaultChange, WhoHasAccess,
 };
 use crate::vault::{LinkPathForm, LinkStyle};
 use crate::vault_error::VaultOperationError;
@@ -1928,14 +1928,48 @@ pub async fn finish_setup(
     chosen: Credentials,
     caller: Caller,
 ) -> Result<NewSignIn, Refused> {
-    let listing = state.clone();
-    let listed = move || {
-        let listed = vaults_by_name(&listing).into_iter();
-        listed.map(|vault| vault.id).collect()
-    };
+    let listed = for_a_first_admin(state);
     state
         .people
         .finish_setup(code, chosen, listed, caller)
+        .await
+}
+
+/// The Vaults the first admin owns from their setup on, as the list has them by
+/// then.
+fn for_a_first_admin(state: &AppState) -> impl FnOnce() -> Vec<VaultId> + Send + 'static {
+    let listing = state.clone();
+    move || {
+        let listed = vaults_by_name(&listing).into_iter();
+        listed.map(|vault| vault.id).collect()
+    }
+}
+
+/// Finish a trip to the outside sign-in service, which can be the one that
+/// makes the first admin.
+pub async fn come_back_from_service(
+    state: &AppState,
+    cookie: Option<String>,
+    came: CameBack,
+    actor: Option<Actor>,
+    caller: Caller,
+) -> Result<Arrived, Refused> {
+    let vaults = for_a_first_admin(state);
+    let people = &state.people;
+    people.come_back(cookie, came, actor, vaults, caller).await
+}
+
+/// The code of somebody whose trip there stopped half-way, as above.
+pub async fn sign_in_after_service(
+    state: &AppState,
+    cookie: Option<String>,
+    given: CodeAlong,
+    caller: Caller,
+) -> Result<NewSignIn, Refused> {
+    let vaults = for_a_first_admin(state);
+    let people = &state.people;
+    people
+        .sign_in_with_the_code(cookie, given, vaults, caller)
         .await
 }
 
