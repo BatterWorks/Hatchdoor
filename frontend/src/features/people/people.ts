@@ -23,6 +23,8 @@ export type ListedPerson = {
   you: boolean;
   /** The link they have not joined with yet. */
   invite?: { ends_at: string; ran_out: boolean };
+  /** The reset link they have not used yet, for an admin only. */
+  reset_link?: { ends_at: string; made_on_server: boolean };
   /** For an admin only. */
   signs_in_with?: ("password" | "authenticator")[];
 };
@@ -98,19 +100,30 @@ async function change(
   return answer;
 }
 
+export const hasCode = ({ signs_in_with: ways }: ListedPerson) =>
+  ways?.includes("authenticator") ?? false;
+
 const refusalOf = (answer: Response | Refusal) =>
   answer instanceof Response ? null : answer;
 
 const at = ({ id }: ListedPerson, part: string) =>
   `/${encodeURIComponent(id)}/${part}`;
 
-/** An invite link, which the server shows this once. */
-export type InviteLink = { id: string; name: string; url: string };
+/** An invite link or a reset link, which the server shows this once. */
+export type OneTimeLink = {
+  opens: "invite" | "reset";
+  id: string;
+  name: string;
+  url: string;
+  /** Whether a reset link asks for the code from their phone. */
+  asksForCode: boolean;
+};
 
 async function linkIn(
+  opens: OneTimeLink["opens"],
   answer: Response | Refusal,
   known?: ListedPerson,
-): Promise<InviteLink | Refusal> {
+): Promise<OneTimeLink | Refusal> {
   if (!(answer instanceof Response)) {
     return answer;
   }
@@ -122,10 +135,12 @@ async function linkIn(
       link: string | null;
     };
     return {
+      opens,
       id: known?.id ?? made.id ?? "",
       name: known?.sign_in_name ?? made.sign_in_name ?? "",
       // With no public address set, the one this page was opened at.
-      url: made.link ?? `${window.location.origin}/invite#${made.code}`,
+      url: made.link ?? `${window.location.origin}/${opens}#${made.code}`,
+      asksForCode: known ? hasCode(known) : false,
     };
   } catch {
     return NOT_REACHED;
@@ -133,10 +148,21 @@ async function linkIn(
 }
 
 export const addPerson = async (name: string) =>
-  linkIn(await change("", { sign_in_name: name }));
+  linkIn("invite", await change("", { sign_in_name: name }));
 
 export const inviteAgain = async (person: ListedPerson) =>
-  linkIn(await change(at(person, "invite"), {}), person);
+  linkIn("invite", await change(at(person, "invite"), {}), person);
+
+/** `proof` is as in `setAdmin`. */
+export const makeResetLink = async (person: ListedPerson, proof?: string) =>
+  linkIn("reset", await change(at(person, "reset-link"), { proof }), person);
+
+export const cancelResetLink = async (person: ListedPerson) =>
+  refusalOf(await change(at(person, "reset-link/cancel"), {}));
+
+/** Take the authenticator app they lost off file. */
+export const removeCode = async (person: ListedPerson, proof?: string) =>
+  refusalOf(await change(at(person, "authenticator/remove"), { proof }));
 
 export async function renamePerson(
   person: ListedPerson,

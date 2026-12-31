@@ -3,20 +3,21 @@ import { useRef, useState } from "react";
 import { copyText } from "../../lib/clipboard";
 import { SettingsModal } from "../settings";
 import { ErrorLine } from "../signing-in";
-import type { InviteLink } from "./people";
+import type { OneTimeLink } from "./people";
 
-/** An invite link, the only time anybody sees it. Escape does not close it:
- * the link would be gone. */
-export function InviteLinkDialog({
-  link: { name, url },
+/** An invite link or a reset link, the only time anybody sees it. Escape does
+ * not close it: the link would be gone. */
+export function OneTimeLinkDialog({
+  link: { opens, name, url, asksForCode },
   onClose,
 }: {
-  link: InviteLink;
+  link: OneTimeLink;
   onClose: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [copied, setCopied] = useState<boolean | null>(null);
-  const title = `Invite link for ${name}`;
+  const isReset = opens === "reset";
+  const title = `${isReset ? "Reset" : "Invite"} link for ${name}`;
   return (
     <SettingsModal
       label={title}
@@ -27,10 +28,14 @@ export function InviteLinkDialog({
         {title}
       </h3>
       <p>
-        Send this to {name} yourself. They choose how they sign in, and you
-        never see their password.
+        Send this to {name} yourself.{" "}
+        {!isReset
+          ? "They choose how they sign in, and you never see their password."
+          : asksForCode
+            ? "It asks for their authenticator code, then lets them choose a new password. The old password works until they do."
+            : "It lets them choose a password."}
       </p>
-      <div className="access-key invite-link">
+      <div className="access-key one-time-link">
         <code>{url}</code>
         <button
           type="button"
@@ -48,8 +53,9 @@ export function InviteLinkDialog({
         }
       />
       <p>
-        It works once, for 7 days. <b>You see it only now.</b> If it gets lost,
-        make a new one and this one stops working.
+        It works once, for {isReset ? "24 hours" : "7 days"}.{" "}
+        <b>You see it only now.</b> If it gets lost, make a new one and this one
+        stops working.
       </p>
       <div className="settings-modal-actions">
         <button

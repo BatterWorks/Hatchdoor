@@ -9,6 +9,7 @@ export {
 export { ErrorLine } from "./ErrorLine";
 export { InviteRoute } from "./InvitePage";
 export { ListOf } from "./ListOf";
+export { ResetRoute } from "./ResetPage";
 export { loadOwnPage, say, useOwnPage } from "./ownPage";
 export { ProvedDialog } from "./Proof";
 export { useStillHere } from "./useStillHere";

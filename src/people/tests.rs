@@ -14,11 +14,11 @@ use tower::ServiceExt;
 
 use crate::clock::Clock;
 use crate::config::log_capture::CapturedLogs;
-use crate::server::fresh_setup_link;
 use crate::server::test_instance::{
     FIRST_ADMIN, FIRST_KEY, FIRST_PASSWORD, TestInstance, environment, post_json, setup_code,
     sign_in_cookie_of, stopped_clock,
 };
+use crate::server::{fresh_setup_link, reset_link};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -572,6 +572,9 @@ async fn every_web_route_needs_a_sign_in() {
         "/api/startup-status",
         "/api/v1/invite",
         "/api/v1/invite/check",
+        "/api/v1/reset",
+        "/api/v1/reset/check",
+        "/api/v1/reset/prove",
         "/api/v1/session",
         "/api/v1/setup",
         "/api/v1/setup/check",
@@ -1110,6 +1113,7 @@ async fn damaged_people_files_let_nobody_in_and_are_left_alone() {
         assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE, "{what}");
         assert!(!state.join("setup-link.txt").exists(), "{what}");
         fresh_setup_link(&environment(data.path(), &[])).expect_err(what);
+        reset_link(&environment(data.path(), &[]), FIRST_ADMIN).expect_err(what);
         instance.stop().await;
         assert_eq!(people_files(), before, "{what}");
     }
@@ -1172,13 +1176,14 @@ async fn a_demo_has_no_sign_in_and_touches_no_people_file() {
             let unknown = status(&demo.app, uri, Some(&cookie)).await;
             assert_eq!(unknown, StatusCode::NOT_FOUND, "{uri}");
         }
-        for page in ["/setup", "/invite"] {
+        for page in ["/setup", "/invite", "/reset"] {
             let answer = status(&demo.app, page, None).await;
             assert_eq!(answer, StatusCode::NOT_FOUND, "{page}");
         }
         for uri in [
             "/api/v1/setup",
             "/api/v1/invite",
+            "/api/v1/reset",
             "/api/v1/sign-in",
             "/api/v1/sign-out",
         ] {
@@ -1193,6 +1198,10 @@ async fn a_demo_has_no_sign_in_and_touches_no_people_file() {
     assert!(people_files(&fresh).iter().all(Option::is_none));
     let command = environment(fresh.path(), &[("HATCHDOOR_DEMO_MODE", "true")]);
     fresh_setup_link(&command).expect_err("a demo has no setup");
+    // The folder with somebody in it, or its emptiness would be the reason.
+    let command = environment(used.path(), &[("HATCHDOOR_DEMO_MODE", "true")]);
+    let why = reset_link(&command, FIRST_ADMIN).expect_err("a demo has nobody");
+    assert!(why.contains("public demo"), "{why}");
 }
 
 /// A dev folder from 2.x has a registry and settings and no people.
@@ -1432,5 +1441,6 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
     assert_eq!(turns(), all);
 }
 
+mod getting_back_in;
 mod managing;
 mod own_page;

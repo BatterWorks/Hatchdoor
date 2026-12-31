@@ -35,22 +35,23 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_person_handler, change_password_handler,
-    check_invite_handler, check_setup_handler, create_folder_handler, create_vault_handler,
-    demo_analytics_handler, demo_read_only_response, disable_vault_handler,
-    disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
-    enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler, finish_setup_handler,
-    generate_mcp_token_handler, get_settings_handler, health_handler, invite_again_handler,
-    join_handler, list_folders_handler, list_people_handler, list_vaults_handler,
-    offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_handler,
-    publish_recovery_branch_handler, refresh_vault_handler, remove_person_handler,
-    rename_person_handler, replace_authenticator_handler, retry_vault_handler, session_handler,
-    set_admin_handler, settle_notices_handler, sign_in_handler, sign_out_handler,
-    spa_index_handler, spa_not_found_handler, spa_note_handler, sync_vault_handler,
-    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
-    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
-    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
-    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_person_handler, cancel_reset_link_handler,
+    change_password_handler, check_invite_handler, check_reset_handler, check_setup_handler,
+    create_folder_handler, create_vault_handler, demo_analytics_handler, demo_read_only_response,
+    disable_vault_handler, disconnect_vault_handler, docs_router, download_transfer_handler,
+    edit_vault_handler, enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler,
+    finish_reset_handler, finish_setup_handler, generate_mcp_token_handler, get_settings_handler,
+    health_handler, invite_again_handler, join_handler, list_folders_handler, list_people_handler,
+    list_vaults_handler, make_reset_link_handler, offer_authenticator_handler, own_page_handler,
+    patch_settings_handler, prove_for_reset_handler, prove_handler,
+    publish_recovery_branch_handler, refresh_vault_handler, remove_authenticator_handler,
+    remove_person_handler, rename_person_handler, replace_authenticator_handler,
+    retry_vault_handler, session_handler, set_admin_handler, settle_notices_handler,
+    sign_in_handler, sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
+    sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
+    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
+    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
+    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
@@ -276,11 +277,15 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/v1/setup", post(finish_setup_handler))
             .route("/api/v1/invite/check", post(check_invite_handler))
             .route("/api/v1/invite", post(join_handler))
+            .route("/api/v1/reset/check", post(check_reset_handler))
+            .route("/api/v1/reset/prove", post(prove_for_reset_handler))
+            .route("/api/v1/reset", post(finish_reset_handler))
             .route("/api/v1/sign-in", post(sign_in_handler))
             .route("/api/v1/sign-out", post(sign_out_handler))
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .route("/setup", get(spa_index_handler))
             .route("/invite", get(spa_index_handler))
+            .route("/reset", get(spa_index_handler))
     };
 
     // A person's own sign-in. A demo has nobody to show it to.
@@ -331,6 +336,18 @@ pub fn build_router(state: AppState) -> Router {
             .route(
                 "/api/v1/people/{person_id}/remove",
                 post(remove_person_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/reset-link",
+                post(make_reset_link_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/reset-link/cancel",
+                post(cancel_reset_link_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/authenticator/remove",
+                post(remove_authenticator_handler),
             )
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .layer(web_activity.clone())
@@ -1483,18 +1500,43 @@ fn begin_shutdown(state: &AppState) {
 /// The command that prints a fresh setup link: `hatchdoor --setup-link`.
 pub const SETUP_LINK_FLAG: &str = "--setup-link";
 
-/// What a setup link starts with: the address people use, when the operator
+/// What a link made on the server starts with: the address people use, when the operator
 /// named it, or this machine's own.
-fn setup_link_address(public_url: Option<&str>, port: u16) -> String {
+fn link_address(public_url: Option<&str>, port: u16) -> String {
     public_url.map_or_else(|| format!("http://localhost:{port}"), str::to_string)
 }
+
+/// The command that prints a reset link: `hatchdoor --reset-link <name>`.
+pub const RESET_LINK_FLAG: &str = "--reset-link";
 
 /// Make a fresh setup link for the instance `environment` describes, which
 /// ends the one before it. The running server reads it when someone opens it.
 pub fn fresh_setup_link(environment: &BTreeMap<String, String>) -> Result<String, String> {
+    let (state_dir, address) = where_links_go(environment, "has no setup")?;
+    crate::people::print_fresh_setup_link(&state_dir, &address)
+}
+
+/// Make a link on the instance `environment` describes that lets whoever signs
+/// in as `sign_in_name` choose a new password and add an authenticator app.
+pub fn reset_link(
+    environment: &BTreeMap<String, String>,
+    sign_in_name: &str,
+) -> Result<String, String> {
+    let (state_dir, address) = where_links_go(environment, "has nobody to let back in")?;
+    crate::people::print_reset_link(&state_dir, &address, sign_in_name)
+}
+
+/// The state folder of the instance `environment` describes, and the address
+/// its links start with. `on_a_demo` says why a public demo has neither.
+fn where_links_go(
+    environment: &BTreeMap<String, String>,
+    on_a_demo: &str,
+) -> Result<(std::path::PathBuf, String), String> {
     let config = AppConfig::from_environment(environment)?;
     if config.demo_mode {
-        return Err("A public demo has no setup. Turn HATCHDOOR_DEMO_MODE off first.".to_string());
+        return Err(format!(
+            "A public demo {on_a_demo}. Turn HATCHDOOR_DEMO_MODE off first."
+        ));
     }
     let live_defaults = live_settings_defaults();
     let settings = RuntimeConfig::load(
@@ -1513,10 +1555,10 @@ pub fn fresh_setup_link(environment: &BTreeMap<String, String>) -> Result<String
             .get("HATCHDOOR_VAULT_REGISTRY_PATH")
             .map(String::as_str),
     );
-    crate::people::print_fresh_setup_link(
-        &state_directory(&registry),
-        &setup_link_address(public_url.as_deref(), config.port),
-    )
+    Ok((
+        state_directory(&registry),
+        link_address(public_url.as_deref(), config.port),
+    ))
 }
 
 /// The state folder: the one the Vault registry is in.
@@ -1826,8 +1868,8 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     let port = listener
         .local_addr()
         .map_or(config.port, |addr| addr.port());
-    let link_address = setup_link_address(mcp_config.public_url.as_deref(), port);
-    match state.people.offer_setup_link(&link_address) {
+    let address = link_address(mcp_config.public_url.as_deref(), port);
+    match state.people.offer_setup_link(&address) {
         Ok(Some(file)) => warn!(
             "Nobody has set up this Hatchdoor yet. The link that does is in the file {}: open \
              it within 24 hours. {SETUP_LINK_FLAG} prints a fresh one.",
@@ -11209,6 +11251,7 @@ mod tests {
             ("/settings".to_string(), StatusCode::OK),
             ("/setup".to_string(), StatusCode::OK),
             ("/invite".to_string(), StatusCode::OK),
+            ("/reset".to_string(), StatusCode::OK),
             (format!("/v/{vault_id}/n/beacon-launch"), StatusCode::OK),
             (format!("/v/{vault_id}/n/no-such-note"), StatusCode::OK),
             ("/nope".to_string(), StatusCode::NOT_FOUND),

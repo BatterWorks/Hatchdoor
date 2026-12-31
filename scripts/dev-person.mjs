@@ -26,6 +26,8 @@ const LINK_FILES = ["setup-link.txt", "setup-link-fresh.txt"];
 // `src/people/files.rs`, and the part of `instance.json` that says they were
 // written (`src/people/mod.rs`).
 const PEOPLE_FILES = ["people.json", "sign-ins.json"];
+// `src/people/getting_back_in.rs`.
+const RESET_LINKS_FILE = "reset-links.json";
 const WRITTEN_SECTION = "people";
 // `SIGN_IN_COOKIE` in `src/auth.rs`, and the instance's own mark after it.
 const COOKIE = /^(hatchdoor_sign_in_[^=]+)=([^;]+)/;
@@ -219,7 +221,7 @@ export function browserCookies(signIn, origin) {
 // Take everybody off a stopped dev instance. The activity record stays.
 export function reset(devDir) {
   const state = path.join(devDir, "state");
-  for (const file of [...PEOPLE_FILES, ...LINK_FILES]) {
+  for (const file of [...PEOPLE_FILES, ...LINK_FILES, RESET_LINKS_FILE]) {
     fs.rmSync(path.join(state, file), { force: true });
   }
   fs.rmSync(personFile(devDir), { force: true });

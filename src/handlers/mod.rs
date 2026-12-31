@@ -32,8 +32,10 @@ pub use people::{
     sign_in_handler, sign_out_handler,
 };
 pub use people_page::{
-    add_person_handler, check_invite_handler, invite_again_handler, join_handler,
-    list_people_handler, remove_person_handler, rename_person_handler, set_admin_handler,
+    add_person_handler, cancel_reset_link_handler, check_invite_handler, check_reset_handler,
+    finish_reset_handler, invite_again_handler, join_handler, list_people_handler,
+    make_reset_link_handler, prove_for_reset_handler, remove_authenticator_handler,
+    remove_person_handler, rename_person_handler, set_admin_handler,
 };
 // No asset re-export: the contained-resource seam the MCP `get_attachment`
 // tool used to consume from here moved to the read core in #188, so no MCP

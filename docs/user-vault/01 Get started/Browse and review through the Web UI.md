@@ -72,7 +72,7 @@ A note can also hold a saved query: a fenced `base` block that lists matching no
 
 Select the **?** button in the top bar to open Help, this manual, beside whatever you are doing. On a phone, Help is the last button at the bottom of the sidebar drawer instead, and takes the whole screen. Help always shows the manual for the version of Hatchdoor you are running. Its search box finds pages by the words in them, and **Open full width** gives a long page the whole screen. Press `Escape` or select **Close** to go back where you were.
 
-Help works before you sign in, too. The sign-in page links to it, and **Can't sign in?** there says [[How to troubleshoot common problems#You cannot sign in|what you can do]].
+Help works before you sign in, too. The sign-in page links to it, and **Can't sign in?** there says [[How to get back in when you are locked out|how to get back in]].
 
 Where you might get stuck, a **How does this work?** link opens Help at the section that explains what you are looking at: the "No Vaults Yet" screen, the search model choice, a Vault list that will not load, the "Sign-in may be required" message, each section of settings in **Settings**, the folder list in **Add a Vault**, and a Vault's own page in **Settings**. On a Vault's page the link follows what is going on with that Vault, such as a paused Vault, a folder Hatchdoor cannot read, or a failing Git sync.
 
@@ -93,7 +93,7 @@ Signing out another device, or changing your password or phone, asks for the cod
 
 **Settings** → **People and groups** shows who else is on this server. [[How to add people and choose admins]] is for the admins.
 
-After your password or your codes changed on another device, or a new device signed in as you, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the two steps. [[The security model#Your own page]] says what counts as a new device.
+After your password or your codes changed on another device, a new device signed in as you, somebody used a reset link for you or an admin removed your code, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the two steps. [[The security model#Your own page]] says what counts as a new device.
 
 ## The setup checklist
 

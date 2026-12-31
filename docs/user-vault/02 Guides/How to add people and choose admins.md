@@ -4,7 +4,7 @@ tags: [type/how-to, topic/people]
 
 # How to add people and choose admins
 
-Each person who uses your Hatchdoor signs in as themselves, with a name, a password and codes from their own phone. An **admin** adds them, renames them, removes them and decides who else is an admin. The person who [[Install Hatchdoor with Docker Compose#Open the setup link|set Hatchdoor up]] is the first one.
+Each person who uses your Hatchdoor signs in as themselves, with a name, a password and codes from their own phone. An **admin** adds them, renames them, helps them back in, removes them and decides who else is an admin. The person who [[Install Hatchdoor with Docker Compose#Open the setup link|set Hatchdoor up]] is the first one.
 
 All of this is in **Settings** → **People and groups**. Only people work there in this version. Groups come later.
 
@@ -38,11 +38,17 @@ You can give up the role yourself the same way. The only admin cannot, and canno
 
 Someone who has not joined yet cannot be an admin.
 
+What an admin did stays after they lose the role or are removed, and so does an invite link or a reset link of theirs that nobody used yet. The list shows who has one waiting. Cancel a reset link on that person's page, and make a new invite link to end the old one.
+
 ## Rename someone
 
 Select **Rename** on the person's page. They sign in with the new name from now on, and their password and codes stay the same. Lines that Hatchdoor already wrote in its [[The security model#What is on disk|activity record]] keep the old name.
 
 A sign-in name that somebody had is never given to anyone else, also not in other capitals. That way an old line about `lotte` can only mean one person. They can take their own old name back.
+
+## Help someone back in
+
+Under **Ways in** on a person's page, **Make a reset link** is for a forgotten password, and **Remove** next to **Authenticator code** is for a lost phone. Both ask for the code from your phone first. Neither is there on your own page. [[How to get back in when you are locked out]] says what each one does, and when to use which.
 
 ## Remove someone
 

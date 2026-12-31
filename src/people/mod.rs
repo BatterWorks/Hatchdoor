@@ -17,8 +17,10 @@ mod authenticator;
 mod device;
 mod files;
 mod fingerprint;
+mod getting_back_in;
 mod invite;
 mod managing;
+mod one_time_link;
 mod own_page;
 mod password_rules;
 mod setup_link;
@@ -32,18 +34,22 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 
 pub use actor::{Actor, PersonRef};
-pub use invite::{InviteLink, Invited, Joining};
+pub use getting_back_in::{GettingBackIn, Resetting, print_reset_link};
+pub use invite::{Invited, Joining};
 pub use managing::{Added, PeopleList};
+pub use one_time_link::OneTimeLink;
 pub use own_page::{NewPassword, OwnPage};
 
 use crate::clock::Clock;
 use crate::instance_state::InstanceStateStore;
-use activity::{Action, Entry};
+use activity::{Action, Entry, EntryActor};
 use authenticator::{Authenticator, Key, WrongCode};
 use files::{
     CameFrom, KnownDevice, Loaded, Notice, NoticeOf, Person, Records, SignIn, WayIn, read_time,
     written_time,
 };
+use getting_back_in::ListedReset;
+use managing::Act;
 
 /// How long a sign-in lasts at most, however much it is used (ADR-58
 /// decision 5).
@@ -61,6 +67,8 @@ const PASSWORD_CHECKS_AT_ONCE: usize = 4;
 
 /// The way in of a sign-in made with a password.
 const PASSWORD: &str = "password";
+/// What the activity record calls the way in of whoever ran a command there.
+const ON_THE_SERVER: &str = "server";
 
 /// The longest device description kept, in characters. Browsers send about
 /// 120.
@@ -169,6 +177,14 @@ pub struct NewSignIn {
     pub device_mark: String,
 }
 
+/// What a new sign-in comes with.
+struct Along {
+    entries: Vec<Entry>,
+    /// What the person hears of on their other devices, and the admin behind
+    /// it.
+    news: Vec<(NoticeOf, Option<String>)>,
+}
+
 /// What becomes of a change the disk does not take.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Unsaved {
@@ -216,10 +232,17 @@ pub enum Refused {
     /// The invite link was used, ran out, was replaced or cancelled, or never
     /// was one: one answer for all of them.
     DeadInvite,
+    /// The same for a reset link.
+    DeadReset,
+    /// A reset link takes no password before the code of the person's app was
+    /// given on its page, in the last 15 minutes.
+    PhoneProofNeeded,
     /// An admin gave whoever is joining this other name meanwhile.
     Renamed(String),
     /// Only an admin does this.
     NotAnAdmin,
+    /// An admin does this for others only.
+    NotYourself,
     /// It would leave the instance without an admin.
     LastAdmin,
     NoSuchPerson,
@@ -292,9 +315,7 @@ impl PeopleAccess {
         instance_state: &InstanceStateStore,
         clock: Clock,
     ) -> Result<Self, String> {
-        let written_before = instance_state
-            .section::<serde_json::Value>(WRITTEN_SECTION)
-            .is_some();
+        let written_before = were_written(instance_state);
         let records = match files::load(state_dir) {
             Loaded::Usable(records) => {
                 // A first start that was cut between its two writes.
@@ -448,12 +469,12 @@ impl PeopleAccess {
             authenticator: Some(authenticator),
             ..Person::new(new_id()?, chosen.sign_in_name, self.inner.clock.now())
         };
-        let signed_in = self.sign_in_person(&person, chosen.keep, caller, |records| {
+        let signed_in = self.sign_in_person(&person, chosen.keep, caller, |records, act| {
             // Asked again now that nobody else can change the answer: two
             // people can have finished the same link's page at once.
             self.setup_code_is_good(records.standing(), code)?;
             records.people.push(person.clone());
-            Ok(vec![Action::SetupFinished])
+            Ok(act.only(Action::SetupFinished))
         })?;
         if let Some(state_dir) = &self.inner.state_dir {
             setup_link::end_all(state_dir);
@@ -468,7 +489,11 @@ impl PeopleAccess {
             field: "password",
             message,
         })?;
-        let authenticator = self.new_authenticator(chosen, &chosen.sign_in_name)?;
+        let authenticator = self.new_authenticator(
+            chosen.authenticator_key.as_deref(),
+            chosen.authenticator_code.as_deref(),
+            &chosen.sign_in_name,
+        )?;
         let fingerprint = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
         let password = WayIn::Password {
             fingerprint,
@@ -481,10 +506,11 @@ impl PeopleAccess {
     /// holds the key they sent. Without the two, a fresh key for them to add.
     fn new_authenticator(
         &self,
-        given: &Credentials,
+        key: Option<&str>,
+        code: Option<&str>,
         sign_in_name: &str,
     ) -> Result<Authenticator, Refused> {
-        let (Some(key), Some(code)) = (&given.authenticator_key, &given.authenticator_code) else {
+        let (Some(key), Some(code)) = (key, code) else {
             let offered = NewAuthenticator::for_person(sign_in_name)?;
             return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
         };
@@ -523,7 +549,7 @@ impl PeopleAccess {
             return Err(Refused::WrongNameOrPassword);
         }
         let person = person.ok_or(Refused::WrongNameOrPassword)?;
-        self.sign_in_person(&person, given.keep, caller, |records| {
+        self.sign_in_person(&person, given.keep, caller, |records, act| {
             // The person can have changed while the password was checked.
             let here = records
                 .people
@@ -541,22 +567,34 @@ impl PeopleAccess {
                 let code = given.authenticator_code.as_deref();
                 app.take(code.ok_or(Refused::CodeNeeded)?, self.inner.clock.now())
                     .map_err(Refused::WrongCode)?;
-                Ok(vec![Action::SignedIn])
+                Ok(act.only(Action::SignedIn))
             } else {
-                here.authenticator = Some(self.new_authenticator(given, &here.sign_in_name)?);
-                Ok(vec![Action::AuthenticatorAdded, Action::SignedIn])
+                let app = self.new_authenticator(
+                    given.authenticator_key.as_deref(),
+                    given.authenticator_code.as_deref(),
+                    &here.sign_in_name,
+                )?;
+                here.use_authenticator(Some(app));
+                Ok(Along {
+                    entries: vec![
+                        act.own_entry(Action::AuthenticatorAdded),
+                        act.own_entry(Action::SignedIn),
+                    ],
+                    news: vec![(NoticeOf::AuthenticatorAdded, None)],
+                })
             }
         })
     }
 
     /// Give `person` a sign-in, together with `also`, in one change. `also`
-    /// says what goes in the activity record. Nothing happens when it refuses.
+    /// says what goes in the activity record and what the person hears of.
+    /// Nothing happens when it refuses.
     fn sign_in_person(
         &self,
         person: &Person,
         keep: bool,
         caller: &Caller,
-        also: impl FnOnce(&mut Records) -> Result<Vec<Action>, Refused>,
+        also: impl FnOnce(&mut Records, &Act<'_>) -> Result<Along, Refused>,
     ) -> Result<NewSignIn, Refused> {
         let code = fingerprint::new_code().map_err(Refused::Failed)?;
         let sign_in = fingerprint::of_code(&code);
@@ -566,7 +604,17 @@ impl PeopleAccess {
         let actor = Actor::person_signed_in(person_ref(person), sign_in.clone());
         let mut device_mark = String::new();
         self.change(Unsaved::Undone, |records| {
-            let actions = also(records)?;
+            // Before `also`, which can end all of them.
+            let was_in = records
+                .sign_ins
+                .iter()
+                .any(|each| each.person_id == person.id && each.second_step);
+            let act = Act {
+                actor: &actor,
+                from: &from,
+                now,
+            };
+            let Along { entries, news } = also(records, &act)?;
             // Only a mark given out here is kept, so that nobody can choose
             // the one a browser will be known by.
             device_mark = caller
@@ -576,19 +624,15 @@ impl PeopleAccess {
                 .cloned()
                 .unwrap_or(fresh_mark);
             let device = fingerprint::of_code(&device_mark);
-            let was_in = records
-                .sign_ins
-                .iter()
-                .any(|each| each.person_id == person.id && each.second_step);
             let here = records.person_mut(&person.id).ok_or(Refused::SignInEnded)?;
             // Nobody is told of the device they began on. Someone from before
             // devices were told apart has signed in without one on file.
             let first_ever = here.devices.is_empty() && !was_in;
             if here.signed_in_from(&device, first_ever, now) && !first_ever {
-                here.tell(NoticeOf::NewDevice, &device, &from, now)?;
+                here.tell(NoticeOf::NewDevice, None, &device, &from, now)?;
             }
-            if actions.contains(&Action::AuthenticatorAdded) {
-                here.tell(NoticeOf::AuthenticatorAdded, &device, &from, now)?;
+            for (what, by) in news {
+                here.tell(what, by, &device, &from, now)?;
             }
             records.sign_ins.push(SignIn {
                 fingerprint: sign_in,
@@ -602,10 +646,7 @@ impl PeopleAccess {
                 proved_at: None,
                 from: from.clone(),
             });
-            Ok(actions
-                .into_iter()
-                .map(|action| entry(action, &actor, &from, now))
-                .collect())
+            Ok(entries)
         })?;
         Ok(NewSignIn {
             code,
@@ -752,18 +793,16 @@ impl PeopleAccess {
         }
         let mut answer = Ok(());
         if let Some(state_dir) = &self.inner.state_dir {
-            let written = (|| {
-                if after.people != before.people {
-                    files::write_people(state_dir, &after.people)?;
-                }
-                files::write_sign_ins(state_dir, &after.sign_ins)?;
-                activity::append(state_dir, &entries)
-            })();
+            let written = save_change(state_dir, &before, &after)
+                .and_then(|()| activity::append(state_dir, &entries));
             if let Err(error) = written {
-                let put_back = files::write_people(state_dir, &before.people)
-                    .and_then(|()| files::write_sign_ins(state_dir, &before.sign_ins));
-                if let Err(second) = put_back {
-                    tracing::error!("Could not put the people files back: {second}");
+                for put_back in [
+                    files::write_people(state_dir, &before.people),
+                    files::write_sign_ins(state_dir, &before.sign_ins),
+                ] {
+                    if let Err(second) = put_back {
+                        tracing::error!("Could not put the people files back: {second}");
+                    }
                 }
                 answer = Err(Refused::Failed(error));
                 if unsaved == Unsaved::Undone {
@@ -787,6 +826,25 @@ impl PeopleAccess {
         on_file.uses_saved_at = now;
         answer
     }
+}
+
+/// Write what a change made of `before`. A crash can come between two writes, so
+/// sign-ins that end go before the change to the person that ends them, and new
+/// ones come after it. The other way round a lost phone would stay signed in,
+/// with nothing left on the person that says so.
+fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<(), String> {
+    if after.people != before.people {
+        let mut staying = before.sign_ins.clone();
+        staying.retain(|sign_in| {
+            let mut kept = after.sign_ins.iter();
+            kept.any(|kept| kept.fingerprint == sign_in.fingerprint)
+        });
+        if staying.len() < before.sign_ins.len() {
+            files::write_sign_ins(state_dir, &staying)?;
+        }
+        files::write_people(state_dir, &after.people)?;
+    }
+    files::write_sign_ins(state_dir, &after.sign_ins)
 }
 
 impl OnFile {
@@ -898,10 +956,12 @@ impl Person {
         known.is_none()
     }
 
-    /// Tell them at their next visit from another device than `on`.
+    /// Tell them at their next visit from another device than `on`. `by` is
+    /// the admin behind it.
     fn tell(
         &mut self,
         what: NoticeOf,
+        by: Option<String>,
         on: &str,
         from: &CameFrom,
         now: SystemTime,
@@ -910,6 +970,7 @@ impl Person {
             id: new_id()?,
             what,
             at: written_time(now),
+            by,
             on: on.to_string(),
             answered_on: Vec::new(),
             from: from.clone(),
@@ -927,7 +988,7 @@ fn entry(action: Action, actor: &Actor, from: &CameFrom, now: SystemTime) -> Ent
     Entry {
         at: written_time(now),
         action,
-        actor: actor.person().into(),
+        actor: EntryActor::Person(actor.person().into()),
         way_in: PASSWORD,
         person: None,
         new_name: None,
@@ -978,11 +1039,29 @@ fn new_id() -> Result<String, Refused> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// The people files as a command beside the server finds them. Like the server,
+/// it takes files that were there once and are gone for damaged ones.
+fn load_for_a_command(state_dir: &Path) -> Loaded {
+    match files::load(state_dir) {
+        Loaded::Missing if were_written(&InstanceStateStore::in_folder(state_dir)) => {
+            Loaded::Damaged(files::missing(&state_dir.join(files::PEOPLE_FILE)))
+        }
+        loaded => loaded,
+    }
+}
+
+/// Whether a start of this instance wrote the people files before.
+fn were_written(instance_state: &InstanceStateStore) -> bool {
+    instance_state
+        .section::<serde_json::Value>(WRITTEN_SECTION)
+        .is_some()
+}
+
 /// The command on the server that prints a fresh setup link, which ends the
 /// one before it. It writes a file of its own and none the server writes
 /// (ADR-58 decision 16), and refuses once anyone is on file.
 pub fn print_fresh_setup_link(state_dir: &Path, address: &str) -> Result<String, String> {
-    match files::load(state_dir) {
+    match load_for_a_command(state_dir) {
         Loaded::Usable(records) if records.people.is_empty() => setup_link::write(
             state_dir,
             setup_link::FRESH_FILE,

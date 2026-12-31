@@ -4,27 +4,27 @@
   width: min(32rem, 100%);
 }
 
-.person-invite {
+.person-waiting {
   display: flex;
   gap: 0.8rem;
   align-items: center;
   justify-content: space-between;
 }
 
-.person-invite .settings-mini {
+.person-waiting .settings-mini {
   flex: none;
 }
 
-.settings-modal .invite-link {
+.settings-modal .one-time-link {
   margin: 0 0 1rem;
 }
 
-.invite-link .settings-mini {
+.one-time-link .settings-mini {
   flex: none;
 }
 
 @media (max-width: 640px) {
-  .person-invite {
+  .person-waiting {
     flex-wrap: wrap;
   }
 

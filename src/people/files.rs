@@ -11,13 +11,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::authenticator::Authenticator;
+use super::getting_back_in::AdminLink;
 use super::invite::Invite;
 
 pub const PEOPLE_FILE: &str = "people.json";
 pub const SIGN_INS_FILE: &str = "sign-ins.json";
 
 /// The on-disk shape this build writes and understands.
-const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// Everyone who ever joined, or still can. A removed person stays, because
 /// their name is never given to someone else (ADR-60 decision 4). Only one
@@ -36,6 +37,13 @@ pub struct Person {
     /// The link they can join with. It stays, run out or not, until they do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invite: Option<Invite>,
+    /// The unused link with which an admin helps them back in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_link: Option<AdminLink>,
+    /// The fingerprint of the last link the command on the server made for
+    /// them that was used, replaced or cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spent_server_link: Option<String>,
     /// None at all for a person who was added and never signed in.
     pub ways_in: Vec<WayIn>,
     /// The second step. It opens nothing without a way in, and it holds the
@@ -68,8 +76,11 @@ pub struct Notice {
     pub id: String,
     pub what: NoticeOf,
     pub at: String,
+    /// The admin behind it, by the name of that day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
     /// The device it happened on, as [`SignIn::known_as`] names it. Whoever
-    /// sits there is not asked about it.
+    /// sits there is not asked about it. Empty for what an admin did.
     pub on: String,
     /// Devices nobody vouched for that answered it, for themselves alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,6 +97,13 @@ pub enum NoticeOf {
     /// Someone who had no authenticator app on file added one.
     AuthenticatorAdded,
     AuthenticatorReplaced,
+    /// An admin took their authenticator app off file.
+    AuthenticatorRemoved,
+    /// They, or someone with their link, chose a new password with a reset
+    /// link an admin made.
+    PasswordReset,
+    /// The same with a link the command on the server made.
+    PasswordResetFromServer,
 }
 
 /// Where a request came from and how it described itself.
@@ -112,6 +130,8 @@ impl Person {
             added_at: super::written_time(now),
             removed_at: None,
             invite: None,
+            reset_link: None,
+            spent_server_link: None,
             ways_in: Vec::new(),
             authenticator: None,
             devices: Vec::new(),
@@ -238,7 +258,7 @@ pub fn missing(path: &Path) -> String {
 }
 
 /// `None` when there is no such file.
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     #[derive(Deserialize)]
     struct Probe {
         schema_version: u64,
@@ -281,6 +301,7 @@ pub fn write_people(state_dir: &Path, people: &[Person]) -> Result<(), String> {
             schema_version: SCHEMA_VERSION,
             people: people.to_vec(),
         },
+        None,
     )
 }
 
@@ -291,13 +312,19 @@ pub fn write_sign_ins(state_dir: &Path, sign_ins: &[SignIn]) -> Result<(), Strin
             schema_version: SCHEMA_VERSION,
             sign_ins: sign_ins.to_vec(),
         },
+        None,
     )
 }
 
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+/// `owned_like` is as in [`replace`].
+pub fn write_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    owned_like: Option<&Path>,
+) -> Result<(), String> {
     let encoded = serde_json::to_vec_pretty(value)
         .map_err(|error| format!("could not encode '{}': {error}", path.display()))?;
-    replace(path, &encoded, None)
+    replace(path, &encoded, owned_like)
 }
 
 /// Put `contents` in place of `path` in one step, readable by Hatchdoor's own

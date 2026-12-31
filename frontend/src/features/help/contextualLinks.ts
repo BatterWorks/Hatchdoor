@@ -71,8 +71,7 @@ export const CONTEXTUAL_HELP = {
     topic: "Making a fresh setup link",
   },
   gettingBackIn: {
-    page: TROUBLESHOOTING,
-    heading: "you-cannot-sign-in",
+    page: "guides/how-to-get-back-in-when-you-are-locked-out",
     topic: "Getting back in",
   },
   damagedPeopleFiles: {

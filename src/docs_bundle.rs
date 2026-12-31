@@ -67,6 +67,10 @@ const PAGES: &[(&str, &str)] = &[
         include_str!("../docs/user-vault/02 Guides/How to edit notes with the live editor.md"),
     ),
     (
+        "02 Guides/How to get back in when you are locked out.md",
+        include_str!("../docs/user-vault/02 Guides/How to get back in when you are locked out.md"),
+    ),
+    (
         "02 Guides/How to import and work with attachments.md",
         include_str!("../docs/user-vault/02 Guides/How to import and work with attachments.md"),
     ),

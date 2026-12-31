@@ -31,7 +31,7 @@ A fresh install opens on the **Set up Hatchdoor** checklist, which walks you thr
 
 To look before you install anything, open the [public demo](https://hatchdoor.battercloud.cc), a live, read-only Hatchdoor with four example Vaults in it. Nothing there can be changed, so there is nothing to break.
 
-When something is not working, [[How to troubleshoot common problems]] lists the usual problems: a forgotten password or token, an agent that cannot connect, notes not showing up, a Git sync that fails.
+When something is not working, [[How to troubleshoot common problems]] lists the usual problems: an agent that cannot connect, a forgotten token, notes not showing up, a Git sync that fails. If you forgot your password or lost your phone, see [[How to get back in when you are locked out]].
 
 To see what changed in a release, read [[What's new]].
 
@@ -46,7 +46,7 @@ To see what changed in a release, read [[What's new]].
 
 - A **Vault** is one folder of Markdown notes that Hatchdoor knows about. You can have several.
 - Your **sign-in** is the sign-in name and password your browser asks for, and the six-digit code from an app on your phone. You set them up once, with the setup link of a fresh install or the invite link an admin sent you.
-- An **admin** is a person who can add, rename and remove people.
+- An **admin** is a person who can add, rename and remove people, and help them back in.
 - The **MCP password** (also called the MCP token) is the separate password your agent uses. You make it in **Settings** → **Agent access (MCP)**.
 - **MCP** is the standard way AI agents connect to tools like Hatchdoor.
 
@@ -88,6 +88,7 @@ The demo's fourth Vault, [Team Docs](https://hatchdoor.battercloud.cc/v/ec49f950
 - [[How to troubleshoot common problems]]
 - [[How to work in a Vault as an agent]]
 - [[How to add people and choose admins]]
+- [[How to get back in when you are locked out]]
 - [[How to set up a Git-backed Vault]]
 - [[How to manage multiple Vaults]]
 - [[How to choose a folder layout]]

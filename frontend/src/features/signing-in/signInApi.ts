@@ -105,6 +105,7 @@ function whyNot(refused: Refusal): Exclude<SetupLink, "live"> {
   switch (refused.code) {
     case "setup_link_dead":
     case "invite_link_dead":
+    case "reset_link_dead":
       return "dead";
     case "people_files_damaged":
       return "damaged";
@@ -118,18 +119,54 @@ function whyNot(refused: Refusal): Exclude<SetupLink, "live"> {
 /** Whom an invite link is for, and who sent it. */
 export type Invited = { sign_in_name: string; invited_by: string };
 
-export type CheckedInvite = Invited | Exclude<SetupLink, "live">;
+/** Whom a reset link is for, and whether it asks for the code from their phone
+ * before a new password. Without that they add a phone after it. */
+export type GettingBackIn = {
+  sign_in_name: string;
+  authenticator_code_needed: boolean;
+};
 
-/** Whom the invite link with this code is for. Asking does not use it up. */
-export async function checkInvite(code: string): Promise<CheckedInvite> {
-  const answer = await send("/api/v1/invite/check", { code });
+export type CheckedLink<T> = T | Exclude<SetupLink, "live">;
+
+/** What a link with this code is for. Asking does not use it up. */
+async function checkLink<T>(
+  url: string,
+  code: string,
+): Promise<CheckedLink<T>> {
+  const answer = await send(url, { code });
   if (!(answer instanceof Response)) {
     return whyNot(answer);
   }
   try {
-    return (await answer.json()) as Invited;
+    return (await answer.json()) as T;
   } catch {
     return "unreachable";
+  }
+}
+
+export const checkInvite = (code: string) =>
+  checkLink<Invited>("/api/v1/invite/check", code);
+
+export const checkReset = (code: string) =>
+  checkLink<GettingBackIn>("/api/v1/reset/check", code);
+
+/** Give the code from the phone on the page of a reset link. The proof this
+ * brings goes with the new password. */
+export async function proveForReset(
+  code: string,
+  digits: string,
+): Promise<{ proof: string } | Refusal> {
+  const answer = await send("/api/v1/reset/prove", {
+    code,
+    authenticator_code: digits,
+  });
+  if (!(answer instanceof Response)) {
+    return answer;
+  }
+  try {
+    return (await answer.json()) as { proof: string };
+  } catch {
+    return NOT_REACHED;
   }
 }
 
@@ -164,6 +201,16 @@ export function finishSetup(
  * chose, and the server refuses when it is another one by now. */
 export function join(code: string, chosen: Credentials): Promise<SignInAnswer> {
   return enter("/api/v1/invite", { code, ...fields(chosen) });
+}
+
+/** The same for whoever holds a reset link, with the proof where that link asks
+ * for one. */
+export function finishReset(
+  code: string,
+  chosen: Credentials,
+  proof?: string,
+): Promise<SignInAnswer> {
+  return enter("/api/v1/reset", { code, proof, ...fields(chosen) });
 }
 
 /** Without digits it signs nobody in: a right password is refused with what is

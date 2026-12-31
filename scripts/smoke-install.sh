@@ -223,6 +223,22 @@ curl -sf -c cookies -X POST "$base/api/v1/sign-in" -H "Content-Type: application
     fail "signing in with the new password and a code failed."
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$base/api/v1/vaults")" = 401 ] ||
     fail "/api/v1/vaults answered without a sign-in."
+# The other command lets the same person back in with neither of the old two.
+if podman exec "$name" /app/hatchdoor --reset-link nobody >/dev/null 2>&1; then
+    fail "'hatchdoor --reset-link' made a link for somebody who is not there."
+fi
+code=$(podman exec "$name" /app/hatchdoor --reset-link smoke 2>/dev/null | sed -n 's/^http.*\/reset#//p')
+[ -n "$code" ] || fail "'hatchdoor --reset-link' printed no link."
+password=$(openssl rand -hex 12)
+openssl rand -base64 200 | LC_ALL=C tr -dc 'A-Z2-7' | cut -c 1-32 >key
+# $1 is where curl keeps the cookies, or a refusal would empty the good ones.
+reset() {
+    curl -s -o /dev/null -w '%{http_code}' -c "$1" -X POST "$base/api/v1/reset" \
+        -H "Content-Type: application/json" \
+        -d '{"code": "'"$code"'", "password": "'"$password"'", "authenticator_key": "'"$(cat key)"'", "authenticator_code": "'"$(six_digits)"'"}'
+}
+[ "$(reset cookies)" = 200 ] || fail "the reset link did not let the person back in."
+[ "$(reset /dev/null)" = 410 ] || fail "the reset link worked twice."
 api() {
     curl -sf "$@" -b cookies
 }

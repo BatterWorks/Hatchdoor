@@ -114,7 +114,7 @@ test("a reset takes everybody off and keeps the rest of the state", async () => 
   const state = path.join(devDir, "state");
   try {
     writeSetupLink(devDir);
-    for (const file of ["people.json", "sign-ins.json", "activity.jsonl", "vaults.json"]) {
+    for (const file of ["people.json", "sign-ins.json", "reset-links.json", "activity.jsonl", "vaults.json"]) {
       fs.writeFileSync(path.join(state, file), "{}");
     }
     fs.writeFileSync(personFile(devDir), "{}");

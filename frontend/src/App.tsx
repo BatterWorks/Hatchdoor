@@ -77,6 +77,7 @@ import {
   lastSignedInAs,
   readSession,
   InviteRoute,
+  ResetRoute,
   SetupRoute,
   SinceLastVisit,
   SignedOutPage,
@@ -1621,9 +1622,9 @@ export function App() {
     noteSignedIn();
     setSession((current) => current + 1);
   };
-  // The two addresses a one-time link opens, which nobody is signed in for.
+  // The addresses a one-time link opens, which nobody is signed in for.
   const { pathname } = useLocation();
-  const onLink = pathname === "/setup" || pathname === "/invite";
+  const onLink = ["/setup", "/invite", "/reset"].includes(pathname);
   useEffect(() => {
     // The link is done with before the page loads again.
     if (isSomeoneElses && !onLink) {
@@ -1652,9 +1653,11 @@ export function App() {
     <HelpProvider signedOut>
       {pathname === "/setup" ? (
         <SetupRoute demo={app} onSignedIn={enter} />
-      ) : (
+      ) : pathname === "/invite" ? (
         <InviteRoute demo={app} onSignedIn={enter} onLeave={leave} />
-      )}
+      ) : pathname === "/reset" ? (
+        <ResetRoute demo={app} onSignedIn={enter} onLeave={leave} />
+      ) : null}
     </HelpProvider>
   );
 }

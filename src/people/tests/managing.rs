@@ -1,6 +1,7 @@
 //! Adding, renaming, promoting and removing people, and the invite link,
 //! through the assembled router with the moment set by the test.
 
+use super::getting_back_in::{cancelling, losing_the_app, reset_link};
 use super::own_page::{
     Browser, CHROME, FIREFOX, NEW_PASSWORD as PASSWORD, SECOND_KEY as KEY, begun, made, refused,
 };
@@ -8,14 +9,14 @@ use super::*;
 use crate::people::code_shown;
 
 /// What a change that answers with more than a refusal came to.
-async fn answered(browser: &mut Browser, uri: &str, sent: Value) -> (StatusCode, Value) {
+pub(super) async fn answered(browser: &mut Browser, uri: &str, sent: Value) -> (StatusCode, Value) {
     let answer = browser.ask("POST", uri, Some(sent)).await;
     assert_eq!(answer.headers()["cache-control"], "no-store", "{uri}");
     (answer.status(), body(answer).await)
 }
 
 /// Add `name`, and return their ID and the code of their invite link.
-async fn invite(admin: &mut Browser, name: &str) -> (String, String) {
+pub(super) async fn invite(admin: &mut Browser, name: &str) -> (String, String) {
     let (status, added) = answered(admin, "/api/v1/people", json!({ "sign_in_name": name })).await;
     assert_eq!(status, StatusCode::CREATED, "{added}");
     let text = |value: &Value| value.as_str().expect("text").to_string();
@@ -28,7 +29,11 @@ async fn open(browser: &mut Browser, code: &str) -> (StatusCode, Value) {
 }
 
 /// Finish an invite with the password and the app of this file.
-async fn finish(browser: &mut Browser, instance: &TestInstance, code: &str) -> (StatusCode, Value) {
+pub(super) async fn finish(
+    browser: &mut Browser,
+    instance: &TestInstance,
+    code: &str,
+) -> (StatusCode, Value) {
     let finished = json!({
         "code": code,
         "password": PASSWORD,
@@ -39,7 +44,11 @@ async fn finish(browser: &mut Browser, instance: &TestInstance, code: &str) -> (
 }
 
 /// Invite `name` and have them join from a phone of their own.
-async fn joined(instance: &TestInstance, admin: &mut Browser, name: &str) -> (String, Browser) {
+pub(super) async fn joined(
+    instance: &TestInstance,
+    admin: &mut Browser,
+    name: &str,
+) -> (String, Browser) {
     let (id, code) = invite(admin, name).await;
     let mut phone = Browser::at(instance, "192.168.1.30", CHROME);
     let (status, _) = finish(&mut phone, instance, &code).await;
@@ -48,7 +57,7 @@ async fn joined(instance: &TestInstance, admin: &mut Browser, name: &str) -> (St
 }
 
 /// The list of people as this browser gets it, without the IDs.
-async fn people(browser: &mut Browser) -> Vec<Value> {
+pub(super) async fn people(browser: &mut Browser) -> Vec<Value> {
     let answer = browser.ask("GET", "/api/v1/people", None).await;
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(answer.headers()["cache-control"], "no-store");
@@ -62,20 +71,20 @@ async fn people(browser: &mut Browser) -> Vec<Value> {
     people
 }
 
-async fn own_id(browser: &mut Browser) -> String {
+pub(super) async fn own_id(browser: &mut Browser) -> String {
     let session = body(browser.ask("GET", "/api/v1/session", None).await).await;
     session["person"]["id"].as_str().expect("id").to_string()
 }
 
-fn role(id: &str) -> String {
+pub(super) fn role(id: &str) -> String {
     format!("/api/v1/people/{id}/admin")
 }
 
-fn name_of(id: &str) -> String {
+pub(super) fn name_of(id: &str) -> String {
     format!("/api/v1/people/{id}/sign-in-name")
 }
 
-fn removal(id: &str) -> String {
+pub(super) fn removal(id: &str) -> String {
     format!("/api/v1/people/{id}/remove")
 }
 
@@ -84,7 +93,7 @@ fn new_link(id: &str) -> String {
 }
 
 /// The activity record without what every entry has: the last `count`.
-fn last_entries(data: &TempDir, count: usize) -> Vec<Value> {
+pub(super) fn last_entries(data: &TempDir, count: usize) -> Vec<Value> {
     let mut entries = activity(data);
     entries.drain(..entries.len() - count);
     for entry in &mut entries {
@@ -509,6 +518,13 @@ async fn removing_a_person_ends_their_sign_ins_at_their_next_request() {
         ("POST", removal(&tomas), json!({})),
         ("POST", new_link(&tomas), json!({})),
         ("PUT", name_of(&tomas), json!({"sign_in_name": "wim"})),
+        (
+            "POST",
+            reset_link(&tomas),
+            json!({"proof": instance.next_code()}),
+        ),
+        ("POST", cancelling(&tomas), json!({})),
+        ("POST", losing_the_app(&tomas), json!({})),
     ] {
         assert_eq!(
             admin.change(method, &uri, sent).await,
@@ -572,6 +588,17 @@ async fn someone_who_is_no_admin_reads_the_list_and_changes_nothing() {
         ("POST", removal(&robin), json!({})),
         ("POST", removal(&tomas), json!({})),
         ("POST", removal("no-such-person"), json!({})),
+        (
+            "POST",
+            reset_link(&robin),
+            json!({"proof": instance.code()}),
+        ),
+        ("POST", cancelling(&robin), json!({})),
+        (
+            "POST",
+            losing_the_app(&robin),
+            json!({"proof": instance.code()}),
+        ),
     ] {
         assert_eq!(phone.change(method, &uri, sent).await, no, "{uri}");
     }

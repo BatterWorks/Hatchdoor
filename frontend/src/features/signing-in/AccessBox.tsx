@@ -10,7 +10,7 @@ import {
 import { Brand, ThemeCycler } from "../../components/Brand";
 import { UiButton } from "../../components/ui";
 import { useHelp, type HelpLocation } from "../help";
-import { onlyDigits } from "./digits";
+import { isWholeCode, onlyDigits } from "./digits";
 import { ErrorLine } from "./ErrorLine";
 import { LOOKS, type Look } from "./looks";
 
@@ -235,6 +235,7 @@ export function DigitsField({
   labelHidden = false,
   value,
   onChange,
+  onWhole,
   inputRef,
   autoFocus = false,
   hint,
@@ -246,6 +247,8 @@ export function DigitsField({
   labelHidden?: boolean;
   value: string;
   onChange: (value: string) => void;
+  /** The sixth digit was typed, where that sends the code. */
+  onWhole?: (code: string) => void;
   inputRef?: Ref<HTMLInputElement>;
   autoFocus?: boolean;
   hint?: string;
@@ -275,7 +278,13 @@ export function DigitsField({
         placeholder="000000"
         autoFocus={autoFocus}
         value={value}
-        onChange={(event) => onChange(onlyDigits(event.target.value))}
+        onChange={(event) => {
+          const typed = onlyDigits(event.target.value);
+          onChange(typed);
+          if (isWholeCode(typed) && typed !== value) {
+            onWhole?.(typed);
+          }
+        }}
       />
       <ErrorLine id={`${id}-error`} message={error} />
       {hint ? (

@@ -25,13 +25,17 @@ export function SettingsPart({
     if (!opened) {
       return;
     }
-    if (document.activeElement === document.body) {
-      heading.current?.focus({ preventScroll: true });
-    }
     if (window.matchMedia("(max-width: 900px)").matches) {
       main.current?.scrollIntoView?.({ block: "start" });
     }
   }, [opened]);
+  const isSaid = Boolean(notice);
+  // Neither is a button that went with what it changed.
+  useEffect(() => {
+    if (opened && document.activeElement === document.body) {
+      heading.current?.focus({ preventScroll: true });
+    }
+  }, [opened, isSaid]);
   return (
     <div className="settings-main is-part" ref={main}>
       {back ? (

@@ -41,8 +41,13 @@ export type Notice = Device & {
     | "new_device"
     | "password_changed"
     | "authenticator_added"
-    | "authenticator_replaced";
+    | "authenticator_replaced"
+    | "authenticator_removed"
+    | "password_reset"
+    | "password_reset_from_server";
   at: string;
+  /** The admin behind it, where one was. */
+  by: string | null;
 };
 
 export type OwnPage = {

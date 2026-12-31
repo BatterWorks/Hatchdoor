@@ -10,16 +10,20 @@ import {
 } from "../signing-in";
 import { NameDialog } from "./NameDialog";
 import {
+  cancelResetLink,
+  hasCode,
   inviteAgain,
+  makeResetLink,
+  removeCode,
   removePerson,
   renamePerson,
   setAdmin,
-  type InviteLink,
   type ListedPerson,
+  type OneTimeLink,
 } from "./people";
 import { timeLeft, waysIn } from "./words";
 
-type Question = "invite" | "rename" | "admin" | "remove";
+type Question = "invite" | "rename" | "admin" | "reset" | "code" | "remove";
 
 /** One person, with everything an admin does to them. */
 export function PersonPage({
@@ -27,17 +31,17 @@ export function PersonPage({
   people,
   notice,
   onBack,
-  onInvited,
+  onLink,
 }: {
   person: ListedPerson;
   people: ListedPerson[];
   notice: ReactNode;
   onBack: () => void;
   /** A new link was made, to show once. */
-  onInvited: (link: InviteLink) => void;
+  onLink: (link: OneTimeLink) => void;
 }) {
   const [asking, setAsking] = useState<Question | null>(null);
-  const { sign_in_name: name, invite } = person;
+  const { sign_in_name: name, invite, reset_link: reset } = person;
   const otherAdmins = people.filter(
     (other) => other.admin && other.id !== person.id,
   );
@@ -58,7 +62,7 @@ export function PersonPage({
     >
       {invite ? (
         <div
-          className={`settings-notice person-invite${
+          className={`settings-notice person-waiting${
             invite.ran_out ? " settings-notice-warn" : ""
           }`}
         >
@@ -76,6 +80,7 @@ export function PersonPage({
           </button>
         </div>
       ) : null}
+      {reset ? <ResetWaiting person={person} endsAt={reset.ends_at} /> : null}
       <SettingsLine
         title="Sign-in name"
         control={
@@ -119,6 +124,44 @@ export function PersonPage({
           You change your own password, code and devices on your own page.
         </SettingsLine>
       ) : null}
+      {person.you || invite ? null : (
+        <>
+          <p className="settings-group-label">Ways in</p>
+          <SettingsLine
+            title="Password"
+            control={
+              <button
+                type="button"
+                className="settings-mini"
+                onClick={() => ask("reset")}
+              >
+                {reset ? "Make a new link" : "Make a reset link"}
+              </button>
+            }
+          >
+            If they forgot it, a reset link lets them choose a new one.
+          </SettingsLine>
+          <SettingsLine
+            title="Authenticator code"
+            control={
+              hasCode(person) ? (
+                <button
+                  type="button"
+                  className="settings-mini"
+                  aria-label={`Remove ${name}'s authenticator code`}
+                  onClick={() => ask("code")}
+                >
+                  Remove
+                </button>
+              ) : null
+            }
+          >
+            {hasCode(person)
+              ? "If they lost their phone, remove it and they set up a new one."
+              : "None. They set one up the next time they sign in."}
+          </SettingsLine>
+        </>
+      )}
       {isLastAdmin ? null : (
         <div className="settings-vault-actions person-actions">
           <button
@@ -131,7 +174,7 @@ export function PersonPage({
         </div>
       )}
       {asking === "invite" ? (
-        <InviteAgain person={person} onCancel={close} onInvited={onInvited} />
+        <InviteAgain person={person} onCancel={close} onLink={onLink} />
       ) : asking === "rename" ? (
         <Rename person={person} onClose={close} />
       ) : asking === "admin" ? (
@@ -140,6 +183,10 @@ export function PersonPage({
           otherAdmins={otherAdmins.map((other) => other.sign_in_name)}
           onClose={close}
         />
+      ) : asking === "reset" ? (
+        <MakeResetLink person={person} onCancel={close} onLink={onLink} />
+      ) : asking === "code" ? (
+        <RemoveCode person={person} onClose={close} />
       ) : asking === "remove" ? (
         <Remove person={person} onCancel={close} onRemoved={onBack} />
       ) : null}
@@ -147,21 +194,132 @@ export function PersonPage({
   );
 }
 
-function InviteAgain({
+/** Says that a reset link waits, with the way to take it back. */
+function ResetWaiting({
   person,
+  endsAt,
+}: {
+  person: ListedPerson;
+  endsAt: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const cancel = async () => {
+    say(null);
+    setBusy(true);
+    const refusal = await cancelResetLink(person);
+    setBusy(false);
+    say(
+      refusal?.message ??
+        `The reset link for ${person.sign_in_name} no longer works.`,
+    );
+  };
+  return (
+    <div className="settings-notice person-waiting">
+      <span>
+        A reset link is waiting to be used. It runs out in {timeLeft(endsAt)}.
+      </span>
+      <button
+        type="button"
+        className="settings-mini"
+        onClick={() => void cancel()}
+        disabled={busy}
+      >
+        Cancel the link
+      </button>
+    </div>
+  );
+}
+
+function MakeResetLink({
+  person: personNow,
   onCancel,
-  onInvited,
+  onLink,
 }: {
   person: ListedPerson;
   onCancel: () => void;
-  onInvited: (link: InviteLink) => void;
+  onLink: (link: OneTimeLink) => void;
+}) {
+  const { page } = useOwnPage();
+  // As they were when the question came up: the link waits once it is made.
+  const [person] = useState(personNow);
+  const { sign_in_name: name, reset_link: reset } = person;
+  return (
+    <ProvedDialog
+      className="person-dialog"
+      title={`Make a reset link for ${name}?`}
+      action="Make the link"
+      isDanger={false}
+      page={page}
+      run={async (proof) => {
+        const made = await makeResetLink(personNow, proof);
+        if ("url" in made) {
+          onLink(made);
+          return null;
+        }
+        return made;
+      }}
+      done={null}
+      onDone={onCancel}
+      onCancel={onCancel}
+    >
+      <p>
+        For a forgotten password.{" "}
+        {hasCode(person)
+          ? "The link asks for their authenticator code before they choose a new one. If they lost their phone too, also remove the code."
+          : "They have no authenticator code, so whoever opens the link gets in. Send it only to them."}
+      </p>
+      {reset ? <p>The link that is waiting now stops working.</p> : null}
+    </ProvedDialog>
+  );
+}
+
+function RemoveCode({
+  person,
+  onClose,
+}: {
+  person: ListedPerson;
+  onClose: () => void;
+}) {
+  const { page } = useOwnPage();
+  const { sign_in_name: name } = person;
+  return (
+    <ProvedDialog
+      className="person-dialog"
+      title={`Remove ${name}'s authenticator code?`}
+      action="Remove the code"
+      page={page}
+      run={(proof) => removeCode(person, proof)}
+      done={`${name} is signed out everywhere and sets up a new code at the next sign-in.`}
+      onDone={onClose}
+      onCancel={onClose}
+    >
+      <p>
+        For a lost phone. They are signed out everywhere now, and set up a new
+        code the next time they sign in.
+      </p>
+      <p>
+        Until then their password alone lets someone in. Do this when they are
+        ready to sign in.
+      </p>
+    </ProvedDialog>
+  );
+}
+
+function InviteAgain({
+  person,
+  onCancel,
+  onLink,
+}: {
+  person: ListedPerson;
+  onCancel: () => void;
+  onLink: (link: OneTimeLink) => void;
 }) {
   const { page } = useOwnPage();
   const { sign_in_name: name, invite } = person;
   const make = async (): Promise<Refusal | null> => {
     const made = await inviteAgain(person);
     if ("url" in made) {
-      onInvited(made);
+      onLink(made);
       return null;
     }
     return made;
