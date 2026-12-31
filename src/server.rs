@@ -1832,6 +1832,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         registry_state
     } else {
         crate::vault_management::settle_stopped_moves(&vault_registry, &people);
+        people.record_changes_in_the_environment(&startup_snapshot, &instance_state);
         vault_registry
             .load()
             .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?
@@ -4770,8 +4771,8 @@ mod tests {
 
     /// #598: a `commit_summary` given to `create_upload_link` is the summary
     /// of the write the upload makes, for an attachment and a note alike,
-    /// and reaches the body of the commit built from that write. A blank one
-    /// adds no line, as on every other write tool.
+    /// and ends that write's line in the commit built from it. A blank one adds
+    /// nothing to the line, as on every other write tool.
     #[tokio::test]
     async fn an_upload_through_a_link_writes_under_the_summary_it_was_minted_with() {
         let (app, tmp, state) =
@@ -4837,10 +4838,11 @@ mod tests {
         assert_eq!(
             body_lines,
             vec![
-                "- file the scan",
-                "- rescan",
-                "- import the report",
-                "- reimport"
+                r#"- import attachment "scan.png": tester, key "mcp-secret": file the scan"#,
+                r#"- import attachment "scan.png": tester, key "mcp-secret": rescan"#,
+                r#"- create "Imports/Report": tester, key "mcp-secret": import the report"#,
+                r#"- update "Imports/Report": tester, key "mcp-secret": reimport"#,
+                r#"- import attachment "blank.png": tester, key "mcp-secret""#,
             ],
             "{message}"
         );

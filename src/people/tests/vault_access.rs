@@ -58,7 +58,15 @@ pub(super) async fn set_up_with(
     data: &TempDir,
     settings: &[(&str, &str)],
 ) -> (TestInstance, Browser) {
-    let instance = TestInstance::start_indexed(data.path(), settings, &stopped_clock())
+    set_up_at(data, settings, &stopped_clock()).await
+}
+
+pub(super) async fn set_up_at(
+    data: &TempDir,
+    settings: &[(&str, &str)],
+    clock: &Clock,
+) -> (TestInstance, Browser) {
+    let instance = TestInstance::start_indexed(data.path(), settings, clock)
         .await
         .expect("start");
     let cookie = instance.set_up(data.path()).await;

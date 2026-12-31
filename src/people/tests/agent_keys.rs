@@ -3,7 +3,7 @@
 
 use super::managing::{joined, last_entries, own_id, people, removal};
 use super::own_page::{Browser, FIREFOX, SECOND_KEY};
-use super::vault_access::{came_to, set_up_with, share, stop_sharing, with_vaults};
+use super::vault_access::{came_to, set_up_at, set_up_with, share, stop_sharing, with_vaults};
 use super::*;
 use crate::mcp::limits::TOOL_CALLS_PER_MINUTE;
 use crate::people::files::{self, Loaded};
@@ -76,18 +76,22 @@ pub(super) struct Shared {
 }
 
 pub(super) async fn shared() -> Shared {
-    shared_from(with_vaults(&["Family", "Work", "Diary"])).await
+    shared_from(with_vaults(&["Family", "Work", "Diary"]), &stopped_clock()).await
 }
 
 /// The same with a people folder, so that everyone has a home folder.
 pub(super) async fn shared_with_homes() -> Shared {
-    let listed = with_vaults(&["Family", "Work", "Diary"]);
-    std::fs::create_dir(listed.0.path().join("people")).expect("people folder");
-    shared_from(listed).await
+    shared_with_homes_at(&stopped_clock()).await
 }
 
-async fn shared_from((data, ids): (TempDir, Vec<String>)) -> Shared {
-    let (instance, mut admin) = set_up_with(&data, &[]).await;
+pub(super) async fn shared_with_homes_at(clock: &Clock) -> Shared {
+    let listed = with_vaults(&["Family", "Work", "Diary"]);
+    std::fs::create_dir(listed.0.path().join("people")).expect("people folder");
+    shared_from(listed, clock).await
+}
+
+async fn shared_from((data, ids): (TempDir, Vec<String>), clock: &Clock) -> Shared {
+    let (instance, mut admin) = set_up_at(&data, &[], clock).await;
     flip(&mut admin, &instance, CONNECT, "true").await;
     let (ann_id, ann) = joined(&instance, &mut admin, "Ann").await;
     for (vault, level) in [(&ids[0], "read_write"), (&ids[1], "read")] {
@@ -244,7 +248,12 @@ pub(super) async fn over_the_web(
 }
 
 /// Send a small file with a key, or with nothing but what `uri` holds.
-async fn upload(app: &Router, secret: Option<&str>, uri: &str, name: &str) -> (u16, String) {
+pub(super) async fn upload(
+    app: &Router,
+    secret: Option<&str>,
+    uri: &str,
+    name: &str,
+) -> (u16, String) {
     let form = format!(
         "--form\r\nContent-Disposition: form-data; name=\"target_relative_path\"\r\n\r\n\
          {name}\r\n--form\r\nContent-Disposition: form-data; name=\"file\"; \
@@ -280,14 +289,14 @@ fn asset(vault: &str, name: &str) -> String {
 }
 
 /// The text `field` holds, wherever in `value` it is.
-fn found<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
+pub(super) fn found<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     let fields = value.as_object()?;
     let here = fields.get(field).and_then(Value::as_str);
     here.or_else(|| fields.values().find_map(|value| found(value, field)))
 }
 
 /// The path of a link in a tool's answer.
-fn link(answer: &Value, field: &str) -> String {
+pub(super) fn link(answer: &Value, field: &str) -> String {
     found(answer, field)
         .and_then(|url| url.strip_prefix("http://localhost"))
         .unwrap_or_else(|| panic!("{field} in {answer:#}"))

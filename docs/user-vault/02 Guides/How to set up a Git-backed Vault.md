@@ -52,31 +52,49 @@ For admins. Open **Settings** → **Add a Vault**, then:
 
 You choose one when you connect a folder, and change it later on the Vault's page. A new empty Vault starts with **No Git** and a Vault from a Git address with **Pull-only**. "In the state folder" means a repository Hatchdoor downloaded before version 3.0, or on a server without a people folder.
 
-Hatchdoor commits a few seconds after the writing stops, so one commit usually holds several saves. Sending those commits to a remote is a separate step that follows the sync schedule, so on Two-way your local history is current well before the remote sees it. The subject names the first few writes it recorded and how many files they touched, and the body carries whatever one-line summary each of those writes supplied. An agent connected over MCP can pass a summary on every write, and the history then says why each note changed. Edits you make in the Vault folder yourself carry no summary, so a commit made up only of those keeps the generic `hatchdoor: vault update`.
+Hatchdoor commits a few seconds after the writing stops, so one commit usually holds several saves. Sending those commits to a remote is a separate step that follows the sync schedule, so on Two-way your local history is current well before the remote sees it. The subject names the first few writes it recorded and how many files they touched, and the body has a line for each write with who made it. An agent connected over MCP can add a summary to every write, and the history then says why each note changed. A commit made up only of edits you made in the Vault folder yourself keeps the generic `hatchdoor: vault update`.
 
 ### Where each change came from
 
-Every commit Hatchdoor names this way ends with one `Hatchdoor-Origin:` line for each place its changes came in from:
+A commit has one line for each change made through Hatchdoor, in the order they were made, and each line names who made it:
+
+```
+hatchdoor: update "Roof", create "Shopping" (2 files)
+
+- update "Roof": anna
+- create "Shopping": marie, key "Cursor on the desktop": Start the list for Saturday
+
+Hatchdoor-Origin: web
+Hatchdoor-Origin: mcp/cursor-vscode
+```
+
+- `anna` is the sign-in name of somebody who made the change in the web app.
+- `marie, key "Cursor on the desktop"` is an agent that works for marie, with the name of its [[The security model#Agent keys|agent key]].
+- What follows after that is the summary the agent gave, if it gave one.
+
+Both names are the ones of that day. When somebody or a key gets another name later, the lines already written stay as they are. An admin can look up the old name in the [[The security model#What is on disk|activity record]].
+
+Hatchdoor remembers up to 200 changes per Vault while they wait for a commit, and forgets them when it restarts. A change it no longer remembers is still committed, without its line.
+
+> [!warning]
+> On a Vault that syncs with a Git server, these lines go there with the notes. Whoever can read the repository can read the sign-in names and the names of the agent keys.
+
+The author of every commit is the **commit identity** of the Vault, whoever made the changes. One commit can hold the changes of several people, and Git knows one author.
+
+The commit ends with one `Hatchdoor-Origin:` line for each way its changes came in:
 
 | Value | The commit holds |
 |---|---|
 | `web` | A change made in the web UI, or by a script that signs in the way the web UI does. |
-| `mcp/<name>` | A change made by an agent over MCP. `<name>` is the name the agent's client gave, such as `mcp/claude-code`. |
-| `mcp` | A change made over MCP by a client that gave no name. |
-| `unknown` | At least one changed file that Hatchdoor has no record of writing. Usually an edit made in the Vault folder itself, in Obsidian for instance. A write made just before Hatchdoor restarted shows up the same way. |
+| `mcp/<name>` | A change made by an agent over MCP. `<name>` is the name the agent's app gave, such as `mcp/claude-code`. |
+| `mcp` | A change made over MCP by an app that gave no name. |
+| `unknown` | At least one changed file that Hatchdoor has no record of writing, so no line says who did it. Usually an edit made in the Vault folder itself, in Obsidian for instance. A change it no longer remembers shows up the same way. |
 
-A commit that holds changes from several places has one line for each, and `unknown` comes last:
+A commit that holds changes from several places has one line for each, and `unknown` comes last. The name in `mcp/<name>` is a label the agent's app chooses for itself, and nothing stops one from giving another's name. It helps to tell two apps apart that share one key. Who made a change is in the lines above: Hatchdoor checked that sign-in or that key.
 
-```
-hatchdoor: update "Projects/Plan", create "Inbox/Idea" (2 files)
+Merge commits made during a sync carry none of these lines. Commits made before version 3.0 have a line only for each summary, and name nobody.
 
-- Tightened the plan's opening section
-
-Hatchdoor-Origin: mcp/claude-code
-Hatchdoor-Origin: web
-```
-
-The agent name is a label the client chooses for itself, not proof of who wrote: nothing stops one from giving another's name. The lines say which origins a commit holds, not which file each one changed. Merge commits made during a sync carry none. A Vault without Git keeps no record of where a change came from.
+A Vault with **No Git** keeps no record of who changed what, and its page in Settings says so under **Git behaviour**. **Local history** starts one from then on.
 
 Choosing Local history for a folder that is not a Git repository yet creates the repository there when you save, with no commit of its own. A folder inside another Git repository gets a repository of its own, nested in that one. Turning a Local history Vault back on never creates a repository: if its `.git` folder is gone, for example because the drive it lives on is not mounted, the Vault stays off and says so. The next change Hatchdoor commits starts the history. A folder that is already a Git checkout keeps its repository and history. If the `.git` folder disappears while the Vault is running, Hatchdoor commits nothing, not even into a repository the folder sits inside, and the console reports the repository missing (see [[How to troubleshoot common problems#Git sync is failing]]).
 

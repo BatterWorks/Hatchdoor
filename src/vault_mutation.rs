@@ -24,8 +24,8 @@ use std::sync::Arc;
 
 use crate::app_state::AppState;
 use crate::cache::SqliteCache;
-use crate::git::{WriteOrigin, WriteRecord};
-use crate::people::{Need, VaultAccess};
+use crate::git::{WriteActor, WriteOrigin, WriteRecord};
+use crate::people::{Denied, Need, VaultAccess};
 use crate::runtime_config::ConfigSnapshot;
 use crate::vault::{
     AttachmentOutcome, ExcludeMatcher, LayerMap, MovedFile, NoteEntry, SectionMode, TagDelete,
@@ -852,6 +852,8 @@ pub struct VaultMutation {
     /// Where this target's writes came in from, recorded with each one and
     /// carried into the trailers of the commit that records it (ADR-49).
     origin: WriteOrigin,
+    /// Who makes them, for the line each gets in that commit (ADR-62).
+    actor: WriteActor,
 }
 
 impl VaultMutation {
@@ -872,18 +874,26 @@ impl VaultMutation {
         access
             .allows(vault_id, Need::Change)
             .map_err(|denied| VaultOperationError::denied(vault_id, denied))?;
+        // Nobody writes without a name. A visitor to a demo has none, and was
+        // refused above.
+        let actor = match access.names() {
+            Some((person, None)) => WriteActor::person(person),
+            Some((person, Some(key))) => WriteActor::agent(person, key),
+            None => return Err(VaultOperationError::denied(vault_id, Denied::Unreachable)),
+        };
         Ok(Self {
             vault_id,
             control,
             settings,
             commit_summary: None,
             origin,
+            actor,
         })
     }
 
-    /// Attach the caller's summary of this change. It reaches the body of the
-    /// commit that records the write, one `- ` line per summary in the batch
-    /// that commit coalesces (`git::build_commit_message`).
+    /// Attach the caller's summary of this change. It ends the line this write
+    /// gets in the body of the commit that records it
+    /// (`git::build_commit_message`).
     pub fn with_commit_summary(mut self, summary: Option<String>) -> Self {
         self.commit_summary = summary.filter(|summary| !summary.trim().is_empty());
         self
@@ -1768,6 +1778,7 @@ impl VaultMutation {
             affected_paths: outcome.affected_paths().to_vec(),
             summary: self.commit_summary.clone(),
             origin: self.origin.clone(),
+            actor: self.actor.clone(),
         });
         // After the record, so the commit this asks for can name the write.
         // The write path asks for its own Index and commit turns rather than

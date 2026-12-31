@@ -502,16 +502,19 @@ impl PeopleAccess {
     ) -> Result<(), Refused> {
         self.change_access(access, move |_, act| {
             let entries = changes.into_iter().map(|change| {
-                let (action, new_name) = match change {
-                    VaultChange::Renamed(name) => (Action::VaultRenamed, Some(name)),
-                    VaultChange::Settings => (Action::VaultSettingsChanged, None),
-                    VaultChange::TurnedOn => (Action::VaultTurnedOn, None),
-                    VaultChange::TurnedOff => (Action::VaultTurnedOff, None),
-                    VaultChange::RecoveryBranch => (Action::RecoveryBranchAsked, None),
-                };
-                Entry {
-                    new_name,
-                    ..act.entry(action, &vault, Named::Nobody)
+                let entry = |action| act.entry(action, &vault, Named::Nobody);
+                match change {
+                    VaultChange::Renamed(name) => Entry {
+                        new_name: Some(name),
+                        ..entry(Action::VaultRenamed)
+                    },
+                    VaultChange::Settings(settings) => Entry {
+                        settings,
+                        ..entry(Action::VaultSettingsChanged)
+                    },
+                    VaultChange::TurnedOn => entry(Action::VaultTurnedOn),
+                    VaultChange::TurnedOff => entry(Action::VaultTurnedOff),
+                    VaultChange::RecoveryBranch => entry(Action::RecoveryBranchAsked),
                 }
             });
             Ok(entries.collect())
@@ -618,7 +621,8 @@ impl PeopleAccess {
 pub enum VaultChange {
     /// To this name.
     Renamed(String),
-    Settings,
+    /// Which ones, without what they are set to.
+    Settings(Vec<String>),
     TurnedOn,
     TurnedOff,
     RecoveryBranch,
@@ -790,6 +794,18 @@ impl VaultAccess {
         match &self.who {
             Who::Known(Doer::Agent { agent, .. }) => Some(agent),
             _ => None,
+        }
+    }
+
+    /// The names a change to a note is kept under: the person's sign-in name,
+    /// and the name of the key when an agent of theirs makes it, both as they
+    /// are now (ADR-62 decision 1). `None` for a visitor to a demo.
+    pub fn names(&self) -> Option<(&str, Option<&str>)> {
+        match &self.who {
+            Who::Known(by) => Some((&by.person().sign_in_name, self.agent().map(Agent::key_name))),
+            Who::Visitor => None,
+            #[cfg(test)]
+            Who::Everything => Some(("test-admin", None)),
         }
     }
 

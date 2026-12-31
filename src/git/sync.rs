@@ -2078,6 +2078,7 @@ mod tests {
                 affected_paths: vec![vault_path.join("Idea.md")],
                 summary: Some("capture the idea".to_string()),
                 origin: super::super::message::WriteOrigin::web(),
+                actor: super::super::message::WriteActor::person("anna"),
             });
         };
         record_idea();
@@ -2095,7 +2096,8 @@ mod tests {
         let head = repo.head().expect("head").peel_to_commit().expect("commit");
         assert_eq!(
             head.message().expect("commit message"),
-            "hatchdoor: create \"Idea\" (1 file)\n\n- capture the idea\n\n\
+            "hatchdoor: create \"Idea\" (1 file)\n\n\
+             - create \"Idea\": anna: capture the idea\n\n\
              Hatchdoor-Origin: web"
         );
         assert!(ledger.take().is_empty(), "a committed batch is consumed");
@@ -2116,7 +2118,8 @@ mod tests {
         let head = repo.head().expect("head").peel_to_commit().expect("commit");
         assert_eq!(
             head.message().expect("commit message"),
-            "hatchdoor: create \"Idea\" (1 file)\n\n- capture the idea\n\n\
+            "hatchdoor: create \"Idea\" (1 file)\n\n\
+             - create \"Idea\": anna: capture the idea\n\n\
              Hatchdoor-Origin: web\nHatchdoor-Origin: unknown"
         );
     }
@@ -2137,6 +2140,7 @@ mod tests {
             affected_paths: vec![vault_path.join("Idea.md")],
             summary: Some("already committed by someone else".to_string()),
             origin: super::super::message::WriteOrigin::web(),
+            actor: super::super::message::WriteActor::person("anna"),
         });
 
         let outcome = run_local_history_git_turn(

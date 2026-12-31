@@ -30,7 +30,7 @@ fn at_revision(here: &Shared, vault: &str) -> Value {
 }
 
 /// An edit that gives the Vault another name and keeps the rest.
-fn renamed(here: &Shared, listed: &Value, name: &str) -> Value {
+pub(super) fn renamed(here: &Shared, listed: &Value, name: &str) -> Value {
     json!({
         "vault_id": listed["vault_id"],
         "expected_registry_revision": revision(here),
@@ -39,7 +39,7 @@ fn renamed(here: &Shared, listed: &Value, name: &str) -> Value {
     })
 }
 
-async fn vault_in_the_list(here: &Shared, secret: &str, vault: &str) -> Value {
+pub(super) async fn vault_in_the_list(here: &Shared, secret: &str, vault: &str) -> Value {
     let answer = here.call(secret, "list_vaults", json!({})).await;
     let listed = data(&answer)["vaults"].as_array().expect("Vaults").clone();
     let found = listed.into_iter().find(|each| each["vault_id"] == vault);

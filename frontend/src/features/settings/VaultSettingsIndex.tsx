@@ -1616,6 +1616,12 @@ export function VaultSettingsDetail({
                   ? "How Hatchdoor keeps this checkout's history."
                   : "Whether — and how — this Vault's folder keeps Git history."}
               </span>
+              {form.behavior === "no_git" ? (
+                <span className="settings-row-help">
+                  Without Git, this Vault keeps no record of who changed what.
+                  Local history starts one.
+                </span>
+              ) : null}
             </span>
             <div
               className="settings-segmented"
