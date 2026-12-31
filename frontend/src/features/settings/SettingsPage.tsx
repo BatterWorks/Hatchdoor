@@ -400,16 +400,6 @@ export function SettingsPage({
    * its own. */
   const left = (location.state as { left?: string } | null)?.left ?? null;
   useEffect(() => {
-    if (left !== null) {
-      // Once: neither a reload nor Back says it again.
-      navigate(location.pathname + location.search, {
-        replace: true,
-        state: null,
-      });
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [left]);
-  useEffect(() => {
     if (autoOpenCreation) {
       navigate(location.pathname + location.search, {
         replace: true,
@@ -455,6 +445,17 @@ export function SettingsPage({
   } | null>(null);
   const { said } = useOwnPageAsRead();
   const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    if (left !== null && !loading) {
+      // Once: neither a reload nor Back says it again. The page that
+      // says it is there once the settings are.
+      navigate(location.pathname + location.search, {
+        replace: true,
+        state: null,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [left, loading]);
   /** The server keeps its settings to admins, and said so. */
   const [isRefused, setIsRefused] = useState(false);
   const [runningSave, trackSave] = useRunningSave();

@@ -143,13 +143,13 @@ test("a reset takes everybody off and keeps the rest of the state", async () => 
   const state = path.join(devDir, "state");
   try {
     writeSetupLink(devDir);
-    for (const file of ["people.json", "sign-ins.json", "vault-access.json", "agent-keys.json", "reset-links.json", "activity.jsonl", "vaults.json"]) {
+    for (const file of ["people.json", "sign-ins.json", "vault-access.json", "agent-keys.json", "reset-links.json", "sign-in-service.json", "activity.jsonl", "vaults.json"]) {
       fs.writeFileSync(path.join(state, file), "{}");
     }
     fs.writeFileSync(personFile(devDir), "{}");
     fs.writeFileSync(
       path.join(state, "instance.json"),
-      JSON.stringify({ people: {}, versions: { current: "1" } }),
+      JSON.stringify({ people: {}, sign_in_service: {}, versions: { current: "1" } }),
     );
     reset(devDir);
     assert.deepEqual(fs.readdirSync(devDir), ["state"]);

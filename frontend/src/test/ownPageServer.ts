@@ -86,6 +86,8 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
       password: { changed_at: "2026-11-03T10:00:00Z" },
       authenticator: { added_at: "2026-11-03T10:00:00Z" },
       code_needed: true,
+      tie: null,
+      sign_in_service: null,
       proved_until: null,
       sign_ins: [HERE, CHROME],
       agent_keys: [],
@@ -191,6 +193,11 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
           ...others,
           authenticator: { added_at: "2026-12-30T10:00:00Z" },
         });
+      // jsdom goes nowhere but to a fragment.
+      case "sign-in-service/leave":
+        return new Response(JSON.stringify({ address: "#at-the-service" }));
+      case "sign-in-service/remove":
+        return change({ tie: null });
       case "authenticator/remove":
         return change({ ...others, authenticator: null });
       case "sign-ins/end":

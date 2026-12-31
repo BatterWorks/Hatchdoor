@@ -175,6 +175,7 @@ export function NameField({
 
 export function PasswordField({
   label = "Password",
+  name = "password",
   value,
   onChange,
   inputRef,
@@ -185,6 +186,8 @@ export function PasswordField({
   look = "access",
 }: {
   label?: string;
+  /** What a password manager goes by. */
+  name?: string;
   value: string;
   onChange: (value: string) => void;
   inputRef?: Ref<HTMLInputElement>;
@@ -210,7 +213,7 @@ export function PasswordField({
           id={id}
           className={classes.input}
           type={shown ? "text" : "password"}
-          name="password"
+          name={name}
           autoComplete={fresh ? "new-password" : "current-password"}
           autoCapitalize="none"
           autoCorrect="off"

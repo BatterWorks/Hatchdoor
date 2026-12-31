@@ -15,7 +15,7 @@ import { NORA, RIGHT_CODE } from "../../test/peopleServer";
 import { fakeSecurity, HIDDEN, PLAIN } from "../../test/securityServer";
 import { readSession } from "../signing-in/signInApi";
 import { PlainHttpNote, SecurityPage, useSecurityNews } from ".";
-import type { SecurityEvent } from "./security";
+import type { ConnectedService, SecurityEvent } from "./security";
 
 beforeEach(() => {
   stopTheClock();
@@ -76,6 +76,7 @@ describe("the checklist", () => {
       "Everyone needs a code from their phone",
       "A sign-in ends after 30 days at most",
       "Connections are encrypted",
+      "No outside sign-in service",
       "Agents may only read",
     ]);
     expect(screen.queryByRole("img", { name: "Needs a look" })).toBeNull();
@@ -421,6 +422,166 @@ describe("how people reach the server", () => {
       "Type an address in numbers, such as 172.20.0.2.",
     );
     expect(screen.getByLabelText("Address of the proxy")).toHaveFocus();
+  });
+});
+
+const POCKET_ID: ConnectedService = {
+  name: "Pocket ID",
+  address: "https://id.example.org",
+  client_id: "hatchdoor",
+  strong_words: ["phr", "phrh", "mfa"],
+  set_on_server: false,
+  people: 4,
+};
+
+describe("the outside sign-in service (#1047)", () => {
+  const fill = () => {
+    type("Name", "Pocket ID");
+    type("Address", "https://id.example.org");
+    type("Client ID", "hatchdoor");
+    type("Client secret", "a secret of the service");
+    type(CODE, RIGHT_CODE);
+  };
+
+  it("connects one, with the words an admin leaves, and offers to connect the reader's own account", async () => {
+    const server = fakeSecurity();
+    show("service");
+    expect(await screen.findByText("None connected")).toBeVisible();
+    press("Connect one");
+    expect(screen.getByLabelText("Name")).toHaveFocus();
+    await screen.findByLabelText(CODE);
+    expect(
+      screen.getByText(`${window.location.origin}/auth/callback`),
+    ).toBeVisible();
+    expect(
+      screen.getByText(`${window.location.origin}/auth/signed-out`),
+    ).toBeVisible();
+    fill();
+    press("Remove phrh");
+    expect(screen.getByLabelText("Another word")).toHaveFocus();
+    type("Another word", "user");
+    press("Add");
+    // One that is typed counts, added or not.
+    type("Another word", "hwk");
+    press("Connect");
+
+    expect(
+      await screen.findByText(/Pocket ID is connected\. Nobody uses it yet/),
+    ).toBeVisible();
+    expect(server.sent.at(-1)).toEqual([
+      "/api/v1/security/sign-in-service",
+      {
+        name: "Pocket ID",
+        address: "https://id.example.org",
+        client_id: "hatchdoor",
+        client_secret: "a secret of the service",
+        strong_words: ["phr", "mfa", "user", "hwk"],
+        proof: RIGHT_CODE,
+      },
+    ]);
+    expect(lineOf("Pocket ID")).toHaveTextContent(
+      "https://id.example.org · Nobody uses it yet",
+    );
+    press("Connect yours");
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      "?page=you&open=sign-in",
+    );
+  });
+
+  it("asks for what is missing, and puts a refusal at its field", async () => {
+    const server = fakeSecurity();
+    show("connect-service");
+    await screen.findByLabelText(CODE);
+    press("Connect");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Type the address of the service.",
+    );
+    expect(screen.getByLabelText("Address")).toHaveFocus();
+    expect(server.sent).toEqual([]);
+
+    server.serviceRefusal = {
+      field: "address",
+      error: "Nothing answered at https://id.example.org.",
+    };
+    fill();
+    press("Connect");
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Nothing answered at https://id.example.org.",
+      ),
+    );
+    expect(screen.getByLabelText("Address")).toHaveFocus();
+    expect(screen.getByLabelText("Client secret")).toHaveValue(
+      "a secret of the service",
+    );
+  });
+
+  it("gives every address people use, and warns about a plain one", async () => {
+    vi.stubGlobal("location", new URL("http://192.168.1.10:42824/settings"));
+    fakeSecurity({ public_url: "https://notes.example.org" });
+    show("connect-service");
+    expect(
+      await screen.findByText("https://notes.example.org/auth/callback"),
+    ).toBeVisible();
+    expect(
+      screen.getByText("http://192.168.1.10:42824/auth/callback"),
+    ).toBeVisible();
+    expect(screen.getByText("ALLOW_INSECURE_CALLBACK_URLS=true")).toBeVisible();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows one the server's settings file names, without its secret", async () => {
+    fakeSecurity({ service: { ...POCKET_ID, set_on_server: true } });
+    // There is one at a time, so the form does not open.
+    show("connect-service");
+    const plaque = (await screen.findByText("Set on the server")).parentElement;
+    expect(plaque).toHaveTextContent(
+      "NamePocket IDAddresshttps://id.example.orgClient IDhatchdoorClient secretset",
+    );
+    expect(plaque).toHaveTextContent("In use4 people use it");
+    expect(screen.getByText(/\/auth\/callback$/)).toBeVisible();
+    expect(screen.getByText(/\/auth\/signed-out$/)).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    press("People and groups");
+    expect(screen.getByTestId("address")).toHaveTextContent("?page=people");
+  });
+
+  it("warns when it is all that lets the admins in", async () => {
+    fakeSecurity({ service: POCKET_ID, an_admin_has_a_password: false });
+    show();
+    expect((await checks())[0]).toBe("Only Pocket ID lets the admins in");
+    press(/Only Pocket ID/);
+    expect(
+      screen.getByText(/No admin here has a password\./),
+    ).toHaveTextContent("the only way back in is the command on the server");
+    expect(lineOf("Pocket ID")).toHaveTextContent("4 people use it");
+  });
+
+  it("is among what changed, by whom", async () => {
+    const event = { service: "Pocket ID", is_new: true } as const;
+    fakeSecurity({
+      service: POCKET_ID,
+      events: [
+        {
+          ...event,
+          at: "2026-12-29T10:00:00Z",
+          what: "service_connected",
+          by: "nora",
+        },
+        { ...event, at: "2026-12-28T10:00:00Z", what: "service_changed" },
+      ],
+    });
+    show("lately");
+    expect(
+      await screen.findByText(
+        "nora connected Pocket ID, an outside sign-in service.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "The server's settings file changed the outside sign-in service, Pocket ID.",
+      ),
+    ).toBeVisible();
   });
 });
 

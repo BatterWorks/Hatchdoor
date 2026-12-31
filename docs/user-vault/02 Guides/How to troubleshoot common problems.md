@@ -11,6 +11,7 @@ Find what you are seeing in the list below and jump to its section. Each section
 - The browser says "This Hatchdoor isn't set up yet", or your setup link no longer works: [[#This Hatchdoor isn't set up yet]]
 - The browser asks for a sign-in name and a password, and yours don't work: [[#You cannot sign in]]
 - You forgot your password or lost the phone with your codes: [[How to get back in when you are locked out]]
+- You signed in at Pocket ID, Authelia or another sign-in service, and Hatchdoor does not let you in: [[#The sign-in service does not let you in]]
 - The browser says "Nobody can sign in right now": [[#Nobody can sign in right now]]
 - The browser says "Too many wrong tries": [[#Too many wrong tries]]
 - The browser says "Hatchdoor won't sign you in here", or your agent is told that Hatchdoor needs HTTPS: [[#Hatchdoor won't sign you in here]]
@@ -39,6 +40,8 @@ If the log says `could not write` or `Permission denied` about a file in `/data/
 
 
 If the log names `HATCHDOOR_TRUSTED_PROXY`, `HATCHDOOR_HTTPS_ONLY`, `HATCHDOOR_SIGN_IN_DAYS` or `HATCHDOOR_SECOND_STEP`, that line in `.env` cannot be used. The first takes one IP address or one range, such as `172.18.0.0/16`, and no host name. The second takes `true` or `false`, the third a whole number from 1 to 30, and the last `everyone` or `admins`.
+
+If the log names a setting that starts with `HATCHDOOR_SIGN_IN_SERVICE_`, the sign-in service in `.env` cannot be used. The address, the client ID and the client secret go together, the address starts with `https://`, and the name and the words need those three. The message says which one is wrong, and never repeats a secret. See [[Settings and environment variables reference#The outside sign-in service]].
 
 If the log names `HATCHDOOR_SEARCH_MODEL_URL` or `HATCHDOOR_SEARCH_MODEL_NAME`, the external search model settings in `.env` cannot be used: one is set without the other, the address does not start with `http://` or `https://`, or it carries a user name and password. The message says which. Fix the line it names, or remove both to use the built-in search model. See [[Settings and environment variables reference#External search model (environment-only)]].
 
@@ -89,6 +92,28 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 **You were signed out, and you did not do it.** You, or somebody who knows your password and has a code of yours, may have used **Sign out everywhere else** or changed your password on another device. Sign in again and look at **Settings** → **Your sign-in and agent keys** → **Where you are signed in**. Sign out what you do not know, and change your password.
 
 **You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days, or fewer when an admin chose so. Without it, a sign-in ends when you close the browser, or after a day without use. If you were writing when it ended, Hatchdoor hides the note and asks for your password and a code. What you typed stays on this device and is there again once you are back in. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
+
+## The sign-in service does not let you in
+
+"Pocket ID" stands here for whatever your service is called.
+
+**"Nobody has added you here yet."** Pocket ID knows you, and that account belongs to nobody on this Hatchdoor. If you have a password here, sign in with it and [[How to connect a sign-in service#Connect your own account|connect the account]] on your own page. Otherwise ask an admin to add you. If you have more than one account there, **Try another Pocket ID account** lets you pick the other one.
+
+**"Pocket ID doesn't accept sign-ins from this Hatchdoor's address yet."** You opened Hatchdoor at an address that starts with `http://`, and the service does not send people back to one. [[How to connect a sign-in service#Pocket ID and a plain home address]] has two ways out.
+
+**The service itself shows an error, and you never come back.** It does not know the address you opened Hatchdoor at. Add that address, ending in `/auth/callback`, on the app's page at the service.
+
+**"Pocket ID didn't sign you in."** You turned back there, or the service does not let you use this app. Hatchdoor's log has the reason the service gave. In Pocket ID, look at which groups may use the app.
+
+**"Hatchdoor can't reach Pocket ID right now."** The server itself has to reach the service, and not only your browser. Check that the service runs. Inside Docker its name can lead somewhere else than on your computer. Until it is back, use your password.
+
+**"Pocket ID gave an answer Hatchdoor can't use."** The log says what was wrong with it. The usual causes are a client secret that was changed at the service, and a clock on one of the two servers that is more than a minute off. If the service has a certificate from an authority of your own, see [[Settings and environment variables reference#HTTPS certificates]].
+
+**"That took too long, or it began in another window."** You have ten minutes to sign in at the service, in the browser and at the address where you started. Try again. If you start at one address of Hatchdoor and the service sends you back to another, it never works: add the return address of the first one at the service.
+
+**"That Pocket ID account already belongs to someone here."** You are signed in at the service with somebody else's account. Select **Go to Pocket ID** again: this time it lets you pick another account, so pick your own.
+
+**You are asked for a code from your phone all the same.** The service did not say that you used a passkey or a second step. [[How to connect a sign-in service#When Hatchdoor still asks for a code]] says what it has to say, and how to have Keycloak say it.
 
 ## Nobody can sign in right now
 

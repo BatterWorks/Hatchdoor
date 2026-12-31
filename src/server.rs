@@ -35,30 +35,32 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler, bring_vault_back_handler,
-    cancel_key_handler, cancel_own_key_handler, cancel_reset_link_handler, change_own_key_handler,
-    change_password_handler, check_invite_handler, check_reset_handler, check_setup_handler,
-    create_folder_handler, create_vault_handler, delete_vault_files_handler,
-    demo_analytics_handler, demo_read_only_response, disable_vault_handler,
-    disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
-    enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler, finish_reset_handler,
-    finish_setup_handler, forget_removed_vault_handler, get_settings_handler, give_up_code_handler,
-    give_vault_handler, health_handler, invite_again_handler, join_handler, list_folders_handler,
-    list_people_handler, list_vaults_handler, make_key_handler, make_own_key_handler,
-    make_reset_link_handler, offer_authenticator_handler, own_page_handler, patch_settings_handler,
-    prove_for_reset_handler, prove_handler, publish_recovery_branch_handler, put_in_group_handler,
-    refresh_vault_handler, remove_authenticator_handler, remove_group_handler,
-    remove_person_handler, removed_vaults_handler, rename_group_handler, rename_person_handler,
-    replace_authenticator_handler, retry_vault_handler, saw_security_handler, security_handler,
-    security_news_handler, session_handler, set_admin_handler, settle_notices_handler,
-    share_vault_handler, share_vault_with_group_handler, sign_everyone_out_handler,
-    sign_in_handler, sign_out_handler, sign_out_person_handler, spa_index_handler,
-    spa_not_found_handler, spa_note_handler, stop_sharing_vault_handler,
+    CALLBACK_PATH, PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler,
+    bring_vault_back_handler, cancel_key_handler, cancel_own_key_handler,
+    cancel_reset_link_handler, change_own_key_handler, change_password_handler,
+    check_invite_handler, check_reset_handler, check_setup_handler, code_after_service_handler,
+    connect_service_handler, create_folder_handler, create_vault_handler,
+    delete_vault_files_handler, demo_analytics_handler, demo_read_only_response,
+    disable_vault_handler, disconnect_vault_handler, docs_router, download_transfer_handler,
+    edit_vault_handler, enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler,
+    finish_reset_handler, finish_setup_handler, forget_removed_vault_handler, get_settings_handler,
+    give_up_code_handler, give_vault_handler, health_handler, invite_again_handler, join_handler,
+    leave_to_sign_in_handler, leave_to_tie_handler, list_folders_handler, list_people_handler,
+    list_vaults_handler, make_key_handler, make_own_key_handler, make_reset_link_handler,
+    offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_for_reset_handler,
+    prove_handler, publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
+    remove_authenticator_handler, remove_group_handler, remove_person_handler,
+    removed_vaults_handler, rename_group_handler, rename_person_handler,
+    replace_authenticator_handler, retry_vault_handler, return_handler, saw_security_handler,
+    security_handler, security_news_handler, session_handler, set_admin_handler,
+    settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
+    sign_everyone_out_handler, sign_in_handler, sign_out_handler, sign_out_person_handler,
+    spa_index_handler, spa_not_found_handler, spa_note_handler, stop_sharing_vault_handler,
     stop_sharing_vault_with_group_handler, sync_vault_handler, take_out_of_group_handler,
-    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
-    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
-    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
-    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    untie_handler, upload_transfer_handler, vault_collection_events_handler,
+    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
+    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
+    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
@@ -277,6 +279,10 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/v1/security/sign-everyone-out",
                 post(sign_everyone_out_handler),
             )
+            .route(
+                "/api/v1/security/sign-in-service",
+                post(connect_service_handler),
+            )
             .layer(admin_only.clone())
             .layer(web_activity.clone())
             .layer(sign_in.clone())
@@ -298,10 +304,20 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/v1/reset", post(finish_reset_handler))
             .route("/api/v1/sign-in", post(sign_in_handler))
             .route("/api/v1/sign-out", post(sign_out_handler))
+            .route(
+                "/api/v1/sign-in-service/leave",
+                post(leave_to_sign_in_handler),
+            )
+            .route("/api/v1/sign-in-service/return", post(return_handler))
+            .route(
+                "/api/v1/sign-in-service/code",
+                post(code_after_service_handler),
+            )
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .route("/setup", get(spa_index_handler))
             .route("/invite", get(spa_index_handler))
             .route("/reset", get(spa_index_handler))
+            .route(CALLBACK_PATH, get(spa_index_handler))
     };
 
     // A person's own sign-in. A demo has nobody to show it to.
@@ -324,6 +340,11 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/v1/me/authenticator/remove",
                 post(give_up_code_handler),
             )
+            .route(
+                "/api/v1/me/sign-in-service/leave",
+                post(leave_to_tie_handler),
+            )
+            .route("/api/v1/me/sign-in-service/remove", post(untie_handler))
             .route("/api/v1/me/sign-ins/end", post(end_sign_in_handler))
             .route(
                 "/api/v1/me/sign-ins/end-others",
@@ -1734,6 +1755,8 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     }
     crate::people::SignInRules::from_snapshot(&startup_snapshot)
         .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
+    let sign_in_service = crate::people::SignInService::from_environment(&environment)
+        .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
 
     // Only the registry's location is read here; nothing is written to it
     // before the refusals below have passed.
@@ -1834,6 +1857,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     } else {
         crate::vault_management::settle_stopped_moves(&vault_registry, &people);
         people.record_changes_in_the_environment(&startup_snapshot, &instance_state);
+        people.begin_with_service(sign_in_service);
         vault_registry
             .load()
             .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?

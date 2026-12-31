@@ -309,6 +309,42 @@ it("tells of a change to an agent key, and ends on a look at the keys", async ()
   expect(server.page.notices).toHaveLength(2);
 });
 
+it("tells of an account at the outside service, and takes it off with the rest (#1047)", async () => {
+  const server = fakeOwnPage({
+    sign_in_service: "Pocket ID",
+    tie: { service: "Pocket ID", account: "mallory", waiting: false },
+    notices: [notice({ what: "tie_made", service: "Pocket ID" })],
+  });
+  show();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(
+    "An account at Pocket ID was connected to your sign-in on 28 December, on Chrome on Windows",
+  );
+  press("That wasn't me");
+  const step = (await screen.findByText("Remove the Pocket ID account"))
+    .parentElement!;
+  expect(step).toHaveTextContent(
+    "Pocket ID: mallory. It lets its owner in without your password.",
+  );
+  fireEvent.click(within(step).getByRole("button", { name: "Remove it" }));
+  type("The code from your phone", RIGHT_CODE);
+  press("Remove it");
+  expect(
+    await screen.findByText("Done. No account there lets anyone in as you."),
+  ).toBeVisible();
+  expect(server.page.tie).toBeNull();
+});
+
+it("tells of an account at the outside service that was removed (#1047)", async () => {
+  fakeOwnPage({
+    notices: [notice({ what: "tie_removed", service: "Pocket ID" })],
+  });
+  show();
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "Your account at Pocket ID was removed from your sign-in on 28 December",
+  );
+});
+
 it("names the admin who made a key, and asks for no steps", async () => {
   const server = fakeOwnPage({
     notices: [

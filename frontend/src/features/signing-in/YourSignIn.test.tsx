@@ -25,6 +25,8 @@ import {
   stopTheClock,
   TOO_MANY_TRIES,
 } from "../../test/ownPageServer";
+import type { OwnPage } from "./ownPage";
+import { noted, noteTripFailure, tripFailure } from "./serviceTrip";
 import { lastSignedInAs, readSession } from "./signInApi";
 import { YourSignIn } from "./YourSignIn";
 
@@ -37,6 +39,8 @@ afterEach(() => {
   vi.useRealTimers();
   onUnauthorized(null);
   vi.restoreAllMocks();
+  window.sessionStorage.clear();
+  window.location.hash = "";
 });
 
 function Address() {
@@ -458,6 +462,189 @@ describe("how you sign in", () => {
       expect(screen.getByTestId("address")).toHaveTextContent("open=sign-in"),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});
+
+describe("an account at the outside sign-in service (#1047)", () => {
+  const NORA_THERE = { service: "Pocket ID", account: "nora", waiting: false };
+  const inDialog = () => within(screen.getByRole("dialog"));
+  const answer = (name: string) =>
+    fireEvent.click(inDialog().getByRole("button", { name }));
+  const lineOf = (title: string) =>
+    screen.getByText(title).closest(".settings-line");
+
+  it("is connected with a proof, by a trip to the service", async () => {
+    const server = fakeOwnPage({ sign_in_service: "Pocket ID" });
+    show("?page=you&open=sign-in");
+    expect(
+      (await screen.findByText("Password")).parentElement,
+    ).toHaveTextContent("It is your only way in");
+    press("Connect Pocket ID");
+    expect(inDialog().getByText(/You sign in at Pocket ID/)).toHaveTextContent(
+      "After that, your password and your Pocket ID account both let you in.",
+    );
+    type(CODE, RIGHT_CODE);
+    answer("Go to Pocket ID");
+    await waitFor(() => expect(window.location.hash).toBe("#at-the-service"));
+    expect(server.sent).toEqual([
+      ["sign-in-service/leave", { proof: RIGHT_CODE, another_account: false }],
+    ]);
+    expect(noted()).toEqual({
+      to: "/settings?page=you&open=sign-in",
+      ties: true,
+      keep: false,
+    });
+    // Back there brings the reader to the page as it was.
+    fireEvent(window, new Event("pageshow"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("says why a trip connected nothing, in the same question", async () => {
+    const server = fakeOwnPage({ sign_in_service: "Pocket ID" });
+    noteTripFailure({
+      message: "That account is taken.",
+      ties: true,
+      taken: true,
+    });
+    show("?page=you&open=sign-in");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(
+      "That account is taken.",
+    );
+    // The same one would come back otherwise.
+    fireEvent.change(inDialog().getByRole("textbox"), {
+      target: { value: RIGHT_CODE },
+    });
+    answer("Go to Pocket ID");
+    await waitFor(() =>
+      expect(server.sent).toEqual([
+        ["sign-in-service/leave", { proof: RIGHT_CODE, another_account: true }],
+      ]),
+    );
+    cleanup();
+
+    noteTripFailure({ message: "That took too long.", ties: true });
+    show("?page=you&open=sign-in");
+    await screen.findByRole("dialog");
+    answer("Cancel");
+    press("Connect Pocket ID");
+    expect(inDialog().queryByRole("alert")).toBeNull();
+    cleanup();
+    expect(tripFailure()).toBeNull();
+  });
+
+  it("says why a trip connected nothing once the service is gone", async () => {
+    fakeOwnPage({ sign_in_service: null });
+    noteTripFailure({ message: "No service is connected.", ties: true });
+    show("?page=you&open=sign-in");
+    expect(await screen.findByText("No service is connected.")).toBeVisible();
+    press("Close");
+    expect(screen.queryByText("No service is connected.")).toBeNull();
+  });
+
+  it("says so when the service is gone before the trip begins", async () => {
+    const server = fakeOwnPage({ sign_in_service: "Pocket ID" });
+    show("?page=you&open=sign-in");
+    await screen.findByText("Password");
+    press("Connect Pocket ID");
+    const answers = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (...asked) => {
+      if (String(asked[0]).endsWith("/me/sign-in-service/leave")) {
+        server.page = { ...server.page, sign_in_service: null };
+        return new Response(
+          JSON.stringify({
+            code: "no_sign_in_service",
+            error: "No service is connected.",
+          }),
+          { status: 409 },
+        );
+      }
+      return answers(...asked);
+    });
+    type(CODE, RIGHT_CODE);
+    answer("Go to Pocket ID");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText("No service is connected.")).toBeVisible();
+  });
+
+  it("replaces only one whose service is gone", async () => {
+    fakeOwnPage({ sign_in_service: "Pocket ID", tie: NORA_THERE });
+    noteTripFailure({ message: "Remove that one first.", ties: true });
+    show("?page=you&open=sign-in");
+    expect(await screen.findByRole("dialog")).toHaveTextContent(
+      "Remove that one first.",
+    );
+    expect(inDialog().queryByText(/It replaces/)).toBeNull();
+  });
+
+  it("is named, and goes with the devices that came in through it", async () => {
+    const server = fakeOwnPage({
+      sign_in_service: "Pocket ID",
+      tie: NORA_THERE,
+      sign_ins: [HERE, { ...CHROME, way_in: "service" }],
+    });
+    show();
+    expect(
+      await screen.findByRole("button", { name: /How you sign in/ }),
+    ).toHaveTextContent(
+      "A password, a code from your phone and Pocket ID: nora",
+    );
+    press(/How you sign in/);
+    expect(lineOf("Password")).not.toHaveTextContent("only way in");
+    expect(lineOf("Pocket ID: nora")).toHaveTextContent(
+      "Your account there also lets you in here.",
+    );
+    press("Remove Pocket ID");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "This device came in through it and is signed out: Chrome on Windows.",
+    );
+    type(CODE, RIGHT_CODE);
+    answer("Remove it");
+    expect(await screen.findByText("Pocket ID is removed.")).toBeVisible();
+    expect(server.sent).toEqual([
+      ["sign-in-service/remove", { proof: RIGHT_CODE }],
+    ]);
+    expect(
+      screen.getByRole("button", { name: "Connect Pocket ID" }),
+    ).toBeVisible();
+  });
+
+  it("cannot be removed while it is the only way in", async () => {
+    fakeOwnPage({
+      sign_in_service: "Pocket ID",
+      tie: { service: "Pocket ID", waiting: false },
+      password: null,
+    } as unknown as Partial<OwnPage>);
+    show("?page=you&open=sign-in");
+    await screen.findByText("Pocket ID: connected");
+    expect(lineOf("Pocket ID: connected")).toHaveTextContent(
+      "It is your only way in, so it can't be removed.",
+    );
+    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+  });
+
+  it("waits when its service is no longer connected, and can be replaced", async () => {
+    fakeOwnPage({
+      sign_in_service: "Pocket ID",
+      tie: { service: "Authelia", account: "ines.m", waiting: true },
+    });
+    show();
+    const line = await screen.findByRole("button", { name: /How you sign in/ });
+    expect(line).toHaveTextContent("A password and a code from your phone");
+    expect(line).toHaveTextContent("Authelia waiting");
+    fireEvent.click(line);
+    expect(lineOf("Authelia: ines.m")).toHaveTextContent(
+      "Authelia is no longer connected to this server, so this opens nothing for now.",
+    );
+    press("Connect Pocket ID");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "It replaces Authelia, which this server no longer uses.",
+    );
+    answer("Cancel");
+    press("Remove Authelia");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Nothing changes today, because Authelia is no longer connected to this server.",
+    );
   });
 });
 

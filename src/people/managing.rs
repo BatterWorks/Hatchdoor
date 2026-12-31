@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use super::groups::ListedGroup;
+use super::tie::ListedTie;
 use super::vault_access::VaultAccess;
 use super::*;
 
@@ -40,6 +41,9 @@ pub struct ListedPerson {
     /// For admins only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signs_in_with: Option<Vec<&'static str>>,
+    /// Their account at an outside sign-in service, for admins only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tie: Option<ListedTie>,
     /// An admin excused them from a code. For admins only.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub code_optional: bool,
@@ -93,6 +97,7 @@ impl PeopleAccess {
             }),
             reset_link: is_admin.then(|| reset_link_of(person)).flatten(),
             signs_in_with: is_admin.then(|| person.signs_in_with()),
+            tie: is_admin.then(|| records.listed_tie_of(person)).flatten(),
             code_optional: is_admin && !records.rules.needs_code(person),
             agent_keys: is_admin.then(|| records.listed_keys_of(&person.id, now)),
         };
@@ -410,7 +415,11 @@ impl Act<'_> {
 impl Person {
     /// The ways in, and the second step.
     fn signs_in_with(&self) -> Vec<&'static str> {
-        let ways = self.ways_in.iter().map(|WayIn::Password { .. }| PASSWORD);
+        let ways = self.ways_in.iter().filter_map(|way| match way {
+            WayIn::Password { .. } => Some(PASSWORD),
+            // It has a field of its own.
+            WayIn::Tie(_) => None,
+        });
         ways.chain(self.authenticator.as_ref().map(|_| "authenticator"))
             .collect()
     }

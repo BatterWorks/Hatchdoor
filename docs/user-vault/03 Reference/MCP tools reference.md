@@ -182,7 +182,7 @@ Take every ID from `list_people`, `list_vaults` or `list_removed_vaults`. A chan
 
 | Tool | Needs | Purpose |
 | --- | --- | --- |
-| `list_people` | `manage` | The people and the groups, with their IDs. An admin key also gets how each person signs in and their agent keys, never a secret. |
+| `list_people` | `manage` | The people and the groups, with their IDs. An admin key also gets how each person signs in, with the name of the account they connected at a sign-in service, and their agent keys, never a secret. |
 | `share_vault` | `manage` | Let a person (`person_id`) or a group (`group_id`) into a Vault with `level` `read` or `read_write`, or change what they can do there. |
 | `stop_sharing_vault` | `manage` | Take a person or a group out of a Vault. The owner cannot be taken out. |
 | `give_vault` | `admin` | Make another person the owner of a Vault, which moves its folder into their home folder: [[How to manage multiple Vaults#Give a Vault to somebody else]]. |

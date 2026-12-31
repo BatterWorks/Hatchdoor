@@ -14,8 +14,9 @@ import {
   usedWhen,
 } from "../agent-keys";
 import { KeptNotice, OpenLine, SettingsPart } from "../settings";
-import { othersOf } from "./deviceWords";
+import { othersOf, tieName } from "./deviceWords";
 import { ErrorLine } from "./ErrorLine";
+import { joinNames } from "./joinNames";
 import { EndOtherSignIns, EndSignIn, OwnDevices } from "./OwnDevices";
 import {
   loadOwnPage,
@@ -25,6 +26,7 @@ import {
   type OwnPage,
   type OwnSignIn,
 } from "./ownPage";
+import { ConnectAccount, RemoveAccount } from "./OwnService";
 import {
   ChangePassword,
   NewPhone,
@@ -33,6 +35,7 @@ import {
 } from "./OwnWaysIn";
 import { ProofDialog } from "./Proof";
 import { PARTS, YOUR_PAGE, type Part } from "./ownParts";
+import { noteTripFailure, tripFailure } from "./serviceTrip";
 import { signOut } from "./signInApi";
 
 /** The page under "You" in Settings: how a person signs in, where they are
@@ -60,8 +63,15 @@ export function YourSignIn({
         : asksFor;
   /** The question that is open, and on which device. */
   const [asking, setAsking] = useState<
-    OwnSignIn | "others" | "new-phone" | null
-  >(null);
+    OwnSignIn | "others" | "new-phone" | "tie" | "untie" | null
+  >(() => (tripFailure()?.ties ? "tie" : null));
+  // Why the trip to the outside sign-in service that just ended connected
+  // nothing.
+  const [failure, setFailure] = useState(() => {
+    const last = tripFailure();
+    return last?.ties ? last : null;
+  });
+  useEffect(() => () => noteTripFailure(null), []);
   // The browser's Back leaves a question behind with the part it was on.
   const [askedOn, setAskedOn] = useState(open);
   if (askedOn !== open) {
@@ -109,12 +119,15 @@ export function YourSignIn({
   const others = othersOf(page);
   // The server takes the ID from the sign-in, for what is the reader's own.
   const you = { id: "", name: page.sign_in_name, you: true };
-  const news = said ?? arrival;
+  // Without a service there is no question to say it in.
+  const lost = page.sign_in_service ? null : (failure?.message ?? null);
+  const news = said ?? arrival ?? lost;
   const kept = news ? (
     <KeptNotice
       said={news}
       onClose={() => {
         setArrival(null);
+        setFailure(null);
         say(null);
       }}
     />
@@ -132,6 +145,15 @@ export function YourSignIn({
             page={page}
             onChangePassword={() => goTo("password")}
             onNoCode={() => goTo("no-code")}
+            onTie={() => {
+              say(null);
+              setFailure(null);
+              setAsking("tie");
+            }}
+            onUntie={() => {
+              say(null);
+              setAsking("untie");
+            }}
             onNewPhone={() => {
               if (proofStands(page)) {
                 goTo("new-phone");
@@ -146,6 +168,20 @@ export function YourSignIn({
               page={page}
               onProved={() => goTo("new-phone")}
               onCancel={() => setAsking(null)}
+            />
+          ) : asking === "tie" && page.sign_in_service ? (
+            <ConnectAccount
+              page={page}
+              service={page.sign_in_service}
+              failure={failure}
+              onClose={() => setAsking(null)}
+            />
+          ) : asking === "untie" && page.tie ? (
+            <RemoveAccount
+              page={page}
+              tie={page.tie}
+              onCancel={() => setAsking(null)}
+              onDone={() => setAsking(null)}
             />
           ) : null}
         </SettingsPart>
@@ -186,7 +222,7 @@ export function YourSignIn({
               onCancel={() => setAsking(null)}
               onDone={() => setAsking(null)}
             />
-          ) : asking && asking !== "new-phone" ? (
+          ) : typeof asking === "object" && asking ? (
             <EndSignIn
               page={page}
               signIn={asking}
@@ -314,6 +350,11 @@ export function YourSignIn({
           <OpenLine
             title="How you sign in"
             summary={waysIn(page)}
+            mark={
+              page.tie?.waiting ? (
+                <Pill>{`${page.tie.service} waiting`}</Pill>
+              ) : null
+            }
             onOpen={() => goTo("sign-in")}
           />
           <OpenLine
@@ -336,8 +377,15 @@ export function YourSignIn({
   }
 }
 
-const waysIn = ({ authenticator }: OwnPage) =>
-  authenticator ? "A password and a code from your phone" : "A password";
+/** "A password, a code from your phone and Pocket ID: nora". */
+function waysIn({ password, authenticator, tie }: OwnPage): string {
+  const ways = joinNames([
+    ...(password ? ["a password"] : []),
+    ...(authenticator ? ["a code from your phone"] : []),
+    ...(tie && !tie.waiting ? [tieName(tie)] : []),
+  ]);
+  return ways.charAt(0).toUpperCase() + ways.slice(1);
+}
 
 /** "3 keys, Claude Code on the laptop used 20 minutes ago". */
 function keysOf({ agent_keys }: OwnPage): string {

@@ -1,3 +1,4 @@
+import { joinNames } from "../signing-in";
 import type { ListedPerson } from "./people";
 
 /** Their name, and that it is the reader's own. */
@@ -22,15 +23,20 @@ export function timeLeft(until: string): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
-const WAYS = {
+const WAYS: Record<string, string> = {
   password: "a password",
   authenticator: "an authenticator code",
 };
 
 /** "Signs in with a password and an authenticator code", for an admin who
  * looks at someone who has joined. */
-export function waysIn({ signs_in_with: ways }: ListedPerson): string | null {
-  return ways && ways.length > 0
-    ? `Signs in with ${ways.map((way) => WAYS[way]).join(" and ")}`
-    : null;
+export function waysIn({
+  signs_in_with: ways = [],
+  tie,
+}: ListedPerson): string | null {
+  const all = ways.map((way) => WAYS[way]);
+  if (tie && !tie.waiting) {
+    all.push(tie.account ? `${tie.service} (${tie.account})` : tie.service);
+  }
+  return all.length > 0 ? `Signs in with ${joinNames(all)}` : null;
 }

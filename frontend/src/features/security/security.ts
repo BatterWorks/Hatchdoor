@@ -19,11 +19,16 @@ export type SecurityEvent = {
     | "admin_key_made"
     | "second_step_lifted"
     | "way_in_reset"
-    | "code_removed";
+    | "code_removed"
+    | "service_connected"
+    | "service_changed"
+    | "service_disconnected";
   /** Who did it. Left out for the server itself, and for guesses. */
   by?: string;
   person?: string;
   key?: string;
+  /** The outside sign-in service it is about. */
+  service?: string;
   tries?: number;
   /** Since this admin last had the page open. */
   is_new: boolean;
@@ -69,6 +74,18 @@ type Setting = {
   locked: "environment" | "never" | "demo" | null;
 };
 
+/** The outside sign-in service, without its secret. */
+export type ConnectedService = {
+  name: string;
+  address: string;
+  client_id: string;
+  strong_words: string[];
+  /** By the environment, which wins over this page. */
+  set_on_server: boolean;
+  /** How many people connected their account. */
+  people: number;
+};
+
 export type SecurityReport = {
   as_of: string;
   events: SecurityEvent[];
@@ -77,8 +94,14 @@ export type SecurityReport = {
   guessing_from: number;
   without_a_code: string[];
   agent_keys: number;
+  service: ConnectedService | null;
+  an_admin_has_a_password: boolean;
+  /** The words for a strong sign-in that a new service begins with. */
+  shipped_strong_words: string[];
   arrival: SeenArrival;
   settings: Setting[];
+  /** `HATCHDOOR_PUBLIC_URL`. */
+  public_url?: string;
 };
 
 export const SECOND_STEP = "HATCHDOOR_SECOND_STEP";
@@ -126,8 +149,8 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** What tells one event from another. */
-export const idOf = ({ at, what, person, key }: SecurityEvent) =>
-  [at, what, person, key].join("|");
+export const idOf = ({ at, what, person, key, service }: SecurityEvent) =>
+  [at, what, person, key, service].join("|");
 
 /** Read the page again, and tell the server that it was seen. A failure leaves
  * what was on screen. */
@@ -248,6 +271,22 @@ export async function saveSecurity(
   // Refused or not, it can have taken the proof.
   const [report] = await Promise.all([loadSecurity(), loadOwnPage()]);
   return "refused" in answer ? answer : { report };
+}
+
+/** Connect an outside sign-in service. */
+export async function connectService(given: {
+  name: string;
+  address: string;
+  client_id: string;
+  client_secret: string;
+  strong_words: string[];
+  proof?: string;
+}): Promise<{ report: SecurityReport | null } | { refused: Refusal }> {
+  // The server asks the service in between.
+  const url = "/api/v1/security/sign-in-service";
+  const answer = await send(url, given, "POST", 30_000);
+  const [report] = await Promise.all([loadSecurity(), loadOwnPage()]);
+  return answer instanceof Response ? { report } : { refused: answer };
 }
 
 /** End every sign-in on this server but this one. */

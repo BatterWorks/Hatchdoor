@@ -189,6 +189,10 @@ impl TestInstance {
         self.code()
     }
 
+    pub(crate) fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
     /// Let this much time go by.
     pub(crate) fn advance(&self, time: Duration) {
         self.clock.advance(time);

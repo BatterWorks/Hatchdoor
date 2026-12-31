@@ -32,6 +32,9 @@ pub struct Entry {
     /// Which agent key it was about, by the name it had before.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<EntryKey>,
+    /// Which outside sign-in service it was about, by its name of then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     /// What the person or group can do with that Vault from then on, or the
     /// most the key can do.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -143,6 +146,14 @@ pub enum Action {
     InstanceSettingsChanged,
     /// People who are no admin may do without a code from then on.
     SecondStepLifted,
+    /// Someone connected their account at the outside sign-in service.
+    TieMade,
+    TieRemoved,
+    /// Which service people can sign in through, or how Hatchdoor deals with
+    /// it.
+    ServiceConnected,
+    ServiceChanged,
+    ServiceDisconnected,
 }
 
 /// Who did something: a person, one of their agents, or whoever ran a command
@@ -327,6 +338,11 @@ pub fn log(entry: &Entry) {
         Action::KeyCleared => "took an ended agent key off the list",
         Action::InstanceSettingsChanged => "changed the settings of this Hatchdoor",
         Action::SecondStepLifted => "let people who are no admin do without a code",
+        Action::TieMade => "connected their account at the outside sign-in service",
+        Action::TieRemoved => "removed their account at the outside sign-in service",
+        Action::ServiceConnected => "connected an outside sign-in service",
+        Action::ServiceChanged => "changed the outside sign-in service",
+        Action::ServiceDisconnected => "disconnected the outside sign-in service",
     };
     tracing::info!(
         person = %entry.actor.name(),
@@ -336,6 +352,7 @@ pub fn log(entry: &Entry) {
         new_name = entry.new_name.as_deref(),
         vault = entry.vault.as_ref().map(|vault| vault.name.as_deref().unwrap_or(&vault.vault_id)),
         key = entry.key.as_ref().map(|key| key.name.as_str()),
+        service = entry.service.as_deref(),
         level = entry.level.map(tracing::field::debug),
         settings = (!entry.settings.is_empty()).then(|| entry.settings.join(", ")),
         way_in = entry.way_in,

@@ -47,6 +47,32 @@
   border-right: 0;
 }
 
+/* The words for a strong sign-in, and the one to add. */
+.security-word {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.2rem 0 0.4rem;
+}
+
+.security-word .settings-input {
+  flex: 1 1 8rem;
+  max-width: 14rem;
+}
+
+@media (max-width: 640px) {
+  .security-word .settings-input {
+    max-width: none;
+  }
+}
+
+.settings-group-label.security-give-label {
+  margin-bottom: 1rem;
+}
+
+.settings-row-help.security-service-note {
+  margin: 0.9rem 0 0.4rem;
+}
+
 .security-count {
   font-size: 0.82rem;
   color: var(--muted);

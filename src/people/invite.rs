@@ -141,7 +141,7 @@ impl PeopleAccess {
             keep: given.keep,
         };
         let (way_in, authenticator) = self.first_way_in(&chosen, with_a_code)?;
-        self.sign_in_person(&person, chosen.keep, caller, |records, act| {
+        self.sign_in_person(&person, chosen.keep, None, caller, |records, act| {
             // Asked again now that nobody else can change the answer: the
             // link can have been used, replaced or taken away meanwhile.
             let here = records.invited_with(code, now)?;

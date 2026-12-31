@@ -134,6 +134,8 @@ fn is_done_to_oneself(action: Action) -> bool {
         | Action::InviteUsed
         | Action::ResetLinkUsed
         | Action::VaultLeft
+        | Action::TieMade
+        | Action::TieRemoved
         | Action::KeyMade
         | Action::KeyChanged
         | Action::KeyCancelled
@@ -168,6 +170,9 @@ fn is_done_to_oneself(action: Action) -> bool {
         | Action::VaultAccessChanged
         | Action::VaultSharingStopped
         | Action::InstanceSettingsChanged
-        | Action::SecondStepLifted => false,
+        | Action::SecondStepLifted
+        | Action::ServiceConnected
+        | Action::ServiceChanged
+        | Action::ServiceDisconnected => false,
     }
 }

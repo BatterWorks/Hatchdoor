@@ -222,6 +222,22 @@
   opacity: 0.55;
 }
 
+/* Between the password and the outside sign-in service. */
+.access-or {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  font: 0.78rem var(--font-mono);
+  color: var(--muted);
+}
+
+.access-or::before,
+.access-or::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--rule);
+}
+
 .access-more {
   display: grid;
   gap: 0.8rem;

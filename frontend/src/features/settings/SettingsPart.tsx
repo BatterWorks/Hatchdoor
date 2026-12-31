@@ -70,8 +70,11 @@ export function KeptNotice({
   said,
   onUndo,
   onClose,
+  children,
 }: {
   said: string;
+  /** What to do next, after the words. */
+  children?: ReactNode;
   /** Takes the change back, where something can. */
   onUndo?: () => Promise<void>;
   onClose: () => void;
@@ -79,7 +82,10 @@ export function KeptNotice({
   const [undoing, setUndoing] = useState(false);
   return (
     <div className="settings-notice is-kept" role="status">
-      <span>{said}</span>
+      <span>
+        {said}
+        {children ? <> {children}</> : null}
+      </span>
       {onUndo ? (
         <button
           type="button"

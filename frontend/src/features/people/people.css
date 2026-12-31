@@ -61,6 +61,22 @@
   content: "✓ " / "";
 }
 
+/* A word that one press takes out. */
+.choice-chip.is-word {
+  font-family: var(--font-mono);
+  color: var(--ink);
+}
+
+.choice-chip.is-word::before {
+  content: none;
+}
+
+.choice-chip.is-word::after {
+  content: " ×";
+  content: " ×" / "";
+  color: var(--muted);
+}
+
 @media (max-width: 640px) {
   .person-waiting {
     flex-wrap: wrap;

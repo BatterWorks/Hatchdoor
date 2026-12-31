@@ -13,6 +13,7 @@ use serde::Serialize;
 
 use super::activity::SignedOut;
 use super::device::{self, Place};
+use super::tie::ListedTie;
 use super::*;
 use crate::home_folders::{PeopleFolder, SetupToAdd};
 
@@ -32,6 +33,10 @@ pub struct OwnPage {
     /// `None` for a person who has none. Their password then proves that it is
     /// them.
     pub authenticator: Option<OwnAuthenticator>,
+    /// Their account at an outside sign-in service.
+    pub tie: Option<ListedTie>,
+    /// The name of the service that is connected here, tied or not.
+    pub sign_in_service: Option<String>,
     /// Whether this person has to have one. An admin can excuse everyone who
     /// is not an admin.
     pub code_needed: bool,
@@ -102,6 +107,9 @@ pub struct OwnNotice {
     /// The agent key it is about, as it was then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<NoticedKey>,
+    /// The outside sign-in service it is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
     #[serde(flatten)]
     pub device: Device,
 }
@@ -175,16 +183,17 @@ impl PeopleAccess {
                     ..HomeFoldersHere::default()
                 }
             },
-            password: person
-                .ways_in
-                .iter()
-                .map(|WayIn::Password { changed_at, .. }| OwnPassword {
+            password: person.ways_in.iter().find_map(|way| match way {
+                WayIn::Password { changed_at, .. } => Some(OwnPassword {
                     changed_at: changed_at.clone(),
-                })
-                .next(),
+                }),
+                WayIn::Tie(_) => None,
+            }),
             authenticator: person.authenticator.as_ref().map(|app| OwnAuthenticator {
                 added_at: app.added_at().map(str::to_string),
             }),
+            tie: records.listed_tie_of(person),
+            sign_in_service: records.service.as_ref().map(|service| service.name.clone()),
             code_needed: records.rules.needs_code(person),
             proved_until: proof_ends(here, now).map(written_time),
             sign_ins: sign_ins
@@ -219,6 +228,7 @@ impl PeopleAccess {
                         vaults: records.shown_picks(&key.vaults, &person.id),
                         ..key
                     }),
+                    service: notice.service.clone(),
                     device: Device::of(&notice.from),
                 })
                 .collect(),
@@ -470,10 +480,12 @@ impl PeopleAccess {
                     people.inner.clock.now(),
                 )?;
                 // The code they came in with is no second step any more: made
-                // an admin, they add an app like anyone without one.
+                // an admin, they add an app like anyone without one. What the
+                // outside service vouched for still stands.
                 for sign_in in &mut records.sign_ins {
                     if sign_in.person_id == actor.person().id {
-                        sign_in.second_step = false;
+                        let through = sign_in.through.as_ref();
+                        sign_in.second_step = through.is_some_and(|through| through.strong);
                     }
                 }
                 Ok(entries)
@@ -511,6 +523,7 @@ impl PeopleAccess {
     ) -> Result<(), Refused> {
         self.change(Unsaved::Undone, |records| {
             let now = self.inner.clock.now();
+            records.proved(actor, now)?;
             records.change_ways_in(actor, caller, sign_out_others, change, now)
         })
     }
@@ -696,7 +709,8 @@ impl Records {
 
     /// Make `change` to how the person of `actor` gets in, tell their other
     /// devices, and sign those out when asked to. `change` says what it was.
-    fn change_ways_in(
+    /// The caller has seen to it that they [proved](Self::proved) who they are.
+    pub(super) fn change_ways_in(
         &mut self,
         actor: &Actor,
         caller: &Caller,
@@ -704,7 +718,6 @@ impl Records {
         change: impl FnOnce(&mut Person, SystemTime) -> Result<(Action, NoticeOf), Refused>,
         now: SystemTime,
     ) -> Result<Vec<Entry>, Refused> {
-        self.proved(actor, now)?;
         let on = self.sign_in_of(actor)?.known_as().to_string();
         let person = self
             .person_mut(&actor.person().id)

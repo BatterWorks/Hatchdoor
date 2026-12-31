@@ -17,6 +17,7 @@ import {
   readSession,
   say,
   send,
+  type OwnTie,
   type Refusal,
 } from "../signing-in";
 
@@ -33,6 +34,8 @@ export type ListedPerson = {
   reset_link?: { ends_at: string; made_on_server: boolean };
   /** For an admin only. */
   signs_in_with?: ("password" | "authenticator")[];
+  /** Their account at an outside sign-in service. For an admin only. */
+  tie?: OwnTie;
   /** An admin excused them from a code. For an admin only. */
   code_optional?: boolean;
   /** For an admin only. */

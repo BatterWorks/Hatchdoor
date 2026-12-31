@@ -27,6 +27,7 @@ export function eventWords({
   by,
   person,
   key,
+  service,
   tries: count,
 }: SecurityEvent): string {
   const who = by ?? "Someone";
@@ -49,10 +50,18 @@ export function eventWords({
         : `Someone reset the sign-in of ${person} with the command on the server.`;
     case "code_removed":
       return `${who} removed the code of ${person}.`;
+    case "service_connected":
+      return by
+        ? `${by} connected ${service}, an outside sign-in service.`
+        : `The server's settings file now names ${service}, an outside sign-in service.`;
+    case "service_changed":
+      return `The server's settings file changed the outside sign-in service, ${service}.`;
+    case "service_disconnected":
+      return `The server's settings file no longer names ${service}, the outside sign-in service.`;
   }
 }
 
-export type Part = "lately" | "codes" | "reach";
+export type Part = "lately" | "codes" | "reach" | "service";
 
 /** One line of the checklist. */
 export type Check = {
@@ -162,6 +171,45 @@ function connections(report: SecurityReport): Check {
       };
 }
 
+/** "4 people use it". */
+export const usedBy = (people: number) =>
+  people === 0
+    ? "Nobody uses it yet"
+    : people === 1
+      ? "1 person uses it"
+      : `${people} people use it`;
+
+function outsideService({
+  service,
+  an_admin_has_a_password: hasPassword,
+}: SecurityReport): Check {
+  const opens = "service";
+  if (!service) {
+    return {
+      state: "choice",
+      title: "No outside sign-in service",
+      summary:
+        "You don't need one. It lets people use a sign-in they already have.",
+      opens,
+    };
+  }
+  return hasPassword
+    ? {
+        state: "fine",
+        title: `${service.name} is connected`,
+        summary:
+          "And at least one admin has a password, for the day it is down.",
+        opens,
+      }
+    : {
+        state: "look",
+        title: `Only ${service.name} lets the admins in`,
+        summary:
+          "If it stops working, only the command on the server gets you back in.",
+        opens,
+      };
+}
+
 function agents(report: SecurityReport): Check {
   const { agent_keys: keys } = report;
   return {
@@ -209,6 +257,7 @@ export function checklist(
       opens: "codes",
     },
     connections(report),
+    outsideService(report),
     agents(report),
   ];
   const isLook = ({ state }: Check) => state === "look";

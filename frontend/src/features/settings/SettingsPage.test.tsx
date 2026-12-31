@@ -2137,6 +2137,34 @@ describe("asks before a Vault's page is left with unsaved fields (#854)", () => 
   });
 });
 
+it("still says what a change did when the settings take their time (#1047)", async () => {
+  mockPage();
+  const usual = mockedApiFetch.getMockImplementation()!;
+  let answerNow = () => {};
+  mockedApiFetch.mockImplementation(async (input, init) => {
+    if (String(input) === "/api/settings") {
+      await new Promise<void>((resolve) => (answerNow = resolve));
+    }
+    return usual(input, init);
+  });
+  render(
+    <MemoryRouter
+      initialEntries={[
+        {
+          pathname: "/settings",
+          search: "?page=you&open=sign-in",
+          state: { left: "Pocket ID is connected." },
+        },
+      ]}
+    >
+      <SettingsPage />
+    </MemoryRouter>,
+  );
+  expect(screen.getByText("Loading settings…")).toBeVisible();
+  await act(async () => answerNow());
+  expect(await screen.findByText("Pocket ID is connected.")).toBeVisible();
+});
+
 describe("Settings that did not load (#845)", () => {
   const AWAY =
     "These settings could not be loaded because the server can't be reached.";

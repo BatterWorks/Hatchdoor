@@ -26,7 +26,7 @@ export type Device = {
 export type OwnSignIn = Device & {
   id: string;
   this_device: boolean;
-  way_in: "password";
+  way_in: "password" | "service";
   signed_in_at: string;
   last_used_at: string;
   /** "Keep me signed in on this device". */
@@ -49,12 +49,25 @@ export type Notice = Device & {
     | "password_reset_from_server"
     | "key_made"
     | "key_changed"
-    | "key_cancelled";
+    | "key_cancelled"
+    | "tie_made"
+    | "tie_removed";
   at: string;
   /** The admin behind it, where one was. */
   by: string | null;
   /** The key as it was then, for a notice about one. */
   key?: NoticedKey;
+  /** The outside sign-in service it is about. */
+  service?: string;
+};
+
+/** The reader's account at an outside sign-in service. */
+export type OwnTie = {
+  service: string;
+  /** Its name there, unless the service hides it. */
+  account?: string;
+  /** That service is not connected to this server any more. */
+  waiting: boolean;
 };
 
 /** Whether people can have Vaults of their own on this server (ADR-60). */
@@ -76,6 +89,9 @@ export type OwnPage = {
   authenticator: { added_at: string | null } | null;
   /** Whether they have to have one. */
   code_needed: boolean;
+  tie: OwnTie | null;
+  /** The name of the outside service that is connected here. */
+  sign_in_service: string | null;
   /** Until when no change asks for proof on this device. */
   proved_until: string | null;
   sign_ins: OwnSignIn[];
@@ -232,6 +248,10 @@ export const giveUpCode = (given: {
     sign_out_others: given.signOutOthers,
     proof: given.proof,
   });
+
+/** Take the reader's account at the outside sign-in service off file. */
+export const untie = (proof?: string) =>
+  change("sign-in-service/remove", { proof });
 
 export const endSignIn = (id: string, proof?: string) =>
   change("sign-ins/end", { id, proof });

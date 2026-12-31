@@ -1,0 +1,316 @@
+//! The outside sign-in service over HTTP: going there and coming back, to sign
+//! in or to connect an account, and the form with which an admin connects the
+//! service itself.
+//!
+//! The browser leaves and returns by itself, so nothing here is a redirect: the
+//! page asks where to go, and the page at `/auth/callback` hands over what the
+//! service sent along. `people` decides all of it. A demo has none of these
+//! routes (`src/server.rs`).
+
+use axum::extract::State;
+use axum::extract::rejection::JsonRejection;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::{Deserialize, Serialize};
+
+use super::own_page::ProofRequest;
+use super::people::{
+    AuthenticatorResponse, PersonResponse, RequestCaller, answer, done, no_store, refusal,
+    signed_in, unreadable, with_cookie, with_sign_in,
+};
+use crate::app_state::AppState;
+use crate::auth::{actor_of, presented_device_marks, presented_trip, trip_cookie};
+use crate::people::{
+    Actor, Arrived, CameBack, CodeAlong, Departure, HalfWayIn, NewService, Refused,
+};
+
+/// The page of the web app the service sends a browser back to. Whoever runs
+/// the service types this address in there.
+pub const CALLBACK_PATH: &str = "/auth/callback";
+
+/// Where the page that asks is, as the browser itself says. A proxy can hide
+/// both the name and the scheme from this server, and the service compares the
+/// whole address.
+fn callback_for(https: bool, headers: &HeaderMap) -> Option<String> {
+    let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let origin = text(header::ORIGIN)
+        .filter(|origin| origin.starts_with("https://") || origin.starts_with("http://"));
+    let origin = match origin {
+        Some(origin) => origin.to_string(),
+        None => {
+            let scheme = if https { "https" } else { "http" };
+            format!("{scheme}://{}", text(header::HOST)?)
+        }
+    };
+    Some(format!("{origin}{CALLBACK_PATH}"))
+}
+
+#[derive(Serialize)]
+struct DepartureResponse {
+    /// Where to send the browser.
+    address: String,
+}
+
+fn departure(state: &AppState, https: bool, left: Result<Departure, Refused>) -> Response {
+    match left {
+        Ok(Departure { address, cookie }) => {
+            let response = Json(DepartureResponse { address }).into_response();
+            with_cookie(response, trip_cookie(&state.people, https, Some(&cookie)))
+        }
+        Err(refused) => refusal(refused),
+    }
+}
+
+fn no_address() -> Response {
+    refusal(Refused::Unusable {
+        field: "host",
+        message: "Send the address of this Hatchdoor in the Host header.",
+    })
+}
+
+#[derive(Deserialize)]
+pub struct LeaveRequest {
+    #[serde(default)]
+    keep_signed_in: bool,
+    /// To pick another account than the one in use there.
+    #[serde(default)]
+    another_account: bool,
+}
+
+/// `POST /api/v1/sign-in-service/leave`: where to go to sign in.
+pub async fn leave_to_sign_in_handler(
+    State(state): State<AppState>,
+    RequestCaller(caller): RequestCaller,
+    headers: HeaderMap,
+    request: Result<Json<LeaveRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let Some(callback) = callback_for(caller.https, &headers) else {
+        return no_address();
+    };
+    let (keep, another) = (request.keep_signed_in, request.another_account);
+    let left = state.people.leave_to_sign_in(callback, keep, another);
+    departure(&state, caller.https, left.await)
+}
+
+#[derive(Deserialize)]
+pub struct LeaveToTieRequest {
+    proof: Option<String>,
+    /// As in [`LeaveRequest`].
+    #[serde(default)]
+    another_account: bool,
+}
+
+/// `POST /api/v1/me/sign-in-service/leave`: where to go to connect an account.
+pub async fn leave_to_tie_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    headers: HeaderMap,
+    request: Result<Json<LeaveToTieRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let Some(callback) = callback_for(caller.https, &headers) else {
+        return no_address();
+    };
+    let people = &state.people;
+    let (proof, another) = (request.proof, request.another_account);
+    let left = people.leave_to_tie(&actor, proof, callback, another, caller.address);
+    departure(&state, caller.https, left.await)
+}
+
+/// What the service put behind the address it sent the browser back to.
+#[derive(Deserialize)]
+pub struct ReturnRequest {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum ReturnResponse {
+    SignedIn {
+        person: PersonResponse,
+    },
+    CodeNeeded {
+        service: String,
+        sign_in_name: String,
+        /// How they signed in there, in the words of the service.
+        words: Vec<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        authenticator: Option<AuthenticatorResponse>,
+    },
+    Stranger {
+        service: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+    },
+    Tied {
+        service: String,
+    },
+}
+
+/// `POST /api/v1/sign-in-service/return`: the browser is back.
+pub async fn return_handler(
+    State(state): State<AppState>,
+    RequestCaller(mut caller): RequestCaller,
+    arrival: crate::arrival::Arrival,
+    headers: HeaderMap,
+    request: Result<Json<ReturnRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let people = &state.people;
+    let https = caller.https;
+    caller.device_marks = presented_device_marks(people, &headers);
+    let trip = presented_trip(people, https, &headers);
+    let actor = actor_of(people, &arrival, &headers);
+    let came = CameBack {
+        code: request.code,
+        state: request.state,
+        error: request.error,
+        error_description: request.error_description,
+    };
+    let body = match people.come_back(trip, came, actor, caller).await {
+        Ok(Arrived::SignedIn(sign_in)) => {
+            let body = ReturnResponse::SignedIn {
+                person: signed_in(&sign_in.actor),
+            };
+            let response = with_sign_in(people, https, &sign_in, Json(body).into_response());
+            return with_cookie(response, trip_cookie(people, https, None));
+        }
+        Ok(Arrived::CodeNeeded(HalfWayIn {
+            cookie,
+            service,
+            sign_in_name,
+            words,
+            authenticator,
+        })) => {
+            let body = ReturnResponse::CodeNeeded {
+                service,
+                sign_in_name,
+                words,
+                authenticator: authenticator.map(|offered| (*offered).into()),
+            };
+            let response = Json(body).into_response();
+            return with_cookie(response, trip_cookie(people, https, Some(&cookie)));
+        }
+        Ok(Arrived::Stranger { service, account }) => ReturnResponse::Stranger { service, account },
+        Ok(Arrived::Tied { service }) => ReturnResponse::Tied { service },
+        // The cookie can be that of a trip which began in another tab since.
+        Err(refused @ Refused::DeadTrip) => return refusal(refused),
+        Err(refused) => {
+            return with_cookie(refusal(refused), trip_cookie(people, https, None));
+        }
+    };
+    // A trip that is over opens nothing more.
+    with_cookie(Json(body).into_response(), trip_cookie(people, https, None))
+}
+
+#[derive(Deserialize)]
+pub struct CodeRequest {
+    authenticator_code: Option<String>,
+    authenticator_key: Option<String>,
+    #[serde(default)]
+    keep_signed_in: bool,
+}
+
+/// `POST /api/v1/sign-in-service/code`: the code of the person's app, after an
+/// answer of `code_needed`.
+pub async fn code_after_service_handler(
+    State(state): State<AppState>,
+    RequestCaller(mut caller): RequestCaller,
+    headers: HeaderMap,
+    request: Result<Json<CodeRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let people = &state.people;
+    let https = caller.https;
+    caller.device_marks = presented_device_marks(people, &headers);
+    let trip = presented_trip(people, https, &headers);
+    let given = CodeAlong {
+        authenticator_code: request.authenticator_code,
+        authenticator_key: request.authenticator_key,
+        keep: request.keep_signed_in,
+    };
+    let made = people.sign_in_with_the_code(trip, given, caller).await;
+    let over = made.is_ok();
+    let response = answer(people, https, made);
+    if over {
+        with_cookie(response, trip_cookie(people, https, None))
+    } else {
+        response
+    }
+}
+
+/// `POST /api/v1/me/sign-in-service/remove`: take the person's account at the
+/// service off file.
+pub async fn untie_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<ProofRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
+        return refusal(refused);
+    }
+    done(state.people.untie(&actor, caller).await)
+}
+
+#[derive(Deserialize)]
+pub struct ConnectServiceRequest {
+    #[serde(default)]
+    name: String,
+    address: String,
+    client_id: String,
+    client_secret: String,
+    /// Every word that means a strong sign-in. The shipped ones when left out.
+    strong_words: Option<Vec<String>>,
+    proof: Option<String>,
+}
+
+/// `POST /api/v1/security/sign-in-service`: connect a service, for an admin.
+pub async fn connect_service_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<ConnectServiceRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let given = NewService {
+        name: request.name,
+        address: request.address,
+        client_id: request.client_id,
+        client_secret: request.client_secret,
+        strong_words: request.strong_words,
+    };
+    let connected = state
+        .people
+        .connect_service(&actor, given, request.proof, caller);
+    match connected.await {
+        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
+        Err(refused) => refusal(refused),
+    }
+}
