@@ -255,12 +255,14 @@ Hatchdoor refuses plain HTTP from outside your home network, so reaching it from
    HATCHDOOR_TRUSTED_PROXY=172.18.0.0/16
    ```
 
+   An admin can do the same in **Settings** → **Security** → **How people reach this server**, without a restart. It shows the address your own request came through. Either way, whoever was signed in at your `https://` address signs in there once more, except the admin who names the proxy in Settings.
+
 > [!warning] With a range, let only the proxy reach port 42824
 > Hatchdoor believes everything in the range. That includes every other container on the network, so keep only the proxy and Hatchdoor on it. It also includes the gateway, the address at which the computer itself and some visitors from outside [[The security model#What Docker and Podman pass on|arrive]]. If one of them can open port 42824 directly, they can pretend to come from any address, and over HTTPS. The proxy reaches Hatchdoor through the Docker network and does not need the port. So take the `ports` section out of `compose.yaml`, or keep `127.0.0.1:` in front of the port as this guide has it, which leaves it to the computer itself. To keep the port open to your home network, or to share the network with other containers, give the proxy's container a fixed address (`ipv4_address` in its Compose file) and name that one address instead of the range.
 
 Without step 3 the proxy still works, and Hatchdoor cannot tell its visitors apart. They all look like the proxy: they count as home, and share one count of wrong guesses. To see whether it worked, sign in through the proxy and look at **Settings** → **Your sign-in and agent keys** → **Where you are signed in**. It shows your own address, and no longer says "through a proxy".
 
-Once HTTPS works, you can have Hatchdoor refuse plain HTTP at home as well, with `HATCHDOOR_HTTPS_ONLY=true`. [[The security model#HTTPS]] says what that does and how to get back in if it shuts you out.
+Once HTTPS works, you can have Hatchdoor refuse plain HTTP at home as well, with **HTTPS only** on that same page or with `HATCHDOOR_HTTPS_ONLY=true`. [[The security model#HTTPS]] says what that does and how to get back in if it shuts you out.
 
 If the proxy also signs people in, as Cloudflare Access or an SSO gateway does, pass Hatchdoor's `X-Hatchdoor-Auth` response header through unchanged. Hatchdoor marks its own refusals with it, so the browser can tell Hatchdoor's own sign-in from a proxy session that has ended, and send you to sign in with the proxy again. See [[How to troubleshoot common problems#Sign-in may be required]].
 

@@ -62,9 +62,16 @@ async fn status(app: &Router, uri: &str, cookie: Option<&str>) -> StatusCode {
     get(app, uri, cookie).await.status()
 }
 
-/// What the web app is told about whoever holds `cookie`.
+/// What the web app is told about whoever holds `cookie`, without how long a
+/// sign-in lasts here.
 async fn session(app: &Router, cookie: Option<&str>) -> Value {
-    body(get(app, "/api/v1/session", cookie).await).await
+    let mut session = body(get(app, "/api/v1/session", cookie).await).await;
+    let days = session
+        .as_object_mut()
+        .expect("session")
+        .remove("sign_in_days");
+    assert!(days.is_some(), "{session}");
+    session
 }
 
 async fn finish_setup(instance: &TestInstance, code: &str) -> Response {
@@ -865,7 +872,7 @@ async fn a_page_of_somebody_else_is_refused() {
     }
     // How the page finds out who it is.
     let session = body(ask("/api/v1/session", "somebody-else").await).await;
-    assert_eq!(session, me);
+    assert_eq!(session["person"], me["person"]);
     instance.stop().await;
 }
 
@@ -1461,6 +1468,7 @@ mod managing;
 mod other_peoples_vaults;
 mod own_page;
 mod own_vaults;
+mod security;
 mod vault_access;
 mod who_did_what;
 mod wrong_guesses;

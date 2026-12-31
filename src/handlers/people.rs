@@ -34,6 +34,9 @@ struct SessionResponse {
     state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     person: Option<PersonResponse>,
+    /// How long "Keep me signed in" lasts at most.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in_days: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -90,7 +93,12 @@ pub async fn session_handler(
                 Standing::Damaged => "damaged",
             },
             person: None,
+            sign_in_days: None,
         },
+    };
+    let session = SessionResponse {
+        sign_in_days: Some(state.people.longest_sign_in().as_secs() / (24 * 60 * 60)),
+        ..session
     };
     no_store(Json(session).into_response())
 }
@@ -103,6 +111,7 @@ fn signed_in(actor: &Actor) -> SessionResponse {
             sign_in_name: actor.person().sign_in_name.clone(),
             admin: actor.person().admin,
         }),
+        sign_in_days: None,
     }
 }
 
@@ -222,14 +231,15 @@ pub(super) fn answer(
     match made {
         Ok(sign_in) => {
             let response = Json(signed_in(&sign_in.actor)).into_response();
-            let response = with_cookie(response, sign_in_cookie(people, https, &sign_in));
+            let cookie = sign_in_cookie(people, https, &sign_in.code, sign_in.keep);
+            let response = with_cookie(response, cookie);
             with_cookie(response, device_cookie(people, https, &sign_in))
         }
         Err(refused) => refusal(refused),
     }
 }
 
-fn with_cookie(mut response: Response, cookie: Option<header::HeaderValue>) -> Response {
+pub(super) fn with_cookie(mut response: Response, cookie: Option<header::HeaderValue>) -> Response {
     if let Some(cookie) = cookie {
         response.headers_mut().append(header::SET_COOKIE, cookie);
     }
@@ -292,7 +302,10 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::NoSuchGroup
         | Refused::NoSuchGrant => StatusCode::NOT_FOUND,
         Refused::ProofNeeded
+        | Refused::PasswordProofNeeded
         | Refused::WrongProof(_)
+        | Refused::WrongPasswordProof
+        | Refused::CodeStays
         | Refused::WrongCurrentPassword
         | Refused::PhoneProofNeeded
         | Refused::NotAnAdmin

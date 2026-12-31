@@ -42,21 +42,23 @@ use crate::handlers::{
     demo_analytics_handler, demo_read_only_response, disable_vault_handler,
     disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
     enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler, finish_reset_handler,
-    finish_setup_handler, forget_removed_vault_handler, get_settings_handler, give_vault_handler,
-    health_handler, invite_again_handler, join_handler, list_folders_handler, list_people_handler,
-    list_vaults_handler, make_key_handler, make_own_key_handler, make_reset_link_handler,
-    offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_for_reset_handler,
-    prove_handler, publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
-    remove_authenticator_handler, remove_group_handler, remove_person_handler,
-    removed_vaults_handler, rename_group_handler, rename_person_handler,
-    replace_authenticator_handler, retry_vault_handler, session_handler, set_admin_handler,
-    settle_notices_handler, share_vault_handler, share_vault_with_group_handler, sign_in_handler,
-    sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
-    stop_sharing_vault_handler, stop_sharing_vault_with_group_handler, sync_vault_handler,
-    take_out_of_group_handler, upload_transfer_handler, vault_collection_events_handler,
-    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
-    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
-    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    finish_setup_handler, forget_removed_vault_handler, get_settings_handler, give_up_code_handler,
+    give_vault_handler, health_handler, invite_again_handler, join_handler, list_folders_handler,
+    list_people_handler, list_vaults_handler, make_key_handler, make_own_key_handler,
+    make_reset_link_handler, offer_authenticator_handler, own_page_handler, patch_settings_handler,
+    prove_for_reset_handler, prove_handler, publish_recovery_branch_handler, put_in_group_handler,
+    refresh_vault_handler, remove_authenticator_handler, remove_group_handler,
+    remove_person_handler, removed_vaults_handler, rename_group_handler, rename_person_handler,
+    replace_authenticator_handler, retry_vault_handler, saw_security_handler, security_handler,
+    security_news_handler, session_handler, set_admin_handler, settle_notices_handler,
+    share_vault_handler, share_vault_with_group_handler, sign_everyone_out_handler,
+    sign_in_handler, sign_out_handler, sign_out_person_handler, spa_index_handler,
+    spa_not_found_handler, spa_note_handler, stop_sharing_vault_handler,
+    stop_sharing_vault_with_group_handler, sync_vault_handler, take_out_of_group_handler,
+    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
+    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
+    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
+    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
@@ -268,6 +270,13 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/settings",
                 get(get_settings_handler).patch(patch_settings_handler),
             )
+            .route("/api/v1/security", get(security_handler))
+            .route("/api/v1/security/news", get(security_news_handler))
+            .route("/api/v1/security/seen", post(saw_security_handler))
+            .route(
+                "/api/v1/security/sign-everyone-out",
+                post(sign_everyone_out_handler),
+            )
             .layer(admin_only.clone())
             .layer(web_activity.clone())
             .layer(sign_in.clone())
@@ -310,6 +319,10 @@ pub fn build_router(state: AppState) -> Router {
             .route(
                 "/api/v1/me/authenticator",
                 put(replace_authenticator_handler),
+            )
+            .route(
+                "/api/v1/me/authenticator/remove",
+                post(give_up_code_handler),
             )
             .route("/api/v1/me/sign-ins/end", post(end_sign_in_handler))
             .route(
@@ -360,6 +373,10 @@ pub fn build_router(state: AppState) -> Router {
             .route(
                 "/api/v1/people/{person_id}/authenticator/remove",
                 post(remove_authenticator_handler),
+            )
+            .route(
+                "/api/v1/people/{person_id}/sign-ins/end",
+                post(sign_out_person_handler),
             )
             .route(
                 "/api/v1/people/{person_id}/agent-keys",
@@ -942,7 +959,8 @@ pub(crate) async fn choose_model(
 ) -> Result<(), ModelChoiceError> {
     select_model_and_start(state.clone(), selected)?;
     let changed = vec!["search_model".to_string()];
-    if let Err(refused) = state.people.settings_changed(access, changed).await {
+    let saved = state.runtime_config.clone();
+    if let Err(refused) = state.people.settings_changed(access, changed, saved).await {
         error!(?refused, "Could not record the choice of a search model");
     }
     Ok(())
@@ -1714,6 +1732,8 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     if let Some(message) = arrival_rules.warning() {
         warn!("{message}");
     }
+    crate::people::SignInRules::from_snapshot(&startup_snapshot)
+        .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
 
     // Only the registry's location is read here; nothing is written to it
     // before the refusals below have passed.

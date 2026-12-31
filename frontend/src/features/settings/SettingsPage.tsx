@@ -33,6 +33,7 @@ import {
 import { refreshVaultCollection, useVaultCollection } from "../../vaults";
 import { AgentSwitch, EveryonesKeys } from "../agent-keys";
 import { PeopleAndGroups, usePeople } from "../people";
+import { SecurityDot, SecurityPage, useSecurityNews } from "../security";
 import { loadOwnPage, say, useOwnPageAsRead, YourSignIn } from "../signing-in";
 import {
   AccessTable,
@@ -109,11 +110,12 @@ const PER_VAULT_SETTING_KEYS = new Set([
 ]);
 
 /** Section order mirrors .env.example (#59), so one vocabulary spans both.
- * "People and groups" is 01, and no list of settings. */
+ * "People and groups" is 01 and "Security" 02, and neither is a list of
+ * settings. */
 const SECTIONS = [
   {
     id: "notes",
-    number: "02",
+    number: "03",
     title: "Notes handling",
     blurb:
       "How this server indexes notes, and who its recorded changes are signed by.",
@@ -121,7 +123,7 @@ const SECTIONS = [
   },
   {
     id: "layout",
-    number: "03",
+    number: "04",
     title: "Layout",
     blurb:
       "Which lists sit above the Vault tree and how wide notes run, for everyone who uses this server.",
@@ -129,7 +131,7 @@ const SECTIONS = [
   },
   {
     id: "agents",
-    number: "04",
+    number: "05",
     title: "Agent access (MCP)",
     blurb:
       "Whether AI assistants can reach this server, and what they may do at most.",
@@ -137,21 +139,21 @@ const SECTIONS = [
   },
   {
     id: "uploads",
-    number: "05",
+    number: "06",
     title: "Uploads",
     blurb: "How large a file may be attached to a note.",
     manual: CONTEXTUAL_HELP.uploadSettings,
   },
   {
     id: "updates",
-    number: "06",
+    number: "07",
     title: "Updates",
     blurb: "Whether Hatchdoor tells you when a newer version is out.",
     manual: CONTEXTUAL_HELP.upgrade,
   },
   {
     id: "usage",
-    number: "07",
+    number: "08",
     title: "Usage report",
     blurb:
       "Whether this server tells Hatchdoor's maintainer how it is set up. This is telemetry, and it is off unless you turn it on.",
@@ -468,6 +470,7 @@ export function SettingsPage({
     SECTIONS.find((item) => item.id === pageParam)?.id ?? "notes";
   const { allVaults } = useVaultCollection();
   const { people } = usePeople();
+  const hasNews = useSecurityNews();
   // Somebody can become an admin, or stop being one, while this is open.
   const isKnownAdmin = people?.find((person) => person.you)?.admin;
   const isAdmin = isKnownAdmin ?? !isRefused;
@@ -494,6 +497,7 @@ export function SettingsPage({
   const showPeople = !selectedVaultId && pageParam === "people";
   // The table of who can open what, which takes the whole width.
   const showAccess = !selectedVaultId && pageParam === "access";
+  const showSecurity = !selectedVaultId && pageParam === "security" && isAdmin;
   const showRemoved =
     !selectedVaultId && pageParam === "removed" && removed !== null;
   const showDrafts =
@@ -501,6 +505,7 @@ export function SettingsPage({
   const showYou =
     !selectedVaultId &&
     !showPeople &&
+    !showSecurity &&
     !showAccess &&
     !showRemoved &&
     !showDrafts &&
@@ -510,6 +515,7 @@ export function SettingsPage({
     !selectedVaultId &&
     !showYou &&
     !showPeople &&
+    !showSecurity &&
     !showAccess &&
     !showRemoved &&
     !showDrafts;
@@ -1047,6 +1053,22 @@ export function SettingsPage({
                   <span className="settings-index-count">{people.length}</span>
                 ) : null}
               </button>
+              {isAdmin ? (
+                <button
+                  type="button"
+                  className="settings-index-item"
+                  data-active={showSecurity}
+                  aria-label={hasNews ? "Security, something new" : undefined}
+                  onClick={() => {
+                    setSearchParams({ page: "security" });
+                    revealOpenedPage();
+                  }}
+                >
+                  <span className="settings-index-num">02</span>
+                  <span className="settings-index-title">Security</span>
+                  {hasNews ? <SecurityDot /> : null}
+                </button>
+              ) : null}
               {heldDrafts.length > 0 ? (
                 <button
                   type="button"
@@ -1185,6 +1207,8 @@ export function SettingsPage({
             <YourSignIn arrivedWith={left} />
           ) : showPeople ? (
             <PeopleAndGroups />
+          ) : showSecurity ? (
+            <SecurityPage />
           ) : showRemoved ? (
             <RemovedVaults removed={removed ?? []} reload={reloadRemoved} />
           ) : showDrafts ? (

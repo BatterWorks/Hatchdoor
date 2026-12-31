@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use tracing::error;
 
 use crate::app_state::{AppState, request_collection_reindex};
-use crate::people::{Refused, VaultAccess};
+use crate::arrival::{Arrival, ArrivalRules, HTTPS_ONLY, TRUSTED_PROXY};
+use crate::people::{
+    LONGEST_SIGN_IN_DAYS, Refused, SECOND_STEP, SECOND_STEP_CHOICES, SIGN_IN_DAYS, VaultAccess,
+};
 use crate::runtime_config::{ConfigSnapshot, RETIRED_SETTINGS, SettingSource};
 
 /// A deliberately generous ceiling: multipart files are buffered while they
@@ -63,8 +66,8 @@ pub struct PatchSettingsRequest {
     pub updates: BTreeMap<String, String>,
     #[serde(default)]
     pub confirm: Vec<String>,
-    /// The code of the admin's authenticator app, for a save that turns one of
-    /// the agent switches. Needed once in 15 minutes.
+    /// The code of the admin's authenticator app, for a save that
+    /// [`asks_for_proof`]. Needed once in 15 minutes.
     pub proof: Option<String>,
 }
 
@@ -157,7 +160,10 @@ const A_KEY_CHANGES: &[&str] = &[
 /// `HATCHDOOR_NOTE_WIDTH` (#698) caps a note's text in the Reading view and
 /// the editor: `default` is the reading measure, `wide` a longer line, `full`
 /// no cap.
-const CHOICES: &[(&str, &[&str])] = &[("HATCHDOOR_NOTE_WIDTH", &["default", "wide", "full"])];
+const CHOICES: &[(&str, &[&str])] = &[
+    ("HATCHDOOR_NOTE_WIDTH", &["default", "wide", "full"]),
+    (SECOND_STEP, &SECOND_STEP_CHOICES),
+];
 
 fn choices_of(key: &str) -> &'static [&'static str] {
     CHOICES
@@ -194,6 +200,10 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ("HATCHDOOR_MCP_MAX_BASE64_BYTES", "instant", "number"),
     ("HATCHDOOR_UPDATE_CHECK_ENABLED", "instant", "switch"),
     ("HATCHDOOR_USAGE_REPORT_ENABLED", "instant", "switch"),
+    (SECOND_STEP, "instant", "choice"),
+    (SIGN_IN_DAYS, "instant", "number"),
+    (TRUSTED_PROXY, "instant", "text"),
+    (HTTPS_ONLY, "instant", "switch"),
     // `HATCHDOOR_EXCLUDE` above and the `HATCHDOOR_GIT_*` keys below stay in
     // the document although nothing reads them: #185 deleted the
     // instance-wide lane they drove, #427 the import that consumed them, and
@@ -222,6 +232,16 @@ pub fn for_a_key(state: &AppState, access: &VaultAccess) -> Result<Vec<SettingRe
 /// Which of these an agent may change.
 pub fn that_a_key_changes(mut settings: Vec<SettingResponse>) -> Vec<SettingResponse> {
     settings.retain(|setting| A_KEY_CHANGES.contains(&setting.key));
+    settings
+}
+
+/// The settings the Security page is about, as they are now.
+pub fn for_the_security_page(snapshot: &ConfigSnapshot) -> Vec<SettingResponse> {
+    let mut settings = setting_rows(snapshot);
+    settings.retain(|setting| {
+        AGENT_SWITCHES.contains(&setting.key)
+            || [SECOND_STEP, SIGN_IN_DAYS, TRUSTED_PROXY, HTTPS_ONLY].contains(&setting.key)
+    });
     settings
 }
 
@@ -256,10 +276,13 @@ fn update_check_status(
 }
 
 /// Save settings for an admin, or for an agent whose key is that high.
+/// `arrives` is how the request that asks would arrive under other rules, so
+/// that no save shuts out whoever makes it.
 pub async fn save(
     state: &AppState,
     access: &VaultAccess,
     request: PatchSettingsRequest,
+    arrives: impl Fn(&ArrivalRules) -> Arrival,
 ) -> Result<SettingsResponse, SettingsRefusal> {
     access
         .runs_the_instance()
@@ -285,13 +308,11 @@ pub async fn save(
         )]));
     }
 
-    // Either agent switch changes what every key on this server can do, so it
-    // asks an admin for proof (ADR-58). A save that is refused for another
-    // reason asks for none.
+    // A save that is refused for another reason asks for no proof.
     let mut proved = false;
     let snapshot = state.runtime_snapshot();
-    if agent_switch_changes(&snapshot, &request.updates)
-        && validate_updates(&snapshot, &request.updates).is_empty()
+    if asks_for_proof(&snapshot, &request.updates)
+        && refusals(&snapshot, &request.updates, &arrives).is_empty()
     {
         let proof = request.proof.clone();
         let proof = state.people.prove_admin(access, proof).await;
@@ -308,7 +329,7 @@ pub async fn save(
     let (plan, saved) = state
         .runtime_config
         .validate_and_save(request.updates.clone(), |snapshot| {
-            decide_patch(snapshot, &request, proved)
+            decide_patch(snapshot, &request, proved, &arrives)
         })?;
     Ok(finish_patch(state, access, plan, &saved).await)
 }
@@ -322,8 +343,9 @@ fn decide_patch(
     snapshot: &ConfigSnapshot,
     request: &PatchSettingsRequest,
     proved: bool,
+    arrives: &impl Fn(&ArrivalRules) -> Arrival,
 ) -> Result<PatchPlan, SettingsRefusal> {
-    let errors = validate_updates(snapshot, &request.updates);
+    let errors = refusals(snapshot, &request.updates, arrives);
     if !errors.is_empty() {
         return Err(SettingsRefusal::Validation(errors));
     }
@@ -334,7 +356,7 @@ fn decide_patch(
     }
     let agent_switch_changed = agent_switch_changes(snapshot, &request.updates);
     // Another save got in between and turned it the other way.
-    if agent_switch_changed && !proved {
+    if asks_for_proof(snapshot, &request.updates) && !proved {
         return Err(SettingsRefusal::Person(Refused::ProofNeeded));
     }
 
@@ -375,7 +397,9 @@ async fn finish_patch(
     // when the save turns the report on, cleared when it turns it off.
     state.usage_report.reconcile();
     if !plan.changed.is_empty()
-        && let Err(refused) = state.people.settings_changed(access, plan.changed).await
+        && let Err(refused) = (state.people)
+            .settings_changed(access, plan.changed, state.runtime_config.clone())
+            .await
     {
         error!(?refused, "Could not record a change of settings");
     }
@@ -405,6 +429,77 @@ fn agent_switch_changes(snapshot: &ConfigSnapshot, updates: &BTreeMap<String, St
             .is_some_and(|setting| crate::runtime_config::is_truthy(&setting.value));
         current != crate::runtime_config::is_truthy(value)
     })
+}
+
+/// Whether a save makes a change an admin proves first that it is them for
+/// (ADR-58 decision 6): what every key on this server can do, who needs a code,
+/// and how people reach it. A shorter or longer sign-in asks for none.
+fn asks_for_proof(snapshot: &ConfigSnapshot, updates: &BTreeMap<String, String>) -> bool {
+    let as_read = |key: &str, value: &str| match key {
+        SECOND_STEP => resolved_choice(key, value),
+        HTTPS_ONLY => crate::runtime_config::is_truthy(value).to_string(),
+        _ => value.trim().to_string(),
+    };
+    let changes = |key: &&str| {
+        let (Some(value), Some(setting)) = (updates.get(*key), snapshot.setting(key)) else {
+            return false;
+        };
+        as_read(key, value) != as_read(key, &setting.value)
+    };
+    agent_switch_changes(snapshot, updates)
+        || [SECOND_STEP, TRUSTED_PROXY, HTTPS_ONLY].iter().any(changes)
+}
+
+/// Everything that keeps `updates` from being saved.
+fn refusals(
+    snapshot: &ConfigSnapshot,
+    updates: &BTreeMap<String, String>,
+    arrives: &impl Fn(&ArrivalRules) -> Arrival,
+) -> Vec<FieldError> {
+    let mut errors = validate_updates(snapshot, updates);
+    if errors.is_empty() {
+        errors.extend(shuts_the_admin_out(snapshot, updates, arrives));
+    }
+    errors
+}
+
+/// Why the rules for how requests arrive stay as they are. "HTTPS only" is
+/// turned on from HTTPS alone (ADR-58 decision 8), and no change of the two may
+/// refuse the very request that makes it.
+fn shuts_the_admin_out(
+    snapshot: &ConfigSnapshot,
+    updates: &BTreeMap<String, String>,
+    arrives: &impl Fn(&ArrivalRules) -> Arrival,
+) -> Option<FieldError> {
+    let will_be = |key: &str| match updates.get(key) {
+        Some(value) => Some(value.as_str()),
+        None => snapshot.setting(key).map(|setting| setting.value.as_str()),
+    };
+    let before = ArrivalRules::from_snapshot(snapshot).ok()?;
+    let after = ArrivalRules::of(will_be(TRUSTED_PROXY)?, will_be(HTTPS_ONLY)?).ok()?;
+    if before == after {
+        return None;
+    }
+    if after.https_only && !before.https_only && !arrives(&before).https {
+        return Some(FieldError::on(
+            HTTPS_ONLY,
+            "To turn this on, open Hatchdoor at its https:// address first. That way you can't \
+             lock yourself out.",
+        ));
+    }
+    if crate::door::lets_in(&after, &arrives(&after), false) {
+        return None;
+    }
+    Some(FieldError::on(
+        TRUSTED_PROXY,
+        if after.https_only {
+            "\"HTTPS only\" is on, and with this address Hatchdoor can't see that you use HTTPS. \
+             It would lock you out, so nothing was saved."
+        } else {
+            "With this address Hatchdoor would see you come from outside without HTTPS, and refuse \
+             you. So nothing was saved. Make the proxy send X-Forwarded-Proto first."
+        },
+    ))
 }
 
 fn is_reindex_setting_changed(snapshot: &ConfigSnapshot, key: &str, value: &str) -> bool {
@@ -522,7 +617,14 @@ fn validate_updates(
             ));
             continue;
         }
-        if *kind == "number" {
+        if key == SIGN_IN_DAYS {
+            if crate::people::days(value).is_none() {
+                errors.push(FieldError::on(
+                    key,
+                    format!("Pick a number from 1 to {LONGEST_SIGN_IN_DAYS}."),
+                ));
+            }
+        } else if *kind == "number" {
             match value.trim().parse::<u64>() {
                 Ok(number) if number > 0 => {
                     if matches!(
@@ -538,6 +640,12 @@ fn validate_updates(
                     "Enter a whole number greater than zero.",
                 )),
             }
+        }
+        if key == TRUSTED_PROXY && ArrivalRules::of(value, "false").is_err() {
+            errors.push(FieldError::on(
+                key,
+                "Type an address in numbers, such as 172.20.0.2.",
+            ));
         }
         if key == "HATCHDOOR_PUBLIC_URL" && crate::mcp::config::parse_public_url(value).is_err() {
             errors.push(FieldError::on(

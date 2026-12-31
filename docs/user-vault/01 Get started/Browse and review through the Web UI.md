@@ -87,13 +87,15 @@ Open **Settings** → **Your sign-in and agent keys**. **Sign out** at the top e
 - **Change**, next to **Password**, asks for the password you have now and a new one.
 - **New phone**, next to **Code from your phone**, first asks for a code from the old phone. Then you add Hatchdoor to the authenticator app on the new one and type the six digits it shows. The old phone keeps working until you select **Use the new phone**.
 
+If an admin lets you do without a code, you also find **Stop using it** there, which switches your code off and has you choose a password of at least 15 characters. Once you have no code, **Set one up** takes the place of both buttons and starts using one again. While you have none, changes on this page ask for your password instead.
+
 **Agent keys** is where you make a key for each of your agents, change one or cancel it. [[Connect your agent]] walks through it.
 
 A new password and a new phone both sign your other devices out. Untick **Sign out my other devices** in the form to leave them signed in.
 
 Signing out another device, or changing your password or phone, asks for the code from your phone, and then not again for 15 minutes. Signing out stops no agent: cancel its key for that.
 
-**Settings** → **People and groups** shows who else is on this server and who is in which group. **Who can open what**, on the same page, is a table of who can open the Vaults you can open ([[How to share a Vault#See who can open what]]). [[How to add people and choose admins]] is for the admins.
+**Settings** → **People and groups** shows who else is on this server and who is in which group. **Who can open what**, on the same page, is a table of who can open the Vaults you can open ([[How to share a Vault#See who can open what]]). [[How to add people and choose admins]] is for the admins. So is **Settings** → **Security**, which says whether anything about the protection of this server needs a look: [[The security model#The Security page]].
 
 After your password or your codes changed on another device, a new device signed in as you, somebody used a reset link for you, an admin removed your code, or an agent key of yours was made, changed or cancelled somewhere else, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the three steps. [[The security model#Your own page]] says what counts as a new device.
 

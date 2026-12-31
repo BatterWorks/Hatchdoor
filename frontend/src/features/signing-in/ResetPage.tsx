@@ -69,7 +69,11 @@ function GetBackIn({
   link: LiveLink<GettingBackIn>;
   onSignedIn: () => void;
 }) {
-  const { sign_in_name: name, authenticator_code_needed: codeNeeded } = about;
+  const {
+    sign_in_name: name,
+    authenticator_code_needed: codeNeeded,
+    code_optional: codeOptional,
+  } = about;
   /** What the server gave for the code from the phone. */
   const [proof, setProof] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -105,6 +109,7 @@ function GetBackIn({
     },
     deadLinkCode: DEAD,
     endsWithPassword: codeNeeded,
+    codeOptional,
     onSignedIn,
     onDeadLink,
   });
@@ -115,12 +120,17 @@ function GetBackIn({
       <FirstWayIn
         joining={joining}
         name={name}
-        steps={["Step 1 of 2", "Step 2 of 2"]}
+        steps={[
+          joining.endsWithPassword ? undefined : "Step 1 of 2",
+          "Step 2 of 2",
+        ]}
         welcome={{
           title,
           text: (
             <p className="access-text">
-              This link lets you choose a new password and add your phone again.
+              {codeOptional
+                ? "This link lets you choose a new password. An admin decided you don't need a code from your phone, so it has to be longer."
+                : "This link lets you choose a new password and add your phone again."}
             </p>
           ),
         }}
@@ -158,7 +168,6 @@ function GetBackIn({
       // The second is for a code that an admin removed just now.
       steps={["Step 2 of 2", "One more step"]}
       isReset
-      endsWithPassword
       end="Save and sign in"
       onBack={() => {
         setError(null);

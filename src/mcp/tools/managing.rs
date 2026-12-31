@@ -19,6 +19,7 @@ use super::super::protocol::JsonRpcFailure;
 use super::read::{management_result, management_vault_id, parse, vault_id_schema};
 use super::{read_only_tool_annotations, write_tool_annotations};
 use crate::app_state::AppState;
+use crate::arrival::Arrival;
 use crate::mcp::results;
 use crate::people::{
     Caller, Doer, Holder, KeyChange, KeyLevel, KeyVaults, Level, NewKey, OneTimeLink, Refused,
@@ -362,7 +363,8 @@ pub(super) async fn dispatch(
                     .collect(),
                 proof: None,
             };
-            let saved = settings::save(&state, &access, request).await;
+            // The settings about how requests arrive are none an agent changes.
+            let saved = settings::save(&state, &access, request, |_| Arrival::default()).await;
             management_result(saved.map_err(settings_refused).map(|saved| {
                 results::SettingsResult {
                     settings: settings::that_a_key_changes(saved.settings),

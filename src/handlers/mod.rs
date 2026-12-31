@@ -12,6 +12,7 @@ mod own_page;
 pub(crate) mod people;
 mod people_page;
 mod removed_vaults;
+mod security;
 mod settings;
 pub(crate) mod spa;
 mod transfer;
@@ -34,7 +35,7 @@ pub use groups::{
     take_out_of_group_handler,
 };
 pub use own_page::{
-    change_password_handler, end_other_sign_ins_handler, end_sign_in_handler,
+    change_password_handler, end_other_sign_ins_handler, end_sign_in_handler, give_up_code_handler,
     offer_authenticator_handler, own_page_handler, prove_handler, replace_authenticator_handler,
     settle_notices_handler,
 };
@@ -46,7 +47,7 @@ pub use people_page::{
     add_person_handler, cancel_reset_link_handler, check_invite_handler, check_reset_handler,
     finish_reset_handler, invite_again_handler, join_handler, list_people_handler,
     make_reset_link_handler, prove_for_reset_handler, remove_authenticator_handler,
-    remove_person_handler, rename_person_handler, set_admin_handler,
+    remove_person_handler, rename_person_handler, set_admin_handler, sign_out_person_handler,
 };
 // No asset re-export: the contained-resource seam the MCP `get_attachment`
 // tool used to consume from here moved to the read core in #188, so no MCP
@@ -55,6 +56,9 @@ pub use people_page::{
 pub use removed_vaults::{
     bring_vault_back_handler, delete_vault_files_handler, forget_removed_vault_handler,
     give_vault_handler, removed_vaults_handler,
+};
+pub use security::{
+    saw_security_handler, security_handler, security_news_handler, sign_everyone_out_handler,
 };
 pub use settings::{get_settings_handler, patch_settings_handler};
 #[cfg(test)]

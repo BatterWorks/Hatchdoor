@@ -1,0 +1,74 @@
+/* "Security" in Settings (design system, "Checklist of a server"): the
+   checklist, its mark, and the numbers of what was tried. */
+.security-checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.security-checks .settings-open-line > .security-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1px solid var(--rule-strong);
+  font: 700 0.9rem var(--font-mono);
+  color: var(--muted);
+}
+
+.security-checks .settings-open-line > .security-mark + span {
+  flex: 1;
+  min-width: 0;
+}
+
+.security-checks [data-state="fine"] > .security-mark {
+  border-color: var(--co-success);
+  color: var(--co-success);
+}
+
+.security-checks [data-state="look"] > .security-mark {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
+}
+
+/* Settings' console, two cells a row. */
+.security-numbers {
+  margin: 0.8rem 0 0;
+}
+
+.security-numbers dd {
+  margin: 0;
+}
+
+.security-numbers .settings-console-cell:nth-child(2n) {
+  border-right: 0;
+}
+
+.security-count {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+/* Something the admin has not seen yet. */
+.security-dot {
+  flex: none;
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  background: var(--hot);
+}
+
+.explorer-rail-settings,
+.icon-button.has-mark {
+  position: relative;
+}
+
+.explorer-rail-settings > .security-dot,
+.icon-button.has-mark > .security-dot {
+  position: absolute;
+  top: 0.15rem;
+  right: 0.15rem;
+}

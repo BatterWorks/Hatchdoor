@@ -11,6 +11,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, HeaderMap};
+use serde::Serialize;
 
 use crate::runtime_config::ConfigSnapshot;
 
@@ -27,7 +28,15 @@ pub struct ArrivalRules {
 impl ArrivalRules {
     /// The error names the setting and never repeats its value.
     pub fn from_snapshot(settings: &ConfigSnapshot) -> Result<Self, String> {
-        let proxy = settings.required(TRUSTED_PROXY)?.trim();
+        Self::of(
+            settings.required(TRUSTED_PROXY)?,
+            settings.required(HTTPS_ONLY)?,
+        )
+    }
+
+    /// The same from the two values as text.
+    pub fn of(proxy: &str, https_only: &str) -> Result<Self, String> {
+        let proxy = proxy.trim();
         let trusted_proxy = if proxy.is_empty() {
             None
         } else {
@@ -38,7 +47,7 @@ impl ArrivalRules {
                 )
             })?)
         };
-        let https_only = match settings.required(HTTPS_ONLY)?.trim() {
+        let https_only = match https_only.trim() {
             value if value.eq_ignore_ascii_case("true") => true,
             value if value.eq_ignore_ascii_case("false") => false,
             _ => return Err(format!("{HTTPS_ONLY} has to be true or false")),
@@ -142,9 +151,7 @@ impl Arrival {
     /// Of a request that carries its connection's address, as every served one
     /// does.
     pub fn of(rules: &ArrivalRules, extensions: &Extensions, headers: &HeaderMap) -> Self {
-        let connection = extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(address)| address.ip().to_canonical());
+        let connection = connection(extensions);
         let has_proxy_header = has_proxy_header(headers);
         let on_this_computer =
             !has_proxy_header && connection.is_some_and(|address| address.is_loopback());
@@ -196,6 +203,48 @@ impl Arrival {
     pub fn is_from_home(&self) -> bool {
         self.address.is_none_or(is_home)
     }
+}
+
+/// How one request got here, as the admin who sent it reads it on the page
+/// where the proxy is named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SeenArrival {
+    /// Where Hatchdoor sees it come from. `None` when the named proxy did not
+    /// say.
+    pub address: Option<IpAddr>,
+    pub at_home: bool,
+    pub https: bool,
+    /// The program in front of Hatchdoor that sent the request on, when a
+    /// header shows that there is one.
+    pub proxy: Option<IpAddr>,
+    /// Whether it is the one that was named.
+    pub proxy_is_named: bool,
+    /// What a proxy nobody named says the address is. Only to show: it decides
+    /// nothing.
+    pub claimed_address: Option<IpAddr>,
+}
+
+impl SeenArrival {
+    pub fn of(extensions: &Extensions, headers: &HeaderMap) -> Self {
+        let arrival = Arrival::read(extensions, headers);
+        let proxied = arrival.through_proxy || arrival.from_named_proxy;
+        Self {
+            address: arrival.address,
+            at_home: arrival.is_from_home(),
+            https: arrival.https,
+            proxy: connection(extensions).filter(|_| proxied),
+            proxy_is_named: arrival.from_named_proxy,
+            claimed_address: last_value(headers, "x-forwarded-for")
+                .and_then(forwarded_address)
+                .filter(|_| arrival.through_proxy),
+        }
+    }
+}
+
+fn connection(extensions: &Extensions) -> Option<IpAddr> {
+    extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(address)| address.ip().to_canonical())
 }
 
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Arrival {

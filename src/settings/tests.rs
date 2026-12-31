@@ -62,7 +62,14 @@ fn test_state() -> (AppState, VaultWorkWorker, tempfile::TempDir) {
 /// As the admin, who proved that it is them.
 async fn save(state: &AppState, request: PatchSettingsRequest) -> Response {
     let access = state.people.test_admin_proves();
-    patch_settings_handler(State(state.clone()), Extension(access), Ok(Json(request))).await
+    patch_settings_handler(
+        State(state.clone()),
+        Extension(access),
+        Default::default(),
+        Default::default(),
+        Ok(Json(request)),
+    )
+    .await
 }
 
 async fn settings_json(state: AppState) -> serde_json::Value {

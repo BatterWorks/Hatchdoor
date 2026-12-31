@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { MakeKey } from "../agent-keys";
+import { PlainHttpNote } from "../security";
 import { KeptNotice, SettingsLine, SettingsPart } from "../settings";
 import {
   joinNames,
@@ -188,6 +189,7 @@ export function PeopleAndGroups() {
             </>
           }
         >
+          {isAdmin && people.length > 1 ? <PlainHttpNote /> : null}
           {people.map((each) => (
             <PersonLine
               key={each.id}

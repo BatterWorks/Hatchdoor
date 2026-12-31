@@ -40,6 +40,9 @@ pub struct ListedPerson {
     /// For admins only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signs_in_with: Option<Vec<&'static str>>,
+    /// An admin excused them from a code. For admins only.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub code_optional: bool,
     /// Their agent keys, for admins only and never with a secret.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_keys: Option<Vec<ListedKey>>,
@@ -90,6 +93,7 @@ impl PeopleAccess {
             }),
             reset_link: is_admin.then(|| reset_link_of(person)).flatten(),
             signs_in_with: is_admin.then(|| person.signs_in_with()),
+            code_optional: is_admin && !records.rules.needs_code(person),
             agent_keys: is_admin.then(|| records.listed_keys_of(&person.id, now)),
         };
         Ok(PeopleList {
@@ -194,7 +198,8 @@ impl PeopleAccess {
     }
 
     /// Give someone the admin role or take it away, their own included.
-    /// Their admin keys end with it, and an unused reset link when they get it.
+    /// Their admin keys end with it, and an unused reset link when they get it,
+    /// and so do the sign-ins they made without a code.
     /// `proof` is as in [`Self::prove`]. No agent
     /// does this, so it takes a signed-in [`Actor`].
     pub async fn set_admin(
@@ -224,12 +229,23 @@ impl PeopleAccess {
             } else {
                 Action::AdminUnmade
             };
-            let mut entries = vec![act.entry(action, person)];
+            let mut entry = act.entry(action, person);
+            if admin {
+                // Nobody hears of what happened before they were one.
+                person.saw_security_at = Some(written_time(act.now));
+            }
+            let mut entries = Vec::new();
             // An agent may hold a link it made for them, and none may help an
             // admin back in.
             if admin && person.end_admins_link(act.now) {
                 entries.push(act.entry(Action::ResetLinkCancelled, person));
             }
+            if admin {
+                // An admin always gives the second step. Whoever got in without
+                // one adds an app at their next sign-in.
+                entry.signed_out = records.sign_out(&id, |each| !each.second_step);
+            }
+            entries.insert(0, entry);
             if !admin {
                 for key in records.end_admin_keys_of(&id) {
                     records.tell_of_key(act, NoticeOf::KeyCancelled, &key)?;

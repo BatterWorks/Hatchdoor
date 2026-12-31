@@ -1,0 +1,216 @@
+import { joinNames } from "../signing-in";
+import {
+  HTTPS_ONLY,
+  isOn,
+  SECOND_STEP,
+  SIGN_IN_DAYS,
+  TRUSTED_PROXY,
+  valueOf,
+  type SecurityEvent,
+  type SecurityReport,
+} from "./security";
+
+/** Below this many in 30 days, they are what people mistype. */
+const A_FEW = 100;
+
+export const counted = (count: number, one: string, more = `${one}s`) =>
+  `${count.toLocaleString("en-GB")} ${count === 1 ? one : more}`;
+
+export const tries = (count: number) => counted(count, "try", "tries");
+
+/** "4 days", for how long a sign-in lasts. */
+export const inDays = (days: string) => counted(Number(days), "day");
+
+/** What happened, as one sentence. */
+export function eventWords({
+  what,
+  by,
+  person,
+  key,
+  tries: count,
+}: SecurityEvent): string {
+  const who = by ?? "Someone";
+  switch (what) {
+    case "guessing":
+      return `Someone is guessing at ${person}: ${tries(count ?? 0)}.`;
+    case "admin_made":
+      return `${who} made ${person} an admin.`;
+    case "admin_key_made":
+      return person && person !== by
+        ? `${who} made an admin key for ${person}, ${key}.`
+        : `${who} made an admin key, ${key}.`;
+    case "second_step_lifted":
+      return by
+        ? `${by} let people who aren't admins choose about the code.`
+        : "The server's setup file now lets people who aren't admins choose about the code.";
+    case "way_in_reset":
+      return by
+        ? `${by} chose a new password with a reset link.`
+        : `Someone reset the sign-in of ${person} with the command on the server.`;
+    case "code_removed":
+      return `${who} removed the code of ${person}.`;
+  }
+}
+
+export type Part = "lately" | "codes" | "reach";
+
+/** One line of the checklist. */
+export type Check = {
+  state: "fine" | "look" | "choice";
+  title: string;
+  summary: string;
+  /** The part it opens, or the page of the agent switches. */
+  opens: Part | "agents";
+};
+
+/** The people somebody guesses at now, the most tried first. */
+export const guessedLately = ({
+  wrong_tries: { names },
+  guessing_from,
+}: SecurityReport) =>
+  names
+    .filter(({ lately }) => lately >= guessing_from)
+    .sort((a, b) => b.lately - a.lately);
+
+function guessing(report: SecurityReport): Check {
+  const { wrong_tries: all, guessing_from } = report;
+  const at = guessedLately(report);
+  const opens = "lately";
+  if (at.length > 0 || all.nobody_lately >= guessing_from) {
+    const count = at.reduce((sum, { lately }) => sum + lately, 0);
+    return {
+      state: "look",
+      title: "Someone is guessing passwords",
+      summary:
+        at.length > 0
+          ? `${tries(count)} on ${joinNames(at.map((name) => name.sign_in_name))} since yesterday.`
+          : `${tries(all.nobody_lately)} on names nobody here has, since yesterday.`,
+      opens,
+    };
+  }
+  const count = all.passwords + all.codes;
+  return {
+    state: "fine",
+    title: "Nobody is guessing passwords",
+    summary:
+      count === 0
+        ? "No wrong tries in 30 days."
+        : count < A_FEW
+          ? `${counted(count, "wrong try", "wrong tries")} in 30 days, the kind people make by mistake.`
+          : `${counted(count, "wrong try", "wrong tries")} in 30 days. No name had many since yesterday.`,
+    opens,
+  };
+}
+
+function codeRule(report: SecurityReport): Check {
+  const without = report.without_a_code;
+  return valueOf(report, SECOND_STEP) === "admins"
+    ? {
+        state: "choice",
+        title: "People who aren't admins choose about the code",
+        summary:
+          without.length > 0
+            ? `${joinNames(without)} ${without.length === 1 ? "has" : "have"} none.`
+            : "Everyone still has one.",
+        opens: "codes",
+      }
+    : {
+        state: "fine",
+        title: "Everyone needs a code from their phone",
+        summary: "A guessed password alone lets nobody in.",
+        opens: "codes",
+      };
+}
+
+function connections(report: SecurityReport): Check {
+  const { proxy, proxy_is_named, address, https } = report.arrival;
+  const opens = "reach";
+  if (proxy && !proxy_is_named) {
+    return {
+      state: "look",
+      title: valueOf(report, TRUSTED_PROXY)
+        ? "The wrong proxy is named"
+        : "A proxy in front isn't named",
+      summary:
+        "Hatchdoor can't see where visitors come from, or whether they use HTTPS.",
+      opens,
+    };
+  }
+  if (proxy && !address) {
+    return {
+      state: "look",
+      title: "Your proxy doesn't say where visitors come from",
+      summary: "So Hatchdoor can't tell your home from the outside.",
+      opens,
+    };
+  }
+  return https
+    ? {
+        state: "fine",
+        title: "Connections are encrypted",
+        summary: isOn(report, HTTPS_ONLY)
+          ? "Everywhere, at home too."
+          : "From outside always. At home the plain address works too.",
+        opens,
+      }
+    : {
+        state: "look",
+        title: "Connections aren't encrypted",
+        summary:
+          "On your home network someone could read a password on the way. From outside, Hatchdoor refuses it.",
+        opens,
+      };
+}
+
+function agents(report: SecurityReport): Check {
+  const { agent_keys: keys } = report;
+  return {
+    state: "choice",
+    title: !isOn(report, "HATCHDOOR_MCP_ENABLED")
+      ? "Agents can't connect"
+      : isOn(report, "HATCHDOOR_MCP_WRITE_ENABLED")
+        ? "Agents may change notes"
+        : "Agents may only read",
+    summary:
+      keys === 0
+        ? "No keys on this server yet."
+        : `${counted(keys, "key")} on this server. No key does more than its person can.`,
+    opens: "agents",
+  };
+}
+
+/** Everything the page checks, what needs a look first. */
+export function checklist(
+  report: SecurityReport,
+  onDay: (moment: string) => string,
+): Check[] {
+  const shown = guessedLately(report).map((name) => name.sign_in_name);
+  const news = report.events
+    .filter(
+      ({ is_new, what, person }) =>
+        is_new &&
+        // The line about guessing says it already.
+        !(what === "guessing" && shown.includes(person ?? "")),
+    )
+    .map((event) => ({
+      state: "look" as const,
+      title: eventWords(event),
+      summary: `New since you last looked · ${onDay(event.at)}`,
+      opens: "lately" as const,
+    }));
+  const checks: Check[] = [
+    guessing(report),
+    ...news,
+    codeRule(report),
+    {
+      state: "fine",
+      title: `A sign-in ends after ${inDays(valueOf(report, SIGN_IN_DAYS))} at most`,
+      summary: "So a forgotten device doesn't stay open for good.",
+      opens: "codes",
+    },
+    connections(report),
+    agents(report),
+  ];
+  const isLook = ({ state }: Check) => state === "look";
+  return [...checks.filter(isLook), ...checks.filter((each) => !isLook(each))];
+}

@@ -461,6 +461,107 @@ describe("how you sign in", () => {
   });
 });
 
+describe("someone an admin excused from a code", () => {
+  it("stops using theirs with a password of 15 characters", async () => {
+    const server = fakeOwnPage({ code_needed: false });
+    show("?page=you&open=sign-in");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop using it" }),
+    );
+    type("New password", "fourteen chars");
+    press("Stop using it");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Use at least 15 characters.",
+    );
+    expect(server.sent).toEqual([]);
+
+    type("New password", "fifteen chars!!");
+    type(CODE, RIGHT_CODE);
+    press("Stop using it");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Hatchdoor no longer asks you for a code. Your new password is saved.",
+    );
+    expect(server.sent).toEqual([
+      [
+        "authenticator/remove",
+        {
+          new_password: "fifteen chars!!",
+          sign_out_others: true,
+          proof: RIGHT_CODE,
+        },
+      ],
+    ]);
+    expect(
+      screen.getByText(
+        "An admin decided you don't need one. With a code, a password of 8 characters is enough.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("gives their password as the proof, and can start using a code", async () => {
+    const server = fakeOwnPage({ code_needed: false, authenticator: null });
+    show("?page=you&open=sign-in");
+    fireEvent.click(await screen.findByRole("button", { name: "Set one up" }));
+    expect(screen.queryByLabelText(CODE)).toBeNull();
+    const dialog = within(screen.getByRole("dialog"));
+    fireEvent.change(dialog.getByLabelText("Your password"), {
+      target: { value: RIGHT_PASSWORD },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Go on" }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "Set up a code from your phone",
+      }),
+    ).toBeVisible();
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: /Six digits/ }),
+      {
+        target: { value: RIGHT_CODE },
+      },
+    );
+    press("Start using codes");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Hatchdoor asks for a code from now on.",
+    );
+    expect(server.sent[0]).toEqual(["proof", { proof: RIGHT_PASSWORD }]);
+  });
+
+  it("chooses a password of 15 characters while it stands alone", async () => {
+    fakeOwnPage({ code_needed: false, authenticator: null });
+    show("?page=you&open=password");
+    expect(await screen.findByLabelText("Current password")).toBeVisible();
+    type("Current password", RIGHT_PASSWORD);
+    type("New password", "fourteen chars");
+    press("Change password");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Use at least 15 characters.",
+    );
+  });
+
+  it("asks the password once where it is the proof as well", async () => {
+    fakeOwnPage({ code_needed: false, authenticator: null });
+    show("?page=you&open=password");
+    await screen.findByLabelText("Current password");
+    expect(screen.queryByLabelText("Your password")).toBeNull();
+    type("Current password", "not this one");
+    type("New password", "fifteen chars!!");
+    press("Change password");
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.getByLabelText("Current password")).toHaveFocus();
+    expect(screen.queryByLabelText("Your password")).toBeNull();
+    type("Current password", RIGHT_PASSWORD);
+    press("Change password");
+    expect(await screen.findByText(/Your password is changed\./)).toBeVisible();
+  });
+});
+
+it("offers nobody who needs a code to stop using it", async () => {
+  fakeOwnPage();
+  show("?page=you&open=no-code");
+  expect(await screen.findByText(/Set up on 3 November/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Stop using it" })).toBeNull();
+});
+
 it("knows who signed in last, in this tab or another", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch");
   const signedIn = (name: string) =>

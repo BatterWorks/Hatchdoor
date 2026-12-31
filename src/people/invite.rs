@@ -50,6 +50,9 @@ pub(super) fn fresh(admin: &PersonRef, now: SystemTime) -> Result<(Invite, OneTi
 pub struct Invited {
     pub sign_in_name: String,
     pub invited_by: String,
+    /// An admin excused them from a code. They may choose a longer password
+    /// instead.
+    pub code_optional: bool,
 }
 
 /// What someone sends to join.
@@ -60,7 +63,15 @@ pub struct Joining {
     pub password: String,
     pub authenticator_code: Option<String>,
     pub authenticator_key: Option<String>,
+    /// Someone who may do without a code wants one all the same.
+    pub with_a_code: bool,
     pub keep: bool,
+}
+
+impl Joining {
+    pub(super) fn wants_a_code(&self) -> bool {
+        self.with_a_code || self.authenticator_key.is_some()
+    }
 }
 
 impl PeopleAccess {
@@ -77,6 +88,7 @@ impl PeopleAccess {
         let maker = person.invite.as_ref().map(|invite| &invite.made_by);
         Ok(Invited {
             sign_in_name: person.sign_in_name.clone(),
+            code_optional: records.may_do_without_code(person),
             invited_by: records
                 .people
                 .iter()
@@ -108,10 +120,12 @@ impl PeopleAccess {
         caller: &Caller,
     ) -> Result<NewSignIn, Refused> {
         let now = self.inner.clock.now();
-        let person = {
+        let (person, with_a_code) = {
             let on_file = self.on_file();
             let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
-            records.invited_with(code, now)?.clone()
+            let person = records.invited_with(code, now)?.clone();
+            let goes_without = records.may_do_without_code(&person) && !given.wants_a_code();
+            (person, !goes_without)
         };
         if given
             .sign_in_name
@@ -126,18 +140,23 @@ impl PeopleAccess {
             authenticator_key: given.authenticator_key,
             keep: given.keep,
         };
-        let (way_in, authenticator) = self.first_way_in(&chosen)?;
+        let (way_in, authenticator) = self.first_way_in(&chosen, with_a_code)?;
         self.sign_in_person(&person, chosen.keep, caller, |records, act| {
             // Asked again now that nobody else can change the answer: the
             // link can have been used, replaced or taken away meanwhile.
-            let id = records.invited_with(code, now)?.id.clone();
+            let here = records.invited_with(code, now)?;
+            if authenticator.is_none() && !records.may_do_without_code(here) {
+                let offered = NewAuthenticator::for_person(&here.sign_in_name)?;
+                return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
+            }
+            let id = here.id.clone();
             let here = records.person_mut(&id).ok_or(Refused::DeadInvite)?;
             if here.sign_in_name != person.sign_in_name {
                 return Err(Refused::Renamed(here.sign_in_name.clone()));
             }
             here.invite = None;
             here.ways_in = vec![way_in];
-            here.use_authenticator(Some(authenticator));
+            here.use_authenticator(authenticator);
             Ok(act.only(Action::InviteUsed))
         })
     }

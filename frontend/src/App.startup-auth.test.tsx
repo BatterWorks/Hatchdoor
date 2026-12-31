@@ -1070,6 +1070,83 @@ describe("an invite link (#1037)", () => {
     ]);
   });
 
+  it("lets somebody excused from a code join with a longer password, or choose one after all", async () => {
+    const { sent } = serve({
+      "POST /api/v1/invite/check": () =>
+        json({
+          sign_in_name: "lotte",
+          invited_by: "nora",
+          code_optional: true,
+        }),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/invite": inTurn(PHONE_NEEDED, SIGNED_IN),
+    });
+    openInvite();
+    expect(await screen.findByRole("heading", WELCOME)).toBeVisible();
+    expect(screen.queryByText("Step 1 of 2")).toBeNull();
+    type("Password", "fourteen chars");
+    press("Start using Hatchdoor");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Use at least 15 characters.",
+    );
+    expect(sent).toHaveLength(1);
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: /Use a code from my phone/ }),
+    );
+    expect(screen.getByText("Step 1 of 2")).toBeVisible();
+    press("Next");
+    expect(await screen.findByText("Step 2 of 2")).toBeVisible();
+    expect(sent.at(-1)?.body).toMatchObject({
+      password: "fourteen chars",
+      with_a_code: true,
+    });
+  });
+
+  it("asks for a code when they are excused after the page opened", async () => {
+    const { sent } = serve({
+      "POST /api/v1/invite/check": () =>
+        json({
+          sign_in_name: "lotte",
+          invited_by: "nora",
+          code_optional: false,
+        }),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/invite": PHONE_NEEDED,
+    });
+    openInvite();
+    await screen.findByRole("heading", WELCOME);
+    type("Password", "fifteen chars!!");
+    press("Next");
+    expect(await screen.findByText("Step 2 of 2")).toBeVisible();
+    expect(sent.at(-1)?.body).toMatchObject({ with_a_code: true });
+  });
+
+  it("ends with the password for somebody excused from a code", async () => {
+    const { sent } = serve({
+      "POST /api/v1/invite/check": () =>
+        json({
+          sign_in_name: "lotte",
+          invited_by: "nora",
+          code_optional: true,
+        }),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/invite": SIGNED_IN,
+    });
+    openInvite();
+    await screen.findByRole("heading", WELCOME);
+    type("Password", "fifteen chars!!");
+    press("Start using Hatchdoor");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(sent.at(-1)?.body).toEqual({
+      code: "the-code",
+      sign_in_name: "lotte",
+      password: "fifteen chars!!",
+      keep_signed_in: false,
+      with_a_code: false,
+    });
+  });
+
   it("says so when an admin renames them while the page is open", async () => {
     let name = "lotte";
     const { sent } = serve({

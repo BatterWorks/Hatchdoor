@@ -74,6 +74,9 @@ pub enum Action {
     /// Someone who had no authenticator app on file added one.
     AuthenticatorAdded,
     AuthenticatorReplaced,
+    /// Someone an admin excused from a code took their own app off file, and
+    /// chose a longer password with it.
+    CodeGivenUp,
     PasswordChanged,
     /// Someone ended sign-ins of their own on other devices.
     SignInsEnded,
@@ -101,6 +104,9 @@ pub enum Action {
     ResetLinkUsed,
     /// An admin took the authenticator app of someone else off file.
     AuthenticatorRemoved,
+    /// Every sign-in of someone else ended, or the ones that were older than a
+    /// sign-in may be from then on.
+    PersonSignedOut,
     VaultAdded,
     VaultRenamed,
     /// Its source, Git settings, exclusions, archive folder or commit identity.
@@ -135,6 +141,8 @@ pub enum Action {
     /// It had ended by itself, and went off the list.
     KeyCleared,
     InstanceSettingsChanged,
+    /// People who are no admin may do without a code from then on.
+    SecondStepLifted,
 }
 
 /// Who did something: a person, one of their agents, or whoever ran a command
@@ -278,6 +286,7 @@ pub fn log(entry: &Entry) {
         Action::SignedIn => "signed in",
         Action::AuthenticatorAdded => "added an authenticator app",
         Action::AuthenticatorReplaced => "moved to another authenticator app",
+        Action::CodeGivenUp => "stopped using an authenticator app",
         Action::PasswordChanged => "changed the password",
         Action::SignInsEnded => "signed out other devices",
         Action::PersonAdded => "added a person",
@@ -296,6 +305,7 @@ pub fn log(entry: &Entry) {
         Action::ResetLinkCancelled => "cancelled a reset link",
         Action::ResetLinkUsed => "chose a new password with a reset link",
         Action::AuthenticatorRemoved => "removed the authenticator app of a person",
+        Action::PersonSignedOut => "signed a person out",
         Action::VaultAdded => "added a Vault",
         Action::VaultRenamed => "renamed a Vault",
         Action::VaultSettingsChanged => "changed the settings of a Vault",
@@ -316,6 +326,7 @@ pub fn log(entry: &Entry) {
         Action::KeyCancelled => "cancelled an agent key",
         Action::KeyCleared => "took an ended agent key off the list",
         Action::InstanceSettingsChanged => "changed the settings of this Hatchdoor",
+        Action::SecondStepLifted => "let people who are no admin do without a code",
     };
     tracing::info!(
         person = %entry.actor.name(),

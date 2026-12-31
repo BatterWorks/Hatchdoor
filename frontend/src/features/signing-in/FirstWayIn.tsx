@@ -8,7 +8,7 @@ import {
   SubmitButton,
 } from "./AccessBox";
 import { AddAuthenticator } from "./AddAuthenticator";
-import { passwordHint } from "./passwordRules";
+import { passwordHint, WITH_A_CODE } from "./passwordRules";
 import type { JoiningSteps } from "./useFirstWayIn";
 
 /** The two pages on which someone who comes in by a one-time link chooses a
@@ -19,7 +19,6 @@ export function FirstWayIn({
   steps: [passwordStep, phoneStep],
   welcome,
   isReset = false,
-  endsWithPassword = false,
   end,
   onBack,
 }: {
@@ -27,20 +26,18 @@ export function FirstWayIn({
   /** Their sign-in name. */
   name: string;
   /** "Step 2 of 3" on each of them. */
-  steps: [string, string];
+  steps: [string | undefined, string];
   /** What the first says before it asks anything, when nothing came before
    * it. */
   welcome?: { title: string; text: ReactNode };
   /** Whether the password takes the place of one they had. */
   isReset?: boolean;
-  /** Whether nothing comes after it. */
-  endsWithPassword?: boolean;
   /** What the last button says. */
   end: string;
   /** To what came before the password. */
   onBack?: () => void;
 }) {
-  const { busy, error, slowed } = joining;
+  const { busy, error, slowed, endsWithPassword } = joining;
   const ask = isReset ? "Choose a new password" : "Choose a password";
   // Not while an answer is on its way, which says itself where to go.
   const back = (go: () => void) => ({
@@ -103,8 +100,21 @@ export function FirstWayIn({
           inputRef={joining.passwordField}
           fresh
           autoFocus
-          hint={passwordHint(joining.password)}
+          hint={passwordHint(joining.password, joining.least)}
         />
+        {joining.codeOptional ? (
+          <label className="access-tick">
+            <input
+              type="checkbox"
+              checked={joining.withCode}
+              onChange={(event) => joining.setWithCode(event.target.checked)}
+            />
+            <span>
+              Use a code from my phone as well
+              <small>Then {WITH_A_CODE} characters is enough.</small>
+            </span>
+          </label>
+        ) : null}
         {isReset ? (
           <p className="access-hint">Your other devices get signed out.</p>
         ) : null}

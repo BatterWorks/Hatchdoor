@@ -520,6 +520,9 @@ const THE_WALK: &[&str] = &[
     "Ann: signed_in",
     "the server: reset_link_used, person Ann",
     "Ann: authenticator_replaced",
+    "Robin: second_step_lifted, setting HATCHDOOR_SECOND_STEP",
+    "Ann: code_given_up",
+    "Robin: person_signed_out, person Ann",
     "Robin: vault_sharing_stopped, person Ann, vault Work",
     "Robin: person_removed, person Ann",
     "Robin: vault_sharing_stopped, person Ann, vault Family",
@@ -734,6 +737,15 @@ async fn every_action_is_one_entry_and_one_log_line_and_none_is_ever_lost() {
         "authenticator_code": code_shown(FIRST_KEY, here.instance.now()),
     });
     ok(came_to(&mut tablet, "POST", "/api/v1/reset", Some(chosen)).await);
+    here.set(crate::people::SECOND_STEP, "admins").await;
+    let alone = json!({
+        "new_password": "nine very old kettles",
+        "proof": code_shown(FIRST_KEY, here.instance.now()),
+    });
+    let giving_up = "/api/v1/me/authenticator/remove";
+    ok(came_to(&mut tablet, "POST", giving_up, Some(alone)).await);
+    let uri = format!("/api/v1/people/{anns}/sign-ins/end");
+    ok(came_to(&mut here.admin, "POST", &uri, Some(json!({}))).await);
 
     // Whoever and whatever these name goes, and every line stays as it was.
     let record = state_file(&here.data, "activity.jsonl");

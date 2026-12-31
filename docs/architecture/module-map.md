@@ -1050,23 +1050,27 @@ checks.
 
 **Public contract:** `listed`, every setting as the web app shows it; `save`, which checks,
 stores and applies a `PatchSettingsRequest` for a `VaultAccess` and answers
-`SettingsResponse` or a `SettingsRefusal`; `for_a_key`, the settings an admin key may
+`SettingsResponse` or a `SettingsRefusal`, with how the request would arrive under the
+settings it asks for; `for_the_security_page`, the settings that page shows; `for_a_key`, the settings an admin key may
 change, as `SettingResponse`; `MAX_IN_MEMORY_UPLOAD_BYTES`.
 
 **Status:** Moved out of `src/handlers/settings.rs` by #1043, when MCP became a second door
 (ADR-19). The wire shape did not change, and the HTTP adapters section describes it.
 
-**Consumers:** `src/handlers/settings.rs` and `src/mcp/tools/managing.rs` (`get_settings`,
-`change_settings`).
+**Consumers:** `src/handlers/settings.rs`, `src/handlers/security.rs` and
+`src/mcp/tools/managing.rs` (`get_settings`, `change_settings`).
 
 **Consumed dependencies:** Live configuration, `AppState`, `VaultAccess` and `PeopleAccess`
-(`prove_admin`, `settings_changed`), Usage report, Update check and Model setup's report.
+(`prove_admin`, `settings_changed`), `arrival::Arrival` and `door::lets_in` (whether a change
+would refuse the request that asks for it), Usage report, Update check and Model setup's report.
 
 **Coordination paths:** `src/lib.rs` (module export), `src/runtime_config.rs` (the schema).
 
 **Invariants:** an agent changes only what `A_KEY_CHANGES` names, so a new setting is out of
 its reach until it is added there, and one it may not change stops the whole save. The two
-agent switches ask a person for the proof. The activity record gets the names of what
+agent switches, the second-step rule, the trusted proxy and "HTTPS only" ask a person for the proof.
+A proxy or "HTTPS only" that would refuse the very request that saves it is not saved, and
+"HTTPS only" is turned on over HTTPS alone (#1046). The activity record gets the names of what
 changed and never a value.
 
 **Validation:** `cargo test settings`, followed by the full backend checks.
@@ -1472,7 +1476,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1498,6 +1502,8 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/own_page.rs`
 - `src/people/password_rules.rs`
 - `src/people/refusals.rs`
+- `src/people/rules.rs`
+- `src/people/security.rs`
 - `src/people/server_settings.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
@@ -1511,6 +1517,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/other_peoples_vaults.rs`
 - `src/people/tests/own_page.rs`
 - `src/people/tests/own_vaults.rs`
+- `src/people/tests/security.rs`
 - `src/people/tests/wrong_guesses.rs`
 - `src/people/tests/vault_access.rs`
 - `src/people/tests/who_did_what.rs`
@@ -1520,7 +1527,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
 `sign_out`, and for a person's own page `own_page`, `prove`, `change_password`,
-`offer_authenticator`, `replace_authenticator`,
+`offer_authenticator`, `replace_authenticator`, `give_up_code`,
 `end_sign_in`, `end_other_sign_ins`, `settle_notices`, for the people of the
 instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
 `remove_person`, `make_reset_link`, `cancel_reset_link`, `remove_authenticator`,
@@ -1532,7 +1539,8 @@ for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `vault_files_deleted`, `vault_forgotten`, for groups `add_group`,
 `rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`, and for home
 folders `home_folders`, `home_of`, `prove_admin` and `admin_in_person`, for the record `vault_changed` (with its
-`VaultChange`), `settings_changed`, `record_changes_in_the_environment` and `activity` (with its `Circle`), and for agent keys `agent_behind`,
+`VaultChange`), `settings_changed`, for the Security page `security`, `has_security_news`,
+`saw_security`, `sign_out_person`, `sign_everyone_out`, `longest_sign_in` and `give_a_new_code`, `record_changes_in_the_environment` and `activity` (with its `Circle`), and for agent keys `agent_behind`,
 `agent_with`, `make_key`, `change_key` and `cancel_key`), `Doer`, `Told` (`Refused::told`), `Agent`, `KeyLevel`, `NewKey`, `KeyChange`, `KeyVaults`,
 `MadeKey`, `ListedKey`, `NoticedKey`, `Holder` (the person
 or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
@@ -1541,12 +1549,13 @@ or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
 `Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
 `PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
 `NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
-`Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` and `print_reset_link` for the
+`Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `SecurityReport`, `PasswordAlone`, the rules for signing in (`SignInRules`, `SECOND_STEP`,
+`SECOND_STEP_CHOICES`, `SIGN_IN_DAYS`, `LONGEST_SIGN_IN_DAYS` and `days`), and `print_fresh_setup_link` and `print_reset_link` for the
 commands on the server. On disk, in the state folder: `people.json`, `sign-ins.json`,
 `vault-access.json` and `agent-keys.json` (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
 line, only ever added to), `reset-links.json` (written by the command alone),
-`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and two sections of `instance.json`: `people`, which says the people files
-were written once, and `environment_settings`, the live settings the last start knew, each with a
+`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and three sections of `instance.json`: `people`, which says the people files
+were written once, `sign_in_rules`, the rules for signing in as the last start or save left them (#1046), and `environment_settings`, the live settings the last start knew, each with a
 fingerprint of the value the environment gave it (#1044).
 
 `actor` is the one place that turns a presented credential into an `Actor`,
@@ -1710,20 +1719,33 @@ leaves harmless: sign-ins that end first, the people next, new sign-ins last.
 A setup link works once and for 24 hours, and only while nobody is on file. The
 server writes `setup-link.txt` and the command `setup-link-fresh.txt`, so the
 two programs never write one file; the command's link is the one that counts for
-as long as it works. A sign-in ends 30 days after it was made, and after a day
+as long as it works. A sign-in ends 30 days after it was made, or fewer where an admin says so, and after a day
 without use when the person did not ask to stay signed in. Its last use is
 saved at most every ten minutes.
+
+The rules for signing in (#1046, `rules.rs`) are the live settings `SECOND_STEP` and
+`SIGN_IN_DAYS`, read at the moment of the question. `SignInRules` is the one place that says
+who needs a code and how long a sign-in lasts. `follow_settings` ends the sign-ins that a
+shorter length leaves too old, after a save and at a start. A person is let off when the rule
+says so, they are no admin, they have no app on file, and the password they just typed has 15
+characters or more, since only its fingerprint is kept.
+
+The Security page (#1046, `security.rs`) is an admin's. Its events come from the entries
+of the activity record that are about who can get in, kept in memory, and from the days in
+the counts of wrong guesses on which one name had `guessing_from` or more. A name that is
+nobody's is only ever a number. `Person::saw_security_at` is until when an admin has seen
+them. No answer gives the devices of somebody else.
 
 **Consumers:** runtime composition (`AppState::people`, `--setup-link`, `--reset-link`), the Vault
 read, search, mutation and management cores (`VaultAccess`), Web
 authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
-`src/handlers/people_page.rs`, `src/handlers/groups.rs`, `src/handlers/agent_keys.rs`,
+`src/handlers/people_page.rs`, `src/handlers/security.rs`, `src/handlers/groups.rs`, `src/handlers/agent_keys.rs`,
 `src/handlers/transfer.rs`, `src/settings.rs` and `src/mcp/` (`Agent`, its `VaultAccess`, and in
 `mcp/tools/managing.rs` the changes to people, groups and keys).
 
 **Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`,
-`environment_settings` and `wrong_guesses` sections), `arrival` (`is_home`, `network_of`), `runtime_config::ConfigSnapshot` (which settings the
-environment pins), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
+`environment_settings`, `sign_in_rules` and `wrong_guesses` sections), `arrival` (`is_home`, `network_of`), `runtime_config` (`ConfigSnapshot`, which settings the environment pins and the rules for
+signing in, and `RuntimeConfig`, read again in the step that follows a save), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
 `instance_state::clean_line` for the device, `argon2`, `blake3`, `ring` (HMAC-SHA1), `qrcodegen`, `getrandom`,
 `unicode-normalization` and `chrono`.
@@ -4625,6 +4647,7 @@ vault_runtime`.
 - `src/handlers/people.rs`
 - `src/handlers/people_page.rs`
 - `src/handlers/removed_vaults.rs`
+- `src/handlers/security.rs`
 - `src/handlers/settings.rs`
 - `src/handlers/spa.rs`
 - `src/handlers/transfer.rs`
@@ -4662,8 +4685,11 @@ changes under it behind `require_sign_in`, and the open routes `POST
 `sign_in_name_taken`, `sign_in_name_used`, `sign_in_name_changed`,
 `invite_link_dead`, `reset_link_dead` and `reset_proof_needed`. `groups.rs` (#1040) serves
 the changes under `/api/v1/groups`, with the codes `group_not_found` and
-`group_name_taken` beside those; `/api/v1/people` lists the groups. The HTTP API
-reference in the manual lists every route. `server.rs` leaves all four out in demo mode. The one non-handler seam this module used to export
+`group_name_taken` beside those; `/api/v1/people` lists the groups. `security.rs` (#1046)
+serves `/api/v1/security` and what is under it to admins alone, with how the request itself
+arrived (`arrival`) and the rows of the settings the page changes; those are saved at
+`/api/settings`. The HTTP API
+reference in the manual lists every route. `server.rs` leaves all five out in demo mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
 now belong to the read core (`src/vault_read/assets.rs`), which applies
@@ -4738,7 +4764,8 @@ and `external_search_model` (#829, `ModelSetup::external_report`) only when
 one is set. A save reconciles `AppState::usage_report`
 before it answers, so the response to the save that turns the report on
 already carries the new install ID. A save that changes either agent switch
-(`HATCHDOOR_MCP_ENABLED`, `HATCHDOOR_MCP_WRITE_ENABLED`) asks People and access for the
+(`HATCHDOOR_MCP_ENABLED`, `HATCHDOOR_MCP_WRITE_ENABLED`), the second-step rule, the trusted
+proxy or "HTTPS only" (#1046) asks People and access for the
 admin's proof first (`proof` in the body, ADR-59 decision 7) and saves nothing without
 it. The ordinary settings document never exposes secret
 values. A save whose consequence needs consent (a reindex, initializing local
@@ -6088,12 +6115,13 @@ among them; `SinceLastVisit`, the dialog at the next
 visit, which shows What's new, its child, only once there is nothing to ask.
 `ownPage.ts` is the one client of `/api/v1/me` and holds the one copy both of
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
-the proof, for every later change that needs one. `useFirstWayIn` with
+the proof, for every later change that needs one: the code, or the password of a person
+without one (#1046). `useFirstWayIn` with
 `FirstWayIn` is the choice of a password and an authenticator app, for the setup,
 an invite and a reset link. `useSlowed` is the wait after too many wrong tries, for every
 form that sends a secret: `useProof` carries it as `slowed`, and a form with a button of its own
-gives that button `sendLabel` (#1045). For `features/people/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
-`joinNames`, `sendLabel`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
+gives that button `sendLabel` (#1045). For `features/people/`, `features/security/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
+`joinNames`, `sendLabel`, `ManualLink`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
 `NOT_REACHED`. `useAmAdmin` tells the app whether the reader is an admin, `null`
 until the server said so; `App.tsx` reads the session again when the Vault list
 disagrees (#1039). `signInApi.ts` is the one client of the sign-in routes and owns
@@ -6147,6 +6175,51 @@ page load names somebody else than the browser remembers (#1062).
 `App.proxy-sign-in.test.tsx`, for `lib/appPerson.ts` also `api.test.ts`,
 `writeDrafts.test.ts` and `NotePage.gone.test.tsx`, and full frontend checks.
 
+### Security page
+
+**Status:** Added by #1046.
+
+**Kind:** product capability/adapter.
+
+**Owned paths:**
+
+- `frontend/src/features/security/index.ts`
+- `frontend/src/features/security/security.ts`
+- `frontend/src/features/security/words.ts`
+- `frontend/src/features/security/SecurityPage.tsx`
+- `frontend/src/features/security/WhatWasTried.tsx`
+- `frontend/src/features/security/SigningInRules.tsx`
+- `frontend/src/features/security/HowPeopleReach.tsx`
+- `frontend/src/features/security/Control.tsx`
+- `frontend/src/features/security/SecurityDot.tsx`
+- `frontend/src/features/security/PlainHttpNote.tsx`
+- `frontend/src/features/security/security.css`
+
+**Public contract:** `SecurityPage`, the page `?page=security` in Settings for admins, with
+its parts at `&open=lately`, `codes`, `length`, `reach` and `proxy`; `useSecurityNews`, whether
+something happened that this admin has not seen, with `SecurityDot`, the mark, and `SECURITY`,
+the address the marked button opens; `PlainHttpNote`, the note on a shared server without
+HTTPS. `security.ts` is the one client of `/api/v1/security` and holds the one copy of its
+answer. `words.ts` decides what needs a look and in which order.
+
+**Consumers:** `features/settings/SettingsPage.tsx`, `features/people/PeopleAndGroups.tsx`,
+`app/ExplorerPane.tsx` and `app/AppTopbar.tsx`.
+
+**Consumed dependencies:** `api/api.ts`, Settings' `saveProved`, `SettingsPart`, `SettingsLine`,
+`KeptNotice` and form classes, Signing in's proof, own page and request helpers, People and
+groups' `loadPeople`, and the Help reader's links.
+
+**Invariants:** the page tells the server that it was seen only after it has shown what was
+new, and keeps that marked until the reader leaves. The mark is looked up for an admin only.
+A switch the server would refuse cannot be pressed; the server decides all the same. The
+screens follow sections 39, 40 and 47 of the design system.
+
+**Coordination paths:** `SettingsPage.tsx`, `App.css` (which imports the stylesheet),
+`src/handlers/security.rs`.
+
+**Validation:** `SecurityPage.test.tsx` (against `frontend/src/test/securityServer.ts`) and
+full frontend checks.
+
 ### People and groups
 
 **Status:** Added by #1037. #1038 added reset links and removing a code, #1039 the
@@ -6176,9 +6249,11 @@ the count in the index of Settings and for Vault access, with `ListedPerson` and
 `ListedGroup`, and `loadPeople`; for Agent keys UI `Chips`, `changePeople` and `timeLeft`. `people.ts` is the one client of `/api/v1/people` and
 `/api/v1/groups` and holds the one copy of the list, read again after every change.
 
-**Consumers:** `features/settings/SettingsPage.tsx`, `features/vault-access/` and Agent keys UI.
+**Consumers:** `features/settings/SettingsPage.tsx`, `features/vault-access/`, Security page
+(`loadPeople`) and Agent keys UI.
 
-**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/` and Vault access
+**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/`, Security page's
+`PlainHttpNote` and Vault access
 UI's words for the Vaults a removal leaves without an owner and its account of who loses
 what (`effectsOf`, `useHeldEffects`, `EffectList`), its reading of access lists (`levelOf`,
 `groupBehind`, `grantOf`, `withoutGrant`, `withoutMember`, `useKnownVaults`) and its words for
@@ -8001,8 +8076,8 @@ can be taken back, #1040), `BackLink` and `Back` (the way back from a page opene
 another), `createVault`,
 `folderSource`, `CopyLine` (one line to copy, in a dialog), `NoHomeFolders` (what an admin does about a server with no place for home
 folders, #1041), `useLayoutSettings` with its `SidebarSections` and
-`NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings` and
-`switchAgents`, the one definition of the `PATCH /api/settings` request that the Settings page and
+`NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings`,
+`saveProved` (settings that ask for the proof, #1046) and `switchAgents`, the one definition of the `PATCH /api/settings` request that the Settings page and
 the First-run checklist both send, the second for one of the two agent switches, with the
 proof; the What's new pop-up sends the first for
 its usage report switch (ADR-48). A save the server accepts dispatches
@@ -8023,7 +8098,9 @@ directly. The Settings page presents a two-level Vault-management index
 from `GET /api/v1/vaults`, including disabled Vaults only in Settings, and each
 selected Vault's condition, editable definition fields, identity facts, and
 revisioned pause/rebuild/disconnect controls through the existing Vault API.
-Its Usage report section (#477) shows the `usage_report` field of the settings
+Security (`?page=security`, number 02, with `&open=` for a page of it, #1046) is
+`features/security/`'s, and the index shows its square. The page's Usage report section
+(#477) shows the `usage_report` field of the settings
 response: the switch, the report text exactly as the server sent it, and,
 while the report is on, the install ID and when the last report was sent
 (#478).

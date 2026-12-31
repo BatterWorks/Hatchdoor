@@ -21,6 +21,7 @@ import {
   removePerson,
   renamePerson,
   setAdmin,
+  signOutPerson,
   type ListedGroup,
   type ListedPerson,
   type OneTimeLink,
@@ -29,7 +30,8 @@ import { useMembership } from "./useMembership";
 import { VaultsOfPerson } from "./VaultLines";
 import { shownName, timeLeft, waysIn } from "./words";
 
-type Question = "invite" | "rename" | "admin" | "reset" | "code" | "remove";
+type Question =
+  "invite" | "rename" | "admin" | "reset" | "code" | "signOut" | "remove";
 
 /** One person, with everything an admin does to them. */
 export function PersonPage({
@@ -174,7 +176,25 @@ export function PersonPage({
           >
             {hasCode(person)
               ? "If they lost their phone, remove it and they set up a new one."
-              : "None. They set one up the next time they sign in."}
+              : person.code_optional
+                ? "None. A password of at least 15 characters does for them, and they can set one up on their own page."
+                : "None. They set one up the next time they sign in."}
+          </SettingsLine>
+          <p className="settings-group-label">Where they are signed in</p>
+          <SettingsLine
+            title="Sign them out everywhere"
+            control={
+              <button
+                type="button"
+                className="settings-mini"
+                onClick={() => ask("signOut")}
+              >
+                Sign out everywhere
+              </button>
+            }
+          >
+            For a lost phone or laptop. Only {name} sees the list of their
+            devices.
           </SettingsLine>
         </>
       )}
@@ -241,6 +261,8 @@ export function PersonPage({
         <MakeResetLink person={person} onCancel={close} onLink={onLink} />
       ) : asking === "code" ? (
         <RemoveCode person={person} onClose={close} />
+      ) : asking === "signOut" ? (
+        <SignOut person={person} onClose={close} />
       ) : asking === "remove" ? (
         <Remove
           person={person}
@@ -379,7 +401,7 @@ function RemoveCode({
   onClose: () => void;
 }) {
   const { page } = useOwnPage();
-  const { sign_in_name: name } = person;
+  const { sign_in_name: name, code_optional: optional } = person;
   return (
     <ProvedDialog
       className="person-dialog"
@@ -387,17 +409,52 @@ function RemoveCode({
       action="Remove the code"
       page={page}
       run={(proof) => removeCode(person, proof)}
-      done={`${name} is signed out everywhere and sets up a new code at the next sign-in.`}
+      done={
+        optional
+          ? `${name} is signed out everywhere and has no code any more.`
+          : `${name} is signed out everywhere and sets up a new code at the next sign-in.`
+      }
       onDone={onClose}
       onCancel={onClose}
     >
       <p>
-        For a lost phone. They are signed out everywhere now, and set up a new
-        code the next time they sign in.
+        For a lost phone. They are signed out everywhere now
+        {optional
+          ? ". On this server they may do without a code, with a password of at least 15 characters. With a shorter one they set up a new code the next time they sign in."
+          : ", and set up a new code the next time they sign in."}
       </p>
       <p>
-        Until then their password alone lets someone in. Do this when they are
-        ready to sign in.
+        {optional
+          ? "From then on their password alone lets someone in."
+          : "Until then their password alone lets someone in. Do this when they are ready to sign in."}
+      </p>
+    </ProvedDialog>
+  );
+}
+
+function SignOut({
+  person,
+  onClose,
+}: {
+  person: ListedPerson;
+  onClose: () => void;
+}) {
+  const { page } = useOwnPage();
+  const { sign_in_name: name } = person;
+  return (
+    <ProvedDialog
+      className="person-dialog"
+      title={`Sign ${name} out everywhere?`}
+      action={`Sign ${name} out`}
+      page={page}
+      run={(proof) => signOutPerson(person, proof)}
+      done={`${name} is signed out everywhere.`}
+      onDone={onClose}
+      onCancel={onClose}
+    >
+      <p>
+        {name} has to sign in again on every device. Their agent keys keep
+        working: cancel those one by one if you need to.
       </p>
     </ProvedDialog>
   );
@@ -497,12 +554,17 @@ function ChangeAdmin({
     .filter((key) => key.level === "admin" && !key.ended)
     .map((key) => key.name);
   const [otherAdmins] = useState(othersNow);
+  const [hasNoCode] = useState(!hasCode(person));
   const words = !admin
     ? {
         title: `Make ${name} an admin?`,
         action: "Make admin",
         done: `${name} is an admin now.`,
-        what: `${name} will be able to open every Vault, add and remove people, and change every setting of this server. An admin can also take the role away from you.`,
+        what: `${name} will be able to open every Vault, add and remove people, and change every setting of this server. An admin can also take the role away from you.${
+          hasNoCode
+            ? ` An admin needs a code from their phone, and ${name} has none. They are signed out, and set one up when they sign in again.`
+            : ""
+        }`,
       }
     : you
       ? {

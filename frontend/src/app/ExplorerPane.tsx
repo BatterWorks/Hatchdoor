@@ -48,6 +48,7 @@ import {
   ALL_SIDEBAR_SECTIONS,
   type SidebarSections,
 } from "../features/settings";
+import { SECURITY, SecurityDot, useSecurityNews } from "../features/security";
 import type {
   ExplorerFolder,
   ModifiedNote,
@@ -476,6 +477,7 @@ function ExplorerRail({
   settingsEnabled?: boolean;
   onToggleHelp?: () => void;
 }) {
+  const hasNews = useSecurityNews();
   return (
     <div className="explorer-rail">
       <NavLink
@@ -503,11 +505,12 @@ function ExplorerRail({
           className={({ isActive }) =>
             `explorer-rail-item explorer-rail-settings${isActive ? " active" : ""}`
           }
-          to="/settings"
-          aria-label="Settings"
+          to={hasNews ? SECURITY : "/settings"}
+          aria-label={hasNews ? "Settings, something new" : "Settings"}
           title="Settings"
         >
           <SettingsIcon />
+          {hasNews ? <SecurityDot /> : null}
         </NavLink>
       ) : null}
       {onToggleHelp ? (

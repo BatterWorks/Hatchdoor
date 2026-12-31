@@ -128,6 +128,7 @@ fn is_done_to_oneself(action: Action) -> bool {
         | Action::SignedIn
         | Action::AuthenticatorAdded
         | Action::AuthenticatorReplaced
+        | Action::CodeGivenUp
         | Action::PasswordChanged
         | Action::SignInsEnded
         | Action::InviteUsed
@@ -151,6 +152,7 @@ fn is_done_to_oneself(action: Action) -> bool {
         | Action::ResetLinkMade
         | Action::ResetLinkCancelled
         | Action::AuthenticatorRemoved
+        | Action::PersonSignedOut
         | Action::VaultAdded
         | Action::VaultRenamed
         | Action::VaultSettingsChanged
@@ -165,6 +167,7 @@ fn is_done_to_oneself(action: Action) -> bool {
         | Action::VaultShared
         | Action::VaultAccessChanged
         | Action::VaultSharingStopped
-        | Action::InstanceSettingsChanged => false,
+        | Action::InstanceSettingsChanged
+        | Action::SecondStepLifted => false,
     }
 }

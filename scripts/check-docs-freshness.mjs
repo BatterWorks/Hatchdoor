@@ -241,7 +241,11 @@ const SURFACES = [
       "src/people/managing.rs",
       "src/handlers/groups.rs",
       "src/handlers/people_page.rs",
+      "src/people/rules.rs",
+      "src/people/security.rs",
+      "src/handlers/security.rs",
       "frontend/src/features/people/",
+      "frontend/src/features/security/",
     ],
     notes: [
       `${GUIDES}/How to add people and choose admins.md`,

@@ -49,8 +49,11 @@ pub fn live_settings_defaults() -> BTreeMap<String, String> {
             "http://127.0.0.1,http://localhost",
         ),
         ("HATCHDOOR_PUBLIC_URL", ""),
-        // ADR-58: how people reach this instance. No page and no tool sets
-        // them so far; `arrival.rs` reads them.
+        // ADR-58: who needs a code from their phone, how long a sign-in lasts
+        // (`people/rules.rs`), and how people reach this instance
+        // (`arrival.rs`). The Security page saves them, and no agent does.
+        (crate::people::SECOND_STEP, "everyone"),
+        (crate::people::SIGN_IN_DAYS, "30"),
         (crate::arrival::TRUSTED_PROXY, ""),
         (crate::arrival::HTTPS_ONLY, "false"),
         ("HATCHDOOR_GIT_SYNC_ENABLED", "false"),

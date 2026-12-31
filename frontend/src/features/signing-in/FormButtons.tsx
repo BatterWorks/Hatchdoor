@@ -8,6 +8,7 @@ export function FormButtons({
   busy,
   wait = 0,
   action,
+  isDanger = false,
   onCancel,
   children,
 }: {
@@ -15,6 +16,8 @@ export function FormButtons({
   /** Seconds until the form can be sent. */
   wait?: number;
   action: string;
+  /** Whether it takes something away. */
+  isDanger?: boolean;
   onCancel: () => void;
   /** Another thing to do from here, at the end. */
   children?: ReactNode;
@@ -23,7 +26,7 @@ export function FormButtons({
     <div className="settings-modal-actions">
       <button
         type="submit"
-        className="settings-btn settings-btn-hot"
+        className={`settings-btn settings-btn-${isDanger ? "danger" : "hot"}`}
         disabled={busy || wait > 0}
       >
         {sendLabel(wait, action)}

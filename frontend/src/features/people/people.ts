@@ -33,6 +33,8 @@ export type ListedPerson = {
   reset_link?: { ends_at: string; made_on_server: boolean };
   /** For an admin only. */
   signs_in_with?: ("password" | "authenticator")[];
+  /** An admin excused them from a code. For an admin only. */
+  code_optional?: boolean;
   /** For an admin only. */
   agent_keys?: AgentKey[];
 };
@@ -237,6 +239,10 @@ export const cancelResetLink = async (person: ListedPerson) =>
 /** Take the authenticator app they lost off file. */
 export const removeCode = async (person: ListedPerson, proof?: string) =>
   refusalOf(await change(at(person, "authenticator/remove"), { proof }));
+
+/** End every sign-in of theirs. */
+export const signOutPerson = async (person: ListedPerson, proof?: string) =>
+  refusalOf(await change(at(person, "sign-ins/end"), { proof }));
 
 export async function renamePerson(
   person: ListedPerson,

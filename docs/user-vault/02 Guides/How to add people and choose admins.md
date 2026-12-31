@@ -38,7 +38,7 @@ Open the person's page and use the switch next to **Admin**. An admin can add, r
 
 You can give up the role yourself the same way. You keep your own Vaults and everything shared with you. The only admin cannot, and cannot be removed either, because then nobody could manage the server. Make someone else an admin first.
 
-Someone who has not joined yet cannot be an admin.
+Someone who has not joined yet cannot be an admin. Somebody who [[#Let people do without a code|signs in without a code]] is signed out when you make them one, and adds a code when they sign in again.
 
 What an admin did stays after they lose the role or are removed, and so does an invite link or a reset link of theirs that nobody used yet. The list shows who has one waiting. Cancel a reset link on that person's page, and make a new invite link to end the old one.
 
@@ -62,6 +62,18 @@ A sign-in name that somebody had is never given to anyone else, also not in othe
 ## Help someone back in
 
 Under **Ways in** on a person's page, **Make a reset link** is for a forgotten password, and **Remove** next to **Authenticator code** is for a lost phone. Both ask for the code from your phone first. Neither is there on your own page. [[How to get back in when you are locked out]] says what each one does, and when to use which. An unused reset link stops working when its person becomes an admin, because an agent may have made it.
+
+## Sign someone out
+
+**Sign out everywhere**, on a person's page, is for a lost phone or laptop. They sign in again on every device. You do not see which devices they have: only they do, on their own page. Their agent keys keep working.
+
+If you think somebody got in who shouldn't have, **Sign everyone out** does it for every person at once, except you on this device. It is in **Settings** → **Security** → **What was tried**, which also shows whose names were tried and what changed about who can get in. Both ask for the code from your phone.
+
+## Let people do without a code
+
+Everyone needs a code from their phone, unless you turn that off in **Settings** → **Security** → **Signing in**. People who are not admins then choose for themselves. Without a code their password needs at least 15 characters. An invite asks a new person for such a password, with a tick for whoever wants a code anyway. Somebody who has a code can select **Stop using it** on their own page. Admins always need one.
+
+A guessed or reused password is then enough to get in as that person, so leave it on when Hatchdoor can be reached from the internet. [[The security model#The code from your phone]] has the details.
 
 ## Look after agent keys
 

@@ -11,13 +11,20 @@ import { FormButtons } from "./FormButtons";
 import { ListOf } from "./ListOf";
 import {
   changePassword,
+  giveUpCode,
   offerAuthenticator,
   proofStands,
   replaceAuthenticator,
   say,
   type OwnPage,
 } from "./ownPage";
-import { missingChars, passwordHint, tooShort } from "./passwordRules";
+import {
+  ALONE,
+  missingChars,
+  passwordHint,
+  tooShort,
+  WITH_A_CODE,
+} from "./passwordRules";
 import { ProofDialog, ProofField } from "./Proof";
 import type { NewAuthenticator } from "./signInApi";
 import { useProof } from "./useProof";
@@ -27,10 +34,13 @@ export function OwnWaysIn({
   page,
   onChangePassword,
   onNewPhone,
+  onNoCode,
 }: {
   page: OwnPage;
   onChangePassword: () => void;
   onNewPhone: () => void;
+  /** Someone an admin excused from a code stops using theirs. */
+  onNoCode: () => void;
 }) {
   const changed = page.password?.changed_at;
   const added = page.authenticator?.added_at;
@@ -55,13 +65,31 @@ export function OwnWaysIn({
       <SettingsLine
         title="Code from your phone"
         control={
-          <button type="button" className="settings-mini" onClick={onNewPhone}>
-            New phone
-          </button>
+          <>
+            <button
+              type="button"
+              className="settings-mini"
+              onClick={onNewPhone}
+            >
+              {page.authenticator ? "New phone" : "Set one up"}
+            </button>
+            {page.authenticator && !page.code_needed ? (
+              <button
+                type="button"
+                className="settings-mini"
+                onClick={onNoCode}
+              >
+                Stop using it
+              </button>
+            ) : null}
+          </>
         }
       >
-        {added ? `Set up on ${onDay(added)}. ` : ""}Asked after your password,
-        and before a change like the ones on this page.
+        {page.authenticator
+          ? `${added ? `Set up on ${onDay(added)}. ` : ""}Asked after your password, and before a change like the ones on this page.`
+          : page.code_needed
+            ? "None yet. You set one up the next time you sign in."
+            : `An admin decided you don't need one. With a code, a password of ${WITH_A_CODE} characters is enough.`}
       </SettingsLine>
     </>
   );
@@ -109,8 +137,11 @@ export function ChangePassword({
   onDone: () => void;
   onCancel: () => void;
 }) {
-  const proof = useProof(page);
+  // Without a code the current password is the proof as well.
+  const isAlone = !page.authenticator;
+  const proof = useProof(page, !isAlone);
   const stillHere = useStillHere();
+  const least = isAlone ? ALONE : WITH_A_CODE;
   const [current, setCurrent] = useState("");
   const [fresh, setFresh] = useState("");
   const [signOutOthers, setSignOutOthers] = useState(true);
@@ -136,8 +167,8 @@ export function ChangePassword({
       isWrong("current", "Type the password you have now.");
       return;
     }
-    if (missingChars(fresh) > 0) {
-      isWrong("fresh", tooShort());
+    if (missingChars(fresh, least) > 0) {
+      isWrong("fresh", tooShort(least));
       return;
     }
     setWrong(null);
@@ -149,7 +180,7 @@ export function ChangePassword({
       current,
       fresh,
       signOutOthers,
-      proof: proof.given(),
+      proof: isAlone ? current : proof.given(),
     });
     setBusy(false);
     if (!refusal) {
@@ -157,6 +188,9 @@ export function ChangePassword({
         onDone();
       }
       say(`Your password is changed.${alsoSignedOut(page, signOutOthers)}`);
+    } else if (isAlone && refusal.code === "wrong_proof") {
+      setCurrent("");
+      isWrong("current", refusal.message);
     } else if (proof.refused(refusal)) {
       return;
     } else if (refusal.field === "current_password") {
@@ -200,7 +234,7 @@ export function ChangePassword({
         onChange={setFresh}
         inputRef={freshField}
         fresh
-        hint={passwordHint(fresh)}
+        hint={passwordHint(fresh, least)}
         error={at("fresh")}
         look="settings"
       />
@@ -221,8 +255,117 @@ export function ChangePassword({
   );
 }
 
-/** Take the codes from another phone. The proof comes first: it is a code of
- * the old one, which may be out of reach by the end. */
+/** Stop being asked for a code. The password stands alone from then on, so a
+ * longer one comes with it. */
+export function StopUsingCode({
+  page,
+  onDone,
+  onCancel,
+}: {
+  page: OwnPage;
+  onDone: () => void;
+  onCancel: () => void;
+}) {
+  const proof = useProof(page);
+  const stillHere = useStillHere();
+  const [fresh, setFresh] = useState("");
+  const [signOutOthers, setSignOutOthers] = useState(true);
+  const [wrong, setWrong] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const onPhone = useIsMobile(640);
+  const field = useRef<HTMLInputElement>(null);
+  const isWrong = (message: string) => {
+    setWrong(message);
+    field.current?.focus();
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) {
+      return;
+    }
+    if (missingChars(fresh, ALONE) > 0) {
+      isWrong(tooShort(ALONE));
+      return;
+    }
+    setWrong(null);
+    setError(null);
+    if (!proof.ready()) {
+      return;
+    }
+    setBusy(true);
+    const refusal = await giveUpCode({
+      fresh,
+      signOutOthers,
+      proof: proof.given(),
+    });
+    setBusy(false);
+    if (!refusal) {
+      if (stillHere.current) {
+        onDone();
+      }
+      say(
+        `Hatchdoor no longer asks you for a code. Your new password is saved.${alsoSignedOut(page, signOutOthers)}`,
+      );
+    } else if (proof.refused(refusal)) {
+      return;
+    } else if (refusal.field === "new_password") {
+      isWrong(refusal.message);
+    } else {
+      setError(refusal.message);
+    }
+  };
+  return (
+    <form
+      className="settings-form is-page"
+      onSubmit={(event) => void submit(event)}
+      noValidate
+    >
+      <p>
+        Then your password alone lets you in, so it has to be longer. Choose one
+        of at least {ALONE} characters.
+      </p>
+      {/* For a password manager, which keeps the two together. */}
+      <input
+        type="text"
+        name="username"
+        autoComplete="username"
+        value={page.sign_in_name}
+        readOnly
+        hidden
+      />
+      <PasswordField
+        label="New password"
+        value={fresh}
+        onChange={setFresh}
+        inputRef={field}
+        fresh
+        autoFocus={!onPhone}
+        hint={passwordHint(fresh, ALONE)}
+        error={wrong}
+        look="settings"
+      />
+      <SignOutOthers
+        page={page}
+        checked={signOutOthers}
+        onChange={setSignOutOthers}
+      />
+      <ProofField proof={proof} />
+      <ErrorLine message={error} />
+      <FormButtons
+        busy={busy}
+        wait={proof.slowed.wait}
+        action="Stop using it"
+        isDanger
+        onCancel={onCancel}
+      />
+    </form>
+  );
+}
+
+/** Take the codes from another phone, or from the first one. The proof comes
+ * first: it can be a code of the old one, which may be out of reach by the
+ * end. */
 export function NewPhone({
   page,
   onDone,
@@ -233,6 +376,8 @@ export function NewPhone({
   onCancel: () => void;
 }) {
   const stillHere = useStillHere();
+  // It is on the page from the moment it counts, before this form is gone.
+  const [isFirst] = useState(!page.authenticator);
   const [asking, setAsking] = useState(() => !proofStands(page));
   const [authenticator, setAuthenticator] = useState<NewAuthenticator | null>(
     null,
@@ -286,7 +431,11 @@ export function NewPhone({
         onDone();
       }
       say(
-        `Codes now come from the new phone. The old one no longer works.${alsoSignedOut(page, signOutOthers)}`,
+        `${
+          isFirst
+            ? "Hatchdoor asks for a code from now on."
+            : "Codes now come from the new phone. The old one no longer works."
+        }${alsoSignedOut(page, signOutOthers)}`,
       );
     } else if (refusal.code === "proof_needed") {
       setAsking(true);
@@ -301,7 +450,11 @@ export function NewPhone({
   return (
     <>
       {asking ? (
-        <ProofDialog onProved={() => setAsking(false)} onCancel={onCancel} />
+        <ProofDialog
+          page={page}
+          onProved={() => setAsking(false)}
+          onCancel={onCancel}
+        />
       ) : null}
       <form
         className="settings-form is-page"
@@ -311,7 +464,11 @@ export function NewPhone({
         }}
         noValidate
       >
-        <p>Your old phone keeps working until you finish here.</p>
+        <p>
+          {isFirst
+            ? "Besides your password, Hatchdoor then asks for six digits that only your phone shows."
+            : "Your old phone keeps working until you finish here."}
+        </p>
         {authenticator && !asking ? (
           <AddAuthenticator
             authenticator={authenticator}
@@ -322,7 +479,8 @@ export function NewPhone({
             }}
             digitsRef={digitsField}
             error={error}
-            replacing
+            look="settings"
+            isAnother={!isFirst}
           />
         ) : null}
         {notOffered ? (
@@ -346,7 +504,7 @@ export function NewPhone({
             />
             <FormButtons
               busy={busy || !authenticator}
-              action="Use the new phone"
+              action={isFirst ? "Start using codes" : "Use the new phone"}
               onCancel={onCancel}
             />
           </>

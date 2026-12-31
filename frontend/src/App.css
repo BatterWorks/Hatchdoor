@@ -16,6 +16,7 @@
 @import "./features/first-run/first-run.css";
 @import "./features/signing-in/signing-in.css";
 @import "./features/people/people.css";
+@import "./features/security/security.css";
 @import "./features/agent-keys/agent-keys.css";
 @import "./features/vault-access/vault-access.css";
 @import "./features/vault-access/access-table.css";

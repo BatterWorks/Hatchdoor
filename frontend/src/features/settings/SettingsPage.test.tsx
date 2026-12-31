@@ -396,7 +396,7 @@ describe("SettingsPage", () => {
     expect(screen.getByText("This server")).toBeVisible();
     expect(
       screen.getByRole("button", { name: /Notes handling/ }),
-    ).toHaveTextContent("02");
+    ).toHaveTextContent("03");
     expect(
       screen.queryByRole("button", { name: "Versioning" }),
     ).not.toBeInTheDocument();
@@ -441,10 +441,10 @@ describe("SettingsPage", () => {
     renderSettingsPage();
 
     const index = await screen.findByRole("button", { name: /Layout/ });
-    expect(index).toHaveTextContent("03");
+    expect(index).toHaveTextContent("04");
     expect(
       screen.getByRole("button", { name: /Agent access/ }),
-    ).toHaveTextContent("04");
+    ).toHaveTextContent("05");
     fireEvent.click(index);
 
     expect(screen.getByRole("heading", { name: /Layout/ })).toBeVisible();

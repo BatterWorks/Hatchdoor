@@ -171,6 +171,8 @@ export function fakePeople(
       }
       case "reset-link/cancel":
         return update(id, { reset_link: undefined });
+      case "sign-ins/end":
+        return lacksProof(body.proof) ?? new Response(null, { status: 204 });
       case "authenticator/remove":
         return (
           lacksProof(body.proof) ?? update(id, { signs_in_with: ["password"] })

@@ -171,15 +171,16 @@ fn expected_actor(people: &PeopleAccess, request: &Request) -> Option<Actor> {
 pub(crate) fn sign_in_cookie(
     people: &PeopleAccess,
     https: bool,
-    sign_in: &NewSignIn,
+    code: &str,
+    keep: bool,
 ) -> Option<HeaderValue> {
-    let lasts = if sign_in.keep {
-        format!("; Max-Age={}", crate::people::LONGEST_SIGN_IN.as_secs())
+    let lasts = if keep {
+        format!("; Max-Age={}", people.longest_sign_in().as_secs())
     } else {
         String::new()
     };
     let name = cookie_name(people, SIGN_IN_COOKIE, https)?;
-    set_cookie(&name, https, &sign_in.code, &lasts)
+    set_cookie(&name, https, code, &lasts)
 }
 
 fn set_cookie(name: &str, https: bool, value: &str, lasts: &str) -> Option<HeaderValue> {

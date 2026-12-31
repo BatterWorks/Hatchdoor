@@ -18,7 +18,7 @@ pub(super) const CHROME: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Apple
 pub(super) struct Browser {
     app: Router,
     user_agent: &'static str,
-    headers: Vec<(&'static str, &'static str)>,
+    pub(super) headers: Vec<(&'static str, &'static str)>,
     pub(super) cookies: Vec<(String, String)>,
 }
 
@@ -125,7 +125,7 @@ impl Browser {
         assert_eq!(answer.status(), StatusCode::OK);
     }
 
-    async fn sign_in(&mut self, instance: &TestInstance) {
+    pub(super) async fn sign_in(&mut self, instance: &TestInstance) {
         self.sign_in_with(instance, FIRST_PASSWORD, FIRST_KEY).await;
     }
 

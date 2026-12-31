@@ -3,24 +3,26 @@
 // (`src/people/password_rules.rs`).
 
 /** The fewest characters for someone who also has a code from their phone. */
-const MIN_CHARS = 8;
+export const WITH_A_CODE = 8;
+/** The fewest for someone whose password lets them in alone. */
+export const ALONE = 15;
 
 /** Counted as the server counts them. */
-export function missingChars(password: string): number {
-  return MIN_CHARS - [...password.normalize("NFC")].length;
+export function missingChars(password: string, least: number): number {
+  return least - [...password.normalize("NFC")].length;
 }
 
-export function tooShort(): string {
-  return `Use at least ${MIN_CHARS} characters.`;
+export function tooShort(least: number): string {
+  return `Use at least ${least} characters.`;
 }
 
-export function passwordHint(password: string): string {
-  const missing = missingChars(password);
+export function passwordHint(password: string, least: number): string {
+  const missing = missingChars(password, least);
   const now =
     password === ""
       ? "A few words in a row work well."
       : missing > 0
         ? `${missing} more to go.`
         : "Long enough.";
-  return `At least ${MIN_CHARS} characters. ${now}`;
+  return `At least ${least} characters. ${now}`;
 }

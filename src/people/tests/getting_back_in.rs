@@ -134,7 +134,7 @@ async fn a_reset_link_takes_a_new_password_only_after_the_code() {
     assert_eq!(seen[1].get("reset_link"), None, "no admin");
 
     let mut laptop = Browser::at(&instance, "203.0.113.40", FIREFOX);
-    let page = json!({ "sign_in_name": "tomas", "authenticator_code_needed": true });
+    let page = json!({ "sign_in_name": "tomas", "authenticator_code_needed": true, "code_optional": false });
     for _ in 0..2 {
         assert_eq!(
             open(&mut laptop, &code).await,
@@ -305,7 +305,7 @@ async fn a_link_for_someone_without_a_code_asks_none_and_has_them_add_one() {
             .await,
         made()
     );
-    let page = json!({ "sign_in_name": "tomas", "authenticator_code_needed": false });
+    let page = json!({ "sign_in_name": "tomas", "authenticator_code_needed": false, "code_optional": false });
     assert_eq!(open(&mut phone, &code).await, (StatusCode::OK, page));
     let needed = refused(StatusCode::UNAUTHORIZED, "authenticator_setup_needed");
     assert_eq!(
@@ -524,7 +524,7 @@ async fn the_command_lets_an_admin_back_in_and_changes_nothing_before() {
 
     // Neither the old password nor the old code: a new one of each.
     let mut elsewhere = Browser::at(&instance, "192.168.1.31", CHROME);
-    let page = json!({ "sign_in_name": FIRST_ADMIN, "authenticator_code_needed": false });
+    let page = json!({ "sign_in_name": FIRST_ADMIN, "authenticator_code_needed": false, "code_optional": false });
     assert_eq!(open(&mut elsewhere, &code).await, (StatusCode::OK, page));
     assert_eq!(
         short(choose(&mut elsewhere, &code, json!({})).await),

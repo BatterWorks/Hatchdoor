@@ -70,15 +70,17 @@ A password can be guessed, reused or read over a shoulder, so it opens nothing b
 
 Setup ends with adding that key to your app. Somebody who has no code yet adds one at their next sign-in, before anything else opens.
 
+**An admin can let people choose.** With **Everyone needs a code from their phone** off, on the [[#The Security page|Security page]], people who are not admins may do without a code. Their password then has to be longer, as the next section says. Whoever has a code keeps it until they stop using it on their own page. An admin always needs one, also the only one on the server, because an admin's account opens the most. Somebody without a code who becomes an admin is signed out, and adds one at their next sign-in. When the switch goes back on, people without a code stay signed in and add one the next time they sign in.
+
 ### Passwords
 
-A password has at least 8 characters, and would need 15 for a person who has no code. Length is what makes one hard to guess, so Hatchdoor asks for no mix of letters, digits and signs, and never makes you change it after a while. It refuses the passwords people use most, from a list built into Hatchdoor. Any character counts, spaces too, long passwords are fine, and a password manager can fill the field in.
+A password has at least 8 characters, and at least 15 for a person who signs in with a password alone. Somebody whose password is shorter than that adds a code at their next sign-in, also while the rule above lets them off. Length is what makes one hard to guess, so Hatchdoor asks for no mix of letters, digits and signs, and never makes you change it after a while. It refuses the passwords people use most, from a list built into Hatchdoor. Any character counts, spaces too, long passwords are fine, and a password manager can fill the field in.
 
 ### What a sign-in is
 
 After a correct name, password and code the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log. A cookie from a sign-in over HTTPS is also marked `Secure`, so the browser never sends it over plain HTTP. On a plain home address that mark is not possible, so somebody who can listen on your home network can copy the cookie. HTTPS at home closes that too.
 
-A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in and agent keys**, when you sign that device out [[#Your own page|from another one]], and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back. Somebody else who signs in there does not get it: [[How to edit notes with the live editor]] says how that works.
+A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in and agent keys**, when you sign that device out [[#Your own page|from another one]], and after 30 days at the latest. An admin can make those 30 days fewer on the [[#The Security page|Security page]], never more. Devices that signed in longer ago than the new number are signed out at once. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back. Somebody else who signs in there does not get it: [[How to edit notes with the live editor]] says how that works.
 
 A wrong name, a wrong password and the name of somebody who was removed all get the same answer, and it takes about as long to give, so the sign-in page does not tell a stranger which names exist.
 
@@ -102,17 +104,33 @@ Hatchdoor tells visitors apart by their address, so [[#Where a visitor comes fro
 
 An IPv6 visitor counts by the first half of their address, because one connection owns all addresses in the second half. A restart forgets the running counts. Hatchdoor keeps the totals of each day for 30 days in `instance.json`: how many wrong guesses of each kind there were, and at which people. An older day goes at the next sign-in or restart. A sign-in name that nobody here has adds to a number, and Hatchdoor writes that name down nowhere.
 
+### The Security page
+
+**Settings** → **Security** is for admins. It is a list of what keeps others out, with what needs a look first: whether somebody is guessing passwords, whether everyone needs a code, how long a sign-in lasts, whether connections are encrypted, and what agents may do. Each line opens a page.
+
+- **What was tried** has the wrong guesses of the last 30 days, the people whose names were tried, and the changes to who can get in. A name that nobody here has is counted and never shown, because people sometimes type their password in the name field. Thirty or more wrong tries at one person, today and yesterday together, count as somebody guessing. So do thirty at names nobody here has, which put no square on the Settings button.
+- **Signing in** has the rule about the code and the longest sign-in.
+- **How people reach this server** shows the address that Hatchdoor sees you at, the [[#Where a visitor comes from|trusted proxy]] and [[#HTTPS|"HTTPS only"]].
+
+**Sign everyone out**, on the first of those pages, ends every sign-in on the server except the one in front of you. For one person, use **Sign out everywhere** on their page under **People and groups**. An admin never sees which devices somebody else has. Neither one stops agents: cancel their keys for that.
+
+**A small square on the Settings button** means that something happened since you last opened the page: somebody keeps guessing at a name, there is a new admin or admin key, people were let off the code, or somebody's password or code was reset. The button then opens **Security**, and the square goes away for you. Other admins keep theirs until they look.
+
+Letting people off the code, asking for it again, naming a proxy and "HTTPS only" ask for the code from your phone. No agent can change anything on this page, not even with an admin key.
+
 ### Your own page
 
 **Settings** → **Your sign-in and agent keys** shows how you sign in, the [[#Agent keys|keys of your agents]] and every device you are signed in on: what it is, its address, when it signed in and when it was last used. You can sign out any one of them, or everything except the device in front of you. A device that is signed out loses your notes at its next request. [[Browse and review through the Web UI#Manage your own sign-in]] walks through it.
 
 "At home" means that the request came from a [[#Where a visitor comes from|home address]], such as `192.168.1.20`. Behind a reverse proxy, every request arrives from the proxy. Until you name that proxy, the page says "through a proxy" and shows the proxy's address. From then on it shows the visitor's own.
 
-**A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. So do making an agent key and letting one do more. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in or to let an agent in. **Sign out** on the device in front of you asks for nothing, and neither does cancelling a key: stopping something is never held up.
+**A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. So do setting up a code, no longer using one, making an agent key and letting one do more. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in or to let an agent in. **Sign out** on the device in front of you asks for nothing, and neither does cancelling a key: stopping something is never held up.
 
-**A change of password or phone signs your other devices out**, unless you untick that in the form. You cannot remove your password: it is your only way in.
+**Without a code, your password is the proof.** Somebody [[#The code from your phone|whom the rule lets off]] types their password again where others type a code.
 
-**You hear about it afterwards.** When your password or your codes changed on another device, somebody used a reset link for you, an admin removed your code, a device signed in as you for the first time, or an agent key of yours was made, changed or cancelled on another device or by an admin, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else, changing your password and looking at your agent keys, because signing out stops no agent. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, any device answers for all.
+**A change of password or phone signs your other devices out**, unless you untick that in the form. So does it when you stop using a code. You cannot remove your password: it is your only way in.
+
+**You hear about it afterwards.** When your password or your codes changed on another device, your code was switched off there, somebody used a reset link for you, an admin removed your code, a device signed in as you for the first time, or an agent key of yours was made, changed or cancelled on another device or by an admin, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else, changing your password and looking at your agent keys, because signing out stops no agent. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, or the fewer days an admin lets a sign-in last, any device answers for all.
 
 To know a device again, Hatchdoor gives each browser a second cookie at its first sign-in. That cookie signs nobody in, no script can read it, and it stays for 400 days, also after signing out. A browser that clears its cookies counts as a new device.
 
@@ -131,13 +149,15 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 - the setup is finished;
 - somebody signs in;
 - somebody adds an authenticator app at a sign-in, or moves their codes to a new phone;
-- somebody changes their password;
+- somebody changes their password, or stops using a code;
 - an admin adds a person, makes a new invite link, renames or removes someone, or decides who is an admin, with the name that person had then;
 - somebody joins with an invite link;
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
 - somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
 - an admin adds, renames or removes a group, or puts somebody in one or takes them out, with the name it had then. Somebody who is removed gets such a line for each group they were in;
 - somebody renames a Vault, changes its settings, pauses it or resumes it, or asks for a recovery branch. For settings the line names the ones that changed, such as `repository_url`, and never what they are set to;
+- an admin signs somebody out everywhere, or signs everyone out. Making a sign-in last fewer days gets a line for each person it signed out;
+- an admin lets people do without a code, on a line of its own;
 - an admin changes settings of the server, with the names of the settings and never their values. When a setting that you can also change on the **Settings** page was changed in the environment instead (`.env` or the Compose file), the next start writes the line and names the server as the one who did it;
 - somebody adds a Vault or removes one, and an admin brings one back, deletes its files, takes it off the list or gives one to somebody else;
 - a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when the Vault is removed or given away or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
@@ -149,7 +169,7 @@ When an agent did it, the line names the person and the key.
 
 **Sign out** on the device you are using is not in it, and neither are wrong guesses, which are [[#Security lines in the log|lines in the log]]. Changes to notes are not in it either: those are in the history of a Vault with Git, with who made them (see [[How to set up a Git-backed Vault#Where each change came from]]). A Vault without Git keeps no record of who changed what.
 
-Hatchdoor only ever adds to the record, and writes each entry to its log as well. An entry keeps the names of that day, and stays when the person, the Vault, the group or the key it names is gone. No page in the app and no agent tool shows the record in this version. To read it, open the file on the server.
+Hatchdoor only ever adds to the record, and writes each entry to its log as well. An entry keeps the names of that day, and stays when the person, the Vault, the group or the key it names is gone. The [[#The Security page|Security page]] shows the few lines about who can get in. No page in the app and no agent tool shows the rest in this version. To read it, open the file on the server.
 
 ### Changes sent from another website
 
@@ -194,7 +214,7 @@ An agent gets in with an **agent key**, which one person made for it and which w
 - make or change an admin key, or any key of an admin. An admin key cannot make itself last longer either;
 - delete the files of a removed Vault, or take one off that list;
 - connect a folder outside the Vault mount, or list the folders of the server. A Vault an admin once connected from outside it and then removed is the exception: an admin key can bring that one back;
-- change the settings that protect the server: the two switches below, the public address, the list of allowed origins and the usage report.
+- change the settings that protect the server: those of the [[#The Security page|Security page]], the two switches below, the public address, the list of allowed origins and the usage report.
 
 An admin key does not read every Vault. It can share one with its own admin and read it then. The owner sees that in the Vault's list, and it gets a line in the activity record.
 
@@ -250,7 +270,7 @@ Links are built on **Public address** (`HATCHDOOR_PUBLIC_URL`) when it is set. O
 
 Three rules depend on the address of a visitor: the count of wrong guesses, where plain HTTP is accepted, and what your own page calls "at home". A home address is one that nobody can have on the open internet: the computer Hatchdoor runs on, the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), addresses a device gives itself without a router (`169.254.0.0/16`), and `100.64.0.0/10`, which VPNs such as Tailscale use. For IPv6 those are `::1`, `fc00::/7` and `fe80::/10`.
 
-**Behind a proxy, name it.** A reverse proxy or a tunnel hands every request on from its own address, and says in a header who the visitor was. Anybody can write such a header, so Hatchdoor believes it from one place only: the address or range in `HATCHDOOR_TRUSTED_PROXY`. From there it reads two headers:
+**Behind a proxy, name it.** A reverse proxy or a tunnel hands every request on from its own address, and says in a header who the visitor was. Anybody can write such a header, so Hatchdoor believes it from one place only: the address or range under **Trusted proxy** in **Settings** → **Security** → **How people reach this server**, or in `HATCHDOOR_TRUSTED_PROXY`. That page shows which program your own request came through. A range covers every computer and container in it, so then [[Install Hatchdoor with Docker Compose#Behind a reverse proxy|let only the proxy reach Hatchdoor's port]]. Until the proxy has a name, Hatchdoor takes everyone at your `https://` address for a visitor over plain HTTP. When you name it, they sign in once more there, and the admin who names it in Settings stays signed in. From there it reads two headers:
 
 - `X-Forwarded-For`, the visitor's address. With several in it, the last one counts: the named proxy wrote that one itself.
 - `X-Forwarded-Proto`, `http` or `https`. Without it the request counts as plain HTTP.
@@ -281,7 +301,7 @@ Over plain HTTP, whoever sits between a browser and Hatchdoor can read the passw
 
 Hatchdoor does not do HTTPS itself: the proxy or tunnel in front of it does, and tells Hatchdoor so. [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]] has the settings.
 
-**"HTTPS only"** (`HATCHDOOR_HTTPS_ONLY`) refuses plain HTTP from home too. It is off unless you turn it on. One thing still gets in over plain HTTP: a connection to `localhost` that starts where Hatchdoor itself runs, and that no proxy handed on. Installed without a container, that is a browser on the server that opens `http://localhost:42824`. When your proxy runs on the same computer and you named `127.0.0.1`, Hatchdoor takes that browser for the proxy and refuses it too. In a container it is the inside of the container, because a browser on the same computer reaches Hatchdoor through the container network. If you shut yourself out, set it to `false` and start Hatchdoor again.
+**"HTTPS only"** (**Settings** → **Security**, or `HATCHDOOR_HTTPS_ONLY`) refuses plain HTTP from home too. It is off unless you turn it on. Settings turns it on only when you are there over HTTPS yourself, so that you cannot shut yourself out with it. One thing still gets in over plain HTTP: a connection to `localhost` that starts where Hatchdoor itself runs, and that no proxy handed on. Installed without a container, that is a browser on the server that opens `http://localhost:42824`. When your proxy runs on the same computer and you named `127.0.0.1`, Hatchdoor takes that browser for the proxy and refuses it too. In a container it is the inside of the container, because a browser on the same computer reaches Hatchdoor through the container network. If you are shut out later, because your HTTPS address broke, set `HATCHDOOR_HTTPS_ONLY=false` in `.env` and start Hatchdoor again. That wins over what Settings says.
 
 Turn it on once HTTPS works, and with the proxy named. Without a named proxy Hatchdoor cannot see that anybody arrives over HTTPS, refuses them all, and says so in the log at its start. A browser that opened Hatchdoor over HTTPS while it was on keeps using HTTPS for this address for a year, also after you turn it off.
 

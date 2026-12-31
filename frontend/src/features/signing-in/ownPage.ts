@@ -44,6 +44,7 @@ export type Notice = Device & {
     | "authenticator_added"
     | "authenticator_replaced"
     | "authenticator_removed"
+    | "code_given_up"
     | "password_reset"
     | "password_reset_from_server"
     | "key_made"
@@ -71,7 +72,10 @@ export type OwnPage = {
   other_admins: string[];
   home_folders: HomeFolders;
   password: { changed_at: string | null } | null;
+  /** Without one their password is the proof before a change. */
   authenticator: { added_at: string | null } | null;
+  /** Whether they have to have one. */
+  code_needed: boolean;
   /** Until when no change asks for proof on this device. */
   proved_until: string | null;
   sign_ins: OwnSignIn[];
@@ -182,7 +186,8 @@ async function change(
   return answer instanceof Response ? null : answer;
 }
 
-/** `proof`: the code from the person's phone, while one is needed. */
+/** `proof`: the code from the person's phone, or the password of someone
+ * without one, while it is needed. */
 export const prove = (proof: string) => change("proof", { proof });
 
 export const changePassword = (given: {
@@ -216,6 +221,17 @@ export const replaceAuthenticator = (given: {
     },
     "PUT",
   );
+
+export const giveUpCode = (given: {
+  fresh: string;
+  signOutOthers: boolean;
+  proof?: string;
+}) =>
+  change("authenticator/remove", {
+    new_password: given.fresh,
+    sign_out_others: given.signOutOthers,
+    proof: given.proof,
+  });
 
 export const endSignIn = (id: string, proof?: string) =>
   change("sign-ins/end", { id, proof });

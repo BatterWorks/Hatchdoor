@@ -49,6 +49,7 @@
 - Wrong guesses slow down. After ten wrong passwords, codes, agent keys or one-time links from one address within half an hour, that address waits 30 seconds after each further wrong one, and the sign-in page counts down on its button. Guessing at one name from many addresses is slowed the same way. Nobody gets locked out: the wait ends by itself, and somebody else's guesses do not hold up a browser that person signed in with before. [#1045]
 - Each wrong guess, each try that had to wait and each refused plain HTTP request is one line in the log, `Security: event=… address=…`. The format is fixed and in the manual, with a filter for fail2ban. [#1045]
 - `HATCHDOOR_TRUSTED_PROXY` names the reverse proxy or tunnel in front of Hatchdoor. From that address alone Hatchdoor believes `X-Forwarded-For` and `X-Forwarded-Proto`, so it knows a visitor's own address and whether they used HTTPS. `HATCHDOOR_HTTPS_ONLY=true` refuses plain HTTP at home too. [#1045]
+- **Settings** has a new page for admins, **Security**. It says "Everything is in order" or how many things to look at, with those first: whether somebody is guessing passwords and at whom, whether everyone needs a code from their phone, how long a sign-in lasts, whether connections are encrypted and what agents may do. An admin can let people who are not admins do without a code, when their password has at least 15 characters. They can make a sign-in last fewer than 30 days, which signs older devices out at once, name the proxy in front of Hatchdoor and turn on "HTTPS only" without a restart, and sign out one person or everyone. A small square on the Settings button says that something happened since the admin last looked. The new variables are `HATCHDOOR_SECOND_STEP` and `HATCHDOOR_SIGN_IN_DAYS`, and scripts reach the page at `/api/v1/security`. [#1046]
 
 ### Changed
 - **Action needed if you reach Hatchdoor from the internet:** plain HTTP is accepted from your home network and over a VPN such as Tailscale, and refused from everywhere else, for browsers and agents alike. Put a proxy that adds HTTPS in front, and name it in `HATCHDOOR_TRUSTED_PROXY`. A browser gets a page that says so. A public demo still takes plain HTTP. [#1045]
@@ -81,6 +82,7 @@
 [#1043]: https://github.com/BatterWorks/Hatchdoor/issues/1043
 [#1044]: https://github.com/BatterWorks/Hatchdoor/issues/1044
 [#1045]: https://github.com/BatterWorks/Hatchdoor/issues/1045
+[#1046]: https://github.com/BatterWorks/Hatchdoor/issues/1046
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 
 ## v2.12.1 - 2026-12-30

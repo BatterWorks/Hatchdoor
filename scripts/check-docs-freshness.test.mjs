@@ -573,7 +573,11 @@ test("a change to managing people names its guides", async () => {
     "src/people/managing.rs",
     "src/people/groups.rs",
     "src/handlers/groups.rs",
+    "src/people/rules.rs",
+    "src/people/security.rs",
+    "src/handlers/security.rs",
     "frontend/src/features/people/PersonPage.tsx",
+    "frontend/src/features/security/SecurityPage.tsx",
   ]) {
     const root = await fixture();
     git(root, ["switch", "--quiet", "development"]);
