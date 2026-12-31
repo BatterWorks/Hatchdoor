@@ -25,8 +25,9 @@ use tracing::{error, info, warn};
 
 use crate::app_state::AppState;
 use crate::auth::{
-    AssetReaders, SignInOrLiveMcpToken, refuse_changes_from_other_sites, require_sign_in,
-    require_sign_in_or_live_mcp_read_token, require_sign_in_or_live_mcp_token,
+    AssetReaders, SignInOrLiveMcpToken, admit_a_visitor, refuse_changes_from_other_sites,
+    require_admin, require_sign_in, require_sign_in_or_live_mcp_read_token,
+    require_sign_in_or_live_mcp_token,
 };
 use crate::cache::{ModelFiles, SqliteCache};
 use crate::clock::Clock;
@@ -47,11 +48,12 @@ use crate::handlers::{
     publish_recovery_branch_handler, refresh_vault_handler, remove_authenticator_handler,
     remove_person_handler, rename_person_handler, replace_authenticator_handler,
     retry_vault_handler, session_handler, set_admin_handler, settle_notices_handler,
-    sign_in_handler, sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
-    sync_vault_handler, upload_transfer_handler, vault_collection_events_handler,
-    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
-    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
-    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    share_vault_handler, sign_in_handler, sign_out_handler, spa_index_handler,
+    spa_not_found_handler, spa_note_handler, stop_sharing_vault_handler, sync_vault_handler,
+    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
+    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
+    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
+    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
@@ -237,10 +239,14 @@ pub fn build_router(state: AppState) -> Router {
     // sign-in is checked first.
     let web_activity = axum::middleware::from_fn_with_state(state.clone(), record_web_activity);
 
+    let admin_only = axum::middleware::from_fn(require_admin);
+    let visitor = axum::middleware::from_fn_with_state(state.people.clone(), admit_a_visitor);
+
     let model_setup = Router::new()
         .route("/api/model/accept-gemma", post(accept_gemma_handler))
         .route("/api/model/decline-gemma", post(decline_gemma_handler))
         .route("/api/model/retry", post(retry_model_setup_handler))
+        .layer(admin_only.clone())
         .layer(web_activity.clone())
         .layer(sign_in.clone())
         .layer(axum::middleware::from_fn_with_state(
@@ -262,6 +268,7 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/settings/mcp-token/generate",
                 post(generate_mcp_token_handler),
             )
+            .layer(admin_only.clone())
             .layer(web_activity.clone())
             .layer(sign_in.clone())
     };
@@ -430,6 +437,12 @@ pub fn build_router(state: AppState) -> Router {
                 post(refresh_vault_handler).layer(demo_guard.clone()),
             )
             .route(
+                "/api/v1/vaults/{vault_id}/access/{person_id}",
+                put(share_vault_handler)
+                    .delete(stop_sharing_vault_handler)
+                    .layer(demo_guard.clone()),
+            )
+            .route(
                 "/api/v1/vaults/{vault_id}/notes",
                 post(vault_scoped_create_note_handler).layer(demo_guard.clone()),
             )
@@ -529,7 +542,7 @@ pub fn build_router(state: AppState) -> Router {
         // layered on individual routes above, which answers mutations with
         // the stable `403 demo_read_only` refusal, never a bare `401`.
         if state.demo_mode {
-            vaults_v1
+            vaults_v1.layer(visitor.clone())
         } else {
             vaults_v1.layer(sign_in.clone())
         }
@@ -550,7 +563,7 @@ pub fn build_router(state: AppState) -> Router {
     // Open on a demo, as `vaults_v1` is: asset visibility is decided there by
     // the handler's own layer rules.
     let vault_assets = if state.demo_mode {
-        vault_assets
+        vault_assets.layer(visitor.clone())
     } else {
         vault_assets.layer(axum::middleware::from_fn_with_state(
             AssetReaders {
@@ -580,7 +593,7 @@ pub fn build_router(state: AppState) -> Router {
     // route's own `demo_guard` layer rather than a bare `401` from the
     // gate that would otherwise wrap the whole subrouter first.
     let vault_attachment = if state.demo_mode {
-        vault_attachment
+        vault_attachment.layer(visitor)
     } else {
         vault_attachment.layer(axum::middleware::from_fn_with_state(
             SignInOrLiveMcpToken {
@@ -622,7 +635,7 @@ pub fn build_router(state: AppState) -> Router {
     let folders = if state.demo_mode {
         folders.layer(demo_guard.clone())
     } else {
-        folders.layer(sign_in.clone())
+        folders.layer(admin_only).layer(sign_in.clone())
     };
 
     // ADR-55: what a demo counts its visits with. The address exists in demo
@@ -1715,7 +1728,11 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     let people = if config.demo_mode {
         PeopleAccess::of_a_demo(clock.clone())
     } else {
-        PeopleAccess::open(&state_dir, &instance_state, clock.clone())
+        let listed: Vec<_> = match &registry_state {
+            VaultRegistryState::Ready(listed) => listed.vault_ids().collect(),
+            VaultRegistryState::Recovery(_) => Vec::new(),
+        };
+        PeopleAccess::open(&state_dir, &instance_state, &listed, clock.clone())
             .map_err(|error| refuse_start(format!("People and access startup failed: {error}")))?
     };
     let instance_versions = Arc::new(record_instance_start(&instance_state, existing_install));
@@ -3852,7 +3869,7 @@ mod tests {
     /// One MCP tool call over the real router, answered as its JSON-RPC
     /// message. The `host` header is what a link built from the arriving
     /// request uses as its address.
-    pub(super) async fn mcp_tool_call(
+    pub(crate) async fn mcp_tool_call(
         app: &Router,
         token: &str,
         name: &str,
@@ -7974,6 +7991,7 @@ mod tests {
                 )
                 .await;
         }
+        state.people.test_admin_owns(&ids);
         ids
     }
 
@@ -9189,6 +9207,7 @@ mod tests {
             )
             .await;
         let unavailable_id = unavailable_snapshot.vault_ids().next().expect("vault id");
+        state.people.test_admin_owns(&[unavailable_id]);
         // The folder goes away after activation; refresh looks again (#641).
         std::fs::remove_dir_all(&unavailable_path).expect("remove the Vault directory");
 
@@ -9270,6 +9289,7 @@ mod tests {
             .find(|definition| definition.name() == "Available")
             .expect("available definition")
             .vault_id();
+        state.people.test_admin_owns(&[available_id]);
         state.vault_work.drain_vault(available_id);
 
         let rejected = app
@@ -9468,6 +9488,8 @@ mod tests {
                     )
                     .expect("add vault to registry");
                 expected_revision = snapshot.revision();
+                let listed: Vec<_> = snapshot.vault_ids().collect();
+                state.people.test_admin_owns(&listed);
                 state
                     .vaults
                     .reconcile_and_reconstruct(

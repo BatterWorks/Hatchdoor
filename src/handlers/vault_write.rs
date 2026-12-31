@@ -36,17 +36,18 @@
 //! `clippy::result_large_err`, and building the response body only at the
 //! outermost point keeps every intermediate `Result` small.
 
-use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 
 use crate::app_state::AppState;
 use crate::git::WriteOrigin;
 use crate::handlers::vault_content::vault_read_error_response;
 use crate::handlers::vaults::{VaultApiError, parse_vault_id};
+use crate::people::VaultAccess;
 use crate::vault::{AttachmentInfo, AttachmentOutcome};
 use crate::vault_error::VaultOperationError;
 use crate::vault_mutation::{NoteWriteOutcome, VaultMutationCore};
@@ -197,6 +198,7 @@ pub(crate) fn mutation_error_response(error: VaultOperationError) -> Response {
             StatusCode::BAD_REQUEST
         }
         "note_not_found" | "heading_not_found" => StatusCode::NOT_FOUND,
+        "vault_access_too_low" => StatusCode::FORBIDDEN,
         _ => {
             return vault_read_error_response(VaultReadError {
                 code: error.code,
@@ -289,6 +291,7 @@ fn write_payload<T>(payload: Result<Json<T>, JsonRejection>) -> Result<T, ApiErr
 /// `POST /api/v1/vaults/{vault_id}/notes`
 pub async fn vault_scoped_create_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_vault_id): Path<String>,
     payload: Result<Json<VaultCreateNoteRequest>, JsonRejection>,
 ) -> Response {
@@ -305,7 +308,7 @@ pub async fn vault_scoped_create_note_handler(
         Err(error) => return respond(error),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .create_note(vault_id, &relative_path, &payload.content, false)
         .await
     {
@@ -317,6 +320,7 @@ pub async fn vault_scoped_create_note_handler(
 /// `PUT /api/v1/vaults/{vault_id}/notes/{slug}`
 pub async fn vault_scoped_update_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
     payload: Result<Json<VaultUpdateNoteRequest>, JsonRejection>,
 ) -> Response {
@@ -329,7 +333,7 @@ pub async fn vault_scoped_update_note_handler(
         Err(error) => return respond(error),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .update_note(
             vault_id,
             &slug,
@@ -347,6 +351,7 @@ pub async fn vault_scoped_update_note_handler(
 /// `PATCH /api/v1/vaults/{vault_id}/notes/{slug}/rename`
 pub async fn vault_scoped_rename_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
     payload: Result<Json<VaultRenameNoteRequest>, JsonRejection>,
 ) -> Response {
@@ -377,7 +382,7 @@ pub async fn vault_scoped_rename_note_handler(
         ));
     }
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .rename_note(vault_id, &slug, &new_title, &payload.expected_content_hash)
         .await
     {
@@ -389,6 +394,7 @@ pub async fn vault_scoped_rename_note_handler(
 /// `PATCH /api/v1/vaults/{vault_id}/notes/{slug}/move`
 pub async fn vault_scoped_move_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
     payload: Result<Json<VaultMoveNoteRequest>, JsonRejection>,
 ) -> Response {
@@ -401,7 +407,7 @@ pub async fn vault_scoped_move_note_handler(
         Err(error) => return respond(error),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .move_note(
             vault_id,
             &slug,
@@ -418,6 +424,7 @@ pub async fn vault_scoped_move_note_handler(
 /// `PATCH /api/v1/vaults/{vault_id}/notes/{slug}/move-rename`
 pub async fn vault_scoped_move_rename_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
     payload: Result<Json<VaultMoveRenameNoteRequest>, JsonRejection>,
 ) -> Response {
@@ -438,7 +445,7 @@ pub async fn vault_scoped_move_rename_note_handler(
         Err(error) => return respond(error),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .move_rename_note(
             vault_id,
             &slug,
@@ -455,6 +462,7 @@ pub async fn vault_scoped_move_rename_note_handler(
 /// `PATCH /api/v1/vaults/{vault_id}/notes/{slug}/archive`
 pub async fn vault_scoped_archive_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
     payload: Result<Json<VaultArchiveNoteRequest>, JsonRejection>,
 ) -> Response {
@@ -467,7 +475,7 @@ pub async fn vault_scoped_archive_note_handler(
         Err(error) => return respond(error),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .archive_note(vault_id, &slug, &payload.expected_content_hash)
         .await
     {
@@ -479,6 +487,7 @@ pub async fn vault_scoped_archive_note_handler(
 /// `DELETE /api/v1/vaults/{vault_id}/notes/{slug}`
 pub async fn vault_scoped_delete_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
     payload: Result<Json<VaultDeleteNoteRequest>, JsonRejection>,
 ) -> Response {
@@ -491,7 +500,7 @@ pub async fn vault_scoped_delete_note_handler(
         Err(error) => return respond(error),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .delete_note(vault_id, &slug, &payload.expected_content_hash)
         .await
     {
@@ -507,6 +516,7 @@ pub async fn vault_scoped_delete_note_handler(
 /// is in the trash.
 pub async fn vault_scoped_undo_delete_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_vault_id): Path<String>,
     payload: Result<Json<VaultUndoDeleteRequest>, JsonRejection>,
 ) -> Response {
@@ -519,7 +529,7 @@ pub async fn vault_scoped_undo_delete_handler(
         Err(error) => return respond(error),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .undo_delete(vault_id, &payload.trashed_path)
         .await
     {
@@ -536,6 +546,7 @@ pub async fn vault_scoped_undo_delete_handler(
 /// the core takes over once there are decoded bytes to write.
 pub async fn vault_scoped_upload_attachment_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_vault_id): Path<String>,
     mut multipart: Multipart,
 ) -> Response {
@@ -577,7 +588,7 @@ pub async fn vault_scoped_upload_attachment_handler(
         _ => return respond(invalid_input_error(vault_id, "file")),
     };
 
-    match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .import_attachment(
             vault_id,
             &target_relative_path,
@@ -719,13 +730,14 @@ pub(crate) fn attachment_outcome_response(
 /// `warnings` are this surface's own.
 pub async fn vault_scoped_write_capabilities_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_vault_id): Path<String>,
 ) -> Response {
     let vault_id = match parse_vault_id(&raw_vault_id) {
         Ok(vault_id) => vault_id,
         Err(error) => return respond(bad_request_error(error)),
     };
-    let capabilities = match VaultMutationCore::from_state(&state, WriteOrigin::web())
+    let capabilities = match VaultMutationCore::from_state(&state, WriteOrigin::web(), access)
         .write_capabilities(vault_id)
     {
         Ok(capabilities) => capabilities,
@@ -798,6 +810,7 @@ mod tests {
         assert_eq!(map("layer_marker_write").status(), StatusCode::BAD_REQUEST);
         assert_eq!(map("note_not_found").status(), StatusCode::NOT_FOUND);
         assert_eq!(map("heading_not_found").status(), StatusCode::NOT_FOUND);
+        assert_eq!(map("vault_access_too_low").status(), StatusCode::FORBIDDEN);
         assert_eq!(
             map("write_recovery_required").status(),
             StatusCode::INTERNAL_SERVER_ERROR

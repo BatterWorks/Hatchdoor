@@ -94,6 +94,15 @@ describe("StartupGate", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("never asks someone who is no admin for the model choice", () => {
+    renderGate({ status: { state: "terms_required" }, isAdmin: false });
+
+    expect(screen.getByText("Private vault")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Use Nomic instead" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("mounts the vault immediately once the gate has stepped aside, even mid-scan", () => {
     renderGate({
       status: { state: "scanning" },

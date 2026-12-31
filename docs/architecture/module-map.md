@@ -184,6 +184,10 @@ that production inventory are still checked for stale paths and duplicates.
 - `VaultCollectionRuntime` reconstructs disposable background turns at startup
   and, on process shutdown, stops new work and waits only for active
   background-turn and foreground-mutation safe boundaries.
+  `notify_access_changed` (#1039) tells subscribers that who reaches a Vault
+  changed, and `changed_since` gives every Vault that moved after a revision, for a
+  subscriber who is not told of all of them. `VaultCapabilities::within` narrows a
+  Vault's capabilities to what a `people::Reach` allows.
   A `VaultControlBlock` also owns that Vault's `git::WriteLedger`, the one
   per-Vault handle both the mutation core and its Git turn already hold
   (#249). An in-place definition edit rotates the control block, and the
@@ -1409,7 +1413,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039), agent keys (#1042).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), agent keys (#1042).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1435,6 +1439,8 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/getting_back_in.rs`
 - `src/people/tests/managing.rs`
 - `src/people/tests/own_page.rs`
+- `src/people/tests/vault_access.rs`
+- `src/people/vault_access.rs`
 
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
@@ -1443,13 +1449,17 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 `end_sign_in`, `end_other_sign_ins`, `settle_notices`, for the people of the
 instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
 `remove_person`, `make_reset_link`, `cancel_reset_link`, `remove_authenticator`,
-for an invite link `check_invite` and `join`, and for a reset link `check_reset`,
-`prove_for_reset` and `finish_reset`), `OwnPage`,
+for an invite link `check_invite` and `join`, for a reset link `check_reset`,
+`prove_for_reset` and `finish_reset`, and for access to Vaults `vaults_of`,
+`vaults_of_the_shared_token`, `vaults_of_a_visitor`, `share_vault`,
+`stop_sharing_vault`, `own_connected_vault` and `forget_vault`), `VaultAccess` (`reach`,
+`allows`, `reads`, `runs_the_instance`, `who_has_access`) with `Level`, `Need`, `Reach`,
+`Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
 `PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
 `NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
 `Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` and `print_reset_link` for the
-commands on the server. On disk, in the state folder: `people.json` and `sign-ins.json`
-(versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
+commands on the server. On disk, in the state folder: `people.json`, `sign-ins.json` and
+`vault-access.json` (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
 line, only ever added to), `reset-links.json` (written by the command alone),
 `setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and the `people` section of `instance.json`, which says the people files
 were written once.
@@ -1526,7 +1536,23 @@ step that saves the password. `one_time_link.rs` holds what an invite and a rese
 link share. A notice says which admin was behind it (`by`), and an entry in the
 activity record can name the server in place of a person (`EntryActor`).
 
-`save_change` writes the two people files in the order a crash between them
+Access to Vaults (#1039, `vault_access.rs`) is ADR-59's table for people. A door
+gets a `VaultAccess` for its caller and hands it to a core. No Vault core can be
+built without one: `VaultReads`, `VaultReadCore`, `VaultSearchCore`, the mutation
+core and `VaultCollectionManagement` each ask it what the caller `Need`s, and turn
+`Denied::Unreachable` into the `vault_not_found` of a Vault that does not exist.
+Background work reads the Vaults without a core and has no actor. `reach` answers
+from memory at the moment of the question, so a grant that ended counts at once,
+also for an open event stream, which asks again before each event. An admin
+manages every Vault and reads one only as its owner or through a grant. The
+shared MCP token reads and manages all until #1042, and a demo's visitor reads
+all. `setup` makes the first admin the owner of every Vault listed, and so does the first
+start with owners on an instance that already has people, and a Vault
+the shared token connects is the first admin's. An owner is no grant, so
+`Refused::OwnsTheVault` keeps them in their own list. Removing a person ends their
+grants and leaves their Vaults without an owner, in the step that removes them.
+
+`save_change` writes the people files in the order a crash between them
 leaves harmless: sign-ins that end first, the people next, new sign-ins last.
 
 A setup link works once and for 24 hours, and only while nobody is on file. The
@@ -1536,7 +1562,8 @@ as long as it works. A sign-in ends 30 days after it was made, and after a day
 without use when the person did not ask to stay signed in. Its last use is
 saved at most every ten minutes.
 
-**Consumers:** runtime composition (`AppState::people`, `--setup-link`, `--reset-link`), Web
+**Consumers:** runtime composition (`AppState::people`, `--setup-link`, `--reset-link`), the Vault
+read, search, mutation and management cores (`VaultAccess`), Web
 authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs` and
 `src/handlers/people_page.rs`.
 
@@ -1583,8 +1610,11 @@ scripts/dev-person.test.mjs`.
 **Owned paths:** `src/auth.rs`.
 
 **Public contract:** the guards in front of the web routes. `require_sign_in`
-lets a signed-in person through and puts their `Actor` among the request's
-extensions. `require_sign_in_or_live_mcp_token` (attachment upload) and
+lets a signed-in person through and puts their `Actor` and their `VaultAccess`
+(#1039) among the request's extensions, as the two attachment guards do.
+`admit_a_visitor` leaves a demo visitor's `VaultAccess` there instead, and
+`require_admin`, behind `require_sign_in`, lets only an admin through to the
+instance settings, the model setup and the folders of the server. `require_sign_in_or_live_mcp_token` (attachment upload) and
 `require_sign_in_or_live_mcp_read_token` (asset read) also take the MCP bearer
 token. `refuse_changes_from_other_sites` stands in front of all of them.
 `actor_of` answers who a request's cookie belongs to, for the public manual
@@ -1641,7 +1671,8 @@ header passes and still needs a credential.
 **Consumers:** `server.rs`, protected HTTP routes, `src/handlers/people.rs`,
 `src/handlers/docs.rs`, and `mcp/auth.rs` (`presented_bearer`).
 
-**Consumed dependencies:** People and access (`PeopleAccess::actor`), live
+**Consumed dependencies:** People and access (`PeopleAccess::actor` and `vaults_of`),
+`handlers/people.rs` for who a request came from and the words of a refusal, live
 runtime configuration and `McpConfig` parsing for per-request attachment
 authorization and for `HATCHDOOR_PUBLIC_URL`.
 
@@ -2870,7 +2901,7 @@ and commit turns itself, rather than relying on a watcher (#324); and returning 
 `VaultOperationError`. `VaultMutation::with_commit_summary` carries the
 caller's one-line description of the change into that record, and
 `VaultMutationCore::with_commit_summary` gives one to every target the core
-opens, which the transfer handler uses for an upload link's summary (#598). Since #570 (ADR-49) `VaultMutationCore::new`, `VaultMutationCore::from_state` and `VaultMutation::gated` each take a `git::WriteOrigin`, which every record they make carries; the parameter has no default, so an adapter that does not state where its writes come from does not compile. The web handlers pass `WriteOrigin::web()`, and the MCP tools and the transfer handler pass `WriteOrigin::mcp` with the client's name. The private
+opens, which the transfer handler uses for an upload link's summary (#598). Since #570 (ADR-49) `VaultMutationCore::new`, `VaultMutationCore::from_state` and `VaultMutation::gated` each take a `git::WriteOrigin`, which every record they make carries; the parameter has no default, so an adapter that does not state where its writes come from does not compile. Since #1039 they take the caller's `VaultAccess` the same way, and `gated`, like every operation here, first asks it for `Need::Change`. The web handlers pass `WriteOrigin::web()`, and the MCP tools and the transfer handler pass `WriteOrigin::mcp` with the client's name. The private
 `RecordedWrite` trait is what lets `run_write` build the record once for all
 eighteen primitives instead of at each of them, and hand the files a write moved
 to the Vault's `RecentDeletes` (`follow_moves`, #970). `NoteWriteOutcome` carries the note's resulting layer,
@@ -3099,6 +3130,16 @@ before the save, so the refusal precedes the registry's readability error,
 and again inside `edit_prepared`'s preparation step against `PendingEdit::previous`,
 so a concurrent change cannot slip past. Managed Git is never checked.
 
+Since #1039 the core is built with the caller's `VaultAccess`. `list` gives a
+`VaultSummary` its `access` for a person, keeps the Vaults an admin only manages in
+`unreadable_vaults` (present for an admin alone), and withholds from who does not
+manage a Vault what its owner set. `share` and `stop_sharing` change who opens a
+Vault and refuse with `SharingRefused`. `create` records the owner before the
+collection takes the Vault in, and `disconnect` ends its grants. `news` is one
+subscriber's `CollectionNews`, which leaves out what they do not see. `finish_setup`,
+`remove_person` and `set_admin` are the three changes to people that need the Vault
+list, and the last two have open pages read it again.
+
 Discovery reports registry recovery as `recovery` when the persisted registry
 file itself is unreadable, and lists no Vaults then (#150). The
 credential-replacement retry skips a disabled Vault, which would otherwise
@@ -3113,7 +3154,8 @@ enable, disable, disconnect}`, `git::{retire_managed_checkout,
 restore_retired_checkout}` and
 `git::config::{author_defaults, resolve_commit_identity}`, `VaultCollectionRuntime::{snapshot,
 reconcile_and_reconstruct_and_wait_for_mutation_boundary, runtime,
-notify_definition_changed, subscribe_revisions}`,
+notify_definition_changed, notify_access_changed, changed_since,
+subscribe_revisions}`, `PeopleAccess` and `VaultAccess`,
 `ManagedGitScheduler::{sync_now, retry_now, polling_clock}`,
 `vault_runtime_state::format_timestamp`, `VaultWorkCoordinator::request`,
 `vault::{vault_link_style, count_link_forms}`, `VaultControlBlock::{vault_path,
@@ -3121,7 +3163,8 @@ authoritative_catalog}` for the link style, `vault_registry::canonical_or_normal
 for the mount rule, and `AppState`'s composed handles including `demo_mode` and
 `vault_mount_root`.
 
-**Consumers:** `handlers/vaults.rs` (every `/api/v1/vaults` route) and
+**Consumers:** `handlers/vaults.rs` (every `/api/v1/vaults` route),
+`handlers/people.rs` and `handlers/people_page.rs` (the three changes to people), and
 `mcp/tools/read.rs` (`list_vaults`, `create_vault`, `edit_vault`,
 `enable_vault`, `disable_vault`, `disconnect_vault`, `sync_vault`,
 `retry_vault`, `publish_recovery_branch`, `refresh_vault`).
@@ -4464,8 +4507,9 @@ a change to them still reaches the next turn without a restart.
 
 `vaults.rs` is the HTTP adapter over **Vault collection management**: it owns
 the `/api/v1/vaults` routes — discovery, collection management (create/edit/
-enable/disable/disconnect), manual Git sync/retry, one-Vault Index refresh, and
-the collection-wide SSE event stream — and nothing else. Since #187 each route parses its own path, query,
+enable/disable/disconnect), sharing (`PUT` and `DELETE` on
+`/api/v1/vaults/{vault_id}/access/{person_id}`, #1039), manual Git sync/retry,
+one-Vault Index refresh, and the collection-wide SSE event stream — and nothing else. Since #187 each route parses its own path, query,
 and body, calls `vault_management::VaultCollectionManagement` once, and maps
 the typed response or the structured `VaultOperationError` onto a status code
 and a JSON body. The registry commit, the runtime reconciliation, the
@@ -4491,7 +4535,10 @@ directly by `every_management_error_code_keeps_its_historical_status`:
 refusals, `registry_revision_conflict`, `vault_disabled`,
 `capability_unavailable`) are `409`; `vault_path_outside_mount` is `403`,
 declared only because every core code is, since no route asks the core for
-that rule (ADR-54); `vault_registry_recovery_required` and
+that rule (ADR-54); `vault_access_too_low`, `not_an_admin` and
+`vault_folder_needs_admin` (#1039) are `403` too, and a refusal about the person a
+Vault is shared with has the words and the status of `handlers/people.rs`;
+`vault_registry_recovery_required` and
 `vault_unavailable` are `503`; and
 `internal_error`/`registry_revision_exhausted` are `500`. On top of that the
 adapter adds the two statuses the core does not model: `201` for a creation and
@@ -5521,7 +5568,9 @@ depends on real cascade behavior that jsdom does not reproduce.
 **Public contract:** `frontend/src/vaults/index.ts` is the only import path.
 It exposes the collection snapshot (`readState`, the derived read state
 `loading`/`error`/`empty`/`partial`/`ready`; `vaults`, the enabled browsing
-list; `allVaults`, the registry list Vault management renders; `demoMode`,
+list; `allVaults`, the registry list Vault management renders; `unreadableVaults`,
+what an admin manages and cannot read, and `listedForAdmin`, whether the server took
+the reader for one (#1039); `demoMode`,
 `loading`, `error`, `recovery`, `registryRevision`,
 `revision`, `noteCounts`, `noteCountsPartial`), `refresh`,
 `fetchRegistryRevision`, `recheckVault` (#867: has the server look at one
@@ -5750,7 +5799,9 @@ the proof, for every later change that needs one. `useFirstWayIn` with
 `FirstWayIn` is the choice of a password and an authenticator app, for the setup,
 an invite and a reset link. For `features/people/`: `ProvedDialog`, `ErrorLine`, `ListOf`,
 `useStillHere`, `useOwnPage`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
-`NOT_REACHED`. `signInApi.ts` is the one client of the sign-in routes and owns
+`NOT_REACHED`. `useAmAdmin` tells the app whether the reader is an admin, `null`
+until the server said so; `App.tsx` reads the session again when the Vault list
+disagrees (#1039). `signInApi.ts` is the one client of the sign-in routes and owns
 their wire types, and keeps the last sign-in name in local storage
 (`lastSignedInAs`) until somebody signs out, with the person's id beside it.
 `lib/appPerson.ts` holds that id and whose app this page is: `appPerson()` is
@@ -5802,8 +5853,8 @@ page load names somebody else than the browser remembers (#1062).
 
 ### People and groups
 
-**Status:** Added by #1037. #1038 added reset links and removing a code. Vaults and
-groups (#1039, #1040) extend it.
+**Status:** Added by #1037. #1038 added reset links and removing a code, #1039 the
+Vaults a removed person leaves without an owner. Groups (#1040) extend it.
 
 **Kind:** product capability/adapter.
 
@@ -5820,12 +5871,13 @@ groups (#1039, #1040) extend it.
 
 **Public contract:** `PeopleAndGroups`, the page `?page=people` in Settings, with a
 person's page at `&person=<id>` for an admin; `usePeople`, the list, for the count
-in the index of Settings. `people.ts` is the one client of `/api/v1/people` and
+in the index of Settings, and `loadPeople` for Vault access. `people.ts` is the one client of `/api/v1/people` and
 holds the one copy of the list, read again after every change.
 
-**Consumers:** `features/settings/SettingsPage.tsx`.
+**Consumers:** `features/settings/SettingsPage.tsx` and `features/vault-access/`.
 
-**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, Settings'
+**Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/` and Vault access
+UI's words for the Vaults a removal leaves without an owner, Settings'
 `SettingsModal`, `SettingsPart`, `KeptNotice`, `SettingsLine` and form classes, and
 Signing in's proof, own page and request helpers.
 
@@ -5839,6 +5891,48 @@ stylesheet), `src/handlers/people_page.rs`.
 **Validation:** `PeopleAndGroups.test.tsx` (against
 `frontend/src/test/peopleServer.ts`), `SettingsPage.test.tsx`, and full frontend
 checks.
+
+### Vault access UI
+
+**Status:** Added by #1039. Groups (#1040) extend it.
+
+**Kind:** product capability/adapter.
+
+**Owned paths:**
+
+- `frontend/src/features/vault-access/index.ts`
+- `frontend/src/features/vault-access/vaultAccess.ts`
+- `frontend/src/features/vault-access/AccessList.tsx`
+- `frontend/src/features/vault-access/ShareVault.tsx`
+- `frontend/src/features/vault-access/OwnAccess.tsx`
+- `frontend/src/features/vault-access/vault-access.css`
+
+**Public contract:** for a Vault's page in Settings: `ShareVault` (the window),
+`SharedWith` (the line under the title), `AccessList`, `CannotRead` (what an admin
+reads on a Vault they have no access to, with the step that gives it) and
+`LeaveVault`. `isOwn`, `manages`, `canRead`, `canChange`, `canDo` and `whose` read a
+Vault's `access`.
+`vaultAccess.ts` is the one client of `/api/v1/vaults/{vault_id}/access/{person_id}`
+and reads the Vault collection again after every change.
+
+**Consumers:** `features/settings/VaultSettingsIndex.tsx` and `SettingsPage.tsx`, and
+`features/people/PersonPage.tsx`.
+
+**Consumed dependencies:** `vaults/`, `features/people`'s `usePeople` and `loadPeople`, Signing in's
+request helper and `ProvedDialog`, and Settings' modal, line and form classes.
+
+**Invariants:** a Vault without `access` (a demo's) counts as the reader's own. What is
+shown follows `level` and `manages` as the server gave them; the server decides. The
+screens follow section 42 of the design system. When access ends with a note open,
+`NotePage` keeps what is not saved and moves it to Unsaved drafts on leaving
+(`savingEndedBy` in `api/writeApi.ts` names the refusals); a note with nothing unsaved
+leaves the screen once its Vault is out of reach.
+
+**Coordination paths:** `VaultSettingsIndex.tsx`, `SettingsPage.tsx`, `App.css` (which
+imports the stylesheet), `frontend/src/types.ts`, `src/handlers/vaults.rs`.
+
+**Validation:** `VaultAccess.test.tsx` (against `frontend/src/test/sharingServer.ts`),
+`VaultSettingsIndex.test.tsx`, `SettingsPage.test.tsx`, and full frontend checks.
 
 ### Startup and model setup UI
 
@@ -7655,7 +7749,10 @@ group with the same documented error block `App.tsx`'s note-pane shows,
 omitting `Add a Vault`; `You` (#1034, the page `?page=you`, drawn by `features/signing-in`'s
 `YourSignIn`) and `This server` are separate groups and keep working. `This server`
 starts with `People and groups` (#1037, the page `?page=people`, drawn by
-`features/people`), numbered 01 before the sections of settings.
+`features/people`), numbered 01 before the sections of settings. Someone who is no admin
+(#1039) gets no section and no numbers, and the page opens on their first Vault. The
+`Vaults` group is `Your Vaults` and `Shared with you`, with the Vaults an admin cannot read
+in a fold under them (`unreadable_vaults`).
 
 `VaultCreation.tsx`'s `VaultCreationDialog` (issue #153) is the one creation
 flow both `Add a Vault` entry points open: the settings index's own button

@@ -10,7 +10,7 @@ Hatchdoor never picks a Vault for you: there is no "default" Vault. Agents name 
 
 ## Add another Vault
 
-Open **Settings** → **Add a Vault**. The same form adds every Vault, first or fifth:
+Connecting a folder is for admins, and whoever does it owns the Vault. Open **Settings** → **Add a Vault**. The same form adds every Vault, first or fifth:
 
 - **A folder on this server** for a plain folder, or a folder you already keep in Git yourself. Pick it from the list, or make an empty one there with **New folder**, as in [[Connect your first Vault]].
 - **A managed Git checkout** for a Git repository Hatchdoor should copy down and keep in sync. [[How to set up a Git-backed Vault]] walks through every field.
@@ -22,13 +22,13 @@ Two Vaults cannot share notes, so a folder that is already a Vault, sits inside 
 
 ## Where each Vault shows up
 
-**Settings** lists every Vault, running or paused. The rest of the app (the sidebar, search, the graph) shows only running Vaults. A paused Vault disappears from browsing and search but keeps its entry, its files and its history. If a Vault you know exists is missing from the sidebar, check in Settings whether it is paused before assuming something is wrong.
+**Settings** lists your own Vaults and the ones shared with you, running or paused. An admin finds all others there too, behind **Show more you can't read** ([[How to share a Vault#Vaults an admin cannot read]]). The rest of the app (the sidebar, search, the graph) shows only running Vaults. A paused Vault disappears from browsing and search but keeps its entry, its files and its history. If a Vault you know exists is missing from the sidebar, check in Settings whether it is paused before assuming something is wrong.
 
-Select a Vault in that list to open its own page, where you change its name, ignored files, archive folder, commit identity and Git settings. **Save Vault** can be pressed once a field differs from what is saved. If you leave the page with unsaved changes, Hatchdoor asks whether to save them, leave without saving or stay. It asks when you open another section of Settings or another Vault too. It does not ask when you reload or close the tab, and those changes are then lost.
+Select a Vault in that list to open its own page, where its owner and the admins change its name, ignored files, archive folder, commit identity and Git settings. **Save Vault** can be pressed once a field differs from what is saved. If you leave the page with unsaved changes, Hatchdoor asks whether to save them, leave without saving or stay. It asks when you open another section of Settings or another Vault too. It does not ask when you reload or close the tab, and those changes are then lost.
 
 ## Pause and resume a Vault
 
-Open the Vault from the list in Settings and use **Pause Vault** or **Resume Vault** on its page. Pausing:
+This and disconnecting are for the Vault's owner and the admins. Open the Vault from the list in Settings and use **Pause Vault** or **Resume Vault** on its page. Pausing:
 
 - Removes the Vault from the sidebar, search and the graph straight away.
 - Leaves every file, the search index and any Git history as they were. Nothing is deleted or rebuilt.
@@ -38,10 +38,10 @@ Pausing asks for no confirmation, because one click undoes it. A Vault paused wh
 
 ## Disconnect a Vault
 
-**Disconnect Vault**, on the same page, makes Hatchdoor forget the Vault. It removes the Vault from Hatchdoor's list, including where it lives and how it is set up, and leaves the Vault's own files, folder and Git history on disk where they were.
+**Disconnect Vault**, on the same page, makes Hatchdoor forget the Vault. It removes the Vault from Hatchdoor's list for everyone it is shared with, including where it lives and how it is set up, and leaves the Vault's own files, folder and Git history on disk where they were.
 
 > [!warning]
-> Disconnecting forgets the Vault and deletes no notes. To reconnect, use **Add a Vault** again and pick the same folder or repository. Hatchdoor treats it as a new Vault, so its own settings (ignored files, archive folder, commit identity) need entering again.
+> Disconnecting forgets the Vault and deletes no notes. To reconnect, use **Add a Vault** again and pick the same folder or repository. Hatchdoor treats it as a new Vault, so its own settings (ignored files, archive folder, commit identity) need entering again, and you share it again.
 
 Hatchdoor has no undo for disconnecting. That is why the button is red and the warning sits above it, where you read it before you click.
 
@@ -62,4 +62,4 @@ Creating a Vault works the same way, with `create_vault`. [[How to deploy Hatchd
 
 ---
 
-Related: [[Connect your first Vault]] · [[How to set up a Git-backed Vault]] · [[How to deploy Hatchdoor with an agent]] · [[MCP tools reference]] · [[HTTP API reference]] · [[Vault lifecycle states]]
+Related: [[Connect your first Vault]] · [[How to share a Vault]] · [[How to set up a Git-backed Vault]] · [[How to deploy Hatchdoor with an agent]] · [[MCP tools reference]] · [[HTTP API reference]] · [[Vault lifecycle states]]

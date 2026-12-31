@@ -1,2 +1,2 @@
-export { usePeople } from "./people";
+export { loadPeople, usePeople } from "./people";
 export { PeopleAndGroups } from "./PeopleAndGroups";

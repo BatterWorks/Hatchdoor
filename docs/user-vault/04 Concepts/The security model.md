@@ -34,8 +34,18 @@ An admin adds a person under a sign-in name, and Hatchdoor shows an **invite lin
 
 Admins add, rename and remove people, help them back in and decide who else is one. All of them are equal. Hatchdoor refuses a change that would leave no admin, and asks for the code from the admin's phone before somebody becomes an admin or stops being one. A sign-in name that somebody used is never given to anyone else, so that an old line in the record below means one person for good. [[How to add people and choose admins]] walks through all of it.
 
-> [!warning] An admin is not yet the only one with a say
-> In this version everyone who can sign in can open and change every Vault, and change Settings. Being an admin decides only who manages people. Sharing a Vault with some people and not with others comes later.
+### Who can open which Vault
+
+Every Vault has an owner, and nobody else reads it until it is shared with them, to **Read** or to **Read and write**. [[How to share a Vault#Who can do what]] has the whole table. Hatchdoor checks it on every request, so somebody who is taken out loses the Vault at their next one, with no new sign-in needed.
+
+A Vault that somebody has no access to is answered exactly like one that does not exist, on every route and in the stream of changes the browser listens to. Its name appears nowhere. Two Vaults cannot have the same name, though, so an owner who renames theirs to a name that is taken is refused.
+
+An admin manages every Vault and reads only their own and the ones shared with them. An admin can give themselves access, which the owner sees in the list and which gets a line in the record below. This keeps an admin from reading by accident, and makes it visible when they do it on purpose. It does not stop someone who controls the server itself: they can open the files on its disk.
+
+Only admins see and change this server's settings, choose the search model, see the folders on the server and hear about a new release.
+
+> [!warning] The MCP password opens every Vault
+> Sharing decides what people see. Agents use one shared password in this version, and it still reads every Vault, and changes every Vault while agent writes are on.
 
 ### Getting back in
 
@@ -83,6 +93,8 @@ The state folder holds no password and no sign-in that anyone could use. `people
 
 Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
+`vault-access.json` says who owns each Vault and who it is shared with, by person and Vault and with no names in it.
+
 If one of those files is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
 
 `activity.jsonl` in the same folder is the **activity record**. It gets one line for each of these, with the time, the person, the address and the browser:
@@ -95,6 +107,8 @@ If one of those files is damaged or missing, Hatchdoor lets nobody in and says s
 - somebody joins with an invite link;
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
 - somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
+- a Vault is shared with somebody, what they can do with it changes, or that ends, also when an agent disconnects the Vault or the person is removed, with the Vault, the person and what they could do before and after. An admin who gives themselves access is in it too;
+- somebody leaves a Vault;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
 
 **Sign out** on the device you are using is not in it. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.

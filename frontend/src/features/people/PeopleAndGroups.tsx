@@ -124,13 +124,7 @@ export function PeopleAndGroups() {
             goTo(made.id);
             return null;
           }}
-        >
-          {/* Until Vaults are shared person by person (#1039). */}
-          <p>
-            In this version everyone you add can open every Vault and change
-            every setting.
-          </p>
-        </NameDialog>
+        />
       ) : null}
       {link ? (
         <OneTimeLinkDialog link={link} onClose={() => setLink(null)} />

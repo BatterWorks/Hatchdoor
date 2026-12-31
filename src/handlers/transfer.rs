@@ -70,8 +70,10 @@ pub async fn download_transfer_handler(
         None
     };
 
+    let access = state.people.vaults_of_the_shared_token();
     let response = vault_scoped_asset_handler(
         State(state),
+        Extension(access),
         Some(Extension(McpAssetRead {
             max_bytes: live.max_base64_bytes,
         })),
@@ -160,8 +162,12 @@ pub async fn upload_transfer_handler(
     // The upload is the write of the client that asked for the link, under
     // the summary it gave, exactly as if it had written over MCP (ADR-49,
     // #598).
-    let core = VaultMutationCore::from_state(&state, WriteOrigin::mcp(client_name.as_deref()))
-        .with_commit_summary(commit_summary);
+    let core = VaultMutationCore::from_state(
+        &state,
+        WriteOrigin::mcp(client_name.as_deref()),
+        state.people.vaults_of_the_shared_token(),
+    )
+    .with_commit_summary(commit_summary);
     let written = match kind {
         RedeemedUpload::Attachment { overwrite } => core
             .import_attachment(

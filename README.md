@@ -181,17 +181,14 @@ agents at once.
 
 ## What Is Next
 
-The next large feature is multi-account handling with permission scoping. Today
-Hatchdoor assumes a single trusted user on a private deployment, so whoever
-reaches the instance sees every vault it serves. The plan is to let several
-people and agents share one instance, each scoped to the vaults they are
-granted, with an admin role that manages the rest. A household or a small team
-could then run one Hatchdoor instead of one per person.
+The next large release, v3, lets several people share one instance. On this
+branch each person already signs in as themselves and opens only the vaults they
+own or that were shared with them, with admins who manage the rest. A household
+or a small team can then run one Hatchdoor instead of one per person.
 
-v2.5.0 already made vaults independent, addressable things the product manages,
-including vault scoping for MCP agents. What is missing is the half that was
-deliberately deferred: accounts, authentication, and an access boundary the
-server enforces rather than the UI implies. Targeted at v3.
+Still to come before v3 ships: groups, a home folder for each person, and a key
+for each agent. Until then all agents share one password, which opens every
+vault. The released 2.x versions assume a single trusted user.
 
 Two other things are wanted but not slotted to a version yet:
 
@@ -543,8 +540,8 @@ reference](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0
 ## Security Notes
 
 - Choose a password nobody could guess; a few words in a row work well.
-- Back up `data/state` and keep it private. It says who can sign in, and it can
-  hold Git tokens.
+- Back up `data/state` and keep it private. It says who can sign in and who opens
+  which vault, and it can hold Git tokens.
 - Do not expose Hatchdoor publicly without HTTPS in front of it.
 - Use `HATCHDOOR_DEMO_MODE=true` only for browse-only public test instances.
 - Keep MCP disabled unless you need it.

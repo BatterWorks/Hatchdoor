@@ -32,22 +32,23 @@
 use std::convert::Infallible;
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::{IntervalStream, WatchStream};
 use tracing::error;
 
 use crate::app_state::AppState;
+use crate::people::{Level, VaultAccess};
 use crate::vault_error::VaultOperationError;
 use crate::vault_management::{
-    CreateVaultRequest, EditVaultRequest, VaultCollectionManagement, VaultMutationResponse,
-    VaultScheduleResponse,
+    CreateVaultRequest, EditVaultRequest, SharingRefused, VaultCollectionManagement,
+    VaultMutationResponse, VaultScheduleResponse,
 };
 use crate::vault_registry::VaultId;
 use crate::vault_runtime::{VaultChangeCategory, VaultCollectionRevisionEvent};
@@ -156,6 +157,9 @@ fn management_error_response(error: VaultOperationError) -> Response {
         // Only the MCP tools ask the core for this rule (ADR-54), so no
         // route returns it; it is declared because every core code is.
         "vault_path_outside_mount" => StatusCode::FORBIDDEN,
+        "vault_access_too_low" | "not_an_admin" | "vault_folder_needs_admin" => {
+            StatusCode::FORBIDDEN
+        }
         // `internal_error` and `registry_revision_exhausted`.
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
@@ -178,10 +182,14 @@ fn schedule_response(response: VaultScheduleResponse) -> Response {
 /// while the registry is in an explicit recovery state; never returns
 /// credentials, only `credential_configured`. Reachable unauthenticated in
 /// demo mode (#109), where the core answers with its public projection.
-pub async fn list_vaults_handler(State(state): State<AppState>) -> Response {
+pub async fn list_vaults_handler(
+    State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
+) -> Response {
     // Off the async runtime: a Vault's link style can mean reading every note.
     let listing =
-        tokio::task::spawn_blocking(move || VaultCollectionManagement::new(&state).list()).await;
+        tokio::task::spawn_blocking(move || VaultCollectionManagement::new(&state, access).list())
+            .await;
     match listing {
         Ok(Ok(response)) => Json(response).into_response(),
         Ok(Err(error)) => management_error_response(error),
@@ -194,13 +202,17 @@ pub async fn list_vaults_handler(State(state): State<AppState>) -> Response {
 /// `POST /api/v1/vaults` — create a new Vault definition.
 pub async fn create_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     request: Result<Json<CreateVaultRequest>, JsonRejection>,
 ) -> Response {
     let request = match request {
         Ok(Json(request)) => request,
         Err(error) => return json_rejection_response(error),
     };
-    match VaultCollectionManagement::new(&state).create(request).await {
+    match VaultCollectionManagement::new(&state, access)
+        .create(request)
+        .await
+    {
         Ok(response) => mutation_response(StatusCode::CREATED, response),
         Err(error) => management_error_response(error),
     }
@@ -209,6 +221,7 @@ pub async fn create_vault_handler(
 /// `PATCH /api/v1/vaults/{vault_id}` — edit an existing Vault definition.
 pub async fn edit_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
     request: Result<Json<EditVaultRequest>, JsonRejection>,
 ) -> Response {
@@ -220,7 +233,7 @@ pub async fn edit_vault_handler(
         Ok(Json(request)) => request,
         Err(error) => return json_rejection_response(error),
     };
-    match VaultCollectionManagement::new(&state)
+    match VaultCollectionManagement::new(&state, access)
         .edit(vault_id, request)
         .await
     {
@@ -231,6 +244,7 @@ pub async fn edit_vault_handler(
 
 async fn set_enabled_handler(
     state: AppState,
+    access: VaultAccess,
     raw_id: String,
     query: Result<Query<RevisionQuery>, QueryRejection>,
     enabled: bool,
@@ -243,7 +257,7 @@ async fn set_enabled_handler(
         Ok(query) => query,
         Err(error) => return query_rejection_response(error),
     };
-    match VaultCollectionManagement::new(&state)
+    match VaultCollectionManagement::new(&state, access)
         .set_enabled(vault_id, query.expected_registry_revision, enabled)
         .await
     {
@@ -255,25 +269,28 @@ async fn set_enabled_handler(
 /// `POST /api/v1/vaults/{vault_id}/enable`
 pub async fn enable_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
     query: Result<Query<RevisionQuery>, QueryRejection>,
 ) -> Response {
-    set_enabled_handler(state, raw_id, query, true).await
+    set_enabled_handler(state, access, raw_id, query, true).await
 }
 
 /// `POST /api/v1/vaults/{vault_id}/disable`
 pub async fn disable_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
     query: Result<Query<RevisionQuery>, QueryRejection>,
 ) -> Response {
-    set_enabled_handler(state, raw_id, query, false).await
+    set_enabled_handler(state, access, raw_id, query, false).await
 }
 
 /// `DELETE /api/v1/vaults/{vault_id}` — disconnect. Deletes no files, checkouts,
 /// Git history, or credentials outside this registry record.
 pub async fn disconnect_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
     query: Result<Query<RevisionQuery>, QueryRejection>,
 ) -> Response {
@@ -285,7 +302,7 @@ pub async fn disconnect_vault_handler(
         Ok(query) => query,
         Err(error) => return query_rejection_response(error),
     };
-    match VaultCollectionManagement::new(&state)
+    match VaultCollectionManagement::new(&state, access)
         .disconnect(vault_id, query.expected_registry_revision)
         .await
     {
@@ -298,10 +315,11 @@ pub async fn disconnect_vault_handler(
 /// turn for one Vault, bypassing its daily schedule.
 pub async fn sync_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
 ) -> Response {
     match parse_vault_id(&raw_id)
-        .and_then(|vault_id| VaultCollectionManagement::new(&state).sync(vault_id))
+        .and_then(|vault_id| VaultCollectionManagement::new(&state, access).sync(vault_id))
     {
         Ok(response) => schedule_response(response),
         Err(error) => management_error_response(error),
@@ -313,10 +331,15 @@ pub async fn sync_vault_handler(
 /// `ManagedGitScheduler::retry_now`).
 pub async fn retry_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
 ) -> Response {
     let result = match parse_vault_id(&raw_id) {
-        Ok(vault_id) => VaultCollectionManagement::new(&state).retry(vault_id).await,
+        Ok(vault_id) => {
+            VaultCollectionManagement::new(&state, access)
+                .retry(vault_id)
+                .await
+        }
         Err(error) => Err(error),
     };
     match result {
@@ -331,11 +354,12 @@ pub async fn retry_vault_handler(
 /// `recovery_branch` status.
 pub async fn publish_recovery_branch_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
 ) -> Response {
-    match parse_vault_id(&raw_id)
-        .and_then(|vault_id| VaultCollectionManagement::new(&state).publish_recovery(vault_id))
-    {
+    match parse_vault_id(&raw_id).and_then(|vault_id| {
+        VaultCollectionManagement::new(&state, access).publish_recovery(vault_id)
+    }) {
         Ok(response) => schedule_response(response),
         Err(error) => management_error_response(error),
     }
@@ -346,11 +370,12 @@ pub async fn publish_recovery_branch_handler(
 /// performs the authoritative Markdown scan and atomic snapshot publication.
 pub async fn refresh_vault_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_id): Path<String>,
 ) -> Response {
     let result = match parse_vault_id(&raw_id) {
         Ok(vault_id) => {
-            VaultCollectionManagement::new(&state)
+            VaultCollectionManagement::new(&state, access)
                 .refresh(vault_id)
                 .await
         }
@@ -360,6 +385,62 @@ pub async fn refresh_vault_handler(
         Ok(response) => schedule_response(response),
         Err(error) => management_error_response(error),
     }
+}
+
+/// What `PUT .../access/{person_id}` lets that person do.
+#[derive(Debug, Deserialize)]
+pub struct ShareVaultRequest {
+    level: Level,
+}
+
+fn sharing_response(outcome: Result<(), SharingRefused>) -> Response {
+    match outcome {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(SharingRefused::Vault(error)) => management_error_response(error),
+        Err(SharingRefused::Person(refused)) => super::people::refusal(refused),
+    }
+}
+
+/// `PUT /api/v1/vaults/{vault_id}/access/{person_id}`: share a Vault with
+/// someone, or change what they can do with it. An admin's own ID gives the
+/// admin access.
+pub async fn share_vault_handler(
+    State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
+    Path((raw_id, person_id)): Path<(String, String)>,
+    request: Result<Json<ShareVaultRequest>, JsonRejection>,
+) -> Response {
+    let vault_id = match parse_vault_id(&raw_id) {
+        Ok(vault_id) => vault_id,
+        Err(error) => return management_error_response(error),
+    };
+    let request = match request {
+        Ok(Json(request)) => request,
+        Err(error) => return json_rejection_response(error),
+    };
+    sharing_response(
+        VaultCollectionManagement::new(&state, access)
+            .share(vault_id, person_id, request.level)
+            .await,
+    )
+}
+
+/// `DELETE /api/v1/vaults/{vault_id}/access/{person_id}`: take someone out of
+/// a Vault. One's own ID leaves it.
+pub async fn stop_sharing_vault_handler(
+    State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
+    Path((raw_id, person_id)): Path<(String, String)>,
+) -> Response {
+    let vault_id = match parse_vault_id(&raw_id) {
+        Ok(vault_id) => vault_id,
+        Err(error) => return management_error_response(error),
+    };
+    sharing_response(
+        VaultCollectionManagement::new(&state, access)
+            .stop_sharing(vault_id, person_id)
+            .await,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +481,9 @@ const SIGN_IN_ASKED_EVERY: Duration = if cfg!(test) {
 /// that misses an intermediate advance (the channel keeps only the latest
 /// value) still learns the current revision and should refetch broadly.
 ///
+/// It says nothing of a Vault its reader does not see, not even that something
+/// moved: access is asked again before each event too.
+///
 /// The sign-in it was opened with is asked again before each event, and the
 /// stream ends when that sign-in has (ADR-58 decision 3). It is also asked
 /// every minute, so that a page left open hears it when nothing changes. A
@@ -410,6 +494,7 @@ const SIGN_IN_ASKED_EVERY: Duration = if cfg!(test) {
 /// `EventSource` reconnects on its own once the server is back.
 pub async fn vault_collection_events_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     headers: HeaderMap,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let sign_ins: Vec<String> = crate::auth::presented_sign_ins(&state.people, &headers)
@@ -424,8 +509,15 @@ pub async fn vault_collection_events_handler(
         IntervalStream::new(tokio::time::interval(SIGN_IN_ASKED_EVERY))
             .filter_map(move |_| (!stands()).then_some(None))
     };
-    let revisions = WatchStream::new(VaultCollectionManagement::new(&state).subscribe_revisions())
-        .map(move |event| stands().then(|| Ok(collection_revision_event(&event))));
+    let management = VaultCollectionManagement::new(&state, access);
+    let mut news = management.news();
+    let revisions = WatchStream::new(management.subscribe_revisions()).filter_map(move |event| {
+        if !stands() {
+            return Some(None);
+        }
+        let event = news.after(&event)?;
+        Some(Some(Ok(collection_revision_event(&event))))
+    });
     let shutdown = state.shutdown.clone();
     let shutting_down = tokio_stream::once(()).then(move |()| {
         let shutdown = shutdown.clone();
@@ -471,6 +563,9 @@ mod tests {
             ("registry_revision_conflict", StatusCode::CONFLICT),
             ("checkout_set_aside_failed", StatusCode::CONFLICT),
             ("vault_path_outside_mount", StatusCode::FORBIDDEN),
+            ("vault_access_too_low", StatusCode::FORBIDDEN),
+            ("not_an_admin", StatusCode::FORBIDDEN),
+            ("vault_folder_needs_admin", StatusCode::FORBIDDEN),
             ("vault_disabled", StatusCode::CONFLICT),
             ("capability_unavailable", StatusCode::CONFLICT),
             (
@@ -505,8 +600,12 @@ mod tests {
     #[tokio::test]
     async fn a_malformed_vault_id_is_refused_before_the_core_runs() {
         let (state, _worker, _directory) = test_state();
-        let response =
-            sync_vault_handler(State(state.clone()), Path("not-a-uuid".to_string())).await;
+        let response = sync_vault_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+            Path("not-a-uuid".to_string()),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
@@ -518,7 +617,7 @@ mod tests {
         let (state, _worker, directory) = test_state();
         let path = directory.path().join("notes");
         std::fs::create_dir_all(&path).expect("vault dir");
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(CreateVaultRequest {
                 expected_registry_revision: 0,
                 name: "Notes".to_string(),
@@ -532,7 +631,11 @@ mod tests {
             .await
             .expect("create the Vault");
 
-        let response = list_vaults_handler(State(state.clone())).await;
+        let response = list_vaults_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -555,12 +658,13 @@ mod tests {
     }
 
     async fn create_local_vault(state: &AppState, name: &str, path: std::path::PathBuf) {
-        let expected_registry_revision = VaultCollectionManagement::new(state)
-            .list()
-            .expect("list")
-            .registry_revision
-            .expect("registry revision");
-        VaultCollectionManagement::new(state)
+        let expected_registry_revision =
+            VaultCollectionManagement::new(state, VaultAccess::to_everything())
+                .list()
+                .expect("list")
+                .registry_revision
+                .expect("registry revision");
+        VaultCollectionManagement::new(state, VaultAccess::to_everything())
             .create(CreateVaultRequest {
                 expected_registry_revision,
                 name: name.to_string(),
@@ -588,6 +692,7 @@ mod tests {
 
         let response = create_vault_handler(
             State(state.clone()),
+            Extension(VaultAccess::to_everything()),
             Ok(Json(CreateVaultRequest {
                 expected_registry_revision: 1,
                 name: "Everything".to_string(),
@@ -634,6 +739,7 @@ mod tests {
 
         let response = create_vault_handler(
             State(state.clone()),
+            Extension(VaultAccess::to_everything()),
             Ok(Json(CreateVaultRequest {
                 expected_registry_revision: 0,
                 name: "Outside".to_string(),
@@ -652,7 +758,11 @@ mod tests {
     }
 
     async fn listed_vaults(state: &AppState) -> Vec<serde_json::Value> {
-        let response = list_vaults_handler(State(state.clone())).await;
+        let response = list_vaults_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX)
             .await
@@ -718,6 +828,7 @@ mod tests {
 
         let response = create_vault_handler(
             State(state.clone()),
+            Extension(VaultAccess::to_everything()),
             Ok(Json(CreateVaultRequest {
                 expected_registry_revision: 0,
                 name: "Existing checkout".to_string(),
@@ -746,7 +857,12 @@ mod tests {
         };
         let vault_id = snapshot.vault_ids().next().expect("one Vault");
 
-        let sync = sync_vault_handler(State(state.clone()), Path(vault_id.to_string())).await;
+        let sync = sync_vault_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+            Path(vault_id.to_string()),
+        )
+        .await;
         assert_eq!(sync.status(), StatusCode::ACCEPTED);
     }
 
@@ -761,6 +877,7 @@ mod tests {
         git2::Repository::init(&repository_path).expect("init git repo");
         let created = create_vault_handler(
             State(state.clone()),
+            Extension(VaultAccess::to_everything()),
             Ok(Json(CreateVaultRequest {
                 expected_registry_revision: 0,
                 name: "Two way".to_string(),
@@ -788,8 +905,12 @@ mod tests {
         };
         let vault_id = snapshot.vault_ids().next().expect("one Vault");
 
-        let refused =
-            publish_recovery_branch_handler(State(state.clone()), Path(vault_id.to_string())).await;
+        let refused = publish_recovery_branch_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+            Path(vault_id.to_string()),
+        )
+        .await;
         assert_eq!(refused.status(), StatusCode::CONFLICT);
         let body: serde_json::Value = serde_json::from_slice(
             &to_bytes(refused.into_body(), usize::MAX)
@@ -814,7 +935,11 @@ mod tests {
             )
             .expect("publish the conflict");
 
-        let listed = list_vaults_handler(State(state.clone())).await;
+        let listed = list_vaults_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+        )
+        .await;
         let body: serde_json::Value = serde_json::from_slice(
             &to_bytes(listed.into_body(), usize::MAX)
                 .await
@@ -823,8 +948,12 @@ mod tests {
         .expect("discovery JSON");
         assert_eq!(body["vaults"][0]["capabilities"]["publish_recovery"], true);
 
-        let admitted =
-            publish_recovery_branch_handler(State(state.clone()), Path(vault_id.to_string())).await;
+        let admitted = publish_recovery_branch_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+            Path(vault_id.to_string()),
+        )
+        .await;
         assert_eq!(admitted.status(), StatusCode::ACCEPTED);
         let body: serde_json::Value = serde_json::from_slice(
             &to_bytes(admitted.into_body(), usize::MAX)
@@ -834,8 +963,12 @@ mod tests {
         .expect("schedule JSON");
         assert_eq!(body["schedule"], "queued");
 
-        let again =
-            publish_recovery_branch_handler(State(state.clone()), Path(vault_id.to_string())).await;
+        let again = publish_recovery_branch_handler(
+            State(state.clone()),
+            Extension(VaultAccess::to_everything()),
+            Path(vault_id.to_string()),
+        )
+        .await;
         let body: serde_json::Value = serde_json::from_slice(
             &to_bytes(again.into_body(), usize::MAX)
                 .await
@@ -866,6 +999,7 @@ mod tests {
             git2::Repository::init(&repository_path).expect("init git repo");
             let created = create_vault_handler(
                 State(state.clone()),
+                Extension(VaultAccess::to_everything()),
                 Ok(Json(CreateVaultRequest {
                     expected_registry_revision: 0,
                     name: name.to_string(),
@@ -907,9 +1041,12 @@ mod tests {
                 )
                 .expect("publish the conflict");
 
-            let refused =
-                publish_recovery_branch_handler(State(state.clone()), Path(vault_id.to_string()))
-                    .await;
+            let refused = publish_recovery_branch_handler(
+                State(state.clone()),
+                Extension(VaultAccess::to_everything()),
+                Path(vault_id.to_string()),
+            )
+            .await;
             assert_eq!(refused.status(), StatusCode::CONFLICT, "{name}");
         }
     }

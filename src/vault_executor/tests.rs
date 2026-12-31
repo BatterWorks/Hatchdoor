@@ -8,6 +8,7 @@ use tempfile::tempdir;
 use crate::cache::SqliteCache;
 use crate::cache::vault_snapshots::{VaultSnapshotFreshness, VaultSnapshotStatus};
 use crate::embed::{Embedder, StubEmbedder};
+use crate::people::VaultAccess;
 use crate::runtime_config::RuntimeConfig;
 use crate::search::vault_scoped::{VaultSearchCore, VaultSearchRequest};
 use crate::search::{LayerSelection, SearchMode};
@@ -325,7 +326,8 @@ async fn index_turn_publishes_one_vault_and_a_failure_keeps_its_snapshot_stale()
     );
     // Nor is that retained index served: an exact read is refused, and a
     // collection read names the Vault unavailable and carries none of it.
-    let reads = crate::vault_read::VaultReadCore::new(&cache, &collection);
+    let reads =
+        crate::vault_read::VaultReadCore::new(&cache, &collection, VaultAccess::to_everything());
     assert_eq!(
         reads
             .exact_note(first, "home")
@@ -532,7 +534,12 @@ async fn an_index_turn_with_the_search_model_server_down_publishes_no_vectors() 
         crate::vault_runtime::VaultSearchStatus::Ready
     );
 
-    let search = VaultSearchCore::new(&cache, &collection, embedder.as_ref());
+    let search = VaultSearchCore::new(
+        &cache,
+        &collection,
+        embedder.as_ref(),
+        VaultAccess::to_everything(),
+    );
     let keyword = search
         .search(VaultSearchRequest {
             scope: VaultScope::One(vault_id),
@@ -611,7 +618,12 @@ async fn index_turn_with_embed_layers_disabled_keeps_demoted_notes_keyword_only(
     outcome.result.expect("Index publication succeeds");
 
     let (layers, _) = LayerSelection::parse(&["sources".to_string()], &["sources".to_string()]);
-    let search = VaultSearchCore::new(&cache, &collection, embedder.as_ref());
+    let search = VaultSearchCore::new(
+        &cache,
+        &collection,
+        embedder.as_ref(),
+        VaultAccess::to_everything(),
+    );
     let keyword = search
         .search(VaultSearchRequest {
             scope: VaultScope::One(vault_id),
@@ -888,12 +900,16 @@ async fn active_index_turn_reports_the_retained_snapshot_stale_to_concurrent_rea
             "the retained snapshot must not read as fresh while its replacement is being built"
         );
 
-        let projection = crate::vault_read::VaultReadCore::new(&cache, &collection)
-            .trees(
-                crate::vault_read::VaultScope::One(vault_id),
-                crate::vault_read::TreeScope::default(),
-            )
-            .expect("tree read during active rebuild");
+        let projection = crate::vault_read::VaultReadCore::new(
+            &cache,
+            &collection,
+            VaultAccess::to_everything(),
+        )
+        .trees(
+            crate::vault_read::VaultScope::One(vault_id),
+            crate::vault_read::TreeScope::default(),
+        )
+        .expect("tree read during active rebuild");
         assert!(
             projection.partial,
             "a collection read during an active rebuild must report partial"
@@ -1332,16 +1348,21 @@ async fn a_mutation_during_the_embedding_pass_publishes_the_generation_stale() {
     );
 
     let embedder: Arc<dyn Embedder> = Arc::new(StubEmbedder::new(384));
-    let response = VaultSearchCore::new(&fixture.cache, &fixture.collection, embedder.as_ref())
-        .search(VaultSearchRequest {
-            scope: VaultScope::One(fixture.vault_id),
-            query: "melatonin".to_string(),
-            mode: SearchMode::Keyword,
-            limit: 10,
-            per_note_cap: 1,
-            layers: LayerSelection::default_surface(),
-        })
-        .expect("keyword search against the stale generation");
+    let response = VaultSearchCore::new(
+        &fixture.cache,
+        &fixture.collection,
+        embedder.as_ref(),
+        VaultAccess::to_everything(),
+    )
+    .search(VaultSearchRequest {
+        scope: VaultScope::One(fixture.vault_id),
+        query: "melatonin".to_string(),
+        mode: SearchMode::Keyword,
+        limit: 10,
+        per_note_cap: 1,
+        layers: LayerSelection::default_surface(),
+    })
+    .expect("keyword search against the stale generation");
     assert!(
         response
             .data
@@ -2913,16 +2934,21 @@ async fn a_sync_that_pulls_markdown_inside_an_embedding_pass_is_followed_by_a_fr
         overlap.control_block.snapshot().search,
         VaultSearchStatus::Ready
     );
-    let response = VaultSearchCore::new(&overlap.cache, &overlap.collection, embedder.as_ref())
-        .search(VaultSearchRequest {
-            scope: VaultScope::One(overlap.vault_id),
-            query: "valerian".to_string(),
-            mode: SearchMode::Keyword,
-            limit: 10,
-            per_note_cap: 1,
-            layers: LayerSelection::default_surface(),
-        })
-        .expect("keyword search against the caught-up generation");
+    let response = VaultSearchCore::new(
+        &overlap.cache,
+        &overlap.collection,
+        embedder.as_ref(),
+        VaultAccess::to_everything(),
+    )
+    .search(VaultSearchRequest {
+        scope: VaultScope::One(overlap.vault_id),
+        query: "valerian".to_string(),
+        mode: SearchMode::Keyword,
+        limit: 10,
+        per_note_cap: 1,
+        layers: LayerSelection::default_surface(),
+    })
+    .expect("keyword search against the caught-up generation");
     assert!(
         response
             .data
@@ -3405,7 +3431,12 @@ async fn each_index_turn_binds_the_settings_snapshot_at_its_own_start() {
     outcome.result.expect("Index publication succeeds");
 
     let (layers, _) = LayerSelection::parse(&["sources".to_string()], &["sources".to_string()]);
-    let search = VaultSearchCore::new(&cache, &vaults, embedder.as_ref());
+    let search = VaultSearchCore::new(
+        &cache,
+        &vaults,
+        embedder.as_ref(),
+        VaultAccess::to_everything(),
+    );
     let semantic = |layers: LayerSelection| {
         search
             .search(VaultSearchRequest {

@@ -4,6 +4,7 @@ export {
   NOT_REACHED,
   readSession,
   send,
+  useAmAdmin,
   type Refusal,
 } from "./signInApi";
 export { ErrorLine } from "./ErrorLine";

@@ -15,11 +15,11 @@
 //! mode, unlike the mutation and Vault-control routes in
 //! `vaults.rs`/`vault_write.rs`.
 
-use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::Serialize;
 
 use crate::api_types::{
@@ -33,6 +33,7 @@ use crate::handlers::vaults::{
     VaultApiError, internal_error_response, json_rejection_response, parse_vault_id,
     query_rejection_response,
 };
+use crate::people::VaultAccess;
 use crate::vault_read::{
     AssetPathError, AssetReadError, OffloadedReadError, ResolvedVaultNote, VaultReadError,
     VaultReads, VaultResolveResponse,
@@ -133,6 +134,7 @@ fn vault_asset_error_response(
 /// `GET /api/v1/vaults/{vault_id}/notes/{slug}`
 pub async fn vault_scoped_note_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
 ) -> Response {
     let vault_id = match parse_vault_id(&raw_vault_id) {
@@ -140,7 +142,7 @@ pub async fn vault_scoped_note_handler(
         Err(error) => return bad_request(error),
     };
     let lookup_slug = slug.clone();
-    let result = VaultReads::new(&state)
+    let result = VaultReads::new(&state, access)
         .read(move |core| core.exact_note(vault_id, &lookup_slug))
         .await;
     match result {
@@ -153,6 +155,7 @@ pub async fn vault_scoped_note_handler(
 /// `GET /api/v1/vaults/{vault_id}/notes/{slug}/links`
 pub async fn vault_scoped_note_links_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
 ) -> Response {
     let vault_id = match parse_vault_id(&raw_vault_id) {
@@ -160,7 +163,7 @@ pub async fn vault_scoped_note_links_handler(
         Err(error) => return bad_request(error),
     };
     let lookup_slug = slug.clone();
-    let result = VaultReads::new(&state)
+    let result = VaultReads::new(&state, access)
         .read(move |core| core.exact_note_links(vault_id, &lookup_slug))
         .await;
     match result {
@@ -177,6 +180,7 @@ pub async fn vault_scoped_note_links_handler(
 /// computed rows would let a writer commit them into the file (ADR-21).
 pub async fn vault_scoped_note_saved_queries_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
 ) -> Response {
     let vault_id = match parse_vault_id(&raw_vault_id) {
@@ -184,7 +188,7 @@ pub async fn vault_scoped_note_saved_queries_handler(
         Err(error) => return bad_request(error),
     };
     let lookup_slug = slug.clone();
-    let result = VaultReads::new(&state)
+    let result = VaultReads::new(&state, access)
         .read(move |core| core.saved_queries(vault_id, &lookup_slug))
         .await;
     match result {
@@ -202,13 +206,14 @@ pub async fn vault_scoped_note_saved_queries_handler(
 /// in this file/`vault_collection_reads.rs`.
 pub async fn vault_scoped_stats_detail_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_vault_id): Path<String>,
 ) -> Response {
     let vault_id = match parse_vault_id(&raw_vault_id) {
         Ok(vault_id) => vault_id,
         Err(error) => return bad_request(error),
     };
-    let result = VaultReads::new(&state)
+    let result = VaultReads::new(&state, access)
         .read(move |core| core.statistics_detail(vault_id))
         .await;
     match result {
@@ -227,6 +232,7 @@ enum DownloadOutcome {
 /// `GET /api/v1/vaults/{vault_id}/notes/{slug}/download`
 pub async fn vault_scoped_note_download_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path((raw_vault_id, slug)): Path<(String, String)>,
 ) -> Response {
     let vault_id = match parse_vault_id(&raw_vault_id) {
@@ -234,7 +240,7 @@ pub async fn vault_scoped_note_download_handler(
         Err(error) => return bad_request(error),
     };
     let lookup_slug = slug.clone();
-    let result = VaultReads::new(&state)
+    let result = VaultReads::new(&state, access)
         .read(move |core| {
             // Note content and its containing directory must come from the same
             // Vault control-block fetch: a concurrent edit reconciles a
@@ -281,6 +287,7 @@ pub async fn vault_scoped_note_download_handler(
 /// `GET /api/v1/vaults/{vault_id}/resolve?target=...`
 pub async fn vault_scoped_resolve_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_vault_id): Path<String>,
     query: Result<Query<ResolveQuery>, QueryRejection>,
 ) -> Response {
@@ -292,7 +299,7 @@ pub async fn vault_scoped_resolve_handler(
         Ok(query) => query,
         Err(error) => return query_rejection_response(error),
     };
-    let result = VaultReads::new(&state)
+    let result = VaultReads::new(&state, access)
         .read(move |core| core.resolve_wikilink(vault_id, &query.target))
         .await;
     match result {
@@ -311,6 +318,7 @@ pub async fn vault_scoped_resolve_handler(
 /// `POST /api/v1/vaults/{vault_id}/resolve-batch`
 pub async fn vault_scoped_resolve_batch_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_vault_id): Path<String>,
     request: Result<Json<ResolveBatchRequest>, JsonRejection>,
 ) -> Response {
@@ -334,7 +342,7 @@ pub async fn vault_scoped_resolve_batch_handler(
         .respond(StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    let reads = VaultReads::new(&state);
+    let reads = VaultReads::new(&state, access);
     let snapshot = state.runtime_snapshot();
     let vaults = state.vaults.clone();
     let control = vaults.runtime(vault_id);
@@ -423,6 +431,7 @@ pub async fn vault_scoped_resolve_batch_handler(
 /// answers on too; what is left here is the response's own wire shape.
 pub async fn vault_scoped_asset_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     mcp_read: Option<axum::Extension<crate::auth::McpAssetRead>>,
     Path((raw_vault_id, path)): Path<(String, String)>,
     headers: HeaderMap,
@@ -442,7 +451,7 @@ pub async fn vault_scoped_asset_handler(
     // Directory lookup, canonicalize-and-contain path resolution, and the
     // file read are all blocking filesystem work; do all three in one
     // offloaded trip rather than only the final read.
-    let result = VaultReads::new(&state)
+    let result = VaultReads::new(&state, access)
         .read(move |core| {
             let asset = match core.contained_asset(vault_id, &lookup_path)? {
                 Ok(asset) => asset,

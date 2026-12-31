@@ -28,7 +28,13 @@ export const CHANGE_PASSWORD = "/settings?page=you&open=password";
 
 /** The page under "You" in Settings: how a person signs in, where they are
  * signed in, and the way out. */
-export function YourSignIn() {
+export function YourSignIn({
+  arrivedWith = null,
+}: {
+  /** What the change that brought the reader here did. */
+  arrivedWith?: string | null;
+}) {
+  const [arrival, setArrival] = useState(arrivedWith);
   const { page, answered, said } = useOwnPage();
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -48,6 +54,7 @@ export function YourSignIn() {
   useEffect(() => () => say(null), []);
 
   const goTo = (part: Part | null) => {
+    setArrival(null);
     say(null);
     setAsking(null);
     setSearchParams(part ? { page: "you", open: part } : { page: "you" }, {
@@ -77,8 +84,15 @@ export function YourSignIn() {
     );
   }
   const others = othersOf(page);
-  const kept = said ? (
-    <KeptNotice said={said} onClose={() => say(null)} />
+  const news = said ?? arrival;
+  const kept = news ? (
+    <KeptNotice
+      said={news}
+      onClose={() => {
+        setArrival(null);
+        say(null);
+      }}
+    />
   ) : null;
   switch (open) {
     case "sign-in":

@@ -236,6 +236,15 @@ const SURFACES = [
     ],
   },
   {
+    id: "vault-access",
+    label: "Who can open which Vault",
+    paths: ["src/people/vault_access.rs", "frontend/src/features/vault-access/"],
+    notes: [
+      `${GUIDES}/How to share a Vault.md`,
+      `${CONCEPTS}/The security model.md`,
+    ],
+  },
+  {
     id: "web-ui",
     label: "Web UI",
     paths: ["frontend/src/"],

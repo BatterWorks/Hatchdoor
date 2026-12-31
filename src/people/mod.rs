@@ -25,6 +25,7 @@ mod own_page;
 mod password_rules;
 mod setup_link;
 mod sign_in_name;
+mod vault_access;
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -39,10 +40,15 @@ pub use invite::{Invited, Joining};
 pub use managing::{Added, PeopleList};
 pub use one_time_link::OneTimeLink;
 pub use own_page::{NewPassword, OwnPage};
+pub use vault_access::{
+    Denied, Level, NamedVault, Need, Reach, SharedWith, SomeoneWithAccess, VaultAccess,
+    WhoHasAccess,
+};
 
 use crate::clock::Clock;
 use crate::instance_state::InstanceStateStore;
-use activity::{Action, Entry, EntryActor};
+use crate::vault_registry::VaultId;
+use activity::{Action, Entry, EntryActor, EntryPerson};
 use authenticator::{Authenticator, Key, WrongCode};
 use files::{
     CameFrom, KnownDevice, Loaded, Notice, NoticeOf, Person, Records, SignIn, WayIn, read_time,
@@ -69,6 +75,8 @@ const PASSWORD_CHECKS_AT_ONCE: usize = 4;
 const PASSWORD: &str = "password";
 /// What the activity record calls the way in of whoever ran a command there.
 const ON_THE_SERVER: &str = "server";
+/// And that of an agent, until each has a key of its own.
+const SHARED_TOKEN: &str = "shared_mcp_token";
 
 /// The longest device description kept, in characters. Browsers send about
 /// 120.
@@ -87,6 +95,8 @@ const NOTICES_KEPT: usize = 20;
 /// written here. From then on, files that are gone are damage and not a fresh
 /// install (ADR-61 decision 8).
 const WRITTEN_SECTION: &str = "people";
+/// In that section, that who has which Vault was among them.
+const VAULT_ACCESS_WRITTEN: &str = "vault_access";
 
 /// Where this instance stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,6 +264,13 @@ pub enum Refused {
     NotJoined,
     /// The person has no use for an invite link any more.
     AlreadyJoined,
+    /// They do not reach the Vault, or not at the level the change needs.
+    NoVaultAccess(Denied),
+    /// The owner of a Vault has it whole, so nobody grants it to them or takes
+    /// it from them.
+    OwnsTheVault,
+    /// The Vault is not shared with that person.
+    NoSuchGrant,
     /// The people files cannot be read.
     Damaged,
     /// The state folder did not take the change. The reason is for the log.
@@ -309,20 +326,34 @@ impl PeopleAccess {
 
     /// Read the people files in `state_dir`, or write empty ones on the first
     /// start. Damage is logged, and the instance then lets nobody in. The
-    /// error is a state folder that takes no files.
+    /// error is a state folder that takes no files. `vaults` are those on the
+    /// Vault list: where people signed in before Vaults had owners, the first
+    /// admin owns them from now on, as after a setup (ADR-60 decision 11).
     pub fn open(
         state_dir: &Path,
         instance_state: &InstanceStateStore,
+        vaults: &[VaultId],
         clock: Clock,
     ) -> Result<Self, String> {
         let written_before = were_written(instance_state);
         let records = match files::load(state_dir) {
-            Loaded::Usable(records) => {
+            Loaded::Usable(mut records) => {
                 // A first start that was cut between its two writes.
                 if !state_dir.join(files::SIGN_INS_FILE).exists() {
                     files::write_sign_ins(state_dir, &records.sign_ins)?;
                 }
-                Ok(records)
+                let vault_access = state_dir.join(files::VAULT_ACCESS_FILE);
+                if vault_access_is_gone(state_dir, instance_state) {
+                    Err(files::missing(&vault_access))
+                } else {
+                    if !vault_access.exists() {
+                        if let Some(first_admin) = records.first_admin() {
+                            records.give_every_vault_to(vaults, &first_admin);
+                        }
+                        files::write_vaults(state_dir, &records.vaults)?;
+                    }
+                    Ok(records)
+                }
             }
             Loaded::Missing if written_before => {
                 Err(files::missing(&state_dir.join(files::PEOPLE_FILE)))
@@ -330,16 +361,20 @@ impl PeopleAccess {
             Loaded::Missing => {
                 files::write_people(state_dir, &[])?;
                 files::write_sign_ins(state_dir, &[])?;
+                files::write_vaults(state_dir, &[])?;
                 Ok(Records::default())
             }
             Loaded::Damaged(damage) => Err(damage),
         };
-        if !written_before && records.is_ok() {
+        if !vault_access_was_written(instance_state) && records.is_ok() {
             // Without the mark, a later start would take lost files for a
             // fresh install. It is no reason to stop this one.
             if let Err(error) = instance_state.write_section(
                 WRITTEN_SECTION,
-                &serde_json::json!({ "files_written_by": crate::config::version_string() }),
+                &serde_json::json!({
+                    "files_written_by": crate::config::version_string(),
+                    VAULT_ACCESS_WRITTEN: true,
+                }),
             ) {
                 tracing::warn!("Could not record that the people files were written: {error}");
             }
@@ -439,21 +474,26 @@ impl PeopleAccess {
         }
     }
 
-    /// Make the first admin and sign them in.
+    /// Make the first admin and sign them in. They own each of `vaults`, the
+    /// ones the instance lists already.
     pub async fn finish_setup(
         &self,
         code: String,
         chosen: Credentials,
+        vaults: impl FnOnce() -> Vec<VaultId> + Send + 'static,
         caller: Caller,
     ) -> Result<NewSignIn, Refused> {
-        self.with_a_password_turn(move |people| people.make_first_admin(&code, chosen, &caller))
-            .await
+        self.with_a_password_turn(move |people| {
+            people.make_first_admin(&code, chosen, vaults, &caller)
+        })
+        .await
     }
 
     fn make_first_admin(
         &self,
         code: &str,
         chosen: Credentials,
+        vaults: impl FnOnce() -> Vec<VaultId>,
         caller: &Caller,
     ) -> Result<NewSignIn, Refused> {
         self.setup_code_is_good(self.standing(), code)?;
@@ -474,6 +514,9 @@ impl PeopleAccess {
             // people can have finished the same link's page at once.
             self.setup_code_is_good(records.standing(), code)?;
             records.people.push(person.clone());
+            // Read here, so that a Vault an agent connects meanwhile is either
+            // in this list or finds the first admin on file.
+            records.give_every_vault_to(&vaults(), &person.id);
             Ok(act.only(Action::SetupFinished))
         })?;
         if let Some(state_dir) = &self.inner.state_dir {
@@ -797,6 +840,7 @@ impl PeopleAccess {
                 .and_then(|()| activity::append(state_dir, &entries));
             if let Err(error) = written {
                 for put_back in [
+                    files::write_vaults(state_dir, &before.vaults),
                     files::write_people(state_dir, &before.people),
                     files::write_sign_ins(state_dir, &before.sign_ins),
                 ] {
@@ -832,7 +876,14 @@ impl PeopleAccess {
 /// sign-ins that end go before the change to the person that ends them, and new
 /// ones come after it. The other way round a lost phone would stay signed in,
 /// with nothing left on the person that says so.
+///
+/// Who has which Vault goes before the people. A setup cut short then leaves
+/// Vaults of somebody who is not on file, and the next one makes them its own.
+/// The other way round it would leave an admin who owns nothing.
 fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<(), String> {
+    if after.vaults != before.vaults {
+        files::write_vaults(state_dir, &after.vaults)?;
+    }
     if after.people != before.people {
         let mut staying = before.sign_ins.clone();
         staying.retain(|sign_in| {
@@ -991,6 +1042,9 @@ fn entry(action: Action, actor: &Actor, from: &CameFrom, now: SystemTime) -> Ent
         actor: EntryActor::Person(actor.person().into()),
         way_in: PASSWORD,
         person: None,
+        vault: None,
+        level: None,
+        earlier_level: None,
         new_name: None,
         address: from.address.clone(),
         device: from.device.clone(),
@@ -1042,9 +1096,13 @@ fn new_id() -> Result<String, Refused> {
 /// The people files as a command beside the server finds them. Like the server,
 /// it takes files that were there once and are gone for damaged ones.
 fn load_for_a_command(state_dir: &Path) -> Loaded {
+    let instance_state = InstanceStateStore::in_folder(state_dir);
     match files::load(state_dir) {
-        Loaded::Missing if were_written(&InstanceStateStore::in_folder(state_dir)) => {
+        Loaded::Missing if were_written(&instance_state) => {
             Loaded::Damaged(files::missing(&state_dir.join(files::PEOPLE_FILE)))
+        }
+        Loaded::Usable(_) if vault_access_is_gone(state_dir, &instance_state) => {
+            Loaded::Damaged(files::missing(&state_dir.join(files::VAULT_ACCESS_FILE)))
         }
         loaded => loaded,
     }
@@ -1055,6 +1113,16 @@ fn were_written(instance_state: &InstanceStateStore) -> bool {
     instance_state
         .section::<serde_json::Value>(WRITTEN_SECTION)
         .is_some()
+}
+
+fn vault_access_is_gone(state_dir: &Path, instance_state: &InstanceStateStore) -> bool {
+    !state_dir.join(files::VAULT_ACCESS_FILE).exists() && vault_access_was_written(instance_state)
+}
+
+fn vault_access_was_written(instance_state: &InstanceStateStore) -> bool {
+    instance_state
+        .section::<serde_json::Value>(WRITTEN_SECTION)
+        .is_some_and(|written| written[VAULT_ACCESS_WRITTEN] == true)
 }
 
 /// The command on the server that prints a fresh setup link, which ends the
@@ -1092,7 +1160,23 @@ mod for_tests {
     /// The cookie of the admin every bare test state is signed in as.
     pub(crate) const TEST_COOKIE: &str = "hatchdoor_sign_in_test-adm=test-sign-in";
 
+    impl VaultAccess {
+        /// Of a caller who reads, changes and manages every Vault.
+        pub(crate) fn to_everything() -> Self {
+            PeopleAccess::for_tests().vaults_of_the_shared_token()
+        }
+    }
+
     impl PeopleAccess {
+        /// Make the admin of [`Self::for_tests`] the owner of exactly these.
+        pub(crate) fn test_admin_owns(&self, vaults: &[VaultId]) {
+            self.change(Unsaved::Undone, |records| {
+                records.give_every_vault_to(vaults, "test-admin");
+                Ok(Vec::new())
+            })
+            .expect("own the Vaults");
+        }
+
         /// One admin, already signed in with [`TEST_COOKIE`], in memory.
         pub(crate) fn for_tests() -> Self {
             let now = "2027-01-15T08:00:00Z".to_string();
@@ -1123,6 +1207,7 @@ mod for_tests {
                 Some(Records {
                     people: vec![person],
                     sign_ins: vec![sign_in],
+                    vaults: Vec::new(),
                 }),
             )
         }

@@ -53,7 +53,7 @@ A few rules keep this safe:
 - Hatchdoor only makes folders inside the shared folder, one at a time, and puts nothing in them.
 - The name cannot contain a slash, start with a dot, or start or end with a space. A name already in use is refused: pick the existing folder from the list instead.
 - **New folder** is not offered inside a folder that is already a Vault, because everything inside a Vault belongs to that Vault. A new Vault's folder has to sit outside every other Vault.
-- Only a signed-in person can do this, in the browser. An agent cannot make a folder this way, and typing a path that does not exist under **Type a path instead** is still refused.
+- Only an admin can do this, in the browser. An agent cannot make a folder this way, and typing a path that does not exist under **Type a path instead** is still refused.
 
 If Hatchdoor says it could not make a folder here, the shared folder is read-only or Hatchdoor is not allowed to write to it. Check that the line for the folder under `volumes:` in `compose.yaml` does not end in `:ro`, and see [[How to troubleshoot common problems#Permission denied reading or writing the Vault]] for folder permissions. If it says the folder is no longer there, something else moved or removed it: go back up the trail and try again.
 

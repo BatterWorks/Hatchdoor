@@ -8,8 +8,7 @@ Each person who uses your Hatchdoor signs in as themselves, with a name, a passw
 
 All of this is in **Settings** → **People and groups**. Only people work there in this version. Groups come later.
 
-> [!warning] Everyone you add can open every Vault
-> In this version, anyone who signs in can read and change every Vault, and change this server's settings, admin or not. Sharing one Vault with one person comes later. Until then, add only people you would trust with all your notes.
+Someone you add can open no Vault until one is shared with them. [[How to share a Vault]] says how, and who can do what with it. Only admins see this server's settings.
 
 ## Add a person
 
@@ -32,9 +31,9 @@ The link was used already, is more than 7 days old, or an admin made a newer one
 
 ## Make someone an admin, or take that away
 
-Open the person's page and use the switch next to **Admin**. An admin can add, rename and remove people, make other people admins, and take the role from anyone, you included. All admins are equal, and the first one has nothing extra. Hatchdoor asks for the code from your phone first, and then not again for 15 minutes.
+Open the person's page and use the switch next to **Admin**. An admin can add, rename and remove people, make other people admins, and take the role from anyone, you included. They also change this server's settings, connect folders, and share or disconnect every Vault. Being an admin does not let them read a Vault, but [[How to share a Vault#Vaults an admin cannot read|they can give themselves access]], and the owner sees that. All admins are equal, and the first one has nothing extra. Hatchdoor asks for the code from your phone first, and then not again for 15 minutes.
 
-You can give up the role yourself the same way. The only admin cannot, and cannot be removed either, because then nobody could manage the server. Make someone else an admin first.
+You can give up the role yourself the same way. You keep your own Vaults and everything shared with you. The only admin cannot, and cannot be removed either, because then nobody could manage the server. Make someone else an admin first.
 
 Someone who has not joined yet cannot be an admin.
 
@@ -52,10 +51,10 @@ Under **Ways in** on a person's page, **Make a reset link** is for a forgotten p
 
 ## Remove someone
 
-Select **Remove** at the bottom of the person's page. They are signed out everywhere at their next request, and their password and codes are gone. No note is deleted. Their name stays on file, so nobody else gets it.
+Select **Remove** at the bottom of the person's page. They are signed out everywhere at their next request, and their password and codes are gone. No note is deleted. Everything shared with them ends, and [[How to share a Vault#When someone is removed|the Vaults they owned]] go to the care of the admins. Hatchdoor lists those Vaults before you confirm. Their name stays on file, so nobody else gets it.
 
 If they never joined, their invite link stops working and the name is free again. Removing an admin asks for the code from your phone.
 
 ## What everyone else sees
 
-Someone who is not an admin sees in **People and groups** who is on the server and who is an admin, without any buttons. Hatchdoor refuses these changes from them on its [[HTTP API reference#People|HTTP API]] too.
+Someone who is not an admin sees in Settings their own Vaults, the Vaults shared with them, their own sign-in, and **People and groups**. There they see who is on the server and who is an admin, without any buttons. The server's settings and the banner about a new release are for admins. The **Layout** settings reach only admins' browsers for now, so everyone else sees both sidebar lists and the default note width. Hatchdoor refuses these changes from them on its [[HTTP API reference#People|HTTP API]] too.

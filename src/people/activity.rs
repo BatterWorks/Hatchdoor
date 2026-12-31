@@ -9,6 +9,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::actor::PersonRef;
+use super::vault_access::Level;
 
 pub const ACTIVITY_FILE: &str = "activity.jsonl";
 
@@ -22,6 +23,15 @@ pub struct Entry {
     /// Whom an admin did it to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<EntryPerson>,
+    /// Which Vault it was about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vault: Option<EntryVault>,
+    /// What the person can do with that Vault from then on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+    /// What they could do with it before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earlier_level: Option<Level>,
     /// What that person is called from then on, at a rename.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_name: Option<String>,
@@ -73,23 +83,36 @@ pub enum Action {
     ResetLinkUsed,
     /// An admin took the authenticator app of someone else off file.
     AuthenticatorRemoved,
+    /// Someone was let into a Vault. An admin can have done it for themselves.
+    VaultShared,
+    VaultAccessChanged,
+    /// Someone was taken out of a Vault, or the Vault or the person went.
+    VaultSharingStopped,
+    /// Someone gave up their own access to a Vault.
+    VaultLeft,
 }
 
-/// Who did something: a person, or whoever ran a command on the server.
+/// Who did something: a person, whoever ran a command on the server, or an
+/// agent with the shared MCP token.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum EntryActor {
     Person(EntryPerson),
     Server { server: bool },
+    SharedToken { shared_mcp_token: bool },
 }
 
 impl EntryActor {
     pub const SERVER: Self = Self::Server { server: true };
+    pub const SHARED_TOKEN: Self = Self::SharedToken {
+        shared_mcp_token: true,
+    };
 
     fn name(&self) -> &str {
         match self {
             Self::Person(person) => &person.sign_in_name,
             Self::Server { .. } => "(the server)",
+            Self::SharedToken { .. } => "(an agent)",
         }
     }
 }
@@ -98,6 +121,14 @@ impl EntryActor {
 pub struct EntryPerson {
     pub person_id: String,
     pub sign_in_name: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EntryVault {
+    pub vault_id: String,
+    /// Missing when the Vault list could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl From<&PersonRef> for EntryPerson {
@@ -168,11 +199,17 @@ pub fn log(entry: &Entry) {
         Action::ResetLinkCancelled => "cancelled a reset link",
         Action::ResetLinkUsed => "chose a new password with a reset link",
         Action::AuthenticatorRemoved => "removed the authenticator app of a person",
+        Action::VaultShared => "shared a Vault",
+        Action::VaultAccessChanged => "changed what a person can do with a Vault",
+        Action::VaultSharingStopped => "stopped sharing a Vault",
+        Action::VaultLeft => "left a Vault",
     };
     tracing::info!(
         person = %entry.actor.name(),
         done_to = entry.person.as_ref().map(|person| person.sign_in_name.as_str()),
         new_name = entry.new_name.as_deref(),
+        vault = entry.vault.as_ref().map(|vault| vault.name.as_deref().unwrap_or(&vault.vault_id)),
+        level = entry.level.map(tracing::field::debug),
         way_in = entry.way_in,
         address = entry.address.as_deref().unwrap_or("unknown"),
         device = entry.device.as_deref().unwrap_or("unknown"),

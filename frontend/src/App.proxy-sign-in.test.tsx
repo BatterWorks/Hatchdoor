@@ -48,6 +48,8 @@ beforeEach(() => {
     error: null,
     recovery: null,
     allVaults: [{ enabled: true }],
+    unreadableVaults: [],
+    listedForAdmin: false,
     registryRevision: 0,
     revision: null,
     noteCounts: {},

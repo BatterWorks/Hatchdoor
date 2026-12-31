@@ -29,7 +29,7 @@ export function SettingsLine({
   control,
 }: {
   title: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   control: ReactNode;
 }) {
   return (

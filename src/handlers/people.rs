@@ -21,6 +21,7 @@ use crate::auth::{
 use crate::people::{
     Actor, Caller, Credentials, NewAuthenticator, NewSignIn, PeopleAccess, Refused, Standing,
 };
+use crate::vault_management::finish_setup;
 
 /// The largest body these routes read, far above a name and a password.
 pub const BODY_LIMIT: usize = 16 * 1024;
@@ -163,10 +164,7 @@ pub async fn finish_setup_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let made = state
-        .people
-        .finish_setup(request.code, request.chosen.into(), caller)
-        .await;
+    let made = finish_setup(&state, request.code, request.chosen.into(), caller).await;
     answer(&state.people, made)
 }
 
@@ -230,7 +228,7 @@ pub(super) fn unreadable(rejection: &JsonRejection) -> Response {
     no_store((rejection.status(), Json(body)).into_response())
 }
 
-pub(super) fn refusal(refused: Refused) -> Response {
+pub(crate) fn refusal(refused: Refused) -> Response {
     let body = |code, error: &str, field| {
         Json(RefusedResponse {
             code,
@@ -458,6 +456,29 @@ pub(super) fn refusal(refused: Refused) -> Response {
             ),
         )
             .into_response(),
+        Refused::NoVaultAccess(denied) => (
+            StatusCode::FORBIDDEN,
+            body("vault_access_too_low", &denied.to_string(), None),
+        )
+            .into_response(),
+        Refused::OwnsTheVault => (
+            StatusCode::CONFLICT,
+            body(
+                "owns_the_vault",
+                "They own this Vault, so they always have access to it.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::NoSuchGrant => (
+            StatusCode::NOT_FOUND,
+            body(
+                "vault_not_shared",
+                "This Vault is not shared with that person any more.",
+                None,
+            ),
+        )
+            .into_response(),
         Refused::Damaged => (
             StatusCode::SERVICE_UNAVAILABLE,
             body(
@@ -511,6 +532,19 @@ fn came_through_a_proxy(headers: &HeaderMap) -> bool {
     })
 }
 
+pub(crate) fn caller_of(extensions: &axum::http::Extensions, headers: &HeaderMap) -> Caller {
+    Caller {
+        address: extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(address)| address.ip()),
+        through_proxy: came_through_a_proxy(headers),
+        user_agent: headers
+            .get(header::USER_AGENT)
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
+        device_marks: Vec::new(),
+    }
+}
+
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RequestCaller {
     type Rejection = std::convert::Infallible;
 
@@ -518,17 +552,6 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for RequestCaller {
         parts: &mut axum::http::request::Parts,
         _: &S,
     ) -> Result<Self, Self::Rejection> {
-        Ok(Self(Caller {
-            address: parts
-                .extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|ConnectInfo(address)| address.ip()),
-            through_proxy: came_through_a_proxy(&parts.headers),
-            user_agent: parts
-                .headers
-                .get(header::USER_AGENT)
-                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
-            device_marks: Vec::new(),
-        }))
+        Ok(Self(caller_of(&parts.extensions, &parts.headers)))
     }
 }

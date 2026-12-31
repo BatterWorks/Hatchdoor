@@ -13,6 +13,12 @@
 //
 // takes everybody off a stopped dev instance, which then starts as one nobody
 // has set up. `just dev-people-reset` stops and starts it around that.
+//
+//     node scripts/dev-person.mjs own <dev folder>
+//
+// makes the test person the owner of the fixture Vaults of a stopped dev
+// instance (#1039). The setup does that for the Vaults it finds, and a profile
+// chosen later lists others. Every start of the backend runs it.
 
 import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -25,7 +31,8 @@ export const TEST_PERSON = "dev-tester";
 const LINK_FILES = ["setup-link.txt", "setup-link-fresh.txt"];
 // `src/people/files.rs`, and the part of `instance.json` that says they were
 // written (`src/people/mod.rs`).
-const PEOPLE_FILES = ["people.json", "sign-ins.json"];
+const VAULT_ACCESS_FILE = "vault-access.json";
+const PEOPLE_FILES = ["people.json", "sign-ins.json", VAULT_ACCESS_FILE];
 // `src/people/getting_back_in.rs`.
 const RESET_LINKS_FILE = "reset-links.json";
 const WRITTEN_SECTION = "people";
@@ -236,12 +243,47 @@ export function reset(devDir) {
   fs.writeFileSync(instance, `${JSON.stringify(kept, null, 2)}\n`);
 }
 
+// Give every listed Vault the server has nothing on file about to the test
+// person, or to the first admin when somebody set the instance up by hand. One
+// that is on file stays as it is, also when its owner was removed.
+export function own(devDir) {
+  const state = path.join(devDir, "state");
+  const read = (file) => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(state, file), "utf8"));
+    } catch {
+      return undefined;
+    }
+  };
+  const here = (read("people.json")?.people ?? []).filter((person) => !person.removed_at);
+  const owner =
+    here.find((person) => person.sign_in_name === TEST_PERSON) ??
+    here.find((person) => person.admin);
+  const file = path.join(state, VAULT_ACCESS_FILE);
+  const kept = read(VAULT_ACCESS_FILE);
+  // Damage is the server's to report. Nobody on file: the setup gives them out.
+  if (!owner || (!kept && fs.existsSync(file))) {
+    return;
+  }
+  const vaults = kept?.vaults ?? [];
+  const onFile = new Set(vaults.map((vault) => vault.vault_id));
+  const fresh = Object.keys(read("vaults.json")?.vaults ?? {})
+    .filter((id) => !onFile.has(id))
+    .map((vault_id) => ({ vault_id, owner: owner.id, grants: [] }));
+  if (fresh.length) {
+    const all = { schema_version: 1, ...kept, vaults: [...vaults, ...fresh] };
+    fs.writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
+  }
+}
+
+const VERBS = { reset, own };
+
 if (process.argv[1] === import.meta.filename) {
   await run(async () => {
     const [verb, devDir, ...extra] = process.argv.slice(2);
-    if (verb !== "reset" || !devDir || extra.length) {
-      throw new ToolError("usage: just dev-people-reset");
+    if (!Object.hasOwn(VERBS, verb) || !devDir || extra.length) {
+      throw new ToolError("usage: dev-person.mjs reset|own <.dev folder>");
     }
-    reset(path.resolve(devDir));
+    VERBS[verb](path.resolve(devDir));
   });
 }

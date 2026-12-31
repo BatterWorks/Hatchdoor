@@ -8,6 +8,7 @@
 //! folder with a chosen built-in model starts this test program as the model
 //! download, which fails.
 
+pub(crate) use super::tests::mcp_tool_call;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
@@ -212,7 +213,6 @@ fn arriving_from(address: SocketAddr, app: &Router) -> Router {
 }
 
 mod tests {
-    use super::super::tests::mcp_tool_call;
     use super::*;
     use crate::transfer_link::LINK_LIFETIME;
     use crate::vault_registry::{NewVaultDefinition, VaultId, VaultRegistryStore, VaultSource};

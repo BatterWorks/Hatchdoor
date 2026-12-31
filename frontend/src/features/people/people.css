@@ -15,6 +15,13 @@
   flex: none;
 }
 
+.person-vaults {
+  margin: 0 0 1rem;
+  padding: 0 0 0 1.1rem;
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+
 .settings-modal .one-time-link {
   margin: 0 0 1rem;
 }

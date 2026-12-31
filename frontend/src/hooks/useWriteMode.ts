@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getWriteCapabilities, isDemoReadOnlyError } from "../api/writeApi";
+import {
+  getWriteCapabilities,
+  isDemoReadOnlyError,
+  isVaultNotFoundError,
+} from "../api/writeApi";
 import { appPersonKnown } from "../lib/appPerson";
 import { safeGetItem, safeSetItem } from "../lib/storage";
 import type { VaultId } from "../types";
@@ -37,7 +41,8 @@ function swapWarningKey(vaultId: VaultId): string {
  * carries, so it 403s with `demo_read_only`. A first read for a Vault fails
  * closed on any error. A re-read that fails for any other reason (a dropped
  * connection mid-edit) keeps the answer already held rather than tearing an
- * open editor down over a transient fault; a refusal still switches it off.
+ * open editor down over a transient fault; a refusal still switches it off,
+ * and so does a Vault that is gone or no longer shared with the reader.
  */
 /** Said once per Vault that takes no writes; the note's "Read-only" badge
  * keeps saying it after the notice is closed. */
@@ -55,6 +60,9 @@ export type SetWriteNotice = (
   message: string | null,
   action?: WriteNoticeAction,
 ) => void;
+
+const isWriteEnded = (error: unknown) =>
+  isDemoReadOnlyError(error) || isVaultNotFoundError(error);
 
 export function useWriteMode(
   vaultId: VaultId | undefined,
@@ -156,7 +164,7 @@ export function useWriteMode(
           });
         }
       } catch (error) {
-        if (cancelled || (rereading && !isDemoReadOnlyError(error))) {
+        if (cancelled || (rereading && !isWriteEnded(error))) {
           return;
         }
         answeredVaultRef.current = undefined;

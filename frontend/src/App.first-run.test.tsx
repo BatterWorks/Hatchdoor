@@ -10,7 +10,10 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App as RootApp } from "./App";
+import { RECENT_NOTES_KEY } from "./app/constants";
 import { resetFirstRunForTests } from "./features/first-run/firstRun";
+import { browsableVault, pausedVault } from "./test/fixtures/vaults";
+import type { VaultSummary } from "./types";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
@@ -29,10 +32,18 @@ function emptyEnvelope(): Response {
 function mockServer({
   freshInstall,
   demoMode = false,
+  isAdmin = true,
+  vaults = [],
+  unreadable = [],
 }: {
   freshInstall: boolean;
   demoMode?: boolean;
+  /** Asked at each request, for somebody whose role changes. */
+  isAdmin?: boolean | (() => boolean);
+  vaults?: VaultSummary[];
+  unreadable?: VaultSummary[];
 }) {
+  const adminNow = () => (typeof isAdmin === "function" ? isAdmin() : isAdmin);
   return vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input: RequestInfo | URL) => {
@@ -41,7 +52,8 @@ function mockServer({
         return jsonResponse({
           registry_revision: 0,
           collection_revision: 0,
-          vaults: [],
+          vaults,
+          ...(adminNow() && !demoMode ? { unreadable_vaults: unreadable } : {}),
           demo_mode: demoMode,
         });
       }
@@ -51,6 +63,12 @@ function mockServer({
           previous_version: freshInstall ? null : "2.7.0",
           fresh_install: freshInstall,
           releases: [],
+        });
+      }
+      if (url.endsWith("/api/v1/session")) {
+        return jsonResponse({
+          state: "signed_in",
+          person: { id: "id-nora", sign_in_name: "nora", admin: adminNow() },
         });
       }
       if (url.endsWith("/api/settings")) {
@@ -106,6 +124,93 @@ describe("the first-run checklist in the app (#419)", () => {
     // second help link, so wait for it before picking out the intro's.
     await screen.findByText("Optional: tell me when there is a new version");
     expect(introHelpLink()).toBeVisible();
+  });
+
+  it("leaves someone who is no admin without it, and without a Vault to add", async () => {
+    mockServer({ freshInstall: true, isAdmin: false });
+    renderApp();
+
+    expect(
+      await screen.findByText(
+        "No Vault is shared with you yet. Ask whoever added you to this server to share one.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("heading", { name: "Set up Hatchdoor" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add a Vault" })).toBeNull();
+    // The server refuses them its settings, so nothing asks for those once it
+    // is known who they are, also when the tab comes back into view.
+    vi.mocked(globalThis.fetch).mockClear();
+    fireEvent(document, new Event("visibilitychange"));
+    expect(
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => String(url).endsWith("/api/settings")),
+    ).toEqual([]);
+  });
+
+  it("follows an admin role that somebody else takes away", async () => {
+    let isAdmin = true;
+    mockServer({ freshInstall: false, isAdmin: () => isAdmin });
+    renderApp();
+    expect(
+      await screen.findByRole("button", { name: "Add a Vault" }),
+    ).toBeVisible();
+
+    isAdmin = false;
+    fireEvent(window, new Event("online"));
+    expect(
+      await screen.findByText(/^No Vault is shared with you yet/),
+    ).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Add a Vault" })).toBeNull();
+
+    isAdmin = true;
+    fireEvent(window, new Event("online"));
+    expect(
+      await screen.findByRole("button", { name: "Add a Vault" }),
+    ).toBeVisible();
+  });
+
+  it("lists no note of a Vault that is no longer theirs", async () => {
+    window.localStorage.setItem(
+      RECENT_NOTES_KEY,
+      JSON.stringify([
+        {
+          vaultId: "gone",
+          slug: "diary",
+          title: "Diary",
+          relativePath: "Diary",
+          viewedAt: 1,
+        },
+      ]),
+    );
+    mockServer({ freshInstall: false, isAdmin: false });
+    renderApp();
+    await screen.findByText(/^No Vault is shared with you yet/);
+    expect(screen.queryByText("Diary")).toBeNull();
+  });
+
+  it("tells someone whose only Vault is paused where to look", async () => {
+    const paused = pausedVault();
+    mockServer({ freshInstall: false, isAdmin: false, vaults: [paused] });
+    renderApp();
+    expect(
+      await screen.findByText(
+        "The Vaults you can open are paused. Settings shows which ones, and whose they are.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("tells an admin about the Vaults they manage and cannot read", async () => {
+    const others = [browsableVault()];
+    mockServer({ freshInstall: false, unreadable: others });
+    renderApp();
+    expect(
+      await screen.findByText(
+        "None of the Vaults on this server is shared with you. Settings lists them, and lets you give yourself access.",
+      ),
+    ).toBeVisible();
   });
 
   it("still shows after a restart, until it is closed", async () => {

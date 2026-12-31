@@ -19,6 +19,7 @@ use crate::app_state::AppState;
 use crate::auth::presented_device_marks;
 use crate::people::Refused;
 use crate::people::{Actor, Joining, OneTimeLink, Resetting};
+use crate::vault_management::{remove_person, set_admin};
 
 /// `GET /api/v1/people`
 pub async fn list_people_handler(
@@ -148,11 +149,7 @@ pub async fn set_admin_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let set = state
-        .people
-        .set_admin(&actor, id, request.admin, request.proof, caller)
-        .await;
-    done(set)
+    done(set_admin(&state, &actor, id, request.admin, request.proof, caller).await)
 }
 
 #[derive(Deserialize)]
@@ -173,11 +170,7 @@ pub async fn remove_person_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let removed = state
-        .people
-        .remove_person(&actor, id, request.proof, caller)
-        .await;
-    done(removed)
+    done(remove_person(&state, &actor, id, request.proof, caller).await)
 }
 
 /// A change to somebody's ways in, which asks the admin for proof.

@@ -171,6 +171,35 @@ export type VaultSummary = {
   link_style?: LinkStyle;
   /** The path form a Markdown link takes in this Vault. */
   link_path_form?: LinkPathForm;
+  /** Who can open this Vault, and what the reader can do with it (ADR-59).
+   * Absent on the read-only demo, which nobody signs in to. */
+  access?: VaultAccess;
+};
+
+/** What a grant lets its holder do. */
+export type GrantLevel = "read" | "read_write";
+
+export type AccessPerson = {
+  person_id: string;
+  sign_in_name: string;
+  /** Whether it is the reader. */
+  you: boolean;
+};
+
+export type Grant = AccessPerson & {
+  level: GrantLevel;
+  /** Whether they have signed in yet. */
+  joined: boolean;
+};
+
+export type VaultAccess = {
+  /** What the reader can do with the notes, absent when nothing. */
+  level?: "owner" | GrantLevel;
+  /** Whether the reader shares, renames and removes it. */
+  manages: boolean;
+  /** Absent once the owner was removed: the admins look after it. */
+  owner?: AccessPerson;
+  shared_with: Grant[];
 };
 
 export type LinkStyle = "wikilink" | "markdown";
@@ -186,6 +215,8 @@ export type VaultDiscoveryResponse = {
   registry_revision?: number;
   collection_revision: number;
   vaults: VaultSummary[];
+  /** For an admin only: the Vaults they manage and cannot read. */
+  unreadable_vaults?: VaultSummary[];
   recovery?: VaultRegistryRecovery;
   demo_mode: boolean;
 };

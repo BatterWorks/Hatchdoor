@@ -1,5 +1,5 @@
-//! The people files: `people.json` and `sign-ins.json` in the state folder
-//! (ADR-61). Each is replaced whole in one step. Damage is never repaired
+//! The people files: `people.json`, `sign-ins.json` and `vault-access.json` in
+//! the state folder (ADR-61). Each is replaced whole in one step. Damage is never repaired
 //! here: a file that cannot be read lets nobody in and stays as it is.
 
 use std::io::Write;
@@ -13,9 +13,13 @@ use serde::{Deserialize, Serialize};
 use super::authenticator::Authenticator;
 use super::getting_back_in::AdminLink;
 use super::invite::Invite;
+use super::vault_access::VaultOnFile;
 
 pub const PEOPLE_FILE: &str = "people.json";
 pub const SIGN_INS_FILE: &str = "sign-ins.json";
+/// Who owns each Vault and whom it is shared with. Not in the Vault list, which
+/// 2.x has to go on reading.
+pub const VAULT_ACCESS_FILE: &str = "vault-access.json";
 
 /// The on-disk shape this build writes and understands.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -208,6 +212,7 @@ impl SignIn {
 pub struct Records {
     pub people: Vec<Person>,
     pub sign_ins: Vec<SignIn>,
+    pub(super) vaults: Vec<VaultOnFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -220,6 +225,12 @@ struct PeopleFile {
 struct SignInsFile {
     schema_version: u32,
     sign_ins: Vec<SignIn>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VaultAccessFile {
+    schema_version: u32,
+    vaults: Vec<VaultOnFile>,
 }
 
 /// What the state folder holds about people.
@@ -235,11 +246,18 @@ pub enum Loaded {
 pub fn load(state_dir: &Path) -> Loaded {
     let people = read::<PeopleFile>(&state_dir.join(PEOPLE_FILE));
     let sign_ins = read::<SignInsFile>(&state_dir.join(SIGN_INS_FILE));
+    // Whether one that is missing should be there is [`PeopleAccess::open`]'s
+    // to know. Without it nobody reaches a Vault, so nothing opens by it.
+    let vaults = match read::<VaultAccessFile>(&state_dir.join(VAULT_ACCESS_FILE)) {
+        Ok(file) => file.map(|file| file.vaults).unwrap_or_default(),
+        Err(damage) => return Loaded::Damaged(damage),
+    };
     match (people, sign_ins) {
         (Ok(None), Ok(None)) => Loaded::Missing,
         (Ok(Some(people)), Ok(Some(sign_ins))) => Loaded::Usable(Records {
             people: people.people,
             sign_ins: sign_ins.sign_ins,
+            vaults,
         }),
         (Err(damage), _) | (_, Err(damage)) => Loaded::Damaged(damage),
         // Nobody is on file, so there is no sign-in to miss: a first start that
@@ -311,6 +329,17 @@ pub fn write_sign_ins(state_dir: &Path, sign_ins: &[SignIn]) -> Result<(), Strin
         &SignInsFile {
             schema_version: SCHEMA_VERSION,
             sign_ins: sign_ins.to_vec(),
+        },
+        None,
+    )
+}
+
+pub(super) fn write_vaults(state_dir: &Path, vaults: &[VaultOnFile]) -> Result<(), String> {
+    write_json(
+        &state_dir.join(VAULT_ACCESS_FILE),
+        &VaultAccessFile {
+            schema_version: SCHEMA_VERSION,
+            vaults: vaults.to_vec(),
         },
         None,
     )

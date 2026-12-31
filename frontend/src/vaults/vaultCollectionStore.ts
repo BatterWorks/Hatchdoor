@@ -17,6 +17,8 @@ import type {
  * never participate in `"all"` (docs/migrations/vault-scoped-clients.md).
  * `allVaults` is the registry list, disabled Vaults included, which only Vault
  * management has any business rendering.
+ * `unreadableVaults` is what an admin manages without being able to read it
+ * (ADR-59). It is in neither list, so nothing that browses ever meets it.
  *
  * `recovery` means the persisted registry file itself is unreadable (#150).
  * It leaves the lists empty.
@@ -56,6 +58,9 @@ export type VaultCollectionState = {
   readState: VaultCollectionReadState;
   vaults: VaultSummary[];
   allVaults: VaultSummary[];
+  unreadableVaults: VaultSummary[];
+  /** Whether the server gave this list to an admin. */
+  listedForAdmin: boolean;
   demoMode: boolean;
   loading: boolean;
   error: string | null;
@@ -70,6 +75,8 @@ const EMPTY_STATE: VaultCollectionState = {
   readState: "loading",
   vaults: [],
   allVaults: [],
+  unreadableVaults: [],
+  listedForAdmin: false,
   demoMode: false,
   loading: true,
   error: null,
@@ -237,6 +244,11 @@ async function loadCollection(forGeneration: number): Promise<void> {
     publish({
       allVaults,
       vaults: enabled,
+      unreadableVaults: reuseIfUnchanged(
+        state.unreadableVaults,
+        discovery.unreadable_vaults ?? [],
+      ),
+      listedForAdmin: discovery.unreadable_vaults !== undefined,
       demoMode: discovery.demo_mode,
       recovery: reuseIfUnchanged(state.recovery, recovery),
       registryRevision: discovery.registry_revision ?? null,
@@ -303,13 +315,18 @@ export async function refreshVaultCollection(): Promise<void> {
  * `/refresh` looks before it answers. A folder Hatchdoor downloads itself is
  * only ever looked at by a sync, so that one gets `/retry`, which queues it:
  * its result arrives later, as a revision. One already on its way is left to
- * finish. Nothing is sent on a demo, which refuses both.
+ * finish. Nothing is sent on a demo, or for someone who can only read the
+ * Vault: the server refuses them both.
  */
 export async function recheckVault(vault: VaultSummary): Promise<void> {
-  if (state.demoMode) {
+  if (state.demoMode || vault.access?.level === "read") {
     return;
   }
-  const managed = vault.source?.type === "managed_git";
+  // Who changes notes without managing the Vault is not told its source. One
+  // that syncs may be Hatchdoor's own download.
+  const managed = vault.source
+    ? vault.source.type === "managed_git"
+    : vault.capabilities.sync;
   if (!managed || vault.git !== "pending") {
     try {
       await apiFetch(

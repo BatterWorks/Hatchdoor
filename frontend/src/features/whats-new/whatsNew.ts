@@ -178,6 +178,9 @@ export async function fetchUsageReportSetting(
   try {
     const response = await apiFetch("/api/settings", { signal });
     if (!response.ok) {
+      // Only an admin gets the settings. A refusal nobody reads to the end
+      // would keep its connection.
+      void response.body?.cancel();
       return null;
     }
     return usageReportSetting((await response.json()) as SettingsPayload);

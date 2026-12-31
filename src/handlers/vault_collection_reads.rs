@@ -22,17 +22,18 @@
 //! (#109): they stay reachable unauthenticated in demo mode, unlike the
 //! mutation and Vault-control routes in `vaults.rs`/`vault_write.rs`.
 
-use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::Deserialize;
 
 use crate::api_types::RecentlyModifiedQuery;
 use crate::app_state::{AppState, internal_error, run_blocking};
 use crate::handlers::vault_content::vault_read_error_response;
 use crate::handlers::vaults::query_rejection_response;
+use crate::people::VaultAccess;
 use crate::search::SearchMode;
 use crate::search::vault_scoped::{VaultSearchCore, VaultSearchRequest};
 use crate::vault_read::{
@@ -88,13 +89,14 @@ fn read_error_response(error: OffloadedReadError) -> Response {
 /// which the explorer lists as downloads (ADR-53).
 pub async fn vault_scope_tree_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
 ) -> Response {
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, access)
         .read(move |core| {
             core.trees(
                 scope,
@@ -114,13 +116,14 @@ pub async fn vault_scope_tree_handler(
 /// `GET /api/v1/vaults/{scope}/stats` — grouped per Vault.
 pub async fn vault_scope_stats_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
 ) -> Response {
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, access)
         .read(move |core| core.statistics(scope))
         .await
     {
@@ -133,13 +136,14 @@ pub async fn vault_scope_stats_handler(
 /// a Vault boundary (enforced by `VaultReadCore::graphs` itself).
 pub async fn vault_scope_graph_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
 ) -> Response {
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, access)
         .read(move |core| core.graphs(scope))
         .await
     {
@@ -153,6 +157,7 @@ pub async fn vault_scope_graph_handler(
 /// the rows were cut from, so Home can grow its list to all of them (#850).
 pub async fn vault_scope_recent_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
     query: Result<Query<RecentlyModifiedQuery>, QueryRejection>,
 ) -> Response {
@@ -165,7 +170,7 @@ pub async fn vault_scope_recent_handler(
         Err(error) => return query_rejection_response(error),
     };
     let limit = web_recent_limit(query.limit);
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, access)
         .read(move |core| core.recent_notes(scope, limit))
         .await
     {
@@ -181,6 +186,7 @@ pub async fn vault_scope_recent_handler(
 /// `close_match`, which Vaults hold a close match (#846); MCP's does not.
 pub async fn vault_scope_search_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
     query: Result<Query<VaultScopeSearchQuery>, QueryRejection>,
 ) -> Response {
@@ -207,7 +213,8 @@ pub async fn vault_scope_search_handler(
     // Query embedding (semantic mode) and SQLite work both run off the async
     // runtime, mirroring the legacy `search_handler`.
     let result = run_blocking(move || {
-        let core = VaultSearchCore::new(&cache, &vaults, embedder.as_ref()).on_surface(surface);
+        let core =
+            VaultSearchCore::new(&cache, &vaults, embedder.as_ref(), access).on_surface(surface);
         Ok(core.search_judged(request))
     })
     .await;

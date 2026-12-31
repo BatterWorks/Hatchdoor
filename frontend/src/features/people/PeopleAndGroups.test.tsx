@@ -149,14 +149,11 @@ describe("adding a person", () => {
     expect(screen.queryByRole("button", { name: "Admin" })).toBeNull();
   });
 
-  it("puts the name in small letters and says what they can open", async () => {
+  it("puts the name in small letters", async () => {
     const server = fakePeople([NORA]);
     show();
     await screen.findByText("nora (you)");
     press("Add a person");
-    expect(
-      inDialog().getByText(/can open every Vault and change every setting/),
-    ).toBeVisible();
     type("Sign-in name", "Greet");
     answer("Add and make a link");
     await screen.findByRole("heading", { name: "Invite link for greet" });
@@ -341,12 +338,28 @@ describe("the admin role", () => {
     expect(
       inDialog().getByText("ines", { exact: false, selector: "p" }),
     ).toHaveTextContent("Only ines can make you an admin again.");
+    expect(
+      inDialog().getByText(
+        "You keep your own Vaults and everything shared with you. You no longer see this server's settings or the Vaults of others.",
+      ),
+    ).toBeVisible();
     type(CODE, RIGHT_CODE);
     answer("Stop being an admin");
     expect(
       await screen.findByText("You are no longer an admin."),
     ).toBeVisible();
     expect(screen.queryByRole("button", { name: "Add a person" })).toBeNull();
+  });
+
+  it("says what somebody keeps when it is taken from them", async () => {
+    fakePeople();
+    await showPerson("ines");
+    press("Admin");
+    expect(
+      inDialog().getByText(
+        "ines keeps their own Vaults and everything shared with them. They no longer see this server's settings.",
+      ),
+    ).toBeVisible();
   });
 
   it("cannot be taken from the last admin, who cannot be removed", async () => {

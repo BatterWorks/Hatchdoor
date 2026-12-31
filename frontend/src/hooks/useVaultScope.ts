@@ -91,7 +91,7 @@ export function scopeFallbackMessage(
   scope: VaultScope,
   collection: Pick<
     VaultCollectionState,
-    "readState" | "vaults" | "allVaults" | "recovery"
+    "readState" | "vaults" | "allVaults" | "unreadableVaults" | "recovery"
   >,
 ): string | null {
   if (
@@ -111,7 +111,12 @@ export function scopeFallbackMessage(
     browsing ?? collection.allVaults.find((vault) => vault.vault_id === scope);
   const fallbackTo = "so the explorer now shows All Vaults.";
   if (!known) {
-    return `The Vault you were browsing has been disconnected, ${fallbackTo}`;
+    const locked = collection.unreadableVaults.find(
+      (vault) => vault.vault_id === scope,
+    );
+    return locked
+      ? `You can no longer read ${locked.name}, ${fallbackTo}`
+      : `The Vault you were browsing was disconnected or is no longer shared with you, ${fallbackTo}`;
   }
   if (known.activation === "unavailable") {
     return `${known.name} is unavailable, ${fallbackTo}`;
@@ -122,7 +127,8 @@ export function scopeFallbackMessage(
 /**
  * The Vault a Vault-less action or a single-Vault page targets when there is
  * no chrome to ask: the open note's own Vault where one exists, else the
- * first enabled Vault in Vault-management order. Used both for a write with
+ * first enabled Vault in Vault-management order that takes notes, which one
+ * shared for reading does not, else the first. Used both for a write with
  * no active note (creating one) and for pages that always show exactly one
  * Vault's data and have no note open to anchor on (Statistics). Superseded
  * once #114's Scope zone lets a person choose explicitly. Undefined only at
@@ -132,5 +138,8 @@ export function resolvePrimaryVaultId(
   activeNoteVaultId: VaultId | undefined,
   vaults: VaultSummary[],
 ): VaultId | undefined {
-  return activeNoteVaultId ?? vaults[0]?.vault_id;
+  return (
+    activeNoteVaultId ??
+    (vaults.find((vault) => vault.capabilities.mutate) ?? vaults[0])?.vault_id
+  );
 }

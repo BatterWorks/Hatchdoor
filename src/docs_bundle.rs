@@ -91,6 +91,10 @@ const PAGES: &[(&str, &str)] = &[
         include_str!("../docs/user-vault/02 Guides/How to set up a Git-backed Vault.md"),
     ),
     (
+        "02 Guides/How to share a Vault.md",
+        include_str!("../docs/user-vault/02 Guides/How to share a Vault.md"),
+    ),
+    (
         "02 Guides/How to troubleshoot common problems.md",
         include_str!("../docs/user-vault/02 Guides/How to troubleshoot common problems.md"),
     ),

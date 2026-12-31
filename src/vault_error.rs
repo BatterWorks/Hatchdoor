@@ -16,6 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::people::Denied;
 use crate::vault_read::VaultReadError;
 use crate::vault_registry::VaultId;
 
@@ -45,6 +46,16 @@ impl VaultOperationError {
             vault_id,
             retryable,
         }
+    }
+
+    /// The people module's no to an operation on `vault_id`. A Vault out of
+    /// reach gets the words of one that does not exist.
+    pub(crate) fn denied(vault_id: VaultId, denied: Denied) -> Self {
+        let code = match denied {
+            Denied::Unreachable => "vault_not_found",
+            Denied::NotAtThisLevel { .. } => "vault_access_too_low",
+        };
+        Self::new(code, denied.to_string(), Some(vault_id), false)
     }
 }
 
