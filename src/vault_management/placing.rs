@@ -69,7 +69,7 @@ impl VaultCollectionManagement<'_> {
             }
             DescribedSource::ManagedGit { .. } => self.place_clone(name, asked),
             DescribedSource::Local { .. } | DescribedSource::ExistingGit { .. } => {
-                if self.access.runs_the_instance().is_err() {
+                if self.access.chooses_folders().is_err() {
                     return Err(self.folder_needs_admin(None));
                 }
                 let source = asked
@@ -82,9 +82,24 @@ impl VaultCollectionManagement<'_> {
         }
     }
 
+    /// Whether a clone may go where 2.x put it when there is no home for it:
+    /// one of an admin, and before the setup one of the token of 2.x.
+    fn may_go_to_the_state_folder(&self, error: &HomeFolderError) -> bool {
+        match error {
+            HomeFolderError::NoPeopleFolder(_) | HomeFolderError::TakenBy(_) => {
+                self.access.runs_the_instance().is_ok()
+            }
+            HomeFolderError::NobodyHere => self.access.chooses_folders().is_ok(),
+            _ => false,
+        }
+    }
+
     /// Only an admin, or an admin key, names a folder of the server. An agent
     /// hears which level its key has and which one that takes.
     pub(super) fn folder_needs_admin(&self, vault_id: Option<VaultId>) -> VaultOperationError {
+        if let Err(refused @ Refused::TokenFrom2xIsLimited) = self.access.chooses_folders() {
+            return VaultOperationError::refused(&refused, vault_id);
+        }
         let mut message =
             "Only an admin can choose a folder on the server for a Vault. Nothing changed."
                 .to_string();
@@ -95,7 +110,8 @@ impl VaultCollectionManagement<'_> {
     }
 
     /// A Git import goes into the home folder of whoever makes it. Where there
-    /// is none to go to, one of an admin or an admin key goes where 2.x put it.
+    /// is none to go to, one of an admin or an admin key goes where 2.x put it,
+    /// and so does one of the token of 2.x while there is no person yet.
     pub(super) fn place_clone(
         &self,
         name: &str,
@@ -118,11 +134,7 @@ impl VaultCollectionManagement<'_> {
         };
         let home = match self.state.people.home_of(&self.access) {
             Ok(home) => home,
-            Err(
-                HomeFolderError::NoPeopleFolder(_)
-                | HomeFolderError::TakenBy(_)
-                | HomeFolderError::NobodyHere,
-            ) if self.access.runs_the_instance().is_ok() => {
+            Err(error) if self.may_go_to_the_state_folder(&error) => {
                 return Ok(Placed {
                     source: in_the_state_folder,
                     made: None,

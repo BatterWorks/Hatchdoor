@@ -6,7 +6,13 @@ import { useEffect, useSyncExternalStore } from "react";
 import { apiFetch } from "../../api/api";
 import { loadPeople } from "../people";
 import { saveProved } from "../settings";
-import { loadOwnPage, send, useAmAdmin, type Refusal } from "../signing-in";
+import {
+  loadOwnPage,
+  send,
+  useAmAdmin,
+  type HomeFolders,
+  type Refusal,
+} from "../signing-in";
 
 /** The address of the page. */
 export const SECURITY = "/settings?page=security";
@@ -99,6 +105,9 @@ export type SecurityReport = {
   guessing_from: number;
   without_a_code: string[];
   agent_keys: number;
+  /** The token agents share since 2.x, until it ends. */
+  token_from_2x?: { ends_at: string; yours: boolean };
+  home_folders: HomeFolders;
   service: ConnectedService | null;
   an_admin_has_a_password: boolean;
   /** The words for a strong sign-in that a new service begins with. */

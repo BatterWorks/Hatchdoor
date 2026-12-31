@@ -67,15 +67,16 @@ export function eventWords({
   }
 }
 
-export type Part = "lately" | "codes" | "reach" | "service";
+export type Part = "lately" | "codes" | "reach" | "folder" | "service";
 
 /** One line of the checklist. */
 export type Check = {
   state: "fine" | "look" | "choice";
   title: string;
   summary: string;
-  /** The part it opens, or the page of the agent switches. */
-  opens: Part | "agents";
+  /** The part it opens, or the page of the agent switches, or the reader's own
+   * keys. */
+  opens: Part | "agents" | "own-keys";
 };
 
 /** The people somebody guesses at now, the most tried first. */
@@ -233,6 +234,39 @@ function agents(report: SecurityReport): Check {
   };
 }
 
+function sharedToken(
+  { token_from_2x: token }: SecurityReport,
+  onDay: (moment: string) => string,
+): Check[] {
+  return token
+    ? [
+        {
+          state: "look",
+          title: "Agents still share the token from 2.x",
+          summary: `It stops on ${onDay(token.ends_at)}. Give each agent its own key before then.`,
+          opens: token.yours ? "own-keys" : "agents",
+        },
+      ]
+    : [];
+}
+
+/** Whether there is something to do before people can have home folders. */
+export const hasNoHomeFolders = ({ home_folders: here }: SecurityReport) =>
+  !here.ready && Boolean(here.to_add || here.in_the_way?.length);
+
+const noHomeFolders = (report: SecurityReport): Check[] =>
+  hasNoHomeFolders(report)
+    ? [
+        {
+          state: "look",
+          title: "There is no place for home folders yet",
+          summary:
+            "Only admins can add Vaults, and no Vault can be given away.",
+          opens: "folder",
+        },
+      ]
+    : [];
+
 /** Everything the page checks, what needs a look first. */
 export function checklist(
   report: SecurityReport,
@@ -253,6 +287,8 @@ export function checklist(
       opens: "lately" as const,
     }));
   const checks: Check[] = [
+    ...sharedToken(report, onDay),
+    ...noHomeFolders(report),
     guessing(report),
     ...news,
     codeRule(report),

@@ -70,7 +70,7 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. `sign_in_days` is how long a sign-in lasts here at most. `sign_in_service` is the name of the outside sign-in service, only for a caller who is not signed in and only when one is connected. `sign_in_direct` is `true` beside it when the web app goes there without showing its sign-in page, and is left out otherwise. `old_web_token` is `true` beside `not_set_up` after an update from 2.x, while the web token of 2.x opens the setup. The routes below that answer like this one leave all four out. |
+| GET | `/api/v1/session` | Where this caller stands: `{"state": "not_set_up"}`, `"signed_out"`, `"damaged"` (the files that say who can sign in cannot be read), or `{"state": "signed_in", "person": {"id": "…", "sign_in_name": "alex", "admin": true}}`. A person's `id` stays the same when their sign-in name changes. `sign_in_days` is how long a sign-in lasts here at most. `sign_in_service` is the name of the outside sign-in service, only for a caller who is not signed in and only when one is connected. `sign_in_direct` is `true` beside it when the web app goes there without showing its sign-in page, and is left out otherwise. `old_web_token` is `true` beside `not_set_up` after an update from 2.x, while the web token of 2.x opens the setup. `agents_of_2x_until` stands beside it while the MCP password of 2.x works, with the time it stops. The routes below that answer like this one leave all five out. |
 | POST | `/api/v1/setup/check` | Whether a setup link still works, without using it up. Body: `{"code"}`, the part of the link after `#`. `204`, or `410 setup_link_dead`. |
 | POST | `/api/v1/setup` | Finish the setup: make the first admin and sign them in. Body: `{"code", "sign_in_name", "password", "authenticator_key", "authenticator_code", "keep_signed_in"?}`. Sets the cookie and answers like `/api/v1/session`. Without a key and its code it finishes nothing and answers `401 authenticator_setup_needed`. |
 | POST | `/api/v1/setup/old-token` | After an update from 2.x, trade the web token it had for the code of a setup link. Body: `{"token"}`. Answers `{"code"}`, which `/api/v1/setup` takes. `401 wrong_old_token`, or `410 old_token_dead` once somebody finished the setup and on an install that had no web token. |
@@ -171,7 +171,7 @@ What the page **Your sign-in and agent keys** in Settings uses. Every route here
 - `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in` (`password` or `service`), `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
 - `agent_keys`, the person's own, and `agents`: `{"connect", "change_notes"}`, whether the two agent switches are on. See [[#Agent keys]].
 - `home_folders`: `{"ready"}`, whether this server has a place for home folders, so whether a Vault can be added by name. While it has none, an admin also gets what to do about it: `to_add`, `{"volume", "variable"?}`, the line to add under `volumes` in the setup file and, only when that is not enough, one for `environment`, or `in_the_way`, the Vaults that are where the home folders go, each with `vault_id` and `name`.
-- `notices`: `id`, `what` (`new_device`, `password_changed`, `password_added`, `password_removed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, `tie_made` and `tie_removed` for an account at the outside sign-in service, or `key_made`, `key_changed` and `key_cancelled` for an agent key), `at`, `by` (the sign-in name of the admin who did it, else `null`), `service` (the name of the service, for the two about an account there), `key` (the agent key the last three are about: `id`, `name`, `level` and `vaults`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
+- `notices`: `id`, `what` (`new_device`, `password_changed`, `password_added`, `password_removed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `code_given_up` when the person stopped using theirs, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, `tie_made` and `tie_removed` for an account at the outside sign-in service, `key_made`, `key_changed` and `key_cancelled` for an agent key, or `key_from_2x` for the first admin after an update from 2.x whose agents still share one token), `at`, `by` (the sign-in name of the admin who did it, else `null`), `service` (the name of the service, for the two about an account there), `key` (the agent key the last four are about: `id`, `name`, `level` and `vaults`, and `ends_at` for `key_from_2x`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
 
 Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 
@@ -276,6 +276,8 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 - `guessing_from`: from how many tries at one person since yesterday it counts as guessing.
 - `without_a_code`: the sign-in names of the people who have a password and no code, and are no admin.
 - `agent_keys`: how many keys work now.
+- `token_from_2x`: `{"ends_at", "yours"}`, only while the shared token from 2.x works. `yours` says whether the key belongs to the admin who asks.
+- `home_folders`: `{"ready"}`, and what is missing when it is `false`, as in `GET /api/v1/me`.
 - `service`: the outside sign-in service, or `null`: `name`, `address`, `client_id`, `strong_words`, `direct` (whether the web app goes straight there), `set_on_server` (`true` when the environment names it), `people`, how many connected their account, and `only_way_in`, the sign-in names of those among them who have no password. Never the secret.
 - `an_admin_has_a_password`: `false` when only the service lets the admins in.
 - `shipped_strong_words`: the words for a strong sign-in that a new service begins with.
@@ -309,15 +311,15 @@ What **Agent keys** in Settings uses. A sign-in opens these routes and an agent 
 
 `level` is `read`, `read_write`, `manage` or `admin`. An admin makes an `admin` key for themselves only, with `vaults` `"every"` and an `ends_at` a year away at most, and it is cancelled when they stop being an admin. `vaults` is `"every"`, which includes Vaults shared with the person later, or `{"picked": ["<vault_id>", ...]}`. `ends_at` is a time such as `2027-03-31T22:00:00Z`, or `null` for a key that goes on until it is cancelled.
 
-A key in a list has `id`, `person_id`, `name`, `level`, `vaults`, `made_at`, `made_by` (the sign-in name of the admin who made it, or `null` when its person did), `ends_at`, `ended` and `last_used_at`, which is saved at most once a minute.
+A key in a list has `id`, `person_id`, `name`, `level`, `vaults`, `made_at`, `made_by` (the sign-in name of the admin who made it, or `null` when its person did), `ends_at`, `ended` and `last_used_at`, which is saved at most once a minute. [[The security model#The shared token from 2.x|The shared token from 2.x]] also has `from_2x`: `true`, and nobody's before the setup is finished, so no list shows it until then.
 
 | Status | `code` | When |
 | --- | --- | --- |
 | `404` | `agent_key_not_found` | The person has no key with that `id`, or it was cancelled. |
 | `403` | `not_an_admin` | Somebody who is not an admin asked for an `admin` key. |
-| `409` | `agent_key_ended` | The key is past its end date, so it cannot be changed. |
+| `409` | `agent_key_ended` | The key is past its end date, so it cannot be changed. The two attachment routes answer `401` with this code to the shared token from 2.x after its last day. |
 | `404` | `vault_not_found` | A picked Vault does not exist, or the person cannot reach it. |
-| `422` | `unusable` | The name is empty or longer than 100 characters, no Vault was picked, or the end date is past. For an `admin` key also: no end date or one more than a year away, picked Vaults, or a person who is not you. `field` is `name`, `level`, `vaults` or `ends_at`. |
+| `422` | `unusable` | The name is empty or longer than 100 characters, no Vault was picked, or the end date is past. For an `admin` key also: no end date or one more than a year away, picked Vaults, or a person who is not you. `field` is `name`, `level`, `vaults` or `ends_at`. The shared token from 2.x refuses a later end or none, a higher level, more Vaults and another name this way. |
 
 ## Manual
 

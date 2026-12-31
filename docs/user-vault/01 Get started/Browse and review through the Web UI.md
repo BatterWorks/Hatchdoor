@@ -101,6 +101,8 @@ Signing out another device, or changing your password or phone, asks for the cod
 
 After your password or your codes changed, or your password was added or removed, on another device, a new device signed in as you, somebody used a reset link for you, an admin removed your code, an account at a sign-in service was connected to your sign-in or removed from it, or an agent key of yours was made, changed or cancelled somewhere else, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the steps. [[The security model#Your own page]] says what counts as a new device.
 
+After an update from 2.x, whoever finished the setup first reads until when their agents can still use the password they shared: [[How to upgrade Hatchdoor#Give each agent its own key]].
+
 ## The setup checklist
 
 A new install opens on the **Set up Hatchdoor** checklist instead of an empty workspace. It walks through adding your notes, connecting your agent and trying a search, and ticks each step off by itself once it has really happened. Select **Close the checklist** when you are done; that browser then opens on the workspace as usual. To bring it back, open Help and select **Setup checklist** at the top of Help's home page. See [[Connect your agent#The quick way: the setup checklist]] for the agent step.

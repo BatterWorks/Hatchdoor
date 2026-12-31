@@ -8,6 +8,7 @@
 
 use serde::Serialize;
 
+use super::own_page::HomeFoldersHere;
 use super::sign_in_service::{SHIPPED_STRONG_WORDS, ServiceReport};
 use super::*;
 
@@ -93,6 +94,13 @@ pub struct TriedName {
     pub lately: u64,
 }
 
+#[derive(Debug, Serialize)]
+pub struct TokenFrom2x {
+    pub ends_at: String,
+    /// It is among this admin's own keys.
+    pub yours: bool,
+}
+
 /// What people and access knows of the page.
 #[derive(Debug, Serialize)]
 pub struct SecurityReport {
@@ -108,6 +116,11 @@ pub struct SecurityReport {
     pub without_a_code: Vec<String>,
     /// Agent keys that have not ended.
     pub agent_keys: usize,
+    /// The token of 2.x, while agents still work with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_from_2x: Option<TokenFrom2x>,
+    /// Whether people have home folders here, and what is missing if not.
+    pub home_folders: HomeFoldersHere,
     /// The outside sign-in service, when one is connected.
     pub service: Option<ServiceReport>,
     /// Whether an admin here has a password, for the day that service is down.
@@ -119,6 +132,8 @@ pub struct SecurityReport {
 impl PeopleAccess {
     pub fn security(&self, actor: &Actor) -> Result<SecurityReport, Refused> {
         let now = self.inner.clock.now();
+        // It reads the disk, so before the people are locked.
+        let home_folders = self.home_folders_here();
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         records.admin_behind(&actor.into(), now)?;
@@ -152,6 +167,13 @@ impl PeopleAccess {
             agent_keys: (records.keys.iter())
                 .filter(|key| !key.has_ended(now))
                 .count(),
+            token_from_2x: records.token_from_2x_ends(now).map(|ends_at| TokenFrom2x {
+                ends_at,
+                yours: records
+                    .token_from_2x()
+                    .is_some_and(|key| key.is_of(&reader.id)),
+            }),
+            home_folders,
             service: records.service_report(),
             an_admin_has_a_password: (records.people.iter()).any(|person| {
                 person.is_here() && person.admin && person.password_fingerprint().is_some()

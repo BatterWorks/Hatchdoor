@@ -4,6 +4,7 @@ import type { VaultId } from "../../types";
 import { Chips } from "../people";
 import { ErrorLine, joinNames, onDay } from "../signing-in";
 import {
+  isAtMost,
   KEY_LEVELS,
   type AgentKey,
   type KeyLevel,
@@ -16,6 +17,13 @@ const ENDS = [
   ["30", "30 days"],
   ["90", "90 days"],
   ["365", "A year"],
+] as const;
+
+/** For the token of 2.x, which can only end sooner than it does. */
+const SOONER = [
+  ["14", "14 days"],
+  ["7", "7 days"],
+  ["1", "1 day"],
 ] as const;
 
 /** The field for the name of a key, which says what the name is for. */
@@ -109,32 +117,45 @@ export function KeyFields({
     wrong?.at === field ? wrong.message : null;
   const end = changing?.ends_at;
   const isAdminKey = form.level === "admin";
+  // The token of 2.x keeps its name, and gets nothing it does not have.
+  const most = changing?.from_2x ? changing : null;
   // Told once: the days of a form that stays open past midnight do not move.
-  const [until] = useState(() =>
-    ENDS.map(([days]) => onDay(inDays(Number(days)))),
+  const [ends] = useState(() =>
+    (most ? SOONER : ENDS)
+      .map(([days, label]) => ({ days, label, at: inDays(Number(days)) }))
+      .filter(
+        ({ at: until }) =>
+          !most?.ends_at || Date.parse(until) < Date.parse(most.ends_at),
+      ),
   );
+  const mostVaults =
+    most && most.vaults !== "every" ? most.vaults.picked : null;
   return (
     <>
-      <KeyName
-        label="Name"
-        name={form.name}
-        wrong={at("name")}
-        field={nameField}
-        onChange={(name) => set({ name })}
-      />
+      {most ? null : (
+        <KeyName
+          label="Name"
+          name={form.name}
+          wrong={at("name")}
+          field={nameField}
+          onChange={(name) => set({ name })}
+        />
+      )}
       <fieldset className="settings-field choice-boxes">
         <legend className="settings-row-label">What it may do</legend>
-        {whatEachDoes(owner, isAdmin).map(([level, what]) => (
-          <label key={level} className="choice-box">
-            <input
-              type="radio"
-              name="key-level"
-              checked={form.level === level}
-              onChange={() => set({ level })}
-            />
-            <b>{KEY_LEVELS[level]}</b> <span>{what}</span>
-          </label>
-        ))}
+        {whatEachDoes(owner, isAdmin)
+          .filter(([level]) => !most || isAtMost(level, most.level))
+          .map(([level, what]) => (
+            <label key={level} className="choice-box">
+              <input
+                type="radio"
+                name="key-level"
+                checked={form.level === level}
+                onChange={() => set({ level })}
+              />
+              <b>{KEY_LEVELS[level]}</b> <span>{what}</span>
+            </label>
+          ))}
       </fieldset>
       <div className="settings-field">
         <span className="settings-row-label">Which Vaults</span>
@@ -142,6 +163,14 @@ export function KeyFields({
           <span className="settings-row-help">
             An admin key always reaches every Vault you can reach.
           </span>
+        ) : mostVaults ? (
+          <PickVaults
+            owner={owner}
+            level={form.level}
+            among={mostVaults}
+            picked={form.picked}
+            onPick={(picked) => set({ picked })}
+          />
         ) : (
           <>
             <div
@@ -200,12 +229,13 @@ export function KeyFields({
           ) : null}
           {isAdminKey ||
           changing?.level === "admin" ||
+          most ||
           (changing && !end) ? null : (
             <option value="">No end date</option>
           )}
-          {ENDS.map(([days, label], index) => (
+          {ends.map(({ days, label, at: until }) => (
             <option key={days} value={days}>
-              {label}, until {until[index]}
+              {label}, until {onDay(until)}
             </option>
           ))}
         </select>
@@ -223,15 +253,19 @@ export function KeyFields({
 function PickVaults({
   owner,
   level,
+  among,
   picked,
   onPick,
 }: {
   owner: KeyOwner;
   level: KeyLevel;
+  /** Offer only these. */
+  among?: VaultId[];
   picked: VaultId[];
   onPick: (picked: VaultId[]) => void;
 }) {
-  const { vaults, isListRead } = useVaultsOf(owner);
+  const { vaults: reached, isListRead } = useVaultsOf(owner);
+  const vaults = reached.filter(({ id }) => !among || among.includes(id));
   const who = owner.you ? "you" : owner.name;
   if (vaults.length === 0) {
     return (

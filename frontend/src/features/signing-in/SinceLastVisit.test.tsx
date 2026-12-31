@@ -521,3 +521,46 @@ it("has a password chosen before the only way in goes", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByLabelText("Password")).toBeVisible();
 });
+
+it("tells the first admin that the agents of 2.x need a key, before the rest (#1051)", async () => {
+  const ofToken = notice({
+    id: "n2",
+    what: "key_from_2x",
+    device: null,
+    address: null,
+    key: {
+      id: "key-2x",
+      name: "Shared token from 2.x",
+      level: "manage",
+      vaults: "every",
+      ends_at: "2027-01-22T10:00:00Z",
+    },
+  });
+  const server = fakeOwnPage({ notices: [notice(), ofToken] });
+  show();
+  const dialog = await screen.findByRole("dialog", {
+    name: "Your agents need a new key",
+  });
+  expect(dialog).toHaveTextContent(
+    "Your agents still share the one token from 2.x. It stops on 22 January 2027. Before then, make each agent a key of its own.",
+  );
+  press("Later");
+  const rest = await screen.findByRole("dialog", {
+    name: "Since you were last here",
+  });
+  expect(server.sent).toEqual([
+    ["notices/settle", { ids: ["n2"], mine: true }],
+  ]);
+  expect(rest).not.toHaveTextContent("2.x");
+  cleanup();
+  vi.restoreAllMocks();
+
+  fakeOwnPage({ notices: [ofToken] });
+  show();
+  await screen.findByRole("dialog");
+  press("Go to my keys");
+  expect(
+    await screen.findByRole("heading", { name: "Agent keys" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});

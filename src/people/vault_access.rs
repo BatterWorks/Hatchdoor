@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::activity::{EntryGroup, EntryVault};
+use super::agent_keys::KeyOnFile;
 use super::*;
 use crate::vault_registry::VaultId;
 
@@ -203,6 +204,20 @@ impl Reach {
     }
 }
 
+/// Who makes a change to a note: the person, or an agent of theirs, by the
+/// names of that moment, or the key alone when nobody can say whose agent it is
+/// (ADR-62 decision 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MadeBy<'a> {
+    /// By their sign-in name.
+    Person(&'a str),
+    Agent {
+        person: &'a str,
+        key: &'a str,
+    },
+    Key(&'a str),
+}
+
 /// Who has access to one Vault, as somebody who sees the Vault may know it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoHasAccess {
@@ -376,22 +391,25 @@ impl PeopleAccess {
 
     /// Whoever added a Vault owns it, and what an agent adds is its person's
     /// and joins the Vaults its key reaches.
-    /// `cloned_into` is as on [`VaultOnFile`].
+    /// `cloned_into` is as on [`VaultOnFile`]. `chose_the_folder` says that
+    /// they named one that was there, or that the Vault went to the state
+    /// folder.
     pub async fn own_added_vault(
         &self,
         access: &VaultAccess,
         vault: NamedVault,
         cloned_into: Option<PathBuf>,
-        needs: KeyLevel,
+        chose_the_folder: bool,
     ) -> Result<(), Refused> {
         self.change_access(access, move |records, act| {
-            if let Who::Known(by) = act.who {
-                records.key_has(by, needs, act.now)?;
-            }
-            if let Who::Known(Doer::Agent { agent, .. }) = act.who {
+            if let Who::Known(by @ Doer::Agent { agent, .. }) = act.who {
+                records.adds_vaults(by, act.now)?;
+                if chose_the_folder {
+                    records.chooses_folders(by, act.now)?;
+                }
                 records.reach_added(agent, vault.id);
             }
-            let owner = act.who.adds_for();
+            let owner = act.who.adds_for(records);
             if owner.is_some() || cloned_into.is_some() {
                 let on_file = records.vault_mut(vault.id);
                 on_file.owner = owner;
@@ -769,10 +787,16 @@ impl From<&NamedVault> for EntryVault {
 }
 
 impl Who {
-    /// The person a Vault they add belongs to.
-    fn adds_for(&self) -> Option<String> {
+    /// The person a Vault they add belongs to. An agent's key says who that is
+    /// now: the token of 2.x gets its person while requests go on.
+    fn adds_for(&self, records: &Records) -> Option<String> {
         match self {
-            Self::Known(by) => Some(by.person().id.clone()),
+            Self::Known(Doer::Person(actor)) => Some(actor.person().id.clone()),
+            Self::Known(Doer::Agent { agent, .. }) => {
+                let mut keys = records.keys.iter();
+                let key = keys.find(|key| key.id == **agent.key_id())?;
+                key.person_id.clone()
+            }
             Self::Visitor => None,
             #[cfg(test)]
             Self::Everything => Some("test-admin".to_string()),
@@ -836,8 +860,8 @@ impl VaultAccess {
         self.from.address.as_deref()?.parse().ok()
     }
 
-    pub(super) fn adds_for(&self) -> Option<String> {
-        self.who.adds_for()
+    pub(super) fn adds_for(&self, records: &Records) -> Option<String> {
+        self.who.adds_for(records)
     }
 
     fn now(&self) -> SystemTime {
@@ -862,15 +886,21 @@ impl VaultAccess {
         }
     }
 
-    /// The names a change to a note is kept under: the person's sign-in name,
-    /// and the name of the key when an agent of theirs makes it, both as they
-    /// are now (ADR-62 decision 1). `None` for a visitor to a demo.
-    pub fn names(&self) -> Option<(&str, Option<&str>)> {
+    /// The names a change to a note is kept under. `None` for a visitor to a
+    /// demo.
+    pub fn names(&self) -> Option<MadeBy<'_>> {
         match &self.who {
-            Who::Known(by) => Some((&by.person().sign_in_name, self.agent().map(Agent::key_name))),
+            Who::Known(Doer::Person(actor)) => Some(MadeBy::Person(&actor.person().sign_in_name)),
+            Who::Known(Doer::Agent { agent, .. }) => Some(match agent.person() {
+                Some(person) => MadeBy::Agent {
+                    person: &person.sign_in_name,
+                    key: agent.key_name(),
+                },
+                None => MadeBy::Key(agent.key_name()),
+            }),
             Who::Visitor => None,
             #[cfg(test)]
-            Who::Everything => Some(("test-admin", None)),
+            Who::Everything => Some(MadeBy::Person("test-admin")),
         }
     }
 
@@ -924,13 +954,38 @@ impl VaultAccess {
         }
     }
 
+    /// Whether they may name a folder of the server for a Vault. An admin does,
+    /// and the token of 2.x as it did there. Which folders is asked of the door
+    /// (ADR-60 decision 6).
+    pub fn chooses_folders(&self) -> Result<(), Refused> {
+        let on_file = self.people.on_file();
+        match (&self.who, on_file.records.as_ref()) {
+            (Who::Known(by), Some(records)) => records.chooses_folders(by, self.now()),
+            (Who::Known(_), None) => Err(Refused::Damaged),
+            (Who::Visitor, _) => Err(Refused::NotAnAdmin),
+            #[cfg(test)]
+            (Who::Everything, _) => Ok(()),
+        }
+    }
+
+    /// Whether they may add a Vault at all. Anyone here does, an agent with a
+    /// key at manage.
+    pub fn adds_vaults(&self) -> Result<(), Refused> {
+        let on_file = self.people.on_file();
+        match (&self.who, on_file.records.as_ref()) {
+            (Who::Known(by), Some(records)) => records.adds_vaults(by, self.now()),
+            (Who::Known(_), None) => Err(Refused::Damaged),
+            _ => Ok(()),
+        }
+    }
+
     /// Who has access to a Vault. `None` for a visitor to a demo, and for an
     /// agent whose key does not manage the Vault.
     pub fn who_has_access(&self, vault_id: VaultId) -> Option<WhoHasAccess> {
         let Who::Known(by) = &self.who else {
             return None;
         };
-        let reader = &by.person().id;
+        let reader = by.person().map(|person| &person.id);
         let on_file = self.people.on_file();
         let records = on_file.records.as_ref()?;
         let reach = self.who.reach(Some(records), vault_id, self.now());
@@ -940,7 +995,7 @@ impl VaultAccess {
         let someone = |person: &Person| SomeoneWithAccess {
             person_id: person.id.clone(),
             sign_in_name: person.sign_in_name.clone(),
-            you: person.id == *reader,
+            you: Some(&person.id) == reader,
         };
         let maybe_joined = |id: &String| {
             let person = records.person(id)?;
@@ -974,7 +1029,7 @@ impl VaultAccess {
             .collect();
         Some(WhoHasAccess {
             level: reach.level.map(|level| match level {
-                _ if owner.is_some_and(|owner| owner.id == *reader) => ReaderLevel::Owner,
+                _ if owner.is_some_and(|owner| Some(&owner.id) == reader) => ReaderLevel::Owner,
                 Level::ReadWrite => ReaderLevel::ReadWrite,
                 Level::Read => ReaderLevel::Read,
             }),
@@ -1002,6 +1057,44 @@ impl VaultOnFile {
 }
 
 impl Records {
+    /// See [`VaultAccess::chooses_folders`]. The token of 2.x does while its
+    /// level is manage, nobody limited it, and the person who has it, if anybody
+    /// does, is an admin (ADR-59 decision 11).
+    fn chooses_folders(&self, by: &Doer, now: SystemTime) -> Result<(), Refused> {
+        let refused = match self.admin_behind(by, now) {
+            Ok(()) => return Ok(()),
+            Err(refused) => refused,
+        };
+        let Some(key) = self.token_behind(by) else {
+            return Err(refused);
+        };
+        self.adds_vaults(by, now)?;
+        let mut has_it = key.person_id.iter();
+        if has_it.all(|id| self.person(id).is_some_and(|person| person.admin)) {
+            Ok(())
+        } else {
+            Err(refused)
+        }
+    }
+
+    /// See [`VaultAccess::adds_vaults`]. One the token of 2.x adds or points at
+    /// another folder could hold notes that somebody limited it to keep it from.
+    fn adds_vaults(&self, by: &Doer, now: SystemTime) -> Result<(), Refused> {
+        self.key_has(by, KeyLevel::Manage, now)?;
+        match self.token_behind(by) {
+            Some(key) if key.vaults != KeyVaults::Every => Err(Refused::TokenFrom2xIsLimited),
+            _ => Ok(()),
+        }
+    }
+
+    /// The key of whoever does it, when that is the token of 2.x.
+    fn token_behind(&self, by: &Doer) -> Option<&KeyOnFile> {
+        let Doer::Agent { agent, .. } = by else {
+            return None;
+        };
+        (self.token_from_2x()).filter(|key| key.id == **agent.key_id())
+    }
+
     /// The person a Vault can go to: someone else here who has signed in.
     fn next_owner(&self, vault_id: VaultId, id: &str) -> Result<&Person, Refused> {
         let person = self.person(id).filter(|person| person.is_here());

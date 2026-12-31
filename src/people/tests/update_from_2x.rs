@@ -9,18 +9,19 @@ use super::vault_access::{listing, names, share};
 use super::*;
 
 const OLD_TOKEN: &str = "the-old-web-token";
-const OLD_MCP_TOKEN: &str = "the-old-mcp-token-that-is-long-enough";
-const WITH_THE_TOKEN: &[(&str, &str)] = &[WITH_A_PROXY, ("HATCHDOOR_WEB_BEARER_TOKEN", OLD_TOKEN)];
+pub(super) const OLD_MCP_TOKEN: &str = "the-old-mcp-token-that-is-long-enough";
+pub(super) const WITH_THE_TOKEN: &[(&str, &str)] =
+    &[WITH_A_PROXY, ("HATCHDOOR_WEB_BEARER_TOKEN", OLD_TOKEN)];
 const WITHOUT_A_TOKEN: &[(&str, &str)] = &[WITH_A_PROXY];
 
-struct Record {
-    version: &'static str,
+pub(super) struct Record {
+    pub version: &'static str,
     /// What its saved copy is called.
     label: &'static str,
     files: &'static [(&'static str, &'static str)],
 }
 
-const RECORDS: [Record; 3] = [
+pub(super) const RECORDS: [Record; 3] = [
     Record {
         version: "2.5.0",
         label: "2.7-or-older",
@@ -78,7 +79,7 @@ const RECORDS: [Record; 3] = [
 ];
 
 /// The data folder `record` came out of, with two notes in its local Vault.
-fn left_by(record: &Record) -> TempDir {
+pub(super) fn left_by(record: &Record) -> TempDir {
     let data = data_folder();
     let family = data.path().join("vault/family");
     std::fs::create_dir_all(&family).expect("Vault folder");
@@ -93,18 +94,22 @@ fn left_by(record: &Record) -> TempDir {
     data
 }
 
-fn latest() -> &'static Record {
+pub(super) fn latest() -> &'static Record {
     &RECORDS[2]
 }
 
-async fn start_with(data: &TempDir, settings: &[(&str, &str)], clock: &Clock) -> TestInstance {
+pub(super) async fn start_with(
+    data: &TempDir,
+    settings: &[(&str, &str)],
+    clock: &Clock,
+) -> TestInstance {
     TestInstance::start(data.path(), settings, clock)
         .await
         .expect("start")
 }
 
 /// The saved copies, oldest first.
-fn copies(data: &TempDir) -> Vec<std::path::PathBuf> {
+pub(super) fn copies(data: &TempDir) -> Vec<std::path::PathBuf> {
     let Ok(folder) = std::fs::read_dir(state_file(data, "saved-copies")) else {
         return Vec::new();
     };
@@ -113,7 +118,7 @@ fn copies(data: &TempDir) -> Vec<std::path::PathBuf> {
     copies
 }
 
-fn read_json(path: impl AsRef<Path>) -> Value {
+pub(super) fn read_json(path: impl AsRef<Path>) -> Value {
     let path = path.as_ref();
     let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     serde_json::from_slice(&bytes).expect("json file")
@@ -281,7 +286,11 @@ async fn the_old_web_token_opens_the_setup_until_it_is_finished_and_nothing_afte
         let waiting = session(app, None).await;
         assert_eq!(
             waiting,
-            json!({"state": "not_set_up", "old_web_token": true}),
+            json!({
+                "state": "not_set_up",
+                "old_web_token": true,
+                "agents_of_2x_until": "2027-02-14T08:00:00Z",
+            }),
             "{what}"
         );
         let people = std::fs::read(state_file(&data, "people.json")).expect("people");
@@ -386,11 +395,9 @@ async fn without_an_old_web_token_only_the_setup_link_opens_the_setup() {
         ("an empty one", &blank, &set_to_nothing[..]),
     ] {
         let instance = start_with(data, settings, &stopped_clock()).await;
-        assert_eq!(
-            session(&instance.app, None).await,
-            json!({"state": "not_set_up"}),
-            "{what}"
-        );
+        let waiting = session(&instance.app, None).await;
+        assert_eq!(waiting["state"], "not_set_up", "{what}");
+        assert_eq!(waiting["old_web_token"], Value::Null, "{what}");
         for token in [OLD_TOKEN, ""] {
             let refused = trade(&instance.app, token).await;
             assert_eq!(refused.status(), StatusCode::GONE, "{what}");
@@ -406,7 +413,7 @@ async fn without_an_old_web_token_only_the_setup_link_opens_the_setup() {
 }
 
 /// The browser that signed in with `cookie`.
-fn browser_with(instance: &TestInstance, cookie: &str) -> Browser {
+pub(super) fn browser_with(instance: &TestInstance, cookie: &str) -> Browser {
     let mut browser = Browser::at(instance, "192.168.1.20", FIREFOX);
     let (name, value) = cookie.split_once('=').expect("name and value");
     browser.cookies.push((name.to_string(), value.to_string()));
@@ -606,7 +613,7 @@ async fn the_first_admin_owns_every_vault_in_place() {
 }
 
 /// Put the copy back as the manual says: its files over the ones 2.x reads.
-fn put_back(data: &TempDir, copy: &Path) {
+pub(super) fn put_back(data: &TempDir, copy: &Path) {
     for (file, folder) in [
         ("vaults.json", "state"),
         ("instance.json", "state"),
@@ -622,13 +629,16 @@ fn put_back(data: &TempDir, copy: &Path) {
     }
 }
 
-fn revision(data: &TempDir) -> u64 {
+pub(super) fn revision(data: &TempDir) -> u64 {
     let list = read_json(state_file(data, "vaults.json"));
     list["revision"].as_u64().expect("revision")
 }
 
 /// What 2.x does to its Vault list between two starts of 3.0.
-fn edit_the_list(data: &TempDir, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
+pub(super) fn edit_the_list(
+    data: &TempDir,
+    edit: impl FnOnce(&mut serde_json::Map<String, Value>),
+) {
     let file = state_file(data, "vaults.json");
     let mut list = read_json(&file);
     edit(list["vaults"].as_object_mut().expect("Vaults"));

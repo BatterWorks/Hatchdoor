@@ -35,9 +35,9 @@ When people get Vaults of their own on your server, 3.0 needs one more folder. T
 
 - **HTTPS, if you reach Hatchdoor from the internet.** Have it in place before you update, because 3.0 refuses plain HTTP from outside your home network, for browsers and agents alike. A reverse proxy or a tunnel in front of Hatchdoor adds it. Then tell 3.0 its address with `HATCHDOOR_TRUSTED_PROXY` in `.env`, which 2.x ignores: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]]. While you are on 2.x, HTTPS alone is not enough: keep Hatchdoor behind a VPN or another service with its own sign-in. Plain HTTP keeps working at home and over a VPN such as Tailscale.
 - **A sign-in, the first time you open 3.0.** Use a browser where you are already signed in to Hatchdoor. It shows a setup page, where you choose a sign-in name and a password and set up an authenticator code, a six-digit code from an app on your phone. Do this yourself, because the first person through that page becomes the admin, who manages Hatchdoor and the people in it. [[#Open the setup page after the update]] has the other ways to get there.
-- **An agent key for each agent, within 30 days.** The MCP password your agents use today keeps working for 30 days from the first start of 3.0, with no change to their settings. After that it stops, and an agent without a key of its own is refused. You make the keys in 3.0.
+- **An agent key for each agent, within 30 days.** The MCP password your agents use today keeps working for 30 days from the first start of 3.0, with no change to their settings. After that it stops, and an agent without a key of its own is refused. You make the keys in 3.0: [[#Give each agent its own key]].
 
-Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`. The first opens the setup page, 2.x needs both if you go back, and neither keeps 3.0 from starting.
+Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`. The first opens the setup page, 2.x needs both if you go back, and neither keeps 3.0 from starting. 3.0 keeps what it needs of them from its first start. Once the setup is finished and you are sure that you stay on 3.0, you can delete both.
 
 ### Open the setup page after the update
 
@@ -48,6 +48,22 @@ Until somebody finishes the setup, 3.0 opens the setup page in one of three ways
 - **With the setup link**, which 3.0 also writes to its [[Understand where your data lives|state folder]]: [[Install Hatchdoor with Docker Compose#Open the setup link]]. The link works for 24 hours, and a command on the server prints a fresh one.
 
 Whoever finishes the setup owns every Vault that is on the list. The Vaults keep their folder, name and Git settings. From then on the old access token opens nothing.
+
+### Give each agent its own key
+
+On 2.x all your agents shared one MCP password. 3.0 keeps it as an agent key called **Shared token from 2.x**, which works from the first start, also while nobody has finished the setup. It stops 30 days after that first start. An install where agents were switched off gets no such key.
+
+What it may do comes from **Let assistants change notes** as it was on 2.x. When that was on, the key is at **Manage**: your agents read, write and manage the Vaults as before. When it was off, the key only reads. Two things are left to an admin: choosing the search model, and, once the setup is finished, downloading a Vault from Git while the server has no [[Install Hatchdoor with Docker Compose#Add the people folder to an older install|people folder]].
+
+Whoever finishes the setup finds the key among their own, with the same end date:
+
+1. Open **Settings** → **Your sign-in and agent keys** → **Agent keys**. A line at the top says on which day the shared token stops.
+2. [[Connect your agent#Set it up in Settings|Make a key]] for each agent and put it in that agent's settings in place of the MCP password.
+3. When every agent has its own, select **Shared token from 2.x** and cancel it, or let it end by itself.
+
+You can only take away from the shared token: end it sooner, let it do less, let it reach fewer Vaults, or cancel it. Nothing makes it last longer, and it never comes back. An agent that connects with it is told the date, and that it should ask you for a key of its own. After that date it is refused with the same advice.
+
+Hatchdoor cannot tell which of your agents used the shared token. A change made with it is in the Git history and the activity record as **Shared token from 2.x**, without a person.
 
 ### Go back from 3.0 to 2.x
 
@@ -68,7 +84,7 @@ These commands use the default folders. If you set `HOST_STATE_PATH`, use that f
 
 2.x opens with your old access token, your Vault list and your settings of the day you updated. Every change to your notes stays. What you did to the Vault list in 3.0 is undone: a Vault you added is not on the list, though its folder is still on disk, and a Vault you gave to somebody is still in their home folder while the list names its old place.
 
-To return to 3.0, upgrade as usual. The people, groups, agent keys and activity record are as you left them, and so are the shares of every Vault that is still on the list. A Vault that is not, because you removed it on 2.x or had added it in 3.0, is no longer shared with anybody, and the activity record says so. Add it and share it again. A Vault you added on 2.x has no owner until an admin gives it one. What you changed in Settings on 2.x stays with 2.x, unless both versions share one settings file: then 3.0 goes on with that one, and you change its settings for signing in again. After a stay on 2.7 or older, 3.0 does not save a new copy.
+To return to 3.0, upgrade as usual. The people, groups, agent keys and activity record are as you left them, and so are the shares of every Vault that is still on the list. A Vault that is not, because you removed it on 2.x or had added it in 3.0, is no longer shared with anybody, and the activity record says so. Add it and share it again. A Vault you added on 2.x has no owner until an admin gives it one. What you changed in Settings on 2.x stays with 2.x, unless both versions share one settings file: then 3.0 goes on with that one, and you change its settings for signing in again. After a stay on 2.7 or older, 3.0 does not save a new copy. The 30 days of the shared MCP password still count from your first start of 3.0.
 
 ### Stay on 2.x
 

@@ -93,7 +93,7 @@ impl HatchdoorMcpHandler {
     /// the one-time usage report sentence (#479). Only `initialize` and
     /// `discover` call this: rmcp also reads `get_info` for other purposes,
     /// which would spend the sentence where no agent sees it.
-    async fn opening_info(&self) -> (ServerConfig, bool) {
+    async fn opening_info(&self, context: &RequestContext<RoleServer>) -> (ServerConfig, bool) {
         let mut info = self.get_info();
         let usage_report = Arc::clone(&self.state.usage_report);
         let versions = Arc::clone(&self.state.instance_versions);
@@ -107,7 +107,16 @@ impl HatchdoorMcpHandler {
         if due && let Some(instructions) = info.instructions.as_mut() {
             *instructions = format!("{USAGE_REPORT_NOTICE} {instructions}");
         }
-        (info, due)
+        // Before anything else, so that an agent with the token of 2.x hears of
+        // it whatever its client cuts off.
+        let agent = admitted_agent(context).ok();
+        let note = agent.and_then(|agent| self.state.people.note_for(agent));
+        if let Some(note) = &note
+            && let Some(instructions) = info.instructions.as_mut()
+        {
+            *instructions = format!("{note} {instructions}");
+        }
+        (info, due || note.is_some())
     }
 
     /// Remember which client called and when (#426). `client_info` reads the
@@ -405,7 +414,7 @@ impl ServerHandler for HatchdoorMcpHandler {
         context: RequestContext<RoleServer>,
     ) -> Result<InitializeResult, ErrorData> {
         context.peer.set_peer_info(request.clone());
-        let (mut info, _) = self.opening_info().await;
+        let (mut info, _) = self.opening_info(&context).await;
         let supported = self.supported_protocol_versions();
         let negotiated = if request.protocol_version.has_initialize()
             && supported.contains(&request.protocol_version)
@@ -425,11 +434,12 @@ impl ServerHandler for HatchdoorMcpHandler {
 
     async fn discover(
         &self,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::DiscoverResult, ErrorData> {
-        let (info, noticed) = self.opening_info().await;
-        // The answer that carries the one-time sentence is not cacheable, so
-        // a client cannot replay it to a second session.
+        let (info, noticed) = self.opening_info(&context).await;
+        // An answer that carries the one-time sentence, or the note about the
+        // token of 2.x, is not cacheable: a client could replay it to a second
+        // session, or after its agent got a key of its own.
         let ttl_ms = if noticed { 0 } else { LIST_CACHE_TTL_MS };
         Ok(rmcp::model::DiscoverResult::from_server_info(
             advertised_protocol_versions().into_owned(),

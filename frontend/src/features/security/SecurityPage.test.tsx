@@ -965,3 +965,57 @@ it("says on a page over plain HTTP what HTTPS adds", () => {
   expect(screen.queryByText(/aren't encrypted/)).toBeNull();
   vi.unstubAllGlobals();
 });
+
+describe("after an update from 2.x (#1051)", () => {
+  it("tells of the token agents share, and leads to whoever has it", async () => {
+    const token = { ends_at: "2027-01-22T10:00:00Z", yours: true };
+    fakeSecurity({ token_from_2x: token });
+    show();
+    expect((await checks())[0]).toBe("Agents still share the token from 2.x");
+    expect(
+      screen.getByText(
+        "It stops on 22 January 2027. Give each agent its own key before then.",
+      ),
+    ).toBeVisible();
+    press(/Agents still share/);
+    expect(screen.getByTestId("address")).toHaveTextContent(
+      "?page=you&open=keys",
+    );
+    cleanup();
+    vi.restoreAllMocks();
+
+    fakeSecurity({ token_from_2x: { ...token, yours: false } });
+    show();
+    await checks();
+    press(/Agents still share/);
+    expect(screen.getByTestId("address")).toHaveTextContent("?page=agents");
+  });
+
+  it("tells of a missing place for home folders, and what line adds it", async () => {
+    fakeSecurity({
+      home_folders: {
+        ready: false,
+        to_add: { volume: "- ./people:/data/people" },
+      },
+    });
+    show();
+    expect((await checks())[0]).toBe("There is no place for home folders yet");
+    expect(
+      screen.getByText(
+        "Only admins can add Vaults, and no Vault can be given away.",
+      ),
+    ).toBeVisible();
+    press(/There is no place/);
+    expect(
+      await screen.findByRole("heading", { name: "A place for home folders" }),
+    ).toBeVisible();
+    expect(screen.getByText("- ./people:/data/people")).toBeVisible();
+    cleanup();
+    vi.restoreAllMocks();
+
+    // Once it is there, the old address of that page is the list.
+    fakeSecurity();
+    show("folder");
+    expect(await screen.findByText("Everything is in order.")).toBeVisible();
+  });
+});

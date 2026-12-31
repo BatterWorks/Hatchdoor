@@ -18,7 +18,7 @@ use super::limits::retry_after_seconds;
 
 /// Who is asking, once MCP is on, the page that asks is an allowed one and the
 /// key works, in that order. Counts as a use of the key.
-pub fn validate_mcp_request(
+pub async fn validate_mcp_request(
     headers: &HeaderMap,
     address: Option<IpAddr>,
     config: &McpConfig,
@@ -39,12 +39,14 @@ pub fn validate_mcp_request(
         )));
     }
 
-    let agent = crate::auth::presented_bearer(headers).map_or(Err(Refused::NoSuchKey), |secret| {
-        people.agent_behind(secret, address)
-    });
+    let agent = match crate::auth::presented_bearer(headers) {
+        Some(secret) => people.agent_behind(secret, address).await,
+        None => Err(Refused::NoSuchKey),
+    };
     agent.map_err(|refused| {
         Box::new(match refused {
             Refused::TooManyTries(wait) => too_many_tries(wait),
+            Refused::TokenFrom2xEnded(_) => unauthorized(&refused.told().message),
             _ => unauthorized(
                 "Missing or unknown agent key. It may have ended or been cancelled: ask the person you work for to make one on their own page in the Hatchdoor web app.",
             ),
@@ -63,7 +65,7 @@ fn too_many_tries(wait: Duration) -> Response {
             StatusCode::TOO_MANY_REQUESTS,
             Value::Null,
             -32001,
-            "Unknown agent key, after too many wrong tries from this address. Wait before the next one. A key that works is let in at once.".to_string(),
+            "Unknown agent key, after too many wrong tries from this address. Wait before the next one. A key made in Hatchdoor that works is let in at once.".to_string(),
         ),
     )
         .into_response()
@@ -164,7 +166,7 @@ mod tests {
             if let Some(value) = value {
                 headers.insert(header::AUTHORIZATION, HeaderValue::from_static(value));
             }
-            let result = validate_mcp_request(&headers, None, &config, &people);
+            let result = validate_mcp_request(&headers, None, &config, &people).await;
             assert_eq!(result.is_ok(), accepted, "{value:?}");
             if let Err(response) = result {
                 assert_eq!(response.status(), StatusCode::UNAUTHORIZED);

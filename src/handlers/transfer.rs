@@ -167,8 +167,9 @@ pub async fn upload_transfer_handler(
     // the summary it gave, exactly as if it had written over MCP (ADR-49,
     // #598).
     let sent_by = access.agent().map(|agent| {
+        let person = agent.person().map(|person| person.sign_in_name.clone());
         (
-            agent.person().sign_in_name.clone(),
+            person.unwrap_or_else(|| "An agent".to_string()),
             agent.key_name().to_string(),
         )
     });

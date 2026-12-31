@@ -143,6 +143,9 @@ pub enum NoticeOf {
     KeyMade,
     KeyChanged,
     KeyCancelled,
+    /// Their agents still have the one token of 2.x, which ends.
+    #[serde(rename = "key_from_2x")]
+    KeyFrom2x,
     /// An account at the outside sign-in service lets them in from then on.
     TieMade,
     TieRemoved,
@@ -354,6 +357,7 @@ pub fn load(state_dir: &Path) -> Loaded {
         (Ok(Some(people)), Ok(None)) if people.people.is_empty() => {
             Loaded::Usable(Box::new(Records {
                 old_web_token: people.old_web_token,
+                keys,
                 ..Records::default()
             }))
         }

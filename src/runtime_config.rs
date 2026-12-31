@@ -377,6 +377,13 @@ impl RuntimeConfig {
         Ok(Self::holding(store, stored_values, environment, defaults))
     }
 
+    /// What the file at `path` stores for `key`, whether or not that is a
+    /// setting of this version. An empty one is none.
+    pub(crate) fn stored_in(path: &Path, key: &str) -> Result<Option<String>, String> {
+        let (_, mut stored) = SettingsStore::load(path)?;
+        Ok(stored.remove(key).filter(|value| !value.trim().is_empty()))
+    }
+
     /// What the file `from` stores, after `change`, for a configuration that is
     /// saved in `settings_path` from now on. Nothing is written before
     /// [`Self::write_down`] or a save.

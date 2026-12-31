@@ -78,7 +78,7 @@ use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
     CacheIntegrity, GEMMA_REVISION, ModelSetup, NOMIC_REVISION, SelectedModel,
 };
-use crate::people::{PeopleAccess, VaultAccess, saved_copies};
+use crate::people::{KeyLevel, LeftBy2x, PeopleAccess, VaultAccess, saved_copies};
 use crate::runtime_config::{Environment, live_settings_defaults};
 use crate::settings_place::{SettingsPlace, WEB_TOKEN_OF_2X};
 use crate::startup::StartupTracker;
@@ -1922,14 +1922,30 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
             VaultRegistryState::Ready(listed) => listed.vault_ids().collect(),
             VaultRegistryState::Recovery(_) => Vec::new(),
         };
+        // The settings are the ones 2.x ran with, its default for the second
+        // switch included (ADR-59 decision 11).
+        let agents = if left_by_2x && mcp_config.enabled {
+            let token = settings_place
+                .mcp_token_of_2x(&environment)
+                .map_err(|e| refuse_start(format!("Settings configuration error: {e}")))?;
+            let level = if mcp_config.write_enabled {
+                KeyLevel::Manage
+            } else {
+                KeyLevel::Read
+            };
+            token.map(|token| (token, level))
+        } else {
+            None
+        };
+        let web_token = environment.get(WEB_TOKEN_OF_2X);
         PeopleAccess::open(
             &state_dir,
             &instance_state,
             &listed,
-            environment
-                .get(WEB_TOKEN_OF_2X)
-                .filter(|_| left_by_2x)
-                .map(String::as_str),
+            LeftBy2x {
+                web_token: web_token.filter(|_| left_by_2x).cloned(),
+                agents,
+            },
             homes.clone(),
             clock.clone(),
         )

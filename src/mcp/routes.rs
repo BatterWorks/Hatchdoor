@@ -239,7 +239,7 @@ async fn authorize_mcp_transport(
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
     };
     let address = crate::arrival::Arrival::read(&parts.extensions, &parts.headers).address;
-    let agent = match validate_mcp_request(&parts.headers, address, &config, &state.people) {
+    let agent = match validate_mcp_request(&parts.headers, address, &config, &state.people).await {
         Ok(agent) => agent,
         Err(response) => return *response,
     };
@@ -5457,6 +5457,7 @@ mod tests {
         let agent = state
             .people
             .agent_behind(TEST_TOKEN, None)
+            .await
             .expect("the agent's key");
         let access = state.people.vaults_of_agent(&agent, false);
         let tool = |state: AppState, name: &'static str, arguments: Value| {

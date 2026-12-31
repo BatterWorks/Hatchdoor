@@ -47,6 +47,10 @@ struct SessionResponse {
     /// token it had opens the setup page.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     old_web_token: bool,
+    /// Until when the agents of 2.x keep working with the token they share. Only
+    /// for whoever sets the instance up.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents_of_2x_until: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -98,8 +102,12 @@ pub async fn session_handler(
         Some(actor) => session_of(&actor),
         None => {
             let (service, direct) = state.people.offered_service().unzip();
+            let standing = state.people.standing();
             SessionResponse {
-                state: match state.people.standing() {
+                agents_of_2x_until: matches!(standing, Standing::NotSetUp)
+                    .then(|| state.people.token_from_2x_ends())
+                    .flatten(),
+                state: match standing {
                     Standing::NotSetUp => "not_set_up",
                     Standing::SetUp => "signed_out",
                     Standing::Damaged => "damaged",
@@ -127,6 +135,7 @@ fn session_of(actor: &Actor) -> SessionResponse {
         sign_in_service: None,
         sign_in_direct: false,
         old_web_token: false,
+        agents_of_2x_until: None,
     }
 }
 
@@ -361,6 +370,7 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::WrongCode(_)
         | Refused::SignInEnded
         | Refused::WrongOldToken
+        | Refused::TokenFrom2xEnded(_)
         | Refused::AuthenticatorNeeded(_) => StatusCode::UNAUTHORIZED,
         Refused::NoSuchSignIn
         | Refused::NoSuchKey
@@ -388,6 +398,7 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::ServiceRefusesAddress(_)
         | Refused::ServiceRefused(_)
         | Refused::KeyTooLow { .. }
+        | Refused::TokenFrom2xIsLimited
         | Refused::NotForAKey => StatusCode::FORBIDDEN,
         Refused::NotSetUp
         | Refused::LastWayIn

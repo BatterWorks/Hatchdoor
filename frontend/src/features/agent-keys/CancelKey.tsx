@@ -26,8 +26,11 @@ export function CancelKey({
       onCancel={onClose}
     >
       <p>
-        The agent that uses it stops at once. A cancelled key can't come back,
-        but {owner.you ? "you" : owner.name} can make a new one.
+        {agentKey.from_2x
+          ? "Every agent you used with 2.x stops at once."
+          : "The agent that uses it stops at once."}{" "}
+        A cancelled key can't come back, but {owner.you ? "you" : owner.name}{" "}
+        can make a new one.
       </p>
     </ProvedDialog>
   );

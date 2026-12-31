@@ -161,6 +161,9 @@ impl PeopleAccess {
             .iter()
             .filter(|each| each.person_id == person.id && !records.has_ended(each, now))
             .collect();
+        // The token of 2.x can have been cancelled or shortened since they were
+        // told of it.
+        let token_ends = records.token_from_2x_ends(now);
         // Written times of one form sort as text.
         sign_ins.sort_by(|one, other| {
             let is_other = |each: &SignIn| each.fingerprint != here.fingerprint;
@@ -218,6 +221,7 @@ impl PeopleAccess {
                     let here = here.known_as();
                     notice.on != here && !notice.answered_on.iter().any(|on| on == here)
                 })
+                .filter(|notice| notice.what != NoticeOf::KeyFrom2x || token_ends.is_some())
                 .map(|notice| OwnNotice {
                     id: notice.id.clone(),
                     what: notice.what,
@@ -226,6 +230,8 @@ impl PeopleAccess {
                     device_id: public_id(&notice.on),
                     key: notice.key.clone().map(|key| NoticedKey {
                         vaults: records.shown_picks(&key.vaults, &person.id),
+                        ends_at: (token_ends.clone())
+                            .filter(|_| notice.what == NoticeOf::KeyFrom2x),
                         ..key
                     }),
                     service: notice.service.clone(),
@@ -235,7 +241,7 @@ impl PeopleAccess {
         })
     }
 
-    fn home_folders_here(&self) -> HomeFoldersHere {
+    pub(super) fn home_folders_here(&self) -> HomeFoldersHere {
         let mut here = HomeFoldersHere::default();
         let Some(homes) = &self.inner.homes else {
             return here;

@@ -496,3 +496,122 @@ describe("changing a key", () => {
     expect(await screen.findByText(/^No keys yet/)).toBeVisible();
   });
 });
+
+describe("the shared token from 2.x (#1051)", () => {
+  const token = (over: Parameters<typeof aKey>[0] = {}) =>
+    aKey({
+      id: "key-2x",
+      name: "Shared token from 2.x",
+      level: "manage",
+      made_at: "2026-12-23T10:00:00Z",
+      ends_at: "2027-01-22T10:00:00Z",
+      from_2x: true,
+      ...over,
+    });
+  const levels = () =>
+    screen
+      .getAllByRole("radio")
+      .map((radio) => radio.closest("label")!.querySelector("b")!.textContent);
+  const ends = () =>
+    within(screen.getByLabelText("End date"))
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+
+  it("says from the start that every agent needs a key of its own", async () => {
+    await serverWith({ agent_keys: [token(), aKey()] });
+    show("keys");
+    const notice = await screen.findByText(/still shares one token/);
+    expect(notice).toHaveTextContent(
+      "Every agent you used with 2.x still shares one token. It stops on 22 January 2027 and can't be extended. Make a key for each agent before then. The token lines in the server's settings file can go.",
+    );
+    const row = screen
+      .getByRole("button", { name: "Shared token from 2.x" })
+      .closest("tr")!;
+    expect(row).toHaveTextContent("from 2.x");
+    expect(row).toHaveTextContent("ends in 23 days");
+    expect(screen.getAllByText("from 2.x")).toHaveLength(1);
+    press("‹ Your sign-in and agent keys");
+    expect(
+      await screen.findByText("2.x token ends 22 January 2027"),
+    ).toBeVisible();
+  });
+
+  it("is gone from the page once it ended, and says nothing of the settings file to others", async () => {
+    await serverWith({ agent_keys: [token({ ended: true })] });
+    show("keys");
+    expect(await screen.findByText(/^Ended/)).toBeVisible();
+    expect(screen.queryByText(/still shares one token/)).toBeNull();
+    cleanup();
+    vi.restoreAllMocks();
+
+    await serverWith({ admin: false, agent_keys: [token()] });
+    show("keys");
+    expect(
+      await screen.findByText(/still shares one token/),
+    ).not.toHaveTextContent("settings file");
+  });
+
+  it("offers only what takes away from it", async () => {
+    const server = await serverWith({ agent_keys: [token()] });
+    show("key&key=key-2x");
+    await screen.findByText(
+      "All your 2.x agents share this one. You can only take away from it: it can't get a later end date or do more than now.",
+    );
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(levels()).toEqual(["Read", "Read and write", "Manage"]);
+    expect(ends()).toEqual([
+      "Keep 22 January 2027",
+      "14 days, until 13 January 2027",
+      "7 days, until 6 January 2027",
+      "1 day, until 31 December",
+    ]);
+    fireEvent.click(screen.getByRole("radio", { name: /^Read Search/ }));
+    press("Only the ones I pick");
+    press("House");
+    fireEvent.change(screen.getByLabelText("End date"), {
+      target: { value: "7" },
+    });
+    press("Save");
+    await waitFor(() =>
+      expect(server.sent.at(-1)).toEqual([
+        "PATCH agent-keys/key-2x",
+        {
+          level: "read",
+          vaults: { picked: [HOUSE] },
+          ends_at: "2027-01-06T10:00:00.000Z",
+        },
+      ]),
+    );
+  });
+
+  it("offers what is left once some of it was taken away", async () => {
+    await serverWith({
+      agent_keys: [
+        token({
+          level: "read",
+          vaults: { picked: [HOUSE] },
+          ends_at: "2027-01-05T10:00:00Z",
+        }),
+      ],
+    });
+    show("key&key=key-2x");
+    await screen.findByText(/You can only take away from it/);
+    expect(levels()).toEqual(["Read"]);
+    expect(screen.getByRole("button", { name: "House" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Garden" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Every Vault/ })).toBeNull();
+    expect(ends()).toEqual(["Keep 5 January 2027", "1 day, until 31 December"]);
+  });
+
+  it("says that cancelling stops every agent of 2.x", async () => {
+    const server = await serverWith({ agent_keys: [token()] });
+    show("key&key=key-2x");
+    await screen.findByText(/You can only take away from it/);
+    press("Cancel this key");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Every agent you used with 2.x stops at once. A cancelled key can't come back, but you can make a new one.",
+    );
+    press("Cancel the key");
+    await waitFor(() => expect(server.page.agent_keys).toEqual([]));
+  });
+});

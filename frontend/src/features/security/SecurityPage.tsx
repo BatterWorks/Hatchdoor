@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 
-import { KeptNotice, SettingsPart } from "../settings";
+import { KeptNotice, NoHomeFolders, SettingsPart } from "../settings";
 import { onDay, say, useOwnPage } from "../signing-in";
 import { HowPeopleReach, NameProxy } from "./HowPeopleReach";
 import {
@@ -14,7 +14,7 @@ import {
 import { ServiceForm, SignInService } from "./SignInService";
 import { SignInLength, SigningInRules } from "./SigningInRules";
 import { WhatWasTried } from "./WhatWasTried";
-import { checklist, type Check } from "./words";
+import { checklist, hasNoHomeFolders, type Check } from "./words";
 
 /** What is open, in the address as `?page=security&open=...`. */
 const PARTS = [
@@ -23,6 +23,7 @@ const PARTS = [
   "length",
   "reach",
   "proxy",
+  "folder",
   "service",
   "connect-service",
   "change-service",
@@ -45,7 +46,9 @@ export function SecurityPage() {
     (asksFor === "connect-service" && service) ||
     (asksFor === "change-service" && (!service || service.set_on_server))
       ? "service"
-      : asksFor;
+      : asksFor === "folder" && report && !hasNoHomeFolders(report)
+        ? null
+        : asksFor;
   // What the last change did stays until it is closed or the reader goes on.
   useEffect(() => () => say(null), []);
 
@@ -158,6 +161,23 @@ export function SecurityPage() {
           ) : null}
         </SettingsPart>
       );
+    case "folder":
+      return (
+        <SettingsPart
+          key={open}
+          title="A place for home folders"
+          notice={notice}
+          back={back}
+        >
+          <div className="settings-form is-page">
+            <p>
+              Each person gets a folder of their own there, and can add Vaults
+              inside it.
+            </p>
+            <NoHomeFolders homeFolders={report.home_folders} />
+          </div>
+        </SettingsPart>
+      );
     case "service": {
       const canTie =
         report.service &&
@@ -257,7 +277,9 @@ export function SecurityPage() {
                 onOpen={() =>
                   check.opens === "agents"
                     ? setSearchParams({ page: "agents" })
-                    : goTo(check.opens)
+                    : check.opens === "own-keys"
+                      ? setSearchParams({ page: "you", open: "keys" })
+                      : goTo(check.opens)
                 }
               />
             ))}

@@ -1315,7 +1315,7 @@ fn vault_source_schema() -> Value {
 }
 
 /// The same for an edit, where a folder left out is the one the Vault is on:
-/// `list_vaults` keeps it from everyone but an admin key.
+/// `list_vaults` keeps it from every other key than those that choose folders.
 fn edited_vault_source_schema() -> Value {
     let mut schema = vault_source_schema();
     for shape in schema["oneOf"].as_array_mut().into_iter().flatten() {
@@ -1324,7 +1324,7 @@ fn edited_vault_source_schema() -> Value {
                 continue;
             }
             shape["properties"][folder]["description"] = json!(
-                "Absolute path to the folder on this machine. Leave it out to keep the folder the Vault is on, as when list_vaults does not show it to this key. Sending one needs an admin key."
+                "Absolute path to the folder on this machine. Leave it out to keep the folder the Vault is on, as when list_vaults does not show it to this key. Sending one needs an admin key, or the shared token from 2.x while it is at manage."
             );
             if let Some(required) = shape["required"].as_array_mut() {
                 required.retain(|field| field != folder);
@@ -1495,7 +1495,7 @@ pub(super) fn management_tools_list() -> Vec<Value> {
     vec![
         json!({
             "name": "create_vault",
-            "description": "Create a Vault, which the key's person then owns, and which joins the Vaults picked for the key. Needs a key at manage. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it. A local or existing_git source needs an admin key, or it is refused with vault_folder_needs_admin, and must name a folder inside the Vault mount (VAULT_PATH), after symlinks and .. are resolved; any other folder is refused with vault_path_outside_mount, which is not retryable: an admin can add such a folder in the web app. A new_folder source needs no folder from you, and neither does managed_git: its clone goes into a home folder named after the Vault, and list_vaults then shows it as existing_git with downloaded true. On an instance without a people folder an admin key's clone goes into Hatchdoor's own state directory instead, and any other key is refused with no_people_folder.",
+            "description": "Create a Vault, which the key's person then owns, and which joins the Vaults picked for the key. Needs a key at manage. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it. A local or existing_git source needs an admin key, or the shared token from 2.x while it is at manage, or it is refused with vault_folder_needs_admin, and must name a folder inside the Vault mount (VAULT_PATH), after symlinks and .. are resolved; any other folder is refused with vault_path_outside_mount, which is not retryable: an admin can add such a folder in the web app. A new_folder source needs no folder from you, and neither does managed_git: its clone goes into a home folder named after the Vault, and list_vaults then shows it as existing_git with downloaded true. On an instance without a people folder an admin key's clone goes into Hatchdoor's own state directory instead, and so does one of the shared token from 2.x while nobody has set the instance up; any other key is refused with no_people_folder.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1515,7 +1515,7 @@ pub(super) fn management_tools_list() -> Vec<Value> {
         }),
         json!({
             "name": "edit_vault",
-            "description": "Rename a Vault or change its settings and its Git settings, with optimistic registry revision control. Needs a key at manage and a Vault its person owns, or an admin key for any Vault. This replaces the definition wholesale rather than patching named fields: read the Vault from list_vaults, change what you mean to change, and send the rest back unchanged. name and source are required for that reason, and an omitted exclude_patterns, archive_folder, or commit_identity clears the stored value rather than preserving it. The one exception is https_credentials, whose explicit keep|remove|replace action exists so a secret never has to be resent to survive an edit. An edit that moves a local or existing_git Vault to another folder needs an admin key and must move it inside the Vault mount (VAULT_PATH), or it is refused with vault_path_outside_mount; a Vault an admin added outside the mount keeps its folder and stays editable in every other field, so send its path back unchanged. list_vaults shows a key at manage no path: leave path or repository_path out then, and the Vault keeps its folder. Naming one with such a key is refused with vault_folder_needs_admin.",
+            "description": "Rename a Vault or change its settings and its Git settings, with optimistic registry revision control. Needs a key at manage and a Vault its person owns, or an admin key for any Vault. This replaces the definition wholesale rather than patching named fields: read the Vault from list_vaults, change what you mean to change, and send the rest back unchanged. name and source are required for that reason, and an omitted exclude_patterns, archive_folder, or commit_identity clears the stored value rather than preserving it. The one exception is https_credentials, whose explicit keep|remove|replace action exists so a secret never has to be resent to survive an edit. An edit that moves a local or existing_git Vault to another folder needs an admin key, or the shared token from 2.x while it is at manage, and must move it inside the Vault mount (VAULT_PATH), or it is refused with vault_path_outside_mount; a Vault an admin added outside the mount keeps its folder and stays editable in every other field, so send its path back unchanged. When list_vaults shows no path, as to most keys at manage, leave path or repository_path out, and the Vault keeps its folder. Naming one with such a key is refused with vault_folder_needs_admin.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

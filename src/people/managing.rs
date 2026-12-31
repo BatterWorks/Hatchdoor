@@ -84,13 +84,13 @@ impl PeopleAccess {
         if let Doer::Person(actor) = by {
             records.behind(actor, now)?;
         }
-        let reader = &by.person().id;
+        let reader = by.person().map(|person| &person.id);
         let is_admin = records.admin_behind(by, now).is_ok();
         let listed = |person: &Person| ListedPerson {
             id: person.id.clone(),
             sign_in_name: person.sign_in_name.clone(),
             admin: person.admin,
-            you: person.id == *reader,
+            you: Some(&person.id) == reader,
             invite: person.invite.as_ref().map(|invite| ListedInvite {
                 ends_at: invite.ends_at.clone(),
                 ran_out: !invite.is_live(now),
@@ -123,7 +123,7 @@ impl PeopleAccess {
     ) -> Result<Added, Refused> {
         self.as_admin(by.into(), &caller, move |records, act| {
             let sign_in_name = records.free_name(&sign_in_name, None)?;
-            let (invite, link) = invite::fresh(act.by.person(), act.now)?;
+            let (invite, link) = invite::fresh(act.by.named_person()?, act.now)?;
             let person = Person {
                 invite: Some(invite),
                 ..Person::new(new_id()?, sign_in_name.clone(), act.now)
@@ -159,7 +159,7 @@ impl PeopleAccess {
             if person.has_joined() {
                 return Err(Refused::AlreadyJoined);
             }
-            let (invite, link) = invite::fresh(act.by.person(), act.now)?;
+            let (invite, link) = invite::fresh(act.by.named_person()?, act.now)?;
             person.invite = Some(invite);
             let entry = act.entry(Action::InviteMadeAgain, person);
             Ok((link, vec![entry]))

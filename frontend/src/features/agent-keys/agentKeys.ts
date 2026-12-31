@@ -32,10 +32,16 @@ export type AgentKey = {
   ends_at: string | null;
   ended: boolean;
   last_used_at: string | null;
+  /** The token this server had on 2.x, which its agents share. It can only be
+   * cancelled, end sooner, do less or reach less. */
+  from_2x?: boolean;
 };
 
 /** What a notice says of the key it is about. */
-export type NoticedKey = Pick<AgentKey, "id" | "name" | "level" | "vaults">;
+export type NoticedKey = Pick<AgentKey, "id" | "name" | "level" | "vaults"> & {
+  /** Only for the token of 2.x: when it ends now. */
+  ends_at?: string;
+};
 
 /** The two switches of the server over every key. */
 export type AgentSwitches = { connect: boolean; change_notes: boolean };
@@ -78,9 +84,10 @@ export const isHeld = (key: AgentKey, switches: AgentSwitches) =>
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 
-/** "6 days", for a key in its last week. */
-export const endsIn = ({ ends_at, ended }: AgentKey): string | null =>
-  ends_at && !ended && Date.parse(ends_at) - Date.now() < WEEK
+/** "6 days", for a key in its last week, and for the token of 2.x from the
+ * start: every agent that has it needs another key by then. */
+export const endsIn = ({ ends_at, ended, from_2x }: AgentKey): string | null =>
+  ends_at && !ended && (from_2x || Date.parse(ends_at) - Date.now() < WEEK)
     ? timeLeft(ends_at)
     : null;
 
@@ -90,6 +97,14 @@ const RANK: Record<KeyLevel, number> = {
   manage: 3,
   admin: 4,
 };
+
+/** The levels that are no more than `level`. */
+export const isAtMost = (level: KeyLevel, most: KeyLevel) =>
+  RANK[level] <= RANK[most];
+
+/** The token of 2.x, while agents work with it. */
+export const tokenFrom2x = (keys: AgentKey[]) =>
+  keys.find(({ from_2x, ended }) => from_2x && !ended);
 
 /** Whether `to` is more than `from`, which asks for the proof. */
 export const givesMore = (

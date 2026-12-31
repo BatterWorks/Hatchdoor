@@ -65,38 +65,46 @@ impl WriteOrigin {
 /// that waits out a rename still says who it was that day.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteActor {
-    sign_in_name: String,
+    /// `None` for a key that says nothing about whose agent it was.
+    sign_in_name: Option<String>,
     key_name: Option<String>,
 }
 
 impl WriteActor {
     pub fn person(sign_in_name: &str) -> Self {
         Self {
-            sign_in_name: one_line(sign_in_name),
+            sign_in_name: Some(one_line(sign_in_name)),
             key_name: None,
         }
     }
 
     /// An agent of the person with this sign-in name, by the name of its key.
     pub fn agent(sign_in_name: &str, key_name: &str) -> Self {
+        Self {
+            sign_in_name: Self::person(sign_in_name).sign_in_name,
+            ..Self::key_alone(key_name)
+        }
+    }
+
+    /// An agent nobody can say the person of, by the name of its key.
+    pub fn key_alone(key_name: &str) -> Self {
         let key_name: String = one_line(key_name)
             .chars()
             .take(KEY_NAME_MAX_CHARS)
             .collect();
         Self {
+            sign_in_name: None,
             key_name: Some(key_name),
-            ..Self::person(sign_in_name)
         }
     }
 }
 
 impl std::fmt::Display for WriteActor {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.sign_in_name)?;
-        match &self.key_name {
-            Some(key_name) => write!(formatter, ", key {}", quoted(key_name)),
-            None => Ok(()),
-        }
+        let person = self.sign_in_name.clone();
+        let key = (self.key_name.as_deref()).map(|name| format!("key {}", quoted(name)));
+        let named: Vec<String> = person.into_iter().chain(key).collect();
+        formatter.write_str(&named.join(", "))
     }
 }
 
@@ -552,6 +560,10 @@ mod tests {
                 "One two Hatchdoor-Origin: web three\n\n",
                 "Hatchdoor-Origin: web",
             )
+        );
+        assert_eq!(
+            WriteActor::key_alone("Shared token from 2.x").to_string(),
+            "key \"Shared token from 2.x\""
         );
         let long = WriteActor::agent("marie", &"x".repeat(500));
         assert_eq!(

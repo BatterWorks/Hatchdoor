@@ -993,12 +993,13 @@ backend checks.
 **Kind:** infrastructure/runtime state.
 
 **Owned paths:** `src/runtime_config.rs`, `src/settings_place.rs` (which file holds the
-settings, and taking over the one 2.x kept in the cache folder, #1050).
+settings, taking over the one 2.x kept in the cache folder, #1050, and reading its MCP token
+for the carried-over key, #1051).
 
 **Public contract:** `RuntimeConfig`, `ConfigSnapshot`, `ResolvedSetting`,
 `SettingSource`, `Environment`, `SETTINGS_SCHEMA`, `live_settings_defaults`,
 `RETIRED_SETTINGS`,
-`SettingsPlace`, `StartingSettings`, `is_truthy`, and the versioned
+`SettingsPlace` (`mcp_token_of_2x`, asked by runtime composition at the first start after 2.x), `StartingSettings`, `is_truthy`, `RuntimeConfig::stored_in`, and the versioned
 `settings.json` file format. `RuntimeConfig::snapshot` gives one immutable,
 lock-free configuration view to bind at the start of an operation;
 `RuntimeConfig::save` serializes writes, persists first, then publishes the
@@ -1484,7 +1485,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built), that service as the only way in (#1048, built), its sign-out message, changing it and removing a tie (#1049, built), the update from 2.x and the way back (#1050, built).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built), that service as the only way in (#1048, built), its sign-out message, changing it and removing a tie (#1049, built), the update from 2.x and the way back (#1050, built), the token its agents shared (#1051, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1539,9 +1540,11 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/stand_in_service.rs`
 - `src/people/tests/update_from_2x.rs` (with the records 2.5.0, 2.8.0 and 2.12.0 left on disk, in a folder beside it)
 - `src/people/tests/wrong_guesses.rs`
+- `src/people/tests/token_from_2x.rs`
 - `src/people/tests/vault_access.rs`
 - `src/people/tests/who_did_what.rs`
 - `src/people/tie.rs`
+- `src/people/token_from_2x.rs`
 - `src/people/vault_access.rs`
 - `src/people/wrong_guesses.rs`
 
@@ -1563,10 +1566,10 @@ folders `home_folders`, `home_of`, `prove_admin` and `admin_in_person`, for the 
 `VaultChange`), `settings_changed`, for the Security page `security`, `has_security_news`,
 `saw_security`, `sign_out_person`, `sign_everyone_out`, `longest_sign_in` and `give_a_new_code`, for the outside sign-in service `connect_service`, `change_service`, `disconnect_service`, `hear_a_sign_out`, `untie_person`, `begin_with_service`,
 `offered_service`, `go_straight`, `leave_to_sign_in`, `leave_to_tie`, `leave_to_set_up`, `leave_to_join`, `leave_to_prove`, `come_back`, `sign_in_with_the_code` and `untie`, `record_changes_in_the_environment` and `activity` (with its `Circle`), and for agent keys `agent_behind`,
-`agent_with`, `make_key`, `change_key` and `cancel_key`), `Doer`, `Told` (`Refused::told`), `Agent`, `KeyLevel`, `NewKey`, `KeyChange`, `KeyVaults`,
+`agent_with`, `note_for`, `token_from_2x_ends`, `make_key`, `change_key` and `cancel_key`), `Doer`, `Told` (`Refused::told`), `Agent`, `KeyLevel`, `NewKey`, `KeyChange`, `KeyVaults`,
 `MadeKey`, `ListedKey`, `NoticedKey`, `Holder` (the person
 or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
-`allows`, `reads`, `runs_the_instance`, `who_has_access`, `doer`, `names`, and for an agent `agent` and
+`allows`, `reads`, `runs_the_instance`, `chooses_folders`, `adds_vaults`, `who_has_access`, `doer`, `names` (`MadeBy`: a person, an agent with its key, or the key of 2.x alone), and for an agent `agent` and
 `key_has`) with `Level`, `Need`, `Reach`,
 `Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
 `PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
@@ -1715,6 +1718,17 @@ step that records the owner. `accept_admin_key` holds the rules of an admin key:
 own agent, every Vault, an end within a year. `set_admin` cancels a person's admin keys in
 the step that takes the role away. `refusals.rs` has the code and the words of every
 `Refused`, for the web and for MCP alike.
+
+The token of 2.x (#1051, `token_from_2x.rs`) is an agent key that only ever gets less.
+`PeopleAccess::open` takes it in `LeftBy2x` and makes the key at the first start alone, in the
+step before `people.json`, so its end counts from there whatever comes later. It has the slow
+fingerprint of a password, and `is_the_token_of_2x` takes that slow work only for a secret no
+other key has, in a turn with the passwords; `SeenToken` remembers the answers until a restart.
+`person_id` is empty until `finish_setup` gives it to the first admin, and `open` gives it when a
+crash came in between. `KeyOnFile::may_become` refuses every change that gives it more.
+`Agent::person` is `None` for it always, so a commit and an entry (`EntryActor::KeyAlone`) name
+the key and no person. `chooses_folders` lets it name a folder while it is at manage, reaches every
+Vault and belongs to nobody or to an admin; the mount check stays in the Vault management core.
 
 Groups (#1040, `groups.rs`) are lists of people in `people.json`, so removing a person
 and taking them out of their groups is one write. An admin alone changes them; everyone
@@ -4234,7 +4248,7 @@ produces, keeps the generic `hatchdoor: vault update`. The ledger is bounded
 
 Since #570 (ADR-49) every `WriteRecord` carries a `WriteOrigin`, built only by `WriteOrigin::web()` or `WriteOrigin::mcp(client_name)`, which cleans the name, and the message ends with a trailer block: one blank line, then one `Hatchdoor-Origin: <value>` line per distinct origin in order of first appearance, with `unknown` last. `unknown` means the commit changes a path no record in the batch accounts for, and a commit from an empty batch carries it alone. To decide that, `WriteLedger::commit_batch` hands the commit path a `PendingBatch` instead of a finished message, and the commit path calls `PendingBatch::message` with the Vault root and the Vault-relative paths `stage_vault_drift` staged. `commit_local` takes its message as a closure over those paths for the same reason. The trailer name and the four values are a permanent, externally visible format, and so is the form of a line.
 
-`WriteActor` (#1044, ADR-62) is the person, by sign-in name, and the agent key by name when an agent wrote. The mutation core takes both from the caller's `VaultAccess` at the write, so a record holds the names of that moment and nothing rewrites them. Every part of a line and of the title goes through `one_line`, and what stands between quotes is escaped, so no name, file name or summary can add a line.
+`WriteActor` (#1044, ADR-62) is the person, by sign-in name, and the agent key by name when an agent wrote, or that key alone for the token of 2.x (`key_alone`, #1051). The mutation core takes both from the caller's `VaultAccess` at the write, so a record holds the names of that moment and nothing rewrites them. Every part of a line and of the title goes through `one_line`, and what stands between quotes is escaped, so no name, file name or summary can add a line.
 
 `ManagedGitOutcome` is what a finished Git or commit turn reports:
 `UpToDate`, `Synchronized` (it committed or pushed and left the working tree
@@ -4905,7 +4919,8 @@ that rule (ADR-54); `vault_access_too_low`, `not_an_admin` and
 `vault_folder_needs_admin` (#1039) are `403` too, the refusals about home folders and about
 moving or deleting a folder (#1041) are in the manual's HTTP API reference, and a refusal about the person a
 Vault is shared with has the words of `people/refusals.rs` and the status of `handlers/people.rs`.
-`agent_key_ended` is `409` and `people_files_damaged` is `503`, as they are there;
+`agent_key_ended` is `409`, or `401` where the ended token of 2.x is presented (#1051), and
+`people_files_damaged` is `503`, as they are there;
 `vault_registry_recovery_required` and
 `vault_unavailable` are `503`; and
 `internal_error`/`registry_revision_exhausted` are `500`. On top of that the
@@ -5342,7 +5357,8 @@ instructions with `USAGE_REPORT_NOTICE` (`config.rs`) (#479, ADR-45), ahead of
 the standing text because a client may cut long instructions short (#480): the
 two handlers ask the Usage report module's `take_notice`, never `get_info`,
 and a `discover` answer that carries the sentence has `ttlMs` 0 so no client
-replays it. No tool reads or changes the usage report setting;
+replays it. An agent on the token of 2.x gets `PeopleAccess::note_for` before all of that, at
+every handshake, under the same `ttlMs` (#1051). No tool reads or changes the usage report setting;
 `no_tool_definition_mentions_the_usage_report` checks only that no tool
 definition names it. `McpConfig`, server instructions, tool
 names/schemas/results, and `HatchdoorMcpTransport` (the rmcp-backed transport
@@ -6275,7 +6291,7 @@ page load names somebody else than the browser remembers (#1062).
 - `frontend/src/features/security/security.css`
 
 **Public contract:** `SecurityPage`, the page `?page=security` in Settings for admins, with
-its parts at `&open=lately`, `codes`, `length`, `reach`, `proxy`, `service`, `connect-service` (#1047) and `change-service` (#1049); `useSecurityNews`, whether
+its parts at `&open=lately`, `codes`, `length`, `reach`, `proxy`, `service`, `connect-service` (#1047), `change-service` (#1049) and `folder` (what adds a place for home folders, #1051); `useSecurityNews`, whether
 something happened that this admin has not seen, with `SecurityDot`, the mark, and `SECURITY`,
 the address the marked button opens; `PlainHttpNote`, the note on a shared server without
 HTTPS. `security.ts` is the one client of `/api/v1/security` and holds the one copy of its
@@ -6286,7 +6302,7 @@ answer. `words.ts` decides what needs a look and in which order.
 
 **Consumed dependencies:** `api/api.ts`, Settings' `saveProved`, `SettingsPart`, `SettingsLine`,
 `KeptNotice` and form classes, Signing in's proof, own page and request helpers, People and
-groups' `loadPeople` and the chip classes of `people.css`, Settings' `CopyLine`, `hooks/useIsMobile`, and the Help reader's links.
+groups' `loadPeople` and the chip classes of `people.css`, Settings' `CopyLine` and `NoHomeFolders`, Signing in's `HomeFolders`, `hooks/useIsMobile`, and the Help reader's links.
 
 **Invariants:** the page tells the server that it was seen only after it has shown what was
 new, and keeps that marked until the reader leaves. The mark is looked up for an admin only.
@@ -6381,7 +6397,8 @@ and the forms behind them; `KeysOf`, somebody's keys on their page for an admin,
 `EveryonesKeys`, all of them on Agent access (MCP); `AgentSwitch`, one of the two switches
 over every key, with the question that asks for the proof; `KeyBlock`, a new key with what
 to paste for each agent app; `KeyNotice`, `Pill`, `usedWhen`, `useNamesOf`, `isHeld` and
-`endsIn` for the pages that name a key. `KeyLevel` is a grant's level and two more, with its
+`endsIn` for the pages that name a key; `tokenFrom2x` and `SharedTokenNotice` for the token of 2.x,
+which the forms offer only less than it has (#1051). `KeyLevel` is a grant's level and two more, with its
 words in `KEY_LEVELS`. `keyForm.ts` holds what an admin key changes in the form: every Vault,
 and an end date that has to be there. `agentKeys.ts` is the one client of the two
 `agent-keys` routes, and `agentApps.ts` the one place with the text for each agent app.

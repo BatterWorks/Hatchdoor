@@ -10,6 +10,7 @@ import {
   isHeld,
   KEY_LEVELS,
   madeOn,
+  tokenFrom2x,
   type AgentKey,
   type AgentSwitches,
   type KeyOwner,
@@ -112,6 +113,29 @@ export function KeyNotice({
   ) : null;
 }
 
+/** That the agents of 2.x all need a key of their own by some day. */
+export function SharedTokenNotice({
+  keys,
+  isAdmin,
+}: {
+  keys: AgentKey[];
+  isAdmin: boolean;
+}) {
+  const token = tokenFrom2x(keys);
+  return token ? (
+    <div className="settings-notice settings-notice-warn">
+      Every agent you used with 2.x still shares one token. It stops on{" "}
+      <b>{onDay(token.ends_at ?? "")}</b> and can't be extended. Make a key for
+      each agent before then.
+      {isAdmin
+        ? " The token lines in the server's settings file can go."
+        : null}
+    </div>
+  ) : null;
+}
+
+const From2x = () => <span className="settings-tag">from 2.x</span>;
+
 /** The reader's own keys: a table, and on a phone a line for each. */
 export function OwnKeys({
   keys,
@@ -186,6 +210,12 @@ export function OwnKeys({
                     {key.name}
                   </button>
                 )}
+                {key.from_2x ? (
+                  <>
+                    {" "}
+                    <From2x />
+                  </>
+                ) : null}
                 <small>{madeOn(key)}</small>
               </th>
               <td>
@@ -265,6 +295,10 @@ export function KeyLine({
         key.level === "admin" ? (
           <>
             {key.name} <span className="settings-tag">admin key</span>
+          </>
+        ) : key.from_2x ? (
+          <>
+            {key.name} <From2x />
           </>
         ) : (
           key.name
