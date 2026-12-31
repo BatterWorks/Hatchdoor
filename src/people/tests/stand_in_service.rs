@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
 use std::time::SystemTime;
 
 use base64::Engine;
@@ -15,6 +15,7 @@ use openssl::pkey::{PKey, Private};
 use openssl::rsa::Rsa;
 use openssl::sign::Signer;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 pub(in crate::people) const CLIENT_ID: &str = "hatchdoor";
 /// With characters that mean something in a header and in a form.
@@ -49,7 +50,11 @@ pub(in crate::people) fn token(claims: &Value, with_its_own: bool) -> String {
 
 /// What the stand-in publishes as its keys, with one no reader knows.
 pub(in crate::people) fn published_keys() -> Value {
-    let rsa = KEY.rsa().expect("rsa");
+    published(&KEY)
+}
+
+fn published(key: &PKey<Private>) -> Value {
+    let rsa = key.rsa().expect("rsa");
     json!({"keys": [
         {"kty": "something-new", "kid": "zero", "x": 5},
         {
@@ -71,6 +76,8 @@ pub(super) struct AccountThere {
     /// When its owner last signed in there. `None` for a service that does not
     /// say.
     pub signed_in_at: Option<SystemTime>,
+    /// The service's code for the sign-in. One of the account when `None`.
+    pub session: Option<&'static str>,
 }
 
 impl AccountThere {
@@ -80,6 +87,14 @@ impl AccountThere {
             name: Some(name),
             words: json!([word]),
             signed_in_at: None,
+            session: None,
+        }
+    }
+
+    pub fn in_session(&self, session: &'static str) -> Self {
+        Self {
+            session: Some(session),
+            ..self.clone()
         }
     }
 
@@ -114,11 +129,20 @@ pub(super) enum Quirk {
 #[derive(Default)]
 struct Inside {
     quirk: Quirk,
+    /// It signs with [`ANOTHER_KEY`] now, and publishes that one alone.
+    has_a_new_key: bool,
     /// The one-time codes given out, with what the browser asked and as whom.
     codes: HashMap<String, (HashMap<String, String>, Value)>,
     given: usize,
     asked: Vec<String>,
+    /// What its clock says, in seconds, or [`BEGINS_AT`].
+    now: Option<u64>,
+    is_down: bool,
+    /// It says that a question came, and answers after the word to go on.
+    held: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
 }
+
+const BEGINS_AT: u64 = 1_800_000_000;
 
 pub(super) struct StandIn {
     pub url: String,
@@ -203,6 +227,11 @@ impl StandIn {
                 let mut sent = vec![0; length];
                 reader.read_exact(&mut sent).expect("body");
                 let sent = String::from_utf8(sent).expect("text");
+                let held = lock(&its_inside).held.take();
+                if let Some((came, go_on)) = held {
+                    let _ = came.send(());
+                    let _ = go_on.recv();
+                }
                 let (status, answer) =
                     lock(&its_inside).answer(&its_url, &path, &authorization, &pairs(&sent));
                 let answer = answer.to_string();
@@ -230,10 +259,10 @@ impl StandIn {
             "iss": self.url,
             "sub": account.id,
             "aud": [CLIENT_ID],
-            "iat": 1_800_000_000,
+            "iat": lock(&self.inside).now.unwrap_or(BEGINS_AT),
             "exp": 1_900_000_000,
             "nonce": asked["nonce"],
-            "sid": format!("sid-of-{}", account.id),
+            "sid": account.session.map_or(format!("sid-of-{}", account.id), str::to_string),
             // Sent although nobody asked, and the same for everyone.
             "email": "home@example.org",
             "picture": "https://example.org/me.png",
@@ -257,6 +286,51 @@ impl StandIn {
         json!({ "code": code, "state": state })
     }
 
+    /// The sign-out message about `named` that it sends at `now`: the claims a
+    /// real one has, to be signed with [`token`].
+    pub fn message(&self, now: SystemTime, named: Value) -> Value {
+        let mut inside = lock(&self.inside);
+        inside.given += 1;
+        let since = now.duration_since(SystemTime::UNIX_EPOCH).expect("after");
+        let mut claims = json!({
+            "iss": self.url,
+            "aud": [CLIENT_ID],
+            "iat": since.as_secs(),
+            "exp": since.as_secs() + 120,
+            "jti": format!("message-{}", inside.given),
+            "events": {"http://schemas.openid.net/event/backchannel-logout": {}},
+        });
+        for (name, value) in named.as_object().expect("claims") {
+            claims[name] = value.clone();
+        }
+        claims
+    }
+
+    /// From now on it signs with another key.
+    pub fn changes_its_key(&self) {
+        lock(&self.inside).has_a_new_key = true;
+    }
+
+    /// Its clock says `now`.
+    pub fn is_at(&self, now: SystemTime) {
+        let since = now.duration_since(SystemTime::UNIX_EPOCH).expect("after");
+        lock(&self.inside).now = Some(since.as_secs());
+    }
+
+    /// From now on it answers every question with an error, or no longer.
+    pub fn is_down(&self, is_down: bool) {
+        lock(&self.inside).is_down = is_down;
+    }
+
+    /// Its next answer waits. The first half says when it was asked, and the
+    /// answer comes once something is sent into the second.
+    pub fn holds_its_next_answer(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (came, comes) = oneshot::channel();
+        let (go_on, going_on) = mpsc::channel();
+        lock(&self.inside).held = Some((came, going_on));
+        (comes, go_on)
+    }
+
     /// The paths asked for so far.
     pub fn asked(&self) -> Vec<String> {
         lock(&self.inside).asked.clone()
@@ -273,6 +347,9 @@ impl Inside {
     ) -> (u16, Value) {
         self.asked.push(path.to_string());
         let no = |error: &str| (400, json!({ "error": error }));
+        if self.is_down {
+            return (502, json!({}));
+        }
         match path {
             "/.well-known/openid-configuration" => {
                 let method = match self.quirk {
@@ -289,6 +366,7 @@ impl Inside {
                 });
                 (200, about)
             }
+            "/keys" if self.has_a_new_key => (200, published(&ANOTHER_KEY)),
             "/keys" => (200, published_keys()),
             "/token" => {
                 let in_header = authorization.strip_prefix("Basic ").map(|pair| {

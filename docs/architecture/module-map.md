@@ -1476,7 +1476,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built), that service as the only way in (#1048, built).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built), the Security page and the rules for signing in (#1046, built), the outside sign-in service (#1047, built), that service as the only way in (#1048, built), its sign-out message, changing it and removing a tie (#1049, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1506,6 +1506,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/security.rs`
 - `src/people/server_settings.rs`
 - `src/people/service_exchange.rs`
+- `src/people/service_sign_out.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/sign_in_service.rs`
@@ -1520,7 +1521,9 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/own_page.rs`
 - `src/people/tests/own_vaults.rs`
 - `src/people/tests/security.rs`
+- `src/people/tests/service_change.rs`
 - `src/people/tests/service_on_links.rs`
+- `src/people/tests/service_sign_out.rs`
 - `src/people/tests/service_without_a_password.rs`
 - `src/people/tests/sign_in_service.rs`
 - `src/people/tests/stand_in_service.rs`
@@ -1547,7 +1550,7 @@ for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`, and for home
 folders `home_folders`, `home_of`, `prove_admin` and `admin_in_person`, for the record `vault_changed` (with its
 `VaultChange`), `settings_changed`, for the Security page `security`, `has_security_news`,
-`saw_security`, `sign_out_person`, `sign_everyone_out`, `longest_sign_in` and `give_a_new_code`, for the outside sign-in service `connect_service`, `begin_with_service`,
+`saw_security`, `sign_out_person`, `sign_everyone_out`, `longest_sign_in` and `give_a_new_code`, for the outside sign-in service `connect_service`, `change_service`, `disconnect_service`, `hear_a_sign_out`, `untie_person`, `begin_with_service`,
 `offered_service`, `go_straight`, `leave_to_sign_in`, `leave_to_tie`, `leave_to_set_up`, `leave_to_join`, `leave_to_prove`, `come_back`, `sign_in_with_the_code` and `untie`, `record_changes_in_the_environment` and `activity` (with its `Circle`), and for agent keys `agent_behind`,
 `agent_with`, `make_key`, `change_key` and `cancel_key`), `Doer`, `Told` (`Refused::told`), `Agent`, `KeyLevel`, `NewKey`, `KeyChange`, `KeyVaults`,
 `MadeKey`, `ListedKey`, `NoticedKey`, `Holder` (the person
@@ -1746,7 +1749,7 @@ the counts of wrong guesses on which one name had `guessing_from` or more. A nam
 nobody's is only ever a number. `Person::saw_security_at` is until when an admin has seen
 them. No answer gives the devices of somebody else.
 
-The outside sign-in service (#1047, ADR-58 decisions 13 and 14) is three files.
+The outside sign-in service (#1047, ADR-58 decisions 13 and 14) is four files.
 `sign_in_service.rs` holds its settings, from the environment or else from
 `sign-in-service.json`, and `Records::service` is the one that counts, so a change of it
 is one step with what it does to people. A service is known by its address. `begin_with_service`
@@ -1764,7 +1767,13 @@ Its outcome is `Arrived`: signed in, a code still needed (`HalfWay`, kept in mem
 stranger, for whom nothing is made, a tie on the person who began the trip, or their proof. A tie is a
 `WayIn` like a password, so `change()` keeps the last one that lets somebody in, and one
 that waits does not count as that. `SignIn::through` remembers the service of a sign-in,
-whether it vouched for the second step, and its own code for it, for #1049. `offered_service` gives
+whether it vouched for the second step, its own code for it and its identifier of the account.
+`service_sign_out.rs` (#1049) goes by the last two when the service says that somebody signed out
+there: it takes the messages one at a time, remembers each until it runs out, and asks for the
+service's keys again at most once every ten seconds, or one second after a failure. A message about the
+person alone counts for sign-ins the service vouched for before it, and `change()` refuses a new one that a remembered message is about. `Records::end_those`
+ends sign-ins by a rule and gives whose they were, for that and for a service that moves or goes; its
+callers write the entries. `offered_service` gives
 the session answer the service's name and whether the web app goes straight there, `go_straight` sets
 that, and `add_password` and `remove_password` are in `own_page.rs`.
 
@@ -4728,8 +4737,10 @@ the changes under `/api/v1/groups`, with the codes `group_not_found` and
 serves `/api/v1/security` and what is under it to admins alone, with how the request itself
 arrived (`arrival`) and the rows of the settings the page changes; those are saved at
 `/api/settings`. `sign_in_service.rs` (#1047) serves the open routes under
-`/api/v1/sign-in-service`, the two under `/api/v1/me/sign-in-service` and `POST
-/api/v1/security/sign-in-service`; the return address it gives the service is the `Origin` of
+`/api/v1/sign-in-service`, the two under `/api/v1/me/sign-in-service`, what connects, changes and
+disconnects a service at `/api/v1/security/sign-in-service`, and `POST /auth/signed-out` (#1049), the
+one the service itself calls, with `service_is_only_way_in` and `service_changed_meanwhile` as the new
+codes (`people_page.rs` serves `POST /api/v1/people/{person_id}/sign-in-service/remove`); the return address it gives the service is the `Origin` of
 the page that asks, with `/auth/callback`, which `server.rs` answers with the web app. The HTTP API
 reference in the manual lists every route. `server.rs` leaves all six out in demo mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
@@ -5254,7 +5265,7 @@ The adapter also records the name the calling client sent in `McpConfig::client_
 
 #599 lets a `batch` write take its hash from a read earlier in the same call. `batch.rs` keeps a second map, `ReadHashes`, next to the write `HashChain`: a successful `get_note`, `get_note_outline`, `get_note_section` or `get_frontmatter` item (`HASH_READ_OPS`) records `(vault_id, slug) -> content_hash`, after the reply-budget check so a dropped read records nothing. `apply_read_hash` runs after `apply_hash_chain` and substitutes that hash only when a hash-chained op carries the literal `"from_batch"` (`write::FROM_BATCH_HASH`) as `expected_content_hash`; a real hash is never replaced by a read, and a write earlier in the batch still wins. The write core validates the substituted hash as any other, so a note changed since the read is `write_conflict`. `write::dispatch_write_tool` refuses a marker that reaches it unresolved, inside a batch or standalone, with the new structured code `batch_hash_unavailable` before any tool runs. `batch::run_batch` takes a `before_item` callback, a no-op in production, that `tools::batch_with_item_hook` exposes to tests only. Additive: a new accepted value and a new error code; no schema or result shape changes.
 
-#1043 adds the 23 tools of an owner's and an admin's work besides the Vault controls, in `tools/managing.rs`. `level_for` names the level each needs, and `handle_tools_call` refuses a lower key with `vault_access_too_low` before one of them or one of the two Gemma tools runs. What a key may do to one Vault or person the core decides, as it does everything about the nine Vault controls. `edit_vault` takes a source without its folder, since `list_vaults` shows the folder to an admin key only. `crate::server::choose_model` puts the choice of a search model in the activity record, for the web app too. Each tool parses its arguments, calls the core the web app calls as the `Doer` of its `VaultAccess`, and answers an MCP-owned shape or the core's own (`results.rs`). They work before a search model is set up, `batch` refuses them, and `tools/list` shows a key only the tools of its level. No tool makes an admin, deletes files, lists folders or reads the activity record. Catalogue grows to 75, purely additive.
+#1043 adds the 23 tools of an owner's and an admin's work besides the Vault controls, in `tools/managing.rs`. `level_for` names the level each needs, and `handle_tools_call` refuses a lower key with `vault_access_too_low` before one of them or one of the two Gemma tools runs. What a key may do to one Vault or person the core decides, as it does everything about the nine Vault controls. `edit_vault` takes a source without its folder, since `list_vaults` shows the folder to an admin key only. `crate::server::choose_model` puts the choice of a search model in the activity record, for the web app too. Each tool parses its arguments, calls the core the web app calls as the `Doer` of its `VaultAccess`, and answers an MCP-owned shape or the core's own (`results.rs`). They work before a search model is set up, `batch` refuses them, and `tools/list` shows a key only the tools of its level. No tool makes an admin, deletes files, lists folders or reads the activity record. Catalogue grows to 75, purely additive. #1049 adds `remove_outside_account` to them, at admin.
 
 **Kind:** adapter/security surface.
 
@@ -6171,7 +6182,7 @@ an invite and a reset link. `ChooseWayIn` is the step before it, on the first tw
 connected (#1048). `useSlowed` is the wait after too many wrong tries, for every
 form that sends a secret: `useProof` carries it as `slowed`, and a form with a button of its own
 gives that button `sendLabel` (#1045). For `features/people/`, `features/security/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
-`joinNames`, `sendLabel`, `ManualLink`, `PasswordField`, `OwnTie`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
+`joinNames`, `tieName`, `sendLabel`, `ManualLink`, `PasswordField`, `OwnTie`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
 `NOT_REACHED`. `useAmAdmin` tells the app whether the reader is an admin, `null`
 until the server said so; `App.tsx` reads the session again when the Vault list
 disagrees (#1039). `signInApi.ts` is the one client of the sign-in routes and owns
@@ -6249,7 +6260,7 @@ page load names somebody else than the browser remembers (#1062).
 - `frontend/src/features/security/security.css`
 
 **Public contract:** `SecurityPage`, the page `?page=security` in Settings for admins, with
-its parts at `&open=lately`, `codes`, `length`, `reach`, `proxy`, `service` and `connect-service` (#1047); `useSecurityNews`, whether
+its parts at `&open=lately`, `codes`, `length`, `reach`, `proxy`, `service`, `connect-service` (#1047) and `change-service` (#1049); `useSecurityNews`, whether
 something happened that this admin has not seen, with `SecurityDot`, the mark, and `SECURITY`,
 the address the marked button opens; `PlainHttpNote`, the note on a shared server without
 HTTPS. `security.ts` is the one client of `/api/v1/security` and holds the one copy of its
@@ -6276,7 +6287,8 @@ full frontend checks.
 ### People and groups
 
 **Status:** Added by #1037. #1038 added reset links and removing a code, #1039 the
-Vaults a removed person leaves without an owner, and #1040 the groups.
+Vaults a removed person leaves without an owner, #1040 the groups, and #1049 removing an account
+at the outside sign-in service.
 
 **Kind:** product capability/adapter.
 
@@ -6306,7 +6318,7 @@ the count in the index of Settings and for Vault access, with `ListedPerson` and
 (`loadPeople`, and the chip classes `.choice-chips` and `.choice-chip.is-word`) and Agent keys UI.
 
 **Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/`, Security page's
-`PlainHttpNote` and Vault access
+`PlainHttpNote`, Agent keys UI's `KeysOf` and `Pill`, and Vault access
 UI's words for the Vaults a removal leaves without an owner and its account of who loses
 what (`effectsOf`, `useHeldEffects`, `EffectList`), its reading of access lists (`levelOf`,
 `groupBehind`, `grantOf`, `withoutGrant`, `withoutMember`, `useKnownVaults`) and its words for

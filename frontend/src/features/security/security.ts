@@ -20,6 +20,7 @@ export type SecurityEvent = {
     | "second_step_lifted"
     | "way_in_reset"
     | "code_removed"
+    | "account_removed"
     | "service_connected"
     | "service_changed"
     | "service_disconnected";
@@ -86,6 +87,8 @@ export type ConnectedService = {
   set_on_server: boolean;
   /** How many people connected their account. */
   people: number;
+  /** The names of those who have no password. */
+  only_way_in: string[];
 };
 
 export type SecurityReport = {
@@ -275,20 +278,62 @@ export async function saveSecurity(
   return "refused" in answer ? answer : { report };
 }
 
-/** Connect an outside sign-in service. */
-export async function connectService(given: {
+/** What an admin fills in about a service. */
+export type GivenService = {
   name: string;
   address: string;
   client_id: string;
   client_secret: string;
   strong_words: string[];
-  proof?: string;
-}): Promise<{ report: SecurityReport | null } | { refused: Refusal }> {
+};
+
+const SERVICE = "/api/v1/security/sign-in-service";
+
+/** The page as it is after a change, or why there was none. */
+type Answer = {
+  report?: SecurityReport | null;
+  refused?: Refusal;
+};
+
+/** Connect an outside sign-in service. */
+export async function connectService(
+  given: GivenService & { proof?: string },
+): Promise<Answer> {
   // The server asks the service in between.
-  const url = "/api/v1/security/sign-in-service";
-  const answer = await send(url, given, "POST", 30_000);
+  const answer = await send(SERVICE, given, "POST", 30_000);
   const [report] = await Promise.all([loadSecurity(), loadOwnPage()]);
   return answer instanceof Response ? { report } : { refused: answer };
+}
+
+/** Change it. An empty secret keeps the one it has, at the same address.
+ * `current_address` is of the one on screen, which another admin can have moved
+ * since. `sign_out` ends the sign-ins made through it, but for this one, when it
+ * moves to another address. */
+export async function changeService(
+  given: GivenService & {
+    current_address: string;
+    sign_out?: boolean;
+    proof?: string;
+  },
+): Promise<Answer> {
+  const answer = await send(SERVICE, given, "PUT", 30_000);
+  const [report] = await Promise.all([loadSecurity(), loadOwnPage()]);
+  return answer instanceof Response ? { report } : { refused: answer };
+}
+
+/** Go without the one at `address`. `signOut` is as `sign_out` above. */
+export async function disconnectService(
+  address: string,
+  signOut: boolean,
+  proof?: string,
+): Promise<Refusal | null> {
+  const answer = await send(`${SERVICE}/disconnect`, {
+    current_address: address,
+    sign_out: signOut,
+    proof,
+  });
+  await Promise.all([loadSecurity(), loadOwnPage()]);
+  return answer instanceof Response ? null : answer;
 }
 
 /** Send people straight to the service, or show them the sign-in page first. */
@@ -296,8 +341,7 @@ export async function goStraight(
   direct: boolean,
   proof?: string,
 ): Promise<Refusal | null> {
-  const url = "/api/v1/security/sign-in-service/direct";
-  const answer = await send(url, { direct, proof });
+  const answer = await send(`${SERVICE}/direct`, { direct, proof });
   await Promise.all([loadSecurity(), loadOwnPage()]);
   return answer instanceof Response ? null : answer;
 }

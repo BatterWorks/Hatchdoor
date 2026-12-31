@@ -50,14 +50,20 @@ export function eventWords({
         : `Someone reset the sign-in of ${person} with the command on the server.`;
     case "code_removed":
       return `${who} removed the code of ${person}.`;
+    case "account_removed":
+      return `${who} removed ${service} from ${person}.`;
     case "service_connected":
       return by
         ? `${by} connected ${service}, an outside sign-in service.`
         : `The server's settings file now names ${service}, an outside sign-in service.`;
     case "service_changed":
-      return `The server's settings file changed the outside sign-in service, ${service}.`;
+      return by
+        ? `${by} changed ${service}, the outside sign-in service.`
+        : `The server's settings file changed the outside sign-in service, ${service}.`;
     case "service_disconnected":
-      return `The server's settings file no longer names ${service}, the outside sign-in service.`;
+      return by
+        ? `${by} disconnected ${service}, the outside sign-in service.`
+        : `The server's settings file no longer names ${service}, the outside sign-in service.`;
   }
 }
 

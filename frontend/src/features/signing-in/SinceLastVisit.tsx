@@ -363,6 +363,15 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
       </>
     );
   }
+  if (notice.what === "tie_removed" && notice.by) {
+    return (
+      <>
+        <b>{notice.by}</b> removed your account at{" "}
+        {notice.service ?? "the sign-in service"} on {day}. If you asked for
+        that, it was you.
+      </>
+    );
+  }
   const what =
     notice.what === "tie_made" || notice.what === "tie_removed"
       ? DONE_TO_TIE[notice.what](notice.service ?? "the sign-in service")

@@ -11,7 +11,7 @@ import {
   SIGN_IN_DAYS,
   TRUSTED_PROXY,
 } from "./security";
-import { ConnectService, SignInService } from "./SignInService";
+import { ServiceForm, SignInService } from "./SignInService";
 import { SignInLength, SigningInRules } from "./SigningInRules";
 import { WhatWasTried } from "./WhatWasTried";
 import { checklist, type Check } from "./words";
@@ -25,6 +25,7 @@ const PARTS = [
   "proxy",
   "service",
   "connect-service",
+  "change-service",
 ] as const;
 type Open = (typeof PARTS)[number];
 
@@ -38,9 +39,13 @@ export function SecurityPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const asked = searchParams.get("open");
   const asksFor = PARTS.find((part) => part === asked) ?? null;
-  // There is one at a time.
+  const service = report?.service ?? null;
+  // There is one at a time, and the server's settings file can name it.
   const open =
-    asksFor === "connect-service" && report?.service ? "service" : asksFor;
+    (asksFor === "connect-service" && service) ||
+    (asksFor === "change-service" && (!service || service.set_on_server))
+      ? "service"
+      : asksFor;
   // What the last change did stays until it is closed or the reader goes on.
   useEffect(() => () => say(null), []);
 
@@ -185,6 +190,7 @@ export function SecurityPage() {
             report={report}
             page={page}
             onConnect={() => goTo("connect-service")}
+            onChange={() => goTo("change-service")}
             onOpenPeople={() => setSearchParams({ page: "people" })}
           />
         </SettingsPart>
@@ -198,7 +204,26 @@ export function SecurityPage() {
           back={{ label: "Back", onClick: () => goTo("service") }}
         >
           {isPageRead ? (
-            <ConnectService
+            <ServiceForm
+              report={report}
+              page={page}
+              onOpenPeople={() => setSearchParams({ page: "people" })}
+              onDone={() => goTo("service")}
+              onCancel={() => goTo("service")}
+            />
+          ) : null}
+        </SettingsPart>
+      );
+    case "change-service":
+      return (
+        <SettingsPart
+          key={open}
+          title={`Change ${service?.name}`}
+          back={{ label: "Back", onClick: () => goTo("service") }}
+        >
+          {isPageRead && service ? (
+            <ServiceForm
+              service={service}
               report={report}
               page={page}
               onOpenPeople={() => setSearchParams({ page: "people" })}

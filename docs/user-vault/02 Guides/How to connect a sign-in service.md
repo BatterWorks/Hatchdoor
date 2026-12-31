@@ -13,7 +13,7 @@ You need to be an admin of Hatchdoor and of the service. The service has to spea
 ## Connect it
 
 1. In Hatchdoor, open **Settings** → **Security** → **No outside sign-in service** and select **Connect one**. Keep that page open.
-2. In the service, add an app (most call it a *client*), and copy the address under **Where people come back to** into it. If people open Hatchdoor at more than one address, such as one at home and one from outside, add each of them, ending in `/auth/callback`. If the service has a field for a sign-out address, often called *back-channel logout*, copy the second address into that.
+2. In the service, add an app (most call it a *client*), and copy the address under **Where people come back to** into it. If people open Hatchdoor at more than one address, such as one at home and one from outside, add each of them, ending in `/auth/callback`. If the service has a field for a sign-out address, often called *back-channel logout*, copy the second address into that: [[#Sign out there, and you are signed out here]].
 3. The service gives you a **client ID** and a **client secret**. Copy both into Hatchdoor, with the address of the service and the name you want on the button.
 4. Type the code from your phone and select **Connect**. Hatchdoor asks the service who it is, and says so when nothing answers there or when it is no sign-in service.
 5. Select **Connect yours** in the message, and [[#Connect your own account|connect your own account]] to try it.
@@ -27,7 +27,7 @@ You need to be an admin of Hatchdoor and of the service. The service has to spea
 
 When you type an address that the service does not use for itself, Hatchdoor names the one it does.
 
-You can also connect it in `.env`, with the variables in [[Settings and environment variables reference#The outside sign-in service]]. The page then shows them and cannot change them. A service that an admin connected in Settings before waits as long as `.env` names one, and counts again afterwards.
+You can also connect it in `.env`, with the variables in [[Settings and environment variables reference#The outside sign-in service]]. The page then shows them and cannot change them. A service that an admin connected in Settings before waits as long as `.env` names one, and counts again afterwards. When you take the service out of `.env` or put another address there, everybody who came in through it is signed out at the next start.
 
 These are the two addresses, with the one you open Hatchdoor at in front. The page has both ready to copy:
 
@@ -111,21 +111,62 @@ To add a word, type it under **When Hatchdoor skips its own code** while you con
 
 ## What Hatchdoor takes from the service, and what it ignores
 
-It takes four things:
+It takes six things:
 
 - the number that stands for the account, to know whose it is;
 - the account's name, to show next to **Pocket ID** on your own page. It changes nothing here, and is as fresh as the last sign-in through the service;
 - the word for how somebody signed in;
-- a code for that one sign-in, to know it again.
+- a code for that one sign-in, to know it again;
+- when it said so, to tell that sign-in from a later one;
+- the message that somebody signed out there. Hatchdoor checks that the service signed it, that it is meant for this Hatchdoor and that it has not run out. It ends sign-ins that were made through the service, and changes nothing else.
 
 It ignores the rest. It does not ask for an email address or a picture. Groups, admins and sign-in names are kept in Hatchdoor, so making somebody an admin there does not make them one here.
 
 ## Remove people in Hatchdoor too
 
 > [!warning] Removing somebody at the service does not remove them here
-> They can no longer sign in through the service, but their password, the sign-ins they still have and their agent keys keep working. Remove them under **Settings** → **People and groups** as well: [[How to add people and choose admins#Remove someone]].
+> They can no longer sign in through the service, and a service that [[#Sign out there, and you are signed out here|tells Hatchdoor about it]] signs them out here. But their password and their agent keys keep working. Remove them under **Settings** → **People and groups** as well: [[How to add people and choose admins#Remove someone]].
 
-Signing out at the service does not sign anyone out of Hatchdoor in this version, also when you gave the service the sign-out address.
+## Sign out there, and you are signed out here
+
+When somebody signs out at the service, the service can tell Hatchdoor, and Hatchdoor ends that sign-in here at once. The service does the same when you switch somebody's account off there: every device where they came in through the service is then signed out here. A sign-in with a password goes on, and so do agent keys.
+
+This works when two things are true:
+
+- The service has the address that ends in `/auth/signed-out`, as in [[#Connect it]].
+- The service itself can reach Hatchdoor at that address, and not only your browser. Inside Docker a name can lead somewhere else than on your computer.
+
+To try it, sign in at the service itself first. Then sign in to Hatchdoor through it, sign out at the service, and go back to Hatchdoor. It asks you to sign in again.
+
+Signing out there ends the sign-ins that began in that same browser. Somebody who signed in at Pocket ID for Hatchdoor alone is not signed in at Pocket ID afterwards, so there is nothing to sign out of there. That sign-in ends with **Sign out** here, or when their account is switched off there.
+
+> [!note] A service that says nothing signs nobody out
+> Without that message, somebody who signed in through the service stays in here until their sign-in ends, after 30 days at most. The same goes for a message that got lost: Pocket ID tries four times within ten seconds and then gives up. When a sign-in runs out at the service by itself, Pocket ID sends nothing either. Use **Sign out everywhere** on [[How to add people and choose admins#Sign someone out|the person's page]] when it has to be certain.
+
+## Change or disconnect the service
+
+Open **Settings** → **Security** and select the line of your service. A service that `.env` names is changed there instead.
+
+**Change** opens the form you connected it with. Leave the client secret empty to keep the one you have. As long as the address stays the same, nobody is signed out and nobody connects anything again.
+
+**Disconnect** takes the service away. Nobody can sign in through it from then on.
+
+For Hatchdoor another address is another service. So a new address in the form does two things at once: it disconnects the old service and connects the new one, for which you type the client secret again. Everybody then connects their account once more.
+
+Before you disconnect a service or change its address, Hatchdoor shows two things:
+
+- **Who has no password.** The service is their only way in, so make each of them [[How to get back in when you are locked out#You forgot your password|a reset link]] afterwards. If you are one of them yourself, Hatchdoor stops you: choose a password first, on your own page.
+- **Sign out the devices that came in through it.** This is ticked. You stay signed in on the device in front of you. Without the tick, the others stay in until their sign-in ends.
+
+The accounts people connected are kept. They are marked **waiting** and open nothing, and they work again when you connect the service at the same address.
+
+## Take somebody's account off
+
+When an account at the service was taken over, or belongs to the wrong person, an admin can take it off here. Open the person in **Settings** → **People and groups**, and select **Remove** next to the name of the service. Hatchdoor asks for the code from your phone.
+
+The person can no longer sign in with that account, and the browsers where they did are signed out at once. Their password and their agent keys keep working. If the account was their only way in, Hatchdoor says so first and then offers to make a reset link. They hear about it the next time they open Hatchdoor.
+
+You take your own account off on [[#Connect your own account|your own page]]. An agent with an admin key can do this too, but never to an admin.
 
 ## When the service is down
 
@@ -137,6 +178,6 @@ Hatchdoor's own sign-in page then says that it can't reach the service. How you 
 
 If no admin has a password, **Security** says so. One admin with a password saves you the command.
 
-If you take the service out of `.env` again, or name one at another address, the accounts people connected wait. Their own page marks them **waiting**, and they open nothing. They work again when the service at the old address is back. For Hatchdoor another address is another service, so if yours moved, everybody connects their account once more.
+If you take the service out of `.env` again, or name one at another address, the accounts people connected wait, as after [[#Change or disconnect the service|a change in Settings]]. Both sign out everybody who came in through the old one.
 
 If something else goes wrong, see [[How to troubleshoot common problems#The sign-in service does not let you in]].

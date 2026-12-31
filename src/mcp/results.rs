@@ -568,6 +568,7 @@ output_schemas! {
     "make_reset_link" => OneTimeLinkResult,
     "cancel_reset_link" => DoneResult,
     "remove_authenticator" => DoneResult,
+    "remove_outside_account" => DoneResult,
     "add_group" => AddGroupResult,
     "rename_group" => DoneResult,
     "remove_group" => DoneResult,
@@ -652,12 +653,12 @@ mod schema_tests {
             .collect();
         let total = names.len();
         assert_eq!(
-            total, 75,
-            "3 setup + 19 read + 2 manual + 1 batch + 9 management + 23 managing + 18 write tools"
+            total, 76,
+            "3 setup + 19 read + 2 manual + 1 batch + 9 management + 24 managing + 18 write tools"
         );
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), 75, "tool names are unique across catalogues");
+        assert_eq!(names.len(), 76, "tool names are unique across catalogues");
 
         for name in &names {
             assert!(

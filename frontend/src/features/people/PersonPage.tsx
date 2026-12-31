@@ -1,11 +1,12 @@
 import { useState, type ReactNode } from "react";
 
-import { KeysOf } from "../agent-keys";
+import { KeysOf, Pill } from "../agent-keys";
 import { SettingsLine, SettingsPart, type Back } from "../settings";
 import {
   ListOf,
   ProvedDialog,
   say,
+  tieName,
   useOwnPage,
   type Refusal,
 } from "../signing-in";
@@ -20,6 +21,7 @@ import {
   makeResetLink,
   removeCode,
   removePerson,
+  removeTie,
   renamePerson,
   setAdmin,
   signOutPerson,
@@ -29,10 +31,17 @@ import {
 } from "./people";
 import { useMembership } from "./useMembership";
 import { VaultsOfPerson } from "./VaultLines";
-import { shownName, timeLeft, waysIn } from "./words";
+import { hasNoWayIn, shownName, timeLeft, waysIn } from "./words";
 
 type Question =
-  "invite" | "rename" | "admin" | "reset" | "code" | "signOut" | "remove";
+  | "invite"
+  | "rename"
+  | "admin"
+  | "reset"
+  | "code"
+  | "tie"
+  | "signOut"
+  | "remove";
 
 /** One person, with everything an admin does to them. */
 export function PersonPage({
@@ -60,11 +69,16 @@ export function PersonPage({
 }) {
   const [asking, setAsking] = useState<Question | null>(null);
   const { sign_in_name: name, invite, reset_link: reset } = person;
-  const otherAdmins = people.filter(
+  const allOtherAdmins = people.filter(
     (other) => other.admin && other.id !== person.id,
   );
+  // One who can't sign in is no help.
+  const otherAdmins = allOtherAdmins.filter((other) => !hasNoWayIn(other));
   const move = useMembership();
-  const isLastAdmin = person.admin && otherAdmins.length === 0;
+  const isLastAdmin =
+    person.admin &&
+    otherAdmins.length === 0 &&
+    (allOtherAdmins.length === 0 || !hasNoWayIn(person));
   const ask = (question: Question) => {
     say(null);
     setAsking(question);
@@ -134,7 +148,7 @@ export function PersonPage({
           }
         >
           {isLastAdmin
-            ? "You are the only admin, and a server always needs one. Make someone else an admin first."
+            ? `${person.you ? "You are" : `${name} is`} the only admin${allOtherAdmins.length > 0 ? " who can sign in" : ""}, and a server always needs one. Make someone else an admin first.`
             : "Can open every Vault, manage people and change this server's settings."}
         </SettingsLine>
       )}
@@ -160,7 +174,9 @@ export function PersonPage({
           >
             {hasPassword(person)
               ? "If they forgot it, a reset link lets them choose a new one."
-              : `None. A reset link gives them one, for when they can't sign in at ${person.tie?.service ?? "the sign-in service"}.`}
+              : hasNoWayIn(person)
+                ? "None, and nothing else lets them in. A reset link gives them one."
+                : `None. A reset link gives them one, for when they can't sign in at ${person.tie?.service ?? "the sign-in service"}.`}
           </SettingsLine>
           <SettingsLine
             title="Authenticator code"
@@ -181,7 +197,7 @@ export function PersonPage({
               ? hasPassword(person)
                 ? "If they lost their phone, remove it and they set up a new one."
                 : "If they lost their phone, remove it."
-              : !hasPassword(person)
+              : !hasPassword(person) && !hasNoWayIn(person)
                 ? person.code_optional
                   ? "None, and they may do without one."
                   : `None. They are asked to set one up when ${person.tie?.service ?? "the sign-in service"} doesn't say that they used a passkey, or a password and a code.`
@@ -189,6 +205,30 @@ export function PersonPage({
                   ? "None. A password of at least 15 characters does for them, and they can set one up on their own page."
                   : `None. They set one up the next time they sign in${person.tie && !person.tie.waiting ? " with their password" : ""}.`}
           </SettingsLine>
+          {person.tie ? (
+            <SettingsLine
+              title={tieName(person.tie)}
+              control={
+                <button
+                  type="button"
+                  className="settings-mini"
+                  aria-label={`Remove ${person.tie.service} from ${name}`}
+                  onClick={() => ask("tie")}
+                >
+                  Remove
+                </button>
+              }
+            >
+              {person.tie.waiting ? (
+                <>
+                  <Pill>waiting</Pill> {person.tie.service} is no longer
+                  connected to this server, so this opens nothing for now.
+                </>
+              ) : (
+                "Their account at the outside sign-in service."
+              )}
+            </SettingsLine>
+          ) : null}
           <p className="settings-group-label">Where they are signed in</p>
           <SettingsLine
             title="Sign them out everywhere"
@@ -270,6 +310,13 @@ export function PersonPage({
         <MakeResetLink person={person} onCancel={close} onLink={onLink} />
       ) : asking === "code" ? (
         <RemoveCode person={person} onClose={close} />
+      ) : asking === "tie" ? (
+        <RemoveTie
+          person={person}
+          // Somebody who has no way in now gets one right after.
+          onDone={(wasOnlyWayIn) => setAsking(wasOnlyWayIn ? "reset" : null)}
+          onCancel={close}
+        />
       ) : asking === "signOut" ? (
         <SignOut person={person} onClose={close} />
       ) : asking === "remove" ? (
@@ -394,7 +441,9 @@ function MakeResetLink({
       <p>
         {hasPassword(person)
           ? "For a forgotten password."
-          : "For someone who can't get in with their account at the sign-in service. The link gives them a password, and that account stays connected."}{" "}
+          : hasNoWayIn(person)
+            ? "The link gives them a password to sign in with."
+            : "For someone who can't get in with their account at the sign-in service. The link gives them a password, and that account stays connected."}{" "}
         {hasCode(person)
           ? "The link asks for their authenticator code before they choose a new one. If they lost their phone too, also remove the code."
           : "They have no authenticator code, so whoever opens the link gets in. Send it only to them."}
@@ -430,11 +479,13 @@ function RemoveCode({
     >
       <p>
         For a lost phone. They are signed out everywhere now
-        {!hasPassword(person)
-          ? `. They get back in at ${person.tie?.service ?? "the sign-in service"}, and set up a new code only when it doesn't say that they used a passkey, or a password and a code.`
-          : optional
-            ? ". On this server they may do without a code, with a password of at least 15 characters. With a shorter one they set up a new code the next time they sign in."
-            : ", and set up a new code the next time they sign in."}
+        {hasNoWayIn(person)
+          ? ". They have no way in now, so they also need a reset link before they can sign in again."
+          : !hasPassword(person)
+            ? `. They get back in at ${person.tie?.service ?? "the sign-in service"}, and set up a new code only when it doesn't say that they used a passkey, or a password and a code.`
+            : optional
+              ? ". On this server they may do without a code, with a password of at least 15 characters. With a shorter one they set up a new code the next time they sign in."
+              : ", and set up a new code the next time they sign in."}
       </p>
       {hasPassword(person) ? (
         <p>
@@ -443,6 +494,49 @@ function RemoveCode({
             : "Until then their password alone lets someone in. Do this when they are ready to sign in."}
         </p>
       ) : null}
+    </ProvedDialog>
+  );
+}
+
+function RemoveTie({
+  person: personNow,
+  onDone,
+  onCancel,
+}: {
+  person: ListedPerson;
+  onDone: (wasOnlyWayIn: boolean) => void;
+  onCancel: () => void;
+}) {
+  const { page } = useOwnPage();
+  // As they were when the question came up: the account is gone from the list
+  // before the question closes.
+  const [person] = useState(personNow);
+  const { sign_in_name: name, tie } = person;
+  const service = tie?.service ?? "the sign-in service";
+  const waiting = tie?.waiting ?? false;
+  const isOnlyWayIn = !hasPassword(person) && !waiting;
+  return (
+    <ProvedDialog
+      className="person-dialog"
+      title={`Remove ${service} from ${name}?`}
+      action="Remove it"
+      page={page}
+      run={(proof) => removeTie(personNow, proof)}
+      done={isOnlyWayIn ? `${name} has no way in now.` : "Removed."}
+      onDone={() => onDone(isOnlyWayIn)}
+      onCancel={onCancel}
+    >
+      {isOnlyWayIn ? (
+        <p className="settings-notice settings-notice-warn">
+          This is the only way {name} can sign in. Make them a reset link right
+          after, so they can choose a password.
+        </p>
+      ) : null}
+      <p>
+        {waiting
+          ? `${service} is not connected any more, so ${name} can't sign in with it today either. A browser that is still signed in from before is signed out now. If it comes back, ${name} has to connect it again.`
+          : `${name} can no longer sign in with ${service}, and the browsers where they did are signed out now.`}
+      </p>
     </ProvedDialog>
   );
 }

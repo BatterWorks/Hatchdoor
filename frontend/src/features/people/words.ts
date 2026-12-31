@@ -28,12 +28,25 @@ const WAYS: Record<string, string> = {
   authenticator: "an authenticator code",
 };
 
+/** Whether someone who has joined can sign in at all. An authenticator code
+ * alone opens nothing, and neither does a tie that waits. */
+export const hasNoWayIn = ({
+  signs_in_with: ways,
+  tie,
+  invite,
+}: ListedPerson) =>
+  !invite &&
+  ways !== undefined &&
+  !ways.includes("password") &&
+  tie?.waiting !== false;
+
 /** "Signs in with a password and an authenticator code", for an admin who
  * looks at someone who has joined. */
-export function waysIn({
-  signs_in_with: ways = [],
-  tie,
-}: ListedPerson): string | null {
+export function waysIn(person: ListedPerson): string | null {
+  if (hasNoWayIn(person)) {
+    return "Has no way in now";
+  }
+  const { signs_in_with: ways = [], tie } = person;
   const all = ways.map((way) => WAYS[way]);
   if (tie && !tie.waiting) {
     all.push(tie.account ? `${tie.service} (${tie.account})` : tie.service);

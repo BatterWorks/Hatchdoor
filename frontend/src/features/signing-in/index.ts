@@ -9,7 +9,7 @@ export {
   type Refusal,
 } from "./signInApi";
 export { ManualLink, PasswordField } from "./AccessBox";
-export { lastUsed, onDay } from "./deviceWords";
+export { lastUsed, onDay, tieName } from "./deviceWords";
 export { ErrorLine } from "./ErrorLine";
 export { FormButtons } from "./FormButtons";
 export { HttpsNeededPage } from "./HttpsNeededPage";

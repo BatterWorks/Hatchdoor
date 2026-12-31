@@ -49,6 +49,7 @@ pub use people_page::{
     finish_reset_handler, invite_again_handler, join_handler, list_people_handler,
     make_reset_link_handler, prove_for_reset_handler, remove_authenticator_handler,
     remove_person_handler, rename_person_handler, set_admin_handler, sign_out_person_handler,
+    untie_person_handler,
 };
 // No asset re-export: the contained-resource seam the MCP `get_attachment`
 // tool used to consume from here moved to the read core in #188, so no MCP
@@ -63,9 +64,11 @@ pub use security::{
 };
 pub use settings::{get_settings_handler, patch_settings_handler};
 pub use sign_in_service::{
-    CALLBACK_PATH, code_after_service_handler, connect_service_handler, go_straight_handler,
+    CALLBACK_PATH, SIGNED_OUT_PATH, change_service_handler, code_after_service_handler,
+    connect_service_handler, disconnect_service_handler, go_straight_handler,
     leave_to_join_handler, leave_to_prove_handler, leave_to_set_up_handler,
-    leave_to_sign_in_handler, leave_to_tie_handler, return_handler, untie_handler,
+    leave_to_sign_in_handler, leave_to_tie_handler, return_handler, signed_out_handler,
+    untie_handler,
 };
 #[cfg(test)]
 pub(crate) use spa::serve_test_index;

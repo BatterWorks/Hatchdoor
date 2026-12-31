@@ -50,9 +50,16 @@ pub struct Tie {
 pub struct Through {
     /// The address of the service.
     pub service: String,
+    /// The account's permanent identifier there. The person can have removed
+    /// their tie since.
+    #[serde(default)]
+    pub account: String,
     /// The service's code for it, which its sign-out message names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// When the service vouched for it, in seconds by the clock there.
+    #[serde(default)]
+    pub issued_at: u64,
     /// The service vouched for the second step.
     pub strong: bool,
 }
@@ -475,16 +482,25 @@ impl PeopleAccess {
         let cookie = fingerprint::new_code().map_err(Refused::Failed)?;
         let words = account.words.clone();
         let now = self.inner.clock.now();
-        let mut waiting = self.half_way();
-        waiting.retain(|each| each.ends_at > now);
-        waiting.push(HalfWay {
-            fingerprint: fingerprint::of_code(&cookie),
-            ends_at: now + TRIP_LASTS,
-            service: service.address.clone(),
-            account,
-            link,
-        });
-        keep_newest(&mut waiting, WAITING_KEPT);
+        let known_by = fingerprint::of_code(&cookie);
+        {
+            let mut waiting = self.half_way();
+            waiting.retain(|each| each.ends_at > now);
+            waiting.push(HalfWay {
+                fingerprint: known_by.clone(),
+                ends_at: now + TRIP_LASTS,
+                service: service.address.clone(),
+                account: account.clone(),
+                link,
+            });
+            keep_newest(&mut waiting, WAITING_KEPT);
+        }
+        // Looked at once it waits, so that a message now finds it either way.
+        let session = account.session.as_deref();
+        if self.is_signed_out_there(&service.address, &account.id, session, account.issued_at) {
+            (self.half_way()).retain(|each| each.fingerprint != known_by);
+            return Err(Refused::ServiceRefused(service.name.clone()));
+        }
         Ok(Arrived::CodeNeeded(HalfWayIn {
             cookie,
             service: service.name.clone(),
@@ -594,7 +610,9 @@ impl PeopleAccess {
         let connected = self.connected_service()?;
         Ok(Through {
             service: service.to_string(),
+            account: account.id.clone(),
             session: account.session.clone(),
+            issued_at: account.issued_at,
             strong: connected.address == service && connected.is_strong(&account.words),
         })
     }
@@ -745,6 +763,46 @@ impl PeopleAccess {
         .await?
     }
 
+    /// Take the tie of somebody else off file, also when it is their only way in,
+    /// and end the sign-ins made through it. `proof` is as in [`Self::prove`].
+    pub async fn untie_person(
+        &self,
+        by: impl Into<Doer>,
+        id: String,
+        proof: Option<String>,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let by = by.into();
+        self.require_admin_over(&by, &id)?;
+        self.prove_by(&by, proof, caller.address).await?;
+        self.as_admin(by, &caller, move |records, act| {
+            records.proved_by(act.by, act.now)?;
+            records.spares_admins(act.by, &id)?;
+            let person = records.person(&id).ok_or(Refused::NoSuchPerson)?;
+            let listed = records.listed_tie_of(person);
+            let service = person.tie().map(|tie| tie.service.clone());
+            let Some(name) = listed.map(|tie| tie.service) else {
+                return Ok(((), Vec::new()));
+            };
+            let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
+            person.ways_in.retain(|way| !matches!(way, WayIn::Tie(_)));
+            let admin = act.by.person().sign_in_name.clone();
+            // As for an authenticator app.
+            let nowhere = CameFrom::default();
+            person.tell(NoticeOf::TieRemoved, Some(admin), "", &nowhere, act.now)?;
+            if let Some(notice) = person.notices.last_mut() {
+                notice.service = Some(name.clone());
+            }
+            let mut entry = act.entry(Action::TieRemoved, person);
+            entry.service = Some(name);
+            entry.signed_out = records.sign_out(&id, |each| {
+                (each.through.as_ref()).is_some_and(|it| Some(&it.service) == service.as_ref())
+            });
+            Ok(((), vec![entry]))
+        })
+        .await
+    }
+
     fn tied_to(&self, service: &str, account: &str) -> Option<Person> {
         let on_file = self.on_file();
         on_file
@@ -754,7 +812,14 @@ impl PeopleAccess {
             .cloned()
     }
 
-    fn connected_service(&self) -> Result<SignInService, Refused> {
+    /// The browsers of the sign-ins that `ends` picks, by the address of the
+    /// service and the account, start over instead of giving a code.
+    pub(super) fn end_half_way(&self, ends: impl Fn(&str, &Account) -> bool) {
+        self.half_way()
+            .retain(|each| !ends(&each.service, &each.account));
+    }
+
+    pub(super) fn connected_service(&self) -> Result<SignInService, Refused> {
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         records.service.clone().ok_or(Refused::NoService)
@@ -812,7 +877,7 @@ fn asking_for(another: bool) -> Asking {
 }
 
 /// The refusal for a service that failed. The log has the reason.
-fn faulty(service: &SignInService, fault: Fault) -> Refused {
+pub(super) fn faulty(service: &SignInService, fault: Fault) -> Refused {
     let name = service.name.clone();
     match fault {
         Fault::NoAnswer(reason) => {

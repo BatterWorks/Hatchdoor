@@ -36,7 +36,7 @@ The link was used already, is more than 7 days old, or an admin made a newer one
 
 Open the person's page and use the switch next to **Admin**. An admin can add, rename and remove people, make other people admins, and take the role from anyone, you included. They also change this server's settings, connect folders, share or disconnect every Vault, bring removed ones back, delete their files and give a Vault to somebody else. Being an admin does not let them read a Vault, but [[How to share a Vault#Vaults an admin cannot read|they can give themselves access]], and the owner sees that. All admins are equal, and the first one has nothing extra. Hatchdoor asks for the code from your phone first, and then not again for 15 minutes.
 
-You can give up the role yourself the same way. You keep your own Vaults and everything shared with you. The only admin cannot, and cannot be removed either, because then nobody could manage the server. Make someone else an admin first.
+You can give up the role yourself the same way. You keep your own Vaults and everything shared with you. The only admin who can sign in cannot, and cannot be removed either, because then nobody could manage the server. Make someone else an admin first.
 
 Someone who has not joined yet cannot be an admin. Somebody who [[#Let people do without a code|signs in without a code]] is signed out when you make them one, and adds a code when they sign in again.
 
@@ -78,6 +78,8 @@ A guessed or reused password is then enough to get in as that person, so leave i
 ## Let people sign in with an account they already have
 
 If you run a sign-in service such as Pocket ID or Authelia, people can use their account there in place of the password: [[How to connect a sign-in service]]. You still add each of them here first, and each connects their own account. A person's page then says so, as in *Signs in with a password, an authenticator code and Pocket ID (nora)*.
+
+**Remove** next to that account, on the person's page, takes it off and signs out the browsers where they came in with it: [[How to connect a sign-in service#Take somebody's account off]].
 
 ## Look after agent keys
 

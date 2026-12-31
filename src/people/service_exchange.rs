@@ -146,6 +146,8 @@ pub struct Account {
     pub words: Vec<String>,
     /// The service's code for this sign-in, which its sign-out message names.
     pub session: Option<String>,
+    /// When the service made its statement, in seconds by its own clock, or 0.
+    pub issued_at: u64,
     /// When the person last gave their passkey or password there, as far as the
     /// service says.
     signed_in_at: Option<SystemTime>,
@@ -158,6 +160,34 @@ impl Account {
     pub fn is_signed_in_since(&self, left_at: SystemTime, now: SystemTime) -> bool {
         self.signed_in_at
             .is_some_and(|at| at + CLOCKS_APART >= left_at && at <= now + CLOCKS_APART)
+    }
+}
+
+/// Whom a sign-out message of the service is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignOutThere {
+    /// Of the message.
+    pub id: String,
+    /// When the message runs out.
+    pub ends_at: SystemTime,
+    /// When the service made it, as in [`Account::issued_at`].
+    issued_at: u64,
+    account: Option<String>,
+    session: Option<String>,
+}
+
+impl SignOutThere {
+    /// Whether it is about the sign-in as `account` that the service knows as
+    /// `session` and vouched for at `issued_at`. One that names no sign-in is
+    /// about all that the account had until then. One that names a sign-in is
+    /// about no sign-in without a code: Pocket ID gives none to somebody who
+    /// does not stay signed in there, and signing out somewhere else is not
+    /// about them.
+    pub fn names(&self, account: &str, session: Option<&str>, issued_at: u64) -> bool {
+        match &self.session {
+            Some(ended) => session == Some(ended),
+            None => self.account.as_deref() == Some(account) && issued_at <= self.issued_at,
+        }
     }
 }
 
@@ -282,7 +312,7 @@ impl Provider {
                     fault => fault,
                 }
             })?;
-        let keys: Keys = read_json(&self.jwks_uri, agent().get(&self.jwks_uri).call())?;
+        let keys = self.keys()?;
         let claims: Claims = signed_by(&keys, &tokens.id_token).map_err(Fault::Untrusted)?;
         claims
             .hold(&self.issuer, &service.client_id, &trip.part("nonce"), now)
@@ -299,7 +329,27 @@ impl Provider {
             id: claims.sub,
             label: name.and_then(clean),
             session: claims.sid,
+            issued_at: claims.iat as u64,
         })
+    }
+
+    /// The keys the service signs with.
+    pub fn keys(&self) -> Result<Keys, Fault> {
+        read_json(&self.jwks_uri, agent().get(&self.jwks_uri).call())
+    }
+
+    /// Whom the sign-out message `text` is about, once it holds: signed with one
+    /// of `keys`, by this service, for this Hatchdoor and still good
+    /// (OpenID Connect Back-Channel Logout, 2.6). The error says what is wrong.
+    pub fn sign_out_in(
+        &self,
+        text: &str,
+        keys: &Keys,
+        client_id: &str,
+        now: SystemTime,
+    ) -> Result<SignOutThere, String> {
+        let claims: SignOutClaims = signed_by(keys, text)?;
+        claims.hold(&self.issuer, client_id, now)
     }
 
     /// Only a label, so a failure costs nothing but that.
@@ -423,6 +473,8 @@ struct Claims {
     iss: String,
     sub: String,
     aud: OneOrMore,
+    #[serde(default)]
+    iat: f64,
     exp: f64,
     #[serde(default)]
     azp: Option<String>,
@@ -463,9 +515,6 @@ impl Claims {
         nonce: &str,
         now: SystemTime,
     ) -> Result<(), String> {
-        let now = now
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default();
         let wrong = if self.iss != issuer {
             "it is from another service"
         } else if !self.aud.has(client_id) || self.azp.as_ref().is_some_and(|azp| azp != client_id)
@@ -473,8 +522,8 @@ impl Claims {
             "it is for another app"
         } else if self.nonce.as_deref() != Some(nonce) {
             "it is about another sign-in"
-        } else if now.as_secs_f64() >= self.exp + CLOCKS_APART.as_secs_f64() {
-            "it has run out; are the clocks of both servers right?"
+        } else if good_until(self.exp).is_none_or(|end| now >= end) {
+            RUN_OUT
         } else if self.sub.is_empty() || self.sub.len() > ACCOUNT_MAX_BYTES {
             "it names no account"
         } else {
@@ -484,9 +533,69 @@ impl Claims {
     }
 }
 
+const RUN_OUT: &str = "it has run out; are the clocks of both servers right?";
+
+/// The end of a token whose `exp` is this.
+fn good_until(exp: f64) -> Option<SystemTime> {
+    let since = Duration::try_from_secs_f64(exp).ok()?;
+    SystemTime::UNIX_EPOCH
+        .checked_add(since)?
+        .checked_add(CLOCKS_APART)
+}
+
+/// What a token has under `events` when it is a sign-out message.
+const SIGN_OUT_EVENT: &str = "http://schemas.openid.net/event/backchannel-logout";
+
+/// What a sign-out message says (OpenID Connect Back-Channel Logout, 2.4).
+#[derive(Deserialize)]
+struct SignOutClaims {
+    iss: String,
+    aud: OneOrMore,
+    iat: f64,
+    exp: f64,
+    jti: String,
+    #[serde(default)]
+    events: serde_json::Value,
+    #[serde(default)]
+    sub: Option<String>,
+    #[serde(default)]
+    sid: Option<String>,
+    /// Only the statement at the end of a sign-in has one.
+    #[serde(default)]
+    nonce: Option<serde_json::Value>,
+}
+
+impl SignOutClaims {
+    fn hold(self, issuer: &str, client_id: &str, now: SystemTime) -> Result<SignOutThere, String> {
+        let named = |name: Option<String>| name.filter(|name| !name.is_empty());
+        let (account, session) = (named(self.sub), named(self.sid));
+        let ends_at = good_until(self.exp).filter(|end| now < *end);
+        let wrong = if self.iss != issuer {
+            "it is from another service"
+        } else if !self.aud.has(client_id) {
+            "it is for another app"
+        } else if !self.events[SIGN_OUT_EVENT].is_object() || self.nonce.is_some() {
+            "it is no sign-out message"
+        } else if account.is_none() && session.is_none() {
+            "it names nobody"
+        } else if let Some(ends_at) = ends_at {
+            return Ok(SignOutThere {
+                id: self.jti,
+                ends_at,
+                issued_at: self.iat as u64,
+                account,
+                session,
+            });
+        } else {
+            RUN_OUT
+        };
+        Err(wrong.to_string())
+    }
+}
+
 /// The public keys of the service (RFC 7517).
 #[derive(Deserialize)]
-struct Keys {
+pub struct Keys {
     keys: Vec<serde_json::Value>,
 }
 
@@ -685,6 +794,84 @@ mod tests {
         let mut endless = claims();
         endless.as_object_mut().expect("claims").remove("exp");
         assert!(read(&token(&endless, true)).is_err());
+    }
+
+    #[test]
+    fn a_sign_out_message_holds_only_from_this_service_for_this_app_and_in_time() {
+        let event = "http://schemas.openid.net/event/backchannel-logout";
+        let message = json!({
+            "iss": "https://id.example.org", "aud": ["hatchdoor"], "jti": "one",
+            "iat": NOW.as_secs(), "exp": NOW.as_secs() + 120,
+            "sub": "account-1", "sid": "phone", "events": {event: {}},
+        });
+        let with = |key: &str, value: Value| {
+            let mut message = message.clone();
+            message[key] = value;
+            message
+        };
+        let without = |key: &str| {
+            let mut message = message.clone();
+            message.as_object_mut().expect("claims").remove(key);
+            message
+        };
+        let read = |claims: &Value| {
+            let claims: SignOutClaims = signed_by(&keys(published_keys()), &token(claims, true))?;
+            let now = SystemTime::UNIX_EPOCH + NOW;
+            claims.hold("https://id.example.org", "hatchdoor", now)
+        };
+        let there = read(&message).expect("it holds");
+        let at = NOW.as_secs();
+        assert!(there.names("account-1", Some("phone"), at));
+        for other in [Some("tablet"), None] {
+            assert!(!there.names("account-1", other, at));
+        }
+        // The statement of a sign-in that is over there can be the later one.
+        assert!(there.names("account-1", Some("phone"), at + 1));
+        for person_alone in [without("sid"), with("sid", json!(""))] {
+            let there = read(&person_alone).expect("it holds");
+            for session in [Some("tablet"), None] {
+                assert!(there.names("account-1", session, at));
+                // Made after the message.
+                assert!(!there.names("account-1", session, at + 1));
+            }
+            assert!(!there.names("account-2", Some("phone"), at));
+        }
+        let mut more = message.clone();
+        more["events"]["http://example.org/revoke"] = json!(true);
+        for fine in [without("sub"), more, with("exp", json!(NOW.as_secs() - 30))] {
+            assert!(read(&fine).is_ok(), "{fine}");
+        }
+        let nobody = json!({
+            "iss": "https://id.example.org", "aud": "hatchdoor", "jti": "one",
+            "iat": NOW.as_secs(), "exp": NOW.as_secs() + 120, "events": {event: {}},
+        });
+
+        for (changed, told) in [
+            (
+                with("iss", json!("https://id.example.com")),
+                "another service",
+            ),
+            (with("aud", json!("other")), "another app"),
+            (without("events"), "no sign-out"),
+            (with("events", json!([event])), "no sign-out"),
+            (with("events", json!({event: true})), "no sign-out"),
+            (
+                with("events", json!({"http://example.org/other": {}})),
+                "no sign-out",
+            ),
+            (with("nonce", json!("this trip")), "no sign-out"),
+            (nobody, "names nobody"),
+            (with("exp", json!(NOW.as_secs() - 3600)), "run out"),
+            (with("exp", json!(-1)), "run out"),
+            (without("exp"), "missing"),
+            (without("iat"), "missing"),
+            (without("jti"), "missing"),
+        ] {
+            let wrong = read(&changed).expect_err(told);
+            assert!(wrong.contains(told), "{wrong}");
+        }
+        // The statement at the end of a sign-in is none.
+        assert!(read(&claims()).is_err());
     }
 
     #[test]

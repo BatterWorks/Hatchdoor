@@ -129,6 +129,34 @@ impl Field {
     }
 }
 
+impl From<(Field, &'static str)> for Refused {
+    fn from((field, message): (Field, &'static str)) -> Self {
+        Self::Unusable {
+            field: field.on_the_form(),
+            message,
+        }
+    }
+}
+
+/// `typed` the way addresses of services are compared and kept.
+fn plain_address(typed: &str) -> &str {
+    typed.trim().trim_end_matches('/')
+}
+
+/// What an admin says of the service they change or disconnect.
+pub struct OldService {
+    /// Its address, as they saw it. Another admin can have moved it since.
+    pub address: Option<String>,
+    /// Whether the sign-ins made through it end when it goes.
+    pub sign_out: bool,
+}
+
+/// Whether a sign-in was made through another service than the one at `here`.
+fn came_through_another(sign_in: &SignIn, here: Option<&str>) -> bool {
+    let through = sign_in.through.as_ref();
+    through.is_some_and(|through| Some(&*through.service) != here)
+}
+
 /// The service as an admin reads it, without its secret.
 #[derive(Debug, Serialize)]
 pub struct ServiceReport {
@@ -140,6 +168,8 @@ pub struct ServiceReport {
     pub set_on_server: bool,
     /// How many people connected their account.
     pub people: usize,
+    /// Who can sign in through it and has no password.
+    pub only_way_in: Vec<String>,
 }
 
 /// What the service was at the last start or change, to notice another one. The
@@ -221,7 +251,7 @@ impl SignInService {
     /// Check what was filled in. The error is the field and what is wrong with
     /// it.
     fn accept(given: NewService) -> Result<Self, (Field, &'static str)> {
-        let address = given.address.trim().trim_end_matches('/');
+        let address = plain_address(&given.address);
         if address.is_empty() {
             return Err((Field::Address, "Type the address of the service."));
         }
@@ -281,10 +311,31 @@ impl SignInService {
         })
     }
 
+    /// What the service at this address publishes, before it becomes the one
+    /// people sign in through. Waits for the network.
+    fn found(&self) -> Result<Provider, Refused> {
+        Provider::discover(&self.address).map_err(|fault| {
+            let address = self.address.clone();
+            let (reason, refused) = match fault {
+                Fault::AnswersAs(other) => return Refused::ServiceIsElsewhere(other),
+                Fault::NoAnswer(reason) => (reason, Refused::NothingThere(address)),
+                Fault::NoService(reason) | Fault::Untrusted(reason) | Fault::DeadCode(reason) => {
+                    (reason, Refused::NoServiceThere(address))
+                }
+            };
+            tracing::warn!("No sign-in service was connected: {reason}");
+            refused
+        })
+    }
+
     /// Whether one of `words` says that the person used a passkey, or a
     /// password and a second step. One nobody listed says nothing (ASVS 6.8.4).
     pub(super) fn is_strong(&self, words: &[String]) -> bool {
         words.iter().any(|word| self.strong_words.contains(word))
+    }
+
+    fn is_only_way_in_of(&self, person: &Person) -> bool {
+        person.tie_with(Some(self)).is_some() && person.password_fingerprint().is_none()
     }
 
     fn as_last_run(&self) -> Result<LastRun, String> {
@@ -377,27 +428,12 @@ impl PeopleAccess {
             records.admin_behind(&by, self.inner.clock.now())?;
             records.takes_a_service()?;
         }
-        let service =
-            SignInService::accept(given).map_err(|(field, message)| Refused::Unusable {
-                field: field.on_the_form(),
-                message,
-            })?;
+        let service = SignInService::accept(given).map_err(Refused::from)?;
         // Before this server asks any address anything.
         self.prove(actor, proof, caller.address).await?;
         let from = caller.came_from();
         self.off_the_async_threads(move |people| {
-            let provider = Provider::discover(&service.address).map_err(|fault| {
-                let address = service.address.clone();
-                let (reason, refused) = match fault {
-                    Fault::AnswersAs(other) => return Refused::ServiceIsElsewhere(other),
-                    Fault::NoAnswer(reason) => (reason, Refused::NothingThere(address)),
-                    Fault::NoService(reason)
-                    | Fault::Untrusted(reason)
-                    | Fault::DeadCode(reason) => (reason, Refused::NoServiceThere(address)),
-                };
-                tracing::warn!("No sign-in service was connected: {reason}");
-                refused
-            })?;
+            let provider = service.found()?;
             people.change(Unsaved::Undone, |records| {
                 let now = people.inner.clock.now();
                 records.admin_behind(&by, now)?;
@@ -415,6 +451,163 @@ impl PeopleAccess {
             Ok(())
         })
         .await?
+    }
+
+    /// Change the service to what `given` says, with the secret it has when that
+    /// is empty and the address stays. Another address is another service: its
+    /// ties wait, and the sign-ins made through the one before end when `old`
+    /// says so, but for the one the admin works in. An admin does it in the web app
+    /// and no agent does. `proof` is as in [`Self::prove`].
+    pub async fn change_service(
+        &self,
+        actor: &Actor,
+        mut given: NewService,
+        old: OldService,
+        proof: Option<String>,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let before = self.service_to_change(actor, &old, Some(&given.address))?;
+        let stays = plain_address(&given.address) == before.address;
+        if stays && given.client_secret.trim().is_empty() {
+            given.client_secret = before.client_secret.as_str().to_string();
+        }
+        let service = SignInService::accept(given).map_err(Refused::from)?;
+        if !stays {
+            self.can_let_go_of(actor)?;
+        }
+        self.prove(actor, proof, caller.address).await?;
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| {
+            let provider = if stays { None } else { Some(service.found()?) };
+            let address = service.address.clone();
+            people.replace_service(&actor, &before, Some(service), old.sign_out, &caller)?;
+            if let Some(provider) = provider {
+                people.keep_provider(&address, provider);
+            }
+            Ok(())
+        })
+        .await?
+    }
+
+    /// Go without a service. Its ties wait in case it comes back. `old` and the
+    /// rest are as in [`Self::change_service`].
+    pub async fn disconnect_service(
+        &self,
+        actor: &Actor,
+        old: OldService,
+        proof: Option<String>,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let before = self.service_to_change(actor, &old, None)?;
+        self.can_let_go_of(actor)?;
+        self.prove(actor, proof, caller.address).await?;
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| {
+            people.replace_service(&actor, &before, None, old.sign_out, &caller)
+        })
+        .await?
+    }
+
+    /// The service of now, before anything is asked of an admin who may not
+    /// change it, or who saw another one. One that is at the `next` address
+    /// already is fine: the answer of a first try can get lost. The change
+    /// itself asks again.
+    fn service_to_change(
+        &self,
+        actor: &Actor,
+        old: &OldService,
+        next: Option<&str>,
+    ) -> Result<SignInService, Refused> {
+        let mut on_file = self.on_file();
+        let records = on_file.records.as_mut().ok_or(Refused::Damaged)?;
+        records.admin_behind(&actor.into(), self.inner.clock.now())?;
+        let service = records.has_a_service_to_change()?.clone();
+        let is_there = |address: &str| plain_address(address) == service.address;
+        let seen = old.address.as_deref();
+        if seen.is_none_or(is_there) || next.is_some_and(is_there) {
+            Ok(service)
+        } else {
+            Err(Refused::ServiceChangedMeanwhile)
+        }
+    }
+
+    /// The same for one who would lose their own last way in.
+    fn can_let_go_of(&self, actor: &Actor) -> Result<(), Refused> {
+        let on_file = self.on_file();
+        let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+        records.lets_go_of_the_service(actor)
+    }
+
+    /// Put `new` in the place of the service, which was `seen` when the admin
+    /// asked, with what that does to the sign-ins.
+    fn replace_service(
+        &self,
+        actor: &Actor,
+        seen: &SignInService,
+        new: Option<SignInService>,
+        sign_out: bool,
+        caller: &Caller,
+    ) -> Result<(), Refused> {
+        let by = Doer::from(actor);
+        self.change(Unsaved::Undone, |records| {
+            let now = self.inner.clock.now();
+            let from = caller.came_from();
+            let act = Act {
+                by: &by,
+                from: &from,
+                now,
+            };
+            records.admin_behind(&by, now)?;
+            records.proved_by(&by, now)?;
+            let before = records.has_a_service_to_change()?.clone();
+            if before != *seen {
+                return Err(Refused::ServiceChangedMeanwhile);
+            }
+            let address = new.as_ref().map(|new| new.address.clone());
+            let moves = address.as_ref() != Some(&before.address);
+            // Whether people go straight there is asked for each service.
+            let new = new.map(|new| SignInService {
+                direct: before.direct && !moves,
+                ..new
+            });
+            if new.as_ref() == Some(&before) {
+                return Ok(Vec::new());
+            }
+            let (action, name) = match &new {
+                Some(new) => (Action::ServiceChanged, new.name.clone()),
+                None => (Action::ServiceDisconnected, before.name),
+            };
+            if moves {
+                records.lets_go_of_the_service(actor)?;
+            }
+            records.service = new;
+            let mut entries = vec![Entry {
+                service: Some(name),
+                ..act.own_entry(action)
+            }];
+            if moves && sign_out {
+                let ended = records.end_those(|each| {
+                    each.fingerprint != actor.sign_in()
+                        && came_through_another(each, address.as_deref())
+                });
+                entries.extend(ended.into_iter().map(|(person, signed_out)| {
+                    let own = person.person_id == actor.person().id;
+                    let entry = act.own_entry(if own {
+                        Action::SignInsEnded
+                    } else {
+                        Action::PersonSignedOut
+                    });
+                    Entry {
+                        person: (!own).then_some(person),
+                        signed_out,
+                        ..entry
+                    }
+                }));
+            }
+            Ok(entries)
+        })?;
+        self.remember_service();
+        Ok(())
     }
 
     /// Go by the service in the environment, or else by the one on file, and do
@@ -500,6 +693,18 @@ impl Records {
         }
     }
 
+    /// Nobody takes their own last way in away (ADR-58 decision 14), also not
+    /// with the service it goes through.
+    fn lets_go_of_the_service(&self, actor: &Actor) -> Result<(), Refused> {
+        let person = self.person(&actor.person().id);
+        match (&self.service, person) {
+            (Some(service), Some(person)) if service.is_only_way_in_of(person) => {
+                Err(Refused::ServiceIsOnlyWayIn(service.name.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// The entries of a start that found [`Records::service`] changed since
     /// `last`. Another address is another service: the sign-ins made through the
     /// one before end, and its ties wait.
@@ -524,7 +729,8 @@ impl Records {
             ..entry(action)
         }];
         let here = self.service.as_ref().map(|service| service.address.clone());
-        for (person, signed_out) in self.end_those_through_others(here.as_deref()) {
+        let ended = self.end_those(|each| came_through_another(each, here.as_deref()));
+        for (person, signed_out) in ended {
             entries.push(Entry {
                 person: Some(person),
                 signed_out,
@@ -534,18 +740,14 @@ impl Records {
         entries
     }
 
-    /// End the sign-ins made through any service but the one at `address`, and
-    /// say whose they were.
-    fn end_those_through_others(
+    /// End the sign-ins `ends` picks, and say whose they were.
+    pub(super) fn end_those(
         &mut self,
-        address: Option<&str>,
+        ends: impl Fn(&SignIn) -> bool,
     ) -> Vec<(EntryPerson, Vec<SignedOut>)> {
         let everyone: Vec<PersonRef> = self.people.iter().map(person_ref).collect();
         let ended = everyone.into_iter().map(|person| {
-            let devices = self.sign_out(&person.id, |each| {
-                let through = each.through.as_ref();
-                through.is_some_and(|through| Some(&*through.service) != address)
-            });
+            let devices = self.sign_out(&person.id, &ends);
             ((&person).into(), devices)
         });
         ended.filter(|(_, devices)| !devices.is_empty()).collect()
@@ -555,6 +757,7 @@ impl Records {
     pub(super) fn service_report(&self) -> Option<ServiceReport> {
         let service = self.service.as_ref()?;
         let tied = |person: &&Person| person.is_here() && person.tie_with(Some(service)).is_some();
+        let locked_out = |person: &&Person| person.is_here() && service.is_only_way_in_of(person);
         Some(ServiceReport {
             name: service.name.clone(),
             address: service.address.clone(),
@@ -563,6 +766,10 @@ impl Records {
             direct: service.direct,
             set_on_server: service.set_on_server,
             people: self.people.iter().filter(tied).count(),
+            only_way_in: (self.people.iter())
+                .filter(locked_out)
+                .map(|person| person.sign_in_name.clone())
+                .collect(),
         })
     }
 }

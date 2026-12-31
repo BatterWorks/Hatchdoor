@@ -21,7 +21,11 @@ const MINUTE: Duration = Duration::from_secs(60);
 const LONG_PASSWORD: &str = "four green herons by the water";
 
 /// `Lotte`, who joined through the service and has nothing else.
-async fn lottes(instance: &TestInstance, admin: &mut Browser, service: &StandIn) -> Browser {
+pub(super) async fn lottes(
+    instance: &TestInstance,
+    admin: &mut Browser,
+    service: &StandIn,
+) -> Browser {
     let (_, code) = invite(admin, "Lotte").await;
     let mut phone = Browser::at(instance, "192.168.1.30", CHROME);
     let link = ("/api/v1/invite/leave", json!({ "code": code }));
