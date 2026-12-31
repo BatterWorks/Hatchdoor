@@ -37,12 +37,10 @@ Hatchdoor reads these once, when it starts. The Compose file already sets most o
 
 ## Web access (environment-only)
 
-The browser needs no setting here: people sign in with a name, a password and a code from their phone, which no variable holds (see [[The security model#Signing in]]). `HATCHDOOR_WEB_BEARER_TOKEN`, the shared web token of Hatchdoor 2.x, does nothing any more.
+The browser needs no setting here: people sign in with a name, a password and a code from their phone, which no variable holds (see [[The security model#Signing in]]). What protects the sign-in is under [[#Live settings|Live settings]] below. `HATCHDOOR_WEB_BEARER_TOKEN`, the shared web token of Hatchdoor 2.x, does nothing any more.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `HATCHDOOR_TRUSTED_PROXY` | unset | The reverse proxy or tunnel in front of Hatchdoor, as one IP address such as `172.18.0.5` or one range such as `172.18.0.0/16`. Only from there does Hatchdoor believe `X-Forwarded-For` and `X-Forwarded-Proto`, which say who the visitor is and whether they used HTTPS. It has to be the address that Hatchdoor sees the proxy at. A host name does not work, and a value that is no address or range stops the start. See [[The security model#Where a visitor comes from]]. |
-| `HATCHDOOR_HTTPS_ONLY` | `false` | "HTTPS only". On, Hatchdoor refuses plain HTTP from everywhere, home included, for browsers and agents. Only a connection to `localhost` that starts where Hatchdoor itself runs still gets in. Set `HATCHDOOR_TRUSTED_PROXY` with it, or nobody else gets in. Off, plain HTTP works from home addresses only, and in a demo from everywhere. See [[The security model#HTTPS]]. |
 | `HATCHDOOR_DEMO_MODE` | `false` | Turns the instance into a public, read-only demo: Settings and model setup are removed, Vault reads become public, and writes are refused. A link to a demo page shared in a chat app shows a preview with the page's title and a short description; set `HATCHDOOR_PUBLIC_URL` for the preview to include a picture. Hatchdoor refuses to start with this and `HATCHDOOR_MCP_ENABLED=true` both set. |
 | `HATCHDOOR_DEMO_UMAMI_SCRIPT` | unset | A demo only: the address of the Umami script that counts the demo's visits, such as `https://umami.example.com/script.js`. Needs `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` too. Every page of the demo then loads it, returning visitors included. An `http://` or `https://` address with a host name or IPv4 address and no query; anything else counts nothing and logs one warning at startup. Ignored outside demo mode, so a regular install never loads an outside script. No cookie, no consent prompt. |
 | `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` | unset | A demo only: the website ID Umami gave the site, a UUID. Needs `HATCHDOOR_DEMO_UMAMI_SCRIPT` too; one without the other counts nothing and logs one warning at startup. Ignored outside demo mode. |
@@ -82,6 +80,17 @@ Make sure the container user can read the file. Recreate the container to apply 
 ## Live settings
 
 These live in `settings.json`. Leave them out of `.env` to manage them from **Settings** with no restart. A non-empty `.env` value pins that one setting until you remove it from `.env` and restart. Each entry's **Class** says what a change costs: `instant` applies immediately, `reindex` rebuilds each Vault's search index in the background. A `reindex` save asks you to confirm first, then queues one rebuild per Vault that's turned on: each Vault's `search` status reads `stale` while its own rebuild runs, and searching or browsing it keeps working the whole time, answering from the previous index until the new one is ready. Vaults you've turned off aren't touched.
+
+**Security**
+
+| Key | Default | Class | Purpose |
+| --- | --- | --- | --- |
+| `HATCHDOOR_SECOND_STEP` | `everyone` | instant | Who needs a code from their phone, shown in Settings as **Everyone needs a code from their phone**. `everyone`, or `admins`, where the others choose for themselves and need a password of at least 15 characters without a code. Changing it asks an admin for the code from their phone. See [[The security model#The code from your phone]]. |
+| `HATCHDOOR_SIGN_IN_DAYS` | `30` | instant | How many days a sign-in lasts at most, a whole number from 1 to 30, shown in Settings as **How long a sign-in lasts**. Fewer signs out at once every device that signed in longer ago. |
+| `HATCHDOOR_TRUSTED_PROXY` | unset | instant | The reverse proxy or tunnel in front of Hatchdoor, as one IP address such as `172.18.0.5` or one range such as `172.18.0.0/16`, shown in Settings as **Trusted proxy**. Only from there does Hatchdoor believe `X-Forwarded-For` and `X-Forwarded-Proto`, which say who the visitor is and whether they used HTTPS. It has to be the address that Hatchdoor sees the proxy at, and a host name does not work. Changing it asks an admin for the code from their phone. See [[The security model#Where a visitor comes from]]. |
+| `HATCHDOOR_HTTPS_ONLY` | `false` | instant | **HTTPS only**. On, Hatchdoor refuses plain HTTP from everywhere, home included, for browsers and agents. Only a connection to `localhost` that starts where Hatchdoor itself runs still gets in. Name the trusted proxy too, or nobody else gets in. Off, plain HTTP works from home addresses only, and in a demo from everywhere. Changing it asks an admin for the code from their phone, and Settings turns it on only over HTTPS. See [[The security model#HTTPS]]. |
+
+A value in `.env` that one of these four cannot take stops the start, and the log names the setting. No agent can change them.
 
 **Note handling**
 

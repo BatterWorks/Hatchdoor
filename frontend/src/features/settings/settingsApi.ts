@@ -2,7 +2,7 @@
 // (#419) so both send exactly the same thing.
 
 import { apiFetch } from "../../api/api";
-import { NOT_REACHED, type Refusal } from "../signing-in";
+import { NOT_REACHED, retryAfter, type Refusal } from "../signing-in";
 
 /** Sent on `window` after a save the server accepted, so what reads a
  * setting outside Settings, such as the sidebar's lists (#684), reads it
@@ -10,8 +10,8 @@ import { NOT_REACHED, type Refusal } from "../signing-in";
 export const SETTINGS_SAVED_EVENT = "hatchdoor:settings-saved";
 
 /** `PATCH /api/settings` with the changed keys and any accepted consequence.
- * `proof`: the code from the admin's phone, which either agent switch asks for
- * once in 15 minutes. */
+ * `proof`: the code from the admin's phone, which some settings ask for once in
+ * 15 minutes. */
 export async function patchSettings(
   updates: Record<string, string>,
   confirm: string[] = [],
@@ -28,15 +28,14 @@ export async function patchSettings(
   return response;
 }
 
-/** Turn whether agents connect, or whether they change notes, on or off for
- * every key. Gives the settings as they are then, or why they are not. */
-export async function switchAgents<Saved>(
-  key: "HATCHDOOR_MCP_ENABLED" | "HATCHDOOR_MCP_WRITE_ENABLED",
-  on: boolean,
+/** Save settings that can ask an admin for proof. Gives the settings as they
+ * are then, or why they are not. */
+export async function saveProved<Saved>(
+  updates: Record<string, string>,
   proof?: string,
 ): Promise<{ saved: Saved } | { refused: Refusal }> {
   try {
-    const response = await patchSettings({ [key]: String(on) }, [], proof);
+    const response = await patchSettings(updates, [], proof);
     if (response.ok) {
       return { saved: (await response.json()) as Saved };
     }
@@ -52,9 +51,18 @@ export async function switchAgents<Saved>(
           fields?.map((field) => field.message).join(" ") ||
           error ||
           NOT_REACHED.message,
+        retryAfter: retryAfter(response),
       },
     };
   } catch {
     return { refused: NOT_REACHED };
   }
 }
+
+/** Turn whether agents connect, or whether they change notes, on or off for
+ * every key. */
+export const switchAgents = <Saved>(
+  key: "HATCHDOOR_MCP_ENABLED" | "HATCHDOOR_MCP_WRITE_ENABLED",
+  on: boolean,
+  proof?: string,
+) => saveProved<Saved>({ [key]: String(on) }, proof);

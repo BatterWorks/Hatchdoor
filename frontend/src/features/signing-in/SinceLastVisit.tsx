@@ -232,6 +232,8 @@ const WHAT_HAPPENED = {
     "Your password was changed with a reset link made on the server",
   authenticator_added: "An authenticator app was added for your codes",
   authenticator_replaced: "Your codes were moved to another phone",
+  code_given_up:
+    "Your code from your phone was switched off and your password was changed",
 };
 
 const DONE_TO_KEY = {

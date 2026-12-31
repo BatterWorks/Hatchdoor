@@ -20,20 +20,21 @@ export function AddAuthenticator({
   digits,
   onDigits,
   digitsRef,
-  replacing = false,
+  look = "access",
+  isAnother = false,
   error = null,
 }: {
   authenticator: NewAuthenticator;
   digits: string;
   onDigits: (digits: string) => void;
   digitsRef: Ref<HTMLInputElement>;
-  /** On the Settings page that moves the codes to another phone, where the
-   * page itself says what this is for. */
-  replacing?: boolean;
+  /** On a Settings page, which says itself what this is for. */
+  look?: keyof typeof LOOKS;
+  /** Whether it takes the place of the app on another phone. */
+  isAnother?: boolean;
   /** What is wrong with the digits, said under them. */
   error?: string | null;
 }) {
-  const look = replacing ? "settings" : "access";
   const { hint, link, button, copy } = LOOKS[look];
   const onPhone = useIsMobile(640);
   // The key on a computer, the code to scan on a phone.
@@ -45,7 +46,7 @@ export function AddAuthenticator({
   );
   return (
     <>
-      {replacing ? null : (
+      {look === "settings" ? null : (
         <p className="access-text">
           Besides your password, Hatchdoor asks for six digits that only your
           phone shows. You set this up once.
@@ -54,7 +55,7 @@ export function AddAuthenticator({
       <ol className="access-todo">
         <li>
           <b>
-            Open an authenticator app on {replacing ? "the new" : "your"} phone.
+            Open an authenticator app on {isAnother ? "the new" : "your"} phone.
           </b>
           <p className={hint}>
             Any of them works, such as Aegis, 2FAS or Google Authenticator. On
@@ -98,8 +99,8 @@ export function AddAuthenticator({
             onChange={onDigits}
             inputRef={digitsRef}
             error={error}
-            label={replacing ? "Six digits from the new phone" : undefined}
-            labelHidden={replacing}
+            label={isAnother ? "Six digits from the new phone" : undefined}
+            labelHidden={look === "settings"}
             look={look}
             // On a phone the keyboard would cover what to do first.
             autoFocus={!onPhone}

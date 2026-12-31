@@ -25,7 +25,12 @@ import {
   type OwnPage,
   type OwnSignIn,
 } from "./ownPage";
-import { ChangePassword, NewPhone, OwnWaysIn } from "./OwnWaysIn";
+import {
+  ChangePassword,
+  NewPhone,
+  OwnWaysIn,
+  StopUsingCode,
+} from "./OwnWaysIn";
 import { ProofDialog } from "./Proof";
 import { PARTS, YOUR_PAGE, type Part } from "./ownParts";
 import { signOut } from "./signInApi";
@@ -46,7 +51,13 @@ export function YourSignIn({
   const asksFor = PARTS.find((part) => part === asked) ?? null;
   // A key that is gone leaves the list it was in.
   const key = page?.agent_keys.find(({ id }) => id === searchParams.get("key"));
-  const open = asksFor === "key" && !key ? "keys" : asksFor;
+  const mayStopCodes = page?.authenticator && !page.code_needed;
+  const open =
+    asksFor === "key" && !key
+      ? "keys"
+      : asksFor === "no-code" && !mayStopCodes
+        ? "sign-in"
+        : asksFor;
   /** The question that is open, and on which device. */
   const [asking, setAsking] = useState<
     OwnSignIn | "others" | "new-phone" | null
@@ -120,6 +131,7 @@ export function YourSignIn({
           <OwnWaysIn
             page={page}
             onChangePassword={() => goTo("password")}
+            onNoCode={() => goTo("no-code")}
             onNewPhone={() => {
               if (proofStands(page)) {
                 goTo("new-phone");
@@ -131,6 +143,7 @@ export function YourSignIn({
           />
           {asking === "new-phone" ? (
             <ProofDialog
+              page={page}
               onProved={() => goTo("new-phone")}
               onCancel={() => setAsking(null)}
             />
@@ -202,13 +215,31 @@ export function YourSignIn({
       return (
         <SettingsPart
           key={open}
-          title="Move your codes to a new phone"
+          title={
+            page.authenticator
+              ? "Move your codes to a new phone"
+              : "Set up a code from your phone"
+          }
           back={{ label: "Back", onClick: () => goTo(back) }}
         >
           <NewPhone
             page={page}
             onCancel={() => goTo(back)}
             onDone={() => goTo(back)}
+          />
+        </SettingsPart>
+      );
+    case "no-code":
+      return (
+        <SettingsPart
+          key={open}
+          title="Stop using a code?"
+          back={{ label: "Back", onClick: () => goTo("sign-in") }}
+        >
+          <StopUsingCode
+            page={page}
+            onCancel={() => goTo("sign-in")}
+            onDone={() => goTo("sign-in")}
           />
         </SettingsPart>
       );

@@ -120,7 +120,8 @@ async fn an_invited_person_joins_in_one_visit_and_the_link_is_spent() {
     // Opening it uses nothing up, however often, also where someone is
     // signed in.
     let mut phone = Browser::at(&instance, "192.168.1.30", CHROME);
-    let invited = json!({ "sign_in_name": "lotte", "invited_by": FIRST_ADMIN });
+    let invited =
+        json!({ "sign_in_name": "lotte", "invited_by": FIRST_ADMIN, "code_optional": false });
     for browser in [&mut phone, &mut admin] {
         for _ in 0..2 {
             assert_eq!(

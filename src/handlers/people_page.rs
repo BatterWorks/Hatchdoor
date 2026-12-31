@@ -233,6 +233,26 @@ pub async fn remove_authenticator_handler(
     done(removed)
 }
 
+/// `POST /api/v1/people/{person_id}/sign-ins/end`: sign them out everywhere.
+/// The answer says nothing about where that was.
+pub async fn sign_out_person_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    Path(id): Path<String>,
+    request: Result<Json<WayInRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let ended = state
+        .people
+        .sign_out_person(&actor, id, request.proof, caller)
+        .await;
+    done(ended)
+}
+
 /// The code a one-time link carries.
 #[derive(Deserialize)]
 pub struct LinkCheckRequest {
@@ -264,6 +284,9 @@ struct ChosenRequest {
     password: String,
     authenticator_code: Option<String>,
     authenticator_key: Option<String>,
+    /// Someone an admin excused from a code sets one up all the same.
+    #[serde(default)]
+    with_a_code: bool,
     #[serde(default)]
     keep_signed_in: bool,
 }
@@ -275,6 +298,7 @@ impl From<ChosenRequest> for Joining {
             password: chosen.password,
             authenticator_code: chosen.authenticator_code,
             authenticator_key: chosen.authenticator_key,
+            with_a_code: chosen.with_a_code,
             keep: chosen.keep_signed_in,
         }
     }

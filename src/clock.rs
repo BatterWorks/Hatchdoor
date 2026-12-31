@@ -51,4 +51,11 @@ impl Clock {
         let set = self.set.as_ref().expect("only a stopped clock moves");
         *set.lock().expect("test clock") += by;
     }
+
+    /// Set a stopped clock right after it ran ahead, for every clone of it.
+    #[cfg(test)]
+    pub(crate) fn turn_back(&self, by: Duration) {
+        let set = self.set.as_ref().expect("only a stopped clock moves");
+        *set.lock().expect("test clock") -= by;
+    }
 }

@@ -522,21 +522,6 @@ impl PeopleAccess {
         .await
     }
 
-    /// These settings of the instance got another value.
-    pub async fn settings_changed(
-        &self,
-        access: &VaultAccess,
-        settings: Vec<String>,
-    ) -> Result<(), Refused> {
-        self.change_access(access, move |_, act| {
-            Ok(vec![Entry {
-                settings,
-                ..act.bare_entry(Action::InstanceSettingsChanged)
-            }])
-        })
-        .await
-    }
-
     /// Whether nothing can be said of who owns what.
     pub fn is_damaged(&self) -> bool {
         self.on_file().records.is_none()
@@ -792,6 +777,16 @@ impl VaultAccess {
 
     fn now(&self) -> SystemTime {
         self.people.inner.clock.now()
+    }
+
+    /// The entry for something about no Vault that whoever asks did.
+    pub(super) fn entry(&self, action: Action, now: SystemTime) -> Entry {
+        let act = AccessAct {
+            who: &self.who,
+            from: &self.from,
+            now,
+        };
+        act.bare_entry(action)
     }
 
     /// The agent asking, when it is one.

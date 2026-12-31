@@ -33,7 +33,7 @@ An admin cannot make a reset link for themselves. Another admin can, and otherwi
 
 First try the authenticator app's own backup: many of them can restore your codes on a new phone. If the phone was stolen, that is not enough, because whoever has it has your codes too. Once you are in, use **New phone** on your own page, which makes the old codes worthless, or have an admin remove your code.
 
-Without such a backup, ask an admin to remove your code. The admin opens the person's page in **People and groups** and selects **Remove** next to **Authenticator code**. The person is signed out everywhere at once, the lost phone included. At their next sign-in they type their password as usual and add a code from the new phone.
+Without such a backup, ask an admin to remove your code. The admin opens the person's page in **People and groups** and selects **Remove** next to **Authenticator code**. The person is signed out everywhere at once, the lost phone included. At their next sign-in they type their password as usual and add a code from the new phone. Where an admin [[How to add people and choose admins#Let people do without a code|lets people do without one]], somebody with a password of 15 characters or more is asked for none.
 
 > [!warning] Remove a code only when the person is ready to sign in
 > From that moment until they add the new phone, their password alone lets somebody in, and whoever comes first adds their own phone. So agree on a moment, remove the code, and have them sign in right away. If somebody else may know the password, make a reset link as well.

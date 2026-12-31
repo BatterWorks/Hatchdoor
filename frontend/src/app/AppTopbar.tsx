@@ -25,6 +25,7 @@ import {
 } from "../components/icons";
 import { revealHeadingRow } from "../components/note-page/dom";
 import type { NoteHeading } from "../lib/noteHeadings";
+import { SecurityDot, useSecurityNews } from "../features/security";
 import { VaultAggregateSlot, VaultSlot } from "./vaultSlot";
 import { deriveVaultSlot, scopeName } from "./vaultSlotLogic";
 import type {
@@ -144,6 +145,7 @@ export function AppTopbar({
   tocHeadings = [],
   onJumpToHeading = () => {},
 }: TopbarProps) {
+  const hasNews = useSecurityNews();
   const [tocSheetOpen, setTocSheetOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
@@ -433,11 +435,14 @@ export function AppTopbar({
           {isMobile ? (
             <button
               type="button"
-              className="icon-button"
+              className="icon-button has-mark"
               onClick={onToggleDrawer}
-              aria-label="Toggle explorer"
+              aria-label={
+                hasNews ? "Toggle explorer, something new" : "Toggle explorer"
+              }
             >
               <MenuIcon />
+              {hasNews ? <SecurityDot /> : null}
             </button>
           ) : null}
           {/* The wordmark leads to the notes list, as a logo does on most

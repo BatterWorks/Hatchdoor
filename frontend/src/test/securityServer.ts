@@ -1,0 +1,192 @@
+// A server for the tests of the Security page: it keeps the page in memory,
+// saves its settings as the real one does, and asks for a proof first.
+
+import { vi } from "vitest";
+
+import type {
+  SecurityReport,
+  SeenArrival,
+} from "../features/security/security";
+import { INES, NORA, RIGHT_CODE, TOMAS } from "./peopleServer";
+
+export const AT_HOME: SeenArrival = {
+  address: "192.168.1.20",
+  at_home: true,
+  https: true,
+  proxy: "172.20.0.2",
+  proxy_is_named: true,
+  claimed_address: null,
+};
+export const PLAIN: SeenArrival = {
+  ...AT_HOME,
+  https: false,
+  proxy: null,
+  proxy_is_named: false,
+};
+/** Through a proxy that nobody named. */
+export const HIDDEN: SeenArrival = {
+  address: "172.20.0.2",
+  at_home: true,
+  https: false,
+  proxy: "172.20.0.2",
+  proxy_is_named: false,
+  claimed_address: "192.168.1.20",
+};
+
+const NO_TRIES: SecurityReport["wrong_tries"] = {
+  passwords: 0,
+  codes: 0,
+  agent_keys: 0,
+  links: 0,
+  made_to_wait: 0,
+  plain_http: 0,
+  names: [],
+  nobody: 0,
+  nobody_lately: 0,
+};
+
+const DEFAULTS: Record<string, string> = {
+  HATCHDOOR_SECOND_STEP: "everyone",
+  HATCHDOOR_SIGN_IN_DAYS: "30",
+  HATCHDOOR_TRUSTED_PROXY: "",
+  HATCHDOOR_HTTPS_ONLY: "false",
+  HATCHDOOR_MCP_ENABLED: "true",
+  HATCHDOOR_MCP_WRITE_ENABLED: "false",
+};
+/** The settings that ask for a proof. */
+const PROVED = [
+  "HATCHDOOR_SECOND_STEP",
+  "HATCHDOOR_TRUSTED_PROXY",
+  "HATCHDOOR_HTTPS_ONLY",
+];
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status });
+
+type Over = Partial<Omit<SecurityReport, "wrong_tries" | "settings">> & {
+  wrong_tries?: Partial<SecurityReport["wrong_tries"]>;
+  values?: Record<string, string>;
+  /** Set by the environment. */
+  locked?: string[];
+};
+
+export function fakeSecurity({
+  wrong_tries,
+  values = {},
+  locked = [],
+  ...over
+}: Over = {}) {
+  const server = {
+    report: {
+      as_of: "2026-12-30T10:00:00Z",
+      events: [],
+      guessing_from: 30,
+      without_a_code: [],
+      agent_keys: 0,
+      arrival: AT_HOME,
+      ...over,
+      wrong_tries: { ...NO_TRIES, ...wrong_tries },
+      settings: [],
+    } as SecurityReport,
+    values: { ...DEFAULTS, ...values } as Record<string, string>,
+    people: [NORA, INES, TOMAS],
+    /** How the browser is seen once a setting is saved. */
+    arrivalAfter: null as SeenArrival | null,
+    /** The seconds to wait after too many wrong codes. */
+    slowedFor: null as number | null,
+    /** What the next save is refused with. */
+    refusal: null as string | null,
+    isAway: false,
+    provedUntil: null as string | null,
+    /** The changes sent, as `[route, body]`. */
+    sent: [] as [string, Record<string, unknown>][],
+  };
+  const lacksProof = (proof: unknown) => {
+    if (server.provedUntil || proof === RIGHT_CODE) {
+      server.provedUntil = "2026-12-30T10:15:00Z";
+      return null;
+    }
+    return json(
+      proof
+        ? { code: "wrong_proof", error: "That code isn't right." }
+        : { code: "proof_needed", error: "Type your code first." },
+      403,
+    );
+  };
+  const settings = () =>
+    Object.entries(server.values).map(([key, value]) => ({
+      key,
+      value,
+      locked: locked.includes(key) ? ("environment" as const) : null,
+    }));
+  const change = (route: string, body: Record<string, unknown>) => {
+    if (route === "/api/v1/security/seen") {
+      const { events } = server.report;
+      server.report = {
+        ...server.report,
+        events: events.map((event) => ({ ...event, is_new: false })),
+      };
+      return new Response(null, { status: 204 });
+    }
+    if (server.slowedFor) {
+      return new Response(
+        JSON.stringify({ code: "too_many_tries", error: "Too many tries." }),
+        { status: 429, headers: { "Retry-After": String(server.slowedFor) } },
+      );
+    }
+    if (route === "/api/settings") {
+      const updates = body.updates as Record<string, string>;
+      const refused = Object.keys(updates).some((key) => PROVED.includes(key))
+        ? lacksProof(body.proof)
+        : null;
+      if (refused) {
+        return refused;
+      }
+      if (server.refusal) {
+        const fields = [{ key: "", message: server.refusal }];
+        return json({ error: "Not saved.", fields }, 400);
+      }
+      server.values = { ...server.values, ...updates };
+      const arrival = server.arrivalAfter ?? server.report.arrival;
+      server.report = { ...server.report, arrival };
+      return json({ settings: settings() });
+    }
+    return lacksProof(body.proof) ?? new Response(null, { status: 204 });
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (server.isAway) {
+      throw new TypeError("Failed to fetch");
+    }
+    const url = String(input);
+    if (init?.method && init.method !== "GET") {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      server.sent.push([url, body]);
+      return change(url, body);
+    }
+    switch (url) {
+      case "/api/v1/security":
+        return json({ ...server.report, settings: settings() });
+      case "/api/v1/security/news":
+        return json({ news: server.report.events.some((each) => each.is_new) });
+      case "/api/v1/people":
+        return json({ people: server.people, groups: [] });
+      case "/api/v1/me":
+        return json({
+          sign_in_name: "nora",
+          admin: true,
+          other_admins: ["ines"],
+          password: { changed_at: "2026-11-03T10:00:00Z" },
+          authenticator: { added_at: "2026-11-03T10:00:00Z" },
+          code_needed: true,
+          proved_until: server.provedUntil,
+          sign_ins: [],
+          agent_keys: [],
+          agents: { connect: true, change_notes: true },
+          notices: [],
+        });
+      default:
+        return json({ state: "signed_in", person: NORA });
+    }
+  });
+  return server;
+}

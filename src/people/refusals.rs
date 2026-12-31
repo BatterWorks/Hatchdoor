@@ -64,6 +64,21 @@ impl Refused {
                 "Send the six digits your authenticator app shows for Hatchdoor as proof.".to_string(),
                 Some("proof"),
             ),
+            Refused::PasswordProofNeeded => (
+                "proof_needed",
+                "Send your password as proof.".to_string(),
+                Some("proof"),
+            ),
+            Refused::WrongPasswordProof => (
+                "wrong_proof",
+                "That isn't your password.".to_string(),
+                Some("proof"),
+            ),
+            Refused::CodeStays => (
+                "code_needed_here",
+                "You can't stop using a code. Only someone who has one and whom an admin excused from it can, and never an admin.".to_string(),
+                None,
+            ),
             Refused::WrongProof(wrong) => (
                 "wrong_proof",
                 wrong.message().to_string(),

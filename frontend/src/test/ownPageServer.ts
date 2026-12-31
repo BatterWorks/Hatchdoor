@@ -85,6 +85,7 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
       other_admins: [],
       password: { changed_at: "2026-11-03T10:00:00Z" },
       authenticator: { added_at: "2026-11-03T10:00:00Z" },
+      code_needed: true,
       proved_until: null,
       sign_ins: [HERE, CHROME],
       agent_keys: [],
@@ -160,8 +161,14 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
       if (!body.proof) {
         return refusal(403, "proof_needed", "Type your code first.", "proof");
       }
-      if (body.proof !== RIGHT_CODE) {
-        return refusal(403, "wrong_proof", "That code isn't right.", "proof");
+      const isRight = server.page.authenticator
+        ? body.proof === RIGHT_CODE
+        : body.proof === RIGHT_PASSWORD;
+      if (!isRight) {
+        const what = server.page.authenticator
+          ? "That code isn't right."
+          : "That isn't your password.";
+        return refusal(403, "wrong_proof", what, "proof");
       }
       change({ proved_until: "2026-12-30T10:15:00Z" });
     }
@@ -180,7 +187,12 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
               "current_password",
             );
       case "authenticator":
-        return change(others);
+        return change({
+          ...others,
+          authenticator: { added_at: "2026-12-30T10:00:00Z" },
+        });
+      case "authenticator/remove":
+        return change({ ...others, authenticator: null });
       case "sign-ins/end":
         return change({
           sign_ins: server.page.sign_ins.filter(({ id }) => id !== body.id),

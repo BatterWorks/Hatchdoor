@@ -1889,6 +1889,7 @@
     <a href="#choice-chips">Names that are in or out</a>
     <a href="#removed-vaults">Removing and giving away</a>
     <a href="#agent-keys">Agent keys</a>
+    <a href="#security">Checklist of a server</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -4041,6 +4042,8 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
 
       <p class="blurb"><b>A change that starts with the phone asks before it opens.</b> Moving the codes to a new phone needs the old one, which may be put away by the time the form is filled in. A dialog titled <i>The code from your phone</i> then says why, holds this field, and goes on by itself at the sixth digit.</p>
 
+      <p class="blurb"><b>Somebody without a code gives their password</b> (#1046). The same block then holds the password field of <a href="#signing-in">&sect;38</a>, with the label <i>Your password</i> and the same words under it. Nothing sends itself, and the dialog has that label as its title too.</p>
+
       <div class="tag-row">
         <span class="key">features/signing-in/Proof.tsx</span><span class="key">.proof-field</span><span class="key">.access-digits</span>
       </div>
@@ -4189,6 +4192,40 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb"><b>An admin&rsquo;s lists</b>, on a person&rsquo;s page and by person on <i>Agent access</i>, use one <span class="key">.settings-line</span> per key with <i>Cancel</i>, and <i>Change</i> on the admin&rsquo;s own. An admin key has the word <i>admin key</i> in a <span class="key">.settings-tag</span> after its name. Cancelling is a dialog without a code. A key that ended has its name struck through.</p>
 
       <div class="tag-row"><span class="key">features/agent-keys/KeyLines.tsx</span><span class="key">features/agent-keys/KeyFields.tsx</span><span class="key">features/agent-keys/KeyBlock.tsx</span><span class="key">features/agent-keys/KeyPages.tsx</span><span class="key">features/agent-keys/EveryonesKeys.tsx</span><span class="key">features/agent-keys/CancelKey.tsx</span><span class="key">features/agent-keys/AgentSwitch.tsx</span><span class="key">features/agent-keys/agent-keys.css</span><span class="key">.key-table</span><span class="key">.key-ended</span><span class="key">.key-holder</span><span class="key">.choice-boxes</span><span class="key">.choice-box</span><span class="key">.key-until</span><span class="key">.key-apps</span><span class="key">.key-block</span></div>
+    </section>
+
+    <!-- ───────── CHECKLIST OF A SERVER ───────── -->
+    <section class="doc-section" id="security">
+      <div class="doc-section-num">&sect;47</div>
+      <h2>Checklist of a server</h2>
+      <p class="blurb"><b><i>Security</i> in Settings answers one question before it offers anything: is there something to do?</b> (#1023, option D; #1046.) It is numbered 02 under <i>This server</i>, for admins. The line under the title reads <i>Everything is in order.</i>, <i>One thing to look at.</i> or the number of them. Below it, each thing that keeps others out is one <span class="key">.settings-open-line</span> of <a href="#open-line">&sect;39</a> with a mark in front, and the ones that need a look come first.</p>
+
+      <div class="stage">
+        <div style="max-width:38rem;">
+          <div style="display:flex; gap:0.9rem; align-items:center; padding:1rem 0.4rem; border-bottom:1px solid var(--rule);"><span style="flex:none; display:inline-flex; align-items:center; justify-content:center; width:1.6rem; height:1.6rem; box-sizing:border-box; border:1px solid var(--warn-border); background:var(--warn-bg); color:var(--warn-fg); font:700 0.9rem var(--font-mono);">!</span><span style="flex:1;"><b style="font:620 1rem var(--font-display);">Connections aren&rsquo;t encrypted</b><small style="display:block; margin-top:0.15rem; font-size:0.8rem; line-height:1.5; color:var(--muted);">On your home network someone could read a password on the way. From outside, Hatchdoor refuses it.</small></span><span style="font:1.2rem var(--font-mono); color:var(--muted);">&rsaquo;</span></div>
+          <div style="display:flex; gap:0.9rem; align-items:center; padding:1rem 0.4rem; border-bottom:1px solid var(--rule);"><span style="flex:none; display:inline-flex; align-items:center; justify-content:center; width:1.6rem; height:1.6rem; box-sizing:border-box; border:1px solid var(--co-success); color:var(--co-success); font:700 0.9rem var(--font-mono);">&#10003;</span><span style="flex:1;"><b style="font:620 1rem var(--font-display);">Nobody is guessing passwords</b><small style="display:block; margin-top:0.15rem; font-size:0.8rem; line-height:1.5; color:var(--muted);">7 wrong tries in 30 days, the kind people make by mistake.</small></span><span style="font:1.2rem var(--font-mono); color:var(--muted);">&rsaquo;</span></div>
+          <div style="display:flex; gap:0.9rem; align-items:center; padding:1rem 0.4rem; border-bottom:1px solid var(--rule);"><span style="flex:none; display:inline-flex; align-items:center; justify-content:center; width:1.6rem; height:1.6rem; box-sizing:border-box; border:1px solid var(--rule-strong); color:var(--muted); font:700 0.9rem var(--font-mono);">&middot;</span><span style="flex:1;"><b style="font:620 1rem var(--font-display);">Agents may only read</b><small style="display:block; margin-top:0.15rem; font-size:0.8rem; line-height:1.5; color:var(--muted);">3 keys on this server. No key does more than its person can.</small></span><span style="font:1.2rem var(--font-mono); color:var(--muted);">&rsaquo;</span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>The mark is a 1.6rem square</b>, <span class="key">.security-mark</span>, with one sign in 700 0.9rem mono. A tick in <span class="key">--co-success</span> says <i>In order</i>. An exclamation mark on <span class="key">--warn-bg</span> says <i>Needs a look</i>. A dot in <span class="key">--muted</span> says <i>Your choice</i>, for what is neither good nor bad. A screen reader gets those words. The title states how it is, never a task or the name of a setting, and the line under it says what that means for the reader, as a sentence with a full stop.</p>
+
+      <p class="blurb"><b>A line changes nothing by itself.</b> It opens a page with the setting on a <span class="key">.settings-line</span>: a switch, or a <span class="key">.settings-mini</span> that opens a form. A switch that would shut the reader out cannot be pressed, and its line says what to do first. A setting that <span class="key">.env</span> holds shows <span class="key">.settings-tag</span> <i>set in .env</i> in the control&rsquo;s place. Something that happened since the last visit is a line of its own, and stays marked until the reader leaves.</p>
+
+      <p class="blurb"><b>Counts stand in Settings&rsquo; console</b>, <span class="key">.settings-console</span>, two cells a row: the name in 0.6rem mono capitals over the number in <span class="key">--font-display</span>. How often one name was tried is plain <span class="key">--muted</span> text at the right end of its line, <span class="key">.security-count</span>, because a box would make it look like a state.</p>
+
+      <div class="stage">
+        <div style="max-width:38rem; display:grid; grid-template-columns:1fr 1fr; border:1px solid var(--rule-strong);">
+          <div style="padding:0.7rem 0.9rem; display:grid; gap:0.2rem; border-right:1px solid var(--rule);"><span style="font:0.6rem var(--font-mono); letter-spacing:0.16em; text-transform:uppercase; color:var(--muted);">Wrong passwords</span><span style="font:650 0.95rem var(--font-display);">1,504</span></div><div style="padding:0.7rem 0.9rem; display:grid; gap:0.2rem;"><span style="font:0.6rem var(--font-mono); letter-spacing:0.16em; text-transform:uppercase; color:var(--muted);">Wrong codes</span><span style="font:650 0.95rem var(--font-display);">3</span></div>
+          <div style="padding:0.7rem 0.9rem; display:grid; gap:0.2rem; border-right:1px solid var(--rule);"><span style="font:0.6rem var(--font-mono); letter-spacing:0.16em; text-transform:uppercase; color:var(--muted);">Wrong agent keys</span><span style="font:650 0.95rem var(--font-display);">0</span></div><div style="padding:0.7rem 0.9rem; display:grid; gap:0.2rem;"><span style="font:0.6rem var(--font-mono); letter-spacing:0.16em; text-transform:uppercase; color:var(--muted);">Refused, no HTTPS</span><span style="font:650 0.95rem var(--font-display);">12</span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>Something new puts a square on the way there</b>, <span class="key">.security-dot</span>: 0.55rem of <span class="key">--hot</span>, in the top right corner of the Settings button in the sidebar, on a phone also of the button that opens the sidebar, and beside <i>Security</i> in the index. Each of those buttons says <i>something new</i> in its name, and the Settings button then opens <i>Security</i>. It has no number and never moves. Opening the page clears it.</p>
+
+      <p class="blurb"><b>A shared server without HTTPS says so</b> on <i>People and groups</i> too, in a <span class="key">.settings-notice-warn</span> at the top that cannot be closed: what works, what somebody on the network could read, and <i>How to add HTTPS</i>. Here the checklist has a line for it.</p>
+
+      <div class="tag-row"><span class="key">features/security/SecurityPage.tsx</span><span class="key">features/security/WhatWasTried.tsx</span><span class="key">features/security/SigningInRules.tsx</span><span class="key">features/security/HowPeopleReach.tsx</span><span class="key">features/security/SecurityDot.tsx</span><span class="key">features/security/PlainHttpNote.tsx</span><span class="key">.security-checks</span><span class="key">.security-mark</span><span class="key">.security-numbers</span><span class="key">.security-count</span><span class="key">.security-dot</span></div>
     </section>
 
   </main>

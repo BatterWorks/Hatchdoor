@@ -76,9 +76,11 @@ pub(crate) async fn pass(
     answer
 }
 
+/// Whether a request that arrives like this gets further than here.
+///
 /// ADR-63 decision 9: a demo has no sign-in to protect, so plain HTTP will do
 /// from anywhere.
-fn lets_in(rules: &ArrivalRules, arrival: &Arrival, demo: bool) -> bool {
+pub(crate) fn lets_in(rules: &ArrivalRules, arrival: &Arrival, demo: bool) -> bool {
     arrival.https
         || arrival.is_from_this_computer()
         || (!rules.https_only && (demo || arrival.is_from_home()))

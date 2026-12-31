@@ -38,7 +38,7 @@ The log says why it stopped. Read its last lines with `docker compose logs`.
 If the log says `could not write` or `Permission denied` about a file in `/data/state`, Hatchdoor's user `65532` cannot write to its state folder. Give it that folder, as step 3 of [[Install Hatchdoor with Docker Compose]] shows.
 
 
-If the log names `HATCHDOOR_TRUSTED_PROXY` or `HATCHDOOR_HTTPS_ONLY`, that line in `.env` cannot be used. The first takes one IP address or one range, such as `172.18.0.0/16`, and no host name. The second takes `true` or `false`.
+If the log names `HATCHDOOR_TRUSTED_PROXY`, `HATCHDOOR_HTTPS_ONLY`, `HATCHDOOR_SIGN_IN_DAYS` or `HATCHDOOR_SECOND_STEP`, that line in `.env` cannot be used. The first takes one IP address or one range, such as `172.18.0.0/16`, and no host name. The second takes `true` or `false`, the third a whole number from 1 to 30, and the last `everyone` or `admins`.
 
 If the log names `HATCHDOOR_SEARCH_MODEL_URL` or `HATCHDOOR_SEARCH_MODEL_NAME`, the external search model settings in `.env` cannot be used: one is set without the other, the address does not start with `http://` or `https://`, or it carries a user name and password. The message says which. Fix the line it names, or remove both to use the built-in search model. See [[Settings and environment variables reference#External search model (environment-only)]].
 
@@ -88,7 +88,7 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 
 **You were signed out, and you did not do it.** You, or somebody who knows your password and has a code of yours, may have used **Sign out everywhere else** or changed your password on another device. Sign in again and look at **Settings** → **Your sign-in and agent keys** → **Where you are signed in**. Sign out what you do not know, and change your password.
 
-**You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it, a sign-in ends when you close the browser, or after a day without use. If you were writing when it ended, Hatchdoor hides the note and asks for your password and a code. What you typed stays on this device and is there again once you are back in. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
+**You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days, or fewer when an admin chose so. Without it, a sign-in ends when you close the browser, or after a day without use. If you were writing when it ended, Hatchdoor hides the note and asks for your password and a code. What you typed stays on this device and is there again once you are back in. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
 
 ## Nobody can sign in right now
 
@@ -108,8 +108,8 @@ You reached Hatchdoor over plain HTTP, from outside its home network or while "H
 
 - If you have an address that starts with `https://`, use that one.
 - If you run the server, put HTTPS in front of it: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]]. Over a VPN such as Tailscale, plain HTTP works too, unless "HTTPS only" is on.
-- If you did use `https://`, Hatchdoor does not know about it. Set `HATCHDOOR_TRUSTED_PROXY` to the address of your proxy, and check that the proxy sends `X-Forwarded-Proto`.
-- If you are at home, either "HTTPS only" is on (`HATCHDOOR_HTTPS_ONLY`), or your network uses addresses that are not [[The security model#Where a visitor comes from|home addresses]].
+- If you did use `https://`, Hatchdoor does not know about it. Name your proxy, in **Settings** → **Security** → **How people reach this server** when you can get in from home, or with `HATCHDOOR_TRUSTED_PROXY` in `.env`. Then check that the proxy sends `X-Forwarded-Proto`.
+- If you are at home, either "HTTPS only" is on, or your network uses addresses that are not [[The security model#Where a visitor comes from|home addresses]].
 
 The log has a line with `event=plain_http_refused` and the address that Hatchdoor saw.
 

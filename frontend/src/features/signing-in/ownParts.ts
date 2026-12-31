@@ -9,6 +9,7 @@ export const PARTS = [
   "devices",
   "password",
   "new-phone",
+  "no-code",
   "keys",
   "new-key",
   "key",

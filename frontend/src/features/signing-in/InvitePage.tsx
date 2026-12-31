@@ -48,7 +48,11 @@ export function InviteRoute({
 function JoinPage({
   link: {
     code,
-    about: { sign_in_name: name, invited_by: admin },
+    about: {
+      sign_in_name: name,
+      invited_by: admin,
+      code_optional: codeOptional,
+    },
     onDeadLink,
     onChanged,
   },
@@ -69,6 +73,7 @@ function JoinPage({
       return answer;
     },
     deadLinkCode: "invite_link_dead",
+    codeOptional,
     onSignedIn,
     onDeadLink,
   });
@@ -76,7 +81,11 @@ function JoinPage({
     <FirstWayIn
       joining={joining}
       name={name}
-      steps={["Step 1 of 2", "Step 2 of 2"]}
+      // One that ends here has no steps to count.
+      steps={[
+        joining.endsWithPassword ? undefined : "Step 1 of 2",
+        "Step 2 of 2",
+      ]}
       welcome={{
         title: `Welcome, ${name}`,
         text: (
@@ -87,6 +96,9 @@ function JoinPage({
             </p>
             <p className="access-text">
               Your sign-in name is <b>{name}</b>.
+              {codeOptional
+                ? " An admin decided you don't need a code from your phone, so your password has to be longer."
+                : null}
             </p>
           </>
         ),

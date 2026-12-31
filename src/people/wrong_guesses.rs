@@ -14,7 +14,8 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use super::Refused;
-use super::files::written_time;
+use super::files::{Records, read_time, written_time};
+use super::security::{Happened, SecurityEvent, TriedName, WrongTries};
 use crate::arrival::network_of;
 use crate::clock::Clock;
 use crate::instance_state::InstanceStateStore;
@@ -32,11 +33,15 @@ const MANY_ADDRESSES: usize = 3;
 /// How many addresses, names and devices are counted at once. Someone with
 /// more addresses than that makes the oldest go, and never the memory grow.
 const COUNTED_AT_ONCE: usize = 10_000;
+/// This many wrong guesses at one person's name today and the day before are no
+/// longer somebody who forgot their password, and the admins hear of it.
+pub(super) const GUESSING_FROM: u64 = 30;
 
 /// The section of the instance state file with the counts by day.
 const SECTION: &str = "wrong_guesses";
 /// Today's included.
 const DAYS_KEPT: Duration = Duration::from_secs(29 * 24 * 60 * 60);
+const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// A crash loses these counts, and a flood of guesses does not become a flood
 /// of writes.
 const SAVE_EVERY: Duration = Duration::from_secs(60);
@@ -120,7 +125,7 @@ impl Window {
     }
 }
 
-/// One day's, for the security page an admin gets.
+/// One day's, for the Security page an admin gets.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Day {
@@ -134,6 +139,10 @@ struct Day {
     plain_http: u64,
     /// Wrong passwords and codes at the name of somebody here, by their ID.
     people: BTreeMap<String, u64>,
+    /// When the guesses at somebody's name since the day before were
+    /// [`GUESSING_FROM`] or more for the first time that day.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    guessing: BTreeMap<String, String>,
     /// At a name nobody here has. The name itself is kept nowhere.
     nobody: u64,
 }
@@ -334,6 +343,95 @@ impl WrongGuesses {
         }
     }
 
+    /// The counts of the last 30 days, with the names `records` has for whom
+    /// they were at. Somebody removed since is left out.
+    pub fn tries(&self, records: &Records) -> WrongTries {
+        let now = self.clock.now();
+        let mut counted = self.counted();
+        counted.forget_old_days(now);
+        let day_before = now.checked_sub(A_DAY).map(date);
+        let mut all = WrongTries::default();
+        let mut people: BTreeMap<&String, (u64, u64)> = BTreeMap::new();
+        for (date, day) in &counted.days {
+            let lately = |count: u64| {
+                if Some(date) >= day_before.as_ref() {
+                    count
+                } else {
+                    0
+                }
+            };
+            all.passwords += day.passwords;
+            all.codes += day.codes;
+            all.agent_keys += day.agent_keys;
+            all.links += day.links;
+            all.made_to_wait += day.slowed;
+            all.plain_http += day.plain_http;
+            all.nobody += day.nobody;
+            all.nobody_lately += lately(day.nobody);
+            for (id, count) in &day.people {
+                let tries = people.entry(id).or_default();
+                tries.0 += count;
+                tries.1 += lately(*count);
+            }
+        }
+        for (id, (tries, lately)) in people {
+            if let Some(person) = records.person(id) {
+                all.names.push(TriedName {
+                    person_id: person.id.clone(),
+                    sign_in_name: person.sign_in_name.clone(),
+                    has_code: person.authenticator.is_some(),
+                    tries,
+                    lately,
+                });
+            }
+        }
+        all.names.sort_by_key(|name| std::cmp::Reverse(name.tries));
+        all
+    }
+
+    /// Each run of days on which somebody guessed at the name of a person here,
+    /// as one event from the first of them on.
+    pub fn guessing(&self, records: &Records) -> Vec<SecurityEvent> {
+        let counted = self.counted();
+        let mut events = Vec::new();
+        for person in records.people.iter().filter(|person| person.is_here()) {
+            let mut run: Option<(SecurityEvent, String)> = None;
+            let mut earlier: Option<(&String, u64)> = None;
+            for (date, day) in &counted.days {
+                let tries = day.people.get(&person.id).copied().unwrap_or_default();
+                let earlier = earlier.replace((date, tries));
+                let Some(began) = day.guessing.get(&person.id) else {
+                    continue;
+                };
+                match &mut run {
+                    Some((event, last)) if day_after(last).as_ref() == Some(date) => {
+                        event.tries = event.tries.map(|before| before + tries);
+                        last.clone_from(date);
+                    }
+                    _ => {
+                        events.extend(run.take().map(|(event, _)| event));
+                        let day_before =
+                            earlier.filter(|(day, _)| day_after(day).as_ref() == Some(date));
+                        let tries = tries + day_before.map_or(0, |(_, tries)| tries);
+                        let event = SecurityEvent {
+                            at: began.clone(),
+                            what: Happened::Guessing,
+                            by: None,
+                            person: Some(person.sign_in_name.clone()),
+                            key: None,
+                            tries: Some(tries),
+                        };
+                        run = Some((event, date.clone()));
+                    }
+                }
+            }
+            events.extend(run.map(|(event, _)| event));
+        }
+        // Fewer are left of a run whose first day is off the counts.
+        events.retain(|event| event.tries >= Some(GUESSING_FROM));
+        events
+    }
+
     /// Write what was counted since the last time. Waits for the disk.
     pub fn save(&self) {
         let Some(store) = &self.store else {
@@ -435,6 +533,11 @@ fn date(at: SystemTime) -> String {
     written
 }
 
+/// The date after `date`.
+fn day_after(day: &str) -> Option<String> {
+    read_time(&format!("{day}T00:00:00Z")).map(|start| date(start + A_DAY))
+}
+
 /// A try that is being checked. Until it is over it counts as a guess, so a
 /// burst of them gets no further than one after the other.
 pub(super) struct Try {
@@ -454,11 +557,22 @@ impl Try {
             let guess = Guess { at, secret: None };
             counted.window(key, at).add(guess, from);
         }
+        let day_before = at.checked_sub(A_DAY).map(date).unwrap_or_default();
+        let day_before = counted.days.get(&day_before);
+        let tries_before = person
+            .and_then(|id| day_before?.people.get(id).copied())
+            .unwrap_or_default();
         drop(counted);
         self.guesses.note(wrong.event(), self.address, at, |day| {
             *wrong.of(day) += 1;
             match person {
-                Some(id) => *day.people.entry(id.to_string()).or_default() += 1,
+                Some(id) => {
+                    let tries = day.people.entry(id.to_string()).or_default();
+                    *tries += 1;
+                    if tries_before + *tries >= GUESSING_FROM && !day.guessing.contains_key(id) {
+                        day.guessing.insert(id.to_string(), written_time(at));
+                    }
+                }
                 None => day.nobody += 1,
             }
         });

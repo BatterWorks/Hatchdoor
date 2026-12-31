@@ -13,9 +13,13 @@ import {
 import { safeGetItem, safeRemoveItem, safeSetItem } from "../../lib/storage";
 
 /** What the server says about whoever is asking. */
-export type Session =
+export type Session = {
+  /** How many days "Keep me signed in" lasts at most. */
+  sign_in_days?: number;
+} & (
   | { state: "not_set_up" | "signed_out" | "damaged" }
-  | { state: "signed_in"; person: Person };
+  | { state: "signed_in"; person: Person }
+);
 
 /** `id` outlives a rename. */
 export type Person = { id: string; sign_in_name: string; admin: boolean };
@@ -70,6 +74,18 @@ function watchAdmin(listener: () => void): () => void {
 export const useAmAdmin = (): boolean | null =>
   useSyncExternalStore(watchAdmin, () => amAdmin);
 
+// How many days a sign-in lasts at most, as last heard.
+let signInDays = 30;
+const daysListeners = new Set<() => void>();
+
+function watchSignInDays(listener: () => void): () => void {
+  daysListeners.add(listener);
+  return () => daysListeners.delete(listener);
+}
+
+export const useSignInDays = (): number =>
+  useSyncExternalStore(watchSignInDays, () => signInDays);
+
 function remember(person: Person): void {
   signedInAs = person.sign_in_name;
   noteAdmin(person.admin);
@@ -103,6 +119,8 @@ export async function readSession(): Promise<Session | null> {
       return null;
     }
     const session = (await response.json()) as Session;
+    signInDays = session.sign_in_days ?? signInDays;
+    daysListeners.forEach((listener) => listener());
     if (signedInPerson() !== before) {
       // Somebody signed in or out meanwhile, maybe in another tab, and this
       // answer can be from before that.
@@ -143,13 +161,20 @@ function whyNot(refused: Refusal): Exclude<SetupLink, "live"> {
 }
 
 /** Whom an invite link is for, and who sent it. */
-export type Invited = { sign_in_name: string; invited_by: string };
+export type Invited = {
+  sign_in_name: string;
+  invited_by: string;
+  /** An admin excused them from a code, if they choose a longer password. */
+  code_optional?: boolean;
+};
 
 /** Whom a reset link is for, and whether it asks for the code from their phone
  * before a new password. Without that they add a phone after it. */
 export type GettingBackIn = {
   sign_in_name: string;
   authenticator_code_needed: boolean;
+  /** As for an invite. Never while they have a code. */
+  code_optional?: boolean;
 };
 
 export type CheckedLink<T> = T | Exclude<SetupLink, "live">;
@@ -204,14 +229,24 @@ export type Credentials = {
   digits?: string;
   /** The key given to that app, from someone who had none on file. */
   key?: string;
+  /** Someone who may do without a code wants one. */
+  withCode?: boolean;
 };
 
-const fields = ({ name, password, keep, digits, key }: Credentials) => ({
+const fields = ({
+  name,
+  password,
+  keep,
+  digits,
+  key,
+  withCode,
+}: Credentials) => ({
   sign_in_name: name,
   password,
   keep_signed_in: keep,
   authenticator_code: digits,
   authenticator_key: key,
+  with_a_code: withCode,
 });
 
 /** Without digits it finishes nothing: the server checks the name and the
@@ -273,6 +308,10 @@ async function post(url: string, body: object): Promise<Refusal | null> {
   return answer instanceof Response ? null : answer;
 }
 
+/** The seconds to wait, when the server slows the reader down. */
+export const retryAfter = ({ headers }: Response) =>
+  Number(headers.get("Retry-After")) || undefined;
+
 /** Send `body`, for the answer when it was done. `timeoutMs`: for a change that
  * takes longer than most. */
 export async function send(
@@ -309,7 +348,7 @@ export async function send(
         code: refused.code,
         message: String(refused.error ?? refused.message),
         field: refused.field,
-        retryAfter: Number(response.headers.get("Retry-After")) || undefined,
+        retryAfter: retryAfter(response),
         authenticator: refused.authenticator,
       };
     }

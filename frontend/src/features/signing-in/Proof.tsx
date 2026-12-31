@@ -2,7 +2,7 @@ import { useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { SettingsModal } from "../settings";
-import { DigitsField } from "./AccessBox";
+import { DigitsField, PasswordField } from "./AccessBox";
 import { ErrorLine, SlowedLine } from "./ErrorLine";
 import { prove, say, type OwnPage } from "./ownPage";
 import type { Refusal } from "./signInApi";
@@ -10,7 +10,39 @@ import { useProof, type Proof } from "./useProof";
 import { sendLabel } from "./useSlowed";
 import { useStillHere } from "./useStillHere";
 
-const LABEL = "The code from your phone";
+const LABELS = {
+  code: "The code from your phone",
+  password: "Your password",
+};
+
+/** The field itself: six digits, or the password of someone without a code. */
+function TypedProof({
+  proof,
+  error = null,
+  hint,
+  onWhole,
+}: {
+  proof: Proof;
+  error?: string | null;
+  hint: string;
+  /** The sixth digit was typed, where that sends the code. */
+  onWhole?: (typed: string) => void;
+}) {
+  const field = {
+    label: LABELS[proof.by],
+    value: proof.typed,
+    onChange: proof.setTyped,
+    inputRef: proof.field,
+    error: proof.error ?? error,
+    hint,
+    look: "settings" as const,
+  };
+  return proof.by === "password" ? (
+    <PasswordField {...field} />
+  ) : (
+    <DigitsField {...field} onWhole={onWhole} />
+  );
+}
 
 /** The field while the proof is needed, and that the form has to wait. */
 export function ProofField({ proof }: { proof: Proof }) {
@@ -18,15 +50,7 @@ export function ProofField({ proof }: { proof: Proof }) {
     <>
       {proof.needed ? (
         <div className="proof-field">
-          <DigitsField
-            label={LABEL}
-            value={proof.digits}
-            onChange={proof.setDigits}
-            inputRef={proof.field}
-            error={proof.error}
-            hint="Then not again for 15 minutes."
-            look="settings"
-          />
+          <TypedProof proof={proof} hint="Then not again for 15 minutes." />
         </div>
       ) : null}
       <SlowedLine slowed={proof.slowed} />
@@ -137,24 +161,27 @@ export function ProvedDialog({
 
 /** The proof alone, before a change that cannot ask for it at its end. */
 export function ProofDialog({
+  page,
   onProved,
   onCancel,
 }: {
+  page: OwnPage;
   onProved: () => void;
   onCancel: () => void;
 }) {
-  const proof = useProof(null);
+  const proof = useProof(page);
+  const label = LABELS[proof.by];
   const stillHere = useStillHere();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const give = async (digits: string) => {
+  const give = async (typed: string) => {
     if (busy || proof.slowed.wait > 0) {
       return;
     }
     setError(null);
     setBusy(true);
-    const refusal = await prove(digits);
+    const refusal = await prove(typed);
     if (!stillHere.current) {
       return;
     }
@@ -167,7 +194,7 @@ export function ProofDialog({
   };
   return (
     <SettingsModal
-      label={LABEL}
+      label={label}
       onClose={onCancel}
       closeDisabled={busy}
       initialFocus={proof.field}
@@ -177,25 +204,24 @@ export function ProofDialog({
         onSubmit={(event) => {
           event.preventDefault();
           if (proof.ready()) {
-            void give(proof.digits);
+            void give(proof.typed);
           }
         }}
         noValidate
       >
-        <h3>{LABEL}</h3>
+        <h3>{label}</h3>
         <p>
           Someone else could misuse this, so Hatchdoor checks that it's really
-          you. Type the six digits your authenticator app shows.
+          you.{" "}
+          {proof.by === "password"
+            ? "Type your password again."
+            : "Type the six digits your authenticator app shows."}
         </p>
-        <DigitsField
-          label={LABEL}
-          value={proof.digits}
-          onChange={proof.setDigits}
-          onWhole={(typed) => void give(typed)}
-          inputRef={proof.field}
-          error={proof.error ?? error}
+        <TypedProof
+          proof={proof}
+          error={error}
           hint="You won't be asked again for 15 minutes."
-          look="settings"
+          onWhole={(typed) => void give(typed)}
         />
         <SlowedLine slowed={proof.slowed} />
         <div className="settings-modal-actions">

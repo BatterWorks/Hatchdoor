@@ -16,6 +16,7 @@ use super::authenticator::Authenticator;
 use super::getting_back_in::AdminLink;
 use super::groups::GroupOnFile;
 use super::invite::Invite;
+use super::rules::SignInRules;
 use super::vault_access::VaultOnFile;
 
 pub const PEOPLE_FILE: &str = "people.json";
@@ -71,6 +72,10 @@ pub struct Person {
     /// What they still have to be told, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notices: Vec<Notice>,
+    /// When this admin last opened the Security page. What happened after it is
+    /// new to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saw_security_at: Option<String>,
 }
 
 /// A browser or script by the mark it keeps after a sign-in ends.
@@ -117,6 +122,8 @@ pub enum NoticeOf {
     AuthenticatorReplaced,
     /// An admin took their authenticator app off file.
     AuthenticatorRemoved,
+    /// They stopped using a code themselves, and chose a longer password.
+    CodeGivenUp,
     /// They, or someone with their link, chose a new password with a reset
     /// link an admin made.
     PasswordReset,
@@ -158,6 +165,7 @@ impl Person {
             authenticator: None,
             devices: Vec::new(),
             notices: Vec::new(),
+            saw_security_at: None,
         }
     }
 
@@ -202,8 +210,9 @@ pub struct SignIn {
     pub made_at: String,
     pub last_used_at: String,
     pub way_in: String,
-    /// Whether the second step was given too. One from before there was one
-    /// says nothing, which counts as no.
+    /// Whether the second step was given too. It was not by someone an admin
+    /// excused from it. One from before there was one says nothing, which
+    /// counts as no.
     #[serde(default)]
     pub second_step: bool,
     /// Which of the person's devices it is on. One from before devices were
@@ -233,6 +242,9 @@ pub struct Records {
     pub sign_ins: Vec<SignIn>,
     pub(super) vaults: Vec<VaultOnFile>,
     pub keys: Vec<KeyOnFile>,
+    /// Not in these files: the settings have them, and
+    /// [`PeopleAccess::follow_settings`](super::PeopleAccess) puts them here.
+    pub rules: SignInRules,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -294,6 +306,7 @@ pub fn load(state_dir: &Path) -> Loaded {
             sign_ins: sign_ins.sign_ins,
             vaults,
             keys,
+            rules: SignInRules::default(),
         }),
         (Err(damage), _) | (_, Err(damage)) => Loaded::Damaged(damage),
         // Nobody is on file, so there is no sign-in to miss: a first start that

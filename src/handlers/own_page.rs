@@ -2,7 +2,7 @@
 //! they are signed in, and what happened to either.
 //!
 //! A sign-in guards every route here. Each change takes `proof`, the code the
-//! person's app shows, which is needed once in 15 minutes and may be left out
+//! person's app shows or the password of someone without one, which is needed once in 15 minutes and may be left out
 //! until the answer says `proof_needed`. `people` decides all of it. A demo has
 //! none of these routes (`src/server.rs`).
 
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::people::{AuthenticatorResponse, RequestCaller, done, no_store, refusal, unreadable};
 use crate::app_state::AppState;
 use crate::arrival::Arrival;
-use crate::people::{Actor, NewPassword, OwnPage};
+use crate::people::{Actor, NewPassword, OwnPage, PasswordAlone};
 
 #[derive(Serialize)]
 struct OwnPageResponse {
@@ -56,7 +56,7 @@ pub async fn own_page_handler(
 
 #[derive(Deserialize)]
 pub struct ProofRequest {
-    proof: Option<String>,
+    pub(super) proof: Option<String>,
 }
 
 /// `POST /api/v1/me/proof`: give the proof alone, for a change that follows.
@@ -155,6 +155,38 @@ pub async fn replace_authenticator_handler(
         caller,
     );
     done(replaced.await)
+}
+
+#[derive(Deserialize)]
+pub struct GiveUpCodeRequest {
+    /// Of 15 characters or more, because it stands alone from then on.
+    new_password: String,
+    #[serde(default = "yes")]
+    sign_out_others: bool,
+    proof: Option<String>,
+}
+
+/// `POST /api/v1/me/authenticator/remove`: do without a code, for someone an
+/// admin excused from it.
+pub async fn give_up_code_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<GiveUpCodeRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let proved = state.people.prove(&actor, request.proof, caller.address);
+    if let Err(refused) = proved.await {
+        return refusal(refused);
+    }
+    let given = PasswordAlone {
+        new: request.new_password,
+        sign_out_others: request.sign_out_others,
+    };
+    done(state.people.give_up_code(&actor, given, caller).await)
 }
 
 #[derive(Deserialize)]

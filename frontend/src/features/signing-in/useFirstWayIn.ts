@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent, type RefObject } from "react";
 
 import { isWholeCode, NOT_A_CODE } from "./digits";
-import { missingChars, tooShort } from "./passwordRules";
+import { ALONE, missingChars, tooShort, WITH_A_CODE } from "./passwordRules";
 import type { Credentials, NewAuthenticator, SignInAnswer } from "./signInApi";
 import { useSlowed, type Slowed } from "./useSlowed";
 
@@ -21,6 +21,14 @@ export type JoiningSteps = {
   digits: string;
   setDigits: (digits: string) => void;
   digitsField: RefObject<HTMLInputElement | null>;
+  /** Whether they get to choose about a code. */
+  codeOptional: boolean;
+  withCode: boolean;
+  setWithCode: (withCode: boolean) => void;
+  /** The fewest characters for the password. */
+  least: number;
+  /** Whether nothing comes after the password. */
+  endsWithPassword: boolean;
   keep: boolean;
   setKeep: (keep: boolean) => void;
   error: string | null;
@@ -37,7 +45,8 @@ export type JoiningSteps = {
 export function useFirstWayIn({
   finish,
   deadLinkCode,
-  endsWithPassword = false,
+  endsWithPassword: isLast = false,
+  codeOptional: isExcused,
   onSignedIn,
   onDeadLink,
   onNameRefused,
@@ -47,6 +56,8 @@ export function useFirstWayIn({
   deadLinkCode: string;
   /** Whether the password alone can finish it, with no digits after it. */
   endsWithPassword?: boolean;
+  /** Whether an admin excused them from a code, where that can be. */
+  codeOptional?: boolean;
   onSignedIn: () => void;
   onDeadLink: () => void;
   /** Where the page asked for a sign-in name too. */
@@ -59,6 +70,10 @@ export function useFirstWayIn({
   );
   const [digits, setDigits] = useState("");
   const [keep, setKeep] = useState(false);
+  const [withCode, setWithCode] = useState(false);
+  const codeOptional = isExcused ?? false;
+  const endsWithPassword = isLast || (codeOptional && !withCode);
+  const least = codeOptional && !withCode ? ALONE : WITH_A_CODE;
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const slowed = useSlowed();
@@ -81,7 +96,14 @@ export function useFirstWayIn({
   const send = async (typed?: { digits: string; key: string }) => {
     setError(null);
     setBusy(true);
-    const { refused } = await finish({ password, keep, ...typed });
+    const { refused } = await finish({
+      password,
+      keep,
+      // Said also by who gets no choice: an admin can excuse them while the
+      // page is open, and it goes on asking for a code.
+      withCode: isExcused === undefined ? undefined : !isExcused || withCode,
+      ...typed,
+    });
     if (!refused) {
       onSignedIn();
       return;
@@ -129,6 +151,14 @@ export function useFirstWayIn({
     digits,
     setDigits,
     digitsField,
+    codeOptional,
+    withCode,
+    setWithCode: (wanted) => {
+      setWithCode(wanted);
+      setError(null);
+    },
+    least,
+    endsWithPassword,
     keep,
     setKeep,
     error,
@@ -139,8 +169,8 @@ export function useFirstWayIn({
       if (busy || slowed.wait > 0) {
         return;
       }
-      if (missingChars(password) > 0) {
-        setError(tooShort());
+      if (missingChars(password, least) > 0) {
+        setError(tooShort(least));
         passwordField.current?.focus();
         return;
       }

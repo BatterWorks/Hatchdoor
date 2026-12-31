@@ -110,6 +110,29 @@ describe("the list", () => {
     ).toEqual(["‹ People and groups"]);
   });
 
+  it("tells an admin of a shared server what HTTPS adds, and nobody else", async () => {
+    const isNoted = () =>
+      screen.queryByText(/Connections to this server aren't encrypted/) !==
+      null;
+    fakePeople();
+    show();
+    await screen.findByText("nora (you)");
+    expect(isNoted()).toBe(true);
+    cleanup();
+    fakePeople([NORA]);
+    show();
+    await screen.findByText("nora (you)");
+    expect(isNoted()).toBe(false);
+    cleanup();
+    fakePeople([
+      { ...NORA, you: false },
+      { ...TOMAS, you: true },
+    ]);
+    show();
+    await screen.findByText("tomas (you)");
+    expect(isNoted()).toBe(false);
+  });
+
   it("says that it cannot be read, and reads it again", async () => {
     const server = fakePeople();
     server.isAway = true;
@@ -292,6 +315,38 @@ describe("getting someone back in", () => {
     expect(
       await screen.findByText(/It lets them choose a password\./),
     ).toBeVisible();
+  });
+
+  it("signs somebody out everywhere, without showing their devices", async () => {
+    const server = fakePeople();
+    await showPerson("tomas");
+    expect(lineOf("Sign them out everywhere")).toHaveTextContent(
+      "Only tomas sees the list of their devices.",
+    );
+    press("Sign out everywhere");
+    type(CODE, RIGHT_CODE);
+    answer("Sign tomas out");
+    expect(
+      await screen.findByText("tomas is signed out everywhere."),
+    ).toBeVisible();
+    expect(server.sent).toEqual([
+      ["POST", "id-tomas/sign-ins/end", { proof: RIGHT_CODE }],
+    ]);
+  });
+
+  it("says what fits someone who may do without a code", async () => {
+    fakePeople([
+      NORA,
+      { ...TOMAS, signs_in_with: ["password"], code_optional: true },
+    ]);
+    await showPerson("tomas");
+    expect(
+      screen.getByText(/A password of at least 15 characters does for them/),
+    ).toBeVisible();
+    press("Admin");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "An admin needs a code from their phone, and tomas has none.",
+    );
   });
 
   it("is offered for neither the reader nor someone who has not joined", async () => {

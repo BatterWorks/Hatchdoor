@@ -116,6 +116,9 @@ pub struct GettingBackIn {
     /// The code of the app they have, before anything else. Without it they
     /// add an app after the password.
     pub authenticator_code_needed: bool,
+    /// They have no app, and an admin excused them from one. They may choose a
+    /// longer password instead of adding it.
+    pub code_optional: bool,
 }
 
 /// What someone sends to finish a reset.
@@ -244,6 +247,7 @@ impl PeopleAccess {
         Ok(GettingBackIn {
             sign_in_name: person.sign_in_name.clone(),
             authenticator_code_needed: link.asks_for_code_of(person),
+            code_optional: records.may_do_without_code(person),
         })
     }
 
@@ -333,13 +337,14 @@ impl PeopleAccess {
         let state_dir = self.inner.state_dir.as_deref();
         let now = self.inner.clock.now();
         // The page says who is getting back in, so before anything is asked.
-        let (person, needs_app) = {
+        let (person, adds_app, with_a_code) = {
             let from_server = made_on_server(state_dir);
             let on_file = self.on_file();
             let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
             let (person, link) = records.reset_with(code, &from_server, now)?;
             let needs_app = link.needs_app(person, proof.as_deref(), now)?;
-            (person.clone(), needs_app)
+            let goes_without = records.may_do_without_code(person) && !chosen.wants_a_code();
+            (person.clone(), needs_app && !goes_without, !goes_without)
         };
         let is_renamed = |here: &Person| {
             let shown = chosen.sign_in_name.as_ref();
@@ -348,12 +353,9 @@ impl PeopleAccess {
         if is_renamed(&person) {
             return Err(Refused::Renamed(person.sign_in_name));
         }
-        password_rules::check(&chosen.password, true).map_err(|message| Refused::Unusable {
-            field: "password",
-            message,
-        })?;
+        accept_password(&chosen.password, with_a_code)?;
         let keep = chosen.keep;
-        let new_app = needs_app
+        let new_app = adds_app
             .then(|| {
                 self.new_authenticator(
                     chosen.authenticator_key.as_deref(),
@@ -374,8 +376,12 @@ impl PeopleAccess {
             }
             let needs_app = link.needs_app(here, proof.as_deref(), act.now)?;
             if needs_app && new_app.is_none() {
-                let offered = NewAuthenticator::for_person(&here.sign_in_name)?;
-                return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
+                if chosen.wants_a_code() || !records.may_do_without_code(here) {
+                    let offered = NewAuthenticator::for_person(&here.sign_in_name)?;
+                    return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
+                }
+                // Somebody removed the code it went with.
+                accept_password(&chosen.password, false)?;
             }
             let (mut reset, told) = match link {
                 Live::FromAdmin(AdminLink { made_by, .. }) => {
@@ -441,7 +447,7 @@ impl PeopleAccess {
 
     /// Whether `by` may help the person with this `id` back in. Nobody opens
     /// their own locks this way.
-    fn require_admin_over(&self, by: &Doer, id: &str) -> Result<(), Refused> {
+    pub(super) fn require_admin_over(&self, by: &Doer, id: &str) -> Result<(), Refused> {
         self.require_admin_for(by, id)?;
         if by.person().id == id {
             return Err(Refused::NotYourself);
@@ -493,7 +499,7 @@ impl Person {
         }
     }
 
-    fn use_password(&mut self, of_the_new: String, now: SystemTime) {
+    pub(super) fn use_password(&mut self, of_the_new: String, now: SystemTime) {
         // Another kind of way in, once there is one, has to stay.
         self.ways_in.retain(|WayIn::Password { .. }| false);
         self.ways_in.push(WayIn::Password {

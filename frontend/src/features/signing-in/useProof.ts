@@ -10,8 +10,11 @@ import { useSlowed, type Slowed } from "./useSlowed";
 export type Proof = {
   /** Whether the form shows the field. */
   needed: boolean;
-  digits: string;
-  setDigits: (digits: string) => void;
+  /** What it is: the code from their phone, or the password of someone who has
+   * none. */
+  by: "code" | "password";
+  typed: string;
+  setTyped: (typed: string) => void;
   error: string | null;
   field: RefObject<HTMLInputElement | null>;
   /** Too many wrong ones, or wrong passwords in the same form. */
@@ -24,11 +27,12 @@ export type Proof = {
   refused: (refusal: Refusal) => boolean;
 };
 
-/** `page`: `null` to ask whatever proof there is. `isAsked`: whether this
+/** `page`: `null` while it is not read yet. `isAsked`: whether this
  * change asks for one at all, as far as the page knows. The server can still
  * ask. */
 export function useProof(page: OwnPage | null, isAsked = true): Proof {
-  const [digits, setDigits] = useState("");
+  const by = page?.authenticator === null ? "password" : "code";
+  const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
   // Whether one that was read as standing no longer does.
   const [ranOut, setRanOut] = useState(
@@ -46,9 +50,10 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
   }, [askedAgain]);
   return {
     needed,
-    digits,
-    setDigits: (typed) => {
-      setDigits(typed);
+    by,
+    typed,
+    setTyped: (next) => {
+      setTyped(next);
       setError(null);
     },
     error,
@@ -58,25 +63,26 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
       if (slowed.wait > 0) {
         return false;
       }
-      if (needed && !isWholeCode(digits)) {
-        setError(NOT_A_CODE);
+      const isWhole = by === "password" ? typed !== "" : isWholeCode(typed);
+      if (needed && !isWhole) {
+        setError(by === "password" ? "Type your password." : NOT_A_CODE);
         field.current?.focus();
         return false;
       }
       return true;
     },
-    given: () => (needed ? digits : undefined),
+    given: () => (needed ? typed : undefined),
     refused: (refusal) => {
       const { code, message } = refusal;
       if (slowed.by(refusal)) {
-        setDigits("");
+        setTyped("");
         return true;
       }
       if (code === "proof_needed" || code === "wrong_proof") {
         setRanOut(true);
         setAskedAgain(true);
         setError(message);
-        setDigits("");
+        setTyped("");
         field.current?.focus();
         return true;
       }
@@ -84,7 +90,7 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
         // Refused for another reason, so the proof was taken.
         setRanOut(false);
         setAskedAgain(false);
-        setDigits("");
+        setTyped("");
       }
       return false;
     },

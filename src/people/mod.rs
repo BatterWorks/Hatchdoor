@@ -29,6 +29,8 @@ mod one_time_link;
 mod own_page;
 mod password_rules;
 mod refusals;
+mod rules;
+mod security;
 mod server_settings;
 mod setup_link;
 mod sign_in_name;
@@ -54,7 +56,11 @@ pub use groups::AddedGroup;
 pub use invite::{Invited, Joining};
 pub use managing::{Added, PeopleList};
 pub use one_time_link::OneTimeLink;
-pub use own_page::{NewPassword, OwnPage};
+pub use own_page::{NewPassword, OwnPage, PasswordAlone};
+pub use rules::{
+    LONGEST_SIGN_IN_DAYS, SECOND_STEP, SECOND_STEP_CHOICES, SIGN_IN_DAYS, SignInRules, days,
+};
+pub use security::SecurityReport;
 pub use vault_access::{
     Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, VaultChange, WhoHasAccess,
 };
@@ -71,12 +77,10 @@ use files::{
 };
 use getting_back_in::ListedReset;
 use managing::Act;
+use security::SecurityEvent;
 use vault_access::named_in;
 use wrong_guesses::{Key as CountedUnder, Try, Wrong, WrongGuesses};
 
-/// How long a sign-in lasts at most, however much it is used (ADR-58
-/// decision 5).
-pub const LONGEST_SIGN_IN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long one lasts without being used, when the person did not ask to stay
 /// signed in.
 const LONGEST_PAUSE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -255,7 +259,13 @@ pub enum Refused {
     /// The change needs proof that it is really them, and nobody gave any
     /// here in the last 15 minutes.
     ProofNeeded,
+    /// The same of someone with no authenticator app, who proves it with their
+    /// password.
+    PasswordProofNeeded,
     WrongProof(WrongCode),
+    WrongPasswordProof,
+    /// Someone who needs a code cannot stop using theirs.
+    CodeStays,
     WrongCurrentPassword,
     /// The new app does not hold the key it was given.
     WrongNewCode(WrongCode),
@@ -331,6 +341,8 @@ struct Inner {
     state_dir: Option<PathBuf>,
     /// `None` where nobody is ever added: a demo, and a test's bare state.
     homes: Option<HomeFolders>,
+    /// The instance's bookkeeping file. `None` where nothing is kept.
+    instance_state: Option<InstanceStateStore>,
     clock: Clock,
     /// What every request looks at, so nobody holds it during slow work.
     on_file: Mutex<OnFile>,
@@ -339,6 +351,8 @@ struct Inner {
     changing: Mutex<()>,
     password_checks: Arc<Semaphore>,
     wrong_guesses: Arc<WrongGuesses>,
+    /// What happened that the admins hear of on the Security page.
+    security_events: Mutex<Vec<SecurityEvent>>,
 }
 
 struct OnFile {
@@ -367,7 +381,8 @@ impl PeopleAccess {
             inner: Arc::new(Inner {
                 state_dir,
                 homes,
-                wrong_guesses: Arc::new(WrongGuesses::new(instance_state, clock.clone())),
+                wrong_guesses: Arc::new(WrongGuesses::new(instance_state.clone(), clock.clone())),
+                instance_state,
                 clock,
                 on_file: Mutex::new(OnFile {
                     records,
@@ -376,6 +391,7 @@ impl PeopleAccess {
                 }),
                 changing: Mutex::new(()),
                 password_checks: Arc::new(Semaphore::new(PASSWORD_CHECKS_AT_ONCE)),
+                security_events: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -455,6 +471,8 @@ impl PeopleAccess {
             clock,
             records,
         );
+        people.begin_with_the_last_rules();
+        people.read_security_events();
         people.make_missing_homes();
         Ok(people)
     }
@@ -607,11 +625,11 @@ impl PeopleAccess {
             sign_in_name,
             ..chosen
         };
-        let (way_in, authenticator) = self.first_way_in(&chosen)?;
+        let (way_in, authenticator) = self.first_way_in(&chosen, true)?;
         let person = Person {
             admin: true,
             ways_in: vec![way_in],
-            authenticator: Some(authenticator),
+            authenticator,
             ..Person::new(new_id()?, chosen.sign_in_name, self.inner.clock.now())
         };
         let signed_in = self.sign_in_person(&person, chosen.keep, caller, |records, act| {
@@ -631,17 +649,23 @@ impl PeopleAccess {
     }
 
     /// What someone who joins signs in with from now on: the password they
-    /// chose, and the app a code proves they hold.
-    fn first_way_in(&self, chosen: &Credentials) -> Result<(WayIn, Authenticator), Refused> {
-        password_rules::check(&chosen.password, true).map_err(|message| Refused::Unusable {
-            field: "password",
-            message,
-        })?;
-        let authenticator = self.new_authenticator(
-            chosen.authenticator_key.as_deref(),
-            chosen.authenticator_code.as_deref(),
-            &chosen.sign_in_name,
-        )?;
+    /// chose and, `with_a_code`, the app a code proves they hold. Without one
+    /// the password stands alone, so it has to be longer.
+    fn first_way_in(
+        &self,
+        chosen: &Credentials,
+        with_a_code: bool,
+    ) -> Result<(WayIn, Option<Authenticator>), Refused> {
+        accept_password(&chosen.password, with_a_code)?;
+        let authenticator = with_a_code
+            .then(|| {
+                self.new_authenticator(
+                    chosen.authenticator_key.as_deref(),
+                    chosen.authenticator_code.as_deref(),
+                    &chosen.sign_in_name,
+                )
+            })
+            .transpose()?;
         let fingerprint = fingerprint::of_password(&chosen.password).map_err(Refused::Failed)?;
         let password = WayIn::Password {
             fingerprint,
@@ -721,6 +745,11 @@ impl PeopleAccess {
             return Err(Refused::WrongNameOrPassword);
         };
         let made = self.sign_in_person(person, given.keep, caller, |records, act| {
+            // How long a password is, is not on file. This one was just
+            // typed, so here it can count as one that stands alone.
+            let stands_alone = password_rules::check(&given.password, false).is_ok()
+                && given.authenticator_key.is_none();
+            let rules = records.rules;
             // The person can have changed while the password was checked.
             let here = records
                 .people
@@ -738,6 +767,8 @@ impl PeopleAccess {
                 let code = given.authenticator_code.as_deref();
                 app.take(code.ok_or(Refused::CodeNeeded)?, self.inner.clock.now())
                     .map_err(Refused::WrongCode)?;
+                Ok(act.only(Action::SignedIn))
+            } else if stands_alone && !rules.needs_code(here) {
                 Ok(act.only(Action::SignedIn))
             } else {
                 let app = self.new_authenticator(
@@ -813,6 +844,8 @@ impl PeopleAccess {
             for (what, by) in news {
                 here.tell(what, by, &device, &from, now)?;
             }
+            // `also` took a code of theirs, or refused.
+            let second_step = here.authenticator.is_some();
             records.sign_ins.push(SignIn {
                 fingerprint: sign_in,
                 person_id: person.id.clone(),
@@ -820,7 +853,7 @@ impl PeopleAccess {
                 made_at: written_time(now),
                 last_used_at: written_time(now),
                 way_in: PASSWORD.to_string(),
-                second_step: true,
+                second_step,
                 device_fingerprint: Some(device),
                 proved_at: None,
                 from: from.clone(),
@@ -962,7 +995,8 @@ impl PeopleAccess {
         let before = self.on_file().records.clone().ok_or(Refused::Damaged)?;
         let now = self.inner.clock.now();
         let mut after = before.clone();
-        after.sign_ins.retain(|sign_in| !has_ended(sign_in, now));
+        let longest = after.rules.longest_sign_in();
+        (after.sign_ins).retain(|sign_in| !has_ended(sign_in, now, longest));
         let entries = change(&mut after)?;
         self.make_homes_of_the_new(&before, &mut after);
         if after.took_the_last_way_in_since(&before) {
@@ -993,6 +1027,7 @@ impl PeopleAccess {
             }
         }
         entries.iter().for_each(activity::log);
+        self.keep_security_events(&entries);
         let mut on_file = self.on_file();
         // Requests went on meanwhile, and each was a use of its sign-in.
         for sign_in in on_file.records.iter().flat_map(|records| &records.sign_ins) {
@@ -1128,16 +1163,14 @@ impl Records {
     fn standing_sign_in(&self, code: &str, now: SystemTime) -> Option<(usize, &Person)> {
         let fingerprint = fingerprint::of_code(code);
         let place = self.sign_ins.iter().position(|sign_in| {
-            sign_in.fingerprint == fingerprint
-                // Everyone needs the second step.
-                && sign_in.second_step
-                && !has_ended(sign_in, now)
+            sign_in.fingerprint == fingerprint && !self.has_ended(sign_in, now)
         })?;
-        let person = self
-            .people
-            .iter()
-            .find(|person| person.id == self.sign_ins[place].person_id && person.is_here())?;
-        Some((place, person))
+        let sign_in = &self.sign_ins[place];
+        let person = self.person(&sign_in.person_id)?;
+        // Nothing opens for an admin without the second step. Anyone else who
+        // got in without one was excused from it that day, and stays signed in
+        // when the rule comes back.
+        (sign_in.second_step || !person.admin).then_some((place, person))
     }
 }
 
@@ -1252,15 +1285,23 @@ fn read_key(key: &str) -> Result<Key, Refused> {
     })
 }
 
-/// A sign-in whose dates cannot be read has ended.
-fn has_ended(sign_in: &SignIn, now: SystemTime) -> bool {
+fn accept_password(password: &str, with_a_code: bool) -> Result<(), Refused> {
+    password_rules::check(password, with_a_code).map_err(|message| Refused::Unusable {
+        field: "password",
+        message,
+    })
+}
+
+/// A sign-in whose dates cannot be read has ended. `longest` is how long one
+/// lasts at most ([`Records::rules`]).
+fn has_ended(sign_in: &SignIn, now: SystemTime, longest: Duration) -> bool {
     let older_than = |moment: &str, limit: Duration| {
         read_time(moment).is_none_or(|moment| {
             now.duration_since(moment)
                 .is_ok_and(|passed| passed >= limit)
         })
     };
-    older_than(&sign_in.made_at, LONGEST_SIGN_IN)
+    older_than(&sign_in.made_at, longest)
         || (!sign_in.keep && older_than(&sign_in.last_used_at, LONGEST_PAUSE))
 }
 
@@ -1450,6 +1491,7 @@ mod for_tests {
                     sign_ins: vec![sign_in],
                     vaults: Vec::new(),
                     keys: Vec::new(),
+                    rules: SignInRules::default(),
                 }),
             )
         }

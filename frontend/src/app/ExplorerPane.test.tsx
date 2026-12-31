@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHANGES_COLLAPSED_KEY } from "./constants";
 import { ExplorerPane } from "./ExplorerPane";
 import { getStoredUnfoldedVault } from "./vaultAccordion";
+import { readSession } from "../features/signing-in/signInApi";
 import {
   conflictVault,
   EIGHT_VAULTS,
@@ -22,6 +23,7 @@ import {
   THREE_VAULTS,
   unavailableVault,
 } from "../test/fixtures/vaults";
+import { fakeSecurity } from "../test/securityServer";
 import type {
   ExplorerFolder,
   ModifiedNote,
@@ -248,6 +250,28 @@ describe("ExplorerPane", () => {
     expect(
       screen.queryByRole("button", { name: "Help" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("marks Settings for an admin with news, and leads to Security", async () => {
+    fakeSecurity({
+      events: [
+        {
+          at: "2026-12-29T10:00:00Z",
+          what: "admin_made",
+          by: "nora",
+          person: "ines",
+          is_new: true,
+        },
+      ],
+    });
+    await act(async () => void (await readSession()));
+    renderPane();
+    const settings = await screen.findByRole("link", {
+      name: "Settings, something new",
+    });
+    expect(settings).toHaveAttribute("href", "/settings?page=security");
+    expect(settings.querySelector(".security-dot")).not.toBeNull();
+    vi.restoreAllMocks();
   });
 
   it("carries Help in the rail on the phone, as its last item (#530)", () => {

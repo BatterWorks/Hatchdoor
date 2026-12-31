@@ -29,8 +29,12 @@ pub struct OwnPage {
     pub home_folders: HomeFoldersHere,
     /// `None` for a person who has none.
     pub password: Option<OwnPassword>,
-    /// `None` for a person who has none.
+    /// `None` for a person who has none. Their password then proves that it is
+    /// them.
     pub authenticator: Option<OwnAuthenticator>,
+    /// Whether this person has to have one. An admin can excuse everyone who
+    /// is not an admin.
+    pub code_needed: bool,
     /// Until when a change asks for no proof on this device.
     pub proved_until: Option<String>,
     /// This device first, then the one used last.
@@ -128,6 +132,13 @@ pub struct NewPassword {
     pub sign_out_others: bool,
 }
 
+/// What someone sends to stop using a code: a password long enough to stand
+/// alone.
+pub struct PasswordAlone {
+    pub new: String,
+    pub sign_out_others: bool,
+}
+
 impl PeopleAccess {
     /// Everything on the page of whoever `actor` is.
     pub fn own_page(&self, actor: &Actor) -> Result<OwnPage, Refused> {
@@ -140,7 +151,7 @@ impl PeopleAccess {
         let mut sign_ins: Vec<&SignIn> = records
             .sign_ins
             .iter()
-            .filter(|each| each.person_id == person.id && each.second_step && !has_ended(each, now))
+            .filter(|each| each.person_id == person.id && !records.has_ended(each, now))
             .collect();
         // Written times of one form sort as text.
         sign_ins.sort_by(|one, other| {
@@ -174,6 +185,7 @@ impl PeopleAccess {
             authenticator: person.authenticator.as_ref().map(|app| OwnAuthenticator {
                 added_at: app.added_at().map(str::to_string),
             }),
+            code_needed: records.rules.needs_code(person),
             proved_until: proof_ends(here, now).map(written_time),
             sign_ins: sign_ins
                 .into_iter()
@@ -186,7 +198,7 @@ impl PeopleAccess {
                     last_used_at: each.last_used_at.clone(),
                     kept: each.keep,
                     ends_at: read_time(&each.made_at)
-                        .map(|made| written_time(made + LONGEST_SIGN_IN)),
+                        .map(|made| written_time(made + records.rules.longest_sign_in())),
                 })
                 .collect(),
             agent_keys: records.listed_keys_of(&person.id, now),
@@ -233,9 +245,10 @@ impl PeopleAccess {
         here
     }
 
-    /// Take `proof`, the code the person's app shows, for the changes of the
-    /// next 15 minutes. While an earlier one counts, nothing is asked and a
-    /// code sent all the same is not used up.
+    /// Take `proof` for the changes of the next 15 minutes: the code the
+    /// person's app shows, or their password when they have no app. While an
+    /// earlier one counts, nothing is asked and a code sent all the same is not
+    /// used up.
     pub async fn prove(
         &self,
         actor: &Actor,
@@ -243,14 +256,22 @@ impl PeopleAccess {
         address: Option<IpAddr>,
     ) -> Result<(), Refused> {
         let actor = actor.clone();
+        // Most changes come with a proof that stands. They need no write.
+        let asked = {
+            let on_file = self.on_file();
+            let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+            records.proved(&actor, self.inner.clock.now())
+        };
+        match asked {
+            Err(Refused::ProofNeeded) => {}
+            Err(Refused::PasswordProofNeeded) => {
+                let proof = proof.ok_or(Refused::PasswordProofNeeded)?;
+                return self.prove_with_password(actor, proof, address).await;
+            }
+            answered => return answered,
+        }
         self.off_the_async_threads(move |people| {
             let now = people.inner.clock.now();
-            // Most changes come with a proof that stands. They need no write.
-            if let Some(records) = &people.on_file().records
-                && records.proved(&actor, now).is_ok()
-            {
-                return Ok(());
-            }
             let proof = proof.as_deref().ok_or(Refused::ProofNeeded);
             let attempt = match proof {
                 Ok(_) => Some(people.try_as(&actor, address)?),
@@ -265,8 +286,7 @@ impl PeopleAccess {
                 let person = records
                     .person_mut(&actor.person().id)
                     .ok_or(Refused::SignInEnded)?;
-                // Everyone who gets in has an app, until #1046 lets some
-                // people do without. They will type their password here.
+                // Without one it was removed since the question above.
                 let app = person.authenticator.as_mut().ok_or(Refused::ProofNeeded)?;
                 app.take(proof, now).map_err(Refused::WrongProof)?;
                 records.sign_in_of(&actor)?.proved_at = Some(written_time(now));
@@ -281,6 +301,42 @@ impl PeopleAccess {
             proved
         })
         .await?
+    }
+
+    /// [`Self::prove`] for someone whose password is all they have.
+    async fn prove_with_password(
+        &self,
+        actor: Actor,
+        proof: String,
+        address: Option<IpAddr>,
+    ) -> Result<(), Refused> {
+        let attempt = self.try_as(&actor, address)?;
+        self.with_a_password_turn(move |people| {
+            let now = people.inner.clock.now();
+            let known = {
+                let on_file = people.on_file();
+                let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+                let (_, person) = records.behind(&actor, now)?;
+                person.password_fingerprint().map(str::to_string)
+            };
+            if !fingerprint::password_matches(&proof, known.as_deref()) {
+                attempt.was(Wrong::Password, Some(&actor.person().id));
+                return Err(Refused::WrongPasswordProof);
+            }
+            people.change(Unsaved::Undone, |records| {
+                let (_, person) = records.behind(&actor, now)?;
+                // Another request can have changed how they sign in meanwhile.
+                if person.authenticator.is_some() {
+                    return Err(Refused::ProofNeeded);
+                }
+                if person.password_fingerprint() != known.as_deref() {
+                    return Err(Refused::WrongPasswordProof);
+                }
+                records.sign_in_of(&actor)?.proved_at = Some(written_time(now));
+                Ok(Vec::new())
+            })
+        })
+        .await
     }
 
     /// A try at a secret of whoever is signed in, counted by the device they
@@ -306,14 +362,15 @@ impl PeopleAccess {
         let actor = actor.clone();
         let attempt = self.try_as(&actor, caller.address)?;
         self.with_a_password_turn(move |people| {
-            let before = {
+            let (before, with_a_code) = {
                 let on_file = people.on_file();
                 let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
                 // Before the password is looked at, or this would tell anyone
                 // at an open browser whether they guessed it.
                 records.proved(&actor, people.inner.clock.now())?;
                 let (_, person) = records.behind(&actor, people.inner.clock.now())?;
-                person.password_fingerprint().map(str::to_string)
+                let password = person.password_fingerprint().map(str::to_string);
+                (password, person.authenticator.is_some())
             };
             if !fingerprint::password_matches(&given.current, before.as_deref()) {
                 attempt.was(Wrong::Password, Some(&actor.person().id));
@@ -323,34 +380,21 @@ impl PeopleAccess {
                 field: "new_password",
                 message,
             };
-            password_rules::check(&given.new, true).map_err(unusable)?;
+            password_rules::check(&given.new, with_a_code).map_err(unusable)?;
             if fingerprint::password_matches(&given.new, before.as_deref()) {
                 return Err(unusable(
                     "That is the password you have now. Choose another one.",
                 ));
             }
             let fresh = fingerprint::of_password(&given.new).map_err(Refused::Failed)?;
-            people.change_ways_in(
-                &actor,
-                &caller,
-                (Action::PasswordChanged, NoticeOf::PasswordChanged),
-                given.sign_out_others,
-                |person, now| {
-                    // Another request can have changed it during the check.
-                    if person.password_fingerprint() != before.as_deref() {
-                        return Err(Refused::WrongCurrentPassword);
-                    }
-                    for WayIn::Password {
-                        fingerprint,
-                        changed_at,
-                    } in &mut person.ways_in
-                    {
-                        fingerprint.clone_from(&fresh);
-                        *changed_at = Some(written_time(now));
-                    }
-                    Ok(())
-                },
-            )
+            people.change_ways_in(&actor, &caller, given.sign_out_others, |person, now| {
+                // Another request can have changed it during the check.
+                if person.password_fingerprint() != before.as_deref() {
+                    return Err(Refused::WrongCurrentPassword);
+                }
+                person.use_password(fresh, now);
+                Ok((Action::PasswordChanged, NoticeOf::PasswordChanged))
+            })
         })
         .await
     }
@@ -361,7 +405,7 @@ impl PeopleAccess {
     }
 
     /// Take the codes from the app that holds `key` from now on, once `code`
-    /// proves that it does.
+    /// proves that it does. Someone who had no app needs a code from then on.
     pub async fn replace_authenticator(
         &self,
         actor: &Actor,
@@ -372,21 +416,86 @@ impl PeopleAccess {
     ) -> Result<(), Refused> {
         let actor = actor.clone();
         self.off_the_async_threads(move |people| {
-            people.change_ways_in(
-                &actor,
-                &caller,
-                (
-                    Action::AuthenticatorReplaced,
-                    NoticeOf::AuthenticatorReplaced,
-                ),
-                sign_out_others,
-                |person, now| {
-                    let app = Authenticator::proved(read_key(&key)?, &code, now)
-                        .map_err(Refused::WrongNewCode)?;
-                    person.use_authenticator(Some(app));
-                    Ok(())
-                },
-            )
+            people.change_ways_in(&actor, &caller, sign_out_others, |person, now| {
+                let app = Authenticator::proved(read_key(&key)?, &code, now)
+                    .map_err(Refused::WrongNewCode)?;
+                let had_one = person.authenticator.is_some();
+                person.use_authenticator(Some(app));
+                Ok(if had_one {
+                    (
+                        Action::AuthenticatorReplaced,
+                        NoticeOf::AuthenticatorReplaced,
+                    )
+                } else {
+                    (Action::AuthenticatorAdded, NoticeOf::AuthenticatorAdded)
+                })
+            })
+        })
+        .await?
+    }
+
+    /// Stop asking the person of `actor` for a code, once an admin excused them
+    /// from it. Their password stands alone from then on, so they choose a
+    /// longer one with it.
+    pub async fn give_up_code(
+        &self,
+        actor: &Actor,
+        given: PasswordAlone,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let actor = actor.clone();
+        self.with_a_password_turn(move |people| {
+            {
+                let on_file = people.on_file();
+                let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+                records.may_give_up_code(&actor, people.inner.clock.now())?;
+            }
+            password_rules::check(&given.new, false).map_err(|message| Refused::Unusable {
+                field: "new_password",
+                message,
+            })?;
+            let fresh = fingerprint::of_password(&given.new).map_err(Refused::Failed)?;
+            people.change(Unsaved::Undone, |records| {
+                // Asked again now that no admin can change the rule.
+                records.may_give_up_code(&actor, people.inner.clock.now())?;
+                let entries = records.change_ways_in(
+                    &actor,
+                    &caller,
+                    given.sign_out_others,
+                    |person, now| {
+                        person.use_authenticator(None);
+                        person.use_password(fresh, now);
+                        Ok((Action::CodeGivenUp, NoticeOf::CodeGivenUp))
+                    },
+                    people.inner.clock.now(),
+                )?;
+                // The code they came in with is no second step any more: made
+                // an admin, they add an app like anyone without one.
+                for sign_in in &mut records.sign_ins {
+                    if sign_in.person_id == actor.person().id {
+                        sign_in.second_step = false;
+                    }
+                }
+                Ok(entries)
+            })
+        })
+        .await
+    }
+
+    /// The same sign-in under a code nobody has seen, with whether it is kept.
+    /// The one before opens nothing any more.
+    pub async fn give_a_new_code(&self, actor: &Actor) -> Result<(String, bool), Refused> {
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| {
+            let code = fingerprint::new_code().map_err(Refused::Failed)?;
+            let mut keep = false;
+            people.change(Unsaved::Undone, |records| {
+                let sign_in = records.sign_in_of(&actor)?;
+                sign_in.fingerprint = fingerprint::of_code(&code);
+                keep = sign_in.keep;
+                Ok(Vec::new())
+            })?;
+            Ok((code, keep))
         })
         .await?
     }
@@ -397,27 +506,12 @@ impl PeopleAccess {
         &self,
         actor: &Actor,
         caller: &Caller,
-        (action, what): (Action, NoticeOf),
         sign_out_others: bool,
-        change: impl FnOnce(&mut Person, SystemTime) -> Result<(), Refused>,
+        change: impl FnOnce(&mut Person, SystemTime) -> Result<(Action, NoticeOf), Refused>,
     ) -> Result<(), Refused> {
         self.change(Unsaved::Undone, |records| {
             let now = self.inner.clock.now();
-            records.proved(actor, now)?;
-            let on = records.sign_in_of(actor)?.known_as().to_string();
-            let person = records
-                .person_mut(&actor.person().id)
-                .ok_or(Refused::SignInEnded)?;
-            change(person, now)?;
-            let from = caller.came_from();
-            person.tell(what, None, &on, &from, now)?;
-            let mut entry = Doer::from(actor).entry(action, &from, now);
-            if sign_out_others {
-                entry.signed_out = records.sign_out(&actor.person().id, |each| {
-                    each.fingerprint != actor.sign_in()
-                });
-            }
-            Ok(vec![entry])
+            records.change_ways_in(actor, caller, sign_out_others, change, now)
         })
     }
 
@@ -498,6 +592,7 @@ impl PeopleAccess {
                     .sign_ins
                     .iter()
                     .any(|each| each.person_id == actor.person().id && from_before(each));
+                let longest = records.rules.longest_sign_in();
                 let person = records
                     .person_mut(&actor.person().id)
                     .ok_or(Refused::SignInEnded)?;
@@ -506,8 +601,8 @@ impl PeopleAccess {
                         .devices
                         .iter()
                         .any(|device| device.vouched_for && device.fingerprint == here);
-                let for_all =
-                    vouched_for || !(one_from_before || person.has_a_vouched_device_in_use(now));
+                let for_all = vouched_for
+                    || !(one_from_before || person.has_a_vouched_device_in_use(now, longest));
                 let mut theirs = Vec::new();
                 person.notices.retain_mut(|notice| {
                     if notice.on == here || !ids.contains(&notice.id) {
@@ -538,12 +633,12 @@ impl Person {
     /// Whether one of them signed in within the time a sign-in can last. After
     /// that nobody may be left to answer for all, as for someone whose browser
     /// forgets its cookies each time.
-    fn has_a_vouched_device_in_use(&self, now: SystemTime) -> bool {
+    fn has_a_vouched_device_in_use(&self, now: SystemTime, longest: Duration) -> bool {
         self.devices.iter().any(|device| {
             device.vouched_for
                 && read_time(&device.last_signed_in_at)
                     .and_then(|then| now.duration_since(then).ok())
-                    .is_none_or(|passed| passed < LONGEST_SIGN_IN)
+                    .is_none_or(|passed| passed < longest)
         })
     }
 }
@@ -559,7 +654,7 @@ impl Records {
         let sign_in = self
             .sign_ins
             .iter()
-            .find(|each| each.fingerprint == actor.sign_in() && !has_ended(each, now));
+            .find(|each| each.fingerprint == actor.sign_in() && !self.has_ended(each, now));
         let person = self
             .people
             .iter()
@@ -578,10 +673,56 @@ impl Records {
     /// minutes, that it is really them. Every sensitive change asks this in
     /// the same step that makes it.
     pub(super) fn proved(&self, actor: &Actor, now: SystemTime) -> Result<(), Refused> {
-        let (sign_in, _) = self.behind(actor, now)?;
-        proof_ends(sign_in, now)
-            .map(|_| ())
-            .ok_or(Refused::ProofNeeded)
+        let (sign_in, person) = self.behind(actor, now)?;
+        if proof_ends(sign_in, now).is_some() {
+            Ok(())
+        } else if person.authenticator.is_some() {
+            Err(Refused::ProofNeeded)
+        } else {
+            Err(Refused::PasswordProofNeeded)
+        }
+    }
+
+    /// Whether the person of `actor` proved that it is them, has a code and may
+    /// do without it.
+    fn may_give_up_code(&self, actor: &Actor, now: SystemTime) -> Result<(), Refused> {
+        self.proved(actor, now)?;
+        let (_, person) = self.behind(actor, now)?;
+        if person.authenticator.is_none() || self.rules.needs_code(person) {
+            return Err(Refused::CodeStays);
+        }
+        Ok(())
+    }
+
+    /// Make `change` to how the person of `actor` gets in, tell their other
+    /// devices, and sign those out when asked to. `change` says what it was.
+    fn change_ways_in(
+        &mut self,
+        actor: &Actor,
+        caller: &Caller,
+        sign_out_others: bool,
+        change: impl FnOnce(&mut Person, SystemTime) -> Result<(Action, NoticeOf), Refused>,
+        now: SystemTime,
+    ) -> Result<Vec<Entry>, Refused> {
+        self.proved(actor, now)?;
+        let on = self.sign_in_of(actor)?.known_as().to_string();
+        let person = self
+            .person_mut(&actor.person().id)
+            .ok_or(Refused::SignInEnded)?;
+        let (action, what) = change(person, now)?;
+        let from = caller.came_from();
+        person.tell(what, None, &on, &from, now)?;
+        if action == Action::AuthenticatorAdded {
+            // They gave the second step on this device just now.
+            self.sign_in_of(actor)?.second_step = true;
+        }
+        let mut entry = Doer::from(actor).entry(action, &from, now);
+        if sign_out_others {
+            entry.signed_out = self.sign_out(&actor.person().id, |each| {
+                each.fingerprint != actor.sign_in()
+            });
+        }
+        Ok(vec![entry])
     }
 
     /// End the sign-ins of the person with this `id` that `ends` picks, and

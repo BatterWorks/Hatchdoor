@@ -13,6 +13,7 @@ import { useHelp, type HelpLocation } from "../help";
 import { isWholeCode, onlyDigits } from "./digits";
 import { ErrorLine } from "./ErrorLine";
 import { LOOKS, type Look } from "./looks";
+import { useSignInDays } from "./signInApi";
 import { sendLabel, type Slowed } from "./useSlowed";
 
 type FootLink = { label: string; onClick: () => void };
@@ -223,7 +224,7 @@ export function PasswordField({
         <button
           type="button"
           className={classes.link}
-          aria-label={`${shown ? "Hide" : "Show"} the ${label.toLowerCase()}`}
+          aria-label={`${shown ? "Hide" : "Show"} ${/^(your|the) /i.test(label) ? "" : "the "}${label.toLowerCase()}`}
           onClick={() => setShown((current) => !current)}
         >
           {shown ? "Hide" : "Show"}
@@ -318,6 +319,7 @@ export function KeepSignedIn({
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const days = useSignInDays();
   return (
     <label className="access-tick">
       <input
@@ -327,7 +329,10 @@ export function KeepSignedIn({
       />
       <span>
         Keep me signed in on this device
-        <small>For 30 days. Leave it off on a computer you share.</small>
+        <small>
+          For {days} day{days === 1 ? "" : "s"}. Leave it off on a computer you
+          share.
+        </small>
       </span>
     </label>
   );
