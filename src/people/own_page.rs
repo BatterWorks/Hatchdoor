@@ -380,7 +380,7 @@ impl PeopleAccess {
             change(person, now)?;
             let from = caller.came_from();
             person.tell(what, None, &on, &from, now)?;
-            let mut entry = entry(action, actor, &from, now);
+            let mut entry = Doer::from(actor).entry(action, &from, now);
             if sign_out_others {
                 entry.signed_out = records.sign_out(&actor.person().id, |each| {
                     each.fingerprint != actor.sign_in()
@@ -432,7 +432,8 @@ impl PeopleAccess {
                     return Ok(Vec::new());
                 }
                 ended = true;
-                let mut entry = entry(Action::SignInsEnded, &actor, &caller.came_from(), now);
+                let mut entry =
+                    Doer::from(&actor).entry(Action::SignInsEnded, &caller.came_from(), now);
                 entry.signed_out = signed_out;
                 Ok(vec![entry])
             })?;

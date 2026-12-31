@@ -203,6 +203,15 @@ impl TestInstance {
         self.instance.state.people.clone()
     }
 
+    /// A Vault as it runs, to put it in a state only its Git server causes.
+    pub(crate) fn running_vault(
+        &self,
+        vault_id: crate::vault_registry::VaultId,
+    ) -> crate::vault_runtime::VaultControlBlock {
+        let vaults = &self.instance.state.vaults;
+        vaults.runtime(vault_id).expect("a Vault on the list")
+    }
+
     /// The same router with every request arriving from `address`.
     pub(crate) fn app_from(&self, address: SocketAddr) -> Router {
         arriving_from(address, &self.instance.app)

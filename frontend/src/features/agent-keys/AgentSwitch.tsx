@@ -56,7 +56,7 @@ function wordsFor(
       : {
           title: "Stop agents changing notes?",
           action: "Let them only read",
-          what: `Every key on this server only reads from now on, whatever its own level says. ${
+          what: `Every key on this server only reads from now on, whatever its own level says, admin keys too. ${
             keys.aboveRead === 0
               ? ""
               : keys.aboveRead === 1

@@ -342,6 +342,28 @@ it("names the admin who made a key, and asks for no steps", async () => {
   await waitFor(() => expect(server.page.notices).toEqual([]));
 });
 
+it.each([
+  [
+    "manage",
+    "It can read and write in every Vault you can reach, and manage the ones you own.",
+  ],
+  [
+    "admin",
+    "It can read and write in every Vault you can reach, and do an admin's work.",
+  ],
+] as const)("says what more a key can do, %s", async (level, words) => {
+  fakeOwnPage({
+    notices: [
+      notice({
+        what: "key_made",
+        key: { id: "k", name: "House keeper", level, vaults: "every" },
+      }),
+    ],
+  });
+  show();
+  expect(await screen.findByRole("dialog")).toHaveTextContent(words);
+});
+
 it("tells two devices of one kind and address apart", async () => {
   fakeOwnPage({
     notices: [

@@ -34,13 +34,13 @@ impl Invite {
     }
 }
 
-/// An invite made by `actor`, as it goes on file and as the admin sees it.
-pub(super) fn fresh(actor: &Actor, now: SystemTime) -> Result<(Invite, OneTimeLink), Refused> {
+/// An invite made for `admin`, as it goes on file and as they see it.
+pub(super) fn fresh(admin: &PersonRef, now: SystemTime) -> Result<(Invite, OneTimeLink), Refused> {
     let link = OneTimeLink::fresh(PAGE, LIFETIME, now).map_err(Refused::Failed)?;
     let invite = Invite {
         fingerprint: link.fingerprint(),
         ends_at: link.ends_at.clone(),
-        made_by: actor.person().id.clone(),
+        made_by: admin.id.clone(),
     };
     Ok((invite, link))
 }

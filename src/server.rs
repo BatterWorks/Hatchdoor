@@ -35,16 +35,15 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler,
-    bring_vault_back_handler, cancel_key_handler, cancel_own_key_handler,
-    cancel_reset_link_handler, change_own_key_handler, change_password_handler,
-    check_invite_handler, check_reset_handler, check_setup_handler, create_folder_handler,
-    create_vault_handler, delete_vault_files_handler, demo_analytics_handler,
-    demo_read_only_response, disable_vault_handler, disconnect_vault_handler, docs_router,
-    download_transfer_handler, edit_vault_handler, enable_vault_handler,
-    end_other_sign_ins_handler, end_sign_in_handler, finish_reset_handler, finish_setup_handler,
-    forget_removed_vault_handler, get_settings_handler, give_vault_handler, health_handler,
-    invite_again_handler, join_handler, list_folders_handler, list_people_handler,
+    PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler, bring_vault_back_handler,
+    cancel_key_handler, cancel_own_key_handler, cancel_reset_link_handler, change_own_key_handler,
+    change_password_handler, check_invite_handler, check_reset_handler, check_setup_handler,
+    create_folder_handler, create_vault_handler, delete_vault_files_handler,
+    demo_analytics_handler, demo_read_only_response, disable_vault_handler,
+    disconnect_vault_handler, docs_router, download_transfer_handler, edit_vault_handler,
+    enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler, finish_reset_handler,
+    finish_setup_handler, forget_removed_vault_handler, get_settings_handler, give_vault_handler,
+    health_handler, invite_again_handler, join_handler, list_folders_handler, list_people_handler,
     list_vaults_handler, make_key_handler, make_own_key_handler, make_reset_link_handler,
     offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_for_reset_handler,
     prove_handler, publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
@@ -71,7 +70,7 @@ use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
     CacheIntegrity, GEMMA_REVISION, ModelSetup, NOMIC_REVISION, SelectedModel,
 };
-use crate::people::PeopleAccess;
+use crate::people::{PeopleAccess, VaultAccess};
 use crate::runtime_config::{
     Environment, RuntimeConfig, live_settings_defaults, settings_file_path,
 };
@@ -230,7 +229,7 @@ const ATTACHMENT_MULTIPART_OVERHEAD: u64 = 64 * 1024;
 pub fn build_router(state: AppState) -> Router {
     // This is only an outer DoS guard. The upload handler binds the current
     // runtime snapshot and enforces the operator-selected limit precisely.
-    let attachment_body_limit = MAX_IN_MEMORY_UPLOAD_BYTES
+    let attachment_body_limit = crate::settings::MAX_IN_MEMORY_UPLOAD_BYTES
         .saturating_add(ATTACHMENT_MULTIPART_OVERHEAD)
         .min(usize::MAX as u64) as usize;
     // This is merely the largest process-safe MCP body. The handler validates
@@ -887,16 +886,22 @@ async fn readiness_handler(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn accept_gemma_handler(State(state): State<AppState>) -> Response {
-    match select_model_and_start(state, SelectedModel::Gemma) {
+async fn accept_gemma_handler(
+    State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
+) -> Response {
+    match choose_model(state, &access, SelectedModel::Gemma).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(ModelChoiceError::AlreadyActive) => model_setup_conflict(),
         Err(ModelChoiceError::Persist(error)) => model_setup_error(error),
     }
 }
 
-async fn decline_gemma_handler(State(state): State<AppState>) -> Response {
-    match select_model_and_start(state, SelectedModel::Nomic) {
+async fn decline_gemma_handler(
+    State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
+) -> Response {
+    match choose_model(state, &access, SelectedModel::Nomic).await {
         Ok(()) => StatusCode::ACCEPTED.into_response(),
         Err(ModelChoiceError::AlreadyActive) => model_setup_conflict(),
         Err(ModelChoiceError::Persist(error)) => model_setup_error(error),
@@ -949,6 +954,22 @@ fn model_setup_conflict() -> Response {
 pub(crate) enum ModelChoiceError {
     AlreadyActive,
     Persist(String),
+}
+
+/// Choose the search model for an admin, or for an agent whose key is that
+/// high, and put the choice in the activity record: it is a setting of the
+/// instance (ADR-59 decision 3).
+pub(crate) async fn choose_model(
+    state: AppState,
+    access: &VaultAccess,
+    selected: SelectedModel,
+) -> Result<(), ModelChoiceError> {
+    select_model_and_start(state.clone(), selected)?;
+    let changed = vec!["search_model".to_string()];
+    if let Err(refused) = state.people.settings_changed(access, changed).await {
+        error!(?refused, "Could not record the choice of a search model");
+    }
+    Ok(())
 }
 
 /// Persist a first-run model choice only after claiming the one model setup
@@ -6469,7 +6490,7 @@ mod tests {
     /// legacy instance-wide rebuild, which #185 deleted outright. Asserted
     /// here over the real route with a registered Vault; the queueing rules
     /// themselves (one turn per *active* Vault, none for a disabled one) are
-    /// proven in `handlers::settings::tests`.
+    /// proven in `settings::tests`.
     #[tokio::test]
     async fn reindex_settings_require_confirmation_and_persist_over_the_collection_lane() {
         let (app, tmp, state, mut worker) = app_for_tests_with_worker(false);

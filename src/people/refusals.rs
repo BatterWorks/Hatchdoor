@@ -1,0 +1,226 @@
+//! The words of every refusal, the same at each door. A door adds only what its
+//! own transport needs, such as a status code.
+
+use super::vault_access::key_stops_short;
+use super::*;
+
+/// A refusal as a program and a person read it.
+pub struct Told {
+    pub code: &'static str,
+    pub message: String,
+    /// Which field of what was sent it is about.
+    pub field: Option<&'static str>,
+}
+
+impl Refused {
+    /// The reason a change failed on the server goes to its log here, and is
+    /// not told.
+    pub fn told(&self) -> Told {
+        let (code, message, field) = match self {
+            Refused::AuthenticatorNeeded(_) => (
+                "authenticator_setup_needed",
+                "Add this key to an authenticator app, then send it as authenticator_key with \
+                 the six digits the app shows as authenticator_code."
+                    .to_string(),
+                Some("authenticator_key"),
+            ),
+            Refused::WrongNameOrPassword => (
+                "wrong_name_or_password",
+                "That sign-in name and password don't go together. Check both, then try again.".to_string(),
+                None,
+            ),
+            Refused::CodeNeeded => (
+                "authenticator_code_needed",
+                "Send the six digits your authenticator app shows for Hatchdoor as authenticator_code.".to_string(),
+                Some("authenticator_code"),
+            ),
+            Refused::WrongCode(wrong) => (
+                "wrong_authenticator_code",
+                wrong.message().to_string(),
+                Some("authenticator_code"),
+            ),
+            Refused::NotSetUp => (
+                "not_set_up",
+                "This Hatchdoor isn't set up yet. The person who runs the server goes first, with a setup link.".to_string(),
+                None,
+            ),
+            Refused::DeadSetupLink => (
+                "setup_link_dead",
+                "This setup link no longer works. It was used already, or it is more than 24 hours old.".to_string(),
+                None,
+            ),
+            Refused::Unusable { field, message } => (
+                "unusable",
+                message.to_string(),
+                Some(*field),
+            ),
+            Refused::SignInEnded => (
+                "sign_in_ended",
+                "Your sign-in has ended. Sign in again.".to_string(),
+                None,
+            ),
+            Refused::ProofNeeded => (
+                "proof_needed",
+                "Send the six digits your authenticator app shows for Hatchdoor as proof.".to_string(),
+                Some("proof"),
+            ),
+            Refused::WrongProof(wrong) => (
+                "wrong_proof",
+                wrong.message().to_string(),
+                Some("proof"),
+            ),
+            Refused::WrongCurrentPassword => (
+                "wrong_current_password",
+                "That isn't your current password.".to_string(),
+                Some("current_password"),
+            ),
+            Refused::WrongNewCode(wrong) => (
+                "wrong_authenticator_code",
+                wrong.message().to_string(),
+                Some("authenticator_code"),
+            ),
+            Refused::LastWayIn => (
+                "last_way_in",
+                "It is your only way in, so it can't be removed.".to_string(),
+                None,
+            ),
+            Refused::NoSuchSignIn => (
+                "sign_in_not_found",
+                "That device is signed out already.".to_string(),
+                None,
+            ),
+            Refused::NoSuchKey => (
+                "agent_key_not_found",
+                "That agent key is gone already.".to_string(),
+                None,
+            ),
+            Refused::KeyEnded => (
+                "agent_key_ended",
+                "That agent key has ended. Make a new one.".to_string(),
+                None,
+            ),
+            Refused::DeadInvite => (
+                "invite_link_dead",
+                "This invite no longer works. It was used already, it is more than 7 days old, or an admin made a newer one or cancelled it.".to_string(),
+                None,
+            ),
+            Refused::DeadReset => (
+                "reset_link_dead",
+                "This reset link no longer works. It was used already, it is more than 24 hours old, or an admin cancelled it or made a newer one.".to_string(),
+                None,
+            ),
+            Refused::PhoneProofNeeded => (
+                "reset_proof_needed",
+                "Send the six digits your authenticator app shows for Hatchdoor to /api/v1/reset/prove first, then the proof it gives with the new password, within 15 minutes.".to_string(),
+                Some("proof"),
+            ),
+            Refused::Renamed(name) => (
+                "sign_in_name_changed",
+                format!(
+                    "An admin changed your sign-in name to {name}. That is what you sign in with \
+                     from now on."
+                ),
+                Some("sign_in_name"),
+            ),
+            Refused::NotAnAdmin => (
+                "not_an_admin",
+                "Only an admin can do that.".to_string(),
+                None,
+            ),
+            Refused::NotYourself => (
+                "not_yourself",
+                "You can't do that for yourself. Change your own password and authenticator app on your own page, or ask another admin.".to_string(),
+                None,
+            ),
+            Refused::LastAdmin => (
+                "last_admin",
+                "A server always needs an admin, and this is the only one. Make someone else an admin first.".to_string(),
+                None,
+            ),
+            Refused::NoSuchPerson => (
+                "person_not_found",
+                "That person is not on this server any more.".to_string(),
+                None,
+            ),
+            Refused::NotJoined => (
+                "not_joined",
+                "They have not joined yet. This can wait until they have.".to_string(),
+                None,
+            ),
+            Refused::AlreadyJoined => (
+                "already_joined",
+                "They joined already, so they need no invite link.".to_string(),
+                None,
+            ),
+            Refused::NameTaken(name) => (
+                "sign_in_name_taken",
+                format!("{name} is already on this server."),
+                Some("sign_in_name"),
+            ),
+            Refused::NameUsedBefore(name) => (
+                "sign_in_name_used",
+                format!(
+                    "{name} was used on this server before, so it can't be given to someone new. \
+                     Pick another name."
+                ),
+                Some("sign_in_name"),
+            ),
+            Refused::NoVaultAccess(denied @ Denied::Unreachable) => (
+                "vault_not_found",
+                denied.to_string(),
+                None,
+            ),
+            Refused::NoVaultAccess(denied) => (
+                "vault_access_too_low",
+                denied.to_string(),
+                None,
+            ),
+            Refused::OwnsTheVault => (
+                "owns_the_vault",
+                "They own this Vault, so they always have access to it.".to_string(),
+                None,
+            ),
+            Refused::NoSuchGroup => (
+                "group_not_found",
+                "That group is not on this server any more.".to_string(),
+                None,
+            ),
+            Refused::GroupNameTaken(name) => (
+                "group_name_taken",
+                format!("There is already a group called {name}."),
+                Some("name"),
+            ),
+            Refused::NoSuchGrant => (
+                "vault_not_shared",
+                "This Vault is not shared with them any more.".to_string(),
+                None,
+            ),
+            Refused::Damaged => (
+                "people_files_damaged",
+                "Nobody can sign in right now. Ask the person who runs this Hatchdoor to look at its log.".to_string(),
+                None,
+            ),
+            Refused::KeyTooLow { has, needs } => {
+                ("vault_access_too_low", key_stops_short(*has, *needs), None)
+            }
+            Refused::NotForAKey => (
+                "not_for_an_agent_key",
+                "No agent key does this. An admin does it in the web app: whether someone is an admin, how an admin signs in and their keys are theirs alone, and so are the files of a removed Vault.".to_string(),
+                None,
+            ),
+            Refused::Failed(error) => {
+                tracing::error!("A change to who can sign in failed: {error}");
+                (
+                    "internal_error",
+                    "Hatchdoor could not save that. Its log says why.".to_string(),
+                    None,
+                )
+            }
+        };
+        Told {
+            code,
+            message,
+            field,
+        }
+    }
+}

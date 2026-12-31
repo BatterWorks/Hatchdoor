@@ -38,6 +38,10 @@
 - An agent finds only the Vaults its key reaches. Any other is answered exactly like one that does not exist, in every tool, list and search. When a Vault is no longer shared with somebody, when they leave a group or are removed, their agents lose it at the next call. An agent that tries something above its level gets `vault_access_too_low`, which names the level it has and the one it needs. [#1042]
 - An admin sees everyone's keys in **Agent access (MCP)** and on each person's page, never the keys themselves, cancels any of them and can make one for somebody else. A key that was made, changed or cancelled somewhere else shows in **Since you were last here**, **That wasn't me** now also leads to your agent keys, and the activity record has a line for each. [#1042]
 - Scripts manage keys at `/api/v1/me/agent-keys` and `/api/v1/people/{person_id}/agent-keys`. `GET /api/v1/me` and `GET /api/v1/people` list them. The state folder has a new file, `agent-keys.json`, which holds each key as a fingerprint that cannot be turned back. [#1042]
+- An agent key can be raised to **Manage**. Its agent then shares, renames, pauses and disconnects the Vaults its person owns, changes their Git settings, publishes a recovery branch, and adds new Vaults, empty or from a Git address, in that person's home folder. A Vault it adds joins the Vaults picked for the key. On a Vault that is only shared with its person it is refused, and the refusal names both levels. [#1043]
+- An admin can make an **admin key** for an agent of their own. It adds and removes people, keeps the groups, helps people back in, makes and cancels their keys, shares and manages every Vault, gives one away, brings a removed one back, connects a folder inside the Vault mount and changes ordinary settings. It never touches another admin, any admin key, the settings that protect the server or the files of a removed Vault. It needs an end date a year away at most, and stops at once when its person is no longer an admin, which Hatchdoor says before it takes the role away. A Vault its admin cannot open it reads only after sharing it with that admin, which shows in the Vault's access list. [#1043]
+- MCP has 23 new tools for this, among them `list_people`, `share_vault`, `add_person`, `make_agent_key`, `give_vault` and `change_settings`. An agent finds only the ones its key can use, and `create_vault`, `edit_vault`, `enable_vault`, `disable_vault`, `disconnect_vault`, `publish_recovery_branch`, `accept_gemma_terms` and `decline_gemma_terms` work again with a key that is high enough. The MCP tools reference lists each with the level it needs. [#1043]
+- The activity record has a line when somebody renames a Vault, changes its settings, pauses or resumes it or asks for a recovery branch, and when an admin chooses the search model or changes settings of the server. When an agent did it, the line names the person and the key. [#1043]
 
 ### Changed
 - **Breaking:** agent keys replace the shared MCP password. `HATCHDOOR_MCP_BEARER_TOKEN` opens nothing any more, so make a key for each of your agents and paste it where the password was. **Settings** and `GET /api/settings` no longer have the password, and `POST /api/settings/mcp-token/generate` is gone. `HATCHDOOR_MCP_ENABLED=true` without a password no longer stops the start. [#1042]
@@ -64,6 +68,7 @@
 [#1040]: https://github.com/BatterWorks/Hatchdoor/issues/1040
 [#1041]: https://github.com/BatterWorks/Hatchdoor/issues/1041
 [#1042]: https://github.com/BatterWorks/Hatchdoor/issues/1042
+[#1043]: https://github.com/BatterWorks/Hatchdoor/issues/1043
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 
 ## v2.12.1 - 2026-12-30

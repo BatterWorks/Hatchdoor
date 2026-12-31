@@ -16,6 +16,7 @@ mod actor;
 mod agent_keys;
 mod authenticator;
 mod device;
+mod doer;
 mod files;
 mod fingerprint;
 mod getting_back_in;
@@ -26,6 +27,7 @@ mod managing;
 mod one_time_link;
 mod own_page;
 mod password_rules;
+mod refusals;
 mod setup_link;
 mod sign_in_name;
 mod vault_access;
@@ -39,14 +41,19 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 
 pub use actor::{Actor, PersonRef};
-pub use agent_keys::{Agent, KeyChange, KeyVaults, ListedKey, MadeKey, NewKey, NoticedKey};
+pub use agent_keys::{
+    Agent, KeyChange, KeyLevel, KeyVaults, ListedKey, MadeKey, NewKey, NoticedKey, sent,
+};
+pub use doer::Doer;
 pub use getting_back_in::{GettingBackIn, Resetting, print_reset_link};
 pub use groups::AddedGroup;
 pub use invite::{Invited, Joining};
 pub use managing::{Added, PeopleList};
 pub use one_time_link::OneTimeLink;
 pub use own_page::{NewPassword, OwnPage};
-pub use vault_access::{Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, WhoHasAccess};
+pub use vault_access::{
+    Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, VaultChange, WhoHasAccess,
+};
 
 use crate::clock::Clock;
 use crate::home_folders::HomeFolders;
@@ -287,6 +294,14 @@ pub enum Refused {
     NoSuchKey,
     /// A key past its end date can only go off the list.
     KeyEnded,
+    /// The key of an agent stops short of what it asks.
+    KeyTooLow {
+        has: KeyLevel,
+        needs: KeyLevel,
+    },
+    /// It takes a person in the web app, whatever the key: it is about an admin
+    /// or an admin key, or [`VaultAccess`] says it needs one.
+    NotForAKey,
     /// The people files cannot be read.
     Damaged,
     /// The state folder did not take the change. The reason is for the log.
@@ -679,6 +694,7 @@ impl PeopleAccess {
         let now = self.inner.clock.now();
         let from = caller.came_from();
         let actor = Actor::person_signed_in(person_ref(person), sign_in.clone());
+        let by = Doer::from(&actor);
         let mut device_mark = String::new();
         self.change(Unsaved::Undone, |records| {
             // Before `also`, which can end all of them.
@@ -687,7 +703,7 @@ impl PeopleAccess {
                 .iter()
                 .any(|each| each.person_id == person.id && each.second_step);
             let act = Act {
-                actor: &actor,
+                by: &by,
                 from: &from,
                 now,
             };
@@ -1093,22 +1109,31 @@ fn keep_newest<T>(list: &mut Vec<T>, most: usize) {
     list.drain(..list.len().saturating_sub(most));
 }
 
-fn entry(action: Action, actor: &Actor, from: &CameFrom, now: SystemTime) -> Entry {
-    Entry {
-        at: written_time(now),
-        action,
-        actor: EntryActor::Person(actor.person().into()),
-        way_in: PASSWORD,
-        person: None,
-        vault: None,
-        group: None,
-        key: None,
-        level: None,
-        earlier_level: None,
-        new_name: None,
-        address: from.address.clone(),
-        device: from.device.clone(),
-        signed_out: Vec::new(),
+impl Entry {
+    fn new(
+        action: Action,
+        actor: EntryActor,
+        way_in: &'static str,
+        from: &CameFrom,
+        now: SystemTime,
+    ) -> Self {
+        Self {
+            at: written_time(now),
+            action,
+            actor,
+            way_in,
+            person: None,
+            vault: None,
+            group: None,
+            key: None,
+            level: None,
+            earlier_level: None,
+            new_name: None,
+            settings: Vec::new(),
+            address: from.address.clone(),
+            device: from.device.clone(),
+            signed_out: Vec::new(),
+        }
     }
 }
 
@@ -1258,12 +1283,16 @@ mod for_tests {
             })
             .expect("prove");
             let actor = self.actor(&["test-sign-in"], false).expect("signed in");
-            self.asked_by(vault_access::Who::Person(actor), CameFrom::default())
+            self.asked_by(
+                vault_access::Who::Known(Doer::Person(actor)),
+                CameFrom::default(),
+            )
         }
 
         /// Give the admin of [`Self::for_tests`] an agent key that `secret`
         /// opens, for every Vault they read.
-        pub(crate) fn test_agent_key(&self, secret: &str, level: Level) {
+        pub(crate) fn test_agent_key(&self, secret: &str, level: impl Into<KeyLevel>) {
+            let level = level.into();
             self.change(Unsaved::Undone, |records| {
                 records.keys.push(agent_keys::KeyOnFile {
                     id: format!("key-{secret}"),

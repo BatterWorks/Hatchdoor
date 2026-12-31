@@ -13,7 +13,6 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 
-use super::agent_keys::tell_agents;
 use super::people::{RequestCaller, answer, done, no_store, refusal, unreadable};
 use super::spa::public_url;
 use crate::app_state::AppState;
@@ -175,12 +174,7 @@ pub async fn remove_person_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let removed = remove_person(&state, &actor, id, request.proof, caller).await;
-    if removed.is_ok() {
-        // Their agents' keys ended with them.
-        tell_agents(&state);
-    }
-    done(removed)
+    done(remove_person(&state, &actor, id, request.proof, caller).await)
 }
 
 /// A change to somebody's ways in, which asks the admin for proof.

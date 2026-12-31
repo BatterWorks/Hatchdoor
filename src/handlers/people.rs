@@ -230,320 +230,65 @@ pub(super) fn unreadable(rejection: &JsonRejection) -> Response {
 }
 
 pub(crate) fn refusal(refused: Refused) -> Response {
-    let body = |code, error: &str, field| {
-        Json(RefusedResponse {
-            code,
-            error: error.to_string(),
-            field,
-            authenticator: None,
-        })
-    };
-    // Marked as Hatchdoor's own, so the page can tell it from a sign-in
-    // proxy's refusal.
-    let unauthorized = |body: Json<RefusedResponse>| {
-        (StatusCode::UNAUTHORIZED, [AUTH_REQUIRED_HEADER], body).into_response()
-    };
-    let response = match refused {
-        Refused::WrongNameOrPassword => unauthorized(body(
-            "wrong_name_or_password",
-            "That sign-in name and password don't go together. Check both, then try again.",
-            None,
-        )),
-        Refused::CodeNeeded => unauthorized(body(
-            "authenticator_code_needed",
-            "Send the six digits your authenticator app shows for Hatchdoor as authenticator_code.",
-            Some("authenticator_code"),
-        )),
-        Refused::AuthenticatorNeeded(offered) => unauthorized(Json(RefusedResponse {
-            code: "authenticator_setup_needed",
-            error: "Add this key to an authenticator app, then send it as authenticator_key with \
-                    the six digits the app shows as authenticator_code."
-                .to_string(),
-            field: Some("authenticator_key"),
-            authenticator: Some((*offered).into()),
-        })),
-        Refused::WrongCode(wrong) => unauthorized(body(
-            "wrong_authenticator_code",
-            wrong.message(),
-            Some("authenticator_code"),
-        )),
-        Refused::NotSetUp => (
-            StatusCode::CONFLICT,
-            body(
-                "not_set_up",
-                "This Hatchdoor isn't set up yet. The person who runs the server goes first, with a setup link.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::DeadSetupLink => (
-            StatusCode::GONE,
-            body(
-                "setup_link_dead",
-                "This setup link no longer works. It was used already, or it is more than 24 hours old.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::Unusable { field, message } => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            body("unusable", message, Some(field)),
-        )
-            .into_response(),
-        Refused::SignInEnded => {
-            unauthorized(body("sign_in_ended", "Your sign-in has ended. Sign in again.", None))
-        }
-        Refused::ProofNeeded => (
-            StatusCode::FORBIDDEN,
-            body(
-                "proof_needed",
-                "Send the six digits your authenticator app shows for Hatchdoor as proof.",
-                Some("proof"),
-            ),
-        )
-            .into_response(),
-        Refused::WrongProof(wrong) => (
-            StatusCode::FORBIDDEN,
-            body("wrong_proof", wrong.message(), Some("proof")),
-        )
-            .into_response(),
-        Refused::WrongCurrentPassword => (
-            StatusCode::FORBIDDEN,
-            body(
-                "wrong_current_password",
-                "That isn't your current password.",
-                Some("current_password"),
-            ),
-        )
-            .into_response(),
-        Refused::WrongNewCode(wrong) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            body(
-                "wrong_authenticator_code",
-                wrong.message(),
-                Some("authenticator_code"),
-            ),
-        )
-            .into_response(),
-        Refused::LastWayIn => (
-            StatusCode::CONFLICT,
-            body(
-                "last_way_in",
-                "It is your only way in, so it can't be removed.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::NoSuchSignIn => (
-            StatusCode::NOT_FOUND,
-            body(
-                "sign_in_not_found",
-                "That device is signed out already.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::NoSuchKey => (
-            StatusCode::NOT_FOUND,
-            body(
-                "agent_key_not_found",
-                "That agent key is gone already.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::KeyEnded => (
-            StatusCode::CONFLICT,
-            body(
-                "agent_key_ended",
-                "That agent key has ended. Make a new one.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::DeadInvite => (
-            StatusCode::GONE,
-            body(
-                "invite_link_dead",
-                "This invite no longer works. It was used already, it is more than 7 days old, or an admin made a newer one or cancelled it.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::DeadReset => (
-            StatusCode::GONE,
-            body(
-                "reset_link_dead",
-                "This reset link no longer works. It was used already, it is more than 24 hours old, or an admin cancelled it or made a newer one.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::PhoneProofNeeded => (
-            StatusCode::FORBIDDEN,
-            body(
-                "reset_proof_needed",
-                "Send the six digits your authenticator app shows for Hatchdoor to /api/v1/reset/prove first, then the proof it gives with the new password, within 15 minutes.",
-                Some("proof"),
-            ),
-        )
-            .into_response(),
-        Refused::Renamed(name) => (
-            StatusCode::CONFLICT,
-            body(
-                "sign_in_name_changed",
-                &format!(
-                    "An admin changed your sign-in name to {name}. That is what you sign in with \
-                     from now on."
-                ),
-                Some("sign_in_name"),
-            ),
-        )
-            .into_response(),
-        Refused::NotAnAdmin => (
-            StatusCode::FORBIDDEN,
-            body(
-                "not_an_admin",
-                "Only an admin can do that.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::NotYourself => (
-            StatusCode::FORBIDDEN,
-            body(
-                "not_yourself",
-                "You can't do that for yourself. Change your own password and authenticator app on your own page, or ask another admin.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::LastAdmin => (
-            StatusCode::CONFLICT,
-            body(
-                "last_admin",
-                "A server always needs an admin, and this is the only one. Make someone else an admin first.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::NoSuchPerson => (
-            StatusCode::NOT_FOUND,
-            body(
-                "person_not_found",
-                "That person is not on this server any more.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::NotJoined => (
-            StatusCode::CONFLICT,
-            body(
-                "not_joined",
-                "They have not joined yet. This can wait until they have.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::AlreadyJoined => (
-            StatusCode::CONFLICT,
-            body(
-                "already_joined",
-                "They joined already, so they need no invite link.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::NameTaken(name) => (
-            StatusCode::CONFLICT,
-            body(
-                "sign_in_name_taken",
-                &format!("{name} is already on this server."),
-                Some("sign_in_name"),
-            ),
-        )
-            .into_response(),
-        Refused::NameUsedBefore(name) => (
-            StatusCode::CONFLICT,
-            body(
-                "sign_in_name_used",
-                &format!(
-                    "{name} was used on this server before, so it can't be given to someone new. \
-                     Pick another name."
-                ),
-                Some("sign_in_name"),
-            ),
-        )
-            .into_response(),
-        Refused::NoVaultAccess(denied @ Denied::Unreachable) => (
-            StatusCode::NOT_FOUND,
-            body("vault_not_found", &denied.to_string(), None),
-        )
-            .into_response(),
-        Refused::NoVaultAccess(denied) => (
-            StatusCode::FORBIDDEN,
-            body("vault_access_too_low", &denied.to_string(), None),
-        )
-            .into_response(),
-        Refused::OwnsTheVault => (
-            StatusCode::CONFLICT,
-            body(
-                "owns_the_vault",
-                "They own this Vault, so they always have access to it.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::NoSuchGroup => (
-            StatusCode::NOT_FOUND,
-            body(
-                "group_not_found",
-                "That group is not on this server any more.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::GroupNameTaken(name) => (
-            StatusCode::CONFLICT,
-            body(
-                "group_name_taken",
-                &format!("There is already a group called {name}."),
-                Some("name"),
-            ),
-        )
-            .into_response(),
-        Refused::NoSuchGrant => (
-            StatusCode::NOT_FOUND,
-            body(
-                "vault_not_shared",
-                "This Vault is not shared with them any more.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::Damaged => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            body(
-                "people_files_damaged",
-                "Nobody can sign in right now. Ask the person who runs this Hatchdoor to look at its log.",
-                None,
-            ),
-        )
-            .into_response(),
-        Refused::Failed(error) => {
-            tracing::error!("A change to who can sign in failed: {error}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                body(
-                    "internal_error",
-                    "Hatchdoor could not save that. Its log says why.",
-                    None,
-                ),
-            )
-                .into_response()
-        }
+    let told = refused.told();
+    let status = status_of(&refused);
+    let body = Json(RefusedResponse {
+        code: told.code,
+        error: told.message,
+        field: told.field,
+        authenticator: match refused {
+            Refused::AuthenticatorNeeded(offered) => Some((*offered).into()),
+            _ => None,
+        },
+    });
+    let response = if status == StatusCode::UNAUTHORIZED {
+        // Marked as Hatchdoor's own, so the page can tell it from a sign-in
+        // proxy's refusal.
+        (status, [AUTH_REQUIRED_HEADER], body).into_response()
+    } else {
+        (status, body).into_response()
     };
     no_store(response)
+}
+
+fn status_of(refused: &Refused) -> StatusCode {
+    match refused {
+        Refused::WrongNameOrPassword
+        | Refused::CodeNeeded
+        | Refused::WrongCode(_)
+        | Refused::SignInEnded
+        | Refused::AuthenticatorNeeded(_) => StatusCode::UNAUTHORIZED,
+        Refused::NoSuchSignIn
+        | Refused::NoSuchKey
+        | Refused::NoSuchPerson
+        | Refused::NoVaultAccess(Denied::Unreachable)
+        | Refused::NoSuchGroup
+        | Refused::NoSuchGrant => StatusCode::NOT_FOUND,
+        Refused::ProofNeeded
+        | Refused::WrongProof(_)
+        | Refused::WrongCurrentPassword
+        | Refused::PhoneProofNeeded
+        | Refused::NotAnAdmin
+        | Refused::NotYourself
+        | Refused::NoVaultAccess(_)
+        | Refused::KeyTooLow { .. }
+        | Refused::NotForAKey => StatusCode::FORBIDDEN,
+        Refused::NotSetUp
+        | Refused::LastWayIn
+        | Refused::KeyEnded
+        | Refused::Renamed(_)
+        | Refused::LastAdmin
+        | Refused::NotJoined
+        | Refused::AlreadyJoined
+        | Refused::NameTaken(_)
+        | Refused::NameUsedBefore(_)
+        | Refused::OwnsTheVault
+        | Refused::GroupNameTaken(_) => StatusCode::CONFLICT,
+        Refused::DeadSetupLink | Refused::DeadInvite | Refused::DeadReset => StatusCode::GONE,
+        Refused::Unusable { .. } | Refused::WrongNewCode(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        Refused::Damaged => StatusCode::SERVICE_UNAVAILABLE,
+        Refused::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
 }
 
 pub(super) fn done(outcome: Result<(), Refused>) -> Response {

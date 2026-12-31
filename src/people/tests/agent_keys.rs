@@ -12,39 +12,39 @@ use crate::server::test_instance::mcp_tool_call;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 
-const CONNECT: &str = "HATCHDOOR_MCP_ENABLED";
-const CHANGE_NOTES: &str = "HATCHDOOR_MCP_WRITE_ENABLED";
-const KEYS: &str = "/api/v1/me/agent-keys";
+pub(super) const CONNECT: &str = "HATCHDOOR_MCP_ENABLED";
+pub(super) const CHANGE_NOTES: &str = "HATCHDOOR_MCP_WRITE_ENABLED";
+pub(super) const KEYS: &str = "/api/v1/me/agent-keys";
 /// A Vault that is nowhere.
-const NONE: &str = "00000000-0000-4000-8000-000000000000";
-const MINUTE: Duration = Duration::from_secs(60);
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-const DONE: (u16, String) = (204, String::new());
+pub(super) const NONE: &str = "00000000-0000-4000-8000-000000000000";
+pub(super) const MINUTE: Duration = Duration::from_secs(60);
+pub(super) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const DONE: (u16, String) = (204, String::new());
 
-fn key_at(id: &str) -> String {
+pub(super) fn key_at(id: &str) -> String {
     format!("{KEYS}/{id}")
 }
 
-fn keys_of(person: &str) -> String {
+pub(super) fn keys_of(person: &str) -> String {
     format!("/api/v1/people/{person}/agent-keys")
 }
 
-fn no(status: u16, code: &str) -> (u16, String) {
+pub(super) fn no(status: u16, code: &str) -> (u16, String) {
     (status, code.to_string())
 }
 
 /// A key as somebody asks for it, on every Vault they reach.
-fn asked(name: &str, level: &str) -> Value {
+pub(super) fn asked(name: &str, level: &str) -> Value {
     json!({ "name": name, "level": level, "vaults": "every" })
 }
 
-fn only(vaults: &[&str]) -> Value {
+pub(super) fn only(vaults: &[&str]) -> Value {
     json!({ "picked": vaults })
 }
 
 /// Make a key at `uri` with the code of the app holding `app`. Its ID and its
 /// secret.
-async fn make_at(
+pub(super) async fn make_at(
     browser: &mut Browser,
     instance: &TestInstance,
     app: &str,
@@ -64,19 +64,29 @@ async fn make_at(
 
 /// The admin's Vaults, and Ann, who has "Family" to read and write and "Work"
 /// to read. "Diary" is the admin's alone.
-struct Shared {
-    data: TempDir,
-    instance: TestInstance,
-    family: String,
-    work: String,
-    diary: String,
-    admin: Browser,
-    ann: Browser,
-    ann_id: String,
+pub(super) struct Shared {
+    pub data: TempDir,
+    pub instance: TestInstance,
+    pub family: String,
+    pub work: String,
+    pub diary: String,
+    pub admin: Browser,
+    pub ann: Browser,
+    pub ann_id: String,
 }
 
-async fn shared() -> Shared {
-    let (data, ids) = with_vaults(&["Family", "Work", "Diary"]);
+pub(super) async fn shared() -> Shared {
+    shared_from(with_vaults(&["Family", "Work", "Diary"])).await
+}
+
+/// The same with a people folder, so that everyone has a home folder.
+pub(super) async fn shared_with_homes() -> Shared {
+    let listed = with_vaults(&["Family", "Work", "Diary"]);
+    std::fs::create_dir(listed.0.path().join("people")).expect("people folder");
+    shared_from(listed).await
+}
+
+async fn shared_from((data, ids): (TempDir, Vec<String>)) -> Shared {
     let (instance, mut admin) = set_up_with(&data, &[]).await;
     flip(&mut admin, &instance, CONNECT, "true").await;
     let (ann_id, ann) = joined(&instance, &mut admin, "Ann").await;
@@ -97,7 +107,7 @@ async fn shared() -> Shared {
 }
 
 /// Save a setting, as the admin with proof.
-async fn flip(admin: &mut Browser, instance: &TestInstance, key: &str, value: &str) {
+pub(super) async fn flip(admin: &mut Browser, instance: &TestInstance, key: &str, value: &str) {
     let sent = json!({ "updates": { key: value }, "proof": instance.next_code() });
     let answer = admin.ask("PATCH", "/api/settings", Some(sent)).await;
     assert_eq!(answer.status(), StatusCode::OK, "{key}={value}");
@@ -105,30 +115,30 @@ async fn flip(admin: &mut Browser, instance: &TestInstance, key: &str, value: &s
 
 impl Shared {
     /// A key Ann makes for herself.
-    async fn anns(&mut self, asked: Value) -> (String, String) {
+    pub async fn anns(&mut self, asked: Value) -> (String, String) {
         make_at(&mut self.ann, &self.instance, SECOND_KEY, KEYS, asked).await
     }
 
-    async fn admins(&mut self, asked: Value) -> (String, String) {
+    pub async fn admins(&mut self, asked: Value) -> (String, String) {
         make_at(&mut self.admin, &self.instance, FIRST_KEY, KEYS, asked).await
     }
 
-    async fn set(&mut self, key: &str, value: &str) {
+    pub async fn set(&mut self, key: &str, value: &str) {
         flip(&mut self.admin, &self.instance, key, value).await;
     }
 
-    async fn call(&self, secret: &str, tool: &str, arguments: Value) -> Value {
+    pub async fn call(&self, secret: &str, tool: &str, arguments: Value) -> Value {
         mcp_tool_call(&self.instance.app, secret, tool, arguments).await
     }
 
     /// What reading the note of a Vault comes to with this key.
-    async fn reads(&self, secret: &str, vault: &str) -> String {
+    pub async fn reads(&self, secret: &str, vault: &str) -> String {
         let note = json!({ "vault_id": vault, "slug": "home" });
         came(&self.call(secret, "get_note", note).await)
     }
 
     /// What adding a line to it comes to.
-    async fn writes(&self, secret: &str, vault: &str) -> String {
+    pub async fn writes(&self, secret: &str, vault: &str) -> String {
         let answer = self.adds_a_line(secret, vault).await;
         came(&answer)
     }
@@ -143,13 +153,13 @@ impl Shared {
         self.call(secret, "append_to_note", adding).await
     }
 
-    fn on_file(&self) -> String {
+    pub fn on_file(&self) -> String {
         std::fs::read_to_string(state_file(&self.data, "agent-keys.json")).expect("the keys")
     }
 }
 
 /// "ok", or the code of a refusal.
-fn came(answer: &Value) -> String {
+pub(super) fn came(answer: &Value) -> String {
     let result = &answer["result"];
     if result["isError"] == false {
         return "ok".to_string();
@@ -161,7 +171,7 @@ fn came(answer: &Value) -> String {
 }
 
 /// How `/mcp` receives a client with this key.
-async fn received(app: &Router, secret: &str) -> StatusCode {
+pub(super) async fn received(app: &Router, secret: &str) -> StatusCode {
     let request = to_mcp(
         secret,
         "server/discover",
@@ -195,8 +205,33 @@ fn to_mcp(secret: &str, method: &str, sent: Value) -> Request<Body> {
         .expect("request")
 }
 
+/// The tools an agent with this key is shown.
+pub(super) async fn listed_tools(app: &Router, secret: &str) -> Vec<Value> {
+    let listed = to_mcp(
+        secret,
+        "tools/list",
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": modern() },
+        }),
+    );
+    let answer = send(app, listed).await;
+    let bytes = to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let text = String::from_utf8(bytes.to_vec()).expect("text");
+    let json = text.lines().find_map(|line| line.strip_prefix("data:"));
+    let listed: Value = serde_json::from_str(json.unwrap_or(&text)).expect("tools");
+    let tools = listed["result"]["tools"].as_array();
+    tools.expect("tools").clone()
+}
+
 /// Ask the web API with a key and nothing else.
-async fn over_the_web(app: &Router, secret: &str, method: &str, uri: &str) -> StatusCode {
+pub(super) async fn over_the_web(
+    app: &Router,
+    secret: &str,
+    method: &str,
+    uri: &str,
+) -> StatusCode {
     let request = Request::builder()
         .method(method)
         .uri(uri)
@@ -300,7 +335,7 @@ async fn a_key_does_the_lower_of_its_own_level_and_its_persons() {
 
 /// What a call of a tool takes at least, with `vault` in every place a Vault
 /// goes.
-fn least(tool: &Value, vault: &str) -> Value {
+pub(super) fn least(tool: &Value, vault: &str) -> Value {
     let schema = &tool["inputSchema"];
     let mut arguments = json!({});
     let needed = schema["required"].as_array().cloned().unwrap_or_default();
@@ -347,21 +382,7 @@ async fn a_vault_out_of_a_keys_reach_is_answered_like_one_that_does_not_exist() 
     let (_, picked) = here.anns(picked).await;
     let (_, every) = here.anns(asked("Every", "read_write")).await;
 
-    let listed = to_mcp(
-        &picked,
-        "tools/list",
-        json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": modern() },
-        }),
-    );
-    let answer = send(&here.instance.app, listed).await;
-    let bytes = to_bytes(answer.into_body(), usize::MAX)
-        .await
-        .expect("body");
-    let text = String::from_utf8(bytes.to_vec()).expect("text");
-    let json = text.lines().find_map(|line| line.strip_prefix("data:"));
-    let listed: Value = serde_json::from_str(json.unwrap_or(&text)).expect("tools");
-    let tools = listed["result"]["tools"].as_array().expect("tools");
+    let tools = listed_tools(&here.instance.app, &picked).await;
     let about_a_vault: Vec<&Value> = tools
         .iter()
         .filter(|tool| {
@@ -1113,7 +1134,7 @@ async fn a_change_that_is_cut_short_gives_no_key_more() {
         |after: &mut Records| after.person_mut(&ann).expect("ann").sign_in_name = "anna".into();
 
     let mut raised = before.clone();
-    raised.keys[0].level = Level::ReadWrite;
+    raised.keys[0].level = Level::ReadWrite.into();
     told(&mut raised);
     save_change(&state_dir, &before, &raised).expect_err("cut");
     assert!(!on_file().contains("read_write"), "{}", on_file());

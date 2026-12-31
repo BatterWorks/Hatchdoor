@@ -50,7 +50,7 @@ Somebody who is not an admin can add Vaults, by name or from a Git address, and 
 
 A home folder never becomes somebody else's. It keeps the name it was made with, it stays on disk when the person is removed, and their sign-in name is not given out again. The name of somebody who was removed before they ever joined is free again, and whoever gets it gets that folder. A Vault already in it does not open for them.
 
-Hatchdoor moves or deletes a Vault's folder in two cases only, and both take an admin who is signed in: giving a Vault to somebody else moves its folder into their home folder, and deleting the files of a removed Vault asks for the code from the admin's phone first. No agent can do either.
+Hatchdoor moves or deletes a Vault's folder in two cases only. Giving a Vault to somebody else moves its folder into their home folder, and takes an admin or their admin key. Deleting the files of a removed Vault takes an admin who is signed in and the code from their phone. No agent can do that.
 
 Home folders keep people apart in Hatchdoor and not on the disk. Every file belongs to the user Hatchdoor runs as, so whoever can open those folders on the server reads all of them.
 
@@ -117,11 +117,15 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
 - somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
 - an admin adds, renames or removes a group, or puts somebody in one or takes them out, with the name it had then. Somebody who is removed gets such a line for each group they were in;
+- somebody renames a Vault, changes its settings, pauses it or resumes it, or asks for a recovery branch;
+- an admin changes settings of the server, with the names of the settings and never their values;
 - somebody adds a Vault or removes one, and an admin brings one back, deletes its files, takes it off the list or gives one to somebody else;
 - a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when the Vault is removed or given away or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
 - somebody leaves a Vault;
-- somebody makes, changes or cancels an agent key, or an admin does it for them, with whose key it is, its name, and what it could do before and after. Removing a person cancels their keys, and each gets such a line;
+- somebody makes, changes or cancels an agent key, or an admin does it for them, with whose key it is, its name, and what it could do before and after. Removing a person cancels their keys, and taking the admin role away cancels their admin keys, and each gets such a line;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
+
+When an agent did it, the line names the person and the key.
 
 **Sign out** on the device you are using is not in it. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
 
@@ -145,11 +149,22 @@ Hatchdoor marks each `401` it sends for want of a sign-in with `X-Hatchdoor-Auth
 
 An agent gets in with an **agent key**, which one person made for it and which works for that person alone. Hatchdoor shows the key once and keeps only a fingerprint of it, so nobody can read it again, not even an admin or somebody who copies the state folder. Every key starts with `hdk-`, so that a tool that looks for leaked secrets can recognise one.
 
-**A key never does more than its person.** It has a level, **Read** or **Read and write**, and it reaches every Vault its person can reach or only the ones they picked. On each Vault the lower of the two counts, the key's level or the person's. Hatchdoor works that out again at every call, so a Vault that is no longer shared, a person who left a group and a person who was removed all count at the next one. A Vault the key does not reach is answered exactly like one that does not exist, in every tool.
+**A key never does more than its person.** It has a level, **Read**, **Read and write**, **Manage** or **Admin**, and it reaches every Vault its person can reach or only the ones they picked. On each Vault the lower of the two counts, the key's level or the person's. Hatchdoor works that out again at every call, so a Vault that is no longer shared, a person who left a group and a person who was removed all count at the next one. A Vault the key does not reach is answered exactly like one that does not exist, in every tool.
 
-**A key stops** when somebody cancels it, when its end date passes and when its person is removed. Its person or an admin can cancel it, without any code. A cancelled key cannot come back.
+**A key stops** when somebody cancels it, when its end date passes and when its person is removed. An admin key also stops, for good, when its person is no longer an admin. Its person or an admin can cancel it, without any code. A cancelled key cannot come back.
 
-**A key opens little outside your notes.** It never opens Settings or anybody's own page, and it cannot make or change keys. Adding, sharing, changing or removing a Vault is out of reach for every key in this version, and so is choosing the search model.
+**Only two levels reach past notes.** At **Read** and **Read and write** a key does nothing but read and change notes. At **Manage** it also does an owner's work on the Vaults its person owns, and adds Vaults in their home folder. An **admin key** does an admin's work: people who are not admins, their ways in and their keys, the groups, every Vault, and the ordinary settings. It cannot open Settings or anybody's own page in the web app. An agent types no code from a phone, because its key is its proof. That is why only an admin makes an admin key, for an agent of their own, after typing their code, and why it lasts a year at most.
+
+**What no key does, an admin key included.** An agent can be tricked by what it reads, so these take a person in the web app:
+
+- make somebody an admin, take the role away or remove an admin;
+- change how an admin signs in, their reset link and their codes included;
+- make or change an admin key, or any key of an admin. An admin key cannot make itself last longer either;
+- delete the files of a removed Vault, or take one off that list;
+- connect a folder outside the Vault mount, or list the folders of the server. A Vault an admin once connected from outside it and then removed is the exception: an admin key can bring that one back;
+- change the settings that protect the server: the two switches below, the public address, the list of allowed origins and the usage report.
+
+An admin key does not read every Vault. It can share one with its own admin and read it then. The owner sees that in the Vault's list, and it gets a line in the activity record.
 
 Two switches in **Agent access (MCP)** count for every key at once. Changing either asks an admin for the code from their phone:
 

@@ -9,7 +9,7 @@ import {
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { stopTheClock } from "../../test/ownPageServer";
+import { aKey, stopTheClock } from "../../test/ownPageServer";
 import {
   fakePeople,
   INES,
@@ -370,6 +370,40 @@ describe("the admin role", () => {
         "ines keeps their own Vaults and everything shared with them. They no longer see this server's settings.",
       ),
     ).toBeVisible();
+  });
+
+  it("says which admin keys stop with it", async () => {
+    const key = (id: string, name: string, over = {}) =>
+      aKey({
+        id,
+        name,
+        level: "admin",
+        ends_at: "2027-03-30T10:00:00Z",
+        ...over,
+      });
+    fakePeople([
+      {
+        ...NORA,
+        agent_keys: [
+          key("1", "House keeper"),
+          key("2", "Old one", { ended: true }),
+          key("3", "Codex", { level: "manage" }),
+        ],
+      },
+      { ...INES, agent_keys: [key("4", "Night shift"), key("5", "Robot")] },
+      TOMAS,
+    ]);
+    await showPerson("nora");
+    press("Admin");
+    expect(inDialog().getByText(/House keeper/)).toHaveTextContent(
+      "Your admin key House keeper stops at once. Other agent keys keep working.",
+    );
+    cleanup();
+    await showPerson("ines");
+    press("Admin");
+    expect(inDialog().getByText(/Night shift/)).toHaveTextContent(
+      "Their admin keys Night shift and Robot stop at once. Other agent keys keep working.",
+    );
   });
 
   it("cannot be taken from the last admin, who cannot be removed", async () => {

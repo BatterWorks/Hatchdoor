@@ -156,7 +156,7 @@ that production inventory are still checked for stale paths and duplicates.
   `vault_migration::prepare_registry`, with whether the install existed read
   before that step can write a registry, so a refused start records nothing,
   and `agent_connections`, the last MCP client log loaded from the same store, written by `mcp/adapter.rs` and read
-  by `handlers/settings.rs`), the usage report (`usage_report`, the one owner
+  by `settings.rs`), the usage report (`usage_report`, the one owner
   of that section of the same store, which `start_instance` reconciles with the
   setting once at startup, ADR-45), or process lifecycle (`shutdown`).
 - `record_web_activity` (ADR-45) is the one middleware that tells the usage
@@ -1025,6 +1025,38 @@ schemas fail with recovery guidance and are never overwritten.
 **Validation:** `cargo test runtime_config`, followed by the full backend
 checks.
 
+### Instance settings
+
+**Kind:** domain/orchestration.
+
+**Owned paths:**
+
+- `src/settings.rs`
+- `src/settings/tests.rs`
+
+**Public contract:** `listed`, every setting as the web app shows it; `save`, which checks,
+stores and applies a `PatchSettingsRequest` for a `VaultAccess` and answers
+`SettingsResponse` or a `SettingsRefusal`; `for_a_key`, the settings an admin key may
+change, as `SettingResponse`; `MAX_IN_MEMORY_UPLOAD_BYTES`.
+
+**Status:** Moved out of `src/handlers/settings.rs` by #1043, when MCP became a second door
+(ADR-19). The wire shape did not change, and the HTTP adapters section describes it.
+
+**Consumers:** `src/handlers/settings.rs` and `src/mcp/tools/managing.rs` (`get_settings`,
+`change_settings`).
+
+**Consumed dependencies:** Live configuration, `AppState`, `VaultAccess` and `PeopleAccess`
+(`prove_admin`, `settings_changed`), Usage report, Update check and Model setup's report.
+
+**Coordination paths:** `src/lib.rs` (module export), `src/runtime_config.rs` (the schema).
+
+**Invariants:** an agent changes only what `A_KEY_CHANGES` names, so a new setting is out of
+its reach until it is added there, and one it may not change stops the whole save. The two
+agent switches ask a person for the proof. The activity record gets the names of what
+changed and never a value.
+
+**Validation:** `cargo test settings`, followed by the full backend checks.
+
 ### Filesystem rename-flag capability
 
 **Kind:** infrastructure/filesystem foundation.
@@ -1355,7 +1387,7 @@ records the start once that step succeeds, and holds the record in
 `AppState::instance_versions`, and
 through it `src/handlers/whats_new.rs`; the composition root also loads
 `AppState::agent_connections` from the same store, which
-`src/mcp/adapter.rs` feeds on every tool call and `src/handlers/settings.rs`
+`src/mcp/adapter.rs` feeds on every tool call and `src/settings.rs`
 reads.
 
 **Consumed dependencies:** `config::version_string` for the default record.
@@ -1400,7 +1432,7 @@ the stored version is newer than the running base version.
 **Consumers:** runtime composition spawns it with the live configuration,
 the instance state store, the instance's clock and `github_latest_release`,
 never in demo mode;
-`src/handlers/settings.rs` serves `status` as the settings response's
+`src/settings.rs` serves `status` as the settings response's
 `update_check`, read from the store beside the registry; the frontend Update
 banner reads that field.
 
@@ -1426,7 +1458,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built; the levels manage and admin are #1043's).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1439,6 +1471,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/authenticator.rs`
 - `src/people/common_passwords.txt`
 - `src/people/device.rs`
+- `src/people/doer.rs`
 - `src/people/files.rs`
 - `src/people/fingerprint.rs`
 - `src/people/getting_back_in.rs`
@@ -1449,6 +1482,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/one_time_link.rs`
 - `src/people/own_page.rs`
 - `src/people/password_rules.rs`
+- `src/people/refusals.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
@@ -1456,6 +1490,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/getting_back_in.rs`
 - `src/people/tests/groups.rs`
 - `src/people/tests/home_folders.rs`
+- `src/people/tests/manage_and_admin_keys.rs`
 - `src/people/tests/managing.rs`
 - `src/people/tests/other_peoples_vaults.rs`
 - `src/people/tests/own_page.rs`
@@ -1477,12 +1512,13 @@ for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `ready_to_own`, `give_vault`, `vault_removed`, `vault_came_back` and
 `vault_files_deleted`, `vault_forgotten`, for groups `add_group`,
 `rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`, and for home
-folders `home_folders`, `home_of` and `prove_admin`, and for agent keys `agent_behind`,
-`agent_with`, `make_key`, `change_key` and `cancel_key`), `Agent`, `NewKey`, `KeyChange`, `KeyVaults`,
+folders `home_folders`, `home_of`, `prove_admin` and `admin_in_person`, for the record `vault_changed` (with its
+`VaultChange`) and `settings_changed`, and for agent keys `agent_behind`,
+`agent_with`, `make_key`, `change_key` and `cancel_key`), `Doer`, `Told` (`Refused::told`), `Agent`, `KeyLevel`, `NewKey`, `KeyChange`, `KeyVaults`,
 `MadeKey`, `ListedKey`, `NoticedKey`, `Holder` (the person
 or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
-`allows`, `reads`, `runs_the_instance`, `who_has_access`, and for an agent `agent`,
-`may_change_notes`, `may_add_a_vault` and `may_change_settings`) with `Level`, `Need`, `Reach`,
+`allows`, `reads`, `runs_the_instance`, `who_has_access`, `doer`, and for an agent `agent` and
+`key_has`) with `Level`, `Need`, `Reach`,
 `Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
 `PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
 `NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
@@ -1595,14 +1631,27 @@ a presented secret into an `Agent`, which only this module makes, and counts as 
 `agent_with` finds one by the key's ID, for a transfer link it asked for, and does not.
 `vaults_of_agent` gives the same `VaultAccess` a person gets, bound to the key: `reach` is
 worked out at each question from the key and its person as they are then, the lower of the
-two levels, and nothing at all once the key is cancelled or has ended. It never manages
-and never adds a Vault until #1043, so `Denied::KeyNotAtThisLevel` is the refusal for both,
-and names the level the key has and the one it takes. Making a key, a higher level and
+two levels, and nothing at all once the key is cancelled or has ended.
+`Denied::KeyNotAtThisLevel` names the level the key has and the one it takes, and its
+person's own when that is what falls short. Making a key, a higher level and
 wider Vaults ask for the proof above; `change_key` decides which change does. Each change
 is in the activity record with what the key could do before and after, and leaves a
 `Notice` like a changed password, also when an admin did it. Removing a person removes
 their keys in the step that removes them. A picked Vault its person does not reach is
 answered as one that does not exist when it is picked, and left out when keys are listed.
+
+Manage and admin keys (#1043). Whoever makes a change to people, groups, keys or access is a
+`Doer` (`doer.rs`): a person signed in, or an agent with the most its key does now, which
+is reading while agents may not change notes. The cores take one in place of an `Actor`,
+so a door adds no rule of its own. `require_admin` lets a person who is an admin and an
+admin key through, `spares_admins` keeps an agent off every admin, and `prove_by` asks an
+agent for no code. `set_admin`, `prove_admin` and `admin_in_person` take a person alone. A
+manage key manages the Vaults its person owns; an admin key manages every Vault and reads
+only what its admin reads. A Vault an agent adds joins the picked list of its key in the
+step that records the owner. `accept_admin_key` holds the rules of an admin key: an admin's
+own agent, every Vault, an end within a year. `set_admin` cancels a person's admin keys in
+the step that takes the role away. `refusals.rs` has the code and the words of every
+`Refused`, for the web and for MCP alike.
 
 Groups (#1040, `groups.rs`) are lists of people in `people.json`, so removing a person
 and taking them out of their groups is one write. An admin alone changes them; everyone
@@ -1627,7 +1676,8 @@ saved at most every ten minutes.
 read, search, mutation and management cores (`VaultAccess`), Web
 authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
 `src/handlers/people_page.rs`, `src/handlers/groups.rs`, `src/handlers/agent_keys.rs`,
-`src/handlers/transfer.rs` and `src/mcp/` (`Agent` and its `VaultAccess`).
+`src/handlers/transfer.rs`, `src/settings.rs` and `src/mcp/` (`Agent`, its `VaultAccess`, and in
+`mcp/tools/managing.rs` the changes to people, groups and keys).
 
 **Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`
 section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
@@ -1736,7 +1786,8 @@ header passes and still needs a credential.
 
 **Consumed dependencies:** People and access (`PeopleAccess::actor` and `vaults_of`, and
 for a key `agent_behind` and `vaults_of_agent`),
-`handlers/people.rs` for who a request came from and the words of a refusal, live
+`handlers/people.rs` for who a request came from and the status of a refusal,
+`people/refusals.rs` for its words, live
 runtime configuration and `McpConfig` parsing for per-request attachment
 authorization and for `HATCHDOOR_PUBLIC_URL`.
 
@@ -1865,7 +1916,7 @@ of the shared instance state store, reconciles it at startup, holds it in
 `AppState::usage_report` and feeds it web activity through
 `record_web_activity`, and starts `spawn` with a `Reporter` on `collector`
 beside the update check, aborting the task at shutdown;
-`src/handlers/settings.rs` reconciles it after every
+`src/settings.rs` reconciles it after every
 save and serves `status` as the settings response's `usage_report`;
 `src/mcp/adapter.rs` feeds it each tool call's client name and asks
 `take_notice` at each `initialize` and `server/discover`; the frontend
@@ -1889,7 +1940,7 @@ for the install ID.
 
 **Coordination paths:** `src/lib.rs`, `src/app_state.rs`, `src/server.rs`,
 `src/runtime_config.rs` (the setting's default), `src/instance_state.rs`
-(`remove_section`), `src/handlers/settings.rs`, `src/mcp/adapter.rs`,
+(`remove_section`), `src/settings.rs`, `src/mcp/adapter.rs`,
 `src/config.rs` and `Dockerfile` (the `HATCHDOOR_IMAGE` build argument,
 which marks the published image while the engine is read at run time, #705, and
 `VERSION`, compiled in as `HATCHDOOR_RELEASE_VERSION`, which marks a release,
@@ -3266,7 +3317,8 @@ Since #1041 a caller names where a Vault is with a `DescribedSource`, the regist
 `VaultSource` with two differences: `new_folder` asks for an empty folder, and the paths of
 the others are optional. `create` places it (`placing.rs`). `new_folder` and `managed_git`
 go into the caller's home folder, and only an admin
-connects a folder that is there. An agent key adds none until #1043 (`may_add_a_vault`). Without a people folder `new_folder` is refused with
+connects a folder that is there. An agent adds one with a key at manage, which counts as somebody who is no admin, and names a
+folder only with an admin key, inside the mount (#1043). Without a people folder `new_folder` is refused with
 `no_people_folder`, and an admin's `managed_git` goes into the state folder
 as in 2.x. A clone in a home folder is listed as `existing_git`, with `downloaded: true` in
 the `VaultSummary`. For an owner who is not an admin the summary and every refusal leave
@@ -3274,7 +3326,9 @@ out the path, and an edit of theirs that sends one is refused.
 
 `removed_and_given.rs` is an admin's: `removed_vaults`, `bring_back`, `give_away`,
 `forget_removed` for one whose folder is gone, and `delete_files`, the last for a signed-in
-admin after proof. None has an MCP tool. `settle_stopped_moves` ends at the start of the
+admin after proof. `removed_vaults`, `bring_back` and `give_away` have an MCP tool for an admin
+key (#1043); the other two refuse an agent. `edit`, `set_enabled` and `publish_recovery` leave an
+entry in the activity record when they changed something. `settle_stopped_moves` ends at the start of the
 server what `give_away` left half done when it stopped. A move or
 a deletion holds the Vault in the registry, takes it out of the running collection, moves
 or deletes, and changes the record last. It runs in a task of its own, so a caller that
@@ -3313,7 +3367,9 @@ and `/api/v1/removed-vaults` route),
 people and groups), and
 `mcp/tools/read.rs` (`list_vaults`, `create_vault`, `edit_vault`,
 `enable_vault`, `disable_vault`, `disconnect_vault`, `sync_vault`,
-`retry_vault`, `publish_recovery_branch`, `refresh_vault`).
+`retry_vault`, `publish_recovery_branch`, `refresh_vault`) and `mcp/tools/managing.rs`
+(`share_vault`, `stop_sharing_vault`, `give_vault`, `list_removed_vaults`,
+`bring_back_vault`, and the changes to people and groups).
 `POST /api/v1/vaults/{vault_id}/recovery-branch` and `publish_recovery_branch`
 pair onto `publish_recovery` the same way. `POST /api/v1/vaults/{vault_id}/refresh` and
 the `refresh_vault` MCP tool (#228) are the same single call onto `refresh`,
@@ -4380,7 +4436,7 @@ position is not blocked ahead of its Git turn.
 per-Vault Git-turn record `ManagedGitScheduler` reads at activation and
 writes after each interval-arming turn), `src/vault_management.rs` (which
 renders `polling_clock` as a Vault summary's `last_checked_at`/
-`next_attempt_at`), `src/handlers/settings.rs`, HTTP/MCP write
+`next_attempt_at`), `src/settings.rs`, HTTP/MCP write
 adapters, configuration, frontend settings UI, and vault watcher Git
 exclusions.
 
@@ -4619,7 +4675,7 @@ the agent guide, to read before a first write (#568);
 that `docs_bundle::page` resolves it and that *Connect your agent*'s example
 skill names the same page, and `server_instructions_fit_what_claude_code_keeps`
 keeps the instructions plus the version line within 2,000 characters (#480).
-`settings.rs` owns the additive `/api/settings` document: effective
+`settings.rs` maps the additive `/api/settings` document, which `src/settings.rs` makes since #1043: effective
 value/provenance/lock/class/kind metadata, a `choice`-kind value (#698,
 `HATCHDOOR_NOTE_WIDTH`) always sent as one of its `CHOICES`, lower-cased, a
 value that is none of them as the first, and a save of anything else refused
@@ -4652,8 +4708,8 @@ rebuild: each Vault reports its own rebuild (`stale` with `index_turn`
 reads from its previous snapshot until its new one is published, and a
 disabled Vault has no active runtime so it is not queued.
 A save that flips one of the two agent switches broadcasts
-`AppState::mcp_tools_changed`, as does a key that is changed or cancelled and a person who is
-removed. A subscribed MCP session then ends with its key, or tells its agent to list the
+`AppState::mcp_tools_changed`, as does a key that is changed or cancelled, a person who is
+removed and somebody who becomes an admin or stops being one. A subscribed MCP session then ends with its key, or tells its agent to list the
 tools again when that agent's own list changed; a
 layer-marker change does not, because no tool schema is derived from it.
 Every save takes one path: the legacy versioning-task lifecycle branch (stop
@@ -4708,7 +4764,8 @@ declared only because every core code is, since no route asks the core for
 that rule (ADR-54); `vault_access_too_low`, `not_an_admin` and
 `vault_folder_needs_admin` (#1039) are `403` too, the refusals about home folders and about
 moving or deleting a folder (#1041) are in the manual's HTTP API reference, and a refusal about the person a
-Vault is shared with has the words and the status of `handlers/people.rs`;
+Vault is shared with has the words of `people/refusals.rs` and the status of `handlers/people.rs`.
+`agent_key_ended` is `409` and `people_files_damaged` is `503`, as they are there;
 `vault_registry_recovery_required` and
 `vault_unavailable` are `503`; and
 `internal_error`/`registry_revision_exhausted` are `500`. On top of that the
@@ -5078,6 +5135,8 @@ The adapter also records the name the calling client sent in `McpConfig::client_
 
 #599 lets a `batch` write take its hash from a read earlier in the same call. `batch.rs` keeps a second map, `ReadHashes`, next to the write `HashChain`: a successful `get_note`, `get_note_outline`, `get_note_section` or `get_frontmatter` item (`HASH_READ_OPS`) records `(vault_id, slug) -> content_hash`, after the reply-budget check so a dropped read records nothing. `apply_read_hash` runs after `apply_hash_chain` and substitutes that hash only when a hash-chained op carries the literal `"from_batch"` (`write::FROM_BATCH_HASH`) as `expected_content_hash`; a real hash is never replaced by a read, and a write earlier in the batch still wins. The write core validates the substituted hash as any other, so a note changed since the read is `write_conflict`. `write::dispatch_write_tool` refuses a marker that reaches it unresolved, inside a batch or standalone, with the new structured code `batch_hash_unavailable` before any tool runs. `batch::run_batch` takes a `before_item` callback, a no-op in production, that `tools::batch_with_item_hook` exposes to tests only. Additive: a new accepted value and a new error code; no schema or result shape changes.
 
+#1043 adds the 23 tools of an owner's and an admin's work besides the Vault controls, in `tools/managing.rs`. `level_for` names the level each needs, and `handle_tools_call` refuses a lower key with `vault_access_too_low` before one of them or one of the two Gemma tools runs. What a key may do to one Vault or person the core decides, as it does everything about the nine Vault controls. `edit_vault` takes a source without its folder, since `list_vaults` shows the folder to an admin key only. `crate::server::choose_model` puts the choice of a search model in the activity record, for the web app too. Each tool parses its arguments, calls the core the web app calls as the `Doer` of its `VaultAccess`, and answers an MCP-owned shape or the core's own (`results.rs`). They work before a search model is set up, `batch` refuses them, and `tools/list` shows a key only the tools of its level. No tool makes an admin, deletes files, lists folders or reads the activity record. Catalogue grows to 75, purely additive.
+
 **Kind:** adapter/security surface.
 
 **Owned paths:**
@@ -5093,6 +5152,7 @@ The adapter also records the name the calling client sent in `McpConfig::client_
 - `src/mcp/subscriptions.rs`
 - `src/mcp/limits.rs`
 - `src/mcp/tools/mod.rs`
+- `src/mcp/tools/managing.rs`
 - `src/mcp/tools/read.rs`
 - `src/mcp/tools/write.rs`
 - `src/mcp/tools/batch.rs`
@@ -5132,7 +5192,7 @@ to a code by JSON-RPC class (`invalid_arguments`, `internal_error`, ...) with
 the number kept as `jsonrpc_code`. `get_attachment`'s base64 size refusal is
 the structured `attachment_too_large_for_base64` tool error. Every tool response is a typed Rust result structure whose type
 generates the `outputSchema` advertised in `tools/list` (#167), for the full
-43-tool catalogue.
+75-tool catalogue.
 Internal JSON-RPC failures expose the stable `Internal server error` message
 while the adapter logs diagnostics. On an install that existed before 2.8.0,
 one opening handshake, `initialize` or `server/discover`, opens its
@@ -5237,7 +5297,8 @@ read core's own `VaultReads` offload rather than a per-adapter prologue.
 
 **Consumed dependencies:** `AppState`, the four Vault-qualified cores
 (`VaultReadCore`/`VaultReads`, `VaultSearchCore`, the Vault mutation core, and
-Vault collection management), Vault registry/runtime, model setup, attachment
+Vault collection management), People and access (`Doer` and the changes to people, groups and
+keys), Instance settings, Vault registry/runtime, model setup, attachment
 limits, the live configuration snapshot bound at each request, the Bundled
 manual (`docs_bundle::{pages, home, page, search}`) for the two docs tools,
 Instance state's `AgentConnectionLog` (`AppState.agent_connections`), fed the
@@ -6081,7 +6142,7 @@ checks.
 
 ### Agent keys UI
 
-**Status:** Added by #1042.
+**Status:** Added by #1042; the levels manage and admin by #1043.
 
 **Kind:** product capability/adapter.
 
@@ -6107,7 +6168,9 @@ and the forms behind them; `KeysOf`, somebody's keys on their page for an admin,
 `EveryonesKeys`, all of them on Agent access (MCP); `AgentSwitch`, one of the two switches
 over every key, with the question that asks for the proof; `KeyBlock`, a new key with what
 to paste for each agent app; `KeyNotice`, `Pill`, `usedWhen`, `useNamesOf`, `isHeld` and
-`endsIn` for the pages that name a key. `agentKeys.ts` is the one client of the two
+`endsIn` for the pages that name a key. `KeyLevel` is a grant's level and two more, with its
+words in `KEY_LEVELS`. `keyForm.ts` holds what an admin key changes in the form: every Vault,
+and an end date that has to be there. `agentKeys.ts` is the one client of the two
 `agent-keys` routes, and `agentApps.ts` the one place with the text for each agent app.
 
 **Consumers:** Signing in (the own page and the notice at the next visit), People and groups
@@ -8148,7 +8211,7 @@ aggregation), `frontend/src/components/NotePage.tsx` (`?restoreEdit=1`
 handling and the held-drafts notice), `frontend/src/hooks/useNoteActions.ts`
 (`openCreateDialog`'s target-Vault override), `frontend/src/main.tsx` (runs
 the one-time legacy sweep and browser-state cleanup before rendering),
-`src/server.rs` (SPA/API routes), `src/handlers/settings.rs` (settings wire
+`src/server.rs` (SPA/API routes), `src/settings.rs` (settings wire
 producer), and `frontend/src/types.ts`
 (`VaultSource`/`VaultGitMode`, mirroring `src/vault_registry.rs`'s
 same-named types, `VaultSummary`'s `source` field, now typed rather than

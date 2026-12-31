@@ -1452,6 +1452,7 @@ mod agent_keys;
 mod getting_back_in;
 mod groups;
 mod home_folders;
+mod manage_and_admin_keys;
 mod managing;
 mod other_peoples_vaults;
 mod own_page;

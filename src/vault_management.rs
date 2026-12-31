@@ -37,15 +37,15 @@ use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
 pub use described_source::DescribedSource;
-use placing::{Placed, folder_needs_admin, no_folder_named};
+use placing::{Placed, no_folder_named};
 pub(crate) use removed_and_given::settle_stopped_moves;
 pub use removed_and_given::{RemovedVaultOwner, RemovedVaultSummary, RemovedVaults};
 
 use crate::app_state::AppState;
 use crate::git::GitPollingClock;
 use crate::people::{
-    Actor, Added, AddedGroup, Caller, Credentials, Holder, Level, NamedVault, Need, NewSignIn,
-    Refused, VaultAccess, WhoHasAccess,
+    Actor, Added, AddedGroup, Caller, Credentials, Doer, Holder, KeyLevel, Level, NamedVault, Need,
+    NewSignIn, Refused, VaultAccess, VaultChange, WhoHasAccess,
 };
 use crate::vault::{LinkPathForm, LinkStyle};
 use crate::vault_error::VaultOperationError;
@@ -375,6 +375,8 @@ pub(crate) const MANAGEMENT_ERROR_CODES: &[&str] = &[
     "vault_access_too_low",
     "not_an_admin",
     "vault_folder_needs_admin",
+    "agent_key_ended",
+    "people_files_damaged",
     "vault_folder_is_a_home",
     "vault_folder_taken",
     "vault_name_is_no_folder_name",
@@ -837,7 +839,7 @@ impl<'a> VaultCollectionManagement<'a> {
             return if stays {
                 Ok(())
             } else {
-                Err(folder_needs_admin(vault_id))
+                Err(self.folder_needs_admin(vault_id))
             };
         }
         let resolved_mount = resolve_folder(&self.state.vault_mount_root);
@@ -847,7 +849,7 @@ impl<'a> VaultCollectionManagement<'a> {
         Err(VaultOperationError::new(
             "vault_path_outside_mount",
             format!(
-                "An agent can add or move a Vault only to a folder inside the Vault mount, {}. This folder is outside it, so nothing changed. The maintainer can add it from Settings in the Hatchdoor web app.",
+                "An agent can add or move a Vault only to a folder inside the Vault mount, {}. This folder is outside it, so nothing changed. An admin can add it from Settings in the Hatchdoor web app.",
                 resolved_mount.display()
             ),
             vault_id,
@@ -896,7 +898,11 @@ impl<'a> VaultCollectionManagement<'a> {
                     registry_revision: Some(registry_snapshot.revision()),
                     collection_revision: collection_snapshot.collection_revision,
                     vaults,
-                    unreadable_vaults: self.access.is_an_admin().then_some(unreadable_vaults),
+                    unreadable_vaults: self
+                        .access
+                        .runs_the_instance()
+                        .is_ok()
+                        .then_some(unreadable_vaults),
                     recovery: None,
                     demo_mode,
                 })
@@ -905,7 +911,7 @@ impl<'a> VaultCollectionManagement<'a> {
                 registry_revision: None,
                 collection_revision: 0,
                 vaults: Vec::new(),
-                unreadable_vaults: self.access.is_an_admin().then(Vec::new),
+                unreadable_vaults: self.access.runs_the_instance().is_ok().then(Vec::new),
                 recovery: Some(self.recovery_info(&recovery)),
                 demo_mode: self.state.demo_mode,
             }),
@@ -945,14 +951,14 @@ impl<'a> VaultCollectionManagement<'a> {
     ///
     /// Whoever adds it owns it. A new one is a folder in the home folder of
     /// whoever that is; one that is there already takes an admin (ADR-60). An
-    /// agent needs a key at a level that comes with #1043.
+    /// agent needs a key at manage, and what it adds is its person's.
     pub async fn create(
         &self,
         request: CreateVaultRequest,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
         self.access
-            .may_add_a_vault()
-            .map_err(|why| VaultOperationError::new("vault_access_too_low", why, None, false))?;
+            .key_has(KeyLevel::Manage)
+            .map_err(|refused| VaultOperationError::refused(&refused, None))?;
         // `VaultRegistryStore::add` generates the new Vault's ID internally
         // but returns only the resulting snapshot, so the created ID is
         // recovered by diffing the ID sets before and after. This is sound
@@ -1002,19 +1008,25 @@ impl<'a> VaultCollectionManagement<'a> {
                 made.path.canonicalize().ok()
             });
             let people = &self.state.people;
-            let owned = people.own_added_vault(&self.access, vault, cloned_into);
+            // A folder of Hatchdoor's own choosing takes a key at manage, any
+            // other one an admin key.
+            let needs = match &made {
+                Some(_) => KeyLevel::Manage,
+                None => KeyLevel::Admin,
+            };
+            let owned = people.own_added_vault(&self.access, vault, cloned_into, needs);
             if let Err(refused) = owned.await {
                 error!(%vault_id, ?refused, "Could not save who owns a new Vault");
-                // Someone who is no admin would never see the Vault they made.
-                if let Some(made) = &made {
+                // Someone who is no admin would never see the Vault they made,
+                // and an agent may have lost its key since it asked.
+                if made.is_some() || self.access.agent().is_some() {
                     (self.state.vault_registry)
                         .take_off(vault_id)
                         .map_err(|error| registry_error(error, None))?;
-                    made.take_back();
-                    return Err(internal_error(
-                        "the owner of a new Vault was not saved",
-                        None,
-                    ));
+                    if let Some(made) = &made {
+                        made.take_back();
+                    }
+                    return Err(VaultOperationError::refused(&refused, None));
                 }
             }
         }
@@ -1108,6 +1120,8 @@ impl<'a> VaultCollectionManagement<'a> {
         let mut set_aside = false;
         let mut forgets_last_sync = false;
         let prepare = |pending: PendingEdit<'_>| {
+            // The wait above can outlast a key or a role.
+            self.may(vault_id, Need::Manage)?;
             ensure_allowed(pending.previous)?;
             retired = match &replaced {
                 Some(replaced) => self.retire_home_clone(vault_id, replaced, &pending)?,
@@ -1177,6 +1191,8 @@ impl<'a> VaultCollectionManagement<'a> {
             self.state.managed_git.forget_persisted_state(vault_id);
         }
 
+        self.record_edit(&current, &snapshot, credentials_replaced)
+            .await;
         self.reconcile_after_commit(&snapshot)
             .await
             .map_err(|error| internal_error(error, Some(vault_id)))?;
@@ -1197,6 +1213,49 @@ impl<'a> VaultCollectionManagement<'a> {
             unpushed_commits: retired.unpushed_commits,
         });
         Ok(response)
+    }
+
+    /// What an edit changed, in the activity record: a new name, new settings,
+    /// both, or nothing at all.
+    async fn record_edit(
+        &self,
+        before: &VaultDefinition,
+        saved: &VaultRegistrySnapshot,
+        credentials_replaced: bool,
+    ) {
+        let Some(after) = saved.definition(before.vault_id()) else {
+            return;
+        };
+        let mut changes = Vec::new();
+        if after.name() != before.name() {
+            changes.push(VaultChange::Renamed(after.name().to_string()));
+        }
+        let same_settings = after.source() == before.source()
+            && after.exclude_patterns() == before.exclude_patterns()
+            && after.credential_configured() == before.credential_configured()
+            && after.archive_folder() == before.archive_folder()
+            && after.commit_identity() == before.commit_identity();
+        if credentials_replaced || !same_settings {
+            changes.push(VaultChange::Settings);
+        }
+        let vault = NamedVault {
+            id: before.vault_id(),
+            name: Some(before.name().to_string()),
+        };
+        self.record(vault, changes).await;
+    }
+
+    /// The change is made by now, so one that cannot be recorded is said in the
+    /// log and stays.
+    async fn record(&self, vault: NamedVault, changes: Vec<VaultChange>) {
+        if changes.is_empty() {
+            return;
+        }
+        let vault_id = vault.id;
+        let people = &self.state.people;
+        if let Err(refused) = people.vault_changed(&self.access, vault, changes).await {
+            error!(%vault_id, ?refused, "Could not record a change to a Vault");
+        }
     }
 
     /// Set a managed Git Vault's checkout aside when a validated edit is about
@@ -1289,13 +1348,13 @@ impl<'a> VaultCollectionManagement<'a> {
         };
         let runs_the_instance = self.access.runs_the_instance().is_ok();
         if request.source.names_a_folder() && !runs_the_instance {
-            return Err(folder_needs_admin(Some(vault_id)));
+            return Err(self.folder_needs_admin(Some(vault_id)));
         }
         let was_managed = matches!(current, VaultSource::ManagedGit { .. });
         if matches!(asked, DescribedSource::ManagedGit { .. }) && !was_managed {
             // Another folder than the one it is on, wherever that is.
             if !runs_the_instance {
-                return Err(folder_needs_admin(Some(vault_id)));
+                return Err(self.folder_needs_admin(Some(vault_id)));
             }
             return self.place_clone(&request.name, asked);
         }
@@ -1342,6 +1401,7 @@ impl<'a> VaultCollectionManagement<'a> {
         enabled: bool,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
         self.may(vault_id, Need::Manage)?;
+        let before = (self.listed().ok()).and_then(|list| list.definition(vault_id));
         let result = if enabled {
             self.state
                 .vault_registry
@@ -1361,6 +1421,14 @@ impl<'a> VaultCollectionManagement<'a> {
                 None => registry_error(error, Some(vault_id)),
             }
         })?;
+        if before.is_some_and(|before| before.enabled() != enabled) {
+            let turned = if enabled {
+                VaultChange::TurnedOn
+            } else {
+                VaultChange::TurnedOff
+            };
+            self.record(self.named(vault_id), vec![turned]).await;
+        }
         self.reconcile_after_commit(&snapshot)
             .await
             .map_err(|error| internal_error(error, Some(vault_id)))?;
@@ -1461,7 +1529,7 @@ impl<'a> VaultCollectionManagement<'a> {
     /// `publish_recovery` capability. The publish runs later, as a Git turn
     /// of its own under the Vault's mutation lock, and reports on the Vault's
     /// `recovery_branch` status rather than here.
-    pub fn publish_recovery(
+    pub async fn publish_recovery(
         &self,
         vault_id: VaultId,
     ) -> Result<VaultScheduleResponse, VaultOperationError> {
@@ -1481,12 +1549,15 @@ impl<'a> VaultCollectionManagement<'a> {
                 false,
             ));
         }
-        schedule_response(
+        let asked = schedule_response(
             vault_id,
             self.state
                 .vault_work
                 .request(vault_id, VaultWorkKind::Recovery),
-        )
+        )?;
+        self.record(self.named(vault_id), vec![VaultChange::RecoveryBranch])
+            .await;
+        Ok(asked)
     }
 
     /// Admit one manual Git operation, choosing it from what this Vault
@@ -1651,9 +1722,17 @@ impl<'a> VaultCollectionManagement<'a> {
     }
 
     fn ensure_admin(&self) -> Result<(), VaultOperationError> {
-        self.access.runs_the_instance().map_err(|_| {
-            VaultOperationError::new("not_an_admin", "Only an admin can do that.", None, false)
-        })
+        self.access
+            .runs_the_instance()
+            .map_err(|refused| match refused {
+                Refused::KeyTooLow { .. } => VaultOperationError::refused(&refused, None),
+                _ => VaultOperationError::new(
+                    "not_an_admin",
+                    "Only an admin can do that.",
+                    None,
+                    false,
+                ),
+            })
     }
 
     /// One Vault as this caller may see it.
@@ -1823,7 +1902,7 @@ impl<'a> VaultCollectionManagement<'a> {
 #[derive(Debug)]
 pub enum SharingRefused {
     Vault(VaultOperationError),
-    /// It is about the person, and `handlers/people.rs` has the words.
+    /// It is about the person, and [`Refused::told`] has the words.
     Person(Refused),
 }
 
@@ -1862,7 +1941,7 @@ pub async fn finish_setup(
 /// they owned to the admins.
 pub async fn remove_person(
     state: &AppState,
-    actor: &Actor,
+    by: impl Into<Doer>,
     id: String,
     proof: Option<String>,
     caller: Caller,
@@ -1870,45 +1949,49 @@ pub async fn remove_person(
     let listed = vaults_by_name(state);
     let removed = state
         .people
-        .remove_person(actor, id, proof, listed, caller)
+        .remove_person(by, id, proof, listed, caller)
         .await;
-    removed.inspect(|_| access_changed_everywhere(state))
+    removed.inspect(|_| {
+        // Their agents' keys ended with them.
+        state.tell_agents();
+        access_changed_everywhere(state);
+    })
 }
 
 /// Add a person. The groups they start in let them into Vaults, whose owners
 /// see them in the list from then on.
 pub async fn add_person(
     state: &AppState,
-    actor: &Actor,
+    by: impl Into<Doer>,
     sign_in_name: String,
     groups: Vec<String>,
     caller: Caller,
 ) -> Result<Added, Refused> {
-    let added = state.people.add_person(actor, sign_in_name, groups, caller);
+    let added = state.people.add_person(by, sign_in_name, groups, caller);
     added.await.inspect(|_| access_changed_everywhere(state))
 }
 
 /// Rename a person, whom the access lists of open pages name.
 pub async fn rename_person(
     state: &AppState,
-    actor: &Actor,
+    by: impl Into<Doer>,
     id: String,
     sign_in_name: String,
     caller: Caller,
 ) -> Result<(), Refused> {
-    let renamed = state.people.rename(actor, id, sign_in_name, caller);
+    let renamed = state.people.rename(by, id, sign_in_name, caller);
     renamed.await.inspect(|_| access_changed_everywhere(state))
 }
 
 /// Add a group. It opens nothing yet.
 pub async fn add_group(
     state: &AppState,
-    actor: &Actor,
+    by: impl Into<Doer>,
     name: String,
     people: Vec<String>,
     caller: Caller,
 ) -> Result<AddedGroup, Refused> {
-    let added = state.people.add_group(actor, name, people, caller);
+    let added = state.people.add_group(by, name, people, caller);
     added.await.inspect(|_| access_changed_everywhere(state))
 }
 
@@ -1923,27 +2006,28 @@ pub enum GroupChange {
 
 pub async fn change_group(
     state: &AppState,
-    actor: &Actor,
+    by: impl Into<Doer>,
     id: String,
     change: GroupChange,
     caller: Caller,
 ) -> Result<(), Refused> {
     let people = &state.people;
     match change {
-        GroupChange::Rename(name) => people.rename_group(actor, id, name, caller).await,
+        GroupChange::Rename(name) => people.rename_group(by, id, name, caller).await,
         GroupChange::Remove => {
             let listed = vaults_by_name(state);
-            people.remove_group(actor, id, listed, caller).await
+            people.remove_group(by, id, listed, caller).await
         }
-        GroupChange::PutIn(person_id) => people.put_in_group(actor, id, person_id, caller).await,
+        GroupChange::PutIn(person_id) => people.put_in_group(by, id, person_id, caller).await,
         GroupChange::TakeOut(person_id) => {
-            people.take_out_of_group(actor, id, person_id, caller).await
+            people.take_out_of_group(by, id, person_id, caller).await
         }
     }
     .inspect(|_| access_changed_everywhere(state))
 }
 
-/// Give or take the admin role, and with it the management of every Vault.
+/// Give or take the admin role, and with it the management of every Vault and
+/// every admin key of that person.
 pub async fn set_admin(
     state: &AppState,
     actor: &Actor,
@@ -1953,7 +2037,10 @@ pub async fn set_admin(
     caller: Caller,
 ) -> Result<(), Refused> {
     let set = state.people.set_admin(actor, id, admin, proof, caller);
-    set.await.inspect(|_| access_changed_everywhere(state))
+    set.await.inspect(|_| {
+        state.tell_agents();
+        access_changed_everywhere(state);
+    })
 }
 
 /// An admin manages every Vault, and any Vault may have been shared with a group

@@ -14,13 +14,13 @@ use crate::people::PeopleAccess;
 use crate::vault_registry::{HeldVault, MoveUnderWay, RemovedVault, canonical_or_normalized};
 
 /// The removed Vaults, for the admins.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct RemovedVaults {
     pub registry_revision: u64,
     pub vaults: Vec<RemovedVaultSummary>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct RemovedVaultSummary {
     pub vault_id: VaultId,
     pub name: String,
@@ -31,7 +31,7 @@ pub struct RemovedVaultSummary {
     pub folder_present: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct RemovedVaultOwner {
     pub person_id: String,
     pub sign_in_name: String,
@@ -729,9 +729,12 @@ impl VaultCollectionManagement<'_> {
 
     /// Take a removed Vault whose folder is gone off the list of removed ones,
     /// and with it the settings and the sign-in for Git that were kept to bring
-    /// it back.
+    /// it back. That is for good, so no agent does it.
     pub async fn forget_removed(&self, vault_id: VaultId) -> Result<(), SharingRefused> {
-        self.ensure_admin()?;
+        self.state
+            .people
+            .admin_in_person(&self.access)
+            .map_err(|refused| sharing_refused(vault_id, refused))?;
         let _held = self.hold(vault_id)?;
         let definition = self.removed_one(vault_id)?.definition;
         let folder = self.folder_of(&definition);

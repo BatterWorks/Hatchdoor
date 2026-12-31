@@ -247,7 +247,13 @@ function WhatItCan({ agentKey: { level, vaults } }: { agentKey: NoticedKey }) {
     return null;
   }
   const can = level === "read" ? "read" : "read and write in";
-  return ` It can ${can} ${names ?? "every Vault you can reach"}.`;
+  const more =
+    level === "admin"
+      ? ", and do an admin's work"
+      : level === "manage"
+        ? ", and manage the ones you own"
+        : "";
+  return ` It can ${can} ${names ?? "every Vault you can reach"}${more}.`;
 }
 
 /** What happened to one of the reader's agent keys. `there`: where and when,

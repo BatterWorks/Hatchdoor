@@ -76,7 +76,9 @@ It is refused when the new owner's home folder already has a folder with that na
 
 An agent sees the Vaults its key reaches, with `list_vaults`, and can tell you what state each is in. With a key at **Read and write** it can also ask for a sync, a retry or a new search index: "sync my Work Vault in Hatchdoor". See [[MCP tools reference#Vault collection: discovery and management]].
 
-Adding, changing, pausing and disconnecting a Vault is for people, in the web app: no agent key can do that in this version. An agent that sets Hatchdoor up from scratch adds the first Vault with your own sign-in, as [[How to deploy Hatchdoor with an agent]] shows.
+With a key at **Manage** it can look after the Vaults you own: "share my Garden Vault with Tomas, to read", "add an empty Vault called Recipes". It renames, pauses, shares and disconnects them, changes their Git settings, and adds new ones. A Vault it adds is yours, in your home folder. If you picked Vaults for that key, the new one joins them.
+
+An **admin key** does that for every Vault on the server. It also connects a folder inside `HOST_VAULT_PATH`, gives a Vault to somebody else and brings a removed one back. No agent can delete the files of a Vault. An agent that sets Hatchdoor up from scratch adds the first Vault with your own sign-in, as [[How to deploy Hatchdoor with an agent]] shows.
 
 ---
 

@@ -22,6 +22,7 @@ pub mod rerank;
 pub mod runtime_config;
 pub mod search;
 pub mod server;
+pub mod settings;
 pub mod startup;
 pub mod transfer_link;
 pub mod update_check;

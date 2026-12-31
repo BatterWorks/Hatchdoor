@@ -4,7 +4,7 @@ tags: [type/reference, topic/configuration]
 
 # Settings and environment variables reference
 
-Every environment variable and live setting Hatchdoor reads, and what each one does. The difference that matters most is when a value can change. An environment-only variable is set in `.env` and needs a restart. A live setting changes from **Settings** or `PATCH /api/settings` with no restart. [[HTTP API reference]] documents the request format of `/api/settings`. This page explains what each key is for.
+Every environment variable and live setting Hatchdoor reads, and what each one does. The difference that matters most is when a value can change. An environment-only variable is set in `.env` and needs a restart. A live setting changes from **Settings** or `PATCH /api/settings` with no restart. An agent with an admin key changes the ordinary ones with [[MCP tools reference#People, groups, keys and settings|`change_settings`]]. [[HTTP API reference]] documents the request format of `/api/settings`. This page explains what each key is for.
 
 ## Docker Compose host mounts
 

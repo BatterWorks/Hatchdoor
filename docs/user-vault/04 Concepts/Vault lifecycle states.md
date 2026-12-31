@@ -63,7 +63,7 @@ One exception covers the whole instance. On a public read-only demo (`HATCHDOOR_
 
 ## Removed is not a state
 
-A Vault that was removed is off the list, so it has none of these states and no route or tool answers for it. Its files stay on disk, and an admin finds it under **Removed Vaults** in Settings: [[How to manage multiple Vaults#Bring a removed Vault back, or delete its files]]. While an admin gives a Vault to somebody else, it is `disabled` until its folder is in the new place.
+A Vault that was removed is off the list, so it has none of these states, and whatever reads or changes a Vault answers that there is none. Its files stay on disk, and an admin finds it under **Removed Vaults** in Settings: [[How to manage multiple Vaults#Bring a removed Vault back, or delete its files]]. While an admin gives a Vault to somebody else, it is `disabled` until its folder is in the new place.
 
 ## Registry recovery
 

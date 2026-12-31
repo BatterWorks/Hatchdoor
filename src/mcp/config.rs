@@ -12,7 +12,7 @@ pub fn is_supported_protocol_version(version: &str) -> bool {
 /// Instructions served to a client that connects before first-run model setup
 /// has finished. The full catalogue is advertised throughout; only vault
 /// content tools are gated on readiness (see `tools::handle_tools_call`).
-pub const SETUP_INSTRUCTIONS: &str = "Hatchdoor needs a search model before its Vault tools can be used, and an admin chooses it in the web app: tell the person you work for. get_model_setup_status shows the choice and how far it is. Hatchdoor's own manual stays readable meanwhile: search_docs finds pages and read_docs reads one, or lists them all when called with no page. For what changed in this version, read the docs page What's new: read_docs with page whats-new.";
+pub const SETUP_INSTRUCTIONS: &str = "Hatchdoor needs a search model before its Vault tools can be used, and an admin chooses it, in the web app or through an admin key: tell the person you work for. get_model_setup_status shows the choice and how far it is. Hatchdoor's own manual stays readable meanwhile: search_docs finds pages and read_docs reads one, or lists them all when called with no page. For what changed in this version, read the docs page What's new: read_docs with page whats-new.";
 
 /// Opens the normal instructions while a model already chosen downloads or,
 /// after every restart, is checked and loaded. A client reads the instructions

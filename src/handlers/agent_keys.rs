@@ -12,17 +12,17 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use super::people::{RequestCaller, done, no_store, refusal, unreadable};
 use crate::app_state::AppState;
-use crate::people::{Actor, Caller, KeyChange, KeyVaults, Level, NewKey};
+use crate::people::{Actor, Caller, KeyChange, KeyLevel, KeyVaults, NewKey};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewKeyRequest {
     name: String,
-    level: Level,
+    level: KeyLevel,
     vaults: KeyVaults,
     /// Left out or `null` for a key that goes on until it is cancelled.
     ends_at: Option<String>,
@@ -104,17 +104,12 @@ async fn make(
 #[serde(deny_unknown_fields)]
 pub struct KeyChangeRequest {
     name: Option<String>,
-    level: Option<Level>,
+    level: Option<KeyLevel>,
     vaults: Option<KeyVaults>,
     /// `null` takes the end date away.
-    #[serde(default, deserialize_with = "sent")]
+    #[serde(default, deserialize_with = "crate::people::sent")]
     ends_at: Option<Option<String>>,
     proof: Option<String>,
-}
-
-/// Tells a field that was sent as `null` from one that was left out.
-fn sent<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::deserialize(value).map(Some)
 }
 
 /// `PATCH /api/v1/me/agent-keys/{key_id}`
@@ -135,12 +130,13 @@ pub async fn change_own_key_handler(
         vaults: request.vaults,
         ends_at: request.ends_at,
     };
+    let person_id = actor.person().id.clone();
     let changed = state
         .people
-        .change_key(&actor, key_id, change, request.proof, caller)
+        .change_key(&actor, person_id, key_id, change, request.proof, caller)
         .await;
     if changed.is_ok() {
-        tell_agents(&state);
+        state.tell_agents();
     }
     done(changed)
 }
@@ -180,14 +176,7 @@ async fn cancel(
         .cancel_key(actor, person_id, key_id, caller)
         .await;
     if cancelled.is_ok() {
-        tell_agents(state);
+        state.tell_agents();
     }
     done(cancelled)
-}
-
-/// A key's level decides which tools its agent is shown, and a subscription
-/// ends with its key: each one looks again when it hears this.
-pub(super) fn tell_agents(state: &AppState) {
-    // It fails only when no agent is listening.
-    let _ = state.mcp_tools_changed.send(());
 }

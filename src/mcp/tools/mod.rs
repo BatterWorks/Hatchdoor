@@ -8,6 +8,7 @@
 //! core. Read the two op lists to know what a tool requires.
 
 mod batch;
+mod managing;
 mod read;
 mod write;
 
@@ -16,7 +17,8 @@ use serde_json::{Value, json};
 use super::config::McpConfig;
 use super::protocol::{JsonRpcFailure, tool_error, tool_structured_error, tool_success};
 use crate::app_state::AppState;
-use crate::people::VaultAccess;
+use crate::people::{KeyLevel, VaultAccess};
+use crate::vault_error::VaultOperationError;
 
 /// Shared by every call site that rejects a write-shaped tool while
 /// `HATCHDOOR_MCP_WRITE_ENABLED` is off: the top-level dispatcher below (for
@@ -79,10 +81,20 @@ async fn dispatch_tools_call(
         _ => {}
     }
 
-    if matches!(name, "accept_gemma_terms" | "decline_gemma_terms")
-        && let Err(why) = access.may_change_settings()
-    {
-        return Ok(tool_error(why));
+    let needs = match name {
+        "accept_gemma_terms" | "decline_gemma_terms" => Some(KeyLevel::Admin),
+        name => managing::level_for(name),
+    };
+    if let Some(needs) = needs {
+        // While writes are off every key only reads, whatever its own level.
+        if !config.write_enabled && access.agent().is_some() {
+            return Err(JsonRpcFailure::invalid_params(WRITE_DISABLED_MESSAGE));
+        }
+        if let Err(refused) = access.key_has(needs) {
+            return Ok(read::structured_error(VaultOperationError::refused(
+                &refused, None,
+            )));
+        }
     }
 
     // While model setup is still pending, only the explicit model-setup calls
@@ -106,22 +118,30 @@ async fn dispatch_tools_call(
         && !is_collection_management_tool(name)
     {
         return match name {
-            "accept_gemma_terms" => select_model_tool(
-                state,
-                crate::model_setup::SelectedModel::Gemma,
-                crate::mcp::results::ModelChoiceResult {
-                    accepted: true,
-                    model: crate::model_setup::GEMMA_MODEL_ID,
-                },
-            ),
-            "decline_gemma_terms" => select_model_tool(
-                state,
-                crate::model_setup::SelectedModel::Nomic,
-                crate::mcp::results::ModelChoiceResult {
-                    accepted: false,
-                    model: crate::model_setup::NOMIC_MODEL_ID,
-                },
-            ),
+            "accept_gemma_terms" => {
+                select_model_tool(
+                    state,
+                    &access,
+                    crate::model_setup::SelectedModel::Gemma,
+                    crate::mcp::results::ModelChoiceResult {
+                        accepted: true,
+                        model: crate::model_setup::GEMMA_MODEL_ID,
+                    },
+                )
+                .await
+            }
+            "decline_gemma_terms" => {
+                select_model_tool(
+                    state,
+                    &access,
+                    crate::model_setup::SelectedModel::Nomic,
+                    crate::mcp::results::ModelChoiceResult {
+                        accepted: false,
+                        model: crate::model_setup::NOMIC_MODEL_ID,
+                    },
+                )
+                .await
+            }
             // A name that is no tool of Hatchdoor's, in either write posture,
             // is the same protocol error it is after setup. Setup is pending
             // for a few seconds after every restart while the model loads,
@@ -210,6 +230,9 @@ async fn dispatch_tools_call(
         "refresh_vault" if config.write_enabled => {
             read::refresh_vault_tool(state, access, arguments).await
         }
+        managing if config.write_enabled && managing::level_for(managing).is_some() => {
+            managing::dispatch(state, access, name, arguments, config).await
+        }
         write_op if write::WRITE_OPS.contains(&write_op) && config.write_enabled => {
             // One block, so a refusal from resolving or locking the Vault (an
             // unknown, disabled or read-only Vault) reaches the tool-level
@@ -237,6 +260,9 @@ async fn dispatch_tools_call(
         | "retry_vault"
         | "publish_recovery_branch"
         | "refresh_vault" => Err(JsonRpcFailure::invalid_params(WRITE_DISABLED_MESSAGE)),
+        managing if managing::level_for(managing).is_some() => {
+            Err(JsonRpcFailure::invalid_params(WRITE_DISABLED_MESSAGE))
+        }
         other => Err(unknown_tool(other)),
     };
 
@@ -254,7 +280,7 @@ async fn dispatch_tools_call(
 }
 
 /// A tool's answer while no search model is chosen, a failed setup included.
-const MODEL_CHOICE_NOTICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.";
+const MODEL_CHOICE_NOTICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model first, in the web app or through an agent with an admin key. get_model_setup_status shows the choice.";
 
 /// A tool's answer while the chosen model downloads, or is checked and
 /// loaded after a restart. It names no terms tool: there is nothing to
@@ -270,12 +296,13 @@ const MODEL_PREPARING_NOTICE: &str = "Hatchdoor's search model is downloading or
 /// again would replace the saved choice and switch models (#775).
 const MODEL_SETUP_FAILED_NOTICE: &str = "Hatchdoor's search model setup failed. get_model_setup_status gives the reason. Ask the operator to fix it and press Retry setup in the Hatchdoor web app's search, which keeps the chosen model.";
 
-fn select_model_tool(
+async fn select_model_tool(
     state: AppState,
+    access: &VaultAccess,
     selected: crate::model_setup::SelectedModel,
     success: crate::mcp::results::ModelChoiceResult,
 ) -> Result<Value, JsonRpcFailure> {
-    match crate::server::select_model_and_start(state, selected) {
+    match crate::server::choose_model(state, access, selected).await {
         Ok(()) => Ok(tool_success(crate::mcp::results::result_to_value(&success))),
         Err(crate::server::ModelChoiceError::AlreadyActive) => Ok(tool_error(
             "A search model setup is already active. Changing models after setup begins is not supported."
@@ -402,13 +429,17 @@ fn model_setup_status_result(state: &AppState) -> crate::mcp::results::ModelSetu
 pub fn tools_list(config: &McpConfig, access: &VaultAccess) -> Vec<Value> {
     let mut tools = read::read_tools_list();
     tools.push(batch::batch_tool_schema());
-    if config.write_enabled && access.may_change_notes() {
-        let manages = access.may_add_a_vault().is_ok();
+    if config.write_enabled && access.key_has(KeyLevel::ReadWrite).is_ok() {
+        let manages = access.key_has(KeyLevel::Manage).is_ok();
         tools.extend(
             read::management_tools_list()
                 .into_iter()
                 .filter(|tool| manages || TURN_TOOLS.iter().any(|name| tool["name"] == *name)),
         );
+        tools.extend(managing::tools().into_iter().filter(|tool| {
+            let needs = tool["name"].as_str().and_then(managing::level_for);
+            needs.is_some_and(|needs| access.key_has(needs).is_ok())
+        }));
         tools.extend(write::write_tools_list());
     }
     with_output_schemas(tools)
@@ -439,7 +470,7 @@ fn with_output_schemas(mut tools: Vec<Value>) -> Vec<Value> {
 /// the vault without reconnecting. Choosing the model is an admin's.
 pub fn setup_tools_list(access: &VaultAccess) -> Vec<Value> {
     let mut tools = all_setup_tools();
-    if access.may_change_settings().is_err() {
+    if access.key_has(KeyLevel::Admin).is_err() {
         tools.retain(|tool| tool["name"] == "get_model_setup_status");
     }
     tools
@@ -474,6 +505,7 @@ fn is_hatchdoor_tool(name: &str) -> bool {
     let named = |tool: &Value| tool["name"] == name;
     read::read_tools_list().iter().any(named)
         || read::management_tools_list().iter().any(named)
+        || managing::level_for(name).is_some()
         || write::write_tools_list().iter().any(named)
         || all_setup_tools().iter().any(named)
         || named(&batch::batch_tool_schema())
@@ -490,6 +522,9 @@ fn unknown_tool(name: &str) -> JsonRpcFailure {
 /// registry needing recovery. `config.write_enabled` still gates the
 /// mutating ones exactly as it does when the legacy readiness gate is not the
 /// blocker in play.
+///
+/// The people, the groups, their keys and the settings need no search model
+/// either, so an agent works on them while it is set up, as the web app does.
 ///
 /// `refresh_vault` is deliberately absent (#228), and its absence is the
 /// decision rather than an oversight: this exemption is for tools that stay
@@ -510,7 +545,7 @@ fn is_collection_management_tool(name: &str) -> bool {
             | "sync_vault"
             | "retry_vault"
             | "publish_recovery_branch"
-    )
+    ) || managing::level_for(name).is_some()
 }
 
 /// What a tool needs to mint a transfer link (ADR-27): the ID of the agent key

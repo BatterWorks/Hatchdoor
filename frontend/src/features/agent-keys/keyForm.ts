@@ -1,10 +1,15 @@
-import type { GrantLevel, VaultId } from "../../types";
-import { areSameVaults, type AgentKey, type KeyVaults } from "./agentKeys";
+import type { VaultId } from "../../types";
+import {
+  areSameVaults,
+  type AgentKey,
+  type KeyLevel,
+  type KeyVaults,
+} from "./agentKeys";
 
 /** What the form of a key holds while it is filled in. */
 export type KeyForm = {
   name: string;
-  level: GrantLevel;
+  level: KeyLevel;
   scope: "every" | "picked";
   picked: VaultId[];
   /** `keep`, nothing for no end date, or a number of days from now. */
@@ -27,22 +32,30 @@ export const formOf = ({ name, level, vaults }: AgentKey): KeyForm => ({
   end: "keep",
 });
 
-export const vaultsIn = ({ scope, picked }: KeyForm): KeyVaults =>
-  scope === "every" ? "every" : { picked };
+/** An admin key has every Vault, whatever was picked before. */
+export const vaultsIn = ({ level, scope, picked }: KeyForm): KeyVaults =>
+  level === "admin" || scope === "every" ? "every" : { picked };
+
+/** What the end date shows. An admin key has to end: after 90 days, unless its
+ * maker picks another day. What they picked before stays for another level. */
+export const endOf = ({ level, end }: KeyForm) =>
+  level === "admin" && end === "" ? "90" : end;
 
 export const inDays = (days: number) =>
   new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 
 /** The end date to send, `undefined` for the one it has. */
-export const endIn = ({ end }: KeyForm): string | null | undefined =>
-  end === "keep" ? undefined : end ? inDays(Number(end)) : null;
+export const endIn = (form: KeyForm): string | null | undefined => {
+  const end = endOf(form);
+  return end === "keep" ? undefined : end ? inDays(Number(end)) : null;
+};
 
 export const NO_NAME =
   "Give the key a name, so you know later which agent uses it.";
 
-/** What is wrong with a form, at its name, at its Vaults or as a whole. */
+/** What is wrong with a form, at one of its fields or as a whole. */
 export type WrongKey = {
-  at: "name" | "vaults" | null;
+  at: "name" | "vaults" | "end" | null;
   message: string;
 };
 
@@ -57,6 +70,11 @@ export function wrongIn(
       at: "name",
       message: NO_NAME,
     };
+  }
+  if (form.level === "admin") {
+    return form.end === "keep" && !before?.ends_at
+      ? { at: "end", message: "An admin key needs an end date." }
+      : null;
   }
   return form.scope === "picked" &&
     form.picked.length === 0 &&

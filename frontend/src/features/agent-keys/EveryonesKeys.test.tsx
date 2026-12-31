@@ -75,6 +75,23 @@ describe("everyone's keys, for an admin", () => {
     expect(server.sent).toEqual([["DELETE", "id-tomas/agent-keys/key-2", {}]]);
   });
 
+  it("marks an admin key", async () => {
+    const admin = aKey({
+      id: "key-3",
+      person_id: "id-nora",
+      name: "House keeper",
+      level: "admin",
+      ends_at: "2027-03-30T10:00:00Z",
+    });
+    fakePeople([{ ...NORA, agent_keys: [OWN, admin] }]);
+    await loadPeople();
+    showIn(<EveryonesKeys />);
+    expect(await screen.findAllByText("admin key")).toHaveLength(1);
+    expect(
+      screen.getByText(/House keeper/).closest(".settings-line"),
+    ).toHaveTextContent("Admin · Every Vault you can reach");
+  });
+
   it("makes one on somebody's page, and shows it this once", async () => {
     const server = serve();
     showIn(<PeopleAndGroups />, "/settings?page=people&person=id-tomas");
@@ -83,6 +100,11 @@ describe("everyone's keys, for an admin", () => {
     );
     await screen.findByRole("heading", { name: "Make an agent key for tomas" });
     expect(screen.getByText(/works as tomas, never as you/)).toBeVisible();
+    // An admin key is only for an admin's own agent.
+    expect(screen.queryByRole("radio", { name: /^Admin/ })).toBeNull();
+    expect(
+      screen.getByRole("radio", { name: /the Vaults tomas owns/ }),
+    ).toBeVisible();
     type("Name", "Codex");
     type(CODE, RIGHT_CODE);
     press("Make the key");

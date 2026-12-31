@@ -851,7 +851,7 @@ mod tests {
     /// `scoped_arguments` substituting the registered Vault's real ID — for
     /// the tests that are about a malformed `vault_id` or `scope`.
     async fn call_tool_unscoped(state: &AppState, name: &str, arguments: Value) -> Value {
-        if ABOVE_ANY_KEY.contains(&name) {
+        if ABOVE_READ_AND_WRITE.contains(&name) {
             return call_as_a_manager(state, name, arguments).await;
         }
         let app = transport(state);
@@ -868,8 +868,8 @@ mod tests {
         response_message(response).await
     }
 
-    /// What takes a level that no agent key has yet (#1043).
-    const ABOVE_ANY_KEY: [&str; 8] = [
+    /// What takes more than the read-and-write key of these tests.
+    const ABOVE_READ_AND_WRITE: [&str; 8] = [
         "create_vault",
         "edit_vault",
         "enable_vault",
@@ -880,7 +880,7 @@ mod tests {
         "decline_gemma_terms",
     ];
 
-    /// One of [`ABOVE_ANY_KEY`], dispatched for a caller who may, in the shape
+    /// One of [`ABOVE_READ_AND_WRITE`], dispatched for a caller who may, in the shape
     /// the wire gives.
     async fn call_as_a_manager(state: &AppState, name: &str, arguments: Value) -> Value {
         let config = McpConfig::from_snapshot(&state.runtime_snapshot()).expect("config");
@@ -897,7 +897,7 @@ mod tests {
     }
 
     async fn call_tool(state: &AppState, name: &str, arguments: Value) -> Value {
-        if ABOVE_ANY_KEY.contains(&name) {
+        if ABOVE_READ_AND_WRITE.contains(&name) {
             return call_as_a_manager(state, name, scoped_arguments(state, name, arguments)).await;
         }
         let app = transport(state);
@@ -994,7 +994,9 @@ mod tests {
         let app = transport(&state);
         let (_session, result) = initialize(&app).await;
         let instructions = result["instructions"].as_str().expect("instructions");
-        assert!(instructions.contains("an admin chooses it in the web app"));
+        assert!(
+            instructions.contains("an admin chooses it, in the web app or through an admin key")
+        );
         assert!(!instructions.contains("gemma_terms"), "{instructions}");
         assert!(
             instructions.contains("search_docs") && instructions.contains("read_docs"),
@@ -1541,7 +1543,7 @@ mod tests {
             result["instructions"]
                 .as_str()
                 .unwrap()
-                .contains("an admin chooses it in the web app")
+                .contains("an admin chooses it, in the web app or through an admin key")
         );
     }
 
@@ -2584,8 +2586,8 @@ mod tests {
                 "{expected} advertised in write mode"
             );
         }
-        // No agent key can do these yet (#1043), so none is offered.
-        for above in ABOVE_ANY_KEY {
+        // The key is at read and write, so what needs more is not offered.
+        for above in ABOVE_READ_AND_WRITE {
             assert!(!names.contains(&above), "{above} advertised to a key");
         }
     }
@@ -2915,7 +2917,7 @@ mod tests {
         assert_eq!(blocked["result"]["isError"], true);
         assert_eq!(
             blocked["result"]["content"][0]["text"],
-            "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice."
+            "Hatchdoor is still being set up: an admin has to choose its search model first, in the web app or through an agent with an admin key. get_model_setup_status shows the choice."
         );
     }
 
@@ -2956,7 +2958,7 @@ mod tests {
     /// with no model chosen keeps the choice notice (#762).
     #[tokio::test]
     async fn the_setup_notice_names_the_choice_only_before_a_model_is_chosen() {
-        const CHOICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.";
+        const CHOICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model first, in the web app or through an agent with an admin key. get_model_setup_status shows the choice.";
         let (state, _tmp) = test_state();
         let notice = |body: &Value| {
             assert_eq!(body["result"]["isError"], true, "{body}");
@@ -2995,7 +2997,7 @@ mod tests {
     /// no model chosen, the failed setup keeps the choice notice (#775).
     #[tokio::test]
     async fn a_failed_setup_names_the_choice_only_when_no_model_is_chosen() {
-        const CHOICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.";
+        const CHOICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model first, in the web app or through an agent with an admin key. get_model_setup_status shows the choice.";
         let (state, _tmp) = test_state();
         let notice = |body: &Value| {
             assert_eq!(body["result"]["isError"], true, "{body}");
@@ -3316,7 +3318,7 @@ mod tests {
             json!({
                 "content": [{
                     "type": "text",
-                    "text": "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.",
+                    "text": "Hatchdoor is still being set up: an admin has to choose its search model first, in the web app or through an agent with an admin key. get_model_setup_status shows the choice.",
                 }],
                 "isError": true,
             }),
@@ -3508,7 +3510,7 @@ mod tests {
         assert_eq!(blocked["result"]["isError"], true, "{blocked:#}");
         assert_eq!(
             blocked["result"]["content"][0]["text"],
-            "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice."
+            "Hatchdoor is still being set up: an admin has to choose its search model first, in the web app or through an agent with an admin key. get_model_setup_status shows the choice."
         );
 
         let listed = call_tool(&state, "list_vaults", json!({})).await;
@@ -3697,7 +3699,7 @@ mod tests {
                 .as_str()
                 .unwrap_or_default()
                 .contains("web app"),
-            "the refusal must say the maintainer can add the folder: {body}"
+            "the refusal must say where the folder can be added: {body}"
         );
     }
 
@@ -3758,7 +3760,7 @@ mod tests {
     async fn edit_vault_over_mcp_refuses_only_a_move_outside_the_mount() {
         let (state, _tmp, inside, outside) = mount_test_state();
 
-        // The maintainer adds the outside folder from the web app.
+        // An admin adds the outside folder from the web app.
         crate::vault_management::VaultCollectionManagement::new(
             &state,
             VaultAccess::to_everything(),
