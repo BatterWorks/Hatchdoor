@@ -630,8 +630,7 @@ describe("NotePage read escalation (#141)", () => {
 });
 
 describe("NotePage and a folder the server has to look at again (#867)", () => {
-  const RAW =
-    "Could not read Vault 1 from '/srv/notes': No such file (os error 2)";
+  const RAW = "Could not read Vault 1: its folder can't be read";
   const SENTENCE = /^Hatchdoor can't find this Vault's folder: \/srv\/notes\./;
   const active = healthyVault("Gone", {
     source: { type: "local", path: "/srv/notes" },

@@ -609,6 +609,38 @@ test("a change to who can open a Vault names the guide on sharing", async () => 
   }
 });
 
+test("a change to home folders names where data lives and the pages that set them up", async () => {
+  const pages = [
+    "01 Get started/Install Hatchdoor with Docker Compose.md",
+    "01 Get started/Understand where your data lives.md",
+    "02 Guides/How to add people and choose admins.md",
+    "02 Guides/How to manage multiple Vaults.md",
+    "03 Reference/Settings and environment variables reference.md",
+  ];
+  for (const file of [
+    "src/home_folders.rs",
+    "src/folder_move.rs",
+    "src/vault_management/removed_and_given.rs",
+    "src/handlers/removed_vaults.rs",
+  ]) {
+    const root = await fixture();
+    git(root, ["switch", "--quiet", "development"]);
+    for (const page of pages) {
+      await write(root, `docs/user-vault/${page}`);
+    }
+    await commit(root, "pages");
+    git(root, ["switch", "--quiet", "-c", "homes"]);
+    await write(root, file, "// a new rule\n");
+    await commit(root, "homes");
+
+    const result = run(root);
+    assert.equal(result.status, 1);
+    for (const page of pages) {
+      assert.ok(result.stderr.includes(page), `${file} names ${page}`);
+    }
+  }
+});
+
 // #486: the Docker Hub overview is published from this repository and repeats
 // the install steps, so whatever can outdate them must name it. It is the one
 // reading-list entry outside docs/user-vault.

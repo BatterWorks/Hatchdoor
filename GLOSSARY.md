@@ -49,6 +49,10 @@ from Hatchdoor itself. Removing an entry disconnects the vault without deleting
 its local files or remote repository.
 _Avoid_: Vault layer
 
+**Removed Vault**:
+A vault somebody disconnected from Hatchdoor from 3.0 on. Nobody can open it, its files are where they were, and an admin can bring it back with its owner and settings, delete its files, or, when its folder is gone, take it off the list.
+_Avoid_: Deleted vault (its files are still there), disabled vault (that one is still in the collection)
+
 **Vault definition**:
 The configuration that connects a vault to Hatchdoor, including its local
 location and optional Git backing. Definitions persist in the instance vault

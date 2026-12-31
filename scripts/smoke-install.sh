@@ -140,10 +140,10 @@ cd "$work"
 cp "$repo/docker-compose.yml" "$repo/.env.example" .
 cp .env.example .env
 # The model copy goes in before the README hands the folders to user 65532.
-mkdir -p data/cache data/state models
+mkdir -p data/cache data/state models people
 cp -a "$models_source/nomic-embed-text-v1.5" models/
-chmod 700 data/cache data/state models
-podman unshare chown -R 65532:65532 data models
+chmod 700 data/cache data/state models people
+podman unshare chown -R 65532:65532 data models people
 
 # Not a README step: this run's own name, port and image, and no restart, so a
 # refused start stays stopped. `!override` replaces the shipped port rather
@@ -259,6 +259,14 @@ rev=$(api "$base/api/v1/vaults" | jq -r '.registry_revision')
 api -X POST "$base/api/v1/vaults" -H "Content-Type: application/json" \
     -d '{"expected_registry_revision": '"$rev"', "name": "Notes", "source": {"type": "local", "path": "/data/vault"}}' \
     >/dev/null
+
+# By name alone, it gets a folder in the home folder of whoever adds it.
+rev=$(api "$base/api/v1/vaults" | jq -r '.registry_revision')
+api -X POST "$base/api/v1/vaults" -H "Content-Type: application/json" \
+    -d '{"expected_registry_revision": '"$rev"', "name": "Journal", "source": {"type": "new_folder"}}' \
+    >/dev/null || fail "a Vault could not be added by name."
+podman unshare test -d people/smoke/Journal ||
+    fail "the people folder does not hold the Vault added by name."
 
 begin "4d. waiting until the model and the index are ready"
 # `/ready` stays 200 once it has been, which can be before the Vault's first

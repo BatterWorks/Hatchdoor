@@ -150,11 +150,15 @@ fn open_local_repo(config: &GitConfig) -> Result<Repository, GitError> {
         std::iter::empty::<&std::ffi::OsStr>(),
     )
     .map_err(|error| {
-        let detail = format!(
-            "no Git repository at {}: {}",
-            config.repository_path.display(),
-            error.message()
+        // Whoever owns the Vault reads the answer, and an owner who is no
+        // admin is not told where on the server it is. The log is the
+        // operator's.
+        tracing::warn!(
+            repository = %config.repository_path.display(),
+            error = error.message(),
+            "could not open the Git repository of a Vault"
         );
+        let detail = "no Git repository in the Vault's folder".to_string();
         if error.code() == git2::ErrorCode::NotFound {
             GitError::RepositoryMissing(detail)
         } else {
@@ -165,11 +169,14 @@ fn open_local_repo(config: &GitConfig) -> Result<Repository, GitError> {
         .workdir()
         .ok_or_else(|| GitError::Validation("repository is bare".to_string()))?;
     if !same_path(workdir, &config.repository_path) {
-        return Err(GitError::Validation(format!(
-            "repository folder {} is not the repository root {}",
-            config.repository_path.display(),
-            workdir.display()
-        )));
+        tracing::warn!(
+            folder = %config.repository_path.display(),
+            root = %workdir.display(),
+            "the repository folder of a Vault is not the root of its repository"
+        );
+        return Err(GitError::Validation(
+            "the Vault's folder is not the root of its Git repository".to_string(),
+        ));
     }
     Ok(repo)
 }

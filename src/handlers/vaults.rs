@@ -138,9 +138,12 @@ pub(crate) fn demo_read_only_response() -> Response {
 /// becomes a status code plus the same `{code, message, vault_id?,
 /// retryable}` body this surface has always returned. The core sanitizes and
 /// logs an `internal_error` itself, so nothing here re-reports it.
-fn management_error_response(error: VaultOperationError) -> Response {
+pub(super) fn management_error_response(error: VaultOperationError) -> Response {
     let status = match error.code.as_str() {
-        "invalid_vault_id" | "invalid_vault_definition" => StatusCode::BAD_REQUEST,
+        "invalid_vault_id"
+        | "invalid_vault_definition"
+        | "vault_folder_is_a_home"
+        | "vault_name_is_no_folder_name" => StatusCode::BAD_REQUEST,
         "vault_not_found" => StatusCode::NOT_FOUND,
         // Every conflict below depends on registry state rather than on the
         // shape of this request in isolation.
@@ -150,6 +153,14 @@ fn management_error_response(error: VaultOperationError) -> Response {
         | "identity_change_requires_confirmation"
         | "registry_revision_conflict"
         | "checkout_set_aside_failed"
+        | "no_people_folder"
+        | "vault_folder_taken"
+        | "vault_folder_on_the_move"
+        | "vault_folder_unavailable"
+        | "vault_folder_holds_another"
+        | "vault_folder_is_there"
+        | "people_folder_not_writable"
+        | "vault_is_part_of_a_repository"
         | "vault_disabled"
         | "capability_unavailable" => StatusCode::CONFLICT,
         // Retry-after-operator-action, or retry-after-the-runtime-settles.
@@ -166,7 +177,7 @@ fn management_error_response(error: VaultOperationError) -> Response {
     error.respond(status)
 }
 
-fn mutation_response(status: StatusCode, response: VaultMutationResponse) -> Response {
+pub(super) fn mutation_response(status: StatusCode, response: VaultMutationResponse) -> Response {
     (status, Json(response)).into_response()
 }
 
@@ -286,8 +297,8 @@ pub async fn disable_vault_handler(
     set_enabled_handler(state, access, raw_id, query, false).await
 }
 
-/// `DELETE /api/v1/vaults/{vault_id}` — disconnect. Deletes no files, checkouts,
-/// Git history, or credentials outside this registry record.
+/// `DELETE /api/v1/vaults/{vault_id}`: remove a Vault for everyone. Its files
+/// stay, and an admin can bring it back.
 pub async fn disconnect_vault_handler(
     State(state): State<AppState>,
     Extension(access): Extension<VaultAccess>,
@@ -396,8 +407,14 @@ pub struct ShareVaultRequest {
 fn sharing_response(outcome: Result<(), SharingRefused>) -> Response {
     match outcome {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(SharingRefused::Vault(error)) => management_error_response(error),
-        Err(SharingRefused::Person(refused)) => super::people::refusal(refused),
+        Err(refused) => sharing_refused_response(refused),
+    }
+}
+
+pub(super) fn sharing_refused_response(refused: SharingRefused) -> Response {
+    match refused {
+        SharingRefused::Vault(error) => management_error_response(error),
+        SharingRefused::Person(refused) => super::people::refusal(refused),
     }
 }
 
@@ -605,6 +622,18 @@ mod tests {
             ("vault_access_too_low", StatusCode::FORBIDDEN),
             ("not_an_admin", StatusCode::FORBIDDEN),
             ("vault_folder_needs_admin", StatusCode::FORBIDDEN),
+            ("vault_folder_is_a_home", StatusCode::BAD_REQUEST),
+            ("vault_name_is_no_folder_name", StatusCode::BAD_REQUEST),
+            ("vault_folder_taken", StatusCode::CONFLICT),
+            ("no_people_folder", StatusCode::CONFLICT),
+            ("vault_folder_on_the_move", StatusCode::CONFLICT),
+            ("vault_folder_unavailable", StatusCode::CONFLICT),
+            ("vault_folder_holds_another", StatusCode::CONFLICT),
+            ("vault_folder_is_there", StatusCode::CONFLICT),
+            ("people_folder_not_writable", StatusCode::CONFLICT),
+            ("vault_is_part_of_a_repository", StatusCode::CONFLICT),
+            ("vault_folder_not_moved", StatusCode::INTERNAL_SERVER_ERROR),
+            ("vault_files_not_deleted", StatusCode::INTERNAL_SERVER_ERROR),
             ("vault_disabled", StatusCode::CONFLICT),
             ("capability_unavailable", StatusCode::CONFLICT),
             (
@@ -661,7 +690,7 @@ mod tests {
                 expected_registry_revision: 0,
                 name: "Notes".to_string(),
                 enabled: true,
-                source: VaultSource::Local { path },
+                source: VaultSource::Local { path }.into(),
                 exclude_patterns: Vec::new(),
                 https_credentials: None,
                 archive_folder: None,
@@ -708,7 +737,7 @@ mod tests {
                 expected_registry_revision,
                 name: name.to_string(),
                 enabled: true,
-                source: VaultSource::Local { path },
+                source: VaultSource::Local { path }.into(),
                 exclude_patterns: Vec::new(),
                 https_credentials: None,
                 archive_folder: None,
@@ -736,7 +765,7 @@ mod tests {
                 expected_registry_revision: 1,
                 name: "Everything".to_string(),
                 enabled: true,
-                source: VaultSource::Local { path: root },
+                source: VaultSource::Local { path: root }.into(),
                 exclude_patterns: Vec::new(),
                 https_credentials: None,
                 archive_folder: None,
@@ -783,7 +812,7 @@ mod tests {
                 expected_registry_revision: 0,
                 name: "Outside".to_string(),
                 enabled: true,
-                source: VaultSource::Local { path: outside },
+                source: VaultSource::Local { path: outside }.into(),
                 exclude_patterns: Vec::new(),
                 https_credentials: None,
                 archive_folder: None,
@@ -879,7 +908,8 @@ mod tests {
                     vault_subdirectory: None,
                     mode: VaultGitMode::PullOnly,
                     poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
-                },
+                }
+                .into(),
                 exclude_patterns: Vec::new(),
                 https_credentials: None,
                 archive_folder: None,
@@ -928,7 +958,8 @@ mod tests {
                     vault_subdirectory: None,
                     mode: VaultGitMode::TwoWay,
                     poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
-                },
+                }
+                .into(),
                 exclude_patterns: Vec::new(),
                 https_credentials: None,
                 archive_folder: None,
@@ -1050,7 +1081,8 @@ mod tests {
                         vault_subdirectory: None,
                         mode,
                         poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
-                    },
+                    }
+                    .into(),
                     exclude_patterns: Vec::new(),
                     https_credentials: None,
                     archive_folder: None,

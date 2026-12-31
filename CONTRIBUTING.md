@@ -114,6 +114,7 @@ from your checkout with Docker, as the release does, loads it into Podman and
 runs it there. It copies `docker-compose.yml` and `.env.example`, starts it,
 expects a setup link in the state folder, finishes the setup with it, checks
 that the link then no longer works, picks the English-only search model, adds a Vault holding one note,
+adds an empty Vault that goes into the home folder,
 turns on agent access and checks that one MCP search finds that note. Each
 step prints its name. A failure names the step, keeps the folder with the
 container's log and exits non-zero; a pass removes the container, its network
@@ -311,5 +312,6 @@ gitignored, so it is not committed. Hatchdoor neither creates nor fills it: crea
 The backends `just dev-start` and `just prod-check` run use `.dev/vaults`
 instead, the dev fixture folder (see `AGENTS.md`).
 Everything else vault-shaped is gitignored too: `demo-vaults/` (read-only demo
-content — one folder per vault, e.g. `demo-vaults/para/`), `data/` (generated
+content — one folder per vault, e.g. `demo-vaults/para/`), `people/` (the home
+folders of a Compose install run from the checkout), `data/` (generated
 cache, and the dev server's settings), and `.fastembed_cache/` (downloaded model weights).

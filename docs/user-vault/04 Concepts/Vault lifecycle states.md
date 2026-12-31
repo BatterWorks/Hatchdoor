@@ -24,7 +24,9 @@ Once a Vault is enabled, Hatchdoor tracks its condition on five separate axes. T
 | **Git** | `disabled`, `pending`, `ready`, `unavailable` | Is Git sync working, if the Vault has it? |
 | **Watcher** | `running`, `disabled`, `unavailable` | Is the file watcher keeping the index current? |
 
-**Local content** follows the folder while Hatchdoor runs. For a Vault on a folder you provide, a plain one or an existing Git checkout, Hatchdoor looks at the folder again every minute, and again whenever it notices a change in it. A folder that appears after startup makes the Vault `active` and starts its watcher and its first index. A folder that disappears makes it `unavailable` and stops its watcher. A permission change moves it between `read_write` and `read_only`. **Try again** on a note or in Statistics looks at once, and so does the one on a plain folder's own page. A Vault Hatchdoor cloned for you gets the same check after each sync, so there **Try again** asks for a sync.
+**Local content** follows the folder while Hatchdoor runs. For a Vault with a folder of its own, a plain one or a Git checkout, Hatchdoor looks at the folder again every minute, and again whenever it notices a change in it. A folder that appears after startup makes the Vault `active` and starts its watcher and its first index. A folder that disappears makes it `unavailable` and stops its watcher. A permission change moves it between `read_write` and `read_only`. **Try again** on a note or in Statistics looks at once, and so does the one on a plain folder's own page. A Vault whose clone is in the state folder gets the same check after each sync, so there **Try again** asks for a sync.
+
+A Vault you added from a Git address has an empty folder until its first download is done, and is `unavailable` for that long.
 
 An `unavailable` Vault serves nothing: no note, no listing and no search result, even when Hatchdoor indexed it before the folder went away, and its **Search** reads `unavailable` until the folder is back. It is also never indexed. Its notes come back as soon as it is `active` again.
 
@@ -58,6 +60,10 @@ One answer sits outside this scheme on purpose. Whether a Vault can write is the
 A person's own access takes some of these away and never adds one. For somebody a Vault is shared with to **Read**, every flag but `browse` and `search` is `false`. For an admin who manages a Vault and cannot read it, every flag but `publish_recovery` is. See [[How to share a Vault#Who can do what]].
 
 One exception covers the whole instance. On a public read-only demo (`HATCHDOOR_DEMO_MODE=true`), `GET /api/v1/vaults` reports `mutate`, `pull`, `push`, `retry`, `commit`, `sync` and `publish_recovery` as `false` for every Vault, whatever the axes or the definition say. Nothing about the Vault changed. The demo refuses every write and every Vault-control request with `403 demo_read_only`, so publishing the derived value would offer a visitor a button that cannot work. `browse` and `search` are still derived normally, because those reads do work, and the axes are untouched: a demo Vault on a writable folder still reports local content `read_write`.
+
+## Removed is not a state
+
+A Vault that was removed is off the list, so it has none of these states and no route or tool answers for it. Its files stay on disk, and an admin finds it under **Removed Vaults** in Settings: [[How to manage multiple Vaults#Bring a removed Vault back, or delete its files]]. While an admin gives a Vault to somebody else, it is `disabled` until its folder is in the new place.
 
 ## Registry recovery
 

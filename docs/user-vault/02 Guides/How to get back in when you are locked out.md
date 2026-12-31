@@ -68,7 +68,7 @@ When the only admin left, or cannot be reached any more, somebody who runs the s
 
 1. Run the command with the sign-in name of that admin, open the link, and choose a password and add your own phone. You are now signed in as them.
 2. In **Settings** → **People and groups**, add yourself if you are not there yet, and make yourself an admin. You have to have joined first.
-3. Sign out, sign in as yourself, and remove the old admin.
+3. Sign out, sign in as yourself, and remove the old admin. Their Vaults stay where they are, without an owner, and you can [[How to manage multiple Vaults#Give a Vault to somebody else|give each one an owner]], yourself included.
 
 ## "This reset link no longer works"
 
@@ -87,4 +87,4 @@ If your codes were moved to a phone that is not yours, those steps can ask for a
 > [!warning] An older copy brings back that day's passwords
 > `people.json` from a backup undoes, for everyone, what changed since: people added, renamed or removed, who is in which group, new passwords and new phones. Somebody you removed since then can sign in again, and so can somebody who knows a password that was changed because of it. Look through **People and groups** right after, and use the newest copy you have.
 
-If the whole state folder is gone, Hatchdoor starts as a fresh install, with a [[Install Hatchdoor with Docker Compose#Open the setup link|setup link]] and an empty Vault list. The notes in your Vault folders are still there, and you add those folders again. Git Vaults that Hatchdoor cloned itself were in the state folder, so changes it had not pushed yet are lost with it.
+If the whole state folder is gone, Hatchdoor starts as a fresh install, with a [[Install Hatchdoor with Docker Compose#Open the setup link|setup link]] and an empty Vault list. The notes in your Vault folders and in the home folders are still there, and an admin adds those folders again. A Git Vault that Hatchdoor downloaded before version 3.0, or on a server without a people folder, was in the state folder, so changes it had not pushed yet are lost with it.

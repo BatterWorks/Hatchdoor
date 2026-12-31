@@ -93,6 +93,15 @@ pub enum Action {
     ResetLinkUsed,
     /// An admin took the authenticator app of someone else off file.
     AuthenticatorRemoved,
+    VaultAdded,
+    /// It went for everyone, and its files stayed.
+    VaultRemoved,
+    VaultBroughtBack,
+    VaultFilesDeleted,
+    /// Its folder was gone, and it went off the list of removed Vaults.
+    VaultForgotten,
+    /// Another person owns it from then on.
+    VaultGivenAway,
     /// Someone, or a group, was let into a Vault. An admin can have done it for
     /// themselves.
     VaultShared,
@@ -222,6 +231,12 @@ pub fn log(entry: &Entry) {
         Action::ResetLinkCancelled => "cancelled a reset link",
         Action::ResetLinkUsed => "chose a new password with a reset link",
         Action::AuthenticatorRemoved => "removed the authenticator app of a person",
+        Action::VaultAdded => "added a Vault",
+        Action::VaultRemoved => "removed a Vault",
+        Action::VaultBroughtBack => "brought a removed Vault back",
+        Action::VaultFilesDeleted => "deleted the files of a removed Vault",
+        Action::VaultForgotten => "took a removed Vault without a folder off the list",
+        Action::VaultGivenAway => "gave a Vault to",
         Action::VaultShared => "shared a Vault",
         Action::VaultAccessChanged => "changed what a person or group can do with a Vault",
         Action::VaultSharingStopped => "stopped sharing a Vault",

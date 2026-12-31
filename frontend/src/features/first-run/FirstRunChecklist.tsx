@@ -8,9 +8,9 @@ import {
 
 import { CONTEXTUAL_HELP, ContextualHelpLink } from "../help";
 import {
-  baseSourceForKind,
   createVault,
   FolderPicker,
+  folderSource,
   formatWhen,
 } from "../settings";
 import { fetchRegistryRevision } from "../../vaults";
@@ -360,7 +360,7 @@ function AddNotesStep({
     const result = await createVault({
       expectedRegistryRevision: revision,
       name: trimmed,
-      source: baseSourceForKind("own", path),
+      source: folderSource(path),
       excludePatterns: [],
     });
     setSubmitting(false);

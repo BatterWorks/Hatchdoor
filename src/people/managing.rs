@@ -12,6 +12,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 
 use super::groups::ListedGroup;
+use super::vault_access::VaultAccess;
 use super::*;
 
 /// The people and the groups of an instance, each in the order they were
@@ -277,6 +278,18 @@ impl PeopleAccess {
         person.is_some_and(|person| person.admin)
     }
 
+    /// For a change an admin makes only after proving that it is them.
+    /// The shared token is no person, so it never can.
+    pub async fn prove_admin(
+        &self,
+        access: &VaultAccess,
+        proof: Option<String>,
+    ) -> Result<(), Refused> {
+        let actor = access.person().ok_or(Refused::NotAnAdmin)?;
+        self.require_admin(actor)?;
+        self.prove(actor, proof).await
+    }
+
     /// Before anything is asked of someone who may not make the change at
     /// all. The change itself asks again.
     pub(super) fn require_admin(&self, actor: &Actor) -> Result<(), Refused> {
@@ -355,7 +368,7 @@ impl Person {
 impl Records {
     /// Whether the person of `actor` is an admin at this moment. The request
     /// can have come in before the role was taken from them.
-    fn admin_behind(&self, actor: &Actor, now: SystemTime) -> Result<(), Refused> {
+    pub(super) fn admin_behind(&self, actor: &Actor, now: SystemTime) -> Result<(), Refused> {
         let (_, person) = self.behind(actor, now)?;
         person.admin.then_some(()).ok_or(Refused::NotAnAdmin)
     }

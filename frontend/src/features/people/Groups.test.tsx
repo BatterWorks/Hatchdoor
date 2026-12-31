@@ -108,7 +108,9 @@ describe("the list of groups", () => {
       expect(lines()).toContain("Householdnora, tomas and lotte · Opens House"),
     );
     expect(document.body.textContent).not.toContain("Garden");
-    expect(screen.queryByRole("button", { name: /^Add/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^Add a (person|group)/ }),
+    ).toBeNull();
     press("Household");
     await screen.findByRole("heading", { name: "Household" });
     for (const name of [/^Take/, "Rename", "Remove group", "Add to group"]) {

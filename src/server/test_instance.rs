@@ -44,7 +44,8 @@ pub(crate) const FIRST_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
 /// A started instance. The folder it runs over is laid out like the deployed
 /// `/data`: `state/` holds the Vault registry and everything beside it,
-/// `cache/` the index and `settings.json`, and `vault/` is the Vault mount.
+/// `cache/` the index and `settings.json`, `vault/` is the Vault mount, and
+/// `people/` the people folder, once the test makes one.
 pub(crate) struct TestInstance {
     /// The assembled router, its requests arriving from this machine.
     pub(crate) app: Router,
@@ -67,6 +68,8 @@ pub(crate) fn environment(data: &Path, settings: &[(&str, &str)]) -> BTreeMap<St
             folder("cache/hatchdoor-cache.sqlite3"),
         ),
         ("VAULT_PATH".to_string(), folder("vault")),
+        // Not there unless the test makes it, which is an instance without one.
+        ("HATCHDOOR_PEOPLE_PATH".to_string(), folder("people")),
         ("PORT".to_string(), "0".to_string()),
     ]);
     all.extend(

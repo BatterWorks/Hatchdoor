@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::vault_registry::{VaultId, VaultRegistryState, VaultRegistryStore, VaultSource};
 
@@ -282,6 +283,22 @@ pub(crate) fn is_plain_name(name: &str) -> bool {
         && !name
             .chars()
             .any(|character| matches!(character, '/' | '\\') || character.is_control())
+}
+
+/// What two spellings of one name share: names that differ only in capitals,
+/// or only in how an accent is encoded, are the same name (ADR-60 decision 3).
+pub fn name_key(name: &str) -> String {
+    name.trim()
+        .nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect()
+}
+
+/// Whether two spellings are one name.
+pub(crate) fn same_name(one: &str, other: &str) -> bool {
+    name_key(one) == name_key(other)
 }
 
 /// List the folder at `relative` under `root`. `registry` supplies both the

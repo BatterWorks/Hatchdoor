@@ -63,11 +63,11 @@ Each listed Vault also carries its link style: `link_style` (`wikilink` or `mark
 | Tool | Gating | Purpose |
 | --- | --- | --- |
 | `list_vaults` | Always | Every Vault's ID, name, status, redacted source, capabilities, Git schedule, and link style, plus the registry's `registry_revision`. Call this first, because every write below needs a fresh `expected_registry_revision`. |
-| `create_vault` | Write mode | Create a Vault definition. The registry assigns the Vault ID, which you read back from `list_vaults`. The first admin owns the new Vault and can share it: [[How to share a Vault]]. |
+| `create_vault` | Write mode | Create a Vault: on a folder that is there, from a Git address, or as a new empty one. The registry assigns the Vault ID, which you read back from `list_vaults`. The first admin owns the new Vault and can share it: [[How to share a Vault]]. |
 | `edit_vault` | Write mode | Replace one whole Vault definition. Send back every field you want to keep. |
 | `enable_vault` | Write mode | Enable a disabled Vault definition. |
 | `disable_vault` | Write mode | Disable a Vault without deleting its files. |
-| `disconnect_vault` | Write mode | Remove a Vault from the registry without deleting local files, checkouts, Git history, or credentials outside the registry record. |
+| `disconnect_vault` | Write mode | Remove a Vault for everyone, without deleting local files, checkouts or Git history. An admin can bring it back or delete its files, in the web app only: [[How to manage multiple Vaults#Bring a removed Vault back, or delete its files]]. |
 | `sync_vault` | Write mode | Request one Vault's Git work now: a remote sync if it has a remote, a local commit if it only keeps history. |
 | `retry_vault` | Write mode | Retry that same operation for one eligible Vault, or look at a plain folder Vault's folder again. |
 | `publish_recovery_branch` | Write mode | Publish a Two-way Vault's side of a sync conflict to its recovery branch, so the conflict can be resolved on the Git host. |
@@ -86,11 +86,11 @@ Each listed Vault also carries its link style: `link_style` (`wikilink` or `mark
 | `archive_folder` | No | This Vault's archive folder, where `archive_note` moves notes. Absent, the instance-wide folder applies. |
 | `commit_identity` | No | `{ "name": string, "email": string }`. The name and address this Vault's commits are signed with. Absent, the instance-wide ones apply. |
 
-A folder on this machine must sit inside the Vault mount, the folder `VAULT_PATH` names, or be that folder. Hatchdoor resolves symlinks and `..` in both first, so a symlink inside the mount that points elsewhere is outside. Anything else is refused with `vault_path_outside_mount`, which is not retryable. The message names the mount and says the maintainer can add the folder from **Settings** in the web app, where this limit does not apply. A `managed_git` source is not affected: Hatchdoor places its checkout itself.
+A folder on this machine must sit inside the Vault mount, the folder `VAULT_PATH` names, or be that folder. Hatchdoor resolves symlinks and `..` in both first, so a symlink inside the mount that points elsewhere is outside. Anything else is refused with `vault_path_outside_mount`, which is not retryable. The message names the mount and says the maintainer can add the folder from **Settings** in the web app, where this limit does not apply. A `managed_git` or `new_folder` source is not affected: Hatchdoor chooses the folder itself, in the home folder of the first admin, who owns the Vault. The folder is named after the Vault, so a `name` that cannot be a folder name is refused with `vault_name_is_no_folder_name`, and one that is taken there with `vault_folder_taken`. An instance without a people folder refuses `new_folder` with `no_people_folder`, whose message has the line the operator has to add, and clones a `managed_git` source into its own state folder.
 
 ### `edit_vault`
 
-Same fields as `create_vault`, plus `vault_id` (the Vault to edit) in place of `enabled`. The call replaces the **whole definition**. Read the Vault from `list_vaults`, change what you mean to change, and send the rest back unchanged. Leaving out `exclude_patterns`, `archive_folder` or `commit_identity` clears the stored value.
+Same fields as `create_vault`, plus `vault_id` (the Vault to edit) in place of `enabled`. Its `source` cannot be `new_folder`. The call replaces the **whole definition**. Read the Vault from `list_vaults`, change what you mean to change, and send the rest back unchanged. Leaving out `exclude_patterns`, `archive_folder` or `commit_identity` clears the stored value.
 
 The mount rule of `create_vault` applies only when the edit moves the Vault to another folder. A Vault the maintainer added outside the mount keeps working: send its `path` or `repository_path` back as `list_vaults` shows it, and every other field can change. Moving any Vault to a folder outside the mount is refused with `vault_path_outside_mount`, before the registry is touched. So is changing an outside Vault's `type` between `local` and `existing_git`, even on the same folder.
 
@@ -103,7 +103,7 @@ The mount rule of `create_vault` applies only when the edit moves the Vault to a
 | `replace` | Set a new `{ "username"?, "token" }`. |
 
 > [!warning]
-> Changing a Vault's `source` path, repository URL, branch, or subdirectory is an **identity change**: it points the Vault at different content. It is refused unless you pass `confirm_identity_change: true` **and** the Vault is already disabled, so call `disable_vault` first. On an enabled Vault it is refused whatever the flag says. Changing `mode`, `poll_interval_secs`, `name`, credentials, exclusions, archive folder, or commit identity is not an identity change and needs neither. On a `managed_git` Vault, an identity change first commits the old checkout's pending notes and moves the checkout into `vaults/<Vault ID>/retired-checkouts/` in Hatchdoor's state folder; the Vault clones the new source as soon as it is enabled again, with its Git status `pending` until then. The reply's `retired_checkout` says where the copy went (`archive`), whether notes were committed there (`committed`) and how many commits the old remote never received (`unpushed_commits`). If the old notes cannot be committed, or the old checkout no longer matches what Hatchdoor cloned, the edit is refused with `checkout_set_aside_failed` and nothing changes; the message says what to do.
+> Changing a Vault's `source` path, repository URL, branch, or subdirectory is an **identity change**: it points the Vault at different content. It is refused unless you pass `confirm_identity_change: true` **and** the Vault is already disabled, so call `disable_vault` first. On an enabled Vault it is refused whatever the flag says. Changing `mode`, `poll_interval_secs`, `name`, credentials, exclusions, archive folder, or commit identity is not an identity change and needs neither. On a Vault that Hatchdoor cloned, a `managed_git` one or one that `list_vaults` shows with `downloaded: true`, an identity change first commits the old checkout's pending notes and moves the checkout into `vaults/<Vault ID>/retired-checkouts/` in Hatchdoor's state folder; the Vault clones the new source as soon as it is enabled again, with its Git status `pending` until then. The reply's `retired_checkout` says where the copy went (`archive`), whether notes were committed there (`committed`) and how many commits the old remote never received (`unpushed_commits`). If the old notes cannot be committed, or the old checkout no longer matches what Hatchdoor cloned, the edit is refused with `checkout_set_aside_failed` and nothing changes; the message says what to do.
 
 ### `enable_vault` / `disable_vault` / `disconnect_vault`
 
@@ -147,7 +147,13 @@ A Vault that cannot be browsed right now is refused with `capability_unavailable
 
 ## Vault source shapes
 
-`source` on `create_vault` and `edit_vault` has one of three shapes, picked by `type`. Each shape refuses fields it does not know (`additionalProperties: false`), so a guessed field name is an error and is never ignored.
+`source` on `create_vault` and `edit_vault` has one of the shapes below, picked by `type`. Each shape refuses fields it does not know (`additionalProperties: false`), so a guessed field name is an error and is never ignored.
+
+**`new_folder`** starts an empty Vault, and is for `create_vault` only. Hatchdoor makes a folder named after the Vault in the owner's home folder. `list_vaults` then shows the Vault as `local`.
+
+```json
+{ "type": "new_folder" }
+```
 
 **`local`** is a plain directory on this machine. Hatchdoor never runs Git for it.
 
@@ -155,7 +161,7 @@ A Vault that cannot be browsed right now is refused with `capability_unavailable
 { "type": "local", "path": "/data/vault" }
 ```
 
-**`existing_git`** is a Git working copy that already exists on this machine. Hatchdoor uses it in place and never clones it. With `local_history`, `repository_path` may also be a plain folder: Hatchdoor creates the repository there when the Vault is added or switched to Local history, with no commit of its own. Enabling a Local history Vault whose repository has gone missing is refused instead.
+**`existing_git`** is a Git working copy that already exists on this machine. Hatchdoor uses it in place. With `local_history`, `repository_path` may also be a plain folder: Hatchdoor creates the repository there when the Vault is added or switched to Local history, with no commit of its own. Enabling a Local history Vault whose repository has gone missing is refused instead.
 
 ```json
 {
@@ -171,7 +177,7 @@ A Vault that cannot be browsed right now is refused with `capability_unavailable
 
 `mode` is one of `local_history` (commits locally, never contacts a remote), `pull_only` (also fetches), or `two_way` (also pushes). `repository_url` is required for `pull_only` and `two_way`, and may be `null` only for `local_history`.
 
-**`managed_git`** is a remote repository that Hatchdoor clones, in a checkout it owns. It has no `local_history` mode, because a managed Vault exists to track a remote.
+**`managed_git`** is a remote repository that Hatchdoor clones. The clone goes into the owner's home folder, and `list_vaults` then shows the Vault as `existing_git` with `downloaded: true`. To edit it, send that shape back. On an instance without a people folder the clone goes into the state folder and the Vault stays `managed_git`, which has no `local_history` mode, because it exists to track a remote.
 
 ```json
 {

@@ -259,7 +259,7 @@ struct EditVaultArgs {
     vault_id: String,
     expected_registry_revision: u64,
     name: String,
-    source: crate::vault_registry::VaultSource,
+    source: crate::vault_management::DescribedSource,
     #[serde(default)]
     exclude_patterns: Vec<String>,
     #[serde(default)]
@@ -1232,7 +1232,7 @@ fn vault_source_schema() -> Value {
             },
             {
                 "title": "existing_git",
-                "description": "A Git working copy that already exists on this machine. Hatchdoor uses it in place and never clones it.",
+                "description": "A Git working copy that already exists on this machine. Hatchdoor uses it in place. A Vault that list_vaults shows with downloaded true is on a clone Hatchdoor made: change its repository_url or branch and Hatchdoor sets the old clone aside and downloads again.",
                 "type": "object",
                 "properties": {
                     "type": {"const": "existing_git"},
@@ -1255,7 +1255,7 @@ fn vault_source_schema() -> Value {
             },
             {
                 "title": "managed_git",
-                "description": "A remote repository Hatchdoor clones and owns the checkout of. There is no local_history mode: a managed Vault exists to track a remote.",
+                "description": "A remote repository Hatchdoor clones, and it looks after the clone. There is no local_history mode: a managed Vault exists to track a remote.",
                 "type": "object",
                 "properties": {
                     "type": {"const": "managed_git"},
@@ -1274,6 +1274,28 @@ fn vault_source_schema() -> Value {
             }
         ]
     })
+}
+
+/// The same to add a Vault, which can also start as a folder of its own.
+fn new_vault_source_schema() -> Value {
+    let mut schema = vault_source_schema();
+    schema["description"] = json!(
+        "Where this Vault's Markdown lives and how Hatchdoor versions it. Exactly one of the four shapes below, chosen by the type tag. Unknown fields are rejected."
+    );
+    if let Some(shapes) = schema["oneOf"].as_array_mut() {
+        shapes.insert(
+            0,
+            json!({
+                "title": "new_folder",
+                "description": "A new, empty folder named after the Vault, made in a home folder on the server. The Vault's name must then be usable as a folder name: no slash, no leading dot, and not taken there. On an instance without a people folder this is refused with no_people_folder, whose message holds the line the operator has to add.",
+                "type": "object",
+                "properties": {"type": {"const": "new_folder"}},
+                "required": ["type"],
+                "additionalProperties": false
+            }),
+        );
+    }
+    schema
 }
 
 /// The credential a Vault presents to an HTTPS remote, on create.  `username`
@@ -1415,14 +1437,14 @@ pub(super) fn management_tools_list() -> Vec<Value> {
     vec![
         json!({
             "name": "create_vault",
-            "description": "Create a Vault definition with the shared revisioned collection contract. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it. A local or existing_git source must name a folder inside the Vault mount (VAULT_PATH), after symlinks and .. are resolved; any other folder is refused with vault_path_outside_mount, which is not retryable: only the maintainer can add such a folder, from the web app. A managed_git source is not affected.",
+            "description": "Create a Vault definition with the shared revisioned collection contract. Read expected_registry_revision from list_vaults first; the create is rejected if the registry moved since. The registry assigns the immutable Vault ID after a successful create; use list_vaults to discover it. A local or existing_git source must name a folder inside the Vault mount (VAULT_PATH), after symlinks and .. are resolved; any other folder is refused with vault_path_outside_mount, which is not retryable: only the maintainer can add such a folder, from the web app. A new_folder source needs no folder from you, and neither does managed_git: its clone goes into a home folder named after the Vault, and list_vaults then shows it as existing_git with downloaded true. On an instance without a people folder the clone goes into Hatchdoor's own state directory instead.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "expected_registry_revision": {"type":"integer","minimum":0,"description":"The registry_revision most recently read from list_vaults. A mismatch rejects the create rather than racing another writer."},
                     "name": {"type":"string","minLength":1},
                     "enabled": {"type":"boolean","default":true},
-                    "source": vault_source_schema(),
+                    "source": new_vault_source_schema(),
                     "exclude_patterns": exclude_patterns_schema(),
                     "https_credentials": https_credentials_input_schema(),
                     "archive_folder": archive_folder_schema(),
@@ -1951,7 +1973,7 @@ mod tests {
             .expect("edit_vault must accept poll_interval_secs on an existing_git source");
         assert!(matches!(
             args.source,
-            crate::vault_registry::VaultSource::ExistingGit {
+            crate::vault_management::DescribedSource::ExistingGit {
                 poll_interval_secs: 60,
                 ..
             }
@@ -1980,7 +2002,7 @@ mod tests {
             .expect("create_vault must accept poll_interval_secs on an existing_git source");
         assert!(matches!(
             request.source,
-            crate::vault_registry::VaultSource::ExistingGit {
+            crate::vault_management::DescribedSource::ExistingGit {
                 poll_interval_secs: 60,
                 ..
             }
@@ -1995,11 +2017,12 @@ mod tests {
     /// exactly what the deserializer accepts as a minimal source.
     #[test]
     fn advertised_vault_source_variants_match_the_deserializer() {
-        use crate::vault_registry::VaultSource;
+        use crate::vault_management::DescribedSource as VaultSource;
 
-        let schema = vault_source_schema();
+        let schema = new_vault_source_schema();
         let variants = schema["oneOf"].as_array().expect("oneOf variants");
         let minimal = [
+            ("new_folder", json!({"type":"new_folder"})),
             (
                 "local",
                 json!({"type":"local","path":"/tmp/hatchdoor-source-schema"}),

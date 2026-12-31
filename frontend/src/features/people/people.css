@@ -61,14 +61,6 @@
   content: "✓ " / "";
 }
 
-.settings-modal .one-time-link {
-  margin: 0 0 1rem;
-}
-
-.one-time-link .settings-mini {
-  flex: none;
-}
-
 @media (max-width: 640px) {
   .person-waiting {
     flex-wrap: wrap;

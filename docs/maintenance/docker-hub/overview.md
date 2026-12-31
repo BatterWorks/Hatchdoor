@@ -45,6 +45,7 @@ services:
       - ${HOST_VAULT_PATH:-./vault}:/data/vault
       - ${HOST_CACHE_PATH:-./data/cache}:/data/cache
       - ${HOST_STATE_PATH:-./data/state}:/data/state
+      - ${HOST_PEOPLE_PATH:-./people}:/data/people
       - ${HOST_MODELS_PATH:-./models}:/models
     restart: unless-stopped
     stop_grace_period: 3m
@@ -65,12 +66,12 @@ HOST_VAULT_PATH=/absolute/path/to/your/markdown-vault
 Hatchdoor runs as user `65532`, not as you. Create its data folders and hand them to that user before the first start:
 
 ```bash
-mkdir -p data/cache data/state models
-chmod 700 data/cache data/state models
-sudo chown -R 65532:65532 data models
+mkdir -p data/cache data/state models people
+chmod 700 data/cache data/state models people
+sudo chown -R 65532:65532 data models people
 ```
 
-`data/state` holds the list of your Vaults and must survive upgrades. `models` holds the downloaded search model.
+`data/state` holds the list of your Vaults and must survive upgrades. `people` gets one folder per person, with the Vaults they add by name or from a Git address, so back it up like your notes. `models` holds the downloaded search model.
 
 Start it:
 
@@ -82,7 +83,7 @@ The first start writes a one-time setup link to a file. Read it with `sudo cat d
 
 Then pick a search model. A fresh install has no Vaults: the setup checklist that opens next walks you through adding your notes folder and connecting your agent. From then on, open `http://localhost:42824` and sign in.
 
-With Podman, use `podman compose` and the same image, and with rootless Podman replace the `sudo chown` line with `podman unshare chown -R 65532:65532 data models` and `sudo cat` with `podman unshare cat`.
+With Podman, use `podman compose` and the same image, and with rootless Podman replace the `sudo chown` line with `podman unshare chown -R 65532:65532 data models people` and `sudo cat` with `podman unshare cat`.
 
 The [GitHub README](https://github.com/BatterWorks/Hatchdoor#readme) covers MCP client setup, configuration and every environment variable.
 

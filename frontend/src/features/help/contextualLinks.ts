@@ -56,7 +56,7 @@ export const CONTEXTUAL_HELP = {
    * (#494). */
   newFolderRefused: {
     page: "get-started/connect-your-first-vault",
-    heading: "start-with-a-new-empty-folder",
+    heading: "make-a-new-folder-in-the-list",
     topic: "Making a new folder",
   },
   /** The sign-in and setup pages, which name each link in their own words. */

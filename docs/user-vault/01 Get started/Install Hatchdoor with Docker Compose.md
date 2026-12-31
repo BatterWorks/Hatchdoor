@@ -10,7 +10,7 @@ You type the commands below in a terminal. On Linux and macOS that is the Termin
 
 ## 1. Create the deployment folder
 
-Make a new, empty folder for Hatchdoor, for example `hatchdoor` in your home folder, and open your terminal inside it. Everything Hatchdoor keeps about itself (its settings, its search data, the downloaded model) ends up in this folder. Your notes stay wherever they are.
+Make a new, empty folder for Hatchdoor, for example `hatchdoor` in your home folder, and open your terminal inside it. Everything Hatchdoor keeps about itself (its settings, its search data, the downloaded model) ends up in this folder, and so do Vaults you start in Hatchdoor. The notes you already have stay wherever they are.
 
 In that folder, create a file named `compose.yaml` with exactly this content:
 
@@ -33,6 +33,7 @@ services:
       - ${HOST_VAULT_PATH:-./vault}:/data/vault
       - ${HOST_CACHE_PATH:-./data/cache}:/data/cache
       - ${HOST_STATE_PATH:-./data/state}:/data/state
+      - ${HOST_PEOPLE_PATH:-./people}:/data/people
       - ${HOST_MODELS_PATH:-./models}:/models
     restart: unless-stopped
     stop_grace_period: 3m
@@ -67,10 +68,12 @@ If you leave the line out, Hatchdoor uses a `vault` folder next to `compose.yaml
 Hatchdoor runs as a restricted user with the number `65532`, not as you. Create its data folders and hand them to that user before the first start, or Docker creates them owned by the administrator account and Hatchdoor cannot write to them:
 
 ```bash
-mkdir -p data/cache data/state models
-chmod 700 data/cache data/state models
-sudo chown -R 65532:65532 data models
+mkdir -p data/cache data/state models people
+chmod 700 data/cache data/state models people
+sudo chown -R 65532:65532 data models people
 ```
+
+`people` is the **people folder**. Each person who uses your Hatchdoor gets a folder of their own in it, and the Vaults they add by name or from a Git address are in there. Those are notes, so [[Understand where your data lives|back it up]] like the rest of your notes.
 
 Hatchdoor also needs to read your notes folder. It needs to write to it only if you want to edit notes in the browser or let an agent change them. On Linux, check that user `65532` can read (and, if you want, write) the folder. Don't change the owner of an existing notes folder without thinking about what else uses it.
 
@@ -136,6 +139,30 @@ If you already run a model server such as Lemonade Server or Ollama, you can nam
 
 A fresh install has no Vaults yet, so there is nothing to index. Once the model is ready, Hatchdoor opens the **Set up Hatchdoor** checklist. Continue with [[Connect your first Vault]].
 
+## Add the people folder to an older install
+
+An install made before version 3.0 has no people folder, and goes on working without one. What it cannot do is give people a place for Vaults of their own: adding one by name is refused, with the line that is missing. To add the folder:
+
+1. Make it next to `compose.yaml` and hand it to Hatchdoor's user:
+
+   ```bash
+   mkdir -p people
+   chmod 700 people
+   sudo chown -R 65532:65532 people
+   ```
+
+2. Add this line under `volumes:` in `compose.yaml`:
+
+   ```yaml
+         - ${HOST_PEOPLE_PATH:-./people}:/data/people
+   ```
+
+3. Run `docker compose up -d`.
+
+Everyone who is on the server already gets their folder in it at that start.
+
+If your `compose.yaml` shares all of `/data` as the notes folder, `/data/people` would be inside your notes, so Hatchdoor does not use it. The message then gives you another place and a second line, for `environment:`, that names it.
+
 ## Optional: expose Hatchdoor to your LAN
 
 By default only the computer running Hatchdoor can open it. If an agent or browser on another device in your home network needs to connect, replace only the `ports` section of `compose.yaml`:
@@ -154,7 +181,7 @@ Do not change `HOST: 0.0.0.0`. After saving the file, run `docker compose up -d`
 
 Everything on this page works with Podman, with the same image. Use `podman` and `podman compose` wherever it says `docker` and `docker compose`.
 
-In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data models` in place of `sudo chown`. Do the same for a custom `HOST_CACHE_PATH`, `HOST_STATE_PATH` or `HOST_MODELS_PATH`. To read the setup link, use `podman unshare cat data/state/setup-link.txt` in place of `sudo cat`.
+In step 3, rootless Podman needs `podman unshare chown -R 65532:65532 data models people` in place of `sudo chown`. Do the same for a custom `HOST_CACHE_PATH`, `HOST_STATE_PATH`, `HOST_PEOPLE_PATH` or `HOST_MODELS_PATH`. To read the setup link, use `podman unshare cat data/state/setup-link.txt` in place of `sudo cat`.
 
 ## Optional: try the nightly build
 
@@ -202,7 +229,7 @@ sudo mv data/cache/settings.json data/cache/settings.json.nightly
 sudo cp -a backup-before-nightly/settings.json data/cache/settings.json
 ```
 
-You lose the changes you made since the backup in the Vault list or in Settings, whichever you put back, and make them again. A Vault you added on the nightly leaves the list. If it was cloned by Hatchdoor, its notes are still in `data/state/vaults`, and adding it again makes a new clone, so first copy any note that was not yet pushed.
+You lose the changes you made since the backup in the Vault list or in Settings, whichever you put back, and make them again. A Vault you added on the nightly leaves the list. If Hatchdoor downloaded it from Git, its notes are still in `people`, or in `data/state/vaults` without a people folder, and adding it again downloads a second copy, so first copy any note that was not yet pushed.
 
 Do not put the whole state folder back. It can hold the clones of Git-backed Vaults, with notes changed since the backup.
 

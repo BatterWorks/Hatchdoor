@@ -33,7 +33,13 @@ import {
 import { refreshVaultCollection, useVaultCollection } from "../../vaults";
 import { PeopleAndGroups, usePeople } from "../people";
 import { YourSignIn } from "../signing-in";
-import { AccessTable, isOwn, type Card } from "../vault-access";
+import {
+  AccessTable,
+  isOwn,
+  RemovedVaults,
+  useRemovedVaults,
+  type Card,
+} from "../vault-access";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
@@ -381,7 +387,8 @@ export function SettingsPage({
         ?.openVaultCreation,
     ),
   );
-  /** What leaving a Vault says on the page of the next one. */
+  /** What leaving a Vault says on the page of the next one, or adding one on
+   * its own. */
   const left = (location.state as { left?: string } | null)?.left ?? null;
   useEffect(() => {
     if (left !== null) {
@@ -450,7 +457,11 @@ export function SettingsPage({
   const { allVaults } = useVaultCollection();
   const { people } = usePeople();
   // Somebody can become an admin, or stop being one, while this is open.
-  const isAdmin = people?.find((person) => person.you)?.admin ?? !isRefused;
+  const isKnownAdmin = people?.find((person) => person.you)?.admin;
+  const isAdmin = isKnownAdmin ?? !isRefused;
+  const { removed, reload: reloadRemoved } = useRemovedVaults(
+    isKnownAdmin === true,
+  );
   const addressedVaultId = searchParams.get("vault");
   // Someone who is no admin has no section, so theirs opens on their first
   // Vault, and on their sign-in while they have none.
@@ -471,17 +482,25 @@ export function SettingsPage({
   const showPeople = !selectedVaultId && pageParam === "people";
   // The table of who can open what, which takes the whole width.
   const showAccess = !selectedVaultId && pageParam === "access";
+  const showRemoved =
+    !selectedVaultId && pageParam === "removed" && removed !== null;
   const showDrafts =
     !selectedVaultId && pageParam === "drafts" && heldDrafts.length > 0;
   const showYou =
     !selectedVaultId &&
     !showPeople &&
     !showAccess &&
+    !showRemoved &&
     !showDrafts &&
     (pageParam === "you" || !isAdmin);
   /** Whether the page is a section of settings. */
   const showSection =
-    !selectedVaultId && !showYou && !showPeople && !showAccess && !showDrafts;
+    !selectedVaultId &&
+    !showYou &&
+    !showPeople &&
+    !showAccess &&
+    !showRemoved &&
+    !showDrafts;
   // Below 900px the index stacks above the page it opens, so choosing a row
   // changed nothing on screen (#844): bring the opened page into view.
   const indexRef = useRef<HTMLElement>(null);
@@ -999,9 +1018,20 @@ export function SettingsPage({
           <aside className="settings-index" ref={indexRef}>
             <VaultSettingsIndex
               selectedVaultId={selectedVaultId}
-              onSelectVault={(vaultId) => {
-                setSearchParams({ vault: vaultId });
+              onSelectVault={(vaultId, said) => {
+                setSearchParams(
+                  { vault: vaultId },
+                  said ? { state: { left: said } } : undefined,
+                );
                 revealOpenedPage();
+              }}
+              removed={{
+                count: removed?.length ?? 0,
+                isOpen: showRemoved,
+                onOpen: () => {
+                  setSearchParams({ page: "removed" });
+                  revealOpenedPage();
+                },
               }}
               autoOpenCreation={autoOpenCreation}
               serverAwaySaid={loadFailure?.serverAway}
@@ -1147,6 +1177,7 @@ export function SettingsPage({
                 save: saveEverything,
               }}
               arrivedWith={left}
+              isAdmin={isKnownAdmin}
               back={
                 searchParams.get("from") === "access"
                   ? {
@@ -1177,6 +1208,8 @@ export function SettingsPage({
             <YourSignIn arrivedWith={left} />
           ) : showPeople ? (
             <PeopleAndGroups />
+          ) : showRemoved ? (
+            <RemovedVaults removed={removed ?? []} reload={reloadRemoved} />
           ) : showDrafts ? (
             <UnsavedDrafts
               drafts={heldDrafts}

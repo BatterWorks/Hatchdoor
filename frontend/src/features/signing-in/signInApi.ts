@@ -270,11 +270,13 @@ async function post(url: string, body: object): Promise<Refusal | null> {
   return answer instanceof Response ? null : answer;
 }
 
-/** Send `body`, for the answer when it was done. */
+/** Send `body`, for the answer when it was done. `timeoutMs`: for a change that
+ * takes longer than most. */
 export async function send(
   url: string,
   body: object,
   method: "POST" | "PUT" | "DELETE" = "POST",
+  timeoutMs?: number,
 ): Promise<Response | Refusal> {
   let response: Response;
   try {
@@ -282,6 +284,7 @@ export async function send(
       method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      timeoutMs,
     });
   } catch {
     return NOT_REACHED;

@@ -20,7 +20,7 @@ import { useRunningSave } from "../../hooks/useRunningSave";
 import { copyText } from "../../lib/clipboard";
 import type { VaultId, VaultSource, VaultSummary } from "../../types";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
-import { useAmAdmin } from "../signing-in";
+import { useAmAdmin, useOwnPage } from "../signing-in";
 import {
   AccessList,
   CannotLeave,
@@ -34,6 +34,7 @@ import {
   YourAccess,
   canChange,
   canRead,
+  GiveVault,
 } from "../vault-access";
 import { formatWhen } from "./relativeTime";
 import { SettingsModal } from "./SettingsModal";
@@ -65,6 +66,7 @@ import {
   REPOSITORY_URL_REQUIRED_MESSAGE,
   requestJson,
   sameSourceIdentity,
+  sourceFolder,
   sourceLabel,
 } from "./vaultGitBehavior";
 import {
@@ -132,9 +134,11 @@ export function VaultSettingsIndex({
   autoOpenCreation,
   serverAwaySaid = false,
   isAdmin = true,
+  removed = null,
 }: {
   selectedVaultId: VaultId | null;
-  onSelectVault: (vaultId: VaultId) => void;
+  /** `said`: what the page of that Vault says first. */
+  onSelectVault: (vaultId: VaultId, said?: string) => void;
   /** Set by `SettingsPage` when navigation carried an "open the creation
    * flow immediately" request — the zero-Vault workspace state (#150)'s
    * `Add a Vault` button lands here rather than rendering its own copy of
@@ -143,8 +147,10 @@ export function VaultSettingsIndex({
   /** The page already says that the server is away, with a Try again that
    * reads this list too, so a list that never loaded adds nothing (#845). */
   serverAwaySaid?: boolean;
-  /** Whether the reader can connect a folder. */
+  /** Whether the reader can connect a folder of the server. */
   isAdmin?: boolean;
+  /** The way to the Vaults that were removed, while there are any. */
+  removed?: { count: number; isOpen: boolean; onOpen: () => void } | null;
 }) {
   const [recovering, setRecovering] = useState<Record<VaultId, boolean>>({});
   // Why the last Try again on a row failed, in the server's words: the
@@ -285,7 +291,7 @@ export function VaultSettingsIndex({
   };
   const own = vaults.filter(isOwn);
   const shared = vaults.filter((vault) => !isOwn(vault));
-  const canAdd = isAdmin && !demoMode;
+  const canAdd = !demoMode;
 
   return (
     <section className="settings-vault-index" aria-label="Vaults">
@@ -332,20 +338,54 @@ export function VaultSettingsIndex({
         <p className="vault-access-more">You can read every Vault here</p>
       ) : null}
       {showsUnreadable ? unreadable.map((vault) => row(vault, true)) : null}
+      {removed && removed.count > 0 ? (
+        <button
+          type="button"
+          className="settings-index-item"
+          data-active={removed.isOpen}
+          onClick={removed.onOpen}
+        >
+          <span className="settings-index-title">Removed Vaults</span>
+          <span className="settings-index-count">{removed.count}</span>
+        </button>
+      ) : null}
       {creationOpen && canAdd ? (
-        <VaultCreationDialog
+        <AddVault
+          isAdmin={isAdmin}
           onClose={() => setCreationOpen(false)}
           onCreated={(vault) => {
             setCreationOpen(false);
             // Every surface picks the new Vault up from the collection
             // client's own refresh; nothing here hands it along.
             void loadVaults();
-            onSelectVault(vault.vault_id);
+            onSelectVault(
+              vault.vault_id,
+              `${vault.name} was added. Only you can open it.`,
+            );
           }}
         />
       ) : null}
     </section>
   );
+}
+
+/** The dialog that adds a Vault, once it is known whether this server has a
+ * place for home folders. */
+function AddVault(
+  props: Pick<
+    Parameters<typeof VaultCreationDialog>[0],
+    "isAdmin" | "onClose" | "onCreated"
+  >,
+) {
+  const { page, answered } = useOwnPage();
+  return answered ? (
+    <VaultCreationDialog
+      {...props}
+      // Not read: the server says it when there is none.
+      homeFolders={page?.home_folders ?? { ready: true }}
+      otherAdmins={page?.other_admins ?? []}
+    />
+  ) : null;
 }
 
 function withoutKey<T>(record: Record<VaultId, T>, key: VaultId) {
@@ -543,6 +583,7 @@ export function VaultSettingsDetail({
   otherUnsaved = NOTHING_ELSE_UNSAVED,
   arrivedWith = null,
   back = null,
+  isAdmin = false,
   onDisconnect,
   onLeave = () => {},
   onLeft = onDisconnect,
@@ -557,6 +598,8 @@ export function VaultSettingsDetail({
   arrivedWith?: string | null;
   /** The way back to the table this page was opened from. */
   back?: Back | null;
+  /** Whether the reader can give the Vault to somebody else. */
+  isAdmin?: boolean;
   onDisconnect: () => void;
   /** The reader is about to leave a Vault that was shared with them, and
    * then did. */
@@ -615,6 +658,7 @@ export function VaultSettingsDetail({
   const [publishing, setPublishing] = useState(false);
   const [recoveryPending, setRecoveryPending] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [giving, setGiving] = useState(false);
   // Set while this page's own Disconnect or Leave runs: the collection may
   // drop the Vault before the request answers, and that is not "disconnected
   // elsewhere".
@@ -1257,7 +1301,7 @@ export function VaultSettingsDetail({
         <div>
           <h2 className="settings-sec-title">{vault.name}</h2>
           <p className="settings-sec-blurb">
-            {access ? whose(access) : sourceLabel(vault.source)}
+            {access ? whose(access) : sourceLabel(vault)}
             {readable ? (
               <>
                 {" "}
@@ -1526,7 +1570,7 @@ export function VaultSettingsDetail({
           <dl>
             <div className="settings-plaque-row">
               <dt>Where this Vault came from</dt>
-              <dd>{sourceLabel(vault.source)}</dd>
+              <dd>{sourceFolder(vault.source) ?? sourceLabel(vault)}</dd>
             </div>
             <div className="settings-plaque-row">
               <dt>Commit identity</dt>
@@ -1731,6 +1775,16 @@ export function VaultSettingsDetail({
             Rebuild search index
           </button>
         ) : null}
+        {isAdmin && canManage && access ? (
+          <button
+            className="settings-btn"
+            disabled={busy || saving}
+            onClick={() => setGiving(true)}
+            type="button"
+          >
+            Give to someone else
+          </button>
+        ) : null}
         {canManage ? (
           <button
             className="settings-btn settings-btn-danger"
@@ -1772,7 +1826,8 @@ export function VaultSettingsDetail({
       {canManage ? (
         <p className="settings-vault-disconnect-note">
           Disconnecting removes this Vault for you and for everyone it is shared
-          with. It never deletes your notes, the folder or its history.
+          with. It never deletes your notes, the folder or its history
+          {access ? ", and an admin can bring it back" : ""}.
         </p>
       ) : null}
       {access && !canManage ? <CannotLeave access={access} /> : null}
@@ -1781,6 +1836,14 @@ export function VaultSettingsDetail({
           vault={vault}
           access={access}
           onClose={() => setSharing(false)}
+        />
+      ) : null}
+      {access && giving ? (
+        <GiveVault
+          vault={vault}
+          access={access}
+          onGiven={setMessage}
+          onClose={() => setGiving(false)}
         />
       ) : null}
       {confirmation ? (

@@ -1,11 +1,13 @@
 // What other features may use from Settings. Settings' own screens are
 // imported by the shell directly.
+export { CopyLine } from "./CopyLine";
 export { FolderPicker } from "./FolderPicker";
 export { OpenLine, SettingsLine } from "./OpenLine";
 export { formatWhen } from "./relativeTime";
 export { BackLink, KeptNotice, SettingsPart, type Back } from "./SettingsPart";
 export { SettingsModal } from "./SettingsModal";
-export { baseSourceForKind, createVault } from "./vaultCreation";
+export { NoHomeFolders } from "./NoHomeFolders";
+export { createVault, folderSource } from "./vaultCreation";
 export { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 export {
   ALL_SIDEBAR_SECTIONS,

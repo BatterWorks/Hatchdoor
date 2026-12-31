@@ -114,7 +114,7 @@ describe("the list of Vaults in Settings", () => {
     await screen.findByText("Garden");
     await waitFor(() =>
       expect(index()).toBe(
-        "Your VaultsGarden7Shared with youHouse7YouYour sign-inThis serverPeople and groups4",
+        "Your VaultsGarden7Add a VaultShared with youHouse7YouYour sign-inThis serverPeople and groups4",
       ),
     );
     // It opens on their first Vault: no setting of the server is theirs to see.
@@ -132,7 +132,7 @@ describe("the list of Vaults in Settings", () => {
     expect(
       await screen.findByText("No Vault is shared with you yet."),
     ).toBeVisible();
-    expect(screen.queryByText("Add a Vault")).toBeNull();
+    expect(screen.getByText("Add a Vault")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Your sign-in" })).toBeVisible();
   });
 });

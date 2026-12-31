@@ -3714,7 +3714,8 @@ mod tests {
             enabled: false,
             source: crate::vault_registry::VaultSource::Local {
                 path: outside.clone(),
-            },
+            }
+            .into(),
             exclude_patterns: Vec::new(),
             https_credentials: None,
             archive_folder: None,

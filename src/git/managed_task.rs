@@ -22,10 +22,11 @@ use crate::vault_work::{
     ScheduleResult, VaultWorkCoordinator, VaultWorkError, VaultWorkErrorDetail, VaultWorkKind,
 };
 
+use super::home_clone::{self, FirstDownload};
 use super::managed_checkout::{
     ManagedCheckoutError, ManagedCheckoutLease, ManagedCheckoutRequest, ManagedHttpsCredentials,
-    acquire_or_reuse, restore_set_aside_checkout, reuse_existing_checkout, reuse_recorded_checkout,
-    set_aside_checkout,
+    acquire_or_reuse, restore_set_aside_checkout, restore_set_aside_repository,
+    reuse_existing_checkout, reuse_recorded_checkout, set_aside_checkout, set_aside_repository,
 };
 use super::managed_sync::{
     ManagedSyncConfig, ManagedSyncError, ManagedSyncMode, ManagedSyncOutcome, RecoveryPublication,
@@ -279,48 +280,173 @@ pub fn retire_managed_checkout(
     // troubleshooting guide describes.
     let recorded = reuse_recorded_checkout(&lease, state_directory, vault_id)
         .map_err(classify_checkout_error)?;
-    let mut committed = false;
-    let mut unpushed_commits = 0;
+    let mut kept = KeptInCheckout::default();
     if let Some((checkout, repository_url)) = recorded {
-        if mode == VaultGitMode::TwoWay {
-            let sync_config = ManagedSyncConfig {
-                repository_path: checkout.repository_path.clone(),
-                vault_path: checkout.vault_path,
-                repository_url,
-                branch: checkout.resolved_branch.clone(),
-                mode: ManagedSyncMode::TwoWay,
-                credentials: None,
-                author_name: author_name.to_string(),
-                author_email: author_email.to_string(),
-            };
-            if checkout.vault_folder_missing {
-                check_checkout_without_vault_folder(&sync_config).map_err(classify_sync_error)?;
-            } else {
-                committed = matches!(
-                    commit_managed_checkout(&sync_config, &WriteLedger::default())
-                        .map_err(classify_sync_error)?,
-                    ManagedSyncOutcome::TwoWaySynchronized {
-                        committed: true,
-                        ..
-                    }
-                );
-            }
-        }
-        unpushed_commits =
-            count_unpushed_commits(&checkout.repository_path, &checkout.resolved_branch);
+        let sync_config = ManagedSyncConfig {
+            repository_path: checkout.repository_path,
+            vault_path: checkout.vault_path,
+            repository_url,
+            branch: checkout.resolved_branch,
+            mode: ManagedSyncMode::TwoWay,
+            credentials: None,
+            author_name: author_name.to_string(),
+            author_email: author_email.to_string(),
+        };
+        kept = commit_before_retiring(&sync_config, mode, checkout.vault_folder_missing)?;
     }
-    let Some(archive) = set_aside_checkout(&lease).map_err(classify_checkout_error)? else {
-        return Ok(None);
-    };
-    let archive = archive
-        .strip_prefix(state_directory.canonicalize().unwrap_or_default())
-        .map(Path::to_path_buf)
-        .unwrap_or(archive);
-    Ok(Some(RetiredCheckout {
-        archive,
+    let archive = set_aside_checkout(&lease).map_err(classify_checkout_error)?;
+    Ok(archive.map(|archive| kept.in_archive(archive, state_directory)))
+}
+
+/// What a checkout about to be set aside holds that its remote does not.
+#[derive(Default)]
+struct KeptInCheckout {
+    committed: bool,
+    unpushed_commits: usize,
+}
+
+impl KeptInCheckout {
+    fn in_archive(self, archive: PathBuf, state_directory: &Path) -> RetiredCheckout {
+        let archive = archive
+            .strip_prefix(state_directory.canonicalize().unwrap_or_default())
+            .map(Path::to_path_buf)
+            .unwrap_or(archive);
+        RetiredCheckout {
+            archive,
+            committed: self.committed,
+            unpushed_commits: self.unpushed_commits,
+        }
+    }
+}
+
+fn commit_before_retiring(
+    checkout: &ManagedSyncConfig,
+    mode: VaultGitMode,
+    vault_folder_missing: bool,
+) -> Result<KeptInCheckout, VaultWorkError> {
+    let mut committed = false;
+    if mode == VaultGitMode::TwoWay {
+        if vault_folder_missing {
+            check_checkout_without_vault_folder(checkout).map_err(classify_sync_error)?;
+        } else {
+            committed = matches!(
+                commit_managed_checkout(checkout, &WriteLedger::default())
+                    .map_err(classify_sync_error)?,
+                ManagedSyncOutcome::TwoWaySynchronized {
+                    committed: true,
+                    ..
+                }
+            );
+        }
+    }
+    Ok(KeptInCheckout {
         committed,
-        unpushed_commits,
-    }))
+        unpushed_commits: count_unpushed_commits(&checkout.repository_path, &checkout.branch),
+    })
+}
+
+/// A clone Hatchdoor keeps in a home folder (ADR-60 decision 7).
+pub struct HomeClone<'a> {
+    pub repository: &'a Path,
+    pub vault_subdirectory: Option<&'a Path>,
+}
+
+/// [`retire_managed_checkout`] for a clone in a home folder, whose place then
+/// waits for the download of another remote. `mode` is the one it had, and
+/// `None` when it had no remote. One that was never downloaded holds nothing
+/// to keep.
+pub fn retire_home_clone(
+    state_directory: &Path,
+    vault_id: VaultId,
+    clone: &HomeClone<'_>,
+    mode: Option<VaultGitMode>,
+    author_name: &str,
+    author_email: &str,
+    next_subdirectory: Option<&Path>,
+) -> Result<Option<RetiredCheckout>, VaultWorkError> {
+    let failed = |error: std::io::Error| {
+        classify_checkout_error(ManagedCheckoutError::SetAsideFailed(error.to_string()))
+    };
+    let repository = clone.repository;
+    let lease = ManagedCheckoutLease::acquire(state_directory.to_path_buf(), vault_id)
+        .map_err(classify_checkout_error)?;
+    let mut retired = None;
+    if home_clone::is_to_download(repository) {
+        home_clone::discard(repository, clone.vault_subdirectory).map_err(failed)?;
+    } else if repository.exists() {
+        let mode = mode.unwrap_or(VaultGitMode::PullOnly);
+        let vault_path = clone.vault_subdirectory.map_or_else(
+            || repository.to_path_buf(),
+            |subdirectory| repository.join(subdirectory),
+        );
+        // Only a Two-way clone is committed in first, so only that one has to
+        // say what it is a clone of. The rest moves away whole as it is.
+        let (repository_url, branch) = match (
+            home_clone::remote_of(repository),
+            resolve_checked_out_branch(repository),
+        ) {
+            (Some(url), Ok(branch)) => (url, branch),
+            _ if mode == VaultGitMode::TwoWay => {
+                return Err(classify_checkout_error(
+                    ManagedCheckoutError::ValidationFailed,
+                ));
+            }
+            (url, branch) => (url.unwrap_or_default(), branch.unwrap_or_default()),
+        };
+        let checkout = ManagedSyncConfig {
+            repository_path: repository.to_path_buf(),
+            repository_url,
+            branch,
+            mode: ManagedSyncMode::TwoWay,
+            credentials: None,
+            author_name: author_name.to_string(),
+            author_email: author_email.to_string(),
+            vault_path: vault_path.clone(),
+        };
+        let kept = commit_before_retiring(&checkout, mode, !vault_path.is_dir())?;
+        let archive = set_aside_repository(&lease, repository).map_err(classify_checkout_error)?;
+        retired = archive.map(|archive| kept.in_archive(archive, state_directory));
+    }
+    let ready = (|| {
+        if !repository.exists() {
+            std::fs::create_dir(repository)?;
+        }
+        home_clone::prepare(repository, next_subdirectory)
+    })();
+    // Putting a clone back takes it again.
+    drop(lease);
+    if let Err(error) = ready {
+        if let Some(retired) = &retired {
+            restore_home_clone(state_directory, vault_id, clone, next_subdirectory, retired)?;
+        }
+        return Err(failed(error));
+    }
+    Ok(retired)
+}
+
+/// Undo [`retire_home_clone`] for a change that was then not saved.
+pub fn restore_home_clone(
+    state_directory: &Path,
+    vault_id: VaultId,
+    clone: &HomeClone<'_>,
+    next_subdirectory: Option<&Path>,
+    retired: &RetiredCheckout,
+) -> Result<(), VaultWorkError> {
+    let failed =
+        |error: String| classify_checkout_error(ManagedCheckoutError::SetAsideFailed(error));
+    home_clone::discard(clone.repository, next_subdirectory)
+        .and_then(|()| match std::fs::remove_dir(clone.repository) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        })
+        .map_err(|error| failed(error.to_string()))?;
+    let lease = ManagedCheckoutLease::acquire(state_directory.to_path_buf(), vault_id)
+        .map_err(classify_checkout_error)?;
+    let state = state_directory
+        .canonicalize()
+        .map_err(|error| failed(error.to_string()))?;
+    restore_set_aside_repository(&lease, &state.join(&retired.archive), clone.repository)
+        .map_err(classify_checkout_error)
 }
 
 /// Undo [`retire_managed_checkout`] for an identity change that was then not
@@ -500,6 +626,9 @@ fn commit_outcome(
 /// follows whatever branch the operator has checked out") extended to the
 /// remote-sync target.
 ///
+/// A clone in a home folder is an existing checkout too, apart from its first
+/// turn: that one downloads it (see [`super::home_clone`]).
+///
 /// Must run from `spawn_blocking`.
 #[allow(clippy::too_many_arguments)] // Existing checkout identity plus sync policy and commit identity.
 pub fn run_existing_git_remote_turn(
@@ -531,6 +660,26 @@ pub fn run_existing_git_remote_turn(
         }
     };
 
+    let credentials = credentials.map(|credentials| ManagedHttpsCredentials {
+        username: credentials.username,
+        token: credentials.token,
+    });
+    let first_download = home_clone::is_to_download(&repository_path);
+    if first_download {
+        let subdirectory = vault_path
+            .strip_prefix(&repository_path)
+            .map_err(|_| classify_checkout_error(ManagedCheckoutError::ValidationFailed))?;
+        home_clone::download(&FirstDownload {
+            repository: &repository_path,
+            repository_url: &repository_url,
+            branch: branch.as_deref(),
+            vault_subdirectory: Some(subdirectory)
+                .filter(|subdirectory| !subdirectory.as_os_str().is_empty()),
+            credentials: credentials.as_ref(),
+        })
+        .map_err(classify_checkout_error)?;
+    }
+
     let branch = match branch {
         Some(branch) => branch,
         None => resolve_checked_out_branch(&repository_path).map_err(|_| {
@@ -548,10 +697,6 @@ pub fn run_existing_git_remote_turn(
         })?,
     };
 
-    let credentials = credentials.map(|credentials| ManagedHttpsCredentials {
-        username: credentials.username,
-        token: credentials.token,
-    });
     let sync_config = ManagedSyncConfig {
         repository_path,
         vault_path,
@@ -564,7 +709,11 @@ pub fn run_existing_git_remote_turn(
     };
     let outcome =
         synchronize_managed_checkout(&sync_config, ledger).map_err(classify_sync_error)?;
-    Ok(outcome.into())
+    Ok(if first_download {
+        ManagedGitOutcome::Pulled
+    } else {
+        outcome.into()
+    })
 }
 
 /// Why a recovery-branch publish published nothing, with the branch it was
@@ -1822,9 +1971,37 @@ mod tests {
         }
     }
 
+    /// A commit can put a symbolic link in the place of the folder. It never
+    /// lands, so the notes stay as they are and a later commit without the link
+    /// comes in as usual (#1041).
+    #[test]
+    fn a_pulled_commit_that_makes_the_vault_folder_a_link_changes_nothing() {
+        let (root, config) = fixture(VaultGitMode::TwoWay);
+        let lease = ManagedCheckoutLease::acquire(config.state_directory.clone(), config.vault_id)
+            .expect("lease");
+        let turn = || run_managed_git_turn(&config, &lease, &WriteLedger::new());
+        turn().expect("first turn");
+        let target = root.path().join("elsewhere");
+        std::fs::create_dir(&target).expect("outside folder");
+        push_change(&root, |source| {
+            remove_vault_folder(source);
+            std::os::unix::fs::symlink(&target, source.join("vault")).expect("link");
+        });
+        let error = turn().expect_err("refused");
+        assert_eq!(error.code(), "managed_git_validation_failed");
+        let folder = checkout_folder(&config).join("vault");
+        let there = std::fs::symlink_metadata(&folder).expect("still there");
+        assert!(there.is_dir());
+        push_change(&root, |source| {
+            std::fs::remove_file(source.join("vault")).expect("remove link");
+            put_vault_folder_back(source);
+        });
+        assert_eq!(turn(), Ok(ManagedGitOutcome::Pulled));
+    }
+
     /// #898: only a missing folder is worth a fetch. A symbolic link that
     /// leaves the repository is refused before one, whether or not anything is
-    /// at its other end, and so is one a pulled commit puts there.
+    /// at its other end.
     #[test]
     fn a_vault_folder_that_is_a_link_out_of_the_repository_is_refused_unfetched() {
         for target_exists in [true, false] {
@@ -1838,12 +2015,9 @@ mod tests {
             if target_exists {
                 std::fs::create_dir(&target).expect("outside folder");
             }
-            push_change(&root, |source| {
-                remove_vault_folder(source);
-                std::os::unix::fs::symlink(&target, source.join("vault")).expect("link");
-            });
-            let error = turn().expect_err("pulls the link and refuses it");
-            assert_eq!(error.code(), "managed_git_validation_failed");
+            let folder = checkout_folder(&config).join("vault");
+            std::fs::remove_dir_all(&folder).expect("remove the folder");
+            std::os::unix::fs::symlink(&target, &folder).expect("link");
             let fetched = || {
                 Repository::open(checkout_folder(&config))
                     .expect("checkout")
@@ -1852,8 +2026,7 @@ mod tests {
             };
             let before = fetched();
             push_change(&root, |source| {
-                std::fs::remove_file(source.join("vault")).expect("remove link");
-                put_vault_folder_back(source);
+                std::fs::write(source.join("README.md"), "changed").expect("change");
             });
 
             let error = turn().expect_err("refused");

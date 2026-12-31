@@ -29,6 +29,8 @@ Hatchdoor 3.0 is the next major release. In 3.0 each person signs in as themselv
 
 The update itself needs no step on the server beyond the usual upgrade above, and your notes and Vaults stay where they are. An install on 2.4.x or earlier takes the [[How to upgrade Hatchdoor#Coming from 2.4.x or earlier|two-step route]] below.
 
+When people get Vaults of their own on your server, 3.0 needs one more folder. That can wait until after the update: [[Install Hatchdoor with Docker Compose#Add the people folder to an older install]].
+
 3.0 asks three things of you:
 
 - **HTTPS, if you reach Hatchdoor from the internet.** Have it in place before you update, because 3.0 refuses plain HTTP from outside your home network, for browsers and agents alike. A reverse proxy or a tunnel in front of Hatchdoor adds it. While you are on 2.x, HTTPS alone is not enough: keep Hatchdoor behind a VPN or another service with its own sign-in. Plain HTTP keeps working at home and over a VPN such as Tailscale.

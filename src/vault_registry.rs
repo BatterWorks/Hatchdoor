@@ -18,6 +18,13 @@ use std::time::Duration;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod moving;
+mod removed;
+
+pub(crate) use moving::MoveUnderWay;
+pub(crate) use removed::HeldVault;
+pub use removed::RemovedVault;
+
 /// The on-disk `vaults.json` format version.
 pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
 /// The authoritative Vault collection registry in persistent instance state.
@@ -53,7 +60,7 @@ fn configured_registry_path(configured: Option<&str>) -> PathBuf {
         .map_or_else(|| PathBuf::from(DEFAULT_VAULT_REGISTRY_PATH), PathBuf::from)
 }
 
-fn default_managed_git_poll_interval_secs() -> u64 {
+pub(crate) fn default_managed_git_poll_interval_secs() -> u64 {
     DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS
 }
 
@@ -601,6 +608,8 @@ pub enum VaultDefinitionError {
     VaultNotFound,
     IdentityChangeRequiresDisabled,
     IdentityChangeRequiresConfirmation,
+    /// The folder of the Vault is being moved or deleted right now.
+    FolderOnTheMove,
     InvalidSource(String),
 }
 
@@ -654,6 +663,9 @@ impl fmt::Display for VaultDefinitionError {
             ),
             Self::IdentityChangeRequiresConfirmation => formatter.write_str(
                 "Vault identity-bearing changes require explicit confirmation that it is the same logical Vault",
+            ),
+            Self::FolderOnTheMove => formatter.write_str(
+                "The folder of this Vault is being moved or deleted right now. Try again when that is done",
             ),
             Self::InvalidSource(message) => formatter.write_str(message),
         }
@@ -758,6 +770,8 @@ struct StoredVaultRegistry {
 pub struct VaultRegistryStore {
     path: PathBuf,
     write_lock: Arc<Mutex<()>>,
+    /// The Vaults whose folder is being moved or deleted (see [`HeldVault`]).
+    held: removed::Held,
     /// Instance-owned directories no user-supplied Vault root may contain or
     /// sit inside, beyond this store's own state directory (which is always
     /// fenced): the cache and settings directories runtime composition names.
@@ -779,6 +793,7 @@ impl VaultRegistryStore {
         Self {
             write_lock: write_lock_for(&path),
             path,
+            held: Arc::default(),
             reserved_directories: Arc::from(Vec::new()),
         }
     }
@@ -835,7 +850,11 @@ impl VaultRegistryStore {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if !is_temporary_registry_name(name, file_name) {
+            let ours = [file_name, removed::REMOVED_FILE, moving::MOVING_FILE];
+            if !ours
+                .iter()
+                .any(|written| is_temporary_registry_name(name, written))
+            {
                 continue;
             }
             let path = entry.path();
@@ -875,16 +894,11 @@ impl VaultRegistryStore {
             return Err(VaultRegistryError::RecoveryRequired);
         };
         let name = normalize_vault_name(definition.name)?;
-        if current
-            .vaults
-            .values()
-            .any(|record| vault_name_key(&record.name) == vault_name_key(&name))
-        {
-            return Err(VaultRegistryError::InvalidDefinition(
-                VaultDefinitionError::DuplicateName,
-            ));
-        }
+        ensure_free_name(&current.vaults, None, &name)?;
+        refuse_a_git_folder(&definition.source)?;
         let source = normalize_source(definition.source)?;
+        // Again, now that no link hides it.
+        refuse_a_git_folder(&source)?;
         self.ensure_outside_instance_state(&source)?;
         let vault_id = loop {
             let candidate = VaultId::generate().map_err(|error| {
@@ -977,6 +991,37 @@ impl VaultRegistryStore {
         edit: VaultDefinitionEdit,
         prepare: impl FnOnce(PendingEdit<'_>) -> Result<(), E>,
     ) -> Result<VaultRegistrySnapshot, PreparedEditError<E>> {
+        self.edit_checked(expected_revision, vault_id, edit, normalize_source, prepare)
+    }
+
+    /// [`Self::edit_prepared`] for a clone Hatchdoor made in a home folder,
+    /// when the edit makes it one of another repository. `prepare` puts what
+    /// the Vault will be on in place of the old clone, so nothing on disk can
+    /// be asked about it before.
+    pub(crate) fn edit_replacing_clone<E>(
+        &self,
+        expected_revision: u64,
+        vault_id: VaultId,
+        edit: VaultDefinitionEdit,
+        prepare: impl FnOnce(PendingEdit<'_>) -> Result<(), E>,
+    ) -> Result<VaultRegistrySnapshot, PreparedEditError<E>> {
+        self.edit_checked(
+            expected_revision,
+            vault_id,
+            edit,
+            normalize_structural_source,
+            prepare,
+        )
+    }
+
+    fn edit_checked<E>(
+        &self,
+        expected_revision: u64,
+        vault_id: VaultId,
+        edit: VaultDefinitionEdit,
+        normalize: fn(VaultSource) -> Result<VaultSource, VaultRegistryError>,
+        prepare: impl FnOnce(PendingEdit<'_>) -> Result<(), E>,
+    ) -> Result<VaultRegistrySnapshot, PreparedEditError<E>> {
         let VaultRegistryState::Ready(current) = self.load()? else {
             return Err(VaultRegistryError::RecoveryRequired.into());
         };
@@ -998,7 +1043,10 @@ impl VaultRegistryStore {
         let source = if same_source_identity(&existing.source, &source) {
             source
         } else {
-            normalize_source(source)?
+            refuse_a_git_folder(&source)?;
+            let source = normalize(source)?;
+            refuse_a_git_folder(&source)?;
+            source
         };
         self.ensure_outside_instance_state(&source)?;
         let identity_changed = !same_source_identity(&existing.source, &source);
@@ -1085,6 +1133,8 @@ impl VaultRegistryStore {
         self.set_enabled(expected_revision, vault_id, false)
     }
 
+    /// Take a Vault off the list with no way back, which is for one that was
+    /// never really added. [`Self::remove`] is what people do.
     pub fn disconnect(
         &self,
         expected_revision: u64,
@@ -1270,6 +1320,18 @@ impl VaultRegistryStore {
         local_history: Option<&VaultSource>,
         prepare: impl FnOnce() -> Result<(), E>,
     ) -> Result<VaultRegistrySnapshot, PreparedEditError<E>> {
+        self.commit_of(None, expected_revision, vaults, local_history, prepare)
+    }
+
+    /// [`Self::commit_prepared`], by whoever holds the Vault `by`.
+    fn commit_of<E>(
+        &self,
+        by: Option<VaultId>,
+        expected_revision: u64,
+        vaults: impl IntoIterator<Item = (VaultId, VaultRecord)>,
+        local_history: Option<&VaultSource>,
+        prepare: impl FnOnce() -> Result<(), E>,
+    ) -> Result<VaultRegistrySnapshot, PreparedEditError<E>> {
         let _guard = self
             .write_lock
             .lock()
@@ -1293,6 +1355,12 @@ impl VaultRegistryStore {
             revision,
             vaults: vaults.into_iter().collect(),
         };
+        if self.changes_a_held_vault(by, &current.vaults, &next.vaults)? {
+            return Err(VaultRegistryError::InvalidDefinition(
+                VaultDefinitionError::FolderOnTheMove,
+            )
+            .into());
+        }
         let initialized = match local_history {
             Some(source) => initialize_local_history(source)?,
             None => None,
@@ -1366,45 +1434,14 @@ impl VaultRegistryStore {
     }
 
     fn persist(&self, snapshot: &VaultRegistrySnapshot) -> Result<(), VaultRegistryError> {
-        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        fs::create_dir_all(parent).map_err(|error| {
-            VaultRegistryError::Storage(format!(
-                "could not create Vault registry directory '{}': {error}",
-                parent.display()
-            ))
-        })?;
-        let encoded = serde_json::to_vec_pretty(&StoredVaultRegistry {
-            schema_version: snapshot.schema_version,
-            revision: snapshot.revision,
-            vaults: snapshot.vaults.clone(),
-        })
-        .map_err(|error| {
-            VaultRegistryError::Storage(format!("could not encode Vault registry: {error}"))
-        })?;
-        let temporary = temporary_path(&self.path)?;
-        let result = (|| {
-            let mut file = create_private_file(&temporary)?;
-            file.write_all(&encoded).map_err(|error| {
-                VaultRegistryError::Storage(format!("could not write Vault registry: {error}"))
-            })?;
-            file.write_all(b"\n").map_err(|error| {
-                VaultRegistryError::Storage(format!("could not finalize Vault registry: {error}"))
-            })?;
-            file.sync_all().map_err(|error| {
-                VaultRegistryError::Storage(format!("could not sync Vault registry: {error}"))
-            })?;
-            fs::rename(&temporary, &self.path).map_err(|error| {
-                VaultRegistryError::Storage(format!(
-                    "could not replace Vault registry '{}': {error}",
-                    self.path.display()
-                ))
-            })?;
-            sync_directory(parent)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        write_private(
+            &self.path,
+            &StoredVaultRegistry {
+                schema_version: snapshot.schema_version,
+                revision: snapshot.revision,
+                vaults: snapshot.vaults.clone(),
+            },
+        )
     }
 
     pub fn path(&self) -> &Path {
@@ -1434,7 +1471,7 @@ impl VaultRegistryStore {
         self.source_vault_path(definition.vault_id(), definition.source())
     }
 
-    fn source_vault_path(&self, vault_id: VaultId, source: &VaultSource) -> PathBuf {
+    pub(crate) fn source_vault_path(&self, vault_id: VaultId, source: &VaultSource) -> PathBuf {
         match source {
             VaultSource::Local { path } => path.clone(),
             VaultSource::ExistingGit {
@@ -1510,6 +1547,47 @@ impl VaultRegistryStore {
             ),
         }
     }
+}
+
+/// Write `content` to `path` in one step, readable by this user alone.
+fn write_private(path: &Path, content: &impl Serialize) -> Result<(), VaultRegistryError> {
+    let failed = |step: &str, error: &dyn std::fmt::Display| {
+        VaultRegistryError::Storage(format!("could not {step} '{}': {error}", path.display()))
+    };
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| failed("create the folder of", &error))?;
+    let encoded = serde_json::to_vec_pretty(content).map_err(|error| failed("encode", &error))?;
+    let temporary = temporary_path(path)?;
+    let result = (|| {
+        let mut file = create_private_file(&temporary)?;
+        file.write_all(&encoded)
+            .and_then(|()| file.write_all(b"\n"))
+            .map_err(|error| failed("write", &error))?;
+        file.sync_all().map_err(|error| failed("sync", &error))?;
+        fs::rename(&temporary, path).map_err(|error| failed("replace", &error))?;
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+/// Refuse a name another Vault than `vault_id` has, in other capitals too.
+fn ensure_free_name(
+    vaults: &BTreeMap<VaultId, VaultRecord>,
+    vault_id: Option<VaultId>,
+    name: &str,
+) -> Result<(), VaultRegistryError> {
+    let taken = vaults.iter().any(|(id, record)| {
+        Some(*id) != vault_id && vault_name_key(&record.name) == vault_name_key(name)
+    });
+    if taken {
+        return Err(VaultRegistryError::InvalidDefinition(
+            VaultDefinitionError::DuplicateName,
+        ));
+    }
+    Ok(())
 }
 
 fn normalize_vault_name(name: String) -> Result<String, VaultRegistryError> {
@@ -1751,7 +1829,9 @@ fn normalize_source(source: VaultSource) -> Result<VaultSource, VaultRegistryErr
     }
 }
 
-fn normalize_structural_source(source: VaultSource) -> Result<VaultSource, VaultRegistryError> {
+pub(crate) fn normalize_structural_source(
+    source: VaultSource,
+) -> Result<VaultSource, VaultRegistryError> {
     match source {
         VaultSource::Local { path } => Ok(VaultSource::Local { path }),
         VaultSource::ManagedGit {
@@ -1994,6 +2074,30 @@ fn valid_percent_encoding(value: &str) -> bool {
         }
     }
     true
+}
+
+/// Refuse a Vault inside the `.git` of its own repository. What is there says
+/// what Git runs. Not asked of a Vault that is on the list already, which would
+/// stop the whole list from being read.
+fn refuse_a_git_folder(source: &VaultSource) -> Result<(), VaultRegistryError> {
+    let (VaultSource::ExistingGit {
+        vault_subdirectory: Some(subdirectory),
+        ..
+    }
+    | VaultSource::ManagedGit {
+        vault_subdirectory: Some(subdirectory),
+        ..
+    }) = source
+    else {
+        return Ok(());
+    };
+    let is_git = |component: Component<'_>| component.as_os_str().eq_ignore_ascii_case(".git");
+    if subdirectory.components().any(is_git) {
+        return Err(invalid_source(
+            "Vault subdirectory must not be Git's own .git folder",
+        ));
+    }
+    Ok(())
 }
 
 fn normalize_relative_subdirectory(path: PathBuf) -> Result<PathBuf, VaultRegistryError> {

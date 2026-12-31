@@ -1055,8 +1055,9 @@ knows about Vaults, notes, or Git.
 **Consumers:** the Vault mutation write layer (`src/vault/write/fs_ops.rs`) for
 its conditional-write and move commits, the Vault-qualified mutation core
 (`src/vault_mutation.rs`) for the reported write capability, Vault runtime
-activation (`src/vault_runtime.rs`) for the one-line-per-Vault report, and the
-managed Git checkout install (`src/git/managed_checkout.rs`).
+activation (`src/vault_runtime.rs`) for the one-line-per-Vault report, the
+managed Git checkout install (`src/git/managed_checkout.rs`), and the move of a
+whole folder (`src/folder_move.rs`).
 
 **Coordination paths:** `src/lib.rs` exports the boundary.
 
@@ -1086,6 +1087,8 @@ checks.
 **Owned paths:**
 
 - `src/vault_registry.rs`
+- `src/vault_registry/moving.rs`
+- `src/vault_registry/removed.rs`
 - `src/vault_registry/tests.rs`
 - `src/vault_migration.rs` (the registry's startup step)
 
@@ -1223,6 +1226,19 @@ The folder listing consumes `load`, `vault_path` and
 that hold instance state. Its `create_folder` (#494) consumes the same three
 to refuse a new folder at or inside a registered Vault's root or over
 instance state; the registry itself is unchanged.
+
+Removed Vaults (#1041, ADR-61 decision 1, `removed.rs`): `remove` takes a Vault off the
+list and keeps its record in `removed-vaults.json` beside it, a private file, its sign-in
+for Git included; `removed`, `bring_back` and `forget_removed` read that file and take
+from it. `disconnect` keeps nothing and serves a Vault whose creation failed halfway. The
+removed file is written first on a removal and last on a return, and a Vault on the list
+is never a removed one, so a stop in between costs nothing. `vaults.json` stays as 2.x
+reads it. `hold` keeps one Vault still while its folder moves or goes: until the
+`HeldVault` is dropped, every other change to that Vault is refused, and only `settle`
+changes it. `with_folder` keeps a folder from every other Vault as long. `take_off` undoes an
+`add` whose Vault got no owner. `moving.rs` notes a Vault on its way to somebody else in
+`vaults-on-the-move.json`, a private file that is there until the old folder is gone (`note_move`,
+`forget_move`, `moves_under_way`), for the next start of a server that stopped halfway.
 
 **Coordination paths:** `src/lib.rs` exports the boundary; `src/server.rs` and
 `src/app_state.rs` construct and retain it; `/data/state` deployment
@@ -1413,7 +1429,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), agent keys (#1042).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1429,6 +1445,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/fingerprint.rs`
 - `src/people/getting_back_in.rs`
 - `src/people/groups.rs`
+- `src/people/homes.rs`
 - `src/people/invite.rs`
 - `src/people/managing.rs`
 - `src/people/one_time_link.rs`
@@ -1439,8 +1456,11 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests.rs`
 - `src/people/tests/getting_back_in.rs`
 - `src/people/tests/groups.rs`
+- `src/people/tests/home_folders.rs`
 - `src/people/tests/managing.rs`
+- `src/people/tests/other_peoples_vaults.rs`
 - `src/people/tests/own_page.rs`
+- `src/people/tests/own_vaults.rs`
 - `src/people/tests/vault_access.rs`
 - `src/people/vault_access.rs`
 
@@ -1454,8 +1474,11 @@ instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
 for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `prove_for_reset` and `finish_reset`, and for access to Vaults `vaults_of`,
 `vaults_of_the_shared_token`, `vaults_of_a_visitor`, `share_vault`,
-`stop_sharing_vault`, `own_connected_vault` and `forget_vault`, and for groups `add_group`,
-`rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`), `Holder` (the person
+`stop_sharing_vault`, `own_added_vault`, `note_clone`, `cloned_into`, `owner_of`,
+`ready_to_own`, `give_vault`, `vault_removed`, `vault_came_back` and
+`vault_files_deleted`, `vault_forgotten`, for groups `add_group`,
+`rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`, and for home
+folders `home_folders`, `home_of` and `prove_admin`), `Holder` (the person
 or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
 `allows`, `reads`, `runs_the_instance`, `who_has_access`) with `Level`, `Need`, `Reach`,
 `Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
@@ -1556,6 +1579,16 @@ the shared token connects is the first admin's. An owner is no grant, so
 `Refused::OwnsTheVault` keeps them in their own list. Removing a person ends their
 grants and leaves their Vaults without an owner, in the step that removes them.
 
+Home folders (#1041, `homes.rs`) are on the person's record as `home_folder`, the name of
+the folder and never a path. It is the sign-in name the person was added under and no
+rename changes it. `make_homes_of_the_new` makes the folder in the step that adds the
+person, and `make_missing_homes` at the start, for everyone added while there was no
+people folder. `home_of` answers for the caller of a `VaultAccess`, and a shared token has
+the home of the first admin. A Vault's entry in `vault-access.json` has `cloned_into`, the
+folder Hatchdoor cloned a repository into for it, which counts only while the Vault is
+still on that folder. Removing a Vault ends its grants and keeps its owner on file, for
+when an admin brings it back. `give_vault` changes the owner and no other grant.
+
 Groups (#1040, `groups.rs`) are lists of people in `people.json`, so removing a person
 and taking them out of their groups is one write. An admin alone changes them; everyone
 sees them all through `list`. A grant is to a `Holder` and names a group by its ID, so a
@@ -1580,7 +1613,7 @@ read, search, mutation and management cores (`VaultAccess`), Web
 authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
 `src/handlers/people_page.rs` and `src/handlers/groups.rs`.
 
-**Consumed dependencies:** `clock::Clock`, `InstanceStateStore` (the `people`
+**Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`
 section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
 `instance_state::clean_line` for the device, `auth::generate_bearer_token` for a
@@ -1949,6 +1982,57 @@ it needs no Vault, index or model, so it answers during model setup.
 
 **Validation:** `cargo test docs_bundle`, `cargo test mcp`, and
 `docker build` for the image's view of `docs/user-vault`.
+
+### Home folders and moving a Vault's folder
+
+**Status:** Added by #1041 (ADR-60).
+
+**Kind:** infrastructure/filesystem.
+
+**Owned paths:**
+
+- `src/home_folders.rs`
+- `src/folder_move.rs`
+
+**Public contract:** `HomeFolders::at_configured_path` reads `HATCHDOOR_PEOPLE_PATH`
+(`PEOPLE_PATH`, by default `/data/people`) and refuses the start when a path the operator
+chose overlaps the Vault mount, the state, the cache or the settings folder. When only the
+default does, there is no people folder. `people_folder` answers `Ready`, `Missing`,
+`TakenBy` the Vaults that are where it goes, or `Unknown` while the Vault list cannot be
+read, asked of the disk each time. `setup_to_add` is the line or two an operator adds to
+the setup file. `home` is the path of one home folder and makes it when it is not there,
+`make_home` makes one for a new person, and `free_place` and `make_folder` pick and make
+the folder of a new Vault in it, under ADR-44's rule for a name. `takes_a_home` says
+whether a folder is the people folder, holds it or is a home folder, which no Vault may be.
+
+`folder_move::move_folder` moves a whole folder along a `Route` and gives back a
+`MovedFolder`. Between two mounts it copies to `.hatchdoor-copying-<random>`, reads the copy
+back, compares, and gives it its name. The caller then calls `let_go`, which refuses when the
+original changed since and puts it aside as `.hatchdoor-moved-<random>`, and ends with
+`finish`, which removes that, or `undo`. A `Route` can be written down first, and knows the
+folder by its inode: `go_back`, `is_copy_changed` and `clear_up` settle a move for a server
+that stopped in it, and delete no copy that differs from the original. `delete_folder`
+deletes one. Both take
+`keep_empty`, for a Vault that is the mount itself.
+
+**Consumers:** People and access (`homes.rs`), Vault collection management
+(`placing.rs`, `removed_and_given.rs`), Git synchronization (`folder_move`, for a clone it
+sets aside), and `src/server.rs`, which builds `HomeFolders`.
+
+**Consumed dependencies:** the Vault collection registry's `load` and
+`canonical_or_normalized`, `folder_listing::{is_plain_name, same_name}`, and
+`rename_flags` for a move that never replaces anything.
+
+**Invariants:** Hatchdoor never makes the people folder. Nothing here decides who may ask.
+A name is one plain folder name and never leads out of the home folder; a taken name is
+refused and never merged. A symbolic link is moved as the link it is and never followed. A
+move that fails leaves the original as it was.
+
+**Coordination paths:** `src/lib.rs`, `src/server.rs`, `docker-compose.yml`,
+`.env.example`, `justfile` (`.dev/people`) and `scripts/smoke-install.sh`, which checks
+that a fresh install has a home folder.
+
+**Validation:** `cargo test home_folders`, `cargo test folder_move`, `cargo test people`.
 
 ### Folder listing
 
@@ -3045,7 +3129,12 @@ backend checks.
 
 **Kind:** product capability/domain core.
 
-**Owned paths:** `src/vault_management.rs`.
+**Owned paths:**
+
+- `src/vault_management.rs`
+- `src/vault_management/described_source.rs`
+- `src/vault_management/placing.rs`
+- `src/vault_management/removed_and_given.rs`
 
 **Public contract:** `VaultCollectionManagement`, the collection wire types
 (`VaultSummary`, `VaultDiscoveryResponse`, `VaultMutationResponse`,
@@ -3148,12 +3237,33 @@ Since #1039 the core is built with the caller's `VaultAccess`. `list` gives a
 `unreadable_vaults` (present for an admin alone), and withholds from who does not
 manage a Vault what its owner set. `share` and `stop_sharing` change who opens a
 Vault and refuse with `SharingRefused`. `create` records the owner before the
-collection takes the Vault in, and `disconnect` ends its grants. `news` is one
+collection takes the Vault in, and `disconnect` ends its grants and keeps the Vault among
+the removed ones (#1041). `news` is one
 subscriber's `CollectionNews`, which leaves out what they do not see. `finish_setup`
 and `remove_person` need the Vault list. `remove_person`, `set_admin`, `add_person`,
 `rename_person`, `add_group` and `change_group` (with its `GroupChange`, #1040) have open
 pages read the Vaults, the people and the groups again, so a door calls these and not
 `PeopleAccess` for them.
+
+Since #1041 a caller names where a Vault is with a `DescribedSource`, the registry's
+`VaultSource` with two differences: `new_folder` asks for an empty folder, and the paths of
+the others are optional. `create` places it (`placing.rs`). `new_folder` and `managed_git`
+go into the caller's home folder, and only an admin, or the shared token inside the mount,
+connects a folder that is there. Without a people folder `new_folder` is refused with
+`no_people_folder`, and an admin's or an agent's `managed_git` goes into the state folder
+as in 2.x. A clone in a home folder is listed as `existing_git`, with `downloaded: true` in
+the `VaultSummary`. For an owner who is not an admin the summary and every refusal leave
+out the path, and an edit of theirs that sends one is refused.
+
+`removed_and_given.rs` is an admin's: `removed_vaults`, `bring_back`, `give_away`,
+`forget_removed` for one whose folder is gone, and `delete_files`, the last for a signed-in
+admin after proof. None has an MCP tool. `settle_stopped_moves` ends at the start of the
+server what `give_away` left half done when it stopped. A move or
+a deletion holds the Vault in the registry, takes it out of the running collection, moves
+or deletes, and changes the record last. It runs in a task of its own, so a caller that
+goes away leaves no folder between two places. What cannot be moved whole is refused for
+both: part of a repository the operator made, a folder that holds another Vault or is inside one, and one
+that holds a folder of Hatchdoor's own.
 
 Discovery reports registry recovery as `recovery` when the persisted registry
 file itself is unreadable, and lists no Vaults then (#150). The
@@ -3165,8 +3275,10 @@ management tools reached it by calling handler functions with hand-built axum
 extractors and decoding the HTTP response body. No wire shape changed.
 
 **Consumed dependencies:** `VaultRegistryStore::{load, add, edit_prepared,
-enable, disable, disconnect}`, `git::{retire_managed_checkout,
-restore_retired_checkout}` and
+enable, disable, disconnect, remove, removed, bring_back, forget_removed, take_off, hold,
+settle, note_move, forget_move, moves_under_way}`,
+`home_folders`, `folder_move`, `git::home_clone`, `git::{retire_managed_checkout,
+restore_retired_checkout, retire_home_clone, restore_home_clone}` and
 `git::config::{author_defaults, resolve_commit_identity}`, `VaultCollectionRuntime::{snapshot,
 reconcile_and_reconstruct_and_wait_for_mutation_boundary, runtime,
 notify_definition_changed, notify_access_changed, changed_since,
@@ -3178,7 +3290,8 @@ authoritative_catalog}` for the link style, `vault_registry::canonical_or_normal
 for the mount rule, and `AppState`'s composed handles including `demo_mode` and
 `vault_mount_root`.
 
-**Consumers:** `handlers/vaults.rs` (every `/api/v1/vaults` route),
+**Consumers:** `handlers/vaults.rs` and `handlers/removed_vaults.rs` (every `/api/v1/vaults`
+and `/api/v1/removed-vaults` route),
 `handlers/people.rs`, `handlers/people_page.rs` and `handlers/groups.rs` (the changes to
 people and groups), and
 `mcp/tools/read.rs` (`list_vaults`, `create_vault`, `edit_vault`,
@@ -3713,6 +3826,7 @@ check-full` for the model-loading tests.
 - `src/git/changes.rs`
 - `src/git/commit_cooldown.rs`
 - `src/git/config.rs`
+- `src/git/home_clone.rs`
 - `src/git/managed_checkout.rs`
 - `src/git/managed_sync.rs`
 - `src/git/managed_task.rs`
@@ -4352,6 +4466,17 @@ with ignore rules cannot be read, no new file under it and no removal is
 committed, and the turn names it (`closed_ignore_file`). libgit2 takes both for no
 rules at all (#969).
 
+A clone in a home folder (#1041, ADR-60 decision 7, `home_clone.rs`) stands in the Vault
+list as an existing checkout from the moment it is asked for. `prepare` makes an empty
+repository there with the mark `hatchdoor-to-download` in its `.git`, and the first Git
+turn downloads into it, goes on where an interrupted download stopped, and takes the mark
+away. Every turn after that is an existing checkout's. `discard` takes away only what
+`prepare` and `download` put there. A Vault's subfolder that is a symbolic link, or goes
+through one, is refused before a file is written, and a later commit that makes it one is
+refused before it lands. `vault_runtime.rs` asks `is_to_download`. `retire_home_clone` and `restore_home_clone` do for it
+what their managed counterparts do for a changed Git address: the old clone goes to the
+same `retired-checkouts/` folder in the state folder.
+
 **Validation:** `cargo test git`, `cargo test managed_checkout`, and affected
 adapter/server tests. Managed graph changes additionally run `cargo test
 managed_sync` against local bare-repository fixtures; scheduling changes run
@@ -4377,6 +4502,7 @@ vault_runtime`.
 - `src/handlers/own_page.rs`
 - `src/handlers/people.rs`
 - `src/handlers/people_page.rs`
+- `src/handlers/removed_vaults.rs`
 - `src/handlers/settings.rs`
 - `src/handlers/spa.rs`
 - `src/handlers/transfer.rs`
@@ -4524,6 +4650,11 @@ registry's startup step purges them from stored settings.
 the commit-identity fallback the collection lane's Git turns read per turn, so
 a change to them still reaches the next turn without a restart.
 
+`removed_vaults.rs` (#1041) serves what an admin does about a Vault as a whole, over the
+same core and with the same shapes as `vaults.rs`: `PUT /api/v1/vaults/{vault_id}/owner`,
+`GET /api/v1/removed-vaults`, `DELETE /api/v1/removed-vaults/{vault_id}`, and `POST` on
+`bring-back` and `delete-files` under it. No MCP tool has any of the five.
+
 `vaults.rs` is the HTTP adapter over **Vault collection management**: it owns
 the `/api/v1/vaults` routes — discovery, collection management (create/edit/
 enable/disable/disconnect), sharing (`PUT` and `DELETE` on
@@ -4556,7 +4687,8 @@ refusals, `registry_revision_conflict`, `vault_disabled`,
 `capability_unavailable`) are `409`; `vault_path_outside_mount` is `403`,
 declared only because every core code is, since no route asks the core for
 that rule (ADR-54); `vault_access_too_low`, `not_an_admin` and
-`vault_folder_needs_admin` (#1039) are `403` too, and a refusal about the person a
+`vault_folder_needs_admin` (#1039) are `403` too, the refusals about home folders and about
+moving or deleting a folder (#1041) are in the manual's HTTP API reference, and a refusal about the person a
 Vault is shared with has the words and the status of `handlers/people.rs`;
 `vault_registry_recovery_required` and
 `vault_unavailable` are `503`; and
@@ -5926,7 +6058,8 @@ checks.
 
 ### Vault access UI
 
-**Status:** Added by #1039. #1040 added groups and the table of who can open what.
+**Status:** Added by #1039. #1040 added groups and the table of who can open what, and
+#1041 giving a Vault away and the removed Vaults.
 
 **Kind:** product capability/adapter.
 
@@ -5937,6 +6070,9 @@ checks.
 - `frontend/src/features/vault-access/AccessList.tsx`
 - `frontend/src/features/vault-access/ShareVault.tsx`
 - `frontend/src/features/vault-access/OwnAccess.tsx`
+- `frontend/src/features/vault-access/GiveVault.tsx`
+- `frontend/src/features/vault-access/RemovedVaults.tsx`
+- `frontend/src/features/vault-access/removedVaults.ts`
 - `frontend/src/features/vault-access/AccessTable.tsx`
 - `frontend/src/features/vault-access/SquareMenu.tsx`
 - `frontend/src/features/vault-access/EffectList.tsx`
@@ -5950,7 +6086,10 @@ checks.
 **Public contract:** for a Vault's page in Settings: `ShareVault` (the window),
 `SharedWith` (the line under the title), `AccessList`, `CannotRead` (what an admin
 reads on a Vault they have no access to, with the step that gives it), `YourAccess`,
-`CannotLeave` and `LeaveVault`; and `AccessTable`, the page `?page=access`. `reach.ts`
+`CannotLeave`, `LeaveVault` and, for an admin, `GiveVault`; `AccessTable`, the page
+`?page=access`; and `RemovedVaults`, the page `?page=removed` (#1041), with
+`useRemovedVaults` for its count in the index. `removedVaults.ts` is the one client of
+`/api/v1/removed-vaults` and of a Vault's `owner` route. `reach.ts`
 works out levels and routes from a Vault's `access`, and what a change to it would take
 from whom (`movesBetween`); `effects.ts` does so for several Vaults. `useKnownVaults` says
 whether the list could be read at all: nothing is said of who loses what without it. `isOwn`, `manages`, `canRead`, `canChange`, `canDo` and `whose` read a
@@ -5962,12 +6101,13 @@ Vault's `access`.
 `features/people/`.
 
 **Consumed dependencies:** `vaults/`, the corner card (`setWriteNotice`, handed down by
-`App.tsx`), `features/people`'s `usePeople` and `loadPeople`, Signing in's
-request helper and `ProvedDialog`, and Settings' modal, line and form classes.
+`App.tsx`), `features/people`'s `usePeople`, `loadPeople` and `shownName`, Signing in's
+request helper, `useOwnPage` and `ProvedDialog`, and Settings' `NoHomeFolders`, page frame,
+modal, line and form classes.
 
 **Invariants:** a Vault without `access` (a demo's) counts as the reader's own. What is
 shown follows `level` and `manages` as the server gave them; the server decides. The
-screens follow sections 42 and 43 of the design system. The list of who loses what is
+screens follow sections 42, 43 and 45 of the design system. The list of who loses what is
 worked out in the browser from what the server listed, for the reader to decide on; the
 server decides who has access. When access ends with a note open,
 `NotePage` keeps what is not saved and moves it to Unsaved drafts on leaving
@@ -5975,9 +6115,10 @@ server decides who has access. When access ends with a note open,
 leaves the screen once its Vault is out of reach.
 
 **Coordination paths:** `VaultSettingsIndex.tsx`, `SettingsPage.tsx`, `App.css` (which
-imports the stylesheet), `App.tsx`, `frontend/src/types.ts`, `src/handlers/vaults.rs`.
+imports the stylesheet), `App.tsx`, `frontend/src/types.ts`, `src/handlers/vaults.rs`,
+`src/handlers/removed_vaults.rs`.
 
-**Validation:** `VaultAccess.test.tsx` and `AccessTable.test.tsx` (against
+**Validation:** `VaultAccess.test.tsx`, `AccessTable.test.tsx` and `OwnVaults.test.tsx` (against
 `frontend/src/test/sharingServer.ts`), `reach.test.ts`,
 `VaultSettingsIndex.test.tsx`, `SettingsPage.test.tsx`, and full frontend checks.
 
@@ -6592,7 +6733,7 @@ a dismissal then holds for the visit only.
 contract (the same requests Settings sends, unchanged), the What's new
 endpoint's `fresh_install` (#424), the settings response's `last_agent`
 (#426), Settings' public entry `features/settings/index.ts` (`FolderPicker`,
-`createVault`, `baseSourceForKind`, `formatWhen`, `patchSettings` and
+`createVault`, `folderSource`, `formatWhen`, `patchSettings` and
 `generateMcpTokenCandidate`), the Vault collection client's
 `fetchRegistryRevision`, `lib/storage.ts`'s safe accessors,
 and the Help reader's `ContextualHelpLink` and `CONTEXTUAL_HELP`. It borrows
@@ -7646,6 +7787,8 @@ route tests, and full frontend checks.
 - `frontend/src/features/settings/VaultCreation.tsx`
 - `frontend/src/features/settings/VaultCreation.test.tsx`
 - `frontend/src/features/settings/vaultCreation.ts`
+- `frontend/src/features/settings/CopyLine.tsx`
+- `frontend/src/features/settings/NoHomeFolders.tsx`
 - `frontend/src/features/settings/FolderPicker.tsx`
 - `frontend/src/features/settings/FolderPicker.test.tsx`
 - `frontend/src/features/settings/UnsavedDrafts.tsx`
@@ -7663,7 +7806,8 @@ features may import (#419): `FolderPicker`, `formatWhen`, `SettingsModal`,
 of a page in Settings that is no list of settings, #1037, with an `onUndo` for a change that
 can be taken back, #1040), `BackLink` and `Back` (the way back from a page opened from
 another), `createVault`,
-`baseSourceForKind`, `useLayoutSettings` with its `SidebarSections` and
+`folderSource`, `CopyLine` (one line to copy, in a dialog), `NoHomeFolders` (what an admin does about a server with no place for home
+folders, #1041), `useLayoutSettings` with its `SidebarSections` and
 `NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings` and
 `generateMcpTokenCandidate`, the one definition of the `PATCH /api/settings`
 and `POST /api/settings/mcp-token/generate` requests that the Settings page and
@@ -7804,7 +7948,8 @@ it; `App.tsx` hands `SettingsPage` its corner card for it (`card`), and a page o
 the table carries `from=access`. Someone who is no admin
 (#1039) gets no section and no numbers, and the page opens on their first Vault. The
 `Vaults` group is `Your Vaults` and `Shared with you`, with the Vaults an admin cannot read
-in a fold under them (`unreadable_vaults`).
+in a fold under them (`unreadable_vaults`). While there are any, `Removed Vaults` (#1041, the
+page `?page=removed`, drawn by `features/vault-access`) is the last line of an admin's group.
 
 `VaultCreation.tsx`'s `VaultCreationDialog` (issue #153) is the one creation
 flow both `Add a Vault` entry points open: the settings index's own button
@@ -7813,20 +7958,18 @@ room for the flow itself and instead navigates to `/settings` carrying
 `{state: {openVaultCreation: true}}`, consumed once by `SettingsPage.tsx` (via
 `useLocation`, cleared with `navigate(..., {replace: true})` so a later
 back/forward visit does not reopen it) and threaded down as
-`VaultSettingsIndex`'s `autoOpenCreation` prop. The dialog collects a name,
-one source configuration, and an `exclude_patterns` list (issue #157) via
-`vaultGitBehavior.ts`'s shared `parseExcludePatterns` — also now used by the
-edit flow's own field instead of a second inline `split(",")` normalizer —
-sent in the initial `POST` (omitted when empty, relying on the server's
-default, the same convention `credentials` already used) so the first
-admitted Index turn observes it rather than waiting on a later edit-flow
-`PATCH`. It also reuses `vaultGitBehavior.ts`'s
-`behaviorOptions`/`buildSourceForBehavior`/`withIdentityFields` unchanged —
-the same two-step composition the edit flow already uses, starting from an
-empty `local` or `managed_git` source instead of an existing Vault's — so a
-brand-new Vault's Git behaviour is chosen with the identical four-or-two-option
-control the edit page presents. `vaultCreation.ts` holds the pieces specific to
-creation: `baseSourceForKind`, `validateCreateSource`, and the
+`VaultSettingsIndex`'s `autoOpenCreation` prop. Since #1041 the dialog asks for a name and
+what the Vault starts from: an empty folder, a Git address, or, for an admin alone, a
+folder on this server. The first two go into the reader's home folder, and the dialog
+reads from `home_folders` of `GET /api/v1/me` whether there is a place for one. Without one
+an admin gets the line to add (`NoHomeFolders`), a Git address still works for them, and
+anybody else reads whom to ask. A Git address takes the address and an optional token; the
+branch, the subfolder and the schedule are set on the Vault's own page afterwards. For a
+folder on this server the dialog keeps `exclude_patterns` (issue #157, sent in the initial
+`POST` and omitted when empty) and the Git behaviour, with `vaultGitBehavior.ts`'s
+`behaviorOptions`/`buildSourceForBehavior`/`withIdentityFields`, the same composition the
+edit flow uses. `vaultCreation.ts` holds the pieces specific to
+creation: `folderSource`, `gitAddressSource`, `validateCreateSource`, and the
 `POST /api/v1/vaults` call itself, fetching a fresh `expected_registry_revision`
 immediately before submitting (the same pattern `recoverPausedVault` already
 uses) rather than trusting a value read whenever the dialog opened. On success
@@ -7964,7 +8107,7 @@ flat list of the Vault mount with drill-in and a breadcrumb, which reports the
 picked folder's absolute path (`root` joined with its relative `path`); it
 takes `value` and `onPick` only, so it renders outside the dialog too; the
 First-run checklist's step 1 is its other consumer (#419), with
-`vaultCreation.ts`'s `createVault` and `baseSourceForKind`.
+`vaultCreation.ts`'s `createVault` and `folderSource`.
 **Type a path instead** swaps in the unchanged Folder path field; both edit
 the same path draft, and the create request is the same `POST /api/v1/vaults`.
 Its "My folder isn't here" and empty-mount Help links read

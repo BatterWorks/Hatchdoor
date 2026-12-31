@@ -1,8 +1,6 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 
-import { copyText } from "../../lib/clipboard";
-import { SettingsModal } from "../settings";
-import { ErrorLine } from "../signing-in";
+import { CopyLine, SettingsModal } from "../settings";
 import type { OneTimeLink } from "./people";
 
 /** An invite link or a reset link, the only time anybody sees it. Escape does
@@ -15,7 +13,6 @@ export function OneTimeLinkDialog({
   onClose: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
-  const [copied, setCopied] = useState<boolean | null>(null);
   const isReset = opens === "reset";
   const title = `${isReset ? "Reset" : "Invite"} link for ${name}`;
   return (
@@ -35,23 +32,7 @@ export function OneTimeLinkDialog({
             ? "It asks for their authenticator code, then lets them choose a new password. The old password works until they do."
             : "It lets them choose a password."}
       </p>
-      <div className="access-key one-time-link">
-        <code>{url}</code>
-        <button
-          type="button"
-          className="settings-mini"
-          onClick={() => void copyText(url).then(setCopied)}
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <ErrorLine
-        message={
-          copied === false
-            ? "Could not copy it. Select the link and copy it yourself."
-            : null
-        }
-      />
+      <CopyLine text={url} what="link" />
       <p>
         It works once, for {isReset ? "24 hours" : "7 days"}.{" "}
         <b>You see it only now.</b> If it gets lost, make a new one and this one

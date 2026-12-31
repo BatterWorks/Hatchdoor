@@ -14,6 +14,7 @@ use serde::Serialize;
 use super::activity::SignedOut;
 use super::device::{self, Place};
 use super::*;
+use crate::home_folders::{PeopleFolder, SetupToAdd};
 
 /// How long one proof counts, on the device it was given on.
 const PROOF_LASTS: Duration = Duration::from_secs(15 * 60);
@@ -25,6 +26,7 @@ pub struct OwnPage {
     pub admin: bool,
     /// The other admins, whom a person can turn to.
     pub other_admins: Vec<String>,
+    pub home_folders: HomeFoldersHere,
     /// `None` for a person who has none.
     pub password: Option<OwnPassword>,
     /// `None` for a person who has none.
@@ -35,6 +37,24 @@ pub struct OwnPage {
     pub sign_ins: Vec<OwnSignIn>,
     /// What happened since the person was last here, oldest first.
     pub notices: Vec<OwnNotice>,
+}
+
+/// Whether people can have Vaults of their own here (ADR-60). What it takes
+/// where they cannot is for the admins.
+#[derive(Debug, Default, Serialize)]
+pub struct HomeFoldersHere {
+    pub ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_add: Option<SetupToAdd>,
+    /// The Vaults that are where the home folders go.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub in_the_way: Vec<VaultInTheWay>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct VaultInTheWay {
+    pub vault_id: VaultId,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +127,8 @@ impl PeopleAccess {
     /// Everything on the page of whoever `actor` is.
     pub fn own_page(&self, actor: &Actor) -> Result<OwnPage, Refused> {
         let now = self.inner.clock.now();
+        // It reads the disk, so before the people are locked.
+        let home_folders = self.home_folders_here();
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         let (here, person) = records.behind(actor, now)?;
@@ -129,6 +151,14 @@ impl PeopleAccess {
                 .filter(|other| other.is_here() && other.admin && other.id != person.id)
                 .map(|other| other.sign_in_name.clone())
                 .collect(),
+            home_folders: if person.admin {
+                home_folders
+            } else {
+                HomeFoldersHere {
+                    ready: home_folders.ready,
+                    ..HomeFoldersHere::default()
+                }
+            },
             password: person
                 .ways_in
                 .iter()
@@ -171,6 +201,26 @@ impl PeopleAccess {
                 })
                 .collect(),
         })
+    }
+
+    fn home_folders_here(&self) -> HomeFoldersHere {
+        let mut here = HomeFoldersHere::default();
+        let Some(homes) = &self.inner.homes else {
+            return here;
+        };
+        match homes.people_folder() {
+            PeopleFolder::Ready(_) => here.ready = true,
+            PeopleFolder::Missing => here.to_add = Some(homes.setup_to_add()),
+            PeopleFolder::TakenBy(vaults) => {
+                here.in_the_way = vaults
+                    .into_iter()
+                    .map(|(vault_id, name)| VaultInTheWay { vault_id, name })
+                    .collect();
+            }
+            // The Vault list says what is wrong with itself.
+            PeopleFolder::Unknown => {}
+        }
+        here
     }
 
     /// Take `proof`, the code the person's app shows, for the changes of the

@@ -31,6 +31,10 @@ target_warn_gb := "20"
 # pid/log files. See scripts/dev-vaults.sh for the fixture profiles.
 export HATCHDOOR_VAULT_REGISTRY_PATH := dev_root + "/state/vaults.json"
 
+# The people folder of the dev backend, with the home folder of each person.
+# Set on the backend's own command line, like the Vault mount below.
+dev_people := dev_root + "/people"
+
 # The dev backend's Vault mount (VAULT_PATH): the fixture folder, whatever
 # .env says, so a dev instance mirrors a deployment where every Vault sits
 # under the mount (#751). Set on the backend's own command line, not exported,
@@ -308,12 +312,12 @@ _require-dev-vaults:
 _start-backend: _prepare-cargo
     #!/usr/bin/env bash
     set -euo pipefail
-    mkdir -p {{dev_dir}}
+    mkdir -p {{dev_dir}} "{{dev_people}}"
     places=$(node --disable-warning=ExperimentalWarning scripts/dev-index.mjs "{{dev_root}}")
     { read -r index; read -r settings; } <<<"$places"
     node scripts/dev-person.mjs own "{{dev_dir}}"
     echo "starting backend ({{backend_command}})..."
-    PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" \
+    PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" HATCHDOOR_PEOPLE_PATH="{{dev_people}}" \
         HATCHDOOR_CACHE_DB="$index" HATCHDOOR_SETTINGS_FILE="$settings" \
         setsid {{backend_command}} > {{dev_dir}}/backend.log 2>&1 &
     echo $! > {{dev_dir}}/backend.pid
@@ -468,9 +472,10 @@ prod-check: _prepare-cargo
     set -euo pipefail
     echo "building frontend..."
     (cd frontend && npm run build)
+    mkdir -p "{{dev_people}}"
     places=$(node --disable-warning=ExperimentalWarning scripts/dev-index.mjs "{{dev_root}}")
     { read -r index; read -r settings; } <<<"$places"
     node scripts/dev-person.mjs own "{{dev_dir}}"
     echo "starting backend in foreground (serves frontend/dist) - Ctrl+C to stop"
-    PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" \
+    PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" HATCHDOOR_PEOPLE_PATH="{{dev_people}}" \
         HATCHDOOR_CACHE_DB="$index" HATCHDOOR_SETTINGS_FILE="$settings" cargo run

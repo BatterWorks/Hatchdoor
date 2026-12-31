@@ -23,6 +23,17 @@
   font-family: var(--font-sans);
 }
 
+/* A folder of the server, under its Vault or in a sentence. */
+.vault-access-folder {
+  display: block;
+}
+
+.vault-access-folder code,
+.vault-access-path {
+  font: 0.92em var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .vault-access-effects {
   margin: 0 0 1rem;
   padding: 0 0 0 1.1rem;
