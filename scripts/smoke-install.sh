@@ -248,13 +248,7 @@ api() {
 begin "4a. choosing the English-only model"
 api -X POST "$base/api/model/decline-gemma" >/dev/null
 
-begin "4b. turning on agent access"
-mcp_token=$(openssl rand -hex 32)
-api -X PATCH "$base/api/settings" -H "Content-Type: application/json" \
-    -d '{"updates": {"HATCHDOOR_MCP_ENABLED": "true", "HATCHDOOR_MCP_WRITE_ENABLED": "false", "HATCHDOOR_MCP_BEARER_TOKEN": "'"$mcp_token"'"}}' \
-    >/dev/null
-
-begin "4c. adding the Vault"
+begin "4b. adding the Vault"
 rev=$(api "$base/api/v1/vaults" | jq -r '.registry_revision')
 api -X POST "$base/api/v1/vaults" -H "Content-Type: application/json" \
     -d '{"expected_registry_revision": '"$rev"', "name": "Notes", "source": {"type": "local", "path": "/data/vault"}}' \
@@ -267,6 +261,21 @@ api -X POST "$base/api/v1/vaults" -H "Content-Type: application/json" \
     >/dev/null || fail "a Vault could not be added by name."
 podman unshare test -d people/smoke/Journal ||
     fail "the people folder does not hold the Vault added by name."
+
+begin "4c. letting agents in, and making a key that reads"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -b cookies -X PATCH "$base/api/settings" \
+    -H "Content-Type: application/json" -d '{"updates": {"HATCHDOOR_MCP_ENABLED": "true"}}')" = 403 ] ||
+    fail "agents were let in without a code from the phone."
+# A code counts once, so this waits for the one after the reset link's.
+for _ in $(seq 1 35); do
+    api -X PATCH "$base/api/settings" -H "Content-Type: application/json" \
+        -d '{"updates": {"HATCHDOOR_MCP_ENABLED": "true"}, "proof": "'"$(six_digits)"'"}' >/dev/null 2>&1 && break
+    sleep 1
+done
+# The code of a moment ago still counts.
+agent_key=$(api -X POST "$base/api/v1/me/agent-keys" -H "Content-Type: application/json" \
+    -d '{"name": "Smoke", "level": "read", "vaults": "every", "ends_at": null}' | jq -r '.key // empty')
+[ -n "$agent_key" ] || fail "no agent key was made."
 
 begin "4d. waiting until the model and the index are ready"
 # `/ready` stays 200 once it has been, which can be before the Vault's first
@@ -296,14 +305,14 @@ done
 
 begin "4e. searching through MCP"
 sid=$(curl -s -D - -o /dev/null "$base/mcp" \
-    -H "Authorization: Bearer $mcp_token" \
+    -H "Authorization: Bearer $agent_key" \
     -H "Content-Type: application/json" \
     -H "Accept: application/json, text/event-stream" \
     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"hatchdoor-smoke","title":"Smoke install","version":"1"}}}' |
     tr -d '\r' | sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d: //p')
 [ -n "$sid" ] || fail "MCP initialize returned no session."
 mcp() {
-    curl -s "$base/mcp" -H "Authorization: Bearer $mcp_token" -H "Mcp-Session-Id: $sid" \
+    curl -s "$base/mcp" -H "Authorization: Bearer $agent_key" -H "Mcp-Session-Id: $sid" \
         -H "Content-Type: application/json" \
         -H "Accept: application/json, text/event-stream" -d "$1"
 }
@@ -311,8 +320,8 @@ mcp() {
 sse_data() { sed -n 's/^data: //p' | tail -n 1; }
 mcp '{"jsonrpc":"2.0","method":"notifications/initialized"}' >/dev/null
 vault_id=$(mcp '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_vaults","arguments":{}}}' |
-    sse_data | jq -r '[.result.structuredContent | .. | .vault_id? // empty][0] // empty')
-[ -n "$vault_id" ] || fail "list_vaults shows no Vault."
+    sse_data | jq -r '[.result.structuredContent | .. | objects | select(.name? == "Notes") | .vault_id][0] // empty')
+[ -n "$vault_id" ] || fail "list_vaults does not show the Vault with the note."
 search=$(mcp '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_notes","arguments":{"scope":"'"$vault_id"'","query":"'"$note_title"'"}}}' | sse_data)
 printf '%s' "$search" | jq -e '.result.isError == false' >/dev/null ||
     fail "search_notes returned an error."

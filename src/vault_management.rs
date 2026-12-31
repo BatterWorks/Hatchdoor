@@ -943,13 +943,16 @@ impl<'a> VaultCollectionManagement<'a> {
 
     /// Create a new Vault definition.
     ///
-    /// Whoever adds it owns it, and the first admin what an agent with the
-    /// shared token adds. A new one is a folder in the home folder of whoever
-    /// that is; one that is there already takes an admin (ADR-60).
+    /// Whoever adds it owns it. A new one is a folder in the home folder of
+    /// whoever that is; one that is there already takes an admin (ADR-60). An
+    /// agent needs a key at a level that comes with #1043.
     pub async fn create(
         &self,
         request: CreateVaultRequest,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        self.access
+            .may_add_a_vault()
+            .map_err(|why| VaultOperationError::new("vault_access_too_low", why, None, false))?;
         // `VaultRegistryStore::add` generates the new Vault's ID internally
         // but returns only the resulting snapshot, so the created ID is
         // recovered by diffing the ID sets before and after. This is sound

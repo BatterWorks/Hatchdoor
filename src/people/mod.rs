@@ -6,13 +6,14 @@
 //! command on the server) hands over what it was given and gets an answer
 //! back. It decides nothing itself.
 //!
-//! What is on file lives in the state folder (ADR-61): `files` for people and
-//! sign-ins, `setup_link` for the link a fresh instance waits on, `activity`
+//! What is on file lives in the state folder (ADR-61): `files` for people,
+//! sign-ins, access to Vaults and agent keys, `setup_link` for the link a fresh instance waits on, `activity`
 //! for the record. The server reads the first two once, at its start, and is
 //! the only one that writes them.
 
 mod activity;
 mod actor;
+mod agent_keys;
 mod authenticator;
 mod device;
 mod files;
@@ -29,6 +30,7 @@ mod setup_link;
 mod sign_in_name;
 mod vault_access;
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -37,6 +39,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 
 pub use actor::{Actor, PersonRef};
+pub use agent_keys::{Agent, KeyChange, KeyVaults, ListedKey, MadeKey, NewKey, NoticedKey};
 pub use getting_back_in::{GettingBackIn, Resetting, print_reset_link};
 pub use groups::AddedGroup;
 pub use invite::{Invited, Joining};
@@ -77,8 +80,8 @@ const PASSWORD_CHECKS_AT_ONCE: usize = 4;
 const PASSWORD: &str = "password";
 /// What the activity record calls the way in of whoever ran a command there.
 const ON_THE_SERVER: &str = "server";
-/// And that of an agent, until each has a key of its own.
-const SHARED_TOKEN: &str = "shared_mcp_token";
+/// And that of an agent.
+const AGENT_KEY: &str = "agent_key";
 
 /// The longest device description kept, in characters. Browsers send about
 /// 120.
@@ -97,8 +100,12 @@ const NOTICES_KEPT: usize = 20;
 /// written here. From then on, files that are gone are damage and not a fresh
 /// install (ADR-61 decision 8).
 const WRITTEN_SECTION: &str = "people";
-/// In that section, that who has which Vault was among them.
-const VAULT_ACCESS_WRITTEN: &str = "vault_access";
+/// The files that joined the first two later, each with what that section says
+/// once it was written too.
+const LATER_FILES: [(&str, &str); 2] = [
+    ("vault_access", files::VAULT_ACCESS_FILE),
+    ("agent_keys", files::AGENT_KEYS_FILE),
+];
 
 /// Where this instance stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +283,10 @@ pub enum Refused {
     GroupNameTaken(String),
     /// The Vault is not shared with that person or group.
     NoSuchGrant,
+    /// Cancelled already, or not a key of that person.
+    NoSuchKey,
+    /// A key past its end date can only go off the list.
+    KeyEnded,
     /// The people files cannot be read.
     Damaged,
     /// The state folder did not take the change. The reason is for the log.
@@ -307,6 +318,8 @@ struct OnFile {
     /// `None` when the files are damaged.
     records: Option<Records>,
     uses_saved_at: SystemTime,
+    /// When the last use of each agent key was last saved, by the key's ID.
+    key_uses_saved: HashMap<Arc<str>, SystemTime>,
 }
 
 impl PeopleAccess {
@@ -330,6 +343,7 @@ impl PeopleAccess {
                 on_file: Mutex::new(OnFile {
                     records,
                     uses_saved_at,
+                    key_uses_saved: HashMap::new(),
                 }),
                 changing: Mutex::new(()),
                 password_checks: Arc::new(Semaphore::new(PASSWORD_CHECKS_AT_ONCE)),
@@ -356,15 +370,17 @@ impl PeopleAccess {
                 if !state_dir.join(files::SIGN_INS_FILE).exists() {
                     files::write_sign_ins(state_dir, &records.sign_ins)?;
                 }
-                let vault_access = state_dir.join(files::VAULT_ACCESS_FILE);
-                if vault_access_is_gone(state_dir, instance_state) {
-                    Err(files::missing(&vault_access))
+                if let Some(gone) = later_file_gone(state_dir, instance_state) {
+                    Err(files::missing(&gone))
                 } else {
-                    if !vault_access.exists() {
+                    if !state_dir.join(files::VAULT_ACCESS_FILE).exists() {
                         if let Some(first_admin) = records.first_admin() {
                             records.give_every_vault_to(vaults, &first_admin);
                         }
                         files::write_vaults(state_dir, &records.vaults)?;
+                    }
+                    if !state_dir.join(files::AGENT_KEYS_FILE).exists() {
+                        files::write_keys(state_dir, &records.keys)?;
                     }
                     Ok(records)
                 }
@@ -376,20 +392,22 @@ impl PeopleAccess {
                 files::write_people(state_dir, &[], &[])?;
                 files::write_sign_ins(state_dir, &[])?;
                 files::write_vaults(state_dir, &[])?;
+                files::write_keys(state_dir, &[])?;
                 Ok(Records::default())
             }
             Loaded::Damaged(damage) => Err(damage),
         };
-        if !vault_access_was_written(instance_state) && records.is_ok() {
+        let all_marked = (LATER_FILES.iter()).all(|(mark, _)| was_written(instance_state, mark));
+        if !all_marked && records.is_ok() {
+            let mut written = serde_json::json!({
+                "files_written_by": crate::config::version_string(),
+            });
+            for (mark, _) in LATER_FILES {
+                written[mark] = true.into();
+            }
             // Without the mark, a later start would take lost files for a
             // fresh install. It is no reason to stop this one.
-            if let Err(error) = instance_state.write_section(
-                WRITTEN_SECTION,
-                &serde_json::json!({
-                    "files_written_by": crate::config::version_string(),
-                    VAULT_ACCESS_WRITTEN: true,
-                }),
-            ) {
+            if let Err(error) = instance_state.write_section(WRITTEN_SECTION, &written) {
                 tracing::warn!("Could not record that the people files were written: {error}");
             }
         }
@@ -857,6 +875,7 @@ impl PeopleAccess {
                 .and_then(|()| activity::append(state_dir, &entries));
             if let Err(error) = written {
                 for put_back in [
+                    files::write_keys(state_dir, &before.keys),
                     files::write_vaults(state_dir, &before.vaults),
                     files::write_people(state_dir, &before.people, &before.groups),
                     files::write_sign_ins(state_dir, &before.sign_ins),
@@ -883,6 +902,12 @@ impl PeopleAccess {
                 kept.last_used_at.clone_from(&sign_in.last_used_at);
             }
         }
+        // And so did agents.
+        for key in on_file.records.iter().flat_map(|records| &records.keys) {
+            if let Some(kept) = after.keys.iter_mut().find(|kept| kept.id == key.id) {
+                kept.last_used_at.clone_from(&key.last_used_at);
+            }
+        }
         on_file.records = Some(after);
         on_file.uses_saved_at = now;
         answer
@@ -897,7 +922,18 @@ impl PeopleAccess {
 /// Who has which Vault goes before the people. A setup cut short then leaves
 /// Vaults of somebody who is not on file, and the next one makes them its own.
 /// The other way round it would leave an admin who owns nothing.
+///
+/// Agent keys go first, so that a change that ends one never stops short of it.
+/// A key that is new or can do more goes last: its person is told of it by then.
 fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<(), String> {
+    let some_do_more = after.keys.iter().any(|key| {
+        let mut was = before.keys.iter();
+        was.find(|was| was.id == key.id)
+            .is_none_or(|was| key.gives_more_than(was))
+    });
+    if after.keys != before.keys && !some_do_more {
+        files::write_keys(state_dir, &after.keys)?;
+    }
     if after.vaults != before.vaults {
         files::write_vaults(state_dir, &after.vaults)?;
     }
@@ -912,7 +948,11 @@ fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<()
         }
         files::write_people(state_dir, &after.people, &after.groups)?;
     }
-    files::write_sign_ins(state_dir, &after.sign_ins)
+    files::write_sign_ins(state_dir, &after.sign_ins)?;
+    if some_do_more {
+        files::write_keys(state_dir, &after.keys)?;
+    }
+    Ok(())
 }
 
 impl OnFile {
@@ -1041,6 +1081,7 @@ impl Person {
             by,
             on: on.to_string(),
             answered_on: Vec::new(),
+            key: None,
             from: from.clone(),
         });
         keep_newest(&mut self.notices, NOTICES_KEPT);
@@ -1061,6 +1102,7 @@ fn entry(action: Action, actor: &Actor, from: &CameFrom, now: SystemTime) -> Ent
         person: None,
         vault: None,
         group: None,
+        key: None,
         level: None,
         earlier_level: None,
         new_name: None,
@@ -1119,9 +1161,10 @@ fn load_for_a_command(state_dir: &Path) -> Loaded {
         Loaded::Missing if were_written(&instance_state) => {
             Loaded::Damaged(files::missing(&state_dir.join(files::PEOPLE_FILE)))
         }
-        Loaded::Usable(_) if vault_access_is_gone(state_dir, &instance_state) => {
-            Loaded::Damaged(files::missing(&state_dir.join(files::VAULT_ACCESS_FILE)))
-        }
+        Loaded::Usable(records) => match later_file_gone(state_dir, &instance_state) {
+            Some(gone) => Loaded::Damaged(files::missing(&gone)),
+            None => Loaded::Usable(records),
+        },
         loaded => loaded,
     }
 }
@@ -1133,14 +1176,19 @@ fn were_written(instance_state: &InstanceStateStore) -> bool {
         .is_some()
 }
 
-fn vault_access_is_gone(state_dir: &Path, instance_state: &InstanceStateStore) -> bool {
-    !state_dir.join(files::VAULT_ACCESS_FILE).exists() && vault_access_was_written(instance_state)
+/// The first of [`LATER_FILES`] that was written here once and is not there.
+fn later_file_gone(state_dir: &Path, instance_state: &InstanceStateStore) -> Option<PathBuf> {
+    LATER_FILES
+        .iter()
+        .filter(|(mark, _)| was_written(instance_state, mark))
+        .map(|(_, file)| state_dir.join(file))
+        .find(|file| !file.exists())
 }
 
-fn vault_access_was_written(instance_state: &InstanceStateStore) -> bool {
+fn was_written(instance_state: &InstanceStateStore, mark: &str) -> bool {
     instance_state
         .section::<serde_json::Value>(WRITTEN_SECTION)
-        .is_some_and(|written| written[VAULT_ACCESS_WRITTEN] == true)
+        .is_some_and(|written| written[mark] == true)
 }
 
 /// The command on the server that prints a fresh setup link, which ends the
@@ -1181,7 +1229,12 @@ mod for_tests {
     impl VaultAccess {
         /// Of a caller who reads, changes and manages every Vault.
         pub(crate) fn to_everything() -> Self {
-            PeopleAccess::for_tests().vaults_of_the_shared_token()
+            Self::to_everything_on(&PeopleAccess::for_tests())
+        }
+
+        /// The same on an instance the test holds.
+        pub(crate) fn to_everything_on(people: &PeopleAccess) -> Self {
+            people.asked_by(vault_access::Who::Everything, CameFrom::default())
         }
     }
 
@@ -1193,6 +1246,51 @@ mod for_tests {
                 Ok(Vec::new())
             })
             .expect("own the Vaults");
+        }
+
+        /// What the admin of [`Self::for_tests`] reaches, who proved just now
+        /// that it is them.
+        pub(crate) fn test_admin_proves(&self) -> VaultAccess {
+            let now = written_time(self.inner.clock.now());
+            self.change(Unsaved::Undone, |records| {
+                records.sign_ins[0].proved_at = Some(now);
+                Ok(Vec::new())
+            })
+            .expect("prove");
+            let actor = self.actor(&["test-sign-in"], false).expect("signed in");
+            self.asked_by(vault_access::Who::Person(actor), CameFrom::default())
+        }
+
+        /// Give the admin of [`Self::for_tests`] an agent key that `secret`
+        /// opens, for every Vault they read.
+        pub(crate) fn test_agent_key(&self, secret: &str, level: Level) {
+            self.change(Unsaved::Undone, |records| {
+                records.keys.push(agent_keys::KeyOnFile {
+                    id: format!("key-{secret}"),
+                    person_id: "test-admin".to_string(),
+                    name: secret.to_string(),
+                    opened_by: agent_keys::OpenedBy::Secret {
+                        fingerprint: fingerprint::of_code(secret),
+                    },
+                    level,
+                    vaults: KeyVaults::Every,
+                    made_at: "2027-01-15T08:00:00Z".to_string(),
+                    made_by: None,
+                    ends_at: None,
+                    last_used_at: None,
+                });
+                Ok(Vec::new())
+            })
+            .expect("make the key");
+        }
+
+        /// End every key [`Self::test_agent_key`] made.
+        pub(crate) fn test_no_agent_keys(&self) {
+            self.change(Unsaved::Undone, |records| {
+                records.keys.clear();
+                Ok(Vec::new())
+            })
+            .expect("end the keys");
         }
 
         /// One admin, already signed in with [`TEST_COOKIE`], in memory.
@@ -1228,6 +1326,7 @@ mod for_tests {
                     groups: Vec::new(),
                     sign_ins: vec![sign_in],
                     vaults: Vec::new(),
+                    keys: Vec::new(),
                 }),
             )
         }

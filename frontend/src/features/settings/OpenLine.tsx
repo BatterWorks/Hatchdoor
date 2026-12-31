@@ -5,10 +5,13 @@ import type { ReactNode } from "react";
 export function OpenLine({
   title,
   summary,
+  mark,
   onOpen,
 }: {
   title: string;
   summary: string;
+  /** A word that something here needs a look. */
+  mark?: ReactNode;
   onOpen: () => void;
 }) {
   return (
@@ -17,6 +20,7 @@ export function OpenLine({
         <b>{title}</b>
         <small>{summary}</small>
       </span>
+      {mark}
       <i aria-hidden="true">›</i>
     </button>
   );

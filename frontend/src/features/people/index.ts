@@ -1,4 +1,6 @@
+export { Chips } from "./Chips";
 export {
+  change as changePeople,
   loadPeople,
   membersOf,
   usePeople,
@@ -6,4 +8,4 @@ export {
   type ListedPerson,
 } from "./people";
 export { PeopleAndGroups } from "./PeopleAndGroups";
-export { shownName } from "./words";
+export { shownName, timeLeft } from "./words";

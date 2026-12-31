@@ -1448,6 +1448,7 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
     assert_eq!(turns(), all);
 }
 
+mod agent_keys;
 mod getting_back_in;
 mod groups;
 mod home_folders;

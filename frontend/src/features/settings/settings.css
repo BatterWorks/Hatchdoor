@@ -948,7 +948,7 @@
   cursor: pointer;
 }
 
-.settings-open-line > span {
+.settings-open-line > span:first-child {
   flex: 1;
   min-width: 0;
 }

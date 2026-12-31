@@ -78,7 +78,7 @@ Where you might get stuck, a **How does this work?** link opens Help at the sect
 
 ## Manage your own sign-in
 
-Open **Settings** → **Your sign-in**. **Sign out** at the top ends your sign-in on the device in front of you. The two lines under it say how you sign in and on how many devices, and each opens a page.
+Open **Settings** → **Your sign-in and agent keys**. **Sign out** at the top ends your sign-in on the device in front of you. The three lines under it say how you sign in, on how many devices, and how many keys your agents have. Each opens a page.
 
 **Where you are signed in** lists your devices: what each one is, its address, when it signed in and when it was last used. **Sign out** on a line ends that device's sign-in, and **Sign out everywhere else** ends all of them except the one you are using.
 
@@ -87,13 +87,15 @@ Open **Settings** → **Your sign-in**. **Sign out** at the top ends your sign-i
 - **Change**, next to **Password**, asks for the password you have now and a new one.
 - **New phone**, next to **Code from your phone**, first asks for a code from the old phone. Then you add Hatchdoor to the authenticator app on the new one and type the six digits it shows. The old phone keeps working until you select **Use the new phone**.
 
-Both sign your other devices out. Untick **Sign out my other devices** in the form to leave them signed in.
+**Agent keys** is where you make a key for each of your agents, change one or cancel it. [[Connect your agent]] walks through it.
 
-Signing out another device, or changing your password or phone, asks for the code from your phone, and then not again for 15 minutes.
+A new password and a new phone both sign your other devices out. Untick **Sign out my other devices** in the form to leave them signed in.
+
+Signing out another device, or changing your password or phone, asks for the code from your phone, and then not again for 15 minutes. Signing out stops no agent: cancel its key for that.
 
 **Settings** → **People and groups** shows who else is on this server and who is in which group. **Who can open what**, on the same page, is a table of who can open the Vaults you can open ([[How to share a Vault#See who can open what]]). [[How to add people and choose admins]] is for the admins.
 
-After your password or your codes changed on another device, a new device signed in as you, somebody used a reset link for you or an admin removed your code, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the two steps. [[The security model#Your own page]] says what counts as a new device.
+After your password or your codes changed on another device, a new device signed in as you, somebody used a reset link for you, an admin removed your code, or an agent key of yours was made, changed or cancelled somewhere else, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the three steps. [[The security model#Your own page]] says what counts as a new device.
 
 ## The setup checklist
 

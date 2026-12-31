@@ -31,8 +31,9 @@ import {
   type HeldDraft,
 } from "../../lib/writeDrafts";
 import { refreshVaultCollection, useVaultCollection } from "../../vaults";
+import { AgentSwitch, EveryonesKeys } from "../agent-keys";
 import { PeopleAndGroups, usePeople } from "../people";
-import { YourSignIn } from "../signing-in";
+import { loadOwnPage, say, useOwnPageAsRead, YourSignIn } from "../signing-in";
 import {
   AccessTable,
   isOwn,
@@ -41,7 +42,8 @@ import {
   type Card,
 } from "../vault-access";
 import { formatWhen } from "./relativeTime";
-import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
+import { patchSettings, switchAgents } from "./settingsApi";
+import { KeptNotice } from "./SettingsPart";
 import { SettingsModal } from "./SettingsModal";
 import { UnsavedDrafts, type RestoreCreateDraft } from "./UnsavedDrafts";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
@@ -129,7 +131,8 @@ const SECTIONS = [
     id: "agents",
     number: "04",
     title: "Agent access (MCP)",
-    blurb: "Whether AI assistants can reach this vault, and what they may do.",
+    blurb:
+      "Whether AI assistants can reach this server, and what they may do at most.",
     manual: CONTEXTUAL_HELP.agentSettings,
   },
   {
@@ -157,6 +160,16 @@ const SECTIONS = [
 ] as const;
 
 type SectionId = (typeof SECTIONS)[number]["id"];
+
+/** The two switches over every agent key. Each counts as soon as its question
+ * is answered, with a proof, so neither waits for Save. */
+const AGENT_SWITCHES = {
+  HATCHDOOR_MCP_ENABLED: "connect",
+  HATCHDOOR_MCP_WRITE_ENABLED: "change_notes",
+} as const;
+type AgentSwitchKey = keyof typeof AGENT_SWITCHES;
+const isAgentSwitch = (key: string): key is AgentSwitchKey =>
+  key in AGENT_SWITCHES;
 
 const COPY: Record<
   string,
@@ -221,23 +234,18 @@ const COPY: Record<
   HATCHDOOR_MCP_ENABLED: {
     section: "agents",
     label: "Let assistants connect (MCP)",
-    help: "Opens a second door into this vault for AI assistants such as Claude. Off means the door does not exist.",
+    help: "Off means no agent key works, whoever made it.",
   },
   HATCHDOOR_MCP_WRITE_ENABLED: {
     section: "agents",
     label: "Let assistants change notes",
-    help: "Assistants can create, edit, move and delete notes and attachments. Off means they can only read.",
+    help: "The most any key may do. Off means every key only reads.",
     manual: CONTEXTUAL_HELP.agentWrites,
   },
   HATCHDOOR_MCP_RATE_LIMITS_ENABLED: {
     section: "agents",
     label: "Limit how fast assistants work",
-    help: "Caps assistant activity on the MCP door: at most 120 tool calls per minute per assistant, eight running at once, two of them expensive searches. Over the limit, requests are told to retry shortly. Off removes the caps entirely.",
-  },
-  HATCHDOOR_MCP_BEARER_TOKEN: {
-    section: "agents",
-    label: "MCP password",
-    help: "The password an assistant must send to get in. Required whenever assistants are allowed to connect.",
+    help: "At most 120 tool calls per minute for each key, and for all keys together eight running at once, two of them expensive searches. Over the limit, a request is told to retry shortly. Off removes the limits.",
   },
   HATCHDOOR_MCP_ALLOWED_ORIGINS: {
     section: "agents",
@@ -351,7 +359,6 @@ function fromMb(mb: string): string {
  * rather than a byte count.
  */
 function plaqueValue(setting: Setting): string {
-  if (setting.kind === "secret") return setting.configured ? "set" : "not set";
   const value = setting.value ?? "";
   if (setting.kind === "switch") return value === "true" ? "On" : "Off";
   if (setting.kind === "choice") {
@@ -439,7 +446,12 @@ export function SettingsPage({
   const [busy, setBusy] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [replacing, setReplacing] = useState<Record<string, boolean>>({});
+  /** The agent switch that waits for its answer, and which way it turns. */
+  const [switching, setSwitching] = useState<{
+    key: AgentSwitchKey;
+    on: boolean;
+  } | null>(null);
+  const { said } = useOwnPageAsRead();
   const [loading, setLoading] = useState(true);
   /** The server keeps its settings to admins, and said so. */
   const [isRefused, setIsRefused] = useState(false);
@@ -554,7 +566,6 @@ export function SettingsPage({
     setUsageReport(payload.usage_report ?? null);
     setDrafts({});
     setErrors({});
-    setReplacing({});
   };
 
   const loadPage = () =>
@@ -644,7 +655,6 @@ export function SettingsPage({
     setBanner(null);
     setBusy(null);
     setSaved(null);
-    setReplacing((old) => withoutKeys(old, sectionKeys));
   };
 
   const sentValue = (key: string, draft: string) =>
@@ -704,11 +714,10 @@ export function SettingsPage({
           keys: fields.flatMap((field) => field.key ?? []),
         };
       }
-      const sentKeys = new Set(Object.keys(updates));
       setSettings(payload.settings ?? settings);
       if (payload.last_agent !== undefined) setLastAgent(payload.last_agent);
       if (payload.usage_report) setUsageReport(payload.usage_report);
-      // A password generated meanwhile is not the one that was sent.
+      // What was typed meanwhile is not what was sent.
       setDrafts((old) =>
         Object.fromEntries(
           Object.entries(old).filter(
@@ -716,9 +725,7 @@ export function SettingsPage({
           ),
         ),
       );
-      setReplacing((old) => withoutKeys(old, sentKeys));
-      // Unless a password was generated meanwhile, whose note still holds.
-      setSaved((note) => note ?? "Saved");
+      setSaved("Saved");
       return { state: "saved" };
     } catch {
       setBanner("Settings could not be saved. Try again.");
@@ -840,17 +847,18 @@ export function SettingsPage({
     );
   };
 
-  const generateMcpToken = async () => {
-    setBanner(null);
-    try {
-      const response = await generateMcpTokenCandidate();
-      const payload = (await response.json()) as { value?: string };
-      if (!response.ok || !payload.value) throw new Error();
-      edit("HATCHDOOR_MCP_BEARER_TOKEN", payload.value);
-      setSaved("A new password is ready. It is not in use until you save.");
-    } catch {
-      setBanner("The MCP password could not be generated.");
+  const switchAgentsTo = async (
+    key: AgentSwitchKey,
+    on: boolean,
+    proof?: string,
+  ) => {
+    const answer = await switchAgents<{ settings: Setting[] }>(key, on, proof);
+    if ("saved" in answer) {
+      setSettings(answer.saved.settings);
     }
+    // It says what keys can do now, and whether a proof still counts.
+    await loadOwnPage();
+    return "refused" in answer ? answer.refused : null;
   };
 
   const control = (setting: Setting) => {
@@ -865,7 +873,15 @@ export function SettingsPage({
           className="settings-toggle"
           aria-label={copy.label}
           aria-pressed={on}
-          onClick={() => edit(setting.key, on ? "false" : "true")}
+          onClick={() => {
+            const { key } = setting;
+            if (isAgentSwitch(key)) {
+              say(null);
+              setSwitching({ key, on: !on });
+            } else {
+              edit(key, on ? "false" : "true");
+            }
+          }}
         >
           <span className="settings-toggle-track">
             <span className="settings-toggle-knob" />
@@ -916,47 +932,6 @@ export function SettingsPage({
           />
           {copy.unit ? (
             <span className="settings-unit">{copy.unit}</span>
-          ) : null}
-        </div>
-      );
-    }
-
-    if (setting.kind === "secret") {
-      const isMcp = setting.key === "HATCHDOOR_MCP_BEARER_TOKEN";
-      const draft = drafts[setting.key];
-      const masked = draft === undefined && setting.configured;
-      const editing = !masked || replacing[setting.key];
-      return (
-        <div className="settings-inline">
-          <input
-            className="settings-input"
-            type="text"
-            aria-label={copy.label}
-            placeholder="not set"
-            value={draft ?? (masked ? "••••••••••••••••" : "")}
-            readOnly={masked && !replacing[setting.key]}
-            onChange={(event) => edit(setting.key, event.target.value)}
-          />
-          {!editing ? (
-            <button
-              type="button"
-              className="settings-mini"
-              onClick={() => {
-                setReplacing((old) => ({ ...old, [setting.key]: true }));
-                edit(setting.key, "");
-              }}
-            >
-              Replace
-            </button>
-          ) : null}
-          {isMcp ? (
-            <button
-              type="button"
-              className="settings-mini"
-              onClick={() => void generateMcpToken()}
-            >
-              Generate
-            </button>
           ) : null}
         </div>
       );
@@ -1048,7 +1023,9 @@ export function SettingsPage({
                   revealOpenedPage();
                 }}
               >
-                <span className="settings-index-title">Your sign-in</span>
+                <span className="settings-index-title">
+                  Your sign-in and agent keys
+                </span>
               </button>
             </nav>
             <p className="settings-index-group">This server</p>
@@ -1219,6 +1196,9 @@ export function SettingsPage({
             />
           ) : (
             <div className="settings-main">
+              {active === "agents" && said ? (
+                <KeptNotice said={said} onClose={() => say(null)} />
+              ) : null}
               <div className="settings-sec-head">
                 <div>
                   <h2 className="settings-sec-title">
@@ -1355,12 +1335,6 @@ export function SettingsPage({
                               Saving this rebuilds the search index.
                             </p>
                           ) : null}
-                          {setting.key === "HATCHDOOR_MCP_BEARER_TOKEN" ? (
-                            <p className="settings-row-class">
-                              This password also controls who can upload files,
-                              not only who can talk to assistants.
-                            </p>
-                          ) : null}
                           {error ? (
                             <p className="settings-error">{error}</p>
                           ) : null}
@@ -1403,6 +1377,8 @@ export function SettingsPage({
                   )}
                 </div>
               ) : null}
+
+              {active === "agents" && !loadFailure ? <EveryonesKeys /> : null}
 
               {/* The server builds this text with the code that builds the real
               report, so it is shown as it arrives and never reformatted. */}
@@ -1448,6 +1424,14 @@ export function SettingsPage({
         </div>
       )}
 
+      {switching ? (
+        <AgentSwitch
+          which={AGENT_SWITCHES[switching.key]}
+          on={switching.on}
+          run={(proof) => switchAgentsTo(switching.key, switching.on, proof)}
+          onClose={() => setSwitching(null)}
+        />
+      ) : null}
       {confirmation ? (
         <SettingsModal
           label="Before this is saved"

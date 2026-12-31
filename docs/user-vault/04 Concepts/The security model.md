@@ -4,7 +4,7 @@ tags: [type/explanation, topic/security]
 
 # The security model
 
-People sign in with a name, a password and a code from their phone, agents use the MCP password, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent only the MCP password, keep agent writes off until you need them, and never put Hatchdoor directly on the internet.
+People sign in with a name, a password and a code from their phone, each agent uses a key that its person made for it, and each Git-backed Vault may hold a token Hatchdoor uses to reach its remote. Give an agent a key of its own, let it change notes only when you need that, and never put Hatchdoor directly on the internet.
 
 The rest of this page is the detail. Hatchdoor has three separate kinds of secret. Each protects a different boundary, and none stands in for another.
 
@@ -13,8 +13,8 @@ The rest of this page is the detail. Hatchdoor has three separate kinds of secre
 | Secret | Protects | Where it is set |
 | --- | --- | --- |
 | **Your password**, with the code from your phone | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install, with an invite link or with a reset link |
-| **MCP bearer token** | Agent access via `/mcp`, further split into read and write | `HATCHDOOR_MCP_BEARER_TOKEN`, or **Settings** |
-| **Git HTTPS credentials** | Hatchdoor's own outbound connection to a Git remote | Per-Vault, entered in Settings or via `create_vault`/`edit_vault` |
+| **Agent keys**, one for each agent | What an agent reaches over `/mcp`, for one person | Made by that person under **Your sign-in and agent keys**, or by an admin for them |
+| **Git HTTPS credentials** | Hatchdoor's own outbound connection to a Git remote | Per-Vault, entered in Settings |
 
 The first two decide who can reach Hatchdoor and what they can do. The third lets Hatchdoor prove who it is to a Git server. A leaked Git token lets someone push to your repository as Hatchdoor, and gives them no way into Hatchdoor.
 
@@ -54,8 +54,7 @@ Hatchdoor moves or deletes a Vault's folder in two cases only, and both take an 
 
 Home folders keep people apart in Hatchdoor and not on the disk. Every file belongs to the user Hatchdoor runs as, so whoever can open those folders on the server reads all of them.
 
-> [!warning] The MCP password opens every Vault
-> Sharing decides what people see. Agents use one shared password in this version, and it still reads every Vault, and changes every Vault while agent writes are on.
+An agent is held to the same rules, through the person it works for: [[#Agent keys]].
 
 ### Getting back in
 
@@ -79,33 +78,33 @@ A password has at least 8 characters, and would need 15 for a person who has no 
 
 After a correct name, password and code the browser gets a cookie holding a long random code. The cookie is `HttpOnly`, so no script on a page can read it, and `SameSite=Lax`, so a browser does not send it along with a change another website asks for. The code is never part of an address, so it cannot leak through browser history, a shared link or a proxy's log.
 
-A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in**, when you sign that device out [[#Your own page|from another one]], and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back. Somebody else who signs in there does not get it: [[How to edit notes with the live editor]] says how that works.
+A sign-in ends when you choose **Sign out** in **Settings** → **Your sign-in and agent keys**, when you sign that device out [[#Your own page|from another one]], and after 30 days at the latest. Without **Keep me signed in on this device** it also ends when the browser closes, and after a day without use. A page left open that nobody touches does not count as use. It survives a restart of the server. When it ends while you are writing, the page hides the note and asks you to sign in again. What you typed stays in that browser until you are back. Somebody else who signs in there does not get it: [[How to edit notes with the live editor]] says how that works.
 
 A wrong name, a wrong password and the name of somebody who was removed all get the same answer, and it takes about as long to give, so the sign-in page does not tell a stranger which names exist.
 
 ### Your own page
 
-**Settings** → **Your sign-in** shows how you sign in and every device you are signed in on: what it is, its address, when it signed in and when it was last used. You can sign out any one of them, or everything except the device in front of you. A device that is signed out loses your notes at its next request. [[Browse and review through the Web UI#Manage your own sign-in]] walks through it.
+**Settings** → **Your sign-in and agent keys** shows how you sign in, the [[#Agent keys|keys of your agents]] and every device you are signed in on: what it is, its address, when it signed in and when it was last used. You can sign out any one of them, or everything except the device in front of you. A device that is signed out loses your notes at its next request. [[Browse and review through the Web UI#Manage your own sign-in]] walks through it.
 
 "At home" means that the request came from a private address, such as `192.168.1.20`. Behind a reverse proxy at home, every request arrives from the proxy, so the page says "through a proxy" and shows the proxy's address.
 
-**A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in. **Sign out** on the device in front of you asks for nothing.
+**A change that somebody else could misuse asks for proof first.** Signing out another device, changing your password and moving your codes to a new phone ask for the code from your phone, in the same form. So do making an agent key and letting one do more. After that, this device can make such changes for 15 minutes without another code. Once those minutes are over, a browser you left open gives somebody your notes, and they still need your phone to change how you sign in or to let an agent in. **Sign out** on the device in front of you asks for nothing, and neither does cancelling a key: stopping something is never held up.
 
 **A change of password or phone signs your other devices out**, unless you untick that in the form. You cannot remove your password: it is your only way in.
 
-**You hear about it afterwards.** When your password or your codes changed on another device, somebody used a reset link for you, an admin removed your code, or a device signed in as you for the first time, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else and then changing your password. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, any device answers for all.
+**You hear about it afterwards.** When your password or your codes changed on another device, somebody used a reset link for you, an admin removed your code, a device signed in as you for the first time, or an agent key of yours was made, changed or cancelled on another device or by an admin, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else, changing your password and looking at your agent keys, because signing out stops no agent. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, any device answers for all.
 
 To know a device again, Hatchdoor gives each browser a second cookie at its first sign-in. That cookie signs nobody in, no script can read it, and it stays for 400 days, also after signing out. A browser that clears its cookies counts as a new device.
 
 ### What is on disk
 
-The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from. An invite link and a reset link leave a fingerprint in `people.json` too, and one the command on the server printed leaves it in `reset-links.json`, so nobody can read a working link back from the disk.
+The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from. An invite link and a reset link leave a fingerprint in `people.json` too, and one the command on the server printed leaves it in `reset-links.json`, so nobody can read a working link back from the disk. `agent-keys.json` does the same with each agent key.
 
 Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
 `vault-access.json` says who owns each Vault and which people and groups it is shared with, with no names in it, and which folders Hatchdoor cloned a repository into. `vaults-on-the-move.json` says where from and where to a Vault's folder is moving, and goes away once the old folder is gone. `removed-vaults.json` keeps what it takes to bring a removed Vault back, its Git token included, so only the user Hatchdoor runs as can open it, like `vaults.json`. The groups and who is in them are in `people.json`.
 
-If `people.json`, `sign-ins.json` or `vault-access.json` is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
+If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
 
 `activity.jsonl` in the same folder is the **activity record**. It gets one line for each of these, with the time, the person, the address and the browser:
 
@@ -121,6 +120,7 @@ If `people.json`, `sign-ins.json` or `vault-access.json` is damaged or missing, 
 - somebody adds a Vault or removes one, and an admin brings one back, deletes its files, takes it off the list or gives one to somebody else;
 - a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when the Vault is removed or given away or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
 - somebody leaves a Vault;
+- somebody makes, changes or cancels an agent key, or an admin does it for them, with whose key it is, its name, and what it could do before and after. Removing a person cancels their keys, and each gets such a line;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
 
 **Sign out** on the device you are using is not in it. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
@@ -141,64 +141,69 @@ That check does not stop a website from showing Hatchdoor inside an invisible fr
 
 Hatchdoor marks each `401` it sends for want of a sign-in with `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor, such as Cloudflare Access, may refuse a request before Hatchdoor sees it. The browser opens Hatchdoor's sign-in page only for a marked refusal, and otherwise sends you to sign in with the proxy. The two sign-ins stay separate locks: passing one does not open the other.
 
-## MCP bearer token
+## Agent keys
 
-MCP has its own secret, checked independently of anyone's sign-in:
+An agent gets in with an **agent key**, which one person made for it and which works for that person alone. Hatchdoor shows the key once and keeps only a fingerprint of it, so nobody can read it again, not even an admin or somebody who copies the state folder. Every key starts with `hdk-`, so that a tool that looks for leaked secrets can recognise one.
 
-- **MCP requires a token even to enable it at all.** With `HATCHDOOR_MCP_ENABLED` on and no `HATCHDOOR_MCP_BEARER_TOKEN`, Hatchdoor refuses to start.
-- **Read access needs the token too.** Read-only MCP still opens every Vault, through `search_notes`, `get_note`, `get_tree` and the rest, and it does not pass through the sign-in check. So the MCP token is required with write mode on or off.
+**A key never does more than its person.** It has a level, **Read** or **Read and write**, and it reaches every Vault its person can reach or only the ones they picked. On each Vault the lower of the two counts, the key's level or the person's. Hatchdoor works that out again at every call, so a Vault that is no longer shared, a person who left a group and a person who was removed all count at the next one. A Vault the key does not reach is answered exactly like one that does not exist, in every tool.
 
-Two switches apply on top of the token, each on its own:
+**A key stops** when somebody cancels it, when its end date passes and when its person is removed. Its person or an admin can cancel it, without any code. A cancelled key cannot come back.
 
-- **`HATCHDOOR_MCP_ENABLED`**: off by default. While it is off, `/mcp` returns `404`, as if the endpoint did not exist.
-- **`HATCHDOOR_MCP_WRITE_ENABLED`**: off by default, even when MCP is on. It separates an agent that can only read from one that can also create, edit, move or delete notes. [[MCP tools reference]] lists the tools each switch allows.
+**A key opens little outside your notes.** It never opens Settings or anybody's own page, and it cannot make or change keys. Adding, sharing, changing or removing a Vault is out of reach for every key in this version, and so is choosing the search model.
 
-Even with writes on, an agent can add or move a Vault only to a folder inside the Vault mount (`VAULT_PATH`). A note can hold text written to steer an agent, and without this limit such a note could get a folder like `/etc` or somebody's home directory registered as a Vault and then read and changed through the note tools. A Vault it starts by name or from a Git address goes into the first admin's home folder, and it cannot choose another place. A folder outside the mount can still be added from **Settings** in the web app, and an agent can then work in it like any other Vault.
+Two switches in **Agent access (MCP)** count for every key at once. Changing either asks an admin for the code from their phone:
 
-MCP also checks the request's `Origin` header against an allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`) as a defense against DNS-rebinding attacks, and validates the `MCP-Protocol-Version` header. Neither is a secret. Both run before the token check on every request.
+- **Let assistants connect (MCP)** (`HATCHDOOR_MCP_ENABLED`): off on a fresh install. While it is off no key works, and `/mcp` returns `404`, as if the endpoint did not exist.
+- **Let assistants change notes** (`HATCHDOOR_MCP_WRITE_ENABLED`): on on a fresh install, where each key's own level decides. Off, every key only reads, whatever its level. [[MCP tools reference]] lists the tools each level allows.
 
-### Where the MCP token works outside `/mcp`
+The two leave the keys as they are, so turning one on again gives everyone back what they had.
 
-Two HTTP routes accept the MCP bearer token as well as a sign-in, so an agent that holds only the MCP token can upload and download attachments. Both read the current settings on every request, so turning MCP off shuts them at once, with no restart:
+The shared MCP password of 2.x (`HATCHDOOR_MCP_BEARER_TOKEN`) opens nothing any more, and a value that is still set does nothing.
 
-| Route | Accepts the MCP token | Why that gate |
+MCP also checks the request's `Origin` header against an allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`) as a defense against DNS-rebinding attacks, and validates the `MCP-Protocol-Version` header. Neither is a secret. Both run before Hatchdoor looks at the key, on every request.
+
+### Where a key works outside `/mcp`
+
+Two HTTP routes accept an agent key as well as a sign-in, so an agent that holds its key can upload and download attachments. Every other route refuses it. Both read the current settings on every request, so turning MCP off shuts them at once, with no restart:
+
+| Route | Accepts an agent key | Why that gate |
 | --- | --- | --- |
-| `POST /api/v1/vaults/{vault_id}/attachments` (upload) | while MCP **and** MCP writes are enabled | It writes. Turning write mode off has to close it, or the setting would mean nothing here. |
-| `GET /api/v1/vaults/{vault_id}/assets/{*path}` (download) | while MCP is enabled | It reads, so write mode does not matter. The MCP token gets less here than a sign-in does, as described below. |
+| `POST /api/v1/vaults/{vault_id}/attachments` (upload) | with read and write on that Vault, while MCP **and** MCP writes are enabled | It writes. Turning write mode off has to close it, or the setting would mean nothing here. |
+| `GET /api/v1/vaults/{vault_id}/assets/{*path}` (download) | with read on that Vault, while MCP is enabled | It reads, so write mode does not matter. A key gets less here than a sign-in does, as described below. |
 
-The MCP token travels only in the `Authorization` header on both, never in the address.
+The key travels only in the `Authorization` header on both, never in the address.
 
-On the download route the MCP token is held to the **same limits it has over `/mcp`**, so the URL is no way around them:
+On the download route a key is held to the **same limits it has over `/mcp`**, so the URL is no way around them:
 
 - **Size.** It can read up to `HATCHDOOR_MCP_MAX_BASE64_BYTES` (5 MiB by default), the setting `get_attachment`'s base64 encoding is held to, and not the route's own, much larger limit. Base64 also stops at about 5.95 MiB, what one MCP reply can carry, so above that the URL is the only way to fetch a file, and still no further than the setting. An attachment over that returns `413`. Lower the setting and both paths follow.
-- **Rate.** The request spends the same per-token quota and concurrency budget an MCP tool call spends, drawn from the same counter, and gets `429` with `Retry-After` when it runs out. Fetching through the URL does not give a second allowance.
+- **Rate.** The request spends the key's own quota and the same concurrency budget an MCP tool call spends, drawn from the same counter, and gets `429` with `Retry-After` when it runs out. Fetching through the URL does not give a second allowance.
 
 A signed-in request is held to neither limit. It comes from the browser, which already has the whole Vault.
 
 ### Transfer links
 
-Those two routes help a client that holds the MCP token. An agent running inside an MCP client usually does not: the client keeps the token and the server's address in its own configuration and never shows them to the model. Giving the agent the token is the wrong fix: the token opens every Vault for writing, and it would end up in shell commands and transcripts.
+Those two routes help a client that holds its key. An agent running inside an MCP client usually does not: the client keeps the key and the server's address in its own configuration and never shows them to the model. Giving the agent the key is the wrong fix: the key opens every Vault it reaches, and it would end up in shell commands and transcripts.
 
-So an authenticated MCP call can mint a **transfer link** instead. `get_attachment` returns one for downloading a file, and `create_upload_link` returns one for uploading a file to one named path. A link is a full address that carries its own credential, and it allows far less than the token that made it:
+So an authenticated MCP call can mint a **transfer link** instead. `get_attachment` returns one for downloading a file, and `create_upload_link` returns one for uploading a file to one named path. A link is a full address that carries its own credential, and it allows far less than the key behind it:
 
 - **One file, one direction.** A download link reads one attachment in one Vault. An upload link writes one file to one path, whether or not it may replace an existing file fixed when it was minted, once. A link that replaces a note also carries the note's content hash, signed in when it was minted, and writes only if the note still has it, so a link can never overwrite an edit made since the agent last read the note.
 - **Five minutes.** Every link expires five minutes after it is made. The time is checked when a transfer starts, so a slow upload that started in time finishes.
-- **Revocable without a list.** Links are signed with a random key that lives only in memory and changes whenever the MCP password changes. So a restart or a password change ends every link already handed out. Each request also re-reads the live settings: MCP off refuses every link, and **Let assistants change notes** off refuses every upload link.
-- **No bigger allowance.** A download through a link spends the same rate quota and is held to the same `HATCHDOOR_MCP_MAX_BASE64_BYTES` ceiling as the MCP token on the download route above. An upload keeps `HATCHDOOR_MAX_ATTACHMENT_BYTES`. A link reaches only what `get_attachment` itself would return.
+- **It stops with its key.** A link names the agent key that asked for it, and Hatchdoor checks what that key can do when the link is used. A key that was cancelled or has ended takes its links with it, and one that lost the Vault can no longer use them there. An upload counts as that person's and that key's. Links are signed with a random code that lives only in memory, so a restart ends every link already handed out. Each request also re-reads the live settings: MCP off refuses every link, and **Let assistants change notes** off refuses every upload link.
+- **No bigger allowance.** A download through a link spends the quota of the key behind it and is held to the same `HATCHDOOR_MCP_MAX_BASE64_BYTES` ceiling as a key on the download route above. An upload keeps `HATCHDOOR_MAX_ATTACHMENT_BYTES`. A link reaches only what `get_attachment` itself would return.
 - **Kept out of logs.** The link's signature is redacted from the server's request log.
 
-A leaked link exposes one file, or one upload slot, for at most five minutes. A leaked MCP token exposes every Vault until you change it.
+A leaked link exposes one file, or one upload slot, for at most five minutes. A leaked agent key exposes the Vaults it reaches until somebody cancels it.
 
 Links are built on **Public address** (`HATCHDOOR_PUBLIC_URL`) when it is set. Otherwise they use the address the agent reached the server on: the scheme and host a proxy reports in `Forwarded`, else in `X-Forwarded-Proto` and `X-Forwarded-Host`, else `http` and the request's own `Host`. Hatchdoor trusts these headers from any sender, because the link goes back only to the caller who sent them, and reads them for nothing else. A value that is not `http`/`https` or not a plain host is ignored. Set the public address when your proxy sends none of these headers or serves Hatchdoor under a path.
 
 > [!note]
-> Your password and the MCP token have nothing to do with each other, on purpose. A leaked MCP token gives no access to Settings or the Web UI, and changing one never forces you to change the other. Give an agent the MCP token and never your own password. An agent has no need for Settings.
+> Your password and your agents' keys have nothing to do with each other, on purpose. A leaked key gives no access to Settings or the Web UI, and changing your password stops no agent. Give an agent a key and never your own password. An agent has no need for Settings.
 
 ## Git HTTPS credentials
 
 Each Vault's remote can have an HTTPS token that Hatchdoor signs in with when it fetches or pushes. The token is write-only: once saved, no read returns it, and Hatchdoor's own debug output hides it. An edit to a Vault says `keep`, `remove` or `replace` for the credential, so a stored token never has to be sent back to you and resent to survive the edit. [[HTTP API reference]] has the request shape.
 
-This token signs Hatchdoor in to the remote. It signs nobody in to Hatchdoor, and plays no part in the sign-in and MCP token checks above. Whoever holds it can do what the remote allows that token, and nothing in Hatchdoor.
+This token signs Hatchdoor in to the remote. It signs nobody in to Hatchdoor, and plays no part in the sign-in and agent key checks above. Whoever holds it can do what the remote allows that token, and nothing in Hatchdoor.
 
 ## What's open without signing in
 
@@ -235,7 +240,7 @@ A public, read-only demo (`HATCHDOOR_DEMO_MODE=true`) changes these rules, and n
 
 Outside demo mode none of this applies, and the Umami settings are ignored, so a regular install never makes a visitor's browser contact an outside service. The page is sent before any token is checked, so it stays the same file for every address and names no note.
 
-Demo mode and MCP cannot run together: Hatchdoor refuses to start with both `HATCHDOOR_DEMO_MODE=true` and `HATCHDOOR_MCP_ENABLED=true`. A demo has no operator to hold an MCP token.
+Demo mode and MCP cannot run together: Hatchdoor refuses to start with both `HATCHDOOR_DEMO_MODE=true` and `HATCHDOOR_MCP_ENABLED=true`. A demo has nobody to make an agent key.
 
 ---
 

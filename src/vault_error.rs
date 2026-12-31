@@ -53,7 +53,9 @@ impl VaultOperationError {
     pub(crate) fn denied(vault_id: VaultId, denied: Denied) -> Self {
         let code = match denied {
             Denied::Unreachable => "vault_not_found",
-            Denied::NotAtThisLevel { .. } => "vault_access_too_low",
+            Denied::NotAtThisLevel { .. } | Denied::KeyNotAtThisLevel { .. } => {
+                "vault_access_too_low"
+            }
         };
         Self::new(code, denied.to_string(), Some(vault_id), false)
     }

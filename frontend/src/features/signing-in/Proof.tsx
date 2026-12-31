@@ -31,6 +31,7 @@ export function ProofField({ proof }: { proof: Proof }) {
 export function ProvedDialog({
   title,
   action,
+  leave = "Cancel",
   isDanger = true,
   page,
   isProofAsked = true,
@@ -44,6 +45,8 @@ export function ProvedDialog({
   title: string;
   /** What the button says. */
   action: string;
+  /** What the button that changes nothing says. */
+  leave?: string;
   /** Whether it takes something away. */
   isDanger?: boolean;
   page: OwnPage | null;
@@ -110,7 +113,7 @@ export function ProvedDialog({
             onClick={onCancel}
             disabled={busy}
           >
-            Cancel
+            {leave}
           </button>
           <button
             type="submit"

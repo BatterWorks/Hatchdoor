@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { useNamesOf, type NoticedKey } from "../agent-keys";
 import { CONTEXTUAL_HELP } from "../help";
 import { SettingsModal } from "../settings";
 import { ManualLink } from "./AccessBox";
@@ -15,10 +16,15 @@ import {
   type Notice,
   type OwnPage,
 } from "./ownPage";
-import { CHANGE_PASSWORD } from "./YourSignIn";
+import { CHANGE_PASSWORD, isAStep, OWN_KEYS } from "./ownParts";
 
 /** The way out of "That wasn't me", while it is being walked. */
-type Steps = { notices: Notice[]; passwordWas: string | null };
+type Steps = {
+  notices: Notice[];
+  passwordWas: string | null;
+  /** Whether they went to look at their agent keys. */
+  keysSeen: boolean;
+};
 
 /** Whether some other dialog waits for an answer. Two at once would fight
  * over the keyboard. */
@@ -99,12 +105,16 @@ export function SinceLastVisit({ children }: { children: ReactNode }) {
     return null;
   }
   if (page && steps) {
-    // The second step is a page of its own, and this comes back after it.
-    return location.pathname + location.search === CHANGE_PASSWORD ? null : (
+    // Two of the steps are pages of their own, and this comes back after each.
+    return isAStep(location.pathname + location.search) ? null : (
       <ShutThemOut
         page={page}
         steps={steps}
         onChangePassword={() => void navigate(CHANGE_PASSWORD)}
+        onShowKeys={() => {
+          setSteps({ ...steps, keysSeen: true });
+          void navigate(OWN_KEYS);
+        }}
         onDone={() => setSteps(null)}
       />
     );
@@ -114,10 +124,12 @@ export function SinceLastVisit({ children }: { children: ReactNode }) {
     return (
       <News
         notices={notices}
+        onShowKeys={() => void navigate(OWN_KEYS)}
         onNotMe={() => {
           setSteps({
             notices,
             passwordWas: page.password?.changed_at ?? null,
+            keysSeen: false,
           });
           void navigate("/settings?page=you");
         }}
@@ -152,11 +164,16 @@ function useSettle(notices: Notice[], mine: boolean, onSettled?: () => void) {
 function News({
   notices,
   onNotMe,
+  onShowKeys,
 }: {
   notices: Notice[];
   onNotMe: () => void;
+  onShowKeys: () => void;
 }) {
   const { settle, busy, error } = useSettle(notices, true);
+  // What an admin did to their keys was not them, and asks for no steps.
+  const isByAdmin = notices.every(({ key, by }) => key && by);
+  const showKeys = useSettle(notices, true, onShowKeys);
   // Never a button: this can open while somebody is typing.
   const heading = useRef<HTMLHeadingElement>(null);
   return (
@@ -174,23 +191,35 @@ function News({
         </p>
       ))}
       {error}
+      {showKeys.error}
       <div className="settings-modal-actions">
         <button
           type="button"
           className="settings-btn"
           onClick={settle}
-          disabled={busy}
+          disabled={busy || showKeys.busy}
         >
-          That was me
+          {isByAdmin ? "Fine" : "That was me"}
         </button>
-        <button
-          type="button"
-          className="settings-btn settings-btn-danger"
-          onClick={onNotMe}
-          disabled={busy}
-        >
-          That wasn't me
-        </button>
+        {isByAdmin ? (
+          <button
+            type="button"
+            className="settings-btn"
+            onClick={showKeys.settle}
+            disabled={busy || showKeys.busy}
+          >
+            See my keys
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="settings-btn settings-btn-danger"
+            onClick={onNotMe}
+            disabled={busy}
+          >
+            That wasn't me
+          </button>
+        )}
       </div>
     </SettingsModal>
   );
@@ -204,6 +233,60 @@ const WHAT_HAPPENED = {
   authenticator_added: "An authenticator app was added for your codes",
   authenticator_replaced: "Your codes were moved to another phone",
 };
+
+const DONE_TO_KEY = {
+  key_made: "made",
+  key_changed: "changed",
+  key_cancelled: "cancelled",
+};
+
+/** "It can read Garden plans." */
+function WhatItCan({ agentKey: { level, vaults } }: { agentKey: NoticedKey }) {
+  const names = useNamesOf()(vaults);
+  if (vaults !== "every" && !names) {
+    return null;
+  }
+  const can = level === "read" ? "read" : "read and write in";
+  return ` It can ${can} ${names ?? "every Vault you can reach"}.`;
+}
+
+/** What happened to one of the reader's agent keys. `there`: where and when,
+ * for one that they did themselves. */
+function KeyNews({
+  agentKey,
+  what,
+  by,
+  day,
+  there,
+}: {
+  agentKey: NoticedKey;
+  what: keyof typeof DONE_TO_KEY;
+  by: string | null;
+  day: string;
+  there: ReactNode;
+}) {
+  const name = <b>{agentKey.name}</b>;
+  const done = DONE_TO_KEY[what];
+  const can =
+    what === "key_cancelled" ? null : <WhatItCan agentKey={agentKey} />;
+  if (by) {
+    return what === "key_made" ? (
+      <>
+        <b>{by}</b> made an agent key for you on {day}: {name}.{can}
+      </>
+    ) : (
+      <>
+        <b>{by}</b> {done} your agent key {name} on {day}.{can}
+      </>
+    );
+  }
+  return (
+    <>
+      {what === "key_made" ? "An agent key called" : "Your agent key"} {name}{" "}
+      was {done} {there}.{can}
+    </>
+  );
+}
 
 function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
   const device = <b>{notice.device ?? "an unknown device"}</b>;
@@ -225,6 +308,33 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
       </>
     );
   }
+  const isThere =
+    before?.device_id === notice.device_id && onDay(before.at) === day;
+  const at = address ? ` (${address})` : "";
+  if (
+    notice.what === "key_made" ||
+    notice.what === "key_changed" ||
+    notice.what === "key_cancelled"
+  ) {
+    return notice.key ? (
+      <KeyNews
+        agentKey={notice.key}
+        what={notice.what}
+        by={notice.by}
+        day={day}
+        there={
+          isThere ? (
+            "there"
+          ) : (
+            <>
+              on {day}, on {device}
+              {at}
+            </>
+          )
+        }
+      />
+    ) : null;
+  }
   if (notice.what === "authenticator_removed") {
     // Done by somebody else, so it was on no device of theirs.
     return (
@@ -237,12 +347,12 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
   const what = `${WHAT_HAPPENED[notice.what]}${
     notice.what === "password_reset" && notice.by ? ` from ${notice.by}` : ""
   }`;
-  return before?.device_id === notice.device_id && onDay(before.at) === day ? (
+  return isThere ? (
     <>{what} there the same day.</>
   ) : (
     <>
       {what} on {day}, on {device}
-      {address ? ` (${address})` : ""}.
+      {at}.
     </>
   );
 }
@@ -275,11 +385,13 @@ function ShutThemOut({
   page,
   steps,
   onChangePassword,
+  onShowKeys,
   onDone,
 }: {
   page: OwnPage;
   steps: Steps;
   onChangePassword: () => void;
+  onShowKeys: () => void;
   onDone: () => void;
 }) {
   const { settle, busy, error } = useSettle(steps.notices, false, onDone);
@@ -344,6 +456,19 @@ function ShutThemOut({
               onClick={onChangePassword}
             >
               Change password
+            </button>
+          )}
+        </li>
+        <li data-done={steps.keysSeen || page.agent_keys.length === 0}>
+          <b>Look at your agent keys</b>
+          <span className="settings-row-help">
+            {page.agent_keys.length === 0
+              ? "Done. You have none."
+              : "Cancel each one you didn't make. Signing out does not stop them."}
+          </span>
+          {page.agent_keys.length === 0 ? null : (
+            <button type="button" className="settings-btn" onClick={onShowKeys}>
+              Show my keys
             </button>
           )}
         </li>

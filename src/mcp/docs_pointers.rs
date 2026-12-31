@@ -87,8 +87,8 @@ const POINTERS: &[(&str, ErrorDocs)] = &[
     (
         "vault_path_outside_mount",
         ErrorDocs {
-            page: "guides/how-to-work-in-a-vault-as-an-agent",
-            heading: Some("adding-or-moving-a-vault"),
+            page: "reference/mcp-tools-reference",
+            heading: Some("vault-collection-discovery-and-management"),
         },
     ),
     ("vault_unavailable", BAD_STATE),

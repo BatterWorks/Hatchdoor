@@ -32,11 +32,12 @@ pub struct AppState {
     /// The one SQLite database every Vault's snapshot is read from and
     /// written to. Opened at startup, before any Vault runtime is activated.
     pub startup_sqlite: Arc<SqliteCache>,
-    /// Fires when the advertised MCP tool catalogue actually changes, which
-    /// today means `HATCHDOOR_MCP_WRITE_ENABLED` was toggled: the write tools
-    /// appear or disappear from `tools/list`. A subscribed streaming MCP
-    /// session turns each signal into a `notifications/tools/list_changed`,
-    /// backing the advertised `tools.listChanged` capability.
+    /// Fires when the MCP tool catalogue can be another one for some agent:
+    /// one of the two agent switches was flipped, a key was changed or
+    /// cancelled, or its person was removed. A subscribed streaming MCP
+    /// session then ends if its key did, and sends a
+    /// `notifications/tools/list_changed` if its own list changed, backing
+    /// the advertised `tools.listChanged` capability.
     ///
     /// A layer-marker change deliberately does *not* fire this: no tool schema
     /// is derived from the marker set, so re-listing would report no

@@ -8,15 +8,6 @@ use crate::vault_registry::{
     NewVaultDefinition, VaultCommitIdentity, VaultRegistryStore, VaultSource,
 };
 
-/// The shared MCP token of an instance started [`WITH_AGENTS`].
-const AGENT: &str = "the-shared-token";
-const WITH_AGENTS: [(&str, &str); 3] = [
-    ("HATCHDOOR_MCP_ENABLED", "true"),
-    ("HATCHDOOR_MCP_WRITE_ENABLED", "true"),
-    ("HATCHDOOR_MCP_BEARER_TOKEN", AGENT),
-];
-use crate::server::test_instance::mcp_tool_call;
-
 /// A data folder whose registry lists a Vault for each of `names`, holding one
 /// note, "Home".
 pub(super) fn with_vaults(names: &[&str]) -> (TempDir, Vec<String>) {
@@ -63,7 +54,10 @@ pub(super) async fn set_up(data: &TempDir) -> (TestInstance, Browser) {
     set_up_with(data, &[]).await
 }
 
-async fn set_up_with(data: &TempDir, settings: &[(&str, &str)]) -> (TestInstance, Browser) {
+pub(super) async fn set_up_with(
+    data: &TempDir,
+    settings: &[(&str, &str)],
+) -> (TestInstance, Browser) {
     let instance = TestInstance::start_indexed(data.path(), settings, &stopped_clock())
         .await
         .expect("start");
@@ -678,7 +672,6 @@ async fn who_is_no_admin_gets_no_setting_of_the_instance() {
     for (method, uri) in [
         ("GET", "/api/settings"),
         ("PATCH", "/api/settings"),
-        ("POST", "/api/settings/mcp-token/generate"),
         ("POST", "/api/model/accept-gemma"),
         ("POST", "/api/model/decline-gemma"),
         ("POST", "/api/model/retry"),
@@ -818,28 +811,6 @@ async fn whoever_connects_a_folder_owns_the_vault_and_disconnecting_ends_its_gra
     here.instance.stop().await;
 }
 
-#[tokio::test]
-async fn a_vault_an_agent_connects_is_the_first_admins() {
-    let (data, _) = with_vaults(&["Family"]);
-    let (instance, mut admin) = set_up_with(&data, &WITH_AGENTS).await;
-    let folder = data.path().join("vault/bikes");
-    std::fs::create_dir_all(&folder).expect("folder");
-    let connecting = json!({
-        "expected_registry_revision": 1,
-        "name": "Bikes",
-        "source": { "type": "local", "path": folder },
-    });
-    mcp_tool_call(&instance.app, AGENT, "create_vault", connecting).await;
-
-    let listed = listing(&mut admin).await;
-    let bikes = names(&listed["vaults"])
-        .iter()
-        .position(|name| *name == "Bikes")
-        .expect("listed");
-    assert_eq!(listed["vaults"][bikes]["access"]["level"], "owner");
-    instance.stop().await;
-}
-
 /// People could sign in before a Vault had an owner, on a nightly of 3.0.
 #[tokio::test]
 async fn an_instance_with_people_and_no_owners_yet_gives_the_first_admin_every_vault() {
@@ -866,22 +837,5 @@ async fn an_instance_with_people_and_no_owners_yet_gives_the_first_admin_every_v
     for vault in listed["vaults"].as_array().expect("vaults") {
         assert_eq!(vault["access"]["level"], "owner", "{vault}");
     }
-    instance.stop().await;
-}
-
-/// The shared token names no person, so agents go on as they did.
-#[tokio::test]
-async fn damaged_people_files_change_nothing_for_an_agent() {
-    let (data, ids) = with_vaults(&["Family"]);
-    let (instance, _) = set_up_with(&data, &WITH_AGENTS).await;
-    instance.stop().await;
-    std::fs::write(state_file(&data, "vault-access.json"), b"{").expect("damage");
-
-    let instance = TestInstance::start_indexed(data.path(), &WITH_AGENTS, &stopped_clock())
-        .await
-        .expect("start");
-    let note = json!({ "vault_id": ids[0], "slug": "home" });
-    let read = mcp_tool_call(&instance.app, AGENT, "get_note", note).await;
-    assert!(read.to_string().contains("porridge of Family"), "{read}");
     instance.stop().await;
 }

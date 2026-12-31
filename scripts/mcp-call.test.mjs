@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
 import {
+  FAKE_KEY,
   FAKE_TOKEN,
   bodyOf,
+  fakePeople,
   freePort,
   runNode,
   serve,
+  writeSetupLink,
 } from "./dev-test-support.mjs";
 import {
   argumentsFrom,
@@ -22,10 +27,16 @@ const SCRIPT = path.join(import.meta.dirname, "mcp-call.mjs");
 
 // A stand-in for the dev server's `/mcp`: the handshake the real one insists
 // on, answers on an event stream that opens with an empty `data:` line, and
-// tools that hand the caller's bearer token back, as a careless server might.
+// tools that hand the caller's agent key back, as a careless server might.
 async function fakeMcp() {
   const seen = { initialized: 0, sessions: new Set(), origins: new Set() };
+  const devDir = fs.mkdtempSync(path.join(tmpdir(), "mcp-call-test-"));
+  writeSetupLink(devDir);
+  const people = fakePeople();
   const server = await serve(async (request, response) => {
+    if (await people.answer(request, response)) {
+      return;
+    }
     const bearer = request.headers.authorization ?? "";
     seen.origins.add(request.headers.origin);
     if (request.method === "DELETE") {
@@ -96,10 +107,14 @@ async function fakeMcp() {
       });
     }
   });
-  return { ...server, seen };
+  const call = (args, options) =>
+    runNode([SCRIPT, "--port", String(server.port), "--dev-dir", devDir, ...args], options);
+  const close = async () => {
+    await server.close();
+    fs.rmSync(devDir, { recursive: true, force: true });
+  };
+  return { port: server.port, close, call, people, seen };
 }
-
-const env = { HATCHDOOR_MCP_BEARER_TOKEN: FAKE_TOKEN };
 
 test("an event stream gives up its answer past the empty data line", () => {
   assert.deepEqual(
@@ -143,10 +158,7 @@ test("arguments are a JSON object, and a batch is one call a line", () => {
 test("one call prints the tool's result and does the handshake itself", async () => {
   const server = await fakeMcp();
   try {
-    const run = await runNode(
-      [SCRIPT, "--port", String(server.port), "echo", '{"scope":"all"}'],
-      { env },
-    );
+    const run = await server.call(["echo", '{"scope":"all"}']);
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(run.stdout), {
       data: { scope: "all" },
@@ -155,10 +167,7 @@ test("one call prints the tool's result and does the handshake itself", async ()
     assert.equal(server.seen.initialized, 1);
     assert.deepEqual([...server.seen.origins], ["http://127.0.0.1"]);
 
-    const text = await runNode(
-      [SCRIPT, "--port", String(server.port), "text_only"],
-      { env },
-    );
+    const text = await server.call(["text_only"]);
     assert.deepEqual(JSON.parse(text.stdout), { data: [1] });
   } finally {
     await server.close();
@@ -168,8 +177,7 @@ test("one call prints the tool's result and does the handshake itself", async ()
 test("several calls share one session, from standard input or a script", async () => {
   const server = await fakeMcp();
   try {
-    const run = await runNode([SCRIPT, "--port", String(server.port), "-"], {
-      env,
+    const run = await server.call(["-"], {
       input: 'echo {"n":1}\necho {"n":2}\n',
     });
     assert.equal(run.status, 0, run.stderr);
@@ -180,7 +188,7 @@ test("several calls share one session, from standard input or a script", async (
     ]);
     assert.equal(server.seen.initialized, 1);
 
-    const session = await openSession({ port: server.port, token: FAKE_TOKEN });
+    const session = await openSession({ port: server.port, key: FAKE_KEY });
     const first = await session.call("echo", { n: 3 });
     const second = await session.call("echo", { n: first.data.n + 1 });
     await session.close();
@@ -194,25 +202,23 @@ test("several calls share one session, from standard input or a script", async (
 test("a bad tool, a failing tool and a batch that fails exit non-zero with the server's words", async () => {
   const server = await fakeMcp();
   try {
-    const port = String(server.port);
-    const unknown = await runNode([SCRIPT, "--port", port, "nope"], { env });
+    const unknown = await server.call(["nope"]);
     assert.equal(unknown.status, 1);
     assert.match(unknown.stderr, /Unknown MCP tool: nope/);
     assert.equal(unknown.stdout, "");
 
-    const failing = await runNode([SCRIPT, "--port", port, "fails"], { env });
+    const failing = await server.call(["fails"]);
     assert.equal(failing.status, 1);
     assert.match(failing.stderr, /note_not_found/);
 
-    const batch = await runNode([SCRIPT, "--port", port, "-"], {
-      env,
+    const batch = await server.call(["-"], {
       input: "echo\nfails\necho\n",
     });
     assert.equal(batch.status, 1);
     assert.equal(batch.stdout.trim().split("\n").length, 1);
     assert.match(batch.stderr, /line 2 \(fails\)/);
 
-    const noJson = await runNode([SCRIPT, "--port", port, "echo", "{bad"], { env });
+    const noJson = await server.call(["echo", "{bad"]);
     assert.equal(noJson.status, 1);
     assert.match(noJson.stderr, /not JSON/);
     assert.equal(server.seen.initialized, 3, "bad arguments never reach the server");
@@ -221,22 +227,24 @@ test("a bad tool, a failing tool and a batch that fails exit non-zero with the s
   }
 });
 
-test("mcp-call never prints the bearer token", async () => {
+test("mcp-call uses the test person's agent key and never prints it", async () => {
   const server = await fakeMcp();
   try {
-    const port = String(server.port);
     const runs = [
-      await runNode([SCRIPT, "--port", port, "leaky"], { env }),
-      await runNode([SCRIPT, "--port", port, "fails"], { env }),
-      await runNode([SCRIPT, "--port", port, "nope"], { env }),
-      await runNode([SCRIPT, "--port", port, "-"], { env, input: "leaky\nfails\n" }),
-      await runNode([SCRIPT, "--port", String(await freePort()), "echo"], { env }),
-      await runNode([SCRIPT], { env }),
+      await server.call(["leaky"]),
+      await server.call(["fails"]),
+      await server.call(["nope"]),
+      await server.call(["-"], { input: "leaky\nfails\n" }),
+      await runNode([SCRIPT, "--port", String(await freePort()), "echo"]),
+      await runNode([SCRIPT]),
     ];
-    // The server did get the token, or this would prove nothing.
-    assert.match(runs[0].stdout, /"you_sent": "Bearer \[token\]"/);
-    for (const run of runs) {
-      assert.doesNotMatch(run.stdout + run.stderr, new RegExp(FAKE_TOKEN));
+    // The server did get the key, or this would prove nothing.
+    assert.match(runs[0].stdout, /"you_sent": "Bearer \[secret\]"/);
+    assert.equal(server.people.keys.length, 1);
+    for (const { stdout, stderr } of runs) {
+      for (const secret of [FAKE_KEY, FAKE_TOKEN, server.people.password, server.people.key]) {
+        assert.ok(!(stdout + stderr).includes(secret));
+      }
     }
     assert.match(runs[4].stderr, /did not answer.*just dev-start/);
     assert.match(runs[5].stderr, /usage: just mcp-call/);
@@ -246,7 +254,7 @@ test("mcp-call never prints the bearer token", async () => {
 });
 
 test("the address is this machine's, whatever the arguments say", async () => {
-  const run = await runNode([SCRIPT, "--port", "example.com:443", "echo"], { env });
+  const run = await runNode([SCRIPT, "--port", "example.com:443", "echo"]);
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /is not a port/);
 });
@@ -254,7 +262,7 @@ test("the address is this machine's, whatever the arguments say", async () => {
 test("a session lists the server's tools", async () => {
   const server = await fakeMcp();
   try {
-    const session = await openSession({ port: server.port, token: FAKE_TOKEN });
+    const session = await openSession({ port: server.port, key: FAKE_KEY });
     assert.deepEqual(
       (await session.tools()).map((tool) => tool.name),
       ["echo", "fails"],

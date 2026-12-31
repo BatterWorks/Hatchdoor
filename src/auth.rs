@@ -11,10 +11,9 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use base64::Engine;
 
 use crate::api_types::ErrorResponse;
-use crate::people::{Actor, NewSignIn, PeopleAccess, VaultAccess};
+use crate::people::{Actor, Agent, NewSignIn, PeopleAccess, VaultAccess};
 
 #[cfg(test)]
 thread_local! {
@@ -49,15 +48,6 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
-}
-
-/// Produce a URL-safe, 256-bit bearer token. Callers decide whether a token is
-/// merely a candidate or should be persisted as configuration.
-pub(crate) fn generate_bearer_token() -> Result<String, String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| format!("could not generate a bearer token: {error}"))?;
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// The credential an `Authorization` header carries under the Bearer scheme.
@@ -273,22 +263,38 @@ pub fn redact_query_token(query: &str) -> String {
         .join("&")
 }
 
-/// What the attachment upload route accepts: a sign-in, or the MCP token,
-/// read from a live snapshot per request so an operator can rotate it without
-/// leaving the old one authorized.
+/// What the attachment upload route accepts: a sign-in, or an agent key while
+/// a live snapshot says that agents can connect.
 #[derive(Clone)]
-pub(crate) struct SignInOrLiveMcpToken {
+pub(crate) struct SignInOrAgentKey {
     pub(crate) people: PeopleAccess,
     pub(crate) runtime_config: crate::runtime_config::RuntimeConfig,
 }
 
-/// Middleware for the upload route: a sign-in or the current MCP bearer token.
+/// The agent whose key a request carries, with the settings that admit it.
+/// `None` while MCP is off: no key works then, on any route.
+fn agent_of(
+    people: &PeopleAccess,
+    runtime_config: &crate::runtime_config::RuntimeConfig,
+    headers: &HeaderMap,
+) -> Option<(Agent, crate::mcp::McpConfig)> {
+    // A malformed runtime configuration must never turn a security gate into
+    // an open route.
+    let mcp = crate::mcp::McpConfig::from_snapshot(&runtime_config.snapshot()).ok()?;
+    if !mcp.enabled {
+        return None;
+    }
+    let agent = people.agent_behind(presented_bearer(headers)?)?;
+    Some((agent, mcp))
+}
+
+/// Middleware for the upload route: a sign-in or an agent key.
 ///
-/// The MCP token counts only while MCP and MCP writes are both enabled, so
-/// turning either off revokes its uploads at once. A sign-in does not depend
-/// on either.
-pub(crate) async fn require_sign_in_or_live_mcp_token(
-    State(accepted): State<SignInOrLiveMcpToken>,
+/// The key counts only while MCP and MCP writes are both enabled, so turning
+/// either off revokes its uploads at once. A sign-in does not depend on
+/// either. Whether the key may change this Vault is the core's answer.
+pub(crate) async fn require_sign_in_or_agent_key(
+    State(accepted): State<SignInOrAgentKey>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -296,33 +302,23 @@ pub(crate) async fn require_sign_in_or_live_mcp_token(
         admit(&accepted.people, actor, &mut request);
         return next.run(request).await;
     }
-    let mcp = match crate::mcp::McpConfig::from_snapshot(&accepted.runtime_config.snapshot()) {
-        Ok(config) => config,
-        // A malformed runtime configuration must never turn this security gate
-        // into an unauthenticated attachment route.
-        Err(_) => return unauthorized(),
-    };
-    let matches_mcp = presented_bearer(request.headers()).is_some_and(|presented| {
-        mcp.enabled
-            && mcp
-                .bearer_token
-                .as_deref()
-                .is_some_and(|expected| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
-    });
-
-    if matches_mcp && mcp.write_enabled {
-        let access = accepted.people.vaults_of_the_shared_token();
-        request.extensions_mut().insert(access);
-        next.run(request).await
-    } else if matches_mcp {
-        forbidden()
-    } else {
-        unauthorized()
+    match agent_of(
+        &accepted.people,
+        &accepted.runtime_config,
+        request.headers(),
+    ) {
+        Some((agent, mcp)) if mcp.write_enabled => {
+            let access = accepted.people.vaults_of_agent(&agent, true);
+            request.extensions_mut().insert(access);
+            next.run(request).await
+        }
+        Some(_) => forbidden(),
+        None => unauthorized(),
     }
 }
 
-/// State for the asset-read gate: the people who can sign in, the live
-/// snapshot the MCP credential is read from, and the `/mcp` transport's own
+/// State for the asset-read gate: the people and their agent keys, the live
+/// snapshot that says whether agents can connect, and the `/mcp` transport's own
 /// rate limiter, shared so an MCP-authenticated asset read spends the same
 /// budget a tool call does.
 #[derive(Clone)]
@@ -332,7 +328,7 @@ pub(crate) struct AssetReaders {
     pub(crate) limiter: Arc<crate::mcp::limits::RateLimiter>,
 }
 
-/// Marks a request admitted on the MCP bearer token rather than a sign-in, and
+/// Marks a request admitted on an agent key rather than a sign-in, and
 /// carries the byte ceiling that credential is allowed to read through this
 /// route. Absent on a signed-in request, which keeps the route's own larger
 /// bound.
@@ -342,15 +338,15 @@ pub struct McpAssetRead {
 }
 
 /// Middleware for the asset *read* route, which `get_attachment`'s default
-/// `download_url` points at (#176): a sign-in or the current MCP bearer token.
+/// `download_url` points at (#176): a sign-in or an agent key.
 ///
-/// Two differences from [`require_sign_in_or_live_mcp_token`], both following
+/// Two differences from [`require_sign_in_or_agent_key`], both following
 /// from this being a read rather than a write:
 ///
-/// - A matching MCP bearer token is accepted whenever MCP is enabled, without
+/// - An agent key is accepted whenever MCP is enabled, without
 ///   requiring write mode. Disabling MCP is still an immediate revocation,
 ///   checked per request.
-/// - Admission on the MCP token is *not* equivalent to a sign-in, and the two
+/// - Admission on an agent key is *not* equivalent to a sign-in, and the two
 ///   guards below are what make the difference safe. An MCP
 ///   client reading attachment bytes over `/mcp` is bounded by
 ///   `HATCHDOOR_MCP_MAX_BASE64_BYTES` (and, inline, by what one reply can carry,
@@ -360,7 +356,7 @@ pub struct McpAssetRead {
 ///   credential a way around both limits. So an MCP-admitted request spends the
 ///   same quota and concurrency budget a tool call spends, and carries
 ///   [`McpAssetRead`] so the handler applies the same byte ceiling.
-pub(crate) async fn require_sign_in_or_live_mcp_read_token(
+pub(crate) async fn require_sign_in_or_reading_key(
     State(readers): State<AssetReaders>,
     mut request: Request,
     next: Next,
@@ -370,26 +366,12 @@ pub(crate) async fn require_sign_in_or_live_mcp_read_token(
         return next.run(request).await;
     }
 
-    let mcp = match crate::mcp::McpConfig::from_snapshot(&readers.runtime_config.snapshot()) {
-        Ok(config) => config,
-        // A malformed runtime configuration must never turn this security gate
-        // into an unauthenticated asset route.
-        Err(_) => return unauthorized(),
+    let Some((agent, mcp)) = agent_of(&readers.people, &readers.runtime_config, request.headers())
+    else {
+        return unauthorized();
     };
 
-    let presented = presented_bearer(request.headers()).map(str::to_string);
-    let matches_mcp = presented.as_deref().is_some_and(|presented| {
-        mcp.enabled
-            && mcp
-                .bearer_token
-                .as_deref()
-                .is_some_and(|expected| constant_time_eq(presented.as_bytes(), expected.as_bytes()))
-    });
-    if !matches_mcp {
-        return unauthorized();
-    }
-
-    let access = readers.people.vaults_of_the_shared_token();
+    let access = readers.people.vaults_of_agent(&agent, mcp.write_enabled);
     request.extensions_mut().insert(access);
     request.extensions_mut().insert(McpAssetRead {
         max_bytes: mcp.max_base64_bytes,
@@ -399,10 +381,7 @@ pub(crate) async fn require_sign_in_or_live_mcp_read_token(
         return next.run(request).await;
     }
 
-    let token = crate::mcp::subscriptions::McpBearerToken(Arc::from(
-        presented.expect("an MCP match presented a token"),
-    ));
-    let guard = match readers.limiter.admit_tool_call(&token).await {
+    let guard = match readers.limiter.admit_tool_call(agent.key_id()).await {
         Ok(guard) => guard,
         Err(retry_in) => return too_many_requests(retry_in),
     };

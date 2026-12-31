@@ -570,6 +570,9 @@ async fn someone_who_is_no_admin_reads_the_list_and_changes_nothing() {
     first["signs_in_with"] = ways.clone();
     second["signs_in_with"] = ways;
     waiting["signs_in_with"] = json!([]);
+    for each in [&mut first, &mut second, &mut waiting] {
+        each["agent_keys"] = json!([]);
+    }
     assert_eq!(people(&mut admin).await, [first, second, waiting]);
 
     let before = std::fs::read(state_file(&data, "people.json")).expect("people");

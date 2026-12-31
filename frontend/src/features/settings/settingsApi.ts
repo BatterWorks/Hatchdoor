@@ -2,21 +2,25 @@
 // (#419) so both send exactly the same thing.
 
 import { apiFetch } from "../../api/api";
+import { NOT_REACHED, type Refusal } from "../signing-in";
 
 /** Sent on `window` after a save the server accepted, so what reads a
  * setting outside Settings, such as the sidebar's lists (#684), reads it
  * again without a reload. */
 export const SETTINGS_SAVED_EVENT = "hatchdoor:settings-saved";
 
-/** `PATCH /api/settings` with the changed keys and any accepted consequence. */
+/** `PATCH /api/settings` with the changed keys and any accepted consequence.
+ * `proof`: the code from the admin's phone, which either agent switch asks for
+ * once in 15 minutes. */
 export async function patchSettings(
   updates: Record<string, string>,
   confirm: string[] = [],
+  proof?: string,
 ): Promise<Response> {
   const response = await apiFetch("/api/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ updates, confirm }),
+    body: JSON.stringify({ updates, confirm, proof }),
   });
   if (response.ok) {
     window.dispatchEvent(new Event(SETTINGS_SAVED_EVENT));
@@ -24,7 +28,33 @@ export async function patchSettings(
   return response;
 }
 
-/** A new MCP password candidate, not in use until it is saved. */
-export function generateMcpTokenCandidate(): Promise<Response> {
-  return apiFetch("/api/settings/mcp-token/generate", { method: "POST" });
+/** Turn whether agents connect, or whether they change notes, on or off for
+ * every key. Gives the settings as they are then, or why they are not. */
+export async function switchAgents<Saved>(
+  key: "HATCHDOOR_MCP_ENABLED" | "HATCHDOOR_MCP_WRITE_ENABLED",
+  on: boolean,
+  proof?: string,
+): Promise<{ saved: Saved } | { refused: Refusal }> {
+  try {
+    const response = await patchSettings({ [key]: String(on) }, [], proof);
+    if (response.ok) {
+      return { saved: (await response.json()) as Saved };
+    }
+    const { code, error, fields } = (await response.json()) as {
+      code?: string;
+      error?: string;
+      fields?: { message: string }[];
+    };
+    return {
+      refused: {
+        code: code ?? null,
+        message:
+          fields?.map((field) => field.message).join(" ") ||
+          error ||
+          NOT_REACHED.message,
+      },
+    };
+  } catch {
+    return { refused: NOT_REACHED };
+  }
 }

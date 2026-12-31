@@ -186,8 +186,8 @@ branch each person already signs in as themselves and opens only the vaults they
 own or that were shared with them, with admins who manage the rest. A household
 or a small team can then run one Hatchdoor instead of one per person.
 
-Still to come before v3 ships: a key for each agent. Until then all agents share
-one password, which opens every vault. The released 2.x versions assume a single trusted user.
+Each agent has a key of its own there, which opens no more than its person can.
+The released 2.x versions assume a single trusted user.
 
 Two other things are wanted but not slotted to a version yet:
 
@@ -361,7 +361,7 @@ truth.
 - Archive actions move notes under `HATCHDOOR_ARCHIVE_PREFIX`.
 - Browser write actions are available only when the vault is writable.
 - MCP is disabled by default.
-- MCP requires its own bearer token whenever it is enabled.
+- Each agent needs an agent key, which a person makes for it.
 - Versioning is off by default; it can keep local Git history or safely sync an
   existing remote.
 
@@ -405,7 +405,7 @@ Two defaults worth knowing before you deploy:
 - The web app and the HTTP API need a sign-in, also from the server's own
   computer. Until somebody has finished the setup, the app shows a page that
   says it isn't set up yet. The manual and the health checks are open, and
-  agents use the MCP password. No variable holds a sign-in password.
+  agents use an agent key each. No variable holds a sign-in password.
 - `HATCHDOOR_DEMO_MODE=true` runs a read-only, unauthenticated instance for
   public browsing. It has no rate limiting of its own (search embeds every
   query, note downloads bundle attachments in memory), so put a
@@ -434,11 +434,12 @@ system](https://docs-hatchdoor.battercloud.cc/v/bef3df28-8c2e-4722-89ad-bd4d0bcb
 ## MCP Agent Access
 
 The embedded MCP endpoint is disabled by default, at `http://127.0.0.1:42824/mcp`.
-It has its own bearer token, separate from anyone's password, required even for
-read-only access, because `/mcp` does not go through the web sign-in. Turn it on and
-generate a token in **Settings → Agent access (MCP)**; turn on write access
-separately, only once you trust what the agent will do with it. Changes apply
-to new MCP requests immediately, no restart required.
+An admin turns it on in **Settings → Agent access (MCP)**. Each agent then gets
+an agent key, which a person makes under **Settings → Your sign-in and agent
+keys**. The key works for that person: it reaches the Vaults they can reach, or
+only the ones they picked, and never does more there than they can. It starts at
+read; let it change notes only once you trust what the agent will do. Changes
+apply to the next MCP request, no restart required.
 
 Full client setup (Claude Code, Codex, OpenClaw, Hermes), the Vault-scope
 contract every tool call needs, and the attachment-upload paths are in

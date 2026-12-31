@@ -3,9 +3,12 @@ import {
   useEffect,
   useRef,
   useState,
+  type FormEvent,
   type ReactNode,
 } from "react";
+import { Link } from "react-router-dom";
 
+import { KeyBlock, KeyName, NO_NAME, type MadeKey } from "../agent-keys";
 import { CONTEXTUAL_HELP, ContextualHelpLink } from "../help";
 import {
   createVault,
@@ -13,21 +16,24 @@ import {
   folderSource,
   formatWhen,
 } from "../settings";
+import {
+  loadOwnPage,
+  ProofField,
+  useOwnPage,
+  useProof,
+  type OwnPage,
+} from "../signing-in";
 import { fetchRegistryRevision } from "../../vaults";
 import type { VaultSummary } from "../../types";
 import {
-  clientConfigs,
   connectAgent,
   DEMO_URL,
   dismissFirstRun,
   fetchAgentSetup,
-  mcpAddress,
-  replaceToken,
   setUpdateCheck,
   setUsageReport,
   useFirstRunState,
   type AgentSetup,
-  type ClientId,
   type SetupResult,
 } from "./firstRun";
 
@@ -57,6 +63,9 @@ export function FirstRunChecklist({
   const [setup, setSetup] = useState<AgentSetup | null>(null);
   const [setupError, setSetupError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<StepId | null>(null);
+  // The key just made, until an agent uses it: the server never shows it again,
+  // so another agent that connects must not close the step.
+  const [made, setMade] = useState<MadeKey | null>(null);
 
   const reload = useCallback(async () => {
     const result = await fetchAgentSetup();
@@ -73,7 +82,14 @@ export function FirstRunChecklist({
   }, [reload]);
 
   const notesDone = vaults.length > 0;
-  const agentDone = Boolean(setup?.mcpEnabled && setup.lastAgent);
+  const { page } = useOwnPage();
+  const madeIsUsed = page?.agent_keys.some(
+    ({ id, last_used_at }) => id === made?.id && last_used_at !== null,
+  );
+  const isShowingKey = made !== null && !madeIsUsed;
+  const agentDone = Boolean(
+    setup?.mcpEnabled && setup.lastAgent && !isShowingKey,
+  );
   const searchDone = search !== null;
   const done: Record<StepId, boolean> = {
     1: notesDone,
@@ -88,12 +104,17 @@ export function FirstRunChecklist({
 
   // While agent access is on and nobody has connected, ask again now and
   // then, so the step ticks itself without a reload.
-  const waiting = Boolean(setup?.mcpEnabled && !setup.lastAgent);
+  const waiting = Boolean(setup?.mcpEnabled && !agentDone);
   useEffect(() => {
     if (!waiting) return;
-    const timer = window.setInterval(() => void reload(), CONNECT_POLL_MS);
+    const timer = window.setInterval(() => {
+      void reload();
+      if (isShowingKey) {
+        void loadOwnPage();
+      }
+    }, CONNECT_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [waiting, reload]);
+  }, [waiting, isShowingKey, reload]);
 
   const stepProps = (id: StepId) => ({
     id,
@@ -169,6 +190,8 @@ export function FirstRunChecklist({
           <ConnectStep
             setup={setup}
             setupError={setupError}
+            made={made}
+            onMade={setMade}
             onSetup={setSetup}
             onRetry={() => void reload()}
           />
@@ -438,23 +461,21 @@ function AddNotesStep({
 function ConnectStep({
   setup,
   setupError,
+  made,
+  onMade,
   onSetup,
   onRetry,
 }: {
   setup: AgentSetup | null;
   setupError: string | null;
+  made: MadeKey | null;
+  onMade: (made: MadeKey) => void;
   onSetup: (setup: AgentSetup) => void;
   onRetry: () => void;
 }) {
-  // The password, only in this view and only right after it was made: the
-  // server never shows it again.
-  const [token, setToken] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [client, setClient] = useState<ClientId>("claude");
-  const [copied, setCopied] = useState(false);
+  const { page, answered } = useOwnPage();
 
-  if (!setup) {
+  if (!setup || (!page && !answered)) {
     return setupError ? (
       <div className="settings-notice settings-notice-err" role="alert">
         <p>{setupError}</p>
@@ -466,135 +487,119 @@ function ConnectStep({
       <p className="first-run-muted">Loading…</p>
     );
   }
-
-  const run = async (action: () => ReturnType<typeof connectAgent>) => {
-    setBusy(true);
-    setError(null);
-    const result = await action();
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.message);
-      return;
-    }
-    setToken(result.value.token);
-    setCopied(false);
-    onSetup(result.value.setup);
-  };
-
-  const errorLine = error ? <ErrorNotice message={error} /> : null;
-
-  if (!setup.mcpEnabled) {
+  if (made) {
     return (
       <>
-        <p>
-          Lets an AI agent such as Claude Code or Codex search and read your
-          notes. One click turns agent access on, read-only, makes the agent's
-          password, and shows the settings to paste into your agent.
-        </p>
-        {errorLine}
-        <div className="first-run-actions">
-          <button
-            type="button"
-            className="settings-btn settings-btn-hot"
-            disabled={busy}
-            onClick={() => void run(() => connectAgent(setup))}
-          >
-            {busy ? "Connecting…" : "Connect an agent"}
-          </button>
-          <ContextualHelpLink to={CONTEXTUAL_HELP.agentSettings} />
+        <div className="settings-notice" role="note">
+          <strong>Copy this now.</strong> The key inside it is shown only this
+          once. If it gets lost, make a new one.
         </div>
+        <KeyBlock made={made} />
+        <p className="first-run-wait" role="status">
+          <span className="first-run-pulse" aria-hidden="true" />
+          Waiting for your agent to connect. This ticks itself once it makes its
+          first request.
+        </p>
         <WritesLine setup={setup} />
       </>
     );
   }
-
-  const configs = clientConfigs(
-    mcpAddress(setup.publicUrl, window.location.origin),
-    token,
-  );
-  const config = configs.find((item) => item.id === client) ?? configs[0];
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(config.text);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
-
+  if (!setup.mcpEnabled && setup.mcpLocked) {
+    return (
+      <p>
+        Agents can't connect: the server's configuration file has{" "}
+        <code>HATCHDOOR_MCP_ENABLED</code> switched off. Switch it on there and
+        restart Hatchdoor, then make a key here.
+      </p>
+    );
+  }
   return (
     <>
-      {token ? (
-        <div className="settings-notice" role="note">
-          <strong>Copy this now.</strong> The password inside it is shown only
-          this once. If you lose it, make a new one; the old one then stops
-          working.
-        </div>
-      ) : setup.tokenLocked ? (
-        <p>
-          Agent access is on. Its password is set in the server's configuration
-          file as <code>HATCHDOOR_MCP_BEARER_TOKEN</code>; put it where the
-          config below says <code>&lt;your MCP password&gt;</code>.
-        </p>
-      ) : (
-        <p>
-          Agent access is on. The password was shown once, when it was made. If
-          you no longer have it, make a new one; agents using the old one then
-          stop getting in.
-        </p>
-      )}
-      {errorLine}
-      <div
-        className="settings-segmented first-run-clients"
-        role="group"
-        aria-label="Your agent"
-      >
-        {configs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            aria-pressed={item.id === config.id}
-            onClick={() => {
-              setClient(item.id);
-              setCopied(false);
-            }}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-      <div className="first-run-config">
-        <p className="settings-row-help">{config.where}</p>
-        <pre className="first-run-code">
-          <code>{config.text}</code>
-        </pre>
-        <button
-          type="button"
-          className="settings-btn"
-          onClick={() => void copy()}
-        >
-          {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-      <p className="first-run-wait" role="status">
-        <span className="first-run-pulse" aria-hidden="true" />
-        Waiting for your agent to connect. This ticks itself once it makes its
-        first request.
+      <p>
+        Lets an AI agent such as Claude Code or Codex search and read your
+        notes.{" "}
+        {setup.mcpEnabled
+          ? "Agents may connect to this server already, each with a key of its own. This makes one"
+          : "This lets agents connect to this server, makes a key for yours"}{" "}
+        and shows what to paste into it.
       </p>
-      {setup.tokenLocked ? null : (
-        <p>
-          <button
-            type="button"
-            className="help-link"
-            disabled={busy}
-            onClick={() => void run(replaceToken)}
-          >
-            Make a new password
-          </button>
-        </p>
-      )}
+      <ConnectForm
+        page={page}
+        setup={setup}
+        onConnected={(answer) => {
+          onMade(answer.made);
+          onSetup(answer.setup);
+        }}
+      />
       <WritesLine setup={setup} />
     </>
+  );
+}
+
+function ConnectForm({
+  page,
+  setup,
+  onConnected,
+}: {
+  page: OwnPage | null;
+  setup: AgentSetup;
+  onConnected: (answer: { setup: AgentSetup; made: MadeKey }) => void;
+}) {
+  const proof = useProof(page);
+  const [name, setName] = useState("");
+  const [wrongName, setWrongName] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const nameField = useRef<HTMLInputElement>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    setError(null);
+    if (!name.trim()) {
+      setWrongName(NO_NAME);
+      nameField.current?.focus();
+      return;
+    }
+    if (!proof.ready()) return;
+    setBusy(true);
+    const answer = await connectAgent(setup, name.trim(), proof.given());
+    setBusy(false);
+    if ("made" in answer) {
+      onConnected(answer);
+    } else if (!proof.refused(answer.refused)) {
+      setError(answer.refused.message);
+    }
+  };
+  return (
+    <form
+      className="settings-form is-page"
+      onSubmit={(event) => void submit(event)}
+      noValidate
+    >
+      <KeyName
+        label="Name of the key"
+        name={name}
+        wrong={wrongName}
+        field={nameField}
+        onChange={(next) => {
+          setName(next);
+          setWrongName(null);
+        }}
+      />
+      <ProofField proof={proof} />
+      {error ? <ErrorNotice message={error} /> : null}
+      <div className="first-run-actions">
+        <button
+          type="submit"
+          className="settings-btn settings-btn-hot"
+          disabled={busy}
+        >
+          {busy ? "Connecting…" : "Connect an agent"}
+        </button>
+        <ContextualHelpLink to={CONTEXTUAL_HELP.agentSettings} />
+      </div>
+    </form>
   );
 }
 
@@ -606,22 +611,19 @@ function ErrorNotice({ message }: { message: string }) {
   );
 }
 
-function writesSentence(setup: AgentSetup): string {
-  if (setup.writesLocked && setup.writesEnabled) {
-    return "The server's configuration file lets agents change notes as well as read them, so this cannot be turned off here.";
-  }
-  if (setup.mcpEnabled && setup.writesEnabled) {
-    return "Your agent can change notes as well as read them: Let assistants change notes is on in Settings, under Agent access (MCP).";
-  }
-  return "Your agent starts read-only: it can search and read, but not create, edit or delete. To let it change notes, turn on Let assistants change notes in Settings, under Agent access (MCP).";
-}
-
 function WritesLine({ setup }: { setup: AgentSetup }) {
   return (
     <div className="first-run-writes">
-      <p className="settings-row-label">Changing notes is a separate switch</p>
+      <p className="settings-row-label">This key only reads</p>
       <p>
-        {writesSentence(setup)}{" "}
+        Your agent can search and read, but not create, edit or delete. To let
+        it change notes, raise the level of its key under{" "}
+        <Link className="help-link" to="/settings?page=you&open=keys">
+          Your sign-in and agent keys
+        </Link>
+        {setup.writesEnabled
+          ? "."
+          : ", and turn on Let assistants change notes in Settings, under Agent access (MCP)."}{" "}
         <ContextualHelpLink to={CONTEXTUAL_HELP.agentWrites} />
       </p>
     </div>

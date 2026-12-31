@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::config::McpConfig;
 use super::protocol::{JsonRpcFailure, tool_error, tool_structured_error, tool_success};
 use crate::app_state::AppState;
+use crate::people::VaultAccess;
 
 /// Shared by every call site that rejects a write-shaped tool while
 /// `HATCHDOOR_MCP_WRITE_ENABLED` is off: the top-level dispatcher below (for
@@ -30,27 +31,24 @@ pub(super) const WRITE_DISABLED_MESSAGE: &str =
 /// an agent can branch on rather than the JSON-RPC number.
 pub(super) const WRITE_DISABLED_CODE: &str = "mcp_writes_disabled";
 
-/// What an agent reaches. The transport checked the shared MCP token before any
-/// tool runs, and that token opens every Vault until agent keys come (#1042).
-fn agent_access(state: &AppState) -> crate::people::VaultAccess {
-    state.people.vaults_of_the_shared_token()
-}
-
 /// Runs one `tools/call`. A structured error for a code the manual explains
 /// gains a `docs` field naming the page (#423); `batch` item errors sit inside
-/// a successful call and are never touched.
+/// a successful call and are never touched. `access` is what the calling agent's
+/// key reaches, asked again for each Vault.
 pub async fn handle_tools_call(
     state: AppState,
+    access: VaultAccess,
     params: Option<Value>,
     config: &McpConfig,
 ) -> Result<Value, JsonRpcFailure> {
-    dispatch_tools_call(state, params, config)
+    dispatch_tools_call(state, access, params, config)
         .await
         .map(super::docs_pointers::attach)
 }
 
 async fn dispatch_tools_call(
     state: AppState,
+    access: VaultAccess,
     params: Option<Value>,
     config: &McpConfig,
 ) -> Result<Value, JsonRpcFailure> {
@@ -79,6 +77,12 @@ async fn dispatch_tools_call(
         "read_docs" => return read::read_docs_tool(arguments),
         "search_docs" => return read::search_docs_tool(arguments),
         _ => {}
+    }
+
+    if matches!(name, "accept_gemma_terms" | "decline_gemma_terms")
+        && let Err(why) = access.may_change_settings()
+    {
+        return Ok(tool_error(why));
     }
 
     // While model setup is still pending, only the explicit model-setup calls
@@ -171,34 +175,48 @@ async fn dispatch_tools_call(
         // Collection discovery, deliberately outside `READ_OPS`: it answers
         // about the Vault collection rather than about any Vault's content, so
         // a `batch` item never names it.
-        "list_vaults" => read::list_vaults_tool(state, arguments).await,
+        "list_vaults" => read::list_vaults_tool(state, access, arguments).await,
         read_op if READ_OPS.contains(&read_op) => {
-            dispatch_read_tool(state, config, name, arguments).await
+            dispatch_read_tool(state, access, config, name, arguments).await
         }
         // Not gated on `write_enabled` at this level: a batch may be
         // read-only. Any write-shaped item inside it is gated individually,
         // the same way a standalone write tool call is below.
-        "batch" => batch::batch_tool(state, arguments, config).await,
-        "create_vault" if config.write_enabled => read::create_vault_tool(state, arguments).await,
-        "edit_vault" if config.write_enabled => read::edit_vault_tool(state, arguments).await,
-        "enable_vault" if config.write_enabled => read::enable_vault_tool(state, arguments).await,
-        "disable_vault" if config.write_enabled => read::disable_vault_tool(state, arguments).await,
+        "batch" => batch::batch_tool(state, access, arguments, config).await,
+        "create_vault" if config.write_enabled => {
+            read::create_vault_tool(state, access, arguments).await
+        }
+        "edit_vault" if config.write_enabled => {
+            read::edit_vault_tool(state, access, arguments).await
+        }
+        "enable_vault" if config.write_enabled => {
+            read::enable_vault_tool(state, access, arguments).await
+        }
+        "disable_vault" if config.write_enabled => {
+            read::disable_vault_tool(state, access, arguments).await
+        }
         "disconnect_vault" if config.write_enabled => {
-            read::disconnect_vault_tool(state, arguments).await
+            read::disconnect_vault_tool(state, access, arguments).await
         }
-        "sync_vault" if config.write_enabled => read::sync_vault_tool(state, arguments).await,
-        "retry_vault" if config.write_enabled => read::retry_vault_tool(state, arguments).await,
+        "sync_vault" if config.write_enabled => {
+            read::sync_vault_tool(state, access, arguments).await
+        }
+        "retry_vault" if config.write_enabled => {
+            read::retry_vault_tool(state, access, arguments).await
+        }
         "publish_recovery_branch" if config.write_enabled => {
-            read::publish_recovery_branch_tool(state, arguments).await
+            read::publish_recovery_branch_tool(state, access, arguments).await
         }
-        "refresh_vault" if config.write_enabled => read::refresh_vault_tool(state, arguments).await,
+        "refresh_vault" if config.write_enabled => {
+            read::refresh_vault_tool(state, access, arguments).await
+        }
         write_op if write::WRITE_OPS.contains(&write_op) && config.write_enabled => {
             // One block, so a refusal from resolving or locking the Vault (an
             // unknown, disabled or read-only Vault) reaches the tool-level
             // rendering below like the tool's own failures do, as a
             // structured tool error rather than a JSON-RPC error (#632).
             async {
-                let vault = write::scoped_vault(&state, &arguments, config)?;
+                let vault = write::scoped_vault(&state, &access, &arguments, config)?;
                 // This is the same per-Vault mutation lock used by the V1 HTTP
                 // adapter.  The legacy instance-wide AppState lock deliberately
                 // does not participate in this scoped path.
@@ -236,7 +254,7 @@ async fn dispatch_tools_call(
 }
 
 /// A tool's answer while no search model is chosen, a failed setup included.
-const MODEL_CHOICE_NOTICE: &str = "Hatchdoor is still being set up. Use get_model_setup_status, accept_gemma_terms, or decline_gemma_terms first.";
+const MODEL_CHOICE_NOTICE: &str = "Hatchdoor is still being set up: an admin has to choose its search model in the web app first. get_model_setup_status shows the choice.";
 
 /// A tool's answer while the chosen model downloads, or is checked and
 /// loaded after a restart. It names no terms tool: there is nothing to
@@ -303,44 +321,45 @@ pub(super) const READ_OPS: &[&str] = &[
 /// (one call per item), so the two can never drift on how a read is answered.
 pub(super) async fn dispatch_read_tool(
     state: AppState,
+    access: VaultAccess,
     config: &McpConfig,
     op: &str,
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     match op {
-        "search_notes" => read::search_notes_tool(state, arguments).await,
-        "get_note" => read::get_note_tool(state, arguments).await,
-        "get_note_outline" => read::get_note_outline_tool(state, arguments).await,
-        "get_note_section" => read::get_note_section_tool(state, arguments).await,
-        "get_note_links" => read::get_note_links_tool(state, arguments).await,
-        "resolve_wikilink" => read::resolve_wikilink_tool(state, arguments).await,
-        "get_tree" => read::get_tree_tool(state, arguments).await,
-        "get_stats" => read::get_stats_tool(state, arguments).await,
-        "get_graph" => read::get_graph_tool(state, arguments).await,
-        "recently_modified" => read::recently_modified_tool(state, arguments).await,
-        "query_notes" => read::query_notes_tool(state, arguments).await,
-        "find_text" => read::find_text_tool(state, arguments).await,
-        "find_link_problems" => read::find_link_problems_tool(state, arguments).await,
-        "evaluate_saved_query" => read::evaluate_saved_query_tool(state, arguments).await,
+        "search_notes" => read::search_notes_tool(state, access, arguments).await,
+        "get_note" => read::get_note_tool(state, access, arguments).await,
+        "get_note_outline" => read::get_note_outline_tool(state, access, arguments).await,
+        "get_note_section" => read::get_note_section_tool(state, access, arguments).await,
+        "get_note_links" => read::get_note_links_tool(state, access, arguments).await,
+        "resolve_wikilink" => read::resolve_wikilink_tool(state, access, arguments).await,
+        "get_tree" => read::get_tree_tool(state, access, arguments).await,
+        "get_stats" => read::get_stats_tool(state, access, arguments).await,
+        "get_graph" => read::get_graph_tool(state, access, arguments).await,
+        "recently_modified" => read::recently_modified_tool(state, access, arguments).await,
+        "query_notes" => read::query_notes_tool(state, access, arguments).await,
+        "find_text" => read::find_text_tool(state, access, arguments).await,
+        "find_link_problems" => read::find_link_problems_tool(state, access, arguments).await,
+        "evaluate_saved_query" => read::evaluate_saved_query_tool(state, access, arguments).await,
         // Not gated on `write_enabled`: the tool reports the write posture
         // rather than exercising it, and an agent that cannot upload still
         // needs to be told so, with the reason.
         "get_attachment_import_config" => {
-            read::attachment_import_config_tool(state, config, arguments).await
+            read::attachment_import_config_tool(state, access, config, arguments).await
         }
         // Reading which attachments a Note references is a read, and is
         // answered under the same permission as reading the Note itself. It
         // lived behind the write gate only because it was catalogued next to
         // the attachment mutations.
-        "list_note_attachments" => read::list_note_attachments_tool(state, arguments).await,
+        "list_note_attachments" => read::list_note_attachments_tool(state, access, arguments).await,
         // Fetching an attachment's bytes is a read, like list_note_attachments;
         // it needs `config` for the base64 encoding's size cap.
         "get_attachment" => {
-            read::get_attachment_tool(state, arguments, config, config.base64_limit()).await
+            read::get_attachment_tool(state, access, arguments, config, config.base64_limit()).await
         }
         // Reading a Note's frontmatter projection is a read, like reading the
         // Note itself.
-        "get_frontmatter" => read::get_frontmatter_tool(state, arguments).await,
+        "get_frontmatter" => read::get_frontmatter_tool(state, access, arguments).await,
         // Unreachable while [`READ_OPS`] and the arms above agree, which
         // `read_ops_are_all_advertised` enforces. An error rather than a panic:
         // a name that drifts out of step must not take the process down.
@@ -377,15 +396,27 @@ fn model_setup_status_result(state: &AppState) -> crate::mcp::results::ModelSetu
     }
 }
 
-pub fn tools_list(config: &McpConfig) -> Vec<Value> {
+/// The tools whoever holds `access` can use on some Vault. One that needs a
+/// level the key does not have is left out, and refuses when it is called all
+/// the same.
+pub fn tools_list(config: &McpConfig, access: &VaultAccess) -> Vec<Value> {
     let mut tools = read::read_tools_list();
     tools.push(batch::batch_tool_schema());
-    if config.write_enabled {
-        tools.extend(read::management_tools_list());
+    if config.write_enabled && access.may_change_notes() {
+        let manages = access.may_add_a_vault().is_ok();
+        tools.extend(
+            read::management_tools_list()
+                .into_iter()
+                .filter(|tool| manages || TURN_TOOLS.iter().any(|name| tool["name"] == *name)),
+        );
         tools.extend(write::write_tools_list());
     }
     with_output_schemas(tools)
 }
+
+/// The Vault controls that need no more than changing notes: each runs a turn
+/// of work that is due anyway.
+const TURN_TOOLS: [&str; 3] = ["sync_vault", "retry_vault", "refresh_vault"];
 
 /// Attaches each advertised tool's `outputSchema`, generated from the same
 /// typed result structure its responses serialize from (`src/mcp/results.rs`).
@@ -405,8 +436,16 @@ fn with_output_schemas(mut tools: Vec<Value>) -> Vec<Value> {
 
 /// Setup tools are always advertised alongside the vault tools so clients that
 /// cache their tool list on connection can complete first-run setup and then use
-/// the vault without reconnecting.
-pub fn setup_tools_list() -> Vec<Value> {
+/// the vault without reconnecting. Choosing the model is an admin's.
+pub fn setup_tools_list(access: &VaultAccess) -> Vec<Value> {
+    let mut tools = all_setup_tools();
+    if access.may_change_settings().is_err() {
+        tools.retain(|tool| tool["name"] == "get_model_setup_status");
+    }
+    tools
+}
+
+fn all_setup_tools() -> Vec<Value> {
     with_output_schemas(vec![
         json!({
             "name": "get_model_setup_status",
@@ -436,7 +475,7 @@ fn is_hatchdoor_tool(name: &str) -> bool {
     read::read_tools_list().iter().any(named)
         || read::management_tools_list().iter().any(named)
         || write::write_tools_list().iter().any(named)
-        || setup_tools_list().iter().any(named)
+        || all_setup_tools().iter().any(named)
         || named(&batch::batch_tool_schema())
 }
 
@@ -474,24 +513,24 @@ fn is_collection_management_tool(name: &str) -> bool {
     )
 }
 
-/// What a tool needs to mint a transfer link (ADR-27): the key this call's
-/// admitting token signs under, and the absolute origin the link is built on.
+/// What a tool needs to mint a transfer link (ADR-27): the ID of the agent key
+/// that asks for it, and the absolute origin the link is built on.
 /// A link is always absolute, so with no public address configured and no
 /// arriving host to fall back on, minting is refused rather than answered with
 /// a link the agent could not resolve.
-pub(super) fn transfer_link_signer<'a>(
-    state: &AppState,
+pub(super) fn link_for<'a>(
+    access: &'a VaultAccess,
     config: &'a McpConfig,
-) -> Result<(crate::transfer_link::SigningKey, &'a str), JsonRpcFailure> {
-    let token = config.bearer_token.as_deref().ok_or_else(|| {
-        JsonRpcFailure::internal("MCP is running without a bearer token".to_string())
-    })?;
+) -> Result<(&'a str, &'a str), JsonRpcFailure> {
     let base = config.link_base().ok_or_else(|| {
         JsonRpcFailure::invalid_params(
             "Hatchdoor cannot tell which address this request reached it on, so it cannot build a transfer link; an operator can set HATCHDOOR_PUBLIC_URL. For a download, call get_attachment again with encoding \"base64\".",
         )
     })?;
-    Ok((state.transfer_links.key(&state.runtime_config, token), base))
+    let agent = access.agent().ok_or_else(|| {
+        JsonRpcFailure::internal("a transfer link needs an agent key behind it".to_string())
+    })?;
+    Ok((agent.key_id(), base))
 }
 
 /// `batch`, with `before_item` called with each item's index just before the
@@ -499,11 +538,12 @@ pub(super) fn transfer_link_signer<'a>(
 #[cfg(test)]
 pub(super) async fn batch_with_item_hook(
     state: AppState,
+    access: VaultAccess,
     arguments: Value,
     config: &McpConfig,
     before_item: &mut (dyn FnMut(usize) + Send),
 ) -> Result<Value, JsonRpcFailure> {
-    batch::run_batch(state, arguments, config, before_item).await
+    batch::run_batch(state, access, arguments, config, before_item).await
 }
 
 pub(super) fn non_empty_argument(name: &str, value: String) -> Result<String, JsonRpcFailure> {
@@ -594,6 +634,7 @@ mod tests {
 
         let outcome = handle_tools_call(
             state.clone(),
+            VaultAccess::to_everything(),
             Some(json!({ "name": "decline_gemma_terms", "arguments": {} })),
             &McpConfig::disabled(),
         )

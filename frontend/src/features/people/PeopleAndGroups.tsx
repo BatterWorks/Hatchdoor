@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { MakeKey } from "../agent-keys";
 import { KeptNotice, SettingsLine, SettingsPart } from "../settings";
 import {
   joinNames,
@@ -30,12 +31,13 @@ import { shownName, timeLeft, waysIn } from "./words";
 
 /** "People and groups" in Settings: who is on this server and in which groups,
  * with a page per person at `?page=people&person=<id>` and one per group at
- * `&group=<id>`. With `&from=access` that page was opened from the table of
+ * `&group=<id>`. `&open=new-key` makes an agent key for that person. With `&from=access` that page was opened from the table of
  * who can open what, and leads back there. */
 export function PeopleAndGroups() {
   const { people, groups, answered } = usePeople();
   // A change here can ask for a proof, which the own page keeps.
-  const { said, undo } = useOwnPage();
+  const { page, said, undo } = useOwnPage();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [isAdding, setIsAdding] = useState<"person" | "group" | null>(null);
   const [link, setLink] = useState<OneTimeLink | null>(null);
@@ -45,6 +47,7 @@ export function PeopleAndGroups() {
   // Someone or something that is gone has no page.
   const person = people?.find(({ id }) => id === searchParams.get("person"));
   const group = groups.find(({ id }) => id === searchParams.get("group"));
+  const isMakingKey = searchParams.get("open") === "new-key";
   // The list itself was not opened from the table, also when it shows in place
   // of a page that is gone.
   const isFromTable =
@@ -100,7 +103,19 @@ export function PeopleAndGroups() {
   };
   return (
     <>
-      {person && isAdmin ? (
+      {person && isAdmin && !person.you && !person.invite && isMakingKey ? (
+        page ? (
+          <MakeKey
+            key={person.id}
+            page={page}
+            owner={{ id: person.id, name: person.sign_in_name, you: false }}
+            back={{
+              label: "Back",
+              onClick: () => goToPerson(person.id),
+            }}
+          />
+        ) : null
+      ) : person && isAdmin ? (
         <PersonPage
           // One component per person, so no question carries over.
           key={person.id}
@@ -110,6 +125,13 @@ export function PeopleAndGroups() {
           notice={notice}
           back={back}
           onOpenVault={goToVault}
+          onMakeKey={() => {
+            if (person.you) {
+              void navigate("/settings?page=you&open=new-key");
+            } else {
+              goTo({ page: "people", person: person.id, open: "new-key" });
+            }
+          }}
           onRemoved={goToList}
           onLink={setLink}
         />
@@ -404,6 +426,7 @@ function PersonLine({
   const isIn = groups
     .filter((group) => group.people.includes(person.id))
     .map((group) => group.name);
+  const keys = person.agent_keys?.length ?? 0;
   return (
     <SettingsLine
       title={
@@ -432,6 +455,7 @@ function PersonLine({
         reset &&
           `A reset link is waiting. It runs out in ${timeLeft(reset.ends_at)}`,
         isIn.length > 0 && `In ${joinNames(isIn)}`,
+        keys > 0 && `${keys} agent key${keys === 1 ? "" : "s"}`,
       ]
         .filter(Boolean)
         .join(" · ")}

@@ -12,7 +12,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { loadOwnPage, type Notice } from "./ownPage";
 import {
+  aKey,
   fakeOwnPage,
+  HERE,
   RIGHT_CODE,
   RIGHT_PASSWORD,
   stopTheClock,
@@ -265,6 +267,79 @@ it("walks somebody who did not do it through shutting the other out", async () =
     { ids: ["n1"], mine: false },
   ]);
   expect(await screen.findByText("What is new")).toBeVisible();
+});
+
+it("tells of a change to an agent key, and ends on a look at the keys", async () => {
+  const server = fakeOwnPage({
+    notices: [
+      notice(),
+      notice({
+        id: "n2",
+        what: "key_made",
+        key: {
+          id: "key-1",
+          name: "Garden robot",
+          level: "read_write",
+          vaults: "every",
+        },
+      }),
+    ],
+    agent_keys: [aKey({ name: "Garden robot" })],
+    sign_ins: [HERE],
+  });
+  show();
+  expect(await screen.findByRole("dialog")).toHaveTextContent(
+    "An agent key called Garden robot was made there. It can read and write in every Vault you can reach.",
+  );
+  press("That wasn't me");
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "Cancel each one you didn't make. Signing out does not stop them.",
+  );
+  press("Show my keys");
+  // The keys are looked at on their own page, and this waits meanwhile.
+  expect(
+    await screen.findByRole("heading", { name: "Agent keys" }),
+  ).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  press("‹ Your sign-in and agent keys");
+  const steps = await screen.findByRole("dialog", { name: "Shut them out" });
+  expect(
+    within(steps).getByText("Look at your agent keys").closest("li"),
+  ).toHaveAttribute("data-done", "true");
+  expect(server.page.notices).toHaveLength(2);
+});
+
+it("names the admin who made a key, and asks for no steps", async () => {
+  const server = fakeOwnPage({
+    notices: [
+      notice({
+        what: "key_made",
+        by: "nora",
+        key: { id: "k", name: "Codex", level: "read", vaults: "every" },
+      }),
+      notice({
+        id: "n2",
+        what: "key_cancelled",
+        by: "nora",
+        key: { id: "o", name: "Old one", level: "read", vaults: "every" },
+      }),
+    ],
+    agent_keys: [aKey({ name: "Codex" })],
+  });
+  show();
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent(
+    "nora made an agent key for you on 28 December: Codex. It can read every Vault you can reach.",
+  );
+  expect(dialog).toHaveTextContent(
+    "nora cancelled your agent key Old one on 28 December.",
+  );
+  expect(within(dialog).queryByText("That wasn't me")).toBeNull();
+  press("See my keys");
+  expect(
+    await screen.findByRole("heading", { name: "Agent keys" }),
+  ).toBeVisible();
+  await waitFor(() => expect(server.page.notices).toEqual([]));
 });
 
 it("tells two devices of one kind and address apart", async () => {

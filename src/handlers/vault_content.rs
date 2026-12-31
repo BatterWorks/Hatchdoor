@@ -436,8 +436,8 @@ pub async fn vault_scoped_asset_handler(
     Path((raw_vault_id, path)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    // Present only when the auth layer admitted this request on the MCP bearer
-    // token (#176). That credential's ceiling for attachment bytes is
+    // Present only when the auth layer admitted this request on an agent key
+    // (#176). That credential's ceiling for attachment bytes is
     // `HATCHDOOR_MCP_MAX_BASE64_BYTES`, which also bounds `get_attachment`'s base64
     // encoding (held further to what one reply carries, #632); without this the `download_url` the same tool advertises would
     // be a way around it, up to this route's own far larger bound. A signed-in
@@ -457,7 +457,7 @@ pub async fn vault_scoped_asset_handler(
                 Ok(asset) => asset,
                 Err(kind) => return Ok(AssetOutcome::PathError(kind)),
             };
-            // The MCP credential's own ceiling, checked before the read rather
+            // An agent key's own ceiling, checked before the read rather
             // than after, so an over-limit file is never buffered for a caller
             // that may not have it.
             if mcp_max_bytes.is_some_and(|max_bytes| asset.size_bytes > max_bytes) {

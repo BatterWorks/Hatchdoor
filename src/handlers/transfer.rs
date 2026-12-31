@@ -2,13 +2,14 @@
 //!
 //! `GET /api/v1/vaults/{vault_id}/transfers/{*path}` downloads one attachment
 //! and `POST` on the same path uploads one file, each on the strength of the
-//! link's own signed query string rather than a bearer token. These routes sit
+//! link's own signed query string rather than an agent key's secret. These routes sit
 //! beside the asset and attachment routes instead of inside their guards, so
-//! the bearer and sign-in admission those guards perform is untouched.
+//! the key and sign-in admission those guards perform is untouched.
 //!
-//! A link is only as good as the live configuration that honours it. Every
-//! request re-reads the runtime snapshot: MCP disabled refuses every link, and
-//! MCP write mode off refuses every upload link. Once admitted, a download runs
+//! A link is only as good as the agent key that asked for it and the live
+//! configuration that honours it. Every request asks `people` what that key
+//! can do now, and re-reads the runtime snapshot: MCP disabled refuses every
+//! link, and MCP write mode off refuses every upload link. Once admitted, a download runs
 //! through the asset handler under the same byte ceiling and tool budget an
 //! MCP-admitted asset read gets, and an upload through the same mutation core
 //! the upload route uses, under `HATCHDOOR_MAX_ATTACHMENT_BYTES`. An upload to
@@ -26,13 +27,13 @@ use crate::auth::{McpAssetRead, too_many_requests};
 use crate::git::WriteOrigin;
 use crate::handlers::vault_content::vault_scoped_asset_handler;
 use crate::handlers::vault_write::{
-    UploadForm, attachment_outcome_response, invalid_input_error, mutation_error_response,
-    note_write_response, read_upload_form,
+    UploadForm, agents_may_write_now, agents_only_read, attachment_outcome_response,
+    invalid_input_error, mutation_error_response, note_write_response, read_upload_form,
 };
 use crate::handlers::vaults::{VaultApiError, internal_error_response, parse_vault_id};
 use crate::mcp::limits::RateLimiter;
-use crate::mcp::subscriptions::McpBearerToken;
-use crate::transfer_link::{LinkRefusal, NoteUploadRule, RedeemedLink, SigningKey, link_path};
+use crate::people::VaultAccess;
+use crate::transfer_link::{LinkRefusal, NoteUploadRule, RedeemedLink, link_path};
 use crate::vault_mutation::{VaultMutationCore, is_note_upload_target};
 use crate::vault_registry::VaultId;
 
@@ -50,27 +51,28 @@ pub async fn download_transfer_handler(
     let Ok(vault_id) = parse_vault_id(&raw_vault_id) else {
         return link_refusal(LinkRefusal::Invalid, None);
     };
-    if let Err(refusal) =
-        state
-            .transfer_links
-            .verify_download(&live.key, vault_id, &path, uri.query())
-    {
-        return link_refusal(refusal, Some(vault_id));
-    }
+    let asked = state
+        .transfer_links
+        .verify_download(vault_id, &path, uri.query())
+        .and_then(|key_id| live.what_it_reaches(&state, &key_id));
+    let access = match asked {
+        Ok(access) => access,
+        Err(refusal) => return link_refusal(refusal, Some(vault_id)),
+    };
 
     // The same budget an MCP-admitted asset read spends (`auth.rs`), against
     // the transport's own limiter, so a link is a cheaper transport and not a
     // second allowance.
-    let guard = if live.rate_limits_enabled {
-        match limiter.admit_tool_call(&live.token).await {
-            Ok(guard) => Some(guard),
-            Err(retry_in) => return too_many_requests(retry_in),
+    let guard = match access.agent() {
+        Some(agent) if live.rate_limits_enabled => {
+            match limiter.admit_tool_call(agent.key_id()).await {
+                Ok(guard) => Some(guard),
+                Err(retry_in) => return too_many_requests(retry_in),
+            }
         }
-    } else {
-        None
+        _ => None,
     };
 
-    let access = state.people.vaults_of_the_shared_token();
     let response = vault_scoped_asset_handler(
         State(state),
         Extension(access),
@@ -103,31 +105,30 @@ pub async fn upload_transfer_handler(
         return link_refusal(LinkRefusal::Invalid, None);
     };
     if !live.write_enabled {
-        return VaultApiError::new(
-            "mcp_write_disabled",
-            "Uploads through transfer links are off because MCP write mode is disabled.",
-            Some(vault_id),
-            false,
-        )
-        .respond(StatusCode::FORBIDDEN);
+        return agents_only_read(vault_id);
     }
     // Spent here, before the body is read: a link is good for one attempt.
     let links = &state.transfer_links;
     let kind = if is_note_upload_target(&path) {
         links
-            .redeem_note_upload(&live.key, vault_id, &path, uri.query())
+            .redeem_note_upload(vault_id, &path, uri.query())
             .map(|redeemed| redeemed.map_rule(RedeemedUpload::Note))
     } else {
         links
-            .redeem_upload(&live.key, vault_id, &path, uri.query())
+            .redeem_upload(vault_id, &path, uri.query())
             .map(|redeemed| redeemed.map_rule(|overwrite| RedeemedUpload::Attachment { overwrite }))
     };
     let RedeemedLink {
         rule: kind,
+        key_id,
         client_name,
         commit_summary,
     } = match kind {
         Ok(redeemed) => redeemed,
+        Err(refusal) => return link_refusal(refusal, Some(vault_id)),
+    };
+    let access = match live.what_it_reaches(&state, &key_id) {
+        Ok(access) => access,
         Err(refusal) => return link_refusal(refusal, Some(vault_id)),
     };
 
@@ -138,6 +139,9 @@ pub async fn upload_transfer_handler(
         Ok(form) => form,
         Err((status, error)) => return error.respond(status),
     };
+    if !agents_may_write_now(&state) {
+        return agents_only_read(vault_id);
+    }
     // Compared as the link spells it, so the `./` spelling the agent asked
     // for still names the link's own target.
     if let Some(named) = target_relative_path
@@ -162,12 +166,15 @@ pub async fn upload_transfer_handler(
     // The upload is the write of the client that asked for the link, under
     // the summary it gave, exactly as if it had written over MCP (ADR-49,
     // #598).
-    let core = VaultMutationCore::from_state(
-        &state,
-        WriteOrigin::mcp(client_name.as_deref()),
-        state.people.vaults_of_the_shared_token(),
-    )
-    .with_commit_summary(commit_summary);
+    let sent_by = access.agent().map(|agent| {
+        (
+            agent.person().sign_in_name.clone(),
+            agent.key_name().to_string(),
+        )
+    });
+    let core =
+        VaultMutationCore::from_state(&state, WriteOrigin::mcp(client_name.as_deref()), access)
+            .with_commit_summary(commit_summary);
     let written = match kind {
         RedeemedUpload::Attachment { overwrite } => core
             .import_attachment(
@@ -197,6 +204,12 @@ pub async fn upload_transfer_handler(
             .map(|outcome| note_write_response(vault_id, outcome))
         }
     };
+    if let (Ok(_), Some((person, key))) = (&written, sent_by) {
+        tracing::info!(
+            "{person} uploaded '{path}' to the Vault {vault_id} through a transfer link, with \
+             the agent key '{key}'."
+        );
+    }
     written.unwrap_or_else(mutation_error_response)
 }
 
@@ -208,10 +221,8 @@ enum RedeemedUpload {
 }
 
 /// What one redemption binds from the live configuration: the limits it runs
-/// under, and the key and budget of the MCP token current right now.
+/// under.
 struct LiveMcp {
-    key: SigningKey,
-    token: McpBearerToken,
     write_enabled: bool,
     rate_limits_enabled: bool,
     max_base64_bytes: u64,
@@ -220,33 +231,36 @@ struct LiveMcp {
 
 impl LiveMcp {
     /// Refuses every link while MCP is off. A configuration that does not
-    /// parse, or MCP enabled with no token, refuses too, rather than letting a
-    /// malformed snapshot open the route.
+    /// parse refuses too, rather than letting a malformed snapshot open the
+    /// route.
     fn bind(state: &AppState) -> Result<Self, Box<Response>> {
         let mcp = AppState::runtime_mcp_config(&state.runtime_snapshot())
             .map_err(|error| Box::new(internal_error_response(error, None)))?;
-        let token = match (mcp.enabled, mcp.bearer_token) {
-            (true, Some(token)) => token,
-            _ => {
-                return Err(Box::new(
-                    VaultApiError::new(
-                        "mcp_disabled",
-                        "Transfer links are off because MCP is disabled.",
-                        None,
-                        false,
-                    )
-                    .respond(StatusCode::FORBIDDEN),
-                ));
-            }
-        };
+        if !mcp.enabled {
+            return Err(Box::new(
+                VaultApiError::new(
+                    "mcp_disabled",
+                    "Transfer links are off because MCP is disabled.",
+                    None,
+                    false,
+                )
+                .respond(StatusCode::FORBIDDEN),
+            ));
+        }
         Ok(Self {
-            key: state.transfer_links.key(&state.runtime_config, &token),
-            token: McpBearerToken(Arc::from(token)),
             write_enabled: mcp.write_enabled,
             rate_limits_enabled: mcp.rate_limits_enabled,
             max_base64_bytes: mcp.max_base64_bytes,
             max_attachment_bytes: mcp.max_attachment_bytes,
         })
+    }
+
+    /// What the agent key that asked for a link reaches now. The link stops
+    /// with it (ADR-59 decision 12).
+    fn what_it_reaches(&self, state: &AppState, key_id: &str) -> Result<VaultAccess, LinkRefusal> {
+        let agent = state.people.agent_with(key_id);
+        let agent = agent.ok_or(LinkRefusal::Invalid)?;
+        Ok(state.people.vaults_of_agent(&agent, self.write_enabled))
     }
 }
 

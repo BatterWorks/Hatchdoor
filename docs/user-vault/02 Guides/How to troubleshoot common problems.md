@@ -35,7 +35,6 @@ The log says why it stopped. Read its last lines with `docker compose logs`.
 
 If the log says `could not write` or `Permission denied` about a file in `/data/state`, Hatchdoor's user `65532` cannot write to its state folder. Give it that folder, as step 3 of [[Install Hatchdoor with Docker Compose]] shows.
 
-If the log says `HATCHDOOR_MCP_ENABLED is set but HATCHDOOR_MCP_BEARER_TOKEN is missing`, you turned on agent access in `.env` without giving it a password. Either add `HATCHDOOR_MCP_BEARER_TOKEN` to `.env`, or remove `HATCHDOOR_MCP_ENABLED` from `.env` and turn agent access on in **Settings** instead (see [[Connect your agent]]), which is the usual way.
 
 If the log names `HATCHDOOR_SEARCH_MODEL_URL` or `HATCHDOOR_SEARCH_MODEL_NAME`, the external search model settings in `.env` cannot be used: one is set without the other, the address does not start with `http://` or `https://`, or it carries a user name and password. The message says which. Fix the line it names, or remove both to use the built-in search model. See [[Settings and environment variables reference#External search model (environment-only)]].
 
@@ -77,13 +76,13 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 
 **You lost the phone with your codes.** Restore them from the authenticator app's own backup, or have an admin remove your code so that you can add a new phone. [[How to get back in when you are locked out#You lost your phone]] says how, also when there is no admin to ask.
 
-**Your password is not the MCP password.** The MCP password connects an agent. It does not open the browser.
+**Your password is not an agent key.** An agent key connects an agent. It does not open the browser.
 
-**You have a new phone.** While the old one still shows codes, or a browser is still signed in and you can type one last code, move them in **Settings** → **Your sign-in** → **How you sign in** → **New phone**.
+**You have a new phone.** While the old one still shows codes, or a browser is still signed in and you can type one last code, move them in **Settings** → **Your sign-in and agent keys** → **How you sign in** → **New phone**.
 
 **You forgot your password.** Ask an admin for a reset link. If you are the only admin, a command on the server prints one. See [[How to get back in when you are locked out]].
 
-**You were signed out, and you did not do it.** You, or somebody who knows your password and has a code of yours, may have used **Sign out everywhere else** or changed your password on another device. Sign in again and look at **Settings** → **Your sign-in** → **Where you are signed in**. Sign out what you do not know, and change your password.
+**You were signed out, and you did not do it.** You, or somebody who knows your password and has a code of yours, may have used **Sign out everywhere else** or changed your password on another device. Sign in again and look at **Settings** → **Your sign-in and agent keys** → **Where you are signed in**. Sign out what you do not know, and change your password.
 
 **You are asked to sign in again and again.** Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it, a sign-in ends when you close the browser, or after a day without use. If you were writing when it ended, Hatchdoor hides the note and asks for your password and a code. What you typed stays on this device and is there again once you are back in. A browser that refuses cookies cannot stay signed in at all. Two Hatchdoors on one computer do not sign each other out, unless one was started from a copy of the other's state folder.
 
@@ -103,15 +102,17 @@ If the message keeps coming back after you sign in, the proxy is refusing reques
 
 ## An agent can't connect over MCP
 
-First check that agent access is on in **Settings** → **Agent access (MCP)**, and that the agent uses the MCP password from there, not the password you sign in with. If it still fails, the error the agent reports tells you which of these it is:
+First check that agent access is on in **Settings** → **Agent access (MCP)**, which an admin decides, and that the agent uses an agent key, not the password you sign in with. If it still fails, the error the agent reports tells you which of these it is:
 
 - **`404 Not Found` on `/mcp`, with an empty body**: MCP is disabled. Turn on **Let assistants connect (MCP)** in **Settings** → **Agent access (MCP)**. Read the body before acting on a `404`: an empty body means this, and a body with text means the next entry.
 - **`404 Not Found` whose body reads `Not Found: Session not found`**: MCP is on and the client got in, but the session it is quoting doesn't exist. Either it was never issued, it was issued before Hatchdoor last restarted, or it closed after five minutes with no request. The remedy belongs to the client: it has to run `initialize` again and use the session that comes back. If the agent connects through `mcp-remote` and, after a pause, only some of the calls it sends together fail this way, update `mcp-remote` to 0.20.1 or later. Older versions repeat only the first call after a session closes. If you cannot update, add `--keep-alive` to its arguments, which stops the session from going quiet. The calls that failed never ran, so it is safe to send them again.
 - **`400 Bad Request`, "Bad Request: Session ID is required"**: the client sent an ordinary call with no session. The remedy is the one above: run `initialize` again.
-- **`401`, JSON-RPC error `-32001`, "Missing or invalid MCP bearer token"**: the client's `Authorization: Bearer <token>` header doesn't match the current MCP password. Generate a new one or copy it again from Settings. The client and Settings must hold the same value.
-- **A write tool (`create_note`, `edit_vault`, etc.) returns "MCP write tools are disabled by HATCHDOOR_MCP_WRITE_ENABLED"**: MCP is connected and reading fine, but **Let assistants change notes** is off. That switch is separate from the one that lets an agent connect. [[Search and change notes with your agent]] explains why.
+- **`401`, JSON-RPC error `-32001`, "Missing or unknown agent key"**: the client sends no `Authorization: Bearer <key>` header, or the key in it does not work. Look at **Settings** → **Your sign-in and agent keys** → **Agent keys**. A key that is not in the list was cancelled, and one marked as ended is past its end date. Make a new key and paste it into the client, since Hatchdoor cannot show an old one again. The MCP password of Hatchdoor 2.x is refused the same way.
+- **A write tool, such as `create_note`, returns "MCP write tools are disabled by HATCHDOOR_MCP_WRITE_ENABLED"**: MCP is connected and reading fine, but **Let assistants change notes** is off, so every key only reads. An admin turns it on in **Agent access (MCP)**.
+- **`vault_access_too_low`, "This agent key has read, and that needs read and write"**: the key's level is too low for what the agent tried. Raise it under **Agent keys** on your own page. When the message says that its person has only read, the Vault is shared with you to read, and its owner decides. When it says that no agent key can have the level yet, do it yourself in the web app.
+- **`vault_not_found` for a Vault you know**: the key does not reach it. You picked other Vaults for that key, or the Vault is no longer shared with you.
 
-Two more are less common. **`403 Forbidden`, "Forbidden MCP origin"**: the request carried an `Origin` header that is not on the allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`). This normally affects a browser-based MCP client and not a command-line agent. **`429 Too Many Requests` on `initialize`**: the MCP password already holds 32 open sessions, or opened 60 in the last minute. Something is reconnecting in a loop, or many agents share the password. Sessions free up as their agents close them or go quiet for five minutes; the `Retry-After` header says when to try again.
+Two more are less common. **`403 Forbidden`, "Forbidden MCP origin"**: the request carried an `Origin` header that is not on the allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`). This normally affects a browser-based MCP client and not a command-line agent. **`429 Too Many Requests` on `initialize`**: the agent key already holds 32 open sessions, or opened 60 in the last minute. Something is reconnecting in a loop, or many agents share the key. Sessions free up as their agents close them or go quiet for five minutes; the `Retry-After` header says when to try again.
 
 > [!note]
 > MCP sessions are held in memory only, so restarting Hatchdoor ends every one of them. A client holding a session finds out on its next call, as the `Session not found` or the `400` above, and has to re-initialize. No Hatchdoor setting keeps sessions across a restart, so restart or reconnect a client that keeps retrying the same failing call. Clients that use no session are unaffected.
@@ -121,7 +122,7 @@ Two more are less common. **`403 Forbidden`, "Forbidden MCP origin"**: the reque
 Agents move files through short-lived links that `get_attachment` and `create_upload_link` hand out. A link answers `403` with a `code` that says what went wrong:
 
 - **`transfer_link_expired`**: the link is more than five minutes old. Ask for a new one.
-- **`transfer_link_invalid`**: the link was used for a different file, or Hatchdoor restarted or the MCP password changed since it was issued. Ask for a new one.
+- **`transfer_link_invalid`**: the link was used for a different file, or since it was issued Hatchdoor restarted, or the agent key behind it was cancelled or ended. Ask for a new one.
 - **`transfer_link_spent`**: an upload link was already used. Each works once.
 - **`mcp_disabled`** or **`mcp_write_disabled`**: MCP, or **Let assistants change notes**, is off.
 
@@ -279,7 +280,7 @@ Hatchdoor only adds to the recovery branch. It never force-pushes, never touches
 
 The page says so when a publish did not go through. If someone added commits to the recovery branch, Hatchdoor leaves it alone and does not overwrite them. Merge the branch as it is, or delete it on the host and publish again. If the remote refused the branch, the page gives the remote's reason. The usual one is a token or branch rule that only allows pushing to the Vault's own branch.
 
-An agent can do the same with the `publish_recovery_branch` MCP tool and read the outcome from `list_vaults`; see [[MCP tools reference#Vault collection: discovery and management]].
+No agent key can publish the branch in this version; see [[MCP tools reference#Vault collection: discovery and management]].
 
 #### Without the button
 

@@ -19,7 +19,8 @@ use crate::auth::{
     sign_in_cookie, signed_out_cookie,
 };
 use crate::people::{
-    Actor, Caller, Credentials, NewAuthenticator, NewSignIn, PeopleAccess, Refused, Standing,
+    Actor, Caller, Credentials, Denied, NewAuthenticator, NewSignIn, PeopleAccess, Refused,
+    Standing,
 };
 use crate::vault_management::finish_setup;
 
@@ -342,6 +343,24 @@ pub(crate) fn refusal(refused: Refused) -> Response {
             ),
         )
             .into_response(),
+        Refused::NoSuchKey => (
+            StatusCode::NOT_FOUND,
+            body(
+                "agent_key_not_found",
+                "That agent key is gone already.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::KeyEnded => (
+            StatusCode::CONFLICT,
+            body(
+                "agent_key_ended",
+                "That agent key has ended. Make a new one.",
+                None,
+            ),
+        )
+            .into_response(),
         Refused::DeadInvite => (
             StatusCode::GONE,
             body(
@@ -454,6 +473,11 @@ pub(crate) fn refusal(refused: Refused) -> Response {
                 ),
                 Some("sign_in_name"),
             ),
+        )
+            .into_response(),
+        Refused::NoVaultAccess(denied @ Denied::Unreachable) => (
+            StatusCode::NOT_FOUND,
+            body("vault_not_found", &denied.to_string(), None),
         )
             .into_response(),
         Refused::NoVaultAccess(denied) => (

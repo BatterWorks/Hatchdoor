@@ -10,7 +10,7 @@ A Vault has no single "healthy" or "broken" state. Hatchdoor tracks five separat
 
 ## `enabled` is the operator's switch, nothing else
 
-Every Vault has one on/off switch, `enabled`, which you set with **Pause Vault** and **Resume Vault** in Settings, or an agent sets with `enable_vault` and `disable_vault`. It answers one question: should this Vault be running? It says nothing about whether the Vault works. An enabled Vault can still be unavailable, with a missing folder or a broken remote, and a paused Vault keeps the state it had when you paused it.
+Every Vault has one on/off switch, `enabled`, which you set with **Pause Vault** and **Resume Vault** in Settings. It answers one question: should this Vault be running? It says nothing about whether the Vault works. An enabled Vault can still be unavailable, with a missing folder or a broken remote, and a paused Vault keeps the state it had when you paused it.
 
 ## The five status axes
 
@@ -57,7 +57,7 @@ Nine flags decide what the UI shows and what a write over MCP or the API may do:
 
 One answer sits outside this scheme on purpose. Whether a Vault can write is the `mutate` capability above. Whether it can write atomically, committing a save as one swap and not as a check followed by a replacement, depends on the filesystem that holds the Vault, and no axis and no part of the definition can tell you. Hatchdoor finds out by trying the operation once when the Vault starts. It reports the answer separately, as `atomic_compare_and_swap` on `GET /api/v1/vaults/{vault_id}/write-capabilities` and as one line per affected Vault in the server log, and never folds it into `local_content` or `mutate`. It answers for saves alone: on a FAT32 disk with Linux 6.0 or later it is `true`, and the log line says that moves, renames, archives and deletes do without the swap. A Vault that writes without the atomic swap is `read_write` and `mutate: true`, and that is correct: it writes, with a narrower guarantee against an editor outside Hatchdoor. The two stay apart for the same reason as everything else on this page: one signal answers one question.
 
-A person's own access takes some of these away and never adds one. For somebody a Vault is shared with to **Read**, every flag but `browse` and `search` is `false`. For an admin who manages a Vault and cannot read it, every flag but `publish_recovery` is. See [[How to share a Vault#Who can do what]].
+A person's own access takes some of these away and never adds one. For somebody a Vault is shared with to **Read**, every flag but `browse` and `search` is `false`. For an admin who manages a Vault and cannot read it, every flag but `publish_recovery` is. For an agent the lower of its key's level and its person's access counts. See [[How to share a Vault#Who can do what]].
 
 One exception covers the whole instance. On a public read-only demo (`HATCHDOOR_DEMO_MODE=true`), `GET /api/v1/vaults` reports `mutate`, `pull`, `push`, `retry`, `commit`, `sync` and `publish_recovery` as `false` for every Vault, whatever the axes or the definition say. Nothing about the Vault changed. The demo refuses every write and every Vault-control request with `403 demo_read_only`, so publishing the derived value would offer a visitor a button that cannot work. `browse` and `search` are still derived normally, because those reads do work, and the axes are untouched: a demo Vault on a writable folder still reports local content `read_write`.
 

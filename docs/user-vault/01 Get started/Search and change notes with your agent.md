@@ -22,7 +22,7 @@ Ask the agent to prove the read path once more:
 Use Hatchdoor MCP. List the Vaults, search for [a known topic], and read the most relevant note. Tell me the note title, why it matched, and do not edit it.
 ```
 
-When you are ready to allow one change, return to **Settings** → **Agent access (MCP)**, turn on **Let assistants change notes**, and select **Save**. This switch is separate from letting assistants connect, so you can turn it off again later without disconnecting the agent.
+When you are ready to allow one change, open **Settings** → **Your sign-in and agent keys** → **Agent keys**, select the agent's key, set **What it may do** to **Read and write**, type the code from your phone and select **Save**. The agent keeps the same key. If the page says that agents may only read on this server, an admin has turned off **Let assistants change notes** under **Agent access (MCP)**, and every key only reads until it is on again.
 
 Now ask for a small, easily reviewed change:
 
@@ -48,7 +48,7 @@ You don't need to know the tool names; the agent picks them. This table is for c
 | Import a Markdown file the agent already has on disk | `create_upload_link` with a target ending in `.md`, then `POST` the file to the link, so the agent never retypes it |
 | Check Vault state | `list_vaults` |
 
-Do not grant write access just because an agent is connected. Turn it back off in **Agent access (MCP)** whenever assistants should only read.
+Do not let an agent change notes just because it is connected. Set its key back to **Read** whenever it should only read. An admin can make every agent read-only at once by turning off **Let assistants change notes** in **Agent access (MCP)**.
 
 Now check the change yourself in the browser: [[Browse and review through the Web UI]].
 

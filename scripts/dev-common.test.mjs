@@ -36,12 +36,12 @@ test("no dev port is one Linux gives to an outgoing connection", () => {
 });
 
 test("a setting comes from the environment first, then .env", () => {
-  const env = 'OTHER=1\nHATCHDOOR_MCP_BEARER_TOKEN="from=file"\n';
+  const env = 'OTHER=1\nHATCHDOOR_CACHE_DB="from=file"\n';
   assert.equal(
-    settingFrom("HATCHDOOR_MCP_BEARER_TOKEN", { HATCHDOOR_MCP_BEARER_TOKEN: " x " }, env),
+    settingFrom("HATCHDOOR_CACHE_DB", { HATCHDOOR_CACHE_DB: " x " }, env),
     "x",
   );
-  assert.equal(settingFrom("HATCHDOOR_MCP_BEARER_TOKEN", {}, env), "from=file");
+  assert.equal(settingFrom("HATCHDOOR_CACHE_DB", {}, env), "from=file");
   assert.equal(settingFrom("HATCHDOOR_NOT_THERE", {}, env), "");
   // Forms the backend's own reader takes too.
   assert.equal(settingFrom("A", {}, "export A=/x/y.json # mine"), "/x/y.json");
@@ -61,7 +61,7 @@ test("a secret is cut from text in every form it may come back in", () => {
     Buffer.from(secret).toString("base64"),
   ].join(" | ");
   const clean = scrubbed(`Bearer ${text}`, [secret, ""]);
-  assert.equal(clean, "Bearer [token] | [token] | [token]");
+  assert.equal(clean, "Bearer [secret] | [secret] | [secret]");
   assert.equal(scrubbed("nothing to hide", [""]), "nothing to hide");
 });
 

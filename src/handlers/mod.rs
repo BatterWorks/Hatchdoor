@@ -1,3 +1,4 @@
+mod agent_keys;
 mod api;
 mod assets;
 mod demo_analytics;
@@ -20,6 +21,10 @@ mod vault_write;
 pub(crate) mod vaults;
 mod whats_new;
 
+pub use agent_keys::{
+    cancel_key_handler, cancel_own_key_handler, change_own_key_handler, make_key_handler,
+    make_own_key_handler,
+};
 pub use api::health_handler;
 pub use demo_analytics::demo_analytics_handler;
 pub use docs::docs_router;
@@ -51,10 +56,7 @@ pub use removed_vaults::{
     bring_vault_back_handler, delete_vault_files_handler, forget_removed_vault_handler,
     give_vault_handler, removed_vaults_handler,
 };
-pub use settings::{
-    MAX_IN_MEMORY_UPLOAD_BYTES, generate_mcp_token_handler, get_settings_handler,
-    patch_settings_handler,
-};
+pub use settings::{MAX_IN_MEMORY_UPLOAD_BYTES, get_settings_handler, patch_settings_handler};
 #[cfg(test)]
 pub(crate) use spa::serve_test_index;
 pub use spa::{spa_index_handler, spa_not_found_handler, spa_note_handler};

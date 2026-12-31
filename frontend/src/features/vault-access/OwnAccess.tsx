@@ -109,7 +109,7 @@ function GiveYourselfAccess({
           ))}
         </div>
       </div>
-      <p>It joins your search and your explorer. {seen}</p>
+      <p>It joins your search, your explorer and your agents. {seen}</p>
     </ProvedDialog>
   );
 }
@@ -216,7 +216,7 @@ export function LeaveVault({
             </div>
           ) : (
             <p>
-              You lose it at once.{" "}
+              You and your agents lose it at once.{" "}
               {access.owner ? access.owner.sign_in_name : "An admin"} can share
               it with you again.
             </p>

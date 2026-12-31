@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::app_state::AppState;
+use crate::people::{Agent, VaultAccess};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
     ErrorData, Implementation, InitializeResult, ListToolsResult, ProtocolVersion,
@@ -25,7 +26,7 @@ use super::config::{
     SETUP_INSTRUCTIONS, USAGE_REPORT_NOTICE,
 };
 use super::protocol::JsonRpcFailure;
-use super::subscriptions::{MAX_SUBSCRIPTIONS_PER_TOKEN, McpBearerToken, SubscriptionRegistry};
+use super::subscriptions::{MAX_SUBSCRIPTIONS_PER_KEY, SubscriptionRegistry};
 use super::tools;
 
 /// Advertised protocol revisions, newest first (ADR-17). rmcp negotiates
@@ -44,6 +45,11 @@ fn advertised_protocol_versions() -> Cow<'static, [rmcp::model::ProtocolVersion]
 /// list is refreshed at most five minutes later.
 const LIST_CACHE_TTL_MS: u64 = 5 * 60 * 1000;
 
+/// How often a quiet subscription asks whether its agent key still works. A key
+/// that is changed or cancelled wakes it at once; one can also reach its end
+/// date, or end with its person.
+const KEY_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 pub struct HatchdoorMcpHandler {
     state: AppState,
     subscriptions: Arc<SubscriptionRegistry>,
@@ -55,6 +61,27 @@ impl HatchdoorMcpHandler {
             state,
             subscriptions,
         }
+    }
+
+    /// What `agent` reaches under `config`.
+    fn access_of(&self, agent: &Agent, config: &McpConfig) -> VaultAccess {
+        let people = &self.state.people;
+        people.vaults_of_agent(agent, config.write_enabled)
+    }
+
+    /// The catalogue as `agent` gets it.
+    fn tools_for(&self, agent: &Agent) -> Result<Vec<Value>, ErrorData> {
+        let config = self.config().map_err(internal_config_error)?;
+        let access = self.access_of(agent, &config);
+        let mut tools = tools::setup_tools_list(&access);
+        tools.extend(tools::tools_list(&config, &access));
+        Ok(tools)
+    }
+
+    /// Whether the key of `agent` would still let it in.
+    fn still_works(&self, agent: &Agent) -> bool {
+        self.config().is_ok_and(|config| config.enabled)
+            && self.state.people.agent_with(agent.key_id()).is_some()
     }
 
     fn config(&self) -> Result<McpConfig, String> {
@@ -415,11 +442,9 @@ impl ServerHandler for HatchdoorMcpHandler {
     async fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let config = self.config().map_err(internal_config_error)?;
-        let mut tools = tools::setup_tools_list();
-        tools.extend(tools::tools_list(&config));
+        let tools = self.tools_for(admitted_agent(&context)?)?;
         Ok(
             ListToolsResult::with_all_items(tools.into_iter().map(value_to_tool).collect())
                 .with_ttl_ms(LIST_CACHE_TTL_MS)
@@ -439,19 +464,12 @@ impl ServerHandler for HatchdoorMcpHandler {
         config.client_name = sent_client_name(context.client_info());
         let parts = context.extensions.get::<axum::http::request::Parts>();
         config.request_origin = parts.and_then(request_origin);
-        // A transfer link is signed under the token the call was admitted
-        // on, not the live one: the token can rotate while the body arrives,
-        // and a call admitted on the old token must not mint a link the new
-        // one accepts (#587). The marker is absent only for direct handler
-        // tests.
-        if let Some(admitted) = parts.and_then(admitted_token) {
-            config.bearer_token = Some(admitted.0.to_string());
-        }
+        let access = self.access_of(admitted_agent(&context)?, &config);
         let params = json!({
             "name": request.name.as_ref(),
             "arguments": Value::from(request.arguments.unwrap_or_default()),
         });
-        match tools::handle_tools_call(self.state.clone(), Some(params), &config).await {
+        match tools::handle_tools_call(self.state.clone(), access, Some(params), &config).await {
             Ok(result) => Ok(tool_value_to_result(result)),
             Err(failure) => Err(dispatcher_failure_to_error_data(failure)),
         }
@@ -469,43 +487,50 @@ impl ServerHandler for HatchdoorMcpHandler {
     }
 
     /// One established subscription stream. Runs until the request is
-    /// cancelled (client disconnect or explicit cancellation) or the server
-    /// starts shutting down, which would otherwise wait on it forever (#353),
-    /// and forwards
-    /// each `mcp_tools_changed` broadcast as
+    /// cancelled (client disconnect or explicit cancellation), the agent key
+    /// behind it stops working (ADR-58 decision 3), or the server starts
+    /// shutting down, which would otherwise wait on it forever (#353), and
+    /// forwards each `mcp_tools_changed` broadcast as
     /// `notifications/tools/list_changed` carrying the subscription ID
-    /// metadata rmcp attaches. A missed batch of events while lagged still
+    /// metadata rmcp attaches, when this agent's own list is another one now. A
+    /// missed batch of events while lagged still
     /// produces one notification, telling the client its cached list is stale.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        // Attribute the subscription to the credential the transport
-        // middleware validated; the marker is absent only for direct handler
-        // tests, which then share one anonymous budget.
-        let token = context
-            .request_context()
-            .extensions
-            .get::<axum::http::request::Parts>()
-            .and_then(admitted_token)
-            .map(|marker| marker.0.clone())
-            .unwrap_or_else(|| Arc::from(""));
-        let slot = self.subscriptions.try_acquire(&token).ok_or_else(|| {
-            ErrorData::new(
-                ErrorCode::INVALID_REQUEST,
-                format!(
-                    "maximum of {MAX_SUBSCRIPTIONS_PER_TOKEN} live subscriptions per bearer token",
-                ),
-                None,
-            )
-        })?;
+        let agent = admitted_agent(context.request_context())?.clone();
+        let slot = self
+            .subscriptions
+            .try_acquire(agent.key_id())
+            .ok_or_else(|| {
+                ErrorData::new(
+                    ErrorCode::INVALID_REQUEST,
+                    format!(
+                        "maximum of {MAX_SUBSCRIPTIONS_PER_KEY} live subscriptions per agent key",
+                    ),
+                    None,
+                )
+            })?;
 
         let mut tools_changed = self.state.mcp_tools_changed.subscribe();
+        // Another key's change is none of this agent's business.
+        let mut shown = self.tools_for(&agent)?;
         let shutdown = self.state.shutdown.clone();
         loop {
             tokio::select! {
                 _ = context.cancelled() => break,
                 () = shutdown.wait() => break,
+                () = tokio::time::sleep(KEY_CHECK_EVERY) => {
+                    if !self.still_works(&agent) {
+                        break;
+                    }
+                }
                 event = tools_changed.recv() => match event {
+                    _ if !self.still_works(&agent) => break,
                     Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        context.sink().notify_tool_list_changed().await.ok();
+                        let now = self.tools_for(&agent)?;
+                        if now != shown {
+                            shown = now;
+                            context.sink().notify_tool_list_changed().await.ok();
+                        }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 },
@@ -572,9 +597,19 @@ fn dispatcher_failure_to_error_data(failure: JsonRpcFailure) -> ErrorData {
     ErrorData::new(ErrorCode(failure.code as i32), failure.message, None)
 }
 
-/// The bearer token the transport middleware admitted the request on.
-fn admitted_token(parts: &axum::http::request::Parts) -> Option<&McpBearerToken> {
-    parts.extensions.get::<McpBearerToken>()
+/// The agent the transport middleware admitted the request for.
+fn admitted_agent(context: &RequestContext<RoleServer>) -> Result<&Agent, ErrorData> {
+    context
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<Agent>())
+        .ok_or_else(|| {
+            ErrorData::new(
+                ErrorCode::INVALID_REQUEST,
+                "This request carries no agent key",
+                None,
+            )
+        })
 }
 
 #[cfg(test)]

@@ -1,0 +1,142 @@
+/* Agent keys in Settings: only what the pages of Settings and the sign-in
+   pages do not have already (design system, "Agent keys"). */
+.key-table {
+  width: 100%;
+  margin-top: 0.8rem;
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+
+.key-table th,
+.key-table td {
+  padding: 0.7rem 0.8rem 0.7rem 0;
+  border-bottom: 1px solid var(--rule);
+  line-height: 1.5;
+  text-align: left;
+  vertical-align: top;
+}
+
+.key-table thead th {
+  border-bottom-color: var(--rule-strong);
+  font: 0.66rem var(--font-mono);
+  color: var(--muted);
+}
+
+.key-table th[scope="row"],
+.key-table .settings-link {
+  font: 620 0.88rem var(--font-display);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.key-table small {
+  display: block;
+  margin-top: 0.15rem;
+  font: 400 0.72rem/1.45 var(--font-sans);
+  color: var(--muted);
+}
+
+.key-table tr[data-ended="true"] > * {
+  color: var(--muted);
+}
+
+.key-ended {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.key-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.key-holder {
+  margin: 1.1rem 0 0;
+  font: 620 0.9rem var(--font-display);
+}
+
+/* One of a few, each with a line that says what it means. */
+.choice-boxes {
+  padding: 0;
+  border: 0;
+}
+
+.choice-boxes > legend {
+  margin-bottom: 0.35rem;
+  padding: 0;
+}
+
+.choice-box {
+  position: relative;
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.65rem 0.85rem;
+  border: 1px solid var(--rule-strong);
+  background: var(--paper);
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+/* The box is the control. The dot stays for the keyboard and a screen
+   reader. */
+.choice-box > input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.choice-box > span {
+  font-size: 0.79rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.choice-box:hover {
+  border-color: var(--ink);
+}
+
+.choice-box:has(:checked) {
+  border-color: var(--hot);
+  background: var(--hot-soft);
+}
+
+.choice-box:has(:checked) > span {
+  color: var(--ink-soft);
+}
+
+.choice-box:has(:focus-visible) {
+  outline: 2px solid var(--hot);
+  outline-offset: 2px;
+}
+
+.settings-field .key-until {
+  width: auto;
+  max-width: 100%;
+  justify-self: start;
+  font-family: var(--font-sans);
+}
+
+.key-apps {
+  flex-wrap: wrap;
+}
+
+.key-block {
+  margin: 0.6rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.settings-modal-actions.key-block-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  margin-top: 1.2rem;
+}
+
+@media (max-width: 640px) {
+  .settings-modal-actions.key-block-actions:not(.is-done) {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

@@ -2,15 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
 
 use crate::api_types::ErrorResponse;
 use crate::app_state::{AppState, request_collection_reindex};
+use crate::people::VaultAccess;
 use crate::runtime_config::{ConfigSnapshot, RETIRED_SETTINGS, SettingSource};
 
 /// A deliberately generous ceiling: multipart files are buffered while they
@@ -65,6 +66,9 @@ pub struct PatchSettingsRequest {
     pub updates: BTreeMap<String, String>,
     #[serde(default)]
     pub confirm: Vec<String>,
+    /// The code of the admin's authenticator app, for a save that turns one of
+    /// the agent switches. Needed once in 15 minutes.
+    pub proof: Option<String>,
 }
 
 impl PatchSettingsRequest {
@@ -114,6 +118,8 @@ enum PatchRefusal {
     /// yet accepted. The server sends only the machine-readable consequence;
     /// the page owns the words describing it (issue #55, #61).
     Confirmation { kind: &'static str },
+    /// The save flips an agent switch, and nobody proved that it is them.
+    ProofNeeded,
     /// An unexpected internal failure (e.g. the settings file could not be
     /// written).
     Internal(String),
@@ -130,6 +136,9 @@ impl PatchRefusal {
         match self {
             PatchRefusal::Validation(fields) => validation_response(fields),
             PatchRefusal::Confirmation { kind } => confirmation_required(kind),
+            PatchRefusal::ProofNeeded => {
+                crate::handlers::people::refusal(crate::people::Refused::ProofNeeded)
+            }
             PatchRefusal::Internal(message) => {
                 crate::app_state::internal_error(message).into_response()
             }
@@ -142,9 +151,9 @@ impl PatchRefusal {
 /// versioning task.
 struct PatchPlan {
     reindex_changed: bool,
-    /// The save flips `HATCHDOOR_MCP_WRITE_ENABLED`, which is the only setting
-    /// that adds or removes tools from the advertised MCP catalogue.
-    mcp_write_toggled: bool,
+    /// The save flips one of [`AGENT_SWITCHES`], which decide what an agent key
+    /// does and which tools its agent is shown.
+    agent_switch_changed: bool,
 }
 
 /// The values a `choice`-kind setting takes, the first being its default.
@@ -182,7 +191,6 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ("HATCHDOOR_MCP_ENABLED", "instant", "switch"),
     ("HATCHDOOR_MCP_WRITE_ENABLED", "instant", "switch"),
     ("HATCHDOOR_MCP_RATE_LIMITS_ENABLED", "instant", "switch"),
-    ("HATCHDOOR_MCP_BEARER_TOKEN", "instant", "secret"),
     ("HATCHDOOR_MCP_ALLOWED_ORIGINS", "instant", "text"),
     ("HATCHDOOR_PUBLIC_URL", "instant", "text"),
     ("HATCHDOOR_MAX_ATTACHMENT_BYTES", "instant", "number"),
@@ -233,26 +241,9 @@ fn update_check_status(
     )
 }
 
-/// Produce an MCP token candidate for the browser to place in its current
-/// draft. It is intentionally neither saved nor made live by this endpoint.
-pub async fn generate_mcp_token_handler() -> Response {
-    match crate::auth::generate_bearer_token() {
-        Ok(value) => no_store_json(serde_json::json!({ "value": value })),
-        Err(error) => crate::app_state::internal_error(error).into_response(),
-    }
-}
-
-fn no_store_json(value: serde_json::Value) -> Response {
-    let mut response = Json(value).into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    response
-}
-
 pub async fn patch_settings_handler(
     State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
     request: Result<Json<PatchSettingsRequest>, JsonRejection>,
 ) -> Response {
     let request = match request {
@@ -277,6 +268,21 @@ pub async fn patch_settings_handler(
         ))]);
     }
 
+    // Either agent switch changes what every key on this server can do, so it
+    // asks an admin for proof (ADR-58). A save that is refused for another
+    // reason asks for none.
+    let mut proved = false;
+    let snapshot = state.runtime_snapshot();
+    if agent_switch_changes(&snapshot, &request.updates)
+        && validate_updates(&snapshot, &request.updates).is_empty()
+    {
+        let proof = request.proof.clone();
+        if let Err(refused) = state.people.prove_admin(&access, proof).await {
+            return crate::handlers::people::refusal(refused);
+        }
+        proved = true;
+    }
+
     // Every save takes one path. The instance-wide versioning-task lifecycle
     // this handler used to run for a `HATCHDOOR_GIT_*` change is gone with the
     // legacy single-Vault lane (issue #185); nothing reads those keys per
@@ -286,7 +292,7 @@ pub async fn patch_settings_handler(
     let result = state
         .runtime_config
         .validate_and_save(request.updates.clone(), |snapshot| {
-            decide_patch(snapshot, &request)
+            decide_patch(snapshot, &request, proved)
         });
     match result {
         Ok((plan, saved)) => finish_patch(&state, plan, &saved).await,
@@ -302,6 +308,7 @@ pub async fn patch_settings_handler(
 fn decide_patch(
     snapshot: &ConfigSnapshot,
     request: &PatchSettingsRequest,
+    proved: bool,
 ) -> Result<PatchPlan, PatchRefusal> {
     let errors = validate_updates(snapshot, &request.updates);
     if !errors.is_empty() {
@@ -312,11 +319,15 @@ fn decide_patch(
     if reindex_changed && !request.confirmed("reindex") {
         return Err(PatchRefusal::Confirmation { kind: "reindex" });
     }
-    let mcp_write_toggled = mcp_write_setting_toggled(snapshot, &request.updates);
+    let agent_switch_changed = agent_switch_changes(snapshot, &request.updates);
+    // Another save got in between and turned it the other way.
+    if agent_switch_changed && !proved {
+        return Err(PatchRefusal::ProofNeeded);
+    }
 
     Ok(PatchPlan {
         reindex_changed,
-        mcp_write_toggled,
+        agent_switch_changed,
     })
 }
 
@@ -330,9 +341,10 @@ async fn finish_patch(state: &AppState, plan: PatchPlan, saved: &ConfigSnapshot)
         // previous snapshot until the new one is published.
         request_collection_reindex(state);
     }
-    if plan.mcp_write_toggled {
-        // The write tools just entered or left `tools/list`; tell subscribed
-        // MCP sessions to re-list. Failure only means nobody is subscribed.
+    if plan.agent_switch_changed {
+        // The write tools just entered or left `tools/list`, or every key
+        // stopped working; subscribed MCP clients look again when they hear
+        // this. Failure only means nobody is subscribed.
         let _ = state.mcp_tools_changed.send(());
     }
     // The usage report's install ID follows its setting (ADR-45): created
@@ -377,25 +389,23 @@ fn reindex_setting_changed(snapshot: &ConfigSnapshot, updates: &BTreeMap<String,
         .any(|(key, value)| is_reindex_setting_changed(snapshot, key, value))
 }
 
-/// Whether this save actually flips `HATCHDOOR_MCP_WRITE_ENABLED`. Comparing
+/// The two switches over every agent key: whether agents connect at all, and
+/// whether they may change notes.
+const AGENT_SWITCHES: [&str; 2] = ["HATCHDOOR_MCP_ENABLED", "HATCHDOOR_MCP_WRITE_ENABLED"];
+
+/// Whether this save actually flips one of [`AGENT_SWITCHES`]. Comparing
 /// parsed truthiness rather than the raw string keeps a cosmetic rewrite (for
-/// example `true` saved over `TRUE`) from claiming the tool catalogue changed.
-///
-/// A key the snapshot does not carry counts as currently off rather than as
-/// "no change": `live_settings_defaults` always supplies it today, but failing
-/// *open* here costs one redundant re-list, while failing closed would leave a
-/// client's advertised tool list silently wrong.
-fn mcp_write_setting_toggled(
-    snapshot: &ConfigSnapshot,
-    updates: &BTreeMap<String, String>,
-) -> bool {
-    let Some(value) = updates.get("HATCHDOOR_MCP_WRITE_ENABLED") else {
-        return false;
-    };
-    let current = snapshot
-        .setting("HATCHDOOR_MCP_WRITE_ENABLED")
-        .is_some_and(|setting| crate::runtime_config::is_truthy(&setting.value));
-    current != crate::runtime_config::is_truthy(value)
+/// example `true` saved over `TRUE`) from asking for proof.
+fn agent_switch_changes(snapshot: &ConfigSnapshot, updates: &BTreeMap<String, String>) -> bool {
+    AGENT_SWITCHES.iter().any(|key| {
+        let Some(value) = updates.get(*key) else {
+            return false;
+        };
+        let current = snapshot
+            .setting(key)
+            .is_some_and(|setting| crate::runtime_config::is_truthy(&setting.value));
+        current != crate::runtime_config::is_truthy(value)
+    })
 }
 
 fn is_reindex_setting_changed(snapshot: &ConfigSnapshot, key: &str, value: &str) -> bool {
@@ -542,26 +552,6 @@ fn validate_updates(
             ));
         }
     }
-    if updates.keys().any(|key| {
-        matches!(
-            key.as_str(),
-            "HATCHDOOR_MCP_ENABLED"
-                | "HATCHDOOR_MCP_WRITE_ENABLED"
-                | "HATCHDOOR_MCP_BEARER_TOKEN"
-                | "HATCHDOOR_MCP_ALLOWED_ORIGINS"
-        )
-    }) {
-        let prospective = snapshot.with_updates(updates);
-        if let Err(message) =
-            AppState::runtime_mcp_config(&prospective).and_then(|config| config.validate())
-        {
-            // Belongs to no single field: the refusal is that MCP is enabled
-            // with no token, which spans HATCHDOOR_MCP_ENABLED and
-            // HATCHDOOR_MCP_BEARER_TOKEN together, not either one alone
-            // (issue #55).
-            errors.push(FieldError::general(message));
-        }
-    }
     errors
 }
 
@@ -619,6 +609,12 @@ mod tests {
             shutdown: Default::default(),
         };
         (state, worker, directory)
+    }
+
+    /// As the admin, who proved that it is them.
+    async fn save(state: &AppState, request: PatchSettingsRequest) -> Response {
+        let access = state.people.test_admin_proves();
+        patch_settings_handler(State(state.clone()), Extension(access), Ok(Json(request))).await
     }
 
     async fn settings_json(state: AppState) -> serde_json::Value {
@@ -774,8 +770,9 @@ mod tests {
         let request = PatchSettingsRequest {
             updates: BTreeMap::from([("HATCHDOOR_EMBED_LAYERS".into(), "false".into())]),
             confirm: vec!["reindex".into()],
+            proof: None,
         };
-        let response = patch_settings_handler(State(state.clone()), Ok(Json(request))).await;
+        let response = save(&state, request).await;
         assert_eq!(response.status(), StatusCode::OK);
 
         let turns = drain(&mut worker).await;
@@ -804,8 +801,9 @@ mod tests {
         let request = PatchSettingsRequest {
             updates: BTreeMap::from([("HATCHDOOR_ARCHIVE_PREFIX".into(), "archive/".into())]),
             confirm: Vec::new(),
+            proof: None,
         };
-        let response = patch_settings_handler(State(state.clone()), Ok(Json(request))).await;
+        let response = save(&state, request).await;
         assert_eq!(response.status(), StatusCode::OK);
 
         assert!(
@@ -833,8 +831,9 @@ mod tests {
                 ),
             ]),
             confirm: Vec::new(),
+            proof: None,
         };
-        let response = patch_settings_handler(State(state.clone()), Ok(Json(request))).await;
+        let response = save(&state, request).await;
         assert_eq!(
             response.status(),
             StatusCode::OK,
@@ -866,44 +865,32 @@ mod tests {
         let request = PatchSettingsRequest {
             updates: BTreeMap::from([("HATCHDOOR_ARCHIVE_PREFIX".into(), "archive/".into())]),
             confirm: Vec::new(),
+            proof: None,
         };
-        assert_eq!(
-            patch_settings_handler(State(state.clone()), Ok(Json(request)))
-                .await
-                .status(),
-            StatusCode::OK
-        );
+        assert_eq!(save(&state, request).await.status(), StatusCode::OK);
         assert!(
             tools_changed.try_recv().is_err(),
             "a setting that cannot change the tool catalogue must not signal one"
         );
 
         let request = PatchSettingsRequest {
-            updates: BTreeMap::from([("HATCHDOOR_MCP_WRITE_ENABLED".into(), "true".into())]),
+            updates: BTreeMap::from([("HATCHDOOR_MCP_WRITE_ENABLED".into(), "false".into())]),
             confirm: Vec::new(),
+            proof: None,
         };
-        assert_eq!(
-            patch_settings_handler(State(state.clone()), Ok(Json(request)))
-                .await
-                .status(),
-            StatusCode::OK
-        );
+        assert_eq!(save(&state, request).await.status(), StatusCode::OK);
         assert!(
             tools_changed.try_recv().is_ok(),
-            "enabling MCP writes adds the write tools, so clients must re-list"
+            "turning MCP writes off takes the write tools away, so clients must re-list"
         );
 
         // Saving the same value again changes nothing about the catalogue.
         let request = PatchSettingsRequest {
-            updates: BTreeMap::from([("HATCHDOOR_MCP_WRITE_ENABLED".into(), "true".into())]),
+            updates: BTreeMap::from([("HATCHDOOR_MCP_WRITE_ENABLED".into(), "false".into())]),
             confirm: Vec::new(),
+            proof: None,
         };
-        assert_eq!(
-            patch_settings_handler(State(state.clone()), Ok(Json(request)))
-                .await
-                .status(),
-            StatusCode::OK
-        );
+        assert_eq!(save(&state, request).await.status(), StatusCode::OK);
         assert!(
             tools_changed.try_recv().is_err(),
             "re-saving the same value must not claim the tool catalogue changed"
@@ -917,7 +904,7 @@ mod tests {
             directory.path().join("settings.json"),
             Environment::from_values([
                 ("HATCHDOOR_ARCHIVE_PREFIX".into(), "env-archive/".into()),
-                ("HATCHDOOR_MCP_BEARER_TOKEN".into(), "secret".into()),
+                ("HATCHDOOR_GIT_HTTPS_TOKEN".into(), "secret".into()),
             ]),
             live_settings_defaults(),
         )
@@ -940,7 +927,7 @@ mod tests {
         let token = response
             .settings
             .iter()
-            .find(|setting| setting.key == "HATCHDOOR_MCP_BEARER_TOKEN")
+            .find(|setting| setting.key == "HATCHDOOR_GIT_HTTPS_TOKEN")
             .unwrap();
         assert_eq!(token.value, None);
         assert_eq!(token.configured, Some(true));
@@ -978,7 +965,7 @@ mod tests {
                 .collect();
             environment.push(("HATCHDOOR_ARCHIVE_PREFIX".into(), "env-archive/".into()));
             environment.push(("HATCHDOOR_MAX_ATTACHMENT_BYTES".into(), "2048".into()));
-            environment.push(("HATCHDOOR_MCP_BEARER_TOKEN".into(), "secret".into()));
+            environment.push(("HATCHDOOR_GIT_HTTPS_TOKEN".into(), "secret".into()));
             let snapshot = RuntimeConfig::load(
                 directory.path().join("settings.json"),
                 Environment::from_values(environment),
@@ -1017,7 +1004,7 @@ mod tests {
                 value("HATCHDOOR_MAX_ATTACHMENT_BYTES").as_deref(),
                 Some("2048")
             );
-            assert_eq!(value("HATCHDOOR_MCP_BEARER_TOKEN"), None);
+            assert_eq!(value("HATCHDOOR_GIT_HTTPS_TOKEN"), None);
         }
     }
 
@@ -1297,8 +1284,9 @@ mod tests {
                     value.to_string(),
                 )]),
                 confirm: Vec::new(),
+                proof: None,
             };
-            patch_settings_handler(State(state), Ok(Json(request))).await
+            save(&state, request).await
         };
         let report = |settings: &serde_json::Value| {
             serde_json::from_str::<serde_json::Value>(
@@ -1502,21 +1490,6 @@ mod tests {
             )]),
         );
         assert_eq!(errors.len(), 1);
-    }
-
-    #[test]
-    fn enabled_mcp_without_a_token_is_a_form_level_refusal_with_no_single_field() {
-        let config = RuntimeConfig::for_tests();
-        let errors = validate_updates(
-            &config.snapshot(),
-            &BTreeMap::from([("HATCHDOOR_MCP_ENABLED".into(), "true".into())]),
-        );
-
-        assert_eq!(errors.len(), 1);
-        assert_eq!(
-            errors[0].key, None,
-            "the refusal spans two fields (enabled + token), so it belongs to neither alone"
-        );
     }
 
     #[test]

@@ -2,6 +2,17 @@ import { useEffect, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
 import { notifyUnauthorized } from "../../api/api";
+import {
+  ChangeKey,
+  EndedKey,
+  endsIn,
+  isHeld,
+  KeyNotice,
+  MakeKey,
+  OwnKeys,
+  Pill,
+  usedWhen,
+} from "../agent-keys";
 import { KeptNotice, OpenLine, SettingsPart } from "../settings";
 import { othersOf } from "./deviceWords";
 import { ErrorLine } from "./ErrorLine";
@@ -16,18 +27,11 @@ import {
 } from "./ownPage";
 import { ChangePassword, NewPhone, OwnWaysIn } from "./OwnWaysIn";
 import { ProofDialog } from "./Proof";
+import { PARTS, YOUR_PAGE, type Part } from "./ownParts";
 import { signOut } from "./signInApi";
 
-/** What is open on the page, in the address as `?page=you&open=...`, so Back
- * and a reload work as they do for every Settings page. */
-const PARTS = ["sign-in", "devices", "password", "new-phone"] as const;
-type Part = (typeof PARTS)[number];
-
-/** The address of the form that changes the password. */
-export const CHANGE_PASSWORD = "/settings?page=you&open=password";
-
 /** The page under "You" in Settings: how a person signs in, where they are
- * signed in, and the way out. */
+ * signed in, the keys of their agents, and the way out. */
 export function YourSignIn({
   arrivedWith = null,
 }: {
@@ -39,7 +43,10 @@ export function YourSignIn({
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const asked = searchParams.get("open");
-  const open = PARTS.find((part) => part === asked) ?? null;
+  const asksFor = PARTS.find((part) => part === asked) ?? null;
+  // A key that is gone leaves the list it was in.
+  const key = page?.agent_keys.find(({ id }) => id === searchParams.get("key"));
+  const open = asksFor === "key" && !key ? "keys" : asksFor;
   /** The question that is open, and on which device. */
   const [asking, setAsking] = useState<
     OwnSignIn | "others" | "new-phone" | null
@@ -53,13 +60,18 @@ export function YourSignIn({
   // What the last change did stays until it is closed or the reader goes on.
   useEffect(() => () => say(null), []);
 
-  const goTo = (part: Part | null) => {
+  const goTo = (part: Part | null, keyId?: string) => {
     setArrival(null);
     say(null);
     setAsking(null);
-    setSearchParams(part ? { page: "you", open: part } : { page: "you" }, {
-      state: { from: open },
-    });
+    setSearchParams(
+      {
+        page: "you",
+        ...(part ? { open: part } : {}),
+        ...(keyId ? { key: keyId } : {}),
+      },
+      { state: { from: open } },
+    );
   };
   // A form goes back to the list it was opened from.
   const from = (location.state as { from?: Part | null } | null)?.from;
@@ -67,7 +79,7 @@ export function YourSignIn({
 
   if (!page) {
     return (
-      <SettingsPart title="Your sign-in" actions={<SignOut />}>
+      <SettingsPart title={YOUR_PAGE} actions={<SignOut />}>
         {answered ? (
           <div className="settings-notice settings-notice-err" role="alert">
             Could not read how you sign in.{" "}
@@ -84,6 +96,8 @@ export function YourSignIn({
     );
   }
   const others = othersOf(page);
+  // The server takes the ID from the sign-in, for what is the reader's own.
+  const you = { id: "", name: page.sign_in_name, you: true };
   const news = said ?? arrival;
   const kept = news ? (
     <KeptNotice
@@ -101,7 +115,7 @@ export function YourSignIn({
           key={open}
           title="How you sign in"
           notice={kept}
-          back={{ label: "Your sign-in", onClick: () => goTo(null) }}
+          back={{ label: YOUR_PAGE, onClick: () => goTo(null) }}
         >
           <OwnWaysIn
             page={page}
@@ -130,7 +144,7 @@ export function YourSignIn({
           title="Where you are signed in"
           blurb="A device you no longer use can be signed out from here."
           notice={kept}
-          back={{ label: "Your sign-in", onClick: () => goTo(null) }}
+          back={{ label: YOUR_PAGE, onClick: () => goTo(null) }}
           actions={
             others.length > 0 ? (
               <button
@@ -198,11 +212,65 @@ export function YourSignIn({
           />
         </SettingsPart>
       );
+    case "keys":
+      return (
+        <SettingsPart
+          key={open}
+          title="Agent keys"
+          blurb="One key for each agent that works in your Vaults."
+          notice={kept}
+          back={{ label: YOUR_PAGE, onClick: () => goTo(null) }}
+          actions={
+            <button
+              type="button"
+              className="settings-btn settings-btn-hot"
+              onClick={() => goTo("new-key")}
+            >
+              Make a key
+            </button>
+          }
+        >
+          <KeyNotice
+            keys={page.agent_keys}
+            switches={page.agents}
+            isAdmin={page.admin}
+          />
+          <OwnKeys
+            keys={page.agent_keys}
+            switches={page.agents}
+            onOpen={({ id }) => goTo("key", id)}
+          />
+        </SettingsPart>
+      );
+    case "new-key":
+      return (
+        <MakeKey
+          key={open}
+          page={page}
+          owner={you}
+          back={{ label: "Back", onClick: () => goTo("keys") }}
+        />
+      );
+    case "key":
+      return key?.ended ? (
+        <EndedKey
+          agentKey={key}
+          back={{ label: "Back", onClick: () => goTo("keys") }}
+        />
+      ) : key ? (
+        <ChangeKey
+          key={key.id}
+          page={page}
+          agentKey={key}
+          owner={you}
+          back={{ label: "Back", onClick: () => goTo("keys") }}
+        />
+      ) : null;
     default:
       return (
         <SettingsPart
           key="you"
-          title="Your sign-in"
+          title={YOUR_PAGE}
           blurb={
             <>
               You are signed in as <b>{page.sign_in_name}</b>
@@ -226,6 +294,12 @@ export function YourSignIn({
             }
             onOpen={() => goTo("devices")}
           />
+          <OpenLine
+            title="Agent keys"
+            summary={keysOf(page)}
+            mark={keyMark(page)}
+            onOpen={() => goTo("keys")}
+          />
         </SettingsPart>
       );
   }
@@ -233,6 +307,31 @@ export function YourSignIn({
 
 const waysIn = ({ authenticator }: OwnPage) =>
   authenticator ? "A password and a code from your phone" : "A password";
+
+/** "3 keys, Claude Code on the laptop used 20 minutes ago". */
+function keysOf({ agent_keys }: OwnPage): string {
+  const keys = agent_keys.filter((key) => !key.ended);
+  if (keys.length === 0) {
+    return "None yet";
+  }
+  const last = keys
+    .filter((key) => key.last_used_at)
+    .sort((a, b) => (a.last_used_at! < b.last_used_at! ? 1 : -1))[0];
+  const count = `${keys.length} key${keys.length === 1 ? "" : "s"}`;
+  return last ? `${count}, ${last.name} ${usedWhen(last)}` : count;
+}
+
+/** The one thing to know about the keys before opening their page. */
+function keyMark({ agent_keys, agents }: OwnPage) {
+  const word = !agents.connect
+    ? "switched off"
+    : agent_keys.some(endsIn)
+      ? "one ends soon"
+      : agent_keys.some((key) => isHeld(key, agents))
+        ? "only reading for now"
+        : null;
+  return word ? <Pill>{word}</Pill> : null;
+}
 
 function SignOut() {
   const [error, setError] = useState<string | null>(null);

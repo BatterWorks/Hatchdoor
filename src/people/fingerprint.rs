@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use base64::Engine;
 use unicode_normalization::UnicodeNormalization;
 
 /// The same letters typed on two keyboards can arrive in two encodings.
@@ -42,14 +43,16 @@ pub fn password_matches(password: &str, fingerprint: Option<&str>) -> bool {
     matches && fingerprint.is_some()
 }
 
-/// The fingerprint of a code Hatchdoor made: a sign-in.
+/// The fingerprint of a code Hatchdoor made: a sign-in or an agent key.
 pub fn of_code(code: &str) -> String {
     blake3::hash(code.as_bytes()).to_hex().to_string()
 }
 
 /// A code nobody can guess: 256 random bits, safe in an address and a cookie.
 pub fn new_code() -> Result<String, String> {
-    crate::auth::generate_bearer_token()
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| format!("could not make a code: {error}"))?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
 
 #[cfg(test)]

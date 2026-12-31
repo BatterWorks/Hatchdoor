@@ -5,6 +5,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { apiFetch } from "../../api/api";
+import type { AgentKey, AgentSwitches, NoticedKey } from "../agent-keys";
 import {
   NOT_REACHED,
   send,
@@ -44,10 +45,15 @@ export type Notice = Device & {
     | "authenticator_replaced"
     | "authenticator_removed"
     | "password_reset"
-    | "password_reset_from_server";
+    | "password_reset_from_server"
+    | "key_made"
+    | "key_changed"
+    | "key_cancelled";
   at: string;
   /** The admin behind it, where one was. */
   by: string | null;
+  /** The key as it was then, for a notice about one. */
+  key?: NoticedKey;
 };
 
 /** Whether people can have Vaults of their own on this server (ADR-60). */
@@ -69,6 +75,9 @@ export type OwnPage = {
   /** Until when no change asks for proof on this device. */
   proved_until: string | null;
   sign_ins: OwnSignIn[];
+  agent_keys: AgentKey[];
+  /** What the server lets every key do at most. */
+  agents: AgentSwitches;
   notices: Notice[];
 };
 

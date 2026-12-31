@@ -189,6 +189,11 @@ impl TestInstance {
         self.code()
     }
 
+    /// Let this much time go by.
+    pub(crate) fn advance(&self, time: Duration) {
+        self.clock.advance(time);
+    }
+
     /// The moment the instance goes by.
     pub(crate) fn now(&self) -> SystemTime {
         self.clock.now()
@@ -221,10 +226,7 @@ mod tests {
     use crate::vault_registry::{NewVaultDefinition, VaultId, VaultRegistryStore, VaultSource};
     use tempfile::TempDir;
 
-    const WITH_MCP: &[(&str, &str)] = &[
-        ("HATCHDOOR_MCP_ENABLED", "true"),
-        ("HATCHDOOR_MCP_BEARER_TOKEN", "mcp-secret"),
-    ];
+    const WITH_MCP: &[(&str, &str)] = &[("HATCHDOOR_MCP_ENABLED", "true")];
 
     /// A data folder whose registry already names one Vault, "Family", holding
     /// one attachment.
@@ -343,7 +345,6 @@ mod tests {
             &[
                 ("HATCHDOOR_DEMO_MODE", "true"),
                 ("HATCHDOOR_MCP_ENABLED", "true"),
-                ("HATCHDOOR_MCP_BEARER_TOKEN", "mcp-secret"),
             ],
             &stopped_clock(),
         )
@@ -384,9 +385,20 @@ mod tests {
             .await
             .expect("start");
         let cookie = instance.set_up(data.path()).await;
+        let mut asked = post_json(
+            "/api/v1/me/agent-keys",
+            serde_json::json!({
+                "name": "Laptop", "level": "read", "vaults": "every", "proof": instance.next_code(),
+            }),
+        );
+        let signed_in = cookie.parse().expect("cookie");
+        asked.headers_mut().insert("cookie", signed_in);
+        let made = instance.app.clone().oneshot(asked).await.expect("response");
+        assert_eq!(made.status(), StatusCode::CREATED);
+        let key = json(made).await["key"].as_str().expect("key").to_string();
         let answer = mcp_tool_call(
             &instance.app,
-            "mcp-secret",
+            &key,
             "get_attachment",
             serde_json::json!({"vault_id": vault_id.to_string(), "relative_path": "scan.png"}),
         )
@@ -417,7 +429,7 @@ mod tests {
             .await
             .expect("response");
         let settings = json(settings).await.to_string();
-        assert!(settings.contains("2027-01-15T08:00:00Z"), "{settings}");
+        assert!(settings.contains("2027-01-15T08:00:30Z"), "{settings}");
         instance.stop().await;
     }
 

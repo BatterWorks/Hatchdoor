@@ -17,10 +17,11 @@ as sensitive:
   computer. The health checks, the startup progress, the manual and the sign-in
   routes themselves are open.
 - Keep the state folder private. It holds the keys of the sign-in codes,
-  readable, and fingerprints of passwords and
-  sign-ins, never the values themselves, but it can hold Git tokens.
-- Enable MCP only for trusted clients and always set
-  `HATCHDOOR_MCP_BEARER_TOKEN`.
+  readable, and fingerprints of passwords, agent
+  keys and sign-ins, never the values themselves, but it can hold Git tokens.
+- Enable MCP only for trusted clients. Give each agent an agent key of its own,
+  at the lowest level and on the fewest Vaults that will do, and cancel a key
+  that got out.
 - Keep the SQLite cache outside the Markdown vault. The cache is disposable, but
   the vault is the source of truth.
 - For a Git-backed Vault, use an HTTPS token scoped to that one repository.
@@ -32,10 +33,9 @@ as sensitive:
 
 ## Network reach of Git Vaults
 
-Anyone who can create or edit Vaults, through the Web UI, the HTTP API or an
-MCP client with write access, can make the server open an HTTPS connection to
-any host they name as a repository URL. That includes private and LAN
-addresses (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, the container
+Anyone who can create or edit Vaults, through the Web UI or the HTTP API, can
+make the server open an HTTPS connection to any host they name as a repository
+URL. That includes private and LAN addresses (`127.0.0.1`, `10.0.0.0/8`, `192.168.0.0/16`, the container
 network) and hosts that redirect elsewhere. Hatchdoor deliberately keeps no
 address allow-list or block-list, because self-hosted Git servers on the LAN
 are a normal setup. Only give Vault-management access to people you would let

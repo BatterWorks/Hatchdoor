@@ -304,6 +304,8 @@ export function fakeSharing({
         authenticator: null,
         proved_until: null,
         sign_ins: [],
+        agent_keys: [],
+        agents: { connect: true, change_notes: true },
         notices: [],
       });
     }

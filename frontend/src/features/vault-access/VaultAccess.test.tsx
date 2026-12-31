@@ -114,7 +114,7 @@ describe("the list of Vaults in Settings", () => {
     await screen.findByText("Garden");
     await waitFor(() =>
       expect(index()).toBe(
-        "Your VaultsGarden7Add a VaultShared with youHouse7YouYour sign-inThis serverPeople and groups4",
+        "Your VaultsGarden7Add a VaultShared with youHouse7YouYour sign-in and agent keysThis serverPeople and groups4",
       ),
     );
     // It opens on their first Vault: no setting of the server is theirs to see.
@@ -133,7 +133,9 @@ describe("the list of Vaults in Settings", () => {
       await screen.findByText("No Vault is shared with you yet."),
     ).toBeVisible();
     expect(screen.getByText("Add a Vault")).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Your sign-in" })).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Your sign-in and agent keys" }),
+    ).toBeVisible();
   });
 });
 
@@ -291,7 +293,9 @@ describe("sharing a Vault", () => {
       inDialog().getByRole("heading", { name: "Stop sharing with tomas?" }),
     ).toBeVisible();
     expect(
-      inDialog().getByText("tomas loses this Vault at once."),
+      inDialog().getByText(
+        "tomas loses this Vault at once, and so do their agents.",
+      ),
     ).toBeVisible();
     expect(server.sent).toEqual([]);
     answer("Stop sharing");
@@ -348,7 +352,7 @@ describe("an admin and a Vault of somebody else", () => {
     ).toBeVisible();
     expect(
       inDialog().getByText(
-        "It joins your search and your explorer. tomas sees you in the list of who has access.",
+        "It joins your search, your explorer and your agents. tomas sees you in the list of who has access.",
       ),
     ).toBeVisible();
     fireEvent.click(inDialog().getByRole("button", { name: "Read and write" }));
@@ -429,7 +433,7 @@ describe("leaving a Vault", () => {
     ).toBeVisible();
     expect(
       inDialog().getByText(
-        "You lose it at once. nora can share it with you again.",
+        "You and your agents lose it at once. nora can share it with you again.",
       ),
     ).toBeVisible();
     answer("Leave");

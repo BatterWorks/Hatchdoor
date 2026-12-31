@@ -10,24 +10,60 @@ import { codeAt } from "./dev-person.mjs";
 
 // A secret no real server has, so finding it in output is always a leak.
 export const FAKE_TOKEN = "fake-token-3f9c1e7a5b2d";
+export const FAKE_KEY = "fake-key-9d1b7c4e2a60";
 
 // The people half of a fake backend: answers the routes `dev-person.mjs` uses
 // and says whether it did. `state` is what the session route tells; setting it
 // up or signing in with `password` and an unused code of `key` gives the
-// sign-in `FAKE_TOKEN`. Without a `key` on file, a sign-in adds the one it
+// sign-in `FAKE_TOKEN`, and a proof with one gives the agent key `FAKE_KEY`
+// (`keys` counts them, `connect` is the switch over them). Without a `key` on file, a sign-in adds the one it
 // brings. `newDevices` counts the sign-ins from a browser it did not know.
 export function fakePeople({ state = "not_set_up", code = "the-code", password, key } = {}) {
   const used = new Set();
+  // Whether `typed` is a code of `key` that nobody used yet, which uses it.
+  const isTaken = (key, typed) => {
+    const shown = [0, 30_000].map((ahead) => codeAt(key, Date.now() + ahead));
+    const isGood = shown.includes(typed) && !used.has(typed);
+    used.add(typed);
+    return isGood;
+  };
   const people = {
     state,
     password,
     key,
     asked: [],
     newDevices: 0,
+    keys: [],
+    connect: true,
     isSignedIn: (request) =>
       request.headers.cookie === `hatchdoor_sign_in_f4ke=${FAKE_TOKEN}`,
+    // As if the codes used so far were long gone.
+    forgetCodes: () => used.clear(),
+    // The person's own page, and making a key on it.
+    async answerOwn(pathname, request, response) {
+      people.asked.push(pathname);
+      if (!people.isSignedIn(request)) {
+        response.writeHead(401).end("{}");
+      } else if (request.method === "GET") {
+        const agents = { connect: people.connect, change_notes: true };
+        response.writeHead(200).end(JSON.stringify({ agent_keys: people.keys, agents }));
+      } else {
+        const { proof, ...key } = JSON.parse(await bodyOf(request));
+        if (isTaken(people.key, proof)) {
+          const id = `key-${people.keys.length + 1}`;
+          people.keys.push({ ...key, id, ended: false });
+          response.writeHead(201).end(JSON.stringify({ id, key: FAKE_KEY, address: null }));
+        } else {
+          response.writeHead(403).end(JSON.stringify({ code: "wrong_proof" }));
+        }
+      }
+      return true;
+    },
     async answer(request, response) {
       const { pathname } = new URL(request.url, "http://fake");
+      if (pathname.startsWith("/api/v1/me")) {
+        return people.answerOwn(pathname, request, response);
+      }
       if (!["/api/v1/session", "/api/v1/setup", "/api/v1/sign-in"].includes(pathname)) {
         return false;
       }
@@ -53,12 +89,10 @@ export function fakePeople({ state = "not_set_up", code = "the-code", password, 
       }
       const known = people.key ?? body.authenticator_key;
       const typed = body.authenticator_code;
-      const shown = [0, 30_000].map((ahead) => codeAt(known, Date.now() + ahead));
-      if (!shown.includes(typed) || used.has(typed)) {
+      if (!isTaken(known, typed)) {
         response.writeHead(401).end(JSON.stringify({ code: "wrong_authenticator_code" }));
         return true;
       }
-      used.add(typed);
       people.key = known;
       people.state = "signed_out";
       people.password = body.password;

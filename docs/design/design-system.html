@@ -1888,6 +1888,7 @@
     <a href="#access-table">Who can open what</a>
     <a href="#choice-chips">Names that are in or out</a>
     <a href="#removed-vaults">Removing and giving away</a>
+    <a href="#agent-keys">Agent keys</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -3623,7 +3624,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
             <div class="set-plaque">
               <p class="set-plaque-head">Set by the environment — restart to change</p>
               <div class="set-plaque-row"><span>VAULT_PATH</span><span class="set-plaque-why">/vault</span></div>
-              <div class="set-plaque-row"><span>HATCHDOOR_MCP_BEARER_TOKEN</span><span class="set-plaque-why">set</span></div>
+              <div class="set-plaque-row"><span>HATCHDOOR_MCP_ENABLED</span><span class="set-plaque-why">true</span></div>
             </div>
 
             <div class="set-notice">Saving this section rebuilds the search index. Notes stay readable while it runs.</div>
@@ -3885,12 +3886,12 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
 
       <p class="blurb"><b>Each step is a row with a square mark.</b> The mark is 1.6rem, no radius, holding the step number in mono: muted on a <span class="key">--rule-strong</span> border while waiting, <span class="key">--hot</span> border and number for the step that is open, and a filled <span class="key">--hot</span> square with a <span class="key">--bg</span> check once done, with DONE in muted mono on the right. Only the first step not yet done opens; a waiting step&rsquo;s title is a plain button that opens it instead. A done step keeps one line of what proved it (&ldquo;Claude Code connected 2 minutes ago&rdquo;). Rows divide on <span class="key">--rule</span>; the progress count sits in the head in muted mono.</p>
 
-      <p class="blurb"><b>Inside a step, everything is borrowed.</b> Actions are Settings&rsquo; <span class="key">.settings-btn</span> and <span class="key">.settings-btn-hot</span>; the Name row and the folder picker are <a href="#folder-picker">&sect;36</a> unchanged; the client switcher is <span class="key">.settings-segmented</span>; the shown-once warning is <span class="key">.settings-notice</span>; the update check is <span class="key">.settings-toggle</span>; links are Help&rsquo;s <span class="key">.help-link</span>. Only three pieces are new: the config block (<span class="key">--code-surface</span> and <span class="key">--code-ink</span>, mono, scrolling sideways), a pulsing <span class="key">--hot</span> square beside &ldquo;Waiting for your agent to connect&rdquo; (still under reduced motion), and a dashed <span class="key">--rule-strong</span> divider above the line about allowing writes. <b>Below 920px</b> the page loses its outer margin and the step bodies their indent, so the config block gets the full width.</p>
+      <p class="blurb"><b>Inside a step, everything is borrowed.</b> Actions are Settings&rsquo; <span class="key">.settings-btn</span> and <span class="key">.settings-btn-hot</span>; the Name row and the folder picker are <a href="#folder-picker">&sect;36</a> unchanged; the third step asks for a name and the code of <a href="#proof">&sect;40</a>, then shows the key as in <a href="#agent-keys">&sect;46</a>; the update check is <span class="key">.settings-toggle</span>; links are Help&rsquo;s <span class="key">.help-link</span>. Only two pieces are new: a pulsing <span class="key">--hot</span> square beside &ldquo;Waiting for your agent to connect&rdquo; (still under reduced motion), and a dashed <span class="key">--rule-strong</span> divider above the line about allowing writes. <b>Below 920px</b> the page loses its outer margin and the step bodies their indent, so the block to paste gets the full width.</p>
 
       <div class="tag-row">
         <span class="key">features/first-run/FirstRunChecklist.tsx</span><span class="key">features/first-run/first-run.css</span>
         <span class="key">.first-run</span><span class="key">.first-run-head</span><span class="key">.first-run-progress</span><span class="key">.first-run-steps</span><span class="key">.first-run-step</span><span class="key">.first-run-step-head</span><span class="key">.first-run-mark</span><span class="key">.first-run-step-title</span><span class="key">.first-run-step-open</span><span class="key">.first-run-step-status</span><span class="key">.first-run-step-summary</span><span class="key">.first-run-step-body</span>
-        <span class="key">.first-run-actions</span><span class="key">.first-run-name</span><span class="key">.first-run-demo-offer</span><span class="key">.first-run-muted</span><span class="key">.first-run-clients</span><span class="key">.first-run-config</span><span class="key">.first-run-code</span><span class="key">.first-run-wait</span><span class="key">.first-run-pulse</span><span class="key">.first-run-writes</span><span class="key">.first-run-update</span><span class="key">.first-run-update-head</span><span class="key">.first-run-foot</span><span class="key">.first-run-foot-note</span>
+        <span class="key">.first-run-actions</span><span class="key">.first-run-name</span><span class="key">.first-run-demo-offer</span><span class="key">.first-run-muted</span><span class="key">.first-run-wait</span><span class="key">.first-run-pulse</span><span class="key">.first-run-writes</span><span class="key">.first-run-update</span><span class="key">.first-run-update-head</span><span class="key">.first-run-foot</span><span class="key">.first-run-foot-note</span>
       </div>
     </section>
     <!-- ───────── HOME ───────── -->
@@ -3989,9 +3990,9 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
         </div>
       </div>
 
-      <p class="blurb"><b>The whole line is the button</b>, edge to edge between <span class="key">--rule</span> hairlines, and never holds a second control. Hovered or focused it lies on <span class="key">--paper</span> and the mark turns <span class="key">--hot</span>. The summary is a fact in a few words with no full stop, never a description of the page behind it.</p>
+      <p class="blurb"><b>The whole line is the button</b>, edge to edge between <span class="key">--rule</span> hairlines, and never holds a second control. Hovered or focused it lies on <span class="key">--paper</span> and the mark turns <span class="key">--hot</span>. The summary is a fact in a few words with no full stop, never a description of the page behind it. A state worth a look stands before the mark, in &sect;27&rsquo;s amber word (<a href="#agent-keys">&sect;46</a>).</p>
 
-      <p class="blurb"><b>The page it opens replaces the list</b> and has an address of its own, so Back and a reload work. It starts with a text link naming where it came from, <i>&lsaquo; Your sign-in</i>, above an ordinary section head. A form reached from there, such as a new password, is a page too: its link reads <i>&lsaquo; Back</i>, its column is at most 38rem wide, and its buttons stand at the left with the one that does it first. A question that fits in two sentences stays a dialog.</p>
+      <p class="blurb"><b>The page it opens replaces the list</b> and has an address of its own, so Back and a reload work. It starts with a text link naming where it came from, <i>&lsaquo; Your sign-in and agent keys</i>, above an ordinary section head. A form reached from there, such as a new password, is a page too: its link reads <i>&lsaquo; Back</i>, its column is at most 38rem wide, and its buttons stand at the left with the one that does it first. A question that fits in two sentences stays a dialog.</p>
 
       <p class="blurb"><b>Behind the line, each thing is a row</b>, <span class="key">.settings-line</span>: what it is in <span class="key">.settings-row-label</span>, what is known about it in <span class="key">.settings-row-help</span>, and one <span class="key">.settings-mini</span> at the right for what can be done with it. <span class="key">.settings-tag</span>, a mono word in a <span class="key">--rule-strong</span> box, takes that place on the row that is the reader&rsquo;s own, <i>this device</i>. On a phone the control drops under the text and keeps to the right.</p>
 
@@ -4140,6 +4141,36 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb"><b>Give to someone else</b> is a plain <span class="key">.settings-btn</span> between <i>Rebuild search index</i> and <i>Disconnect Vault</i>, for an admin. The dialog has one choice, the new owner, and a <span class="key">.settings-notice-warn</span> that the folder moves and that Obsidian or a sync app will not find it any more.</p>
 
       <div class="tag-row"><span class="key">features/settings/VaultCreation.tsx</span><span class="key">features/settings/NoHomeFolders.tsx</span><span class="key">features/settings/CopyLine.tsx</span><span class="key">features/vault-access/RemovedVaults.tsx</span><span class="key">features/vault-access/GiveVault.tsx</span><span class="key">.settings-copy-line</span><span class="key">.vault-access-folder</span><span class="key">.vault-access-path</span></div>
+    </section>
+
+    <section class="doc-section" id="agent-keys">
+      <div class="doc-section-num">&sect;46</div>
+      <h2>Agent keys</h2>
+      <p class="blurb"><b>A person&rsquo;s own keys are a table</b> (#1023, option D; #1042), <span class="key">.key-table</span>, under the third line of <i>Your sign-in and agent keys</i>: the name, what it may do, its Vaults, when it was last used and until when it works. The name is a <span class="key">.settings-link</span> to the page that changes the key, and nothing else in a row is a control, except <i>Clear</i> on a key that ended, whose row is <span class="key">--muted</span>. On a phone each key is a line of <a href="#open-line">&sect;39</a> with its level and last use, and one that ended opens a page that has only <i>Clear</i>. Under the name, small and <span class="key">--muted</span>, stands when it was made and by whom if that was somebody else. A state worth a look, <i>ends in 5 days</i> or <i>only reads for now</i>, is &sect;27&rsquo;s amber word, beside the <span class="key">&rsaquo;</span> on a phone.</p>
+
+      <div class="stage">
+        <div style="max-width:36rem;">
+          <table style="width:100%; border-collapse:collapse; font-size:0.82rem; text-align:left;">
+            <tr style="font:0.66rem var(--font-mono); color:var(--muted);"><th style="padding:0.7rem 0; border-bottom:1px solid var(--rule-strong); font-weight:400;">Key</th><th style="border-bottom:1px solid var(--rule-strong); font-weight:400;">What it may do</th><th style="border-bottom:1px solid var(--rule-strong); font-weight:400;">Last used</th><th style="border-bottom:1px solid var(--rule-strong); font-weight:400;">Until</th></tr>
+            <tr><td style="padding:0.7rem 0; border-bottom:1px solid var(--rule); font:620 0.88rem var(--font-display); color:var(--hot); text-decoration:underline;">Claude Code on the laptop</td><td style="border-bottom:1px solid var(--rule);">Read and write</td><td style="border-bottom:1px solid var(--rule);">2 minutes ago</td><td style="border-bottom:1px solid var(--rule);"><span style="font:0.62rem var(--font-mono); color:var(--warn-fg);">ends in 5 days</span></td></tr>
+            <tr style="color:var(--muted);"><td style="padding:0.7rem 0; border-bottom:1px solid var(--rule); font:620 0.88rem var(--font-display);">Old laptop</td><td style="border-bottom:1px solid var(--rule);">Read</td><td style="border-bottom:1px solid var(--rule);">12 October</td><td style="border-bottom:1px solid var(--rule);">Ended 1 November</td></tr>
+          </table>
+          <div style="display:grid; gap:0.4rem; margin-top:1.4rem;">
+            <div style="padding:0.65rem 0.85rem; border:1px solid var(--hot); background:var(--hot-soft); font-size:0.9rem;"><b>Read</b><br><span style="font-size:0.79rem; color:var(--ink-soft);">Search and read notes.</span></div>
+            <div style="padding:0.65rem 0.85rem; border:1px solid var(--rule-strong); background:var(--paper); font-size:0.9rem;"><b>Read and write</b><br><span style="font-size:0.79rem; color:var(--muted);">Also change notes and attachments, where you can.</span></div>
+          </div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>One of a few that each need a sentence</b> is a stack of <span class="key">.choice-box</span>, radio buttons whose whole box is the control: <span class="key">--rule-strong</span> on <span class="key">--paper</span>, the chosen one <span class="key">--hot</span> on <span class="key">--hot-soft</span> like the chips of <a href="#choice-chips">&sect;44</a>. Choices that need no sentence stay a <span class="key">.settings-segmented</span>. The Vaults of a key are such a pair, <i>Every Vault I can reach</i> and <i>Only the ones I pick</i>, and the second brings the chips of &sect;44.</p>
+
+      <p class="blurb"><b>A new key is shown once</b>, in <span class="key">.key-block</span>: a segmented control with the agent apps, a line that says where the text goes, and the text itself in the mono block of the usage report, with the key already in it. <i>Copy this block</i> is the hot button, <i>Copy only the key</i> the plain one. The words <i>You see this key only now</i> are bold, as with a one-time link, and <i>Done</i> stands in a row of its own. On a phone the two copy buttons take the full width, one under the other. The checklist of <a href="#first-run">&sect;37</a> shows the same block.</p>
+
+      <p class="blurb"><b>What holds every key back is said once, above the list</b>, in a <span class="key">.settings-notice-warn</span>: agents cannot connect, or they may only read. It names the page that changes it for an admin, and says that an admin decides for everyone else. The two switches ask in a dialog with the code of <a href="#proof">&sect;40</a>, in <span class="key">--err-fg</span> when it stops agents.</p>
+
+      <p class="blurb"><b>An admin&rsquo;s lists</b>, on a person&rsquo;s page and by person on <i>Agent access</i>, use one <span class="key">.settings-line</span> per key with <i>Cancel</i>, and <i>Change</i> on the admin&rsquo;s own. Cancelling is a dialog without a code. A key that ended has its name struck through.</p>
+
+      <div class="tag-row"><span class="key">features/agent-keys/KeyLines.tsx</span><span class="key">features/agent-keys/KeyFields.tsx</span><span class="key">features/agent-keys/KeyBlock.tsx</span><span class="key">features/agent-keys/KeyPages.tsx</span><span class="key">features/agent-keys/EveryonesKeys.tsx</span><span class="key">features/agent-keys/CancelKey.tsx</span><span class="key">features/agent-keys/AgentSwitch.tsx</span><span class="key">features/agent-keys/agent-keys.css</span><span class="key">.key-table</span><span class="key">.key-ended</span><span class="key">.key-holder</span><span class="key">.choice-boxes</span><span class="key">.choice-box</span><span class="key">.key-until</span><span class="key">.key-apps</span><span class="key">.key-block</span></div>
     </section>
 
   </main>

@@ -8,7 +8,7 @@ export { BackLink, KeptNotice, SettingsPart, type Back } from "./SettingsPart";
 export { SettingsModal } from "./SettingsModal";
 export { NoHomeFolders } from "./NoHomeFolders";
 export { createVault, folderSource } from "./vaultCreation";
-export { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
+export { patchSettings, switchAgents } from "./settingsApi";
 export {
   ALL_SIDEBAR_SECTIONS,
   DEFAULT_NOTE_WIDTH,

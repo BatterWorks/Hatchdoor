@@ -7,7 +7,9 @@
 // ignored by Git, so a person can sign in to the dev app with them too: the
 // key goes in any authenticator app. The last sign-in is kept there as well
 // and used while it stands, because the server takes each code once and shows
-// a new one every 30 seconds only. No helper prints any of them.
+// a new one every 30 seconds only. Their agent key, which `just mcp-call` and
+// `just conformance` send, is kept there too (#1042). No helper prints any of
+// them.
 //
 //     node scripts/dev-person.mjs reset <dev folder>
 //
@@ -27,12 +29,13 @@ import { BACKEND_PORT, DEV_DIR, DEV_HOST, notAnswering, sleep } from "./dev-comm
 import { ToolError, run } from "./proto-common.mjs";
 
 export const TEST_PERSON = "dev-tester";
+const TEST_KEY = "The dev helpers";
 // `src/people/setup_link.rs`.
 const LINK_FILES = ["setup-link.txt", "setup-link-fresh.txt"];
 // `src/people/files.rs`, and the part of `instance.json` that says they were
 // written (`src/people/mod.rs`).
 const VAULT_ACCESS_FILE = "vault-access.json";
-const PEOPLE_FILES = ["people.json", "sign-ins.json", VAULT_ACCESS_FILE];
+const PEOPLE_FILES = ["people.json", "sign-ins.json", "agent-keys.json", VAULT_ACCESS_FILE];
 // `src/people/getting_back_in.rs`.
 const RESET_LINKS_FILE = "reset-links.json";
 const WRITTEN_SECTION = "people";
@@ -100,12 +103,10 @@ export function codeAt(key, moment) {
   return String(number % 1_000_000).padStart(6, "0");
 }
 
-// The sign-in cookie of the test person, `{ name, value }`, setting the
-// instance up first when nobody has. `undefined` on a demo, which has no
-// sign-in.
-export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR } = {}) {
+// `ask(route, body, headers)` of the dev server on `backendPort`.
+function serverAt(backendPort) {
   const origin = `http://${DEV_HOST}:${backendPort}`;
-  const ask = async (route, body, headers = {}) => {
+  return async (route, body, headers = {}) => {
     try {
       return await fetch(origin + route, {
         method: body ? "POST" : "GET",
@@ -120,6 +121,13 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
       throw new ToolError(notAnswering("dev server", origin));
     }
   };
+}
+
+// The sign-in cookie of the test person, `{ name, value }`, setting the
+// instance up first when nobody has. `undefined` on a demo, which has no
+// sign-in.
+export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR } = {}) {
+  const ask = serverAt(backendPort);
   // Send `body` with the code of `key`. When that one was used already, the
   // server also takes the next.
   const enter = async (route, body, key, device) => {
@@ -172,11 +180,11 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
     } else if (state === "signed_out") {
       if (kept?.password) {
         // One kept from before codes has no key, and adds one here.
-        const { sign_in_name, password, authenticator_key = newKey() } = kept;
+        const { sign_in_name, password, authenticator_key = newKey(), agent_key } = kept;
         const person = { sign_in_name, password };
         const answer = await enter("/api/v1/sign-in", person, authenticator_key, kept.device);
         if (answer.ok) {
-          return keep({ ...person, authenticator_key }, answer);
+          return keep({ ...person, authenticator_key, ...(agent_key && { agent_key }) }, answer);
         }
         if (kept.authenticator_key && (await refusalOf(answer)) === "wrong_authenticator_code") {
           // Both codes were used a moment ago. The next one comes within 30
@@ -197,6 +205,64 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
   throw new ToolError(
     `the test person could not sign in to the dev server: somebody else set it up, or its setup link is gone. ${RESET}`,
   );
+}
+
+// An agent key of the test person that may read and write wherever they can,
+// made when they have none that still works. `undefined` on a demo.
+export async function devAgentKey({ backendPort = BACKEND_PORT, devDir = DEV_DIR } = {}) {
+  const signIn = await devSignIn({ backendPort, devDir });
+  if (!signIn) {
+    return undefined;
+  }
+  const ask = serverAt(backendPort);
+  const headers = signInHeaders(signIn);
+  const kept = keptPerson(devDir);
+  const page = await (await ask("/api/v1/me", undefined, headers)).json();
+  if (!page.agents.connect) {
+    throw new ToolError(
+      "agents can't connect to the dev server: set HATCHDOOR_MCP_ENABLED=true in .env and restart it, or switch that on in Settings, under Agent access",
+    );
+  }
+  const works = page.agent_keys.some(
+    (key) =>
+      key.id === kept.agent_key?.id &&
+      !key.ended &&
+      key.level === "read_write" &&
+      key.vaults === "every",
+  );
+  if (works) {
+    return kept.agent_key.secret;
+  }
+  // A code counts once, and the last sign-in may have used the one of now and
+  // the next, so this can take until the one after those.
+  for (let left = 70; left > 0; left -= 1) {
+    for (const ahead of [0, STEP_MS]) {
+      const answer = await ask(
+        "/api/v1/me/agent-keys",
+        {
+          name: TEST_KEY,
+          level: "read_write",
+          vaults: "every",
+          ends_at: null,
+          proof: codeAt(kept.authenticator_key, Date.now() + ahead),
+        },
+        headers,
+      );
+      if (answer.ok) {
+        const { id, key: secret } = await answer.json();
+        savePerson(devDir, { ...keptPerson(devDir), agent_key: { id, secret } });
+        return secret;
+      }
+      const refusal = await refusalOf(answer);
+      if (refusal !== "wrong_proof") {
+        throw new ToolError(
+          `the dev server made no agent key for the test person (${refusal ?? answer.status})`,
+        );
+      }
+    }
+    await sleep(1000);
+  }
+  throw new ToolError("the dev server took none of the test person's codes");
 }
 
 // The code of a refusal. Can be asked twice of one answer.

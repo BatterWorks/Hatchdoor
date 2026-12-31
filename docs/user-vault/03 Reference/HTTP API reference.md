@@ -21,24 +21,24 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | `/health`, `/ready`, `/api/startup-status` | None, always |
 | `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs a sign-in |
 | `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
-| `/api/v1/me*` | A sign-in, see [[#Your own sign-in]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
+| `/api/v1/me*` | A sign-in, see [[#Your own sign-in]] and [[#Agent keys]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/v1/people*` | A sign-in, and for every change an admin's, see [[#People]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/model/*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
 | `/api/settings*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
-| `/mcp` | Its own MCP bearer token, see [[Connect your agent]] |
+| `/mcp` | An agent key, see [[Connect your agent]] |
 | `/api/v1/vaults/...` reads (`GET`) | A sign-in with access to the Vault, see [[#Who can open a Vault]]; **none in demo mode** |
 | `/api/v1/vaults/...` writes and Vault control | A sign-in with enough access to the Vault; **refused with `403 demo_read_only` in demo mode**. The route exists there, so the answer is never `404` |
-| `/api/v1/vaults/{vault_id}/attachments` (upload) | A sign-in **or** a live MCP bearer token; same demo-mode refusal as other writes |
+| `/api/v1/vaults/{vault_id}/attachments` (upload) | A sign-in **or** an agent key with read and write on the Vault, while MCP and its writes are on; same demo-mode refusal as other writes |
 | `/api/v1/removed-vaults*` | An admin's sign-in, otherwise `403 not_an_admin`; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/folders` (`GET` and `POST`) | An admin's sign-in, otherwise `403 not_an_admin`; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/whats-new` | A sign-in; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/demo/analytics` | None. **Exists in demo mode only**; elsewhere it is a plain `404` |
-| `/api/v1/vaults/{vault_id}/transfers/{*path}` | No token: the transfer link's own signed query string is the credential, and only while MCP is enabled, see [[#Transfer links]] |
+| `/api/v1/vaults/{vault_id}/transfers/{*path}` | No key: the transfer link's own signed query string is the credential, and only while MCP is enabled and the agent key behind the link still reaches the Vault, see [[#Transfer links]] |
 
 > [!warning]
 > In demo mode the settings, model setup and sign-in routes do not exist (`404`, or `405` for a `POST`), and every Vault-scoped route does: reads are public, and writes and Vault control answer `403 demo_read_only`. A `404` on a `/api/v1/vaults/...` path does not mean the route is missing. Check the method and the mode first.
 
-A sign-in is a cookie, which `POST /api/v1/sign-in`, `POST /api/v1/setup`, `POST /api/v1/invite` and `POST /api/v1/reset` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. The MCP bearer token is sent as `Authorization: Bearer <token>`, where the word `Bearer` may be in any case.
+A sign-in is a cookie, which `POST /api/v1/sign-in`, `POST /api/v1/setup`, `POST /api/v1/invite` and `POST /api/v1/reset` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. An agent key is sent as `Authorization: Bearer <key>`, where the word `Bearer` may be in any case.
 
 Every authentication `401` Hatchdoor sends, the manual's private pages and `/mcp` included, carries `X-Hatchdoor-Auth: required`. A sign-in proxy in front of Hatchdoor can answer `401` too: the web app opens its sign-in page only when the header is there, and otherwise sends the browser to sign in with the proxy. See [[How to troubleshoot common problems#Sign-in may be required]].
 
@@ -102,7 +102,7 @@ To set up a fresh install without a browser, read the link from `setup-link.txt`
 
 ### Your own sign-in
 
-What the page **Your sign-in** in Settings uses. Every route here works on the person whose sign-in the request carries, and on nobody else. A change answers `204`.
+What the page **Your sign-in and agent keys** in Settings uses. Every route here works on the person whose sign-in the request carries, and on nobody else. A change answers `204`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -123,8 +123,9 @@ What the page **Your sign-in** in Settings uses. Every route here works on the p
 - `password`: `{"changed_at"}`, and `authenticator`: `{"added_at"}`. The time inside is `null` when it is not known.
 - `proved_until`: until when no change asks for proof, or `null`.
 - `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in`, `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
+- `agent_keys`, the person's own, and `agents`: `{"connect", "change_notes"}`, whether the two agent switches are on. See [[#Agent keys]].
 - `home_folders`: `{"ready"}`, whether this server has a place for home folders, so whether a Vault can be added by name. While it has none, an admin also gets what to do about it: `to_add`, `{"volume", "variable"?}`, the line to add under `volumes` in the setup file and, only when that is not enough, one for `environment`, or `in_the_way`, the Vaults that are where the home folders go, each with `vault_id` and `name`.
-- `notices`: `id`, `what` (`new_device`, `password_changed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `password_reset` with an admin's link, or `password_reset_from_server` with a link of the command), `at`, `by` (the admin's sign-in name for `authenticator_removed` and `password_reset`, else `null`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
+- `notices`: `id`, `what` (`new_device`, `password_changed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `password_reset` with an admin's link, `password_reset_from_server` with a link of the command, or `key_made`, `key_changed` and `key_cancelled` for an agent key), `at`, `by` (the sign-in name of the admin who did it, else `null`), `key` (the agent key the last three are about: `id`, `name`, `level` and `vaults`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
 
 Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
 
@@ -165,6 +166,7 @@ Each person in the list has:
 - `id`, which stays the same when the name changes, `sign_in_name`, `admin`, and `you`, `true` for the person who asks.
 - `invite`, only for someone who has not joined yet: `{"ends_at", "ran_out"}`.
 - `reset_link`, only when an admin asks and only while one waits: `{"ends_at", "made_on_server"}`, `true` when the command on the server made it.
+- `agent_keys`, only when an admin asks. See [[#Agent keys]].
 - `signs_in_with`, only when an admin asks: `password` and `authenticator`, as far as the person has them.
 
 Each group has `id`, which stays the same when the name changes, `name`, and `people`, the `id` of each person in it. Everyone who is signed in sees them all.
@@ -184,6 +186,29 @@ These refusals come on top of the ones above:
 | `404` | `group_not_found` | No group on this server has that `id`. |
 | `409` | `group_name_taken` | Another group has that name, in these or other capitals. |
 | `422` | `unusable` | A group's name is empty, longer than 60 characters or holds an invisible character. `field` is `name`. |
+
+### Agent keys
+
+What **Agent keys** in Settings uses. A sign-in opens these routes and an agent key never does, so an agent cannot make or change a key. **Absent in demo mode**, like the rest of `/api/v1/me*` and `/api/v1/people*`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| POST | `/api/v1/me/agent-keys` | Make a key for yourself. Body: `{"name", "level", "vaults", "ends_at"?, "proof"?}`. `201` with `{"id", "key", "address"}`. `key` is the secret, which no later answer shows again. `address` is where an agent takes it, or `null` when no public address is set: then it is `/mcp` at the address you use. |
+| PATCH | `/api/v1/me/agent-keys/{key_id}` | Change a key of yours. Body: any of `{"name", "level", "vaults", "ends_at", "proof"}`; what is left out stays. The secret stays the same. A higher level and more Vaults need `proof`, the rest does not. `204`. |
+| DELETE | `/api/v1/me/agent-keys/{key_id}` | Cancel a key of yours, or take an ended one off the list. Needs no proof. `204`. |
+| POST | `/api/v1/people/{person_id}/agent-keys` | Make a key for somebody, as an admin. Body and answer as above. The key works as that person. |
+| DELETE | `/api/v1/people/{person_id}/agent-keys/{key_id}` | Cancel somebody's key, as an admin. `204`. |
+
+`level` is `read` or `read_write`. `vaults` is `"every"`, which includes Vaults shared with the person later, or `{"picked": ["<vault_id>", ...]}`. `ends_at` is a time such as `2027-03-31T22:00:00Z`, or `null` for a key that goes on until it is cancelled.
+
+A key in a list has `id`, `person_id`, `name`, `level`, `vaults`, `made_at`, `made_by` (the sign-in name of the admin who made it, or `null` when its person did), `ends_at`, `ended` and `last_used_at`, which is saved at most once a minute.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `404` | `agent_key_not_found` | The person has no key with that `id`, or it was cancelled. |
+| `409` | `agent_key_ended` | The key is past its end date, so it cannot be changed. |
+| `404` | `vault_not_found` | A picked Vault does not exist, or the person cannot reach it. |
+| `422` | `unusable` | The name is empty or longer than 100 characters, no Vault was picked, or the end date is past. `field` is `name`, `vaults` or `ends_at`. |
 
 ## Manual
 
@@ -241,8 +266,7 @@ Server-wide instance configuration. Not present in demo mode (routes don't exist
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/settings` | Every known setting: `key`, current `value` (secrets redacted), `configured`, `source`, `locked`, `class` (`instant`/`reindex`), `kind` (text/switch/secret/number/mode/choice). A switch's `value` is always `"true"` or `"false"`, the value Hatchdoor acts on, even when `.env` spells it `1`, `yes` or `on`. A choice's `value` is always one of its options in lower case, and the first option when `.env` names none of them; a save of anything else is refused. Beside the list, read-only `last_agent`: the last MCP client that called a tool, as `{"name": "Claude Code", "connected_at": "2026-10-03T09:00:00Z"}`, or `null` when no agent has connected yet. Also read-only `update_check`: `{"enabled": true, "checked_at": "2026-10-03T09:00:00Z", "update_available": {"version": "2.9.0", "release_url": "https://github.com/BatterWorks/Hatchdoor/releases/tag/v2.9.0"}}`, where `checked_at` is the last daily check (`null` before the first) and `update_available` is `null` unless the check is on and its last answer is newer than the running version (see [[How to upgrade Hatchdoor#Hear about new releases]]). Also read-only `usage_report`: `{"enabled": false, "install_id": null, "report": "{ ... }", "last_sent_at": null}`, where `report` is the exact usage report the next send would carry, as indented JSON text, `install_id` is `null` while the report is off, and `last_sent_at` is the time the last report got through, such as `"2026-10-07T09:00:00Z"`, or `null` while the report is off or before the first one (see [[Usage report reference]]). Also read-only `external_search_model`, only when one is set in `.env`: `{"model": "nomic-embed-text", "address": "http://localhost:11434/v1", "note": "Every note and every search query is sent to this address. Hatchdoor has not tested this model's search quality."}`, never the key (see [[Settings and environment variables reference#External search model (environment-only)]]). |
-| PATCH | `/api/settings` | Update one or more settings. Body: `{"updates": {"KEY": "value", ...}, "confirm": ["reindex", ...]}`. |
-| POST | `/api/settings/mcp-token/generate` | Returns a freshly generated candidate token, `{"value": "..."}`. Not saved or made live by this call alone. |
+| PATCH | `/api/settings` | Update one or more settings. Body: `{"updates": {"KEY": "value", ...}, "confirm": ["reindex", ...], "proof"?}`. A change of `HATCHDOOR_MCP_ENABLED` or `HATCHDOOR_MCP_WRITE_ENABLED` needs `proof`, as [[#Your own sign-in\|a change of your own sign-in]] does, and answers `403 proof_needed` or `wrong_proof` without a right one. |
 
 **`PATCH /api/settings` consequences.** A save that would reindex returns `409` with the machine-readable consequence `reindex` instead of applying. Resend the same request with that value added to `confirm` to proceed. `reindex` is the only consequence: the instance-wide `git_init` and `git_downgrade` consequences were retired along with the routes that reported on them, and per-Vault Git changes carry their own consequences on `/api/v1/vaults/{vault_id}`.
 
@@ -259,7 +283,6 @@ Server-wide instance configuration. Not present in demo mode (routes don't exist
 | `HATCHDOOR_MCP_ENABLED` | instant | switch |
 | `HATCHDOOR_MCP_WRITE_ENABLED` | instant | switch |
 | `HATCHDOOR_MCP_RATE_LIMITS_ENABLED` | instant | switch |
-| `HATCHDOOR_MCP_BEARER_TOKEN` | instant | secret |
 | `HATCHDOOR_MCP_ALLOWED_ORIGINS` | instant | text |
 | `HATCHDOOR_PUBLIC_URL` | instant | text |
 | `HATCHDOOR_MAX_ATTACHMENT_BYTES` | instant | number |
@@ -286,7 +309,7 @@ Server-wide instance configuration. Not present in demo mode (routes don't exist
 
 ## Who can open a Vault
 
-A signed-in caller reaches the Vaults they own and the ones shared with them. [[How to share a Vault#Who can do what]] says what each level allows. A collection read with `scope` `all` answers for those alone. The MCP bearer token reaches every Vault.
+A signed-in caller reaches the Vaults they own and the ones shared with them. [[How to share a Vault#Who can do what]] says what each level allows. A collection read with `scope` `all` answers for those alone. An agent key reaches the Vaults of its person, or the ones picked for it, at the lower of the two levels.
 
 - A Vault the caller cannot reach answers `404 vault_not_found` on every route, as a `vault_id` that does not exist does.
 - A Vault they reach without the level for what they asked answers `403 vault_access_too_low`.
@@ -595,7 +618,7 @@ A slug can change hands. When a note with the same name appears in a folder that
 | PATCH | `/api/v1/vaults/{vault_id}/notes/{slug}/archive` | `{"expected_content_hash"}` | Move a note under the Vault's archive folder. |
 | DELETE | `/api/v1/vaults/{vault_id}/notes/{slug}` | `{"expected_content_hash"}` | Move a note to the Vault's trash. Links to it stay in the other notes as written. |
 | POST | `/api/v1/vaults/{vault_id}/undo-delete` | `{"trashed_path"}` | Take back a delete made with the route above. Send the `trashed_path` it returned, unchanged. |
-| POST | `/api/v1/vaults/{vault_id}/attachments` | `multipart/form-data`: `target_relative_path`, `file` | Import an attachment file. Accepts a sign-in **or** a live MCP bearer token, unlike other mutations, so an MCP agent can use it. |
+| POST | `/api/v1/vaults/{vault_id}/attachments` | `multipart/form-data`: `target_relative_path`, `file` | Import an attachment file. Accepts a sign-in **or** an agent key with read and write, unlike other mutations, so an MCP agent can use it. |
 
 Creating, renaming or moving a note to a note name, folder name or path the file system finds too long is refused with `400 invalid_write_input`, and nothing is written. Most file systems take names of up to 255 bytes, `.md` included.
 
@@ -612,7 +635,7 @@ Transfer links are minted over MCP, never by these routes: `get_attachment` retu
 | GET | `/api/v1/vaults/{vault_id}/transfers/{*path}` | none | Download the attachment a download link names. Answers like the asset route, held to `HATCHDOOR_MCP_MAX_BASE64_BYTES` and the MCP rate quota (`429` with `Retry-After`). Usable any number of times until it expires. |
 | POST | `/api/v1/vaults/{vault_id}/transfers/{*path}` | `multipart/form-data`: `file`, and optionally `target_relative_path`, which must match the link | Upload one file to the path an upload link names, under `HATCHDOOR_MAX_ATTACHMENT_BYTES`. Returns `VaultAttachmentOutcomeResponse`, or `VaultWriteOutcomeResponse` when the path ends in `.md` and the file becomes a note. Usable once. |
 
-Refusals are `403` with a stable `code`: `transfer_link_invalid` (any other path, Vault, or target; a tampered link; a link from before a restart or an MCP password change), `transfer_link_expired` (five minutes after minting), `transfer_link_spent` (an upload link's second use), `mcp_disabled` (MCP is off), and `mcp_write_disabled` (an upload while MCP writes are off). An upload whose target appeared after the link was minted, when replacing was not allowed, is `409 write_conflict`, and so is a note upload whose note no longer has the hash the link was minted with. A note upload that is not UTF-8 or contains a NUL byte is `400 invalid_write_input`.
+Refusals are `403` with a stable `code`: `transfer_link_invalid` (any other path, Vault, or target; a tampered link; a link from before a restart; a link whose agent key was cancelled or has ended), `transfer_link_expired` (five minutes after minting), `transfer_link_spent` (an upload link's second use), `mcp_disabled` (MCP is off), `mcp_write_disabled` (an upload while MCP writes are off), and `vault_access_too_low` (an upload when the key no longer has read and write). A link whose key no longer reaches the Vault answers `404 vault_not_found`, as for a Vault that does not exist. An upload whose target appeared after the link was minted, when replacing was not allowed, is `409 write_conflict`, and so is a note upload whose note no longer has the hash the link was minted with. A note upload that is not UTF-8 or contains a NUL byte is `400 invalid_write_input`.
 
 ---
 

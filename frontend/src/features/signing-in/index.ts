@@ -7,7 +7,9 @@ export {
   useAmAdmin,
   type Refusal,
 } from "./signInApi";
+export { lastUsed, onDay } from "./deviceWords";
 export { ErrorLine } from "./ErrorLine";
+export { FormButtons } from "./FormButtons";
 export { InviteRoute } from "./InvitePage";
 export { joinNames } from "./joinNames";
 export { ListOf } from "./ListOf";
@@ -17,9 +19,12 @@ export {
   say,
   takeBack,
   useOwnPage,
+  useOwnPageAsRead,
   type HomeFolders,
+  type OwnPage,
 } from "./ownPage";
-export { ProvedDialog } from "./Proof";
+export { ProofField, ProvedDialog } from "./Proof";
+export { useProof } from "./useProof";
 export { useStillHere } from "./useStillHere";
 export { SinceLastVisit } from "./SinceLastVisit";
 export { SetupRoute } from "./SetupPage";

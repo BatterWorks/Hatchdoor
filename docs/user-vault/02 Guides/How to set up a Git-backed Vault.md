@@ -76,7 +76,7 @@ Hatchdoor-Origin: mcp/claude-code
 Hatchdoor-Origin: web
 ```
 
-The agent name is a label the client chooses for itself, not proof of who wrote. Every agent connects with the same MCP token, so nothing stops one from giving another's name. The lines say which origins a commit holds, not which file each one changed. Merge commits made during a sync carry none. A Vault without Git keeps no record of where a change came from.
+The agent name is a label the client chooses for itself, not proof of who wrote: nothing stops one from giving another's name. The lines say which origins a commit holds, not which file each one changed. Merge commits made during a sync carry none. A Vault without Git keeps no record of where a change came from.
 
 Choosing Local history for a folder that is not a Git repository yet creates the repository there when you save, with no commit of its own. A folder inside another Git repository gets a repository of its own, nested in that one. Turning a Local history Vault back on never creates a repository: if its `.git` folder is gone, for example because the drive it lives on is not mounted, the Vault stays off and says so. The next change Hatchdoor commits starts the history. A folder that is already a Git checkout keeps its repository and history. If the `.git` folder disappears while the Vault is running, Hatchdoor commits nothing, not even into a repository the folder sits inside, and the console reports the repository missing (see [[How to troubleshoot common problems#Git sync is failing]]).
 
