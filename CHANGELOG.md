@@ -42,6 +42,10 @@
 - An admin can make an **admin key** for an agent of their own. It adds and removes people, keeps the groups, helps people back in, makes and cancels their keys, shares and manages every Vault, gives one away, brings a removed one back, connects a folder inside the Vault mount and changes ordinary settings. It never touches another admin, any admin key, the settings that protect the server or the files of a removed Vault. It needs an end date a year away at most, and stops at once when its person is no longer an admin, which Hatchdoor says before it takes the role away. A Vault its admin cannot open it reads only after sharing it with that admin, which shows in the Vault's access list. [#1043]
 - MCP has 23 new tools for this, among them `list_people`, `share_vault`, `add_person`, `make_agent_key`, `give_vault` and `change_settings`. An agent finds only the ones its key can use, and `create_vault`, `edit_vault`, `enable_vault`, `disable_vault`, `disconnect_vault`, `publish_recovery_branch`, `accept_gemma_terms` and `decline_gemma_terms` work again with a key that is high enough. The MCP tools reference lists each with the level it needs. [#1043]
 - The activity record has a line when somebody renames a Vault, changes its settings, pauses or resumes it or asks for a recovery branch, and when an admin chooses the search model or changes settings of the server. When an agent did it, the line names the person and the key. [#1043]
+- The Git history of a Vault says who made each change. A commit has a line for every write, such as `- update "Roof": anna` or `- create "Shopping": marie, key "Cursor on the desktop"`, with the names as they were that day and then the summary the agent gave. On a Vault that syncs, those names travel to its Git server. The author of the commit stays the Vault's commit identity, and commits already made stay as they are. [#1044]
+- A Vault with **No Git** says on its page in Settings that it keeps no record of who changed what, and that **Local history** starts one. [#1044]
+- In the activity record, the line for a Vault whose settings changed names the settings, such as `repository_url`, so that you can find which key pointed a Vault at another Git address. [#1044]
+- The activity record gets a line when a setting of the **Settings** page was changed in the environment instead. The next start writes it, with the server as the one who did it. [#1044]
 
 ### Changed
 - **Breaking:** agent keys replace the shared MCP password. `HATCHDOOR_MCP_BEARER_TOKEN` opens nothing any more, so make a key for each of your agents and paste it where the password was. **Settings** and `GET /api/settings` no longer have the password, and `POST /api/settings/mcp-token/generate` is gone. `HATCHDOOR_MCP_ENABLED=true` without a password no longer stops the start. [#1042]
@@ -58,6 +62,7 @@
 - **Settings** no longer shows the web token or the MCP password. `POST /api/settings/web-token/reveal` and `POST /api/settings/mcp-token/reveal` are gone. [#1034]
 - **Breaking:** A Vault downloaded from Git goes into the home folder of whoever adds it, where it used to go into the state folder. `GET /api/v1/vaults` and `list_vaults` give it the type `existing_git` with `"downloaded": true`. Vaults downloaded before stay where they are, and so does a new one on an install without a people folder. Its branch, subfolder and schedule are set on the Vault's page after it is added. The tools' output schema no longer promises a `path` or `repository_path` in a Vault's `source`, because somebody who is not an admin is not told where a Vault is. An agent that was connected during the update has to reconnect to see that. [#1041]
 - A commit pulled from Git that makes a Vault's subfolder a symbolic link is refused when the link leads out of the repository, into its `.git` folder, or to something that is not a folder. The Vault stays as it was. [#1041]
+- The text of a commit has another form. It had one line for each summary an agent gave, and now has one for each write, with the note, who made it and then the summary. The first line and the `Hatchdoor-Origin:` lines are as they were. A script that reads the old summary lines needs a change. [#1044]
 
 [#1034]: https://github.com/BatterWorks/Hatchdoor/issues/1034
 [#1035]: https://github.com/BatterWorks/Hatchdoor/issues/1035
@@ -69,6 +74,7 @@
 [#1041]: https://github.com/BatterWorks/Hatchdoor/issues/1041
 [#1042]: https://github.com/BatterWorks/Hatchdoor/issues/1042
 [#1043]: https://github.com/BatterWorks/Hatchdoor/issues/1043
+[#1044]: https://github.com/BatterWorks/Hatchdoor/issues/1044
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 
 ## v2.12.1 - 2026-12-30

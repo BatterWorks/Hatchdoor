@@ -50,10 +50,11 @@ use crate::people::{
 use crate::vault::{LinkPathForm, LinkStyle};
 use crate::vault_error::VaultOperationError;
 use crate::vault_registry::{
-    HttpsCredentials, NewVaultDefinition, PendingEdit, PreparedEditError, VaultCommitIdentity,
-    VaultDefinition, VaultDefinitionEdit, VaultDefinitionError, VaultGitMode, VaultId,
-    VaultRegistryError, VaultRegistryRecovery, VaultRegistryRecoveryKind, VaultRegistrySnapshot,
-    VaultRegistryState, VaultRegistryStore, VaultSource, normalize_structural_source,
+    DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS, HttpsCredentials, NewVaultDefinition, PendingEdit,
+    PreparedEditError, VaultCommitIdentity, VaultDefinition, VaultDefinitionEdit,
+    VaultDefinitionError, VaultGitMode, VaultId, VaultRegistryError, VaultRegistryRecovery,
+    VaultRegistryRecoveryKind, VaultRegistrySnapshot, VaultRegistryState, VaultRegistryStore,
+    VaultSource, normalize_structural_source,
 };
 use crate::vault_runtime::{
     CollectionVaultSnapshot, LocalContentStatus, RecoveryBranchStatus, VaultActivationStatus,
@@ -1173,13 +1174,6 @@ impl<'a> VaultCollectionManagement<'a> {
         {
             error!(%vault_id, %error, "Could not end the wait for a first download");
         }
-        if let Some(made) = made {
-            let cloned_into = made.path.canonicalize().unwrap_or(made.path);
-            let people = &self.state.people;
-            if let Err(error) = people.note_clone(&self.access, vault_id, cloned_into).await {
-                error!(%vault_id, ?error, "Could not note that Hatchdoor made a clone");
-            }
-        }
         // The remembered sync belongs to the repository the Vault no longer
         // names, whatever kind of source it was. Kept, it would put the new
         // clone a whole poll interval after that repository's last sync and
@@ -1191,8 +1185,20 @@ impl<'a> VaultCollectionManagement<'a> {
             self.state.managed_git.forget_persisted_state(vault_id);
         }
 
-        self.record_edit(&current, &snapshot, credentials_replaced)
-            .await;
+        let note_clone = async {
+            let Some(made) = made else { return };
+            let cloned_into = made.path.canonicalize().unwrap_or(made.path);
+            let people = &self.state.people;
+            if let Err(error) = people.note_clone(&self.access, vault_id, cloned_into).await {
+                error!(%vault_id, ?error, "Could not note that Hatchdoor made a clone");
+            }
+        };
+        // Both begun at once, and each ends by itself once begun: a caller who
+        // hangs up now leaves the edit with its entry.
+        tokio::join!(
+            note_clone,
+            self.record_edit(&current, &snapshot, credentials_replaced)
+        );
         self.reconcile_after_commit(&snapshot)
             .await
             .map_err(|error| internal_error(error, Some(vault_id)))?;
@@ -1230,13 +1236,9 @@ impl<'a> VaultCollectionManagement<'a> {
         if after.name() != before.name() {
             changes.push(VaultChange::Renamed(after.name().to_string()));
         }
-        let same_settings = after.source() == before.source()
-            && after.exclude_patterns() == before.exclude_patterns()
-            && after.credential_configured() == before.credential_configured()
-            && after.archive_folder() == before.archive_folder()
-            && after.commit_identity() == before.commit_identity();
-        if credentials_replaced || !same_settings {
-            changes.push(VaultChange::Settings);
+        let settings = changed_settings(before, &after, credentials_replaced);
+        if !settings.is_empty() {
+            changes.push(VaultChange::Settings(settings));
         }
         let vault = NamedVault {
             id: before.vault_id(),
@@ -2197,11 +2199,142 @@ pub(crate) mod test_support {
     }
 }
 
+/// Which settings of a Vault an edit gave another value, by the names the API
+/// has for them. What they are set to stays out: an address or a path is not
+/// for the activity record.
+fn changed_settings(
+    before: &VaultDefinition,
+    after: &VaultDefinition,
+    credentials_replaced: bool,
+) -> Vec<String> {
+    let mut names = changed_source_settings(before.source(), after.source());
+    let others = [
+        (
+            "https_credentials",
+            credentials_replaced || after.credential_configured() != before.credential_configured(),
+        ),
+        (
+            "exclude_patterns",
+            after.exclude_patterns() != before.exclude_patterns(),
+        ),
+        (
+            "archive_folder",
+            after.archive_folder() != before.archive_folder(),
+        ),
+        (
+            "commit_identity",
+            after.commit_identity() != before.commit_identity(),
+        ),
+    ];
+    let others = others.into_iter().filter(|(_, changed)| *changed);
+    names.extend(others.map(|(name, _)| name));
+    names.sort_unstable();
+    names.into_iter().map(str::to_string).collect()
+}
+
+/// What a source says, whichever type it is.
+struct SourceSettings<'a> {
+    kind: &'static str,
+    /// The folder on this server, under the name this type has for it.
+    folder: Option<(&'static str, &'a Path)>,
+    repository_url: Option<&'a str>,
+    branch: Option<&'a str>,
+    vault_subdirectory: Option<&'a Path>,
+    poll_interval_secs: u64,
+}
+
+impl<'a> SourceSettings<'a> {
+    fn of(source: &'a VaultSource) -> Self {
+        match source {
+            VaultSource::Local { path } => Self {
+                kind: "local",
+                folder: Some(("path", path)),
+                repository_url: None,
+                branch: None,
+                vault_subdirectory: None,
+                poll_interval_secs: DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS,
+            },
+            VaultSource::ExistingGit {
+                repository_path,
+                repository_url,
+                branch,
+                vault_subdirectory,
+                mode: _,
+                poll_interval_secs,
+            } => Self {
+                kind: "existing_git",
+                folder: Some(("repository_path", repository_path)),
+                repository_url: repository_url.as_deref(),
+                branch: branch.as_deref(),
+                vault_subdirectory: vault_subdirectory.as_deref(),
+                poll_interval_secs: *poll_interval_secs,
+            },
+            VaultSource::ManagedGit {
+                repository_url,
+                branch,
+                vault_subdirectory,
+                mode: _,
+                poll_interval_secs,
+            } => Self {
+                kind: "managed_git",
+                folder: None,
+                repository_url: Some(repository_url),
+                branch: branch.as_deref(),
+                vault_subdirectory: vault_subdirectory.as_deref(),
+                poll_interval_secs: *poll_interval_secs,
+            },
+        }
+    }
+
+    /// Where the notes are.
+    fn notes(&self) -> Option<PathBuf> {
+        let (_, folder) = self.folder?;
+        Some(match self.vault_subdirectory {
+            Some(inside) => folder.join(inside),
+            None => folder.to_path_buf(),
+        })
+    }
+}
+
+/// Turning Git on or off names neither a folder whose notes stayed where they
+/// were, which only has another field then, nor the schedule while it is the
+/// one every Vault starts with.
+fn changed_source_settings(before: &VaultSource, after: &VaultSource) -> Vec<&'static str> {
+    let (earlier, later) = (SourceSettings::of(before), SourceSettings::of(after));
+    let is_same_kind = earlier.kind == later.kind;
+    let has_moved = if is_same_kind {
+        earlier.folder != later.folder
+    } else {
+        earlier.notes() != later.notes()
+    };
+    let folder = later.folder.or(earlier.folder).map(|(name, _)| name);
+    let changed = [
+        ("type", !is_same_kind),
+        (folder.unwrap_or("path"), has_moved),
+        (
+            "repository_url",
+            earlier.repository_url != later.repository_url,
+        ),
+        ("branch", earlier.branch != later.branch),
+        (
+            "vault_subdirectory",
+            earlier.vault_subdirectory != later.vault_subdirectory,
+        ),
+        ("mode", before.git_mode() != after.git_mode()),
+        (
+            "poll_interval_secs",
+            earlier.poll_interval_secs != later.poll_interval_secs,
+        ),
+    ];
+    let changed = changed.into_iter().filter(|(_, changed)| *changed);
+    changed.map(|(name, _)| name).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::test_support::test_state;
     use super::*;
-    use crate::vault_registry::{DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS, VaultGitMode};
+    use crate::vault_registry::VaultGitMode;
     use crate::vault_runtime::VaultChangeCategory;
     use crate::vault_work::VaultWorkError;
 
@@ -2213,6 +2346,69 @@ mod tests {
             mode: VaultGitMode::PullOnly,
             poll_interval_secs,
         }
+    }
+
+    fn existing(folder: &str, inside: Option<&str>, url: Option<&str>, poll: u64) -> VaultSource {
+        VaultSource::ExistingGit {
+            repository_path: folder.into(),
+            repository_url: url.map(str::to_string),
+            branch: None,
+            vault_subdirectory: inside.map(PathBuf::from),
+            mode: match url {
+                Some(_) => VaultGitMode::TwoWay,
+                None => VaultGitMode::LocalHistory,
+            },
+            poll_interval_secs: poll,
+        }
+    }
+
+    #[test]
+    fn an_edit_names_what_it_changed_of_the_source_and_nothing_else() {
+        const DAILY: u64 = DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS;
+        let local = |path: &str| VaultSource::Local { path: path.into() };
+        let url = Some("https://example.test/notes.git");
+        let kept = existing("/v", None, None, DAILY);
+        let synced = existing("/v", None, url, DAILY);
+        let inside = existing("/v", Some("notes"), None, DAILY);
+        let names = changed_source_settings;
+
+        assert_eq!(names(&synced, &synced.clone()), Vec::<&str>::new());
+        assert_eq!(names(&local("/v"), &local("/w")), ["path"]);
+        let moved = existing("/w", None, None, DAILY);
+        assert_eq!(names(&kept, &moved), ["repository_path"]);
+        let elsewhere = existing("/v", None, Some("https://example.test/other.git"), DAILY);
+        assert_eq!(names(&synced, &elsewhere), ["repository_url"]);
+        let hourly = existing("/v", None, url, 3600);
+        assert_eq!(names(&synced, &hourly), ["poll_interval_secs"]);
+
+        // Git on, and off again, with the notes where they were.
+        assert_eq!(names(&local("/v"), &kept), ["type", "mode"]);
+        assert_eq!(names(&kept, &local("/v")), ["type", "mode"]);
+        let off = names(&inside, &local("/v/notes"));
+        assert_eq!(off, ["type", "vault_subdirectory", "mode"]);
+        // From and to a repository that Hatchdoor downloads.
+        let managed = |branch: Option<&str>, inside: Option<&str>, mode| VaultSource::ManagedGit {
+            repository_url: "https://example.test/notes.git".to_string(),
+            branch: branch.map(str::to_string),
+            vault_subdirectory: inside.map(PathBuf::from),
+            mode,
+            poll_interval_secs: DAILY,
+        };
+        let two_way = managed(None, None, VaultGitMode::TwoWay);
+        let turned = names(
+            &two_way,
+            &managed(Some("main"), Some("in"), VaultGitMode::PullOnly),
+        );
+        assert_eq!(turned, ["branch", "vault_subdirectory", "mode"]);
+        assert_eq!(names(&synced, &two_way), ["type", "repository_path"]);
+        assert_eq!(names(&two_way, &synced), ["type", "repository_path"]);
+        let off = names(&two_way, &local("/v"));
+        assert_eq!(off, ["type", "path", "repository_url", "mode"]);
+        // With a schedule or a folder of its own in the same save.
+        let on = names(&local("/v"), &hourly);
+        assert_eq!(on, ["type", "repository_url", "mode", "poll_interval_secs"]);
+        let on = names(&local("/v"), &moved);
+        assert_eq!(on, ["type", "repository_path", "mode"]);
     }
 
     fn create_request(name: &str, source: VaultSource) -> CreateVaultRequest {

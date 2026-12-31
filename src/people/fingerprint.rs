@@ -48,6 +48,13 @@ pub fn of_code(code: &str) -> String {
     blake3::hash(code.as_bytes()).to_hex().to_string()
 }
 
+/// The fingerprint of a setting's value, to notice another value without
+/// keeping this one. A short value such as `true` can be guessed from it, so
+/// this is for settings that are no secret.
+pub fn of_setting(value: &str) -> String {
+    blake3::hash(value.as_bytes()).to_hex().to_string()
+}
+
 /// A code nobody can guess: 256 random bits, safe in an address and a cookie.
 pub fn new_code() -> Result<String, String> {
     let mut bytes = [0_u8; 32];

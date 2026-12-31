@@ -1007,7 +1007,8 @@ setup respectively.
 
 **Consumers:** runtime composition constructs the startup instance. The
 settings HTTP API and the archive, index, MCP, and git live consumers bind a
-snapshot in their respective capability boundaries. The legacy single-Vault
+snapshot in their respective capability boundaries. People and access compares the
+startup snapshot with the one before (#1044). The legacy single-Vault
 import reads one startup snapshot and removes migrated stored keys only after
 the Vault registry commit succeeds.
 
@@ -1392,7 +1393,7 @@ reads.
 
 **Consumed dependencies:** `config::version_string` for the default record.
 
-**Invariants:** bookkeeping, never configuration or credentials: a missing or
+**Invariants:** bookkeeping, never configuration or credentials (`environment_settings` holds fingerprints of settings that are no secret, #1044): a missing or
 unreadable file reads as "no record", and `record_start` never fails, logging a
 write it could not make and returning the record it computed, so a state
 directory that cannot be written never blocks startup. A file whose
@@ -1458,7 +1459,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1469,6 +1470,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/actor.rs`
 - `src/people/agent_keys.rs`
 - `src/people/authenticator.rs`
+- `src/people/circles.rs`
 - `src/people/common_passwords.txt`
 - `src/people/device.rs`
 - `src/people/doer.rs`
@@ -1483,6 +1485,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/own_page.rs`
 - `src/people/password_rules.rs`
 - `src/people/refusals.rs`
+- `src/people/server_settings.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
@@ -1496,6 +1499,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/own_page.rs`
 - `src/people/tests/own_vaults.rs`
 - `src/people/tests/vault_access.rs`
+- `src/people/tests/who_did_what.rs`
 - `src/people/vault_access.rs`
 
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
@@ -1513,11 +1517,11 @@ for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `vault_files_deleted`, `vault_forgotten`, for groups `add_group`,
 `rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`, and for home
 folders `home_folders`, `home_of`, `prove_admin` and `admin_in_person`, for the record `vault_changed` (with its
-`VaultChange`) and `settings_changed`, and for agent keys `agent_behind`,
+`VaultChange`), `settings_changed`, `record_changes_in_the_environment` and `activity` (with its `Circle`), and for agent keys `agent_behind`,
 `agent_with`, `make_key`, `change_key` and `cancel_key`), `Doer`, `Told` (`Refused::told`), `Agent`, `KeyLevel`, `NewKey`, `KeyChange`, `KeyVaults`,
 `MadeKey`, `ListedKey`, `NoticedKey`, `Holder` (the person
 or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
-`allows`, `reads`, `runs_the_instance`, `who_has_access`, `doer`, and for an agent `agent` and
+`allows`, `reads`, `runs_the_instance`, `who_has_access`, `doer`, `names`, and for an agent `agent` and
 `key_has`) with `Level`, `Need`, `Reach`,
 `Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
 `PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
@@ -1526,8 +1530,9 @@ or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
 commands on the server. On disk, in the state folder: `people.json`, `sign-ins.json`,
 `vault-access.json` and `agent-keys.json` (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
 line, only ever added to), `reset-links.json` (written by the command alone),
-`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and the `people` section of `instance.json`, which says the people files
-were written once.
+`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and two sections of `instance.json`: `people`, which says the people files
+were written once, and `environment_settings`, the live settings the last start knew, each with a
+fingerprint of the value the environment gave it (#1044).
 
 `actor` is the one place that turns a presented credential into an `Actor`,
 and nothing outside the module can build one. A door hands over what it was
@@ -1600,6 +1605,16 @@ also ends such a proof. Using a link ends every sign-in of that person in the
 step that saves the password. `one_time_link.rs` holds what an invite and a reset
 link share. A notice says which admin was behind it (`by`), and an entry in the
 activity record can name the server in place of a person (`EntryActor`).
+
+`circles.rs` (#1044) is the one reader of `activity.jsonl`. `activity` answers a
+`Circle` for a person: everything for an admin, the entries about a Vault they own
+now, or those about themselves. It decides with the records of the moment, hides what
+names a Vault the reader does not see, and leaves out where somebody else was. No
+door calls it yet. `is_done_to_oneself` matches every `Action`, so a new one does not
+compile until somebody says whose it is. `record_changes_in_the_environment` runs once per
+start and writes the entry for settings that changed in the environment. An entry for a
+Vault's changed settings names them as the API does (`VaultChange::Settings`), never
+what they are set to.
 
 Access to Vaults (#1039, `vault_access.rs`) is ADR-59's table for people. A door
 gets a `VaultAccess` for its caller and hands it to a core. No Vault core can be
@@ -1680,7 +1695,8 @@ authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
 `mcp/tools/managing.rs` the changes to people, groups and keys).
 
 **Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`
-section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
+and `environment_settings` sections), `runtime_config::ConfigSnapshot` (which settings the
+environment pins), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
 `instance_state::clean_line` for the device, `argon2`, `blake3`, `ring` (HMAC-SHA1), `qrcodegen`, `getrandom`,
 `unicode-normalization` and `chrono`.
@@ -1694,7 +1710,7 @@ password and a removed person get one answer after the same work. Damaged or
 missing people files are never overwritten and let nobody in: files gone after
 they were first written are damage, not a fresh install. Wrong guesses are not
 in the activity record. A demo reads and writes none of these files. The module
-answers from memory, but for the command's reset links, which it reads from disk
+answers from memory, but for the command's reset links and the activity record, which it reads from disk
 off the async threads before it holds any lock, or in the queue of changes;
 the server is the only writer of the people files.
 The module takes its own slow work off the async threads (ADR-19): a password
@@ -3066,7 +3082,7 @@ and commit turns itself, rather than relying on a watcher (#324); and returning 
 `VaultOperationError`. `VaultMutation::with_commit_summary` carries the
 caller's one-line description of the change into that record, and
 `VaultMutationCore::with_commit_summary` gives one to every target the core
-opens, which the transfer handler uses for an upload link's summary (#598). Since #570 (ADR-49) `VaultMutationCore::new`, `VaultMutationCore::from_state` and `VaultMutation::gated` each take a `git::WriteOrigin`, which every record they make carries; the parameter has no default, so an adapter that does not state where its writes come from does not compile. Since #1039 they take the caller's `VaultAccess` the same way, and `gated`, like every operation here, first asks it for `Need::Change`. The web handlers pass `WriteOrigin::web()`, and the MCP tools and the transfer handler pass `WriteOrigin::mcp` with the client's name. The private
+opens, which the transfer handler uses for an upload link's summary (#598). Since #570 (ADR-49) `VaultMutationCore::new`, `VaultMutationCore::from_state` and `VaultMutation::gated` each take a `git::WriteOrigin`, which every record they make carries; the parameter has no default, so an adapter that does not state where its writes come from does not compile. Since #1044 (ADR-62) every record carries a `git::WriteActor` too, which `gated` takes from `VaultAccess::names`. Since #1039 they take the caller's `VaultAccess` the same way, and `gated`, like every operation here, first asks it for `Need::Change`. The web handlers pass `WriteOrigin::web()`, and the MCP tools and the transfer handler pass `WriteOrigin::mcp` with the client's name. The private
 `RecordedWrite` trait is what lets `run_write` build the record once for all
 eighteen primitives instead of at each of them, and hand the files a write moved
 to the Vault's `RecentDeletes` (`follow_moves`, #970). `NoteWriteOutcome` carries the note's resulting layer,
@@ -3909,7 +3925,7 @@ check-full` for the model-loading tests.
 
 **Public contract:** `GitMode` (`off`/`local`, carried only by the legacy
 first-boot import — the instance-wide runtime lane is gone, #185), `GitConfig`,
-write-record/message types (`WriteRecord`, `WriteOrigin`, `WriteLedger`,
+write-record/message types (`WriteRecord`, `WriteOrigin`, `WriteActor`, `WriteLedger`,
 `PendingBatch`, `build_commit_message`), commit outcomes and errors (including
 `GitError::ManualRecovery` for repository operations that cannot be proven
 Hatchdoor-owned), and the local repository operations `validate_repo`,
@@ -4101,12 +4117,15 @@ the mutation core appends one `WriteRecord` per successful write, and the two
 functions that actually commit — `commit_vault_drift` (Two-way) and
 `commit_local` through `run_local_history_git_turn` (Local history) — take the
 whole batch and name the commit from it. Title: the first three operations and
-the unique file count. Body: one `- ` line per caller-supplied summary. A
+the unique file count. Body: one `- ` line per write, with its target, its actor and the
+caller's summary (#1044, ADR-62). A
 commit whose batch is empty, which is what drift from outside Hatchdoor
 produces, keeps the generic `hatchdoor: vault update`. The ledger is bounded
 (`WriteLedger::CAPACITY`) because a `Local` Vault has no Git turn to take it.
 
-Since #570 (ADR-49) every `WriteRecord` carries a `WriteOrigin`, built only by `WriteOrigin::web()` or `WriteOrigin::mcp(client_name)`, which cleans the name, and the message ends with a trailer block: one blank line, then one `Hatchdoor-Origin: <value>` line per distinct origin in order of first appearance, with `unknown` last. `unknown` means the commit changes a path no record in the batch accounts for, and a commit from an empty batch carries it alone. To decide that, `WriteLedger::commit_batch` hands the commit path a `PendingBatch` instead of a finished message, and the commit path calls `PendingBatch::message` with the Vault root and the Vault-relative paths `stage_vault_drift` staged. `commit_local` takes its message as a closure over those paths for the same reason. The title and summary lines are unchanged. The trailer name and the four values are a permanent, externally visible format.
+Since #570 (ADR-49) every `WriteRecord` carries a `WriteOrigin`, built only by `WriteOrigin::web()` or `WriteOrigin::mcp(client_name)`, which cleans the name, and the message ends with a trailer block: one blank line, then one `Hatchdoor-Origin: <value>` line per distinct origin in order of first appearance, with `unknown` last. `unknown` means the commit changes a path no record in the batch accounts for, and a commit from an empty batch carries it alone. To decide that, `WriteLedger::commit_batch` hands the commit path a `PendingBatch` instead of a finished message, and the commit path calls `PendingBatch::message` with the Vault root and the Vault-relative paths `stage_vault_drift` staged. `commit_local` takes its message as a closure over those paths for the same reason. The trailer name and the four values are a permanent, externally visible format, and so is the form of a line.
+
+`WriteActor` (#1044, ADR-62) is the person, by sign-in name, and the agent key by name when an agent wrote. The mutation core takes both from the caller's `VaultAccess` at the write, so a record holds the names of that moment and nothing rewrites them. Every part of a line and of the title goes through `one_line`, and what stands between quotes is escaped, so no name, file name or summary can add a line.
 
 `ManagedGitOutcome` is what a finished Git or commit turn reports:
 `UpToDate`, `Synchronized` (it committed or pushed and left the working tree
@@ -4381,7 +4400,7 @@ and push. Only that selected remote and its optional push URL are constrained to
 the same credential-free HTTPS identity; unrelated operator-owned remotes in an
 `ExistingGit` checkout are ignored and never contacted.
 
-**Consumed dependencies:** local Git repository through `git2`, Instance state's `clean_client_name` for the client name in a `WriteOrigin` (#570), the live
+**Consumed dependencies:** local Git repository through `git2`, Instance state's `clean_client_name` for the client name in a `WriteOrigin` (#570) and `is_invisible_format` for a line (#1044), the live
 configuration snapshot for startup parsing, and the registry's shared
 credential-free HTTPS URL validator, `VaultId` identity, and the crate-private
 `https_credentials` accessor (managed-Git turns only; never exposed further).

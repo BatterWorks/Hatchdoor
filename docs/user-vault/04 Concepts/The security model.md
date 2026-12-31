@@ -117,8 +117,8 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
 - somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
 - an admin adds, renames or removes a group, or puts somebody in one or takes them out, with the name it had then. Somebody who is removed gets such a line for each group they were in;
-- somebody renames a Vault, changes its settings, pauses it or resumes it, or asks for a recovery branch;
-- an admin changes settings of the server, with the names of the settings and never their values;
+- somebody renames a Vault, changes its settings, pauses it or resumes it, or asks for a recovery branch. For settings the line names the ones that changed, such as `repository_url`, and never what they are set to;
+- an admin changes settings of the server, with the names of the settings and never their values. When a setting that you can also change on the **Settings** page was changed in the environment instead (`.env` or the Compose file), the next start writes the line and names the server as the one who did it;
 - somebody adds a Vault or removes one, and an admin brings one back, deletes its files, takes it off the list or gives one to somebody else;
 - a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when the Vault is removed or given away or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
 - somebody leaves a Vault;
@@ -127,7 +127,9 @@ If `people.json`, `sign-ins.json`, `agent-keys.json` or `vault-access.json` is d
 
 When an agent did it, the line names the person and the key.
 
-**Sign out** on the device you are using is not in it. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.
+**Sign out** on the device you are using is not in it, and neither are wrong guesses. Changes to notes are not in it either: those are in the history of a Vault with Git, with who made them (see [[How to set up a Git-backed Vault#Where each change came from]]). A Vault without Git keeps no record of who changed what.
+
+Hatchdoor only ever adds to the record, and writes each entry to its log as well. An entry keeps the names of that day, and stays when the person, the Vault, the group or the key it names is gone. No page in the app and no agent tool shows the record in this version. To read it, open the file on the server.
 
 ### Changes sent from another website
 

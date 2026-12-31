@@ -6,7 +6,7 @@
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::actor::PersonRef;
 use super::agent_keys::{KeyLevel, KeyVaults};
@@ -42,7 +42,8 @@ pub struct Entry {
     /// What that person, Vault, group or key is called from then on, at a rename.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub new_name: Option<String>,
-    /// Which settings of the instance got another value, without the value.
+    /// Which settings of the instance or of the Vault got another value,
+    /// without the value.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<String>,
     pub way_in: &'static str,
@@ -64,7 +65,7 @@ pub struct SignedOut {
     pub device: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// The first admin was made, and signed in by it.
@@ -247,6 +248,27 @@ pub fn append(state_dir: &Path, entries: &[Entry]) -> Result<(), String> {
             path.display()
         )
     })
+}
+
+/// The record in `state_dir`, oldest entry first. An entry is taken as it was
+/// written, whichever version wrote it. A line that is no entry is the half one
+/// a crash left behind.
+pub fn read(state_dir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let path = state_dir.join(ACTIVITY_FILE);
+    let written = match std::fs::read(&path) {
+        Ok(written) => written,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "could not read the activity record '{}': {error}",
+                path.display()
+            ));
+        }
+    };
+    let lines = written.split(|byte| *byte == b'\n');
+    Ok(lines
+        .filter_map(|line| serde_json::from_slice(line).ok())
+        .collect())
 }
 
 /// The same entry in the log.

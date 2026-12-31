@@ -3744,6 +3744,7 @@ mod tests {
             affected_paths: vec![config.vault_path.join("Home.md")],
             summary: Some("tighten the intro".to_string()),
             origin: super::super::message::WriteOrigin::web(),
+            actor: super::super::message::WriteActor::person("anna"),
         });
 
         synchronize_managed_checkout(&config, &ledger).expect("two-way sync");
@@ -3757,7 +3758,8 @@ mod tests {
         let message = head.message().expect("commit message");
         assert_eq!(
             message,
-            "hatchdoor: update \"Home\" (1 file)\n\n- tighten the intro\n\n\
+            "hatchdoor: update \"Home\" (1 file)\n\n\
+             - update \"Home\": anna: tighten the intro\n\n\
              Hatchdoor-Origin: web"
         );
         assert!(
@@ -3776,6 +3778,7 @@ mod tests {
             affected_paths: vec![config.vault_path.join("Home.md")],
             summary: Some("not committed yet".to_string()),
             origin: super::super::message::WriteOrigin::web(),
+            actor: super::super::message::WriteActor::person("anna"),
         });
 
         synchronize_managed_checkout(&config, &ledger).expect("two-way sync");
@@ -3799,6 +3802,7 @@ mod tests {
             affected_paths: vec![config.vault_path.join("Home.md")],
             summary: None,
             origin: super::super::message::WriteOrigin::mcp(Some("claude-code")),
+            actor: super::super::message::WriteActor::agent("anna", "Claude Code"),
         });
 
         synchronize_managed_checkout(&config, &ledger).expect("two-way sync");
@@ -3812,6 +3816,7 @@ mod tests {
         assert_eq!(
             head.message().expect("commit message"),
             "hatchdoor: update \"Home\" (1 file)\n\n\
+             - update \"Home\": anna, key \"Claude Code\"\n\n\
              Hatchdoor-Origin: mcp/claude-code\nHatchdoor-Origin: unknown"
         );
     }
@@ -3862,6 +3867,10 @@ mod tests {
             .peel_to_commit()
             .expect("commit");
         assert_eq!(head.parent_count(), 2);
+        assert_eq!(
+            head.message().expect("merge message"),
+            "Merge remote origin/master"
+        );
         assert_eq!(file_at_head(&remote, "vault/Local.md"), "local\n");
         assert_eq!(file_at_head(&remote, "vault/Remote.md"), "remote\n");
     }

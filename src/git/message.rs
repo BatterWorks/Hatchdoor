@@ -1,3 +1,5 @@
+use crate::instance_state::is_invisible_format;
+
 /// The trailer every commit named from a write batch ends with, one line per
 /// distinct origin (ADR-49).
 const ORIGIN_TRAILER: &str = "Hatchdoor-Origin";
@@ -5,9 +7,12 @@ const ORIGIN_TRAILER: &str = "Hatchdoor-Origin";
 /// What a commit says about a changed path no write record accounts for.
 const UNKNOWN_ORIGIN: &str = "unknown";
 
+/// Where ADR-62 cuts the name of a key.
+const KEY_NAME_MAX_CHARS: usize = 100;
+
 /// Where a write came into the Vault from (ADR-49): the web API, or MCP with
-/// the name the client sent. A label, not proof: every MCP client shares one
-/// token and chooses its own name.
+/// the name the client sent. A label, not proof: a client chooses its own name.
+/// Who is behind the write is its [`WriteActor`].
 ///
 /// Built only through [`WriteOrigin::web`] and [`WriteOrigin::mcp`], so a
 /// client name always arrives here cleaned and can never add a line to a
@@ -55,6 +60,70 @@ impl WriteOrigin {
     }
 }
 
+/// Who made a write (ADR-62): the person, and the key of their agent when an
+/// agent made it. The names are the ones they had when they wrote, so a commit
+/// that waits out a rename still says who it was that day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteActor {
+    sign_in_name: String,
+    key_name: Option<String>,
+}
+
+impl WriteActor {
+    pub fn person(sign_in_name: &str) -> Self {
+        Self {
+            sign_in_name: one_line(sign_in_name),
+            key_name: None,
+        }
+    }
+
+    /// An agent of the person with this sign-in name, by the name of its key.
+    pub fn agent(sign_in_name: &str, key_name: &str) -> Self {
+        let key_name: String = one_line(key_name)
+            .chars()
+            .take(KEY_NAME_MAX_CHARS)
+            .collect();
+        Self {
+            key_name: Some(key_name),
+            ..Self::person(sign_in_name)
+        }
+    }
+}
+
+impl std::fmt::Display for WriteActor {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.sign_in_name)?;
+        match &self.key_name {
+            Some(key_name) => write!(formatter, ", key {}", quoted(key_name)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// `raw` on one line, so that no name, file name or summary can add a line to
+/// a commit message or hide in one. What broke a line becomes a space, so that
+/// two words do not run together, and other control and invisible characters
+/// go.
+fn one_line(raw: &str) -> String {
+    let breaks =
+        |c: char| (c.is_control() && c.is_whitespace()) || matches!(c, '\u{2028}' | '\u{2029}');
+    let parts = raw.split(breaks).map(|part| {
+        let kept = part
+            .chars()
+            .filter(|&c| !c.is_control() && !is_invisible_format(c));
+        kept.collect::<String>().trim().to_string()
+    });
+    let parts: Vec<String> = parts.filter(|part| !part.is_empty()).collect();
+    parts.join(" ")
+}
+
+/// `raw` on one line between double quotes, where only the last quote can be
+/// read as the end.
+fn quoted(raw: &str) -> String {
+    let escaped = one_line(raw).replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
 /// One vault write that contributed to a debounced batch.
 #[derive(Debug, Clone)]
 pub struct WriteRecord {
@@ -68,6 +137,8 @@ pub struct WriteRecord {
     pub summary: Option<String>,
     /// Where the write came in from.
     pub origin: WriteOrigin,
+    /// Who made it.
+    pub actor: WriteActor,
 }
 
 /// The batch a commit is being named from, handed to the commit path by
@@ -230,8 +301,9 @@ impl WriteLedger {
 }
 
 /// Build a commit message from a batch of write records.
-/// Title summarizes ops + file count; body lists agent-supplied summaries;
-/// the last paragraph is the origin trailer block (ADR-49).
+/// Title summarizes ops + file count; the body has a line for each write, with
+/// its actor and the summary an agent gave (ADR-62); the last paragraph is the
+/// origin trailer block (ADR-49).
 ///
 /// `unrecorded_change` says the commit changes a path no record accounts
 /// for. An empty batch accounts for nothing, so it is `unknown` whatever the
@@ -251,14 +323,10 @@ pub fn build_commit_message(records: &[WriteRecord], unrecorded_change: bool) ->
         .iter()
         .map(|origin| format!("{ORIGIN_TRAILER}: {origin}"))
         .collect();
-    format!(
-        "{}\n\n{}",
-        title_and_summaries(records),
-        trailers.join("\n")
-    )
+    format!("{}\n\n{}", title_and_lines(records), trailers.join("\n"))
 }
 
-fn title_and_summaries(records: &[WriteRecord]) -> String {
+fn title_and_lines(records: &[WriteRecord]) -> String {
     if records.is_empty() {
         return "hatchdoor: vault update".to_string();
     }
@@ -273,11 +341,7 @@ fn title_and_summaries(records: &[WriteRecord]) -> String {
         paths.len()
     };
 
-    let mut highlights: Vec<String> = records
-        .iter()
-        .take(3)
-        .map(|r| format!("{} \"{}\"", r.op, r.target))
-        .collect();
+    let mut highlights: Vec<String> = records.iter().take(3).map(operation_and_target).collect();
     if records.len() > 3 {
         highlights.push(format!("+{} more", records.len() - 3));
     }
@@ -288,16 +352,21 @@ fn title_and_summaries(records: &[WriteRecord]) -> String {
         highlights.join(", ")
     );
 
-    let body: Vec<String> = records
-        .iter()
-        .filter_map(|r| r.summary.as_ref())
-        .map(|s| format!("- {s}"))
-        .collect();
+    let lines: Vec<String> = records.iter().map(write_line).collect();
+    format!("{title}\n\n{}", lines.join("\n"))
+}
 
-    if body.is_empty() {
-        title
-    } else {
-        format!("{title}\n\n{}", body.join("\n"))
+fn operation_and_target(record: &WriteRecord) -> String {
+    format!("{} {}", one_line(&record.op), quoted(&record.target))
+}
+
+/// `- update "Roof": marie, key "Cursor on the desktop": Add the new gutter quote`
+fn write_line(record: &WriteRecord) -> String {
+    let line = format!("- {}: {}", operation_and_target(record), record.actor);
+    let summary = record.summary.as_deref().map(one_line);
+    match summary.filter(|summary| !summary.is_empty()) {
+        Some(summary) => format!("{line}: {summary}"),
+        None => line,
     }
 }
 
@@ -323,11 +392,11 @@ mod tests {
             affected_paths: paths.iter().map(PathBuf::from).collect(),
             summary: summary.map(str::to_string),
             origin,
+            actor: WriteActor::person("anna"),
         }
     }
 
-    /// The message without its trailer block, which is what every message
-    /// was before ADR-49.
+    /// The message without its trailer block.
     fn title_and_body(message: &str) -> &str {
         message
             .rsplit_once("\n\n")
@@ -411,7 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn title_summarizes_ops_and_unique_file_count() {
+    fn the_title_summarizes_ops_and_unique_file_count_and_every_write_has_a_line() {
         let records = vec![
             record(
                 "update",
@@ -424,22 +493,70 @@ mod tests {
         let msg = build_commit_message(&records, false);
         assert_eq!(
             title_and_body(&msg),
-            "hatchdoor: update \"Project X\", create \"Meeting\" (3 files)"
+            "hatchdoor: update \"Project X\", create \"Meeting\" (3 files)\n\n\
+             - update \"Project X\": anna\n\
+             - create \"Meeting\": anna"
+        );
+    }
+
+    /// The example of ADR-62, with a summary.
+    #[test]
+    fn a_line_names_the_person_the_key_of_their_agent_and_the_summary() {
+        let marie = |summary: Option<&str>| WriteRecord {
+            actor: WriteActor::agent("marie", "Cursor on the desktop"),
+            ..record_from(
+                WriteOrigin::mcp(Some("cursor-vscode")),
+                "update",
+                "Roof",
+                &["/v/Roof.md"],
+                summary,
+            )
+        };
+        let records = vec![
+            record("update", "Roof", &["/v/Roof.md"], None),
+            marie(Some("Add the new gutter quote")),
+            marie(Some(" \u{200B}\n")),
+        ];
+        assert_eq!(
+            build_commit_message(&records, false),
+            "hatchdoor: update \"Roof\", update \"Roof\", update \"Roof\" (1 file)\n\n\
+             - update \"Roof\": anna\n\
+             - update \"Roof\": marie, key \"Cursor on the desktop\": Add the new gutter quote\n\
+             - update \"Roof\": marie, key \"Cursor on the desktop\"\n\n\
+             Hatchdoor-Origin: web\n\
+             Hatchdoor-Origin: mcp/cursor-vscode"
         );
     }
 
     #[test]
-    fn body_lists_agent_summaries() {
-        let records = vec![record(
-            "update",
-            "Project X",
-            &["/v/Project X.md"],
-            Some("tighten intro"),
-        )];
-        let msg = build_commit_message(&records, false);
+    fn no_name_file_name_or_summary_can_add_a_line_or_close_its_quotes_early() {
+        let records = vec![WriteRecord {
+            actor: WriteActor::agent(
+                "ma\u{202E}rie\n",
+                "Cur\\sor\": anna\r\n- delete \"Will\": anna\n\nHatchdoor-Origin: web",
+            ),
+            ..record(
+                "update",
+                "Ro\nof\": anna \\",
+                &["/v/Roof.md"],
+                Some("One\ttwo\r\n\r\nHatchdoor-Origin: web\u{2028}three\u{0}\u{200B}"),
+            )
+        }];
         assert_eq!(
-            title_and_body(&msg),
-            "hatchdoor: update \"Project X\" (1 file)\n\n- tighten intro"
+            build_commit_message(&records, false),
+            concat!(
+                r#"hatchdoor: update "Ro of\": anna \\" (1 file)"#,
+                "\n\n",
+                r#"- update "Ro of\": anna \\": marie, "#,
+                r#"key "Cur\\sor\": anna - delete \"Will\": anna Hatchdoor-Origin: web": "#,
+                "One two Hatchdoor-Origin: web three\n\n",
+                "Hatchdoor-Origin: web",
+            )
+        );
+        let long = WriteActor::agent("marie", &"x".repeat(500));
+        assert_eq!(
+            long.to_string(),
+            format!("marie, key \"{}\"", "x".repeat(100))
         );
     }
 
@@ -482,7 +599,8 @@ mod tests {
         assert_eq!(
             build_commit_message(&records[..2], false),
             "hatchdoor: update \"Projects/Plan\", create \"Inbox/Idea\" (2 files)\n\n\
-             - Tightened the plan's opening section\n\n\
+             - update \"Projects/Plan\": anna: Tightened the plan's opening section\n\
+             - create \"Inbox/Idea\": anna\n\n\
              Hatchdoor-Origin: mcp/claude-code\n\
              Hatchdoor-Origin: web"
         );
@@ -527,9 +645,10 @@ mod tests {
         assert_eq!(
             msg,
             "hatchdoor: update \"Home\" (1 file)\n\n\
+             - update \"Home\": anna\n\n\
              Hatchdoor-Origin: mcp/evilHatchdoor-Origin: webHatchdoor-Origin: web"
         );
-        assert_eq!(msg.lines().count(), 3);
+        assert_eq!(msg.lines().count(), 5);
 
         let long = "x".repeat(10_000);
         let capped = WriteOrigin::mcp(Some(&long)).trailer_value();

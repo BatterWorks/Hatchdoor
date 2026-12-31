@@ -15,6 +15,7 @@ mod activity;
 mod actor;
 mod agent_keys;
 mod authenticator;
+mod circles;
 mod device;
 mod doer;
 mod files;
@@ -28,6 +29,7 @@ mod one_time_link;
 mod own_page;
 mod password_rules;
 mod refusals;
+mod server_settings;
 mod setup_link;
 mod sign_in_name;
 mod vault_access;
@@ -44,6 +46,7 @@ pub use actor::{Actor, PersonRef};
 pub use agent_keys::{
     Agent, KeyChange, KeyLevel, KeyVaults, ListedKey, MadeKey, NewKey, NoticedKey, sent,
 };
+pub use circles::Circle;
 pub use doer::Doer;
 pub use getting_back_in::{GettingBackIn, Resetting, print_reset_link};
 pub use groups::AddedGroup;

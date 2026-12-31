@@ -37,6 +37,12 @@ impl Browser {
         self.send(method, uri, sent).await
     }
 
+    /// The codes in its cookies, as a door reads them.
+    pub(super) fn codes(&self) -> Vec<&str> {
+        let values = self.cookies.iter().map(|(_, value)| value.as_str());
+        values.collect()
+    }
+
     /// Upload a small file, as the form of the web app does.
     pub(super) async fn attach(&mut self, uri: &str, name: &str) -> Response {
         let form = format!(
@@ -973,12 +979,7 @@ async fn a_sign_in_that_ended_changes_nothing() {
     let (instance, mut laptop) = begun(&data, &clock).await;
     laptop.prove(&instance).await;
     let people = instance.people();
-    let codes: Vec<&str> = laptop
-        .cookies
-        .iter()
-        .map(|(_, value)| value.as_str())
-        .collect();
-    let actor = people.actor(&codes, true).expect("signed in");
+    let actor = people.actor(&laptop.codes(), true).expect("signed in");
     let out = laptop.ask("POST", "/api/v1/sign-out", None).await;
     assert_eq!(out.status(), StatusCode::NO_CONTENT);
     let ended = crate::people::Refused::SignInEnded;

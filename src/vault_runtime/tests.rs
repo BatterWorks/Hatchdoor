@@ -612,6 +612,7 @@ fn editing_a_non_identity_field_carries_the_vaults_pending_write_records_across(
             affected_paths: vec![std::path::PathBuf::from("/v/Home.md")],
             summary: Some("written before the edit".to_string()),
             origin: crate::git::WriteOrigin::web(),
+            actor: crate::git::WriteActor::person("anna"),
         });
 
     let edited = registry

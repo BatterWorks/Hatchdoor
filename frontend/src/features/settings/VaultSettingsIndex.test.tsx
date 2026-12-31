@@ -447,6 +447,8 @@ describe("pure helpers", () => {
 });
 
 describe("VaultSettingsDetail — the Git behaviour control", () => {
+  const NO_RECORD = /keeps no record of who changed what/;
+
   it("shows no Git behaviour control for a Local Vault, and offers all four options once one exists", async () => {
     mockDetail(baseVault({ type: "local", path: "/notes" }));
     render(
@@ -471,6 +473,42 @@ describe("VaultSettingsDetail — the Git behaviour control", () => {
     expect(
       within(group).getByRole("button", { name: "Two-way" }),
     ).toBeVisible();
+  });
+
+  it("says that a Vault without Git keeps no record of who changed what, until Local history is chosen", async () => {
+    mockDetail(baseVault({ type: "local", path: "/notes" }));
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+
+    expect(await screen.findByText(NO_RECORD)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Local history" }));
+    expect(screen.queryByText(NO_RECORD)).not.toBeInTheDocument();
+  });
+
+  it("says nothing of the kind on a Vault with Git", async () => {
+    mockDetail(
+      baseVault({
+        type: "existing_git",
+        repository_path: "/notes",
+        mode: "local_history",
+        poll_interval_secs: 3600,
+      }),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={SERVER_IDENTITY}
+        onDisconnect={() => {}}
+      />,
+    );
+
+    await screen.findByRole("group", { name: "Git behaviour" });
+    expect(screen.queryByText(NO_RECORD)).not.toBeInTheDocument();
   });
 
   it("offers only Pull-only and Two-way for a managed Git checkout", async () => {
