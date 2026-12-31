@@ -80,6 +80,8 @@ export type ConnectedService = {
   address: string;
   client_id: string;
   strong_words: string[];
+  /** People skip Hatchdoor's sign-in page and go straight there. */
+  direct: boolean;
   /** By the environment, which wins over this page. */
   set_on_server: boolean;
   /** How many people connected their account. */
@@ -287,6 +289,17 @@ export async function connectService(given: {
   const answer = await send(url, given, "POST", 30_000);
   const [report] = await Promise.all([loadSecurity(), loadOwnPage()]);
   return answer instanceof Response ? { report } : { refused: answer };
+}
+
+/** Send people straight to the service, or show them the sign-in page first. */
+export async function goStraight(
+  direct: boolean,
+  proof?: string,
+): Promise<Refusal | null> {
+  const url = "/api/v1/security/sign-in-service/direct";
+  const answer = await send(url, { direct, proof });
+  await Promise.all([loadSecurity(), loadOwnPage()]);
+  return answer instanceof Response ? null : answer;
 }
 
 /** End every sign-in on this server but this one. */

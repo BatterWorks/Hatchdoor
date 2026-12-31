@@ -17,10 +17,24 @@ import {
   NameField,
   SubmitButton,
 } from "./AccessBox";
+import { ChooseWayIn } from "./ChooseWayIn";
 import { FirstWayIn } from "./FirstWayIn";
+import {
+  forgetTrip,
+  leaveToSetUp,
+  noted,
+  noteTripFailure,
+  tripFailure,
+  type TripFailure,
+} from "./serviceTrip";
 import { DamagedPage } from "./SignInPage";
-import { checkSetupCode, finishSetup, type SetupLink } from "./signInApi";
-import { useFirstWayIn } from "./useFirstWayIn";
+import {
+  checkSetupCode,
+  finishSetup,
+  readSession,
+  type SetupLink,
+} from "./signInApi";
+import { END_OF_SETUP, useFirstWayIn } from "./useFirstWayIn";
 
 /**
  * `/setup#<code>`, which a setup link opens. The code sits behind the `#`,
@@ -36,13 +50,20 @@ export function SetupRoute({
 }) {
   const code = useLocation().hash.slice(1);
   const [link, setLink] = useState<SetupLink | null>(null);
+  const [service, setService] = useState<string | null>(null);
+  // The outside service can have sent the reader back without letting them in.
+  const [failure] = useState(tripFailure);
+  useEffect(() => () => noteTripFailure(null), []);
   const check = useCallback(() => {
     let gone = false;
-    void checkSetupCode(code).then((answer) => {
+    void (async () => {
+      const answer = await checkSetupCode(code);
+      const session = answer === "live" ? await readSession() : null;
       if (!gone) {
+        setService(session?.sign_in_service ?? null);
         setLink(answer);
       }
-    });
+    })();
     return () => {
       gone = true;
     };
@@ -58,6 +79,8 @@ export function SetupRoute({
       return (
         <SetupPage
           code={code}
+          service={service}
+          failure={failure}
           onSignedIn={onSignedIn}
           onDeadLink={() => setLink("dead")}
         />
@@ -85,15 +108,27 @@ export function SetupRoute({
 
 function SetupPage({
   code,
+  service,
+  failure,
   onSignedIn,
   onDeadLink,
 }: {
   code: string;
+  /** The outside sign-in service of this server, by name. */
+  service: string | null;
+  failure: TripFailure | null;
   onSignedIn: () => void;
   onDeadLink: () => void;
 }) {
-  const [name, setName] = useState("");
-  const [named, setNamed] = useState(false);
+  // Back from the service, they had chosen a name.
+  const [name, setName] = useState(() => {
+    const trip = noted();
+    return service && trip.to === `/setup#${code}` ? (trip.name ?? "") : "";
+  });
+  const [step, setStep] = useState<"name" | "choice" | "password">(
+    name === "" ? "name" : "choice",
+  );
+  const steps = service ? 4 : 3;
   const [error, setError] = useState<string | null>(null);
   const nameField = useRef<HTMLInputElement>(null);
   const chosenName = name.trim();
@@ -102,11 +137,17 @@ function SetupPage({
     deadLinkCode: "setup_link_dead",
     onSignedIn,
     onDeadLink,
-    onNameRefused: (message) => {
-      setError(message);
-      setNamed(false);
-    },
+    onNameRefused: (message) => refuseName(message),
   });
+  const goToName = () => {
+    // A reload asks for the name again: it can be another one by then.
+    forgetTrip();
+    setStep("name");
+  };
+  const refuseName = (message: string) => {
+    setError(message);
+    goToName();
+  };
 
   const takeName = (event: FormEvent) => {
     event.preventDefault();
@@ -120,26 +161,56 @@ function SetupPage({
     if (wrong) {
       nameField.current?.focus();
     } else {
-      setNamed(true);
+      setStep(service ? "choice" : "password");
     }
   };
 
-  if (named) {
+  if (step === "choice" && service) {
+    return (
+      <ChooseWayIn
+        step={`Step 2 of ${steps}`}
+        service={service}
+        failure={failure}
+        leave={(another) => leaveToSetUp(code, chosenName, another)}
+        onRefused={(refused) => {
+          if (refused.code === "setup_link_dead") {
+            onDeadLink();
+          } else if (refused.field === "sign_in_name") {
+            refuseName(refused.message);
+          } else {
+            return false;
+          }
+          return true;
+        }}
+        onPassword={() => setStep("password")}
+        onBack={goToName}
+      />
+    );
+  }
+  if (step === "password") {
     return (
       <FirstWayIn
         joining={joining}
         name={chosenName}
-        steps={["Step 2 of 3", "Step 3 of 3"]}
-        end="Finish setup"
+        steps={[`Step ${steps - 1} of ${steps}`, `Step ${steps} of ${steps}`]}
+        end={END_OF_SETUP}
         onBack={() => {
           joining.backToPassword();
-          setNamed(false);
+          if (service) {
+            setStep("choice");
+          } else {
+            goToName();
+          }
         }}
       />
     );
   }
   return (
-    <AccessPage key="name" step="Step 1 of 3" title="Set up this Hatchdoor">
+    <AccessPage
+      key="name"
+      step={`Step 1 of ${steps}`}
+      title="Set up this Hatchdoor"
+    >
       <p className="access-text">
         You opened the setup link, so you become the first admin. An admin adds
         the other people and changes the settings.

@@ -130,6 +130,8 @@ fn is_done_to_oneself(action: Action) -> bool {
         | Action::AuthenticatorReplaced
         | Action::CodeGivenUp
         | Action::PasswordChanged
+        | Action::PasswordAdded
+        | Action::PasswordRemoved
         | Action::SignInsEnded
         | Action::InviteUsed
         | Action::ResetLinkUsed

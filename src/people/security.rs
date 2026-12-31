@@ -101,7 +101,7 @@ pub struct SecurityReport {
     pub wrong_tries: WrongTries,
     /// From this many tries since yesterday on, it is no person who forgot theirs.
     pub guessing_from: u64,
-    /// Who has no code. An admin among them needs one at the next sign-in,
+    /// Who has a password and no code. An admin among them needs one at the next sign-in,
     /// whatever the rule, and is not listed.
     pub without_a_code: Vec<String>,
     /// Agent keys that have not ended.
@@ -124,7 +124,8 @@ impl PeopleAccess {
         let joined = |person: &&Person| person.is_here() && person.has_joined();
         let mut without_a_code: Vec<String> = Vec::new();
         for person in records.people.iter().filter(joined) {
-            if person.authenticator.is_none() && !person.admin {
+            let has_a_password = person.password_fingerprint().is_some();
+            if has_a_password && person.authenticator.is_none() && !person.admin {
                 without_a_code.push(person.sign_in_name.clone());
             }
         }

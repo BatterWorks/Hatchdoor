@@ -15,6 +15,7 @@ import { NameDialog } from "./NameDialog";
 import {
   cancelResetLink,
   hasCode,
+  hasPassword,
   inviteAgain,
   makeResetLink,
   removeCode,
@@ -157,7 +158,9 @@ export function PersonPage({
               </button>
             }
           >
-            If they forgot it, a reset link lets them choose a new one.
+            {hasPassword(person)
+              ? "If they forgot it, a reset link lets them choose a new one."
+              : `None. A reset link gives them one, for when they can't sign in at ${person.tie?.service ?? "the sign-in service"}.`}
           </SettingsLine>
           <SettingsLine
             title="Authenticator code"
@@ -175,10 +178,16 @@ export function PersonPage({
             }
           >
             {hasCode(person)
-              ? "If they lost their phone, remove it and they set up a new one."
-              : person.code_optional
-                ? "None. A password of at least 15 characters does for them, and they can set one up on their own page."
-                : "None. They set one up the next time they sign in."}
+              ? hasPassword(person)
+                ? "If they lost their phone, remove it and they set up a new one."
+                : "If they lost their phone, remove it."
+              : !hasPassword(person)
+                ? person.code_optional
+                  ? "None, and they may do without one."
+                  : `None. They are asked to set one up when ${person.tie?.service ?? "the sign-in service"} doesn't say that they used a passkey, or a password and a code.`
+                : person.code_optional
+                  ? "None. A password of at least 15 characters does for them, and they can set one up on their own page."
+                  : `None. They set one up the next time they sign in${person.tie && !person.tie.waiting ? " with their password" : ""}.`}
           </SettingsLine>
           <p className="settings-group-label">Where they are signed in</p>
           <SettingsLine
@@ -383,7 +392,9 @@ function MakeResetLink({
       onCancel={onCancel}
     >
       <p>
-        For a forgotten password.{" "}
+        {hasPassword(person)
+          ? "For a forgotten password."
+          : "For someone who can't get in with their account at the sign-in service. The link gives them a password, and that account stays connected."}{" "}
         {hasCode(person)
           ? "The link asks for their authenticator code before they choose a new one. If they lost their phone too, also remove the code."
           : "They have no authenticator code, so whoever opens the link gets in. Send it only to them."}
@@ -410,7 +421,7 @@ function RemoveCode({
       page={page}
       run={(proof) => removeCode(person, proof)}
       done={
-        optional
+        optional || !hasPassword(person)
           ? `${name} is signed out everywhere and has no code any more.`
           : `${name} is signed out everywhere and sets up a new code at the next sign-in.`
       }
@@ -419,15 +430,19 @@ function RemoveCode({
     >
       <p>
         For a lost phone. They are signed out everywhere now
-        {optional
-          ? ". On this server they may do without a code, with a password of at least 15 characters. With a shorter one they set up a new code the next time they sign in."
-          : ", and set up a new code the next time they sign in."}
+        {!hasPassword(person)
+          ? `. They get back in at ${person.tie?.service ?? "the sign-in service"}, and set up a new code only when it doesn't say that they used a passkey, or a password and a code.`
+          : optional
+            ? ". On this server they may do without a code, with a password of at least 15 characters. With a shorter one they set up a new code the next time they sign in."
+            : ", and set up a new code the next time they sign in."}
       </p>
-      <p>
-        {optional
-          ? "From then on their password alone lets someone in."
-          : "Until then their password alone lets someone in. Do this when they are ready to sign in."}
-      </p>
+      {hasPassword(person) ? (
+        <p>
+          {optional
+            ? "From then on their password alone lets someone in."
+            : "Until then their password alone lets someone in. Do this when they are ready to sign in."}
+        </p>
+      ) : null}
     </ProvedDialog>
   );
 }
@@ -555,6 +570,9 @@ function ChangeAdmin({
     .map((key) => key.name);
   const [otherAdmins] = useState(othersNow);
   const [hasNoCode] = useState(!hasCode(person));
+  const [service] = useState(
+    person.tie && !person.tie.waiting ? person.tie.service : null,
+  );
   const words = !admin
     ? {
         title: `Make ${name} an admin?`,
@@ -562,7 +580,9 @@ function ChangeAdmin({
         done: `${name} is an admin now.`,
         what: `${name} will be able to open every Vault, add and remove people, and change every setting of this server. An admin can also take the role away from you.${
           hasNoCode
-            ? ` An admin needs a code from their phone, and ${name} has none. They are signed out, and set one up when they sign in again.`
+            ? service
+              ? ` An admin needs more than a password. ${name} has no code from their phone here, so they are signed out wherever they came in without a passkey or a code at ${service}.`
+              : ` An admin needs a code from their phone, and ${name} has none. They are signed out, and set one up when they sign in again.`
             : ""
         }`,
       }

@@ -73,8 +73,9 @@ Off by default. An admin connects a service such as Pocket ID, Authelia, Keycloa
 | `HATCHDOOR_SIGN_IN_SERVICE_CLIENT_SECRET` | unset | The client secret that goes with it. Never shown in **Settings**, logged or written to the state folder. |
 | `HATCHDOOR_SIGN_IN_SERVICE_NAME` | the host name in the address | The name on the button, as in "Sign in with Pocket ID". |
 | `HATCHDOOR_SIGN_IN_SERVICE_STRONG_WORDS` | empty | Words, separated by commas, that say somebody signed in with a passkey or a second step. They are added to `phr`, `phrh` and `mfa`. See [[How to connect a sign-in service#When Hatchdoor still asks for a code]]. |
+| `HATCHDOOR_SIGN_IN_SERVICE_DIRECT` | `false` | `true` skips Hatchdoor's own sign-in page and goes straight to the service. The password box is then at `/sign-in`. See [[How to connect a sign-in service#Go straight to the service]]. |
 
-The first three go together: Hatchdoor does not start with only one or two of them, nor with a name or words and no service. The log names the variable that is wrong. No agent can change any of these.
+The first three go together: Hatchdoor does not start with only one or two of them, nor with a name, words or `HATCHDOOR_SIGN_IN_SERVICE_DIRECT` and no service, nor with anything but `true` or `false` for that last one. The log names the variable that is wrong. No agent can change any of these.
 
 A start with other values than the start before writes a line in the [[The security model#What is on disk|activity record]] and marks the Settings button for every admin. Remove the lines to disconnect the service. That, and another address, signs out everyone who came in through it, because another address is another service. The accounts people connected then wait until the old address is back.
 

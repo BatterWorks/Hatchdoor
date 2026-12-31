@@ -105,13 +105,21 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 
 **"Pocket ID didn't sign you in."** You turned back there, or the service does not let you use this app. Hatchdoor's log has the reason the service gave. In Pocket ID, look at which groups may use the app.
 
-**"Hatchdoor can't reach Pocket ID right now."** The server itself has to reach the service, and not only your browser. Check that the service runs. Inside Docker its name can lead somewhere else than on your computer. Until it is back, use your password.
+**"Hatchdoor can't reach Pocket ID right now."** The server itself has to reach the service, and not only your browser. Check that the service runs. Inside Docker its name can lead somewhere else than on your computer. Until it is back, use your password. If you have none, see [[How to get back in when you are locked out#You only sign in through a service, and it is down]].
 
 **"Pocket ID gave an answer Hatchdoor can't use."** The log says what was wrong with it. The usual causes are a client secret that was changed at the service, and a clock on one of the two servers that is more than a minute off. If the service has a certificate from an authority of your own, see [[Settings and environment variables reference#HTTPS certificates]].
 
 **"That took too long, or it began in another window."** You have ten minutes to sign in at the service, in the browser and at the address where you started. Try again. If you start at one address of Hatchdoor and the service sends you back to another, it never works: add the return address of the first one at the service.
 
 **"That Pocket ID account already belongs to someone here."** You are signed in at the service with somebody else's account. Select **Go to Pocket ID** again: this time it lets you pick another account, so pick your own.
+
+**Hatchdoor goes to Pocket ID before you can type a password.** An admin turned on **Go straight to Pocket ID**. The password box is at `/sign-in` behind the address of your Hatchdoor.
+
+**"That isn't the Pocket ID account you sign in with here, so it doesn't show that it's you."** Hatchdoor wanted to see that it is you before a change, and you signed in at the service as somebody else. Sign out there and try again with the account that is connected to you.
+
+**"Pocket ID didn't say that you signed in just now, so it doesn't show that it's you."** Before some changes, Hatchdoor asks the service to have you sign in once more, and this service let you through without it, or did not say when you signed in. Try again. If it keeps happening, ask an admin for a [[How to get back in when you are locked out#You forgot your password|reset link]]: with a password you can make the change.
+
+**"Pocket ID didn't say that you used a passkey, or a password and a code, so it doesn't show that it's you."** You have to give a second step on this Hatchdoor, so the sign-in that proves it is you needs one too. Sign in at the service with a passkey, or with a password and a code.
 
 **You are asked for a code from your phone all the same.** The service did not say that you used a passkey or a second step. [[How to connect a sign-in service#When Hatchdoor still asks for a code]] says what it has to say, and how to have Keycloak say it.
 

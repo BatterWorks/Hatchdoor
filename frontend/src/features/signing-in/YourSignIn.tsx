@@ -20,21 +20,25 @@ import { joinNames } from "./joinNames";
 import { EndOtherSignIns, EndSignIn, OwnDevices } from "./OwnDevices";
 import {
   loadOwnPage,
+  mayStopCodes,
   proofStands,
   say,
   useOwnPage,
+  workingTie,
   type OwnPage,
   type OwnSignIn,
 } from "./ownPage";
 import { ConnectAccount, RemoveAccount } from "./OwnService";
 import {
+  AddPassword,
   ChangePassword,
   NewPhone,
   OwnWaysIn,
+  RemovePassword,
   StopUsingCode,
 } from "./OwnWaysIn";
 import { ProofDialog } from "./Proof";
-import { PARTS, YOUR_PAGE, type Part } from "./ownParts";
+import { NEW_PHONE, PARTS, YOUR_PAGE, type Part } from "./ownParts";
 import { noteTripFailure, tripFailure } from "./serviceTrip";
 import { signOut } from "./signInApi";
 
@@ -54,22 +58,21 @@ export function YourSignIn({
   const asksFor = PARTS.find((part) => part === asked) ?? null;
   // A key that is gone leaves the list it was in.
   const key = page?.agent_keys.find(({ id }) => id === searchParams.get("key"));
-  const mayStopCodes = page?.authenticator && !page.code_needed;
   const open =
     asksFor === "key" && !key
       ? "keys"
-      : asksFor === "no-code" && !mayStopCodes
+      : asksFor === "no-code" && !(page && mayStopCodes(page))
         ? "sign-in"
         : asksFor;
   /** The question that is open, and on which device. */
   const [asking, setAsking] = useState<
-    OwnSignIn | "others" | "new-phone" | "tie" | "untie" | null
-  >(() => (tripFailure()?.ties ? "tie" : null));
+    OwnSignIn | "others" | "new-phone" | "tie" | "untie" | "no-password" | null
+  >(() => (tripFailure()?.purpose === "tie" ? "tie" : null));
   // Why the trip to the outside sign-in service that just ended connected
   // nothing.
   const [failure, setFailure] = useState(() => {
     const last = tripFailure();
-    return last?.ties ? last : null;
+    return last?.purpose === "tie" ? last : null;
   });
   useEffect(() => () => noteTripFailure(null), []);
   // The browser's Back leaves a question behind with the part it was on.
@@ -144,6 +147,10 @@ export function YourSignIn({
           <OwnWaysIn
             page={page}
             onChangePassword={() => goTo("password")}
+            onRemovePassword={() => {
+              say(null);
+              setAsking("no-password");
+            }}
             onNoCode={() => goTo("no-code")}
             onTie={() => {
               say(null);
@@ -166,6 +173,7 @@ export function YourSignIn({
           {asking === "new-phone" ? (
             <ProofDialog
               page={page}
+              to={NEW_PHONE}
               onProved={() => goTo("new-phone")}
               onCancel={() => setAsking(null)}
             />
@@ -175,6 +183,13 @@ export function YourSignIn({
               service={page.sign_in_service}
               failure={failure}
               onClose={() => setAsking(null)}
+            />
+          ) : asking === "no-password" ? (
+            <RemovePassword
+              page={page}
+              service={workingTie(page) ?? "the sign-in service"}
+              onCancel={() => setAsking(null)}
+              onDone={() => setAsking(null)}
             />
           ) : asking === "untie" && page.tie ? (
             <RemoveAccount
@@ -234,19 +249,7 @@ export function YourSignIn({
         </SettingsPart>
       );
     case "password":
-      return (
-        <SettingsPart
-          key={open}
-          title="Change your password"
-          back={{ label: "Back", onClick: () => goTo(back) }}
-        >
-          <ChangePassword
-            page={page}
-            onCancel={() => goTo(back)}
-            onDone={() => goTo(back)}
-          />
-        </SettingsPart>
-      );
+      return <PasswordPart key={open} page={page} onLeave={() => goTo(back)} />;
     case "new-phone":
       return (
         <SettingsPart
@@ -375,6 +378,46 @@ export function YourSignIn({
         </SettingsPart>
       );
   }
+}
+
+/** The form for a new password, or for the first one. */
+function PasswordPart({
+  page,
+  onLeave,
+}: {
+  page: OwnPage;
+  onLeave: () => void;
+}) {
+  // It is on the page from the moment it counts, before this form is gone.
+  const [isFirst] = useState(page.password === null);
+  // The way out for someone who forgot it, asked on this page: the steps of
+  // "That wasn't me" wait until the reader leaves it.
+  const [isRemoving, setIsRemoving] = useState(false);
+  return (
+    <SettingsPart
+      title={isFirst ? "Choose a password" : "Change your password"}
+      back={{ label: "Back", onClick: onLeave }}
+    >
+      {isFirst ? (
+        <AddPassword page={page} onCancel={onLeave} onDone={onLeave} />
+      ) : (
+        <ChangePassword
+          page={page}
+          onForgotten={() => setIsRemoving(true)}
+          onCancel={onLeave}
+          onDone={onLeave}
+        />
+      )}
+      {isRemoving ? (
+        <RemovePassword
+          page={page}
+          service={workingTie(page) ?? "the sign-in service"}
+          onCancel={() => setIsRemoving(false)}
+          onDone={onLeave}
+        />
+      ) : null}
+    </SettingsPart>
+  );
 }
 
 /** "A password, a code from your phone and Pocket ID: nora". */

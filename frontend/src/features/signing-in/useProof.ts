@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { isWholeCode, NOT_A_CODE } from "./digits";
-import { proofStands, type OwnPage } from "./ownPage";
+import { proofStands, workingTie, type OwnPage } from "./ownPage";
 import type { Refusal } from "./signInApi";
 import { useSlowed, type Slowed } from "./useSlowed";
 
@@ -11,8 +11,13 @@ export type Proof = {
   /** Whether the form shows the field. */
   needed: boolean;
   /** What it is: the code from their phone, or the password of someone who has
-   * none. */
-  by: "code" | "password";
+   * none, or for someone with neither a fresh sign-in at the outside service. */
+  by: "code" | "password" | "service";
+  /** The service where a fresh sign-in is proof too. */
+  service: string | null;
+  /** Whether the question to go there is open. */
+  isLeaving: boolean;
+  setIsLeaving: (isLeaving: boolean) => void;
   typed: string;
   setTyped: (typed: string) => void;
   error: string | null;
@@ -31,17 +36,26 @@ export type Proof = {
  * change asks for one at all, as far as the page knows. The server can still
  * ask. */
 export function useProof(page: OwnPage | null, isAsked = true): Proof {
-  const by = page?.authenticator === null ? "password" : "code";
+  const by =
+    !page || page.authenticator
+      ? "code"
+      : page.password
+        ? "password"
+        : "service";
+  const service = page && by !== "code" ? workingTie(page) : null;
+  const [isLeaving, setIsLeaving] = useState(false);
   const [typed, setTyped] = useState("");
   const [error, setError] = useState<string | null>(null);
-  // Whether one that was read as standing no longer does.
-  const [ranOut, setRanOut] = useState(
-    () => isAsked && (!page || !proofStands(page)),
-  );
+  // Whether one that was read as standing no longer does. `null` until the page
+  // is read.
+  const [ranOut, setRanOut] = useState<boolean | null>(null);
+  if (ranOut === null && page) {
+    setRanOut(isAsked && !proofStands(page));
+  }
   const [askedAgain, setAskedAgain] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const slowed = useSlowed();
-  const needed = ranOut || (isAsked && !page?.proved_until);
+  const needed = ranOut === true || (isAsked && !page?.proved_until);
   // It was not in the form until the server asked for it.
   useEffect(() => {
     if (askedAgain) {
@@ -51,6 +65,9 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
   return {
     needed,
     by,
+    service,
+    isLeaving,
+    setIsLeaving,
     typed,
     setTyped: (next) => {
       setTyped(next);
@@ -63,6 +80,10 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
       if (slowed.wait > 0) {
         return false;
       }
+      if (needed && by === "service") {
+        setIsLeaving(true);
+        return false;
+      }
       const isWhole = by === "password" ? typed !== "" : isWholeCode(typed);
       if (needed && !isWhole) {
         setError(by === "password" ? "Type your password." : NOT_A_CODE);
@@ -71,7 +92,7 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
       }
       return true;
     },
-    given: () => (needed ? typed : undefined),
+    given: () => (needed && by !== "service" ? typed : undefined),
     refused: (refusal) => {
       const { code, message } = refusal;
       if (slowed.by(refusal)) {
@@ -81,6 +102,7 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
       if (code === "proof_needed" || code === "wrong_proof") {
         setRanOut(true);
         setAskedAgain(true);
+        setIsLeaving(by === "service");
         setError(message);
         setTyped("");
         field.current?.focus();

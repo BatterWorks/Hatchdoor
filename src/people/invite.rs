@@ -53,6 +53,9 @@ pub struct Invited {
     /// An admin excused them from a code. They may choose a longer password
     /// instead.
     pub code_optional: bool,
+    /// The outside service they can choose in place of a password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_service: Option<String>,
 }
 
 /// What someone sends to join.
@@ -89,6 +92,7 @@ impl PeopleAccess {
         Ok(Invited {
             sign_in_name: person.sign_in_name.clone(),
             code_optional: records.may_do_without_code(person),
+            sign_in_service: records.service.as_ref().map(|service| service.name.clone()),
             invited_by: records
                 .people
                 .iter()
@@ -119,14 +123,8 @@ impl PeopleAccess {
         given: Joining,
         caller: &Caller,
     ) -> Result<NewSignIn, Refused> {
-        let now = self.inner.clock.now();
-        let (person, with_a_code) = {
-            let on_file = self.on_file();
-            let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
-            let person = records.invited_with(code, now)?.clone();
-            let goes_without = records.may_do_without_code(&person) && !given.wants_a_code();
-            (person, !goes_without)
-        };
+        let (person, may_do_without) = self.invited_person(code)?;
+        let with_a_code = !may_do_without || given.wants_a_code();
         if given
             .sign_in_name
             .is_some_and(|name| name != person.sign_in_name)
@@ -140,24 +138,49 @@ impl PeopleAccess {
             authenticator_key: given.authenticator_key,
             keep: given.keep,
         };
-        let (way_in, authenticator) = self.first_way_in(&chosen, with_a_code)?;
-        self.sign_in_person(&person, chosen.keep, None, caller, |records, act| {
+        let way_in = self.first_way_in(&chosen, with_a_code)?;
+        self.let_in(code, &person, way_in, caller)
+    }
+
+    /// Whom the link with this `code` is for, and whether they may do without a
+    /// code.
+    pub(super) fn invited_person(&self, code: &str) -> Result<(Person, bool), Refused> {
+        let on_file = self.on_file();
+        let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+        let person = records.invited_with(code, self.inner.clock.now())?;
+        Ok((person.clone(), records.may_do_without_code(person)))
+    }
+
+    /// Give `person`, whom the link with this `code` is for, `way_in` and sign
+    /// them in.
+    pub(super) fn let_in(
+        &self,
+        code: &str,
+        person: &Person,
+        way_in: FirstWayIn,
+        caller: &Caller,
+    ) -> Result<NewSignIn, Refused> {
+        let (keep, through) = (way_in.keep, way_in.through.clone());
+        let vouched_for = through.as_ref().is_some_and(|through| through.strong);
+        self.sign_in_person(person, keep, through, caller, |records, act| {
             // Asked again now that nobody else can change the answer: the
             // link can have been used, replaced or taken away meanwhile.
-            let here = records.invited_with(code, now)?;
-            if authenticator.is_none() && !records.may_do_without_code(here) {
+            let here = records.invited_with(code, act.now)?;
+            let has_a_second_step = vouched_for || way_in.authenticator.is_some();
+            if !has_a_second_step && !records.may_do_without_code(here) {
                 let offered = NewAuthenticator::for_person(&here.sign_in_name)?;
                 return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
             }
+            way_in.check(records)?;
+            let along = way_in.entry(act, Action::InviteUsed);
             let id = here.id.clone();
             let here = records.person_mut(&id).ok_or(Refused::DeadInvite)?;
             if here.sign_in_name != person.sign_in_name {
                 return Err(Refused::Renamed(here.sign_in_name.clone()));
             }
             here.invite = None;
-            here.ways_in = vec![way_in];
-            here.use_authenticator(authenticator);
-            Ok(act.only(Action::InviteUsed))
+            way_in.give_to(here);
+            Ok(along)
         })
     }
 }

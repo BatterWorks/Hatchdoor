@@ -81,6 +81,10 @@ pub enum Action {
     /// chose a longer password with it.
     CodeGivenUp,
     PasswordChanged,
+    /// Someone who signs in through the outside service chose a password beside
+    /// it, or removed theirs.
+    PasswordAdded,
+    PasswordRemoved,
     /// Someone ended sign-ins of their own on other devices.
     SignInsEnded,
     /// An admin added someone and made their invite link.
@@ -299,6 +303,8 @@ pub fn log(entry: &Entry) {
         Action::AuthenticatorReplaced => "moved to another authenticator app",
         Action::CodeGivenUp => "stopped using an authenticator app",
         Action::PasswordChanged => "changed the password",
+        Action::PasswordAdded => "chose a first password",
+        Action::PasswordRemoved => "removed the password",
         Action::SignInsEnded => "signed out other devices",
         Action::PersonAdded => "added a person",
         Action::InviteMadeAgain => "made a new invite link",

@@ -69,6 +69,41 @@ impl Refused {
                 "Send your password as proof.".to_string(),
                 Some("proof"),
             ),
+            Refused::ServiceProofNeeded(name) => (
+                "proof_needed",
+                format!("Sign in at {name} once more, so that Hatchdoor knows it's you."),
+                Some("proof"),
+            ),
+            Refused::NoProofPossible => (
+                "no_proof_possible",
+                "The service you sign in with is no longer connected here, so Hatchdoor can't check that it's you. Ask an admin for a reset link, or run the command on the server that prints one.".to_string(),
+                None,
+            ),
+            Refused::AnotherAccount(name) => (
+                "another_account",
+                format!("That isn't the {name} account you sign in with here, so it doesn't show that it's you."),
+                None,
+            ),
+            Refused::NotFresh(name) => (
+                "sign_in_not_fresh",
+                format!("{name} didn't say that you signed in just now, so it doesn't show that it's you. Try again."),
+                None,
+            ),
+            Refused::WeakProof(name) => (
+                "proof_too_weak",
+                format!("{name} didn't say that you used a passkey, or a password and a code, so it doesn't show that it's you. Sign in there with one of those."),
+                None,
+            ),
+            Refused::NoPassword => (
+                "no_password",
+                "You have no password.".to_string(),
+                None,
+            ),
+            Refused::HasAPassword => (
+                "has_a_password",
+                "You have a password already. Change that one.".to_string(),
+                None,
+            ),
             Refused::WrongPasswordProof => (
                 "wrong_proof",
                 "That isn't your password.".to_string(),
@@ -268,6 +303,11 @@ impl Refused {
             Refused::AccountTaken(name) => (
                 "account_taken",
                 format!("That {name} account already belongs to someone here. Sign in there with your own account."),
+                None,
+            ),
+            Refused::AccountTakenOnALink(name) => (
+                "account_taken",
+                format!("That {name} account already belongs to someone here. Sign in there with your own account, or choose a password."),
                 None,
             ),
             Refused::TiedAlready(name) => (

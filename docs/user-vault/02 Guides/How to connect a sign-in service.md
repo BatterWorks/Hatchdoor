@@ -6,7 +6,7 @@ tags: [type/how-to, topic/people]
 
 A sign-in service is a program of your own where people sign in once for several apps, such as Pocket ID, Authelia, Keycloak or authentik. Connect one, and the sign-in page gets a button under the password: **Sign in with Pocket ID**. You do not need one. Everybody can go on signing in with a password.
 
-It lets in only people you added to Hatchdoor. Somebody else with an account there sees a page that says nobody added them, and Hatchdoor makes no person for them. So [[How to add people and choose admins#Add a person|add people first]], as always. Each of them then connects their own account.
+It lets in only people you added to Hatchdoor. Somebody else with an account there sees a page that says nobody added them, and Hatchdoor makes no person for them. So [[How to add people and choose admins#Add a person|add people first]], as always. Each of them then connects their own account, or picks the service on their invite link.
 
 You need to be an admin of Hatchdoor and of the service. The service has to speak OpenID Connect, which all four do, at an address that starts with `https://`.
 
@@ -48,9 +48,27 @@ If you open Hatchdoor at an address that starts with `http://`, such as `http://
 
 Signing in with a password works at the plain address either way.
 
+## Go straight to the service
+
+If everybody here uses the service, Hatchdoor can skip its own sign-in page. Somebody who is signed in at the service already then opens Hatchdoor and types nothing.
+
+Open **Settings** → **Security**, select the line of your service, and turn on **Go straight to Pocket ID**. Hatchdoor may ask for the code from your phone. In `.env` the switch is `HATCHDOOR_SIGN_IN_SERVICE_DIRECT=true`. No agent can turn it on or off.
+
+The password box is still there, at `/sign-in` behind the address of your Hatchdoor, such as `https://notes.example.org/sign-in`. Tell the people who use a password. You need that address yourself on the day the service is down.
+
+Signing out opens a page that says **You are signed out**, with a button for the service and one for a password. Without that page you would be signed in again at once. Hatchdoor also shows its own page when the service could not sign you in, or when a note you were writing is not saved yet.
+
+## Choose the service on a setup or invite link
+
+While a service is connected, a [[Install Hatchdoor with Docker Compose#Open the setup link|setup link]] and an [[How to add people and choose admins#Add a person|invite link]] ask **How do you want to sign in?** Whoever picks the service signs in there and comes back with their account connected. They choose no password, and after a passkey or a second step there they add no code either. After a weaker sign-in, Hatchdoor asks for a code from the phone as well, unless an admin [[How to add people and choose admins#Let people do without a code|lets that person do without one]].
+
+A setup link asks this only when the service is in `.env`, because nobody can open Settings before the first admin is there.
+
+Hatchdoor does not ask them whether to stay signed in, so this first sign-in ends when the browser closes or after a day without use. The next time, the tick is on the sign-in page. With the switch above on, it is at `/sign-in`.
+
 ## Connect your own account
 
-Everybody does this once for themselves, signed in to Hatchdoor with their password. No admin can do it for them.
+Everybody who signs in with a password does this once for themselves. No admin can do it for them.
 
 1. Open **Settings** → **Your sign-in and agent keys** → **How you sign in** and select **Connect** next to the name of the service.
 2. Type the code from your phone and select **Go to Pocket ID**, or whatever the service is called.
@@ -59,6 +77,16 @@ Everybody does this once for themselves, signed in to Hatchdoor with their passw
 From then on, your password and that account both let you in. An account belongs to one person: one that somebody else here connected already is refused, and Hatchdoor then lets you pick another. The names do not matter. Hatchdoor goes by a number that the service gives each account and never changes, so two accounts with the same name or email address stay two accounts.
 
 **Remove** on the same line takes the account off again, and signs out the other devices that came in through it. You can't remove your only way in.
+
+## Live without a password
+
+Once the service works for you, you can do without a password. On **How you sign in**, select **Remove** next to **Password**. That signs out your other devices that came in with it. Hatchdoor keeps the button back while the password is your only way in, and while your account waits for a service that is no longer connected.
+
+**Choose one**, on the same line, gives you a password again. If you need a code from your phone and have none, you add it the first time you sign in with that password.
+
+Some changes ask for [[The security model#Your own page|proof that it is you]]. If you have no password and no code, Hatchdoor sends you to the service to sign in once more, even when you are still signed in there. Then you have 15 minutes for changes like that. The trip leaves the page and brings you back to it, and you make the change then. A form that you open for such a change asks for the proof as it opens. If you had filled something in already, Hatchdoor says so before you go, because the form is empty when you come back.
+
+If you have both and forgot the password, sign in with the service, open **How you sign in** and select **Change** next to **Password**. The page has a link to remove the old one, and then you choose a new one.
 
 ## When Hatchdoor still asks for a code
 
@@ -101,7 +129,13 @@ Signing out at the service does not sign anyone out of Hatchdoor in this version
 
 ## When the service is down
 
-Your password still works, so keep one. The sign-in page says that Hatchdoor can't reach the service. If no admin has a password, **Security** says so, because then only [[How to get back in when you are locked out#There is no admin to ask|the command on the server]] gets an admin back in while the service is down.
+Hatchdoor's own sign-in page then says that it can't reach the service. How you get in depends on what you have:
+
+- **You have a password.** Use it. If Hatchdoor goes straight to the service, open `/sign-in` behind its address. In the first minutes your browser can still be sent to the service and find nothing there.
+- **You only have the service.** Ask an admin for a [[How to get back in when you are locked out#You only sign in through a service, and it is down|reset link]]. It gives you a password, and your account at the service stays connected. Remove the password later, or keep it.
+- **You are an admin and only have the service.** Ask another admin for a reset link, or use [[How to get back in when you are locked out#There is no admin to ask|the command on the server]].
+
+If no admin has a password, **Security** says so. One admin with a password saves you the command.
 
 If you take the service out of `.env` again, or name one at another address, the accounts people connected wait. Their own page marks them **waiting**, and they open nothing. They work again when the service at the old address is back. For Hatchdoor another address is another service, so if yours moved, everybody connects their account once more.
 

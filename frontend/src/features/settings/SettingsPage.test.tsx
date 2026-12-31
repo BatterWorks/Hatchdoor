@@ -3,6 +3,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -19,6 +20,7 @@ import { apiFetch } from "../../api/api";
 import { CONTEXTUAL_HELP, type ContextualHelp, helpLinkName } from "../help";
 import { HelpContext } from "../help/useHelp";
 import { LeaveGuardProvider } from "../../app/LeaveGuard";
+import { useHasUnsavedSettings } from "./unsavedSettings";
 import { holdNoteDraft, saveNoteDraft } from "../../lib/writeDrafts";
 import { SettingsPage } from "./SettingsPage";
 
@@ -218,6 +220,8 @@ function usageReport(enabled: boolean, lastSentAt: string | null = null) {
 
 /** An admin's own page, as far as this one asks. */
 const OWN_PAGE = {
+  password: { changed_at: null },
+  authenticator: { added_at: null },
   sign_in_name: "nora",
   admin: true,
   other_admins: [],
@@ -1136,6 +1140,9 @@ describe("How does this work? links (#423)", () => {
       // Another page of Settings keeps the change, so it does not ask.
       await router.navigate("/settings?page=layout");
       expect(screen.queryByRole("dialog")).toBeNull();
+      // A trip out of the app would lose it, and says so (#1048).
+      const { result } = renderHook(() => useHasUnsavedSettings());
+      expect(result.current).toBe(true);
 
       void router.navigate("/");
       const dialog = await question();

@@ -466,3 +466,47 @@ it("looks again when the app is brought back", async () => {
   document.dispatchEvent(new Event("visibilitychange"));
   expect(await screen.findByRole("dialog")).toBeVisible();
 });
+
+it("leaves room for taking off a password the reader doesn't know", async () => {
+  fakeOwnPage({
+    notices: [notice({ what: "password_added" })],
+    authenticator: null,
+    code_needed: false,
+    sign_in_service: "Pocket ID",
+    tie: { service: "Pocket ID", account: "lotte", waiting: false },
+    proved_until: "2026-12-30T10:15:00Z",
+  });
+  show();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "That wasn't me" }),
+  );
+  press("Change password");
+  press("remove it");
+  // `getByRole` fails on two of them.
+  expect(screen.getByRole("dialog")).toHaveTextContent("Remove your password?");
+  press("Remove password");
+  const steps = await screen.findByRole("dialog", { name: "Shut them out" });
+  expect(steps).toHaveTextContent("Someone may get in at Pocket ID as you");
+  expect(steps).not.toHaveTextContent("Change your password");
+});
+
+it("has a password chosen before the only way in goes", async () => {
+  fakeOwnPage({
+    notices: [notice({ what: "tie_made", service: "Pocket ID" })],
+    password: null,
+    authenticator: null,
+    sign_in_service: "Pocket ID",
+    tie: { service: "Pocket ID", account: "lotte", waiting: false },
+    proved_until: "2026-12-30T10:15:00Z",
+  });
+  show();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "That wasn't me" }),
+  );
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    "It is your only way in, so choose a password first.",
+  );
+  press("Choose a password");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText("Password")).toBeVisible();
+});

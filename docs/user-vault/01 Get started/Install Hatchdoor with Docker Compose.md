@@ -105,6 +105,8 @@ Open it in your browser. If you open Hatchdoor at another address, such as `http
 2. **A password** of at least 8 characters. A few words in a row work well. A password that many people use, such as `password123`, is refused.
 3. **A code from your phone.** Open an authenticator app on your phone. Any of them works, such as Aegis, 2FAS or Google Authenticator, and on an iPhone the Passwords app does it too. Scan the square code on the page with it, then type the six digits the app shows. If you are doing this on the phone itself, press **Open my authenticator app** instead, or copy the key and paste it in the app.
 
+If you named a [[How to connect a sign-in service|sign-in service]] in `.env`, the page asks after the name whether you want to sign in with a password or with that service. With the service you choose no password, and you add no code either if you sign in there with a passkey or a second step.
+
 **Finish setup** signs you in, and the link stops working. From then on every browser asks for that sign-in name and password, and then for the six digits your app shows at that moment. Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it you sign in again after closing the browser, or after a day without using Hatchdoor.
 
 > [!warning]

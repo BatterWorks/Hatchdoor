@@ -588,7 +588,7 @@ function ConnectForm({
           setWrongName(null);
         }}
       />
-      <ProofField proof={proof} />
+      <ProofField proof={proof} isUnasked />
       {error ? <ErrorNotice message={error} /> : null}
       <div className="first-run-actions">
         <button

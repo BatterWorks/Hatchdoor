@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import { useNavigate } from "react-router-dom";
 
 import { UiButton } from "../../components/ui";
 import type { HeldEdit } from "../../lib/reloadGuard";
@@ -15,9 +22,16 @@ import {
 } from "./AccessBox";
 import { AddAuthenticator } from "./AddAuthenticator";
 import { isWholeCode, NOT_A_CODE } from "./digits";
-import { leaveToSignIn, noteTripFailure, tripFailure } from "./serviceTrip";
 import {
+  leaveToSignIn,
+  noteTripFailure,
+  SIGN_IN_PATH,
+  tripFailure,
+} from "./serviceTrip";
+import {
+  isDemo,
   readSession,
+  signedOutHere,
   signIn,
   type NewAuthenticator,
   type Person,
@@ -28,20 +42,63 @@ import { useSlowed } from "./useSlowed";
 /** An edit that waits under the page while its writer signs in again. */
 export type KeptEdit = HeldEdit & { person: string };
 
+/** `/sign-in`, where the sign-in page is whatever the server does with it
+ * elsewhere. `demo` is what a demo shows here: it has nobody to sign in. */
+export function SignInRoute({
+  onSignedIn,
+  demo,
+}: {
+  onSignedIn: () => void;
+  demo: ReactNode;
+}) {
+  const [onDemo, setOnDemo] = useState(false);
+  useEffect(() => {
+    let gone = false;
+    void isDemo().then((is) => {
+      if (!gone) {
+        setOnDemo(is);
+      }
+    });
+    return () => {
+      gone = true;
+    };
+  }, []);
+  return onDemo ? (
+    demo
+  ) : (
+    <SignedOutPage
+      kept={null}
+      asksHere
+      onSignedIn={onSignedIn}
+      onSomeoneElse={() => {}}
+    />
+  );
+}
+
 /** Shown when Hatchdoor itself refused a request for want of a sign-in: the
- * sign-in page, or why there is nobody to sign in as. */
+ * sign-in page, or why there is nobody to sign in as. A server can skip that
+ * page and go straight to the outside sign-in service. */
 export function SignedOutPage({
   kept,
+  asksHere = false,
   onSignedIn,
   onSomeoneElse,
 }: {
   kept: KeptEdit | null;
+  /** Never go straight to the service. */
+  asksHere?: boolean;
   onSignedIn: (person: Person) => void;
   /** Whoever signs in next is not the writer of `kept`. */
   onSomeoneElse: () => void;
 }) {
   const [state, setState] = useState<Session["state"] | null>(null);
   const [service, setService] = useState<string | null>(null);
+  const [isDirect, setIsDirect] = useState(false);
+  // Not away from an edit that waits, and not again when the service just let
+  // nobody in.
+  const [maySkip, setMaySkip] = useState(
+    () => !asksHere && kept === null && tripFailure() === null,
+  );
   const signedIn = useRef(onSignedIn);
   useEffect(() => {
     signedIn.current = onSignedIn;
@@ -60,6 +117,7 @@ export function SignedOutPage({
         // when the server is away.
         setState(session?.state ?? "signed_out");
         setService(session?.sign_in_service ?? null);
+        setIsDirect(session?.sign_in_direct ?? false);
         if (session?.state === "signed_in") {
           signedIn.current(session.person);
         }
@@ -82,6 +140,13 @@ export function SignedOutPage({
     case "damaged":
       return <DamagedPage />;
     default:
+      if (service && isDirect && maySkip) {
+        return signedOutHere() ? (
+          <SignedOutHerePage service={service} />
+        ) : (
+          <OnTheWay onStay={() => setMaySkip(false)} />
+        );
+      }
       return (
         <SignInPage
           service={service}
@@ -91,6 +156,66 @@ export function SignedOutPage({
         />
       );
   }
+}
+
+/** Nothing to see while the browser goes to the service by itself. */
+function OnTheWay({ onStay }: { onStay: () => void }) {
+  const left = useRef(false);
+  useEffect(() => {
+    // React runs an effect twice while developing, and one trip is enough.
+    if (left.current) {
+      return;
+    }
+    left.current = true;
+    void leaveToSignIn({ keep: false, isByItself: true }).then((refused) => {
+      if (refused) {
+        noteTripFailure({ message: refused.message, purpose: "sign-in" });
+      }
+      onStay();
+    });
+  });
+  return <div className="access-page" aria-busy="true" />;
+}
+
+/** After signing out, on a server that would otherwise sign the reader back in
+ * at once. */
+function SignedOutHerePage({ service }: { service: string }) {
+  const navigate = useNavigate();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const goBackIn = async () => {
+    setError(null);
+    setBusy(true);
+    const refused = await leaveToSignIn({ keep: false });
+    setBusy(false);
+    setError(refused?.message ?? null);
+  };
+  return (
+    <AccessPage title="You are signed out" takesFocus>
+      <p className="access-text">
+        You are signed out of Hatchdoor on this device.
+      </p>
+      <p className="access-text">
+        {service} may still be signed in on this device. On a computer you
+        share, sign out there too.
+      </p>
+      <AccessError message={error} />
+      <UiButton
+        className="is-primary access-submit"
+        disabled={busy}
+        onClick={() => void goBackIn()}
+      >
+        Sign in with {service}
+      </UiButton>
+      <UiButton
+        className="access-submit"
+        disabled={busy}
+        onClick={() => void navigate(SIGN_IN_PATH)}
+      >
+        Use a password
+      </UiButton>
+    </AccessPage>
+  );
 }
 
 type Step =

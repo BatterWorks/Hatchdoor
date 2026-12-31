@@ -19,7 +19,7 @@ Someone you add can open no Vault until one is shared with them or they add one 
 
 Hatchdoor also makes their **home folder**, named after that sign-in name, where [[How to manage multiple Vaults#Add another Vault|the Vaults they add themselves]] are kept.
 
-They open the link, choose a password and add a code to the authenticator app on their phone. Then they are in. You never see their password.
+They open the link, choose a password and add a code to the authenticator app on their phone. Then they are in. You never see their password. If a sign-in service is connected, they can [[How to connect a sign-in service#Choose the service on a setup or invite link|pick that on the link]] in place of a password.
 
 The link works once, for 7 days. Only finishing uses it up, so opening it to have a look does no harm. If somebody else is signed in to that browser, Hatchdoor says so and asks before it signs them out.
 

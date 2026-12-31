@@ -36,9 +36,9 @@ pub use groups::{
     take_out_of_group_handler,
 };
 pub use own_page::{
-    change_password_handler, end_other_sign_ins_handler, end_sign_in_handler, give_up_code_handler,
-    offer_authenticator_handler, own_page_handler, prove_handler, replace_authenticator_handler,
-    settle_notices_handler,
+    add_password_handler, change_password_handler, end_other_sign_ins_handler, end_sign_in_handler,
+    give_up_code_handler, offer_authenticator_handler, own_page_handler, prove_handler,
+    remove_password_handler, replace_authenticator_handler, settle_notices_handler,
 };
 pub use people::{
     BODY_LIMIT as PEOPLE_BODY_LIMIT, check_setup_handler, finish_setup_handler, session_handler,
@@ -63,8 +63,9 @@ pub use security::{
 };
 pub use settings::{get_settings_handler, patch_settings_handler};
 pub use sign_in_service::{
-    CALLBACK_PATH, code_after_service_handler, connect_service_handler, leave_to_sign_in_handler,
-    leave_to_tie_handler, return_handler, untie_handler,
+    CALLBACK_PATH, code_after_service_handler, connect_service_handler, go_straight_handler,
+    leave_to_join_handler, leave_to_prove_handler, leave_to_set_up_handler,
+    leave_to_sign_in_handler, leave_to_tie_handler, return_handler, untie_handler,
 };
 #[cfg(test)]
 pub(crate) use spa::serve_test_index;

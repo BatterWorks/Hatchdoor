@@ -18,6 +18,8 @@ export type Part = (typeof PARTS)[number];
 
 /** The address of the form that changes the password. */
 export const CHANGE_PASSWORD = "/settings?page=you&open=password";
+/** The address of the form that moves the codes to another phone. */
+export const NEW_PHONE = "/settings?page=you&open=new-phone";
 /** The address of the reader's own agent keys. */
 export const OWN_KEYS = "/settings?page=you&open=keys";
 

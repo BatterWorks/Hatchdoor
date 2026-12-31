@@ -5,6 +5,10 @@ import { ALONE, missingChars, tooShort, WITH_A_CODE } from "./passwordRules";
 import type { Credentials, NewAuthenticator, SignInAnswer } from "./signInApi";
 import { useSlowed, type Slowed } from "./useSlowed";
 
+/** What the last button of a link says. */
+export const END_OF_SETUP = "Finish setup";
+export const END_OF_INVITE = "Start using Hatchdoor";
+
 /** What someone who comes in has chosen so far. The digits and the key come once
  * the server has asked for them. */
 export type Chosen = Omit<Credentials, "name">;

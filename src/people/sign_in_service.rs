@@ -20,6 +20,7 @@ const CLIENT_ID: &str = "HATCHDOOR_SIGN_IN_SERVICE_CLIENT_ID";
 const CLIENT_SECRET: &str = "HATCHDOOR_SIGN_IN_SERVICE_CLIENT_SECRET";
 const NAME: &str = "HATCHDOOR_SIGN_IN_SERVICE_NAME";
 const STRONG_WORDS: &str = "HATCHDOOR_SIGN_IN_SERVICE_STRONG_WORDS";
+const DIRECT: &str = "HATCHDOOR_SIGN_IN_SERVICE_DIRECT";
 
 /// The words for a sign-in that needs no code from Hatchdoor on top: a passkey,
 /// or a password with a second step. Each was read in the project's own
@@ -80,6 +81,9 @@ pub struct SignInService {
     pub client_id: String,
     pub client_secret: Secret,
     pub strong_words: Vec<String>,
+    /// The web app skips its own sign-in page and goes straight to the service.
+    #[serde(default)]
+    pub direct: bool,
     /// The environment names it, so nobody changes it here and it is in no
     /// file.
     #[serde(skip)]
@@ -132,6 +136,7 @@ pub struct ServiceReport {
     pub address: String,
     pub client_id: String,
     pub strong_words: Vec<String>,
+    pub direct: bool,
     pub set_on_server: bool,
     /// How many people connected their account.
     pub people: usize,
@@ -147,6 +152,8 @@ struct LastRun {
     client_id: String,
     secret_fingerprint: String,
     strong_words: Vec<String>,
+    #[serde(default)]
+    direct: bool,
 }
 
 /// The section of the instance's bookkeeping file with [`LastRun`], or with
@@ -170,7 +177,7 @@ impl SignInService {
         ) {
             (Some(address), Some(client_id), Some(secret)) => (address, client_id, secret),
             (None, None, None) => {
-                let alone = [NAME, STRONG_WORDS]
+                let alone = [NAME, STRONG_WORDS, DIRECT]
                     .into_iter()
                     .find(|key| set(key).is_some());
                 return match alone {
@@ -187,6 +194,12 @@ impl SignInService {
                 ));
             }
         };
+        let direct = match set(DIRECT) {
+            None => false,
+            Some(value) if value.eq_ignore_ascii_case("true") => true,
+            Some(value) if value.eq_ignore_ascii_case("false") => false,
+            Some(_) => return Err(format!("{DIRECT} has to be true or false")),
+        };
         let added = set(STRONG_WORDS).unwrap_or_default().split(',');
         let shipped = SHIPPED_STRONG_WORDS.into_iter();
         let given = NewService {
@@ -199,6 +212,7 @@ impl SignInService {
         let service = Self::accept(given)
             .map_err(|(field, message)| format!("{} will not do. {message}", field.variable()))?;
         Ok(Some(Self {
+            direct,
             set_on_server: true,
             ..service
         }))
@@ -262,6 +276,7 @@ impl SignInService {
             client_id: client_id.to_string(),
             client_secret: Secret(client_secret.to_string()),
             strong_words,
+            direct: false,
             set_on_server: false,
         })
     }
@@ -279,6 +294,7 @@ impl SignInService {
             client_id: self.client_id.clone(),
             secret_fingerprint: fingerprint::of_password(self.client_secret.as_str())?,
             strong_words: self.strong_words.clone(),
+            direct: self.direct,
         })
     }
 
@@ -287,6 +303,7 @@ impl SignInService {
             && self.address == last.address
             && self.client_id == last.client_id
             && self.strong_words == last.strong_words
+            && self.direct == last.direct
             && fingerprint::password_matches(
                 self.client_secret.as_str(),
                 Some(&last.secret_fingerprint),
@@ -295,11 +312,53 @@ impl SignInService {
 }
 
 impl PeopleAccess {
-    /// The name on the "Sign in with ..." button.
-    pub fn sign_in_service_name(&self) -> Option<String> {
+    /// The name on the "Sign in with ..." button, and whether the web app goes
+    /// there without showing it.
+    pub fn offered_service(&self) -> Option<(String, bool)> {
         let on_file = self.on_file();
         let service = on_file.records.as_ref()?.service.as_ref()?;
-        Some(service.name.clone())
+        Some((service.name.clone(), service.direct))
+    }
+
+    /// Send people `straight` to the service, or show them the sign-in page
+    /// first. An admin does it in the web app and no agent does. `proof` is as
+    /// in [`Self::prove`].
+    pub async fn go_straight(
+        &self,
+        actor: &Actor,
+        straight: bool,
+        proof: Option<String>,
+        caller: Caller,
+    ) -> Result<(), Refused> {
+        let by = Doer::from(actor);
+        {
+            let mut on_file = self.on_file();
+            let records = on_file.records.as_mut().ok_or(Refused::Damaged)?;
+            records.admin_behind(&by, self.inner.clock.now())?;
+            records.has_a_service_to_change()?;
+        }
+        self.prove(actor, proof, caller.address).await?;
+        let from = caller.came_from();
+        self.off_the_async_threads(move |people| {
+            people.change(Unsaved::Undone, |records| {
+                let now = people.inner.clock.now();
+                records.admin_behind(&by, now)?;
+                records.proved_by(&by, now)?;
+                let service = records.has_a_service_to_change()?;
+                if service.direct == straight {
+                    return Ok(Vec::new());
+                }
+                service.direct = straight;
+                let name = Some(service.name.clone());
+                Ok(vec![Entry {
+                    service: name,
+                    ..by.entry(Action::ServiceChanged, &from, now)
+                }])
+            })?;
+            people.remember_service();
+            Ok(())
+        })
+        .await?
     }
 
     /// Connect a service. An admin does it in the web app and no agent does.
@@ -352,7 +411,7 @@ impl PeopleAccess {
                 Ok(vec![entry])
             })?;
             people.keep_provider(&service.address, provider);
-            people.remember_service(Some(&service));
+            people.remember_service();
             Ok(())
         })
         .await?
@@ -397,15 +456,22 @@ impl PeopleAccess {
             return;
         }
         if !same || last.is_none() {
-            self.remember_service(service.as_ref());
+            self.remember_service();
         }
     }
 
-    fn remember_service(&self, service: Option<&SignInService>) {
+    /// Keep the service of now for the next start to compare with.
+    fn remember_service(&self) {
         let Some(store) = &self.inner.instance_state else {
             return;
         };
+        // Two changes at once are remembered in the order they were made.
+        let _changing = self.changing();
+        let on_file = self.on_file();
+        let service = (on_file.records.as_ref()).and_then(|records| records.service.clone());
+        drop(on_file);
         let written = service
+            .as_ref()
             .map(SignInService::as_last_run)
             .transpose()
             .and_then(|last| store.write_section(SECTION, &last));
@@ -422,6 +488,15 @@ impl Records {
             None => Ok(()),
             Some(service) if service.set_on_server => Err(Refused::ServiceSetOnServer),
             Some(service) => Err(Refused::HasAService(service.name.clone())),
+        }
+    }
+
+    /// The service, where the web app can change it.
+    fn has_a_service_to_change(&mut self) -> Result<&mut SignInService, Refused> {
+        match &mut self.service {
+            None => Err(Refused::NoService),
+            Some(service) if service.set_on_server => Err(Refused::ServiceSetOnServer),
+            Some(service) => Ok(service),
         }
     }
 
@@ -485,6 +560,7 @@ impl Records {
             address: service.address.clone(),
             client_id: service.client_id.clone(),
             strong_words: service.strong_words.clone(),
+            direct: service.direct,
             set_on_server: service.set_on_server,
             people: self.people.iter().filter(tied).count(),
         })

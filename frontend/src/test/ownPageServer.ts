@@ -159,6 +159,10 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
         { status: 429, headers: { "Retry-After": String(server.slowedFor) } },
       );
     }
+    // jsdom goes nowhere but to a fragment.
+    if (route === "proof/leave") {
+      return new Response(JSON.stringify({ address: "#at-the-service" }));
+    }
     if (!server.page.proved_until) {
       if (!body.proof) {
         return refusal(403, "proof_needed", "Type your code first.", "proof");
@@ -176,7 +180,17 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
     }
     const others = body.sign_out_others ? onlyHere() : {};
     switch (route) {
+      case "password/remove":
+        return change({
+          password: null,
+          sign_ins: server.page.sign_ins.filter(
+            ({ this_device, way_in }) => this_device || way_in === "service",
+          ),
+        });
       case "password":
+        if (method === "POST") {
+          return change({ password: { changed_at: "2026-12-30T10:00:00Z" } });
+        }
         return body.current_password === RIGHT_PASSWORD
           ? change({
               ...others,
@@ -193,7 +207,6 @@ export function fakeOwnPage(over: Partial<OwnPage> = {}) {
           ...others,
           authenticator: { added_at: "2026-12-30T10:00:00Z" },
         });
-      // jsdom goes nowhere but to a fragment.
       case "sign-in-service/leave":
         return new Response(JSON.stringify({ address: "#at-the-service" }));
       case "sign-in-service/remove":

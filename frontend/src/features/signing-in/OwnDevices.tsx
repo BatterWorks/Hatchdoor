@@ -95,17 +95,19 @@ export function EndSignIn({
       onCancel={onCancel}
     >
       <p>It loses your notes at once and needs your sign-in to get back.</p>
-      <p>
-        Don't know this device? Then someone may have your password.{" "}
-        <button
-          type="button"
-          className="settings-link"
-          onClick={onChangePassword}
-        >
-          Change it
-        </button>{" "}
-        as well.
-      </p>
+      {page.password ? (
+        <p>
+          Don't know this device? Then someone may have your password.{" "}
+          <button
+            type="button"
+            className="settings-link"
+            onClick={onChangePassword}
+          >
+            Change it
+          </button>{" "}
+          as well.
+        </p>
+      ) : null}
     </ProvedDialog>
   );
 }

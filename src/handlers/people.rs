@@ -40,6 +40,9 @@ struct SessionResponse {
     /// The name of the outside service people can sign in with here.
     #[serde(skip_serializing_if = "Option::is_none")]
     sign_in_service: Option<String>,
+    /// To go there without a sign-in page in between.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sign_in_direct: bool,
 }
 
 #[derive(Serialize)]
@@ -89,16 +92,20 @@ pub async fn session_handler(
 ) -> Response {
     let session = match actor_of(&state.people, &arrival, &headers) {
         Some(actor) => session_of(&actor),
-        None => SessionResponse {
-            state: match state.people.standing() {
-                Standing::NotSetUp => "not_set_up",
-                Standing::SetUp => "signed_out",
-                Standing::Damaged => "damaged",
-            },
-            person: None,
-            sign_in_days: None,
-            sign_in_service: state.people.sign_in_service_name(),
-        },
+        None => {
+            let (service, direct) = state.people.offered_service().unzip();
+            SessionResponse {
+                state: match state.people.standing() {
+                    Standing::NotSetUp => "not_set_up",
+                    Standing::SetUp => "signed_out",
+                    Standing::Damaged => "damaged",
+                },
+                person: None,
+                sign_in_days: None,
+                sign_in_service: service,
+                sign_in_direct: direct.unwrap_or_default(),
+            }
+        }
     };
     let session = SessionResponse {
         sign_in_days: Some(state.people.longest_sign_in().as_secs() / (24 * 60 * 60)),
@@ -113,6 +120,7 @@ fn session_of(actor: &Actor) -> SessionResponse {
         person: Some(signed_in(actor)),
         sign_in_days: None,
         sign_in_service: None,
+        sign_in_direct: false,
     }
 }
 
@@ -320,9 +328,15 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::NoVaultAccess(Denied::Unreachable)
         | Refused::NoSuchGroup
         | Refused::NoTie
+        | Refused::NoPassword
         | Refused::NoSuchGrant => StatusCode::NOT_FOUND,
         Refused::ProofNeeded
         | Refused::PasswordProofNeeded
+        | Refused::ServiceProofNeeded(_)
+        | Refused::NoProofPossible
+        | Refused::AnotherAccount(_)
+        | Refused::NotFresh(_)
+        | Refused::WeakProof(_)
         | Refused::WrongProof(_)
         | Refused::WrongPasswordProof
         | Refused::CodeStays
@@ -349,7 +363,9 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::ServiceSetOnServer
         | Refused::HasAService(_)
         | Refused::AccountTaken(_)
+        | Refused::AccountTakenOnALink(_)
         | Refused::TiedAlready(_)
+        | Refused::HasAPassword
         | Refused::GroupNameTaken(_) => StatusCode::CONFLICT,
         Refused::DeadSetupLink | Refused::DeadInvite | Refused::DeadReset | Refused::DeadTrip => {
             StatusCode::GONE

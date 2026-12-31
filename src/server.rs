@@ -35,7 +35,7 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    CALLBACK_PATH, PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler,
+    CALLBACK_PATH, PEOPLE_BODY_LIMIT, add_group_handler, add_password_handler, add_person_handler,
     bring_vault_back_handler, cancel_key_handler, cancel_own_key_handler,
     cancel_reset_link_handler, change_own_key_handler, change_password_handler,
     check_invite_handler, check_reset_handler, check_setup_handler, code_after_service_handler,
@@ -44,16 +44,17 @@ use crate::handlers::{
     disable_vault_handler, disconnect_vault_handler, docs_router, download_transfer_handler,
     edit_vault_handler, enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler,
     finish_reset_handler, finish_setup_handler, forget_removed_vault_handler, get_settings_handler,
-    give_up_code_handler, give_vault_handler, health_handler, invite_again_handler, join_handler,
-    leave_to_sign_in_handler, leave_to_tie_handler, list_folders_handler, list_people_handler,
-    list_vaults_handler, make_key_handler, make_own_key_handler, make_reset_link_handler,
-    offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_for_reset_handler,
-    prove_handler, publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
-    remove_authenticator_handler, remove_group_handler, remove_person_handler,
-    removed_vaults_handler, rename_group_handler, rename_person_handler,
-    replace_authenticator_handler, retry_vault_handler, return_handler, saw_security_handler,
-    security_handler, security_news_handler, session_handler, set_admin_handler,
-    settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
+    give_up_code_handler, give_vault_handler, go_straight_handler, health_handler,
+    invite_again_handler, join_handler, leave_to_join_handler, leave_to_prove_handler,
+    leave_to_set_up_handler, leave_to_sign_in_handler, leave_to_tie_handler, list_folders_handler,
+    list_people_handler, list_vaults_handler, make_key_handler, make_own_key_handler,
+    make_reset_link_handler, offer_authenticator_handler, own_page_handler, patch_settings_handler,
+    prove_for_reset_handler, prove_handler, publish_recovery_branch_handler, put_in_group_handler,
+    refresh_vault_handler, remove_authenticator_handler, remove_group_handler,
+    remove_password_handler, remove_person_handler, removed_vaults_handler, rename_group_handler,
+    rename_person_handler, replace_authenticator_handler, retry_vault_handler, return_handler,
+    saw_security_handler, security_handler, security_news_handler, session_handler,
+    set_admin_handler, settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
     sign_everyone_out_handler, sign_in_handler, sign_out_handler, sign_out_person_handler,
     spa_index_handler, spa_not_found_handler, spa_note_handler, stop_sharing_vault_handler,
     stop_sharing_vault_with_group_handler, sync_vault_handler, take_out_of_group_handler,
@@ -283,6 +284,10 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/v1/security/sign-in-service",
                 post(connect_service_handler),
             )
+            .route(
+                "/api/v1/security/sign-in-service/direct",
+                post(go_straight_handler),
+            )
             .layer(admin_only.clone())
             .layer(web_activity.clone())
             .layer(sign_in.clone())
@@ -297,8 +302,10 @@ pub fn build_router(state: AppState) -> Router {
             .route("/api/v1/session", get(session_handler))
             .route("/api/v1/setup/check", post(check_setup_handler))
             .route("/api/v1/setup", post(finish_setup_handler))
+            .route("/api/v1/setup/leave", post(leave_to_set_up_handler))
             .route("/api/v1/invite/check", post(check_invite_handler))
             .route("/api/v1/invite", post(join_handler))
+            .route("/api/v1/invite/leave", post(leave_to_join_handler))
             .route("/api/v1/reset/check", post(check_reset_handler))
             .route("/api/v1/reset/prove", post(prove_for_reset_handler))
             .route("/api/v1/reset", post(finish_reset_handler))
@@ -317,6 +324,7 @@ pub fn build_router(state: AppState) -> Router {
             .route("/setup", get(spa_index_handler))
             .route("/invite", get(spa_index_handler))
             .route("/reset", get(spa_index_handler))
+            .route("/sign-in", get(spa_index_handler))
             .route(CALLBACK_PATH, get(spa_index_handler))
     };
 
@@ -327,7 +335,12 @@ pub fn build_router(state: AppState) -> Router {
         Router::new()
             .route("/api/v1/me", get(own_page_handler))
             .route("/api/v1/me/proof", post(prove_handler))
-            .route("/api/v1/me/password", put(change_password_handler))
+            .route("/api/v1/me/proof/leave", post(leave_to_prove_handler))
+            .route(
+                "/api/v1/me/password",
+                put(change_password_handler).post(add_password_handler),
+            )
+            .route("/api/v1/me/password/remove", post(remove_password_handler))
             .route(
                 "/api/v1/me/authenticator/new-key",
                 post(offer_authenticator_handler),
@@ -11349,6 +11362,7 @@ mod tests {
             ("/setup".to_string(), StatusCode::OK),
             ("/invite".to_string(), StatusCode::OK),
             ("/reset".to_string(), StatusCode::OK),
+            ("/sign-in".to_string(), StatusCode::OK),
             (format!("/v/{vault_id}/n/beacon-launch"), StatusCode::OK),
             (format!("/v/{vault_id}/n/no-such-note"), StatusCode::OK),
             ("/nope".to_string(), StatusCode::NOT_FOUND),

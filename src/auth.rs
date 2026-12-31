@@ -240,29 +240,39 @@ pub(crate) fn device_cookie(
 /// service and back, and until a code that is still missing.
 const TRIP_COOKIE: &str = "hatchdoor_trip";
 
-/// What a browser kept of its trip to the outside sign-in service.
-pub(crate) fn presented_trip(
-    people: &PeopleAccess,
+/// The cookie of one browser's trip to the outside sign-in service.
+pub(crate) struct TripCookie {
+    name: String,
     https: bool,
-    headers: &HeaderMap,
-) -> Option<String> {
-    let name = cookie_name(people, TRIP_COOKIE, https)?;
-    cookies_named(&name, headers)
-        .first()
-        .map(|it| it.to_string())
 }
 
-/// The `Set-Cookie` with that, or the one that takes it away. The browser comes
-/// back from another site, so the cookie has to be one that comes along then.
-pub(crate) fn trip_cookie(
-    people: &PeopleAccess,
-    https: bool,
-    value: Option<&str>,
-) -> Option<HeaderValue> {
-    let lasts = value.map_or(0, |_| TRIP_LASTS.as_secs());
-    let name = cookie_name(people, TRIP_COOKIE, https)?;
-    let lasts = format!("; Max-Age={lasts}");
-    set_cookie(&name, https, value.unwrap_or_default(), &lasts)
+impl TripCookie {
+    /// Read before the trip ends: a setup that ends with it gives the instance
+    /// its mark, and with that every cookie another name.
+    pub(crate) fn of(people: &PeopleAccess, https: bool) -> Self {
+        let name = cookie_name(people, TRIP_COOKIE, https);
+        let secure = if https { "__Host-" } else { "" };
+        Self {
+            // Nobody is on file while the first admin is on their way.
+            name: name.unwrap_or_else(|| format!("{secure}{TRIP_COOKIE}")),
+            https,
+        }
+    }
+
+    /// What the browser kept of it.
+    pub(crate) fn presented(&self, headers: &HeaderMap) -> Option<String> {
+        let found = cookies_named(&self.name, headers);
+        found.first().map(|it| it.to_string())
+    }
+
+    /// The `Set-Cookie` with `value`, or the one that takes it away. The browser
+    /// comes back from another site, so the cookie has to be one that comes
+    /// along then.
+    pub(crate) fn set(&self, value: Option<&str>) -> Option<HeaderValue> {
+        let lasts = value.map_or(0, |_| TRIP_LASTS.as_secs());
+        let lasts = format!("; Max-Age={lasts}");
+        set_cookie(&self.name, self.https, value.unwrap_or_default(), &lasts)
+    }
 }
 
 /// Leave the [`Actor`] and the Vaults they reach among the request's

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -67,6 +68,9 @@ pub(super) struct AccountThere {
     pub name: Option<&'static str>,
     /// As the ID token has it: a list, or nothing.
     pub words: Value,
+    /// When its owner last signed in there. `None` for a service that does not
+    /// say.
+    pub signed_in_at: Option<SystemTime>,
 }
 
 impl AccountThere {
@@ -75,6 +79,14 @@ impl AccountThere {
             id,
             name: Some(name),
             words: json!([word]),
+            signed_in_at: None,
+        }
+    }
+
+    pub fn signed_in_at(&self, at: SystemTime) -> Self {
+        Self {
+            signed_in_at: Some(at),
+            ..self.clone()
         }
     }
 
@@ -117,6 +129,15 @@ fn lock(inside: &Mutex<Inside>) -> MutexGuard<'_, Inside> {
     inside
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Two accounts there, both signed in with a passkey.
+pub(super) fn robin() -> AccountThere {
+    AccountThere::new("account-1", "robin.k", "phr")
+}
+
+pub(super) fn lotte() -> AccountThere {
+    AccountThere::new("account-2", "lotte", "phr")
 }
 
 /// The pairs of a query or a form.
@@ -223,6 +244,10 @@ impl StandIn {
         }
         if !account.words.is_null() {
             claims["amr"] = account.words.clone();
+        }
+        if let Some(at) = account.signed_in_at {
+            let since = at.duration_since(SystemTime::UNIX_EPOCH).expect("after");
+            claims["auth_time"] = json!(since.as_secs());
         }
         let state = asked["state"].clone();
         let mut inside = lock(&self.inside);
