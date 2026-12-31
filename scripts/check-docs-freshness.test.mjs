@@ -595,6 +595,36 @@ test("a change to managing people names its guides", async () => {
   }
 });
 
+test("a change to what a public demo hides names the pages that promise it", async () => {
+  const pages = [
+    "docs/user-vault/04 Concepts/The security model.md",
+    "docs/user-vault/03 Reference/HTTP API reference.md",
+    "docs/user-vault/03 Reference/Settings and environment variables reference.md",
+  ];
+  for (const file of [
+    "src/demo_answers.rs",
+    "src/people/demo_person.rs",
+    "src/vault_management/public_demo.rs",
+    "frontend/src/features/public-demo/PublicDemoPage.tsx",
+  ]) {
+    const root = await fixture();
+    git(root, ["switch", "--quiet", "development"]);
+    for (const page of pages) {
+      await write(root, page);
+    }
+    await commit(root, "pages");
+    git(root, ["switch", "--quiet", "-c", "demo"]);
+    await write(root, file, "// shows more\n");
+    await commit(root, "demo");
+
+    const result = run(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /The security model\.md/, file);
+    assert.match(result.stderr, /HTTP API reference\.md/, file);
+    assert.match(result.stderr, /Settings and environment variables/, file);
+  }
+});
+
 test("a change to who can open a Vault names the guide on sharing", async () => {
   const guide = "docs/user-vault/02 Guides/How to share a Vault.md";
   for (const file of [

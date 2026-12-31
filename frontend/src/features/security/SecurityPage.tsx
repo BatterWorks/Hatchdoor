@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import { useSearchParams } from "react-router-dom";
 
+import { useIsVisitor } from "../../lib/visiting";
+import { PickDemoPerson, PublicDemoPage } from "../public-demo";
 import { KeptNotice, NoHomeFolders, SettingsPart } from "../settings";
 import { onDay, say, useOwnPage } from "../signing-in";
 import { HowPeopleReach, NameProxy } from "./HowPeopleReach";
@@ -27,6 +29,8 @@ const PARTS = [
   "service",
   "connect-service",
   "change-service",
+  "demo",
+  "pick-demo-person",
 ] as const;
 type Open = (typeof PARTS)[number];
 
@@ -38,6 +42,7 @@ export function SecurityPage() {
   const { report, answered } = useSecurity();
   const { page, answered: isPageRead, said } = useOwnPage();
   const [searchParams, setSearchParams] = useSearchParams();
+  const isVisitor = useIsVisitor();
   const asked = searchParams.get("open");
   const asksFor = PARTS.find((part) => part === asked) ?? null;
   const service = report?.service ?? null;
@@ -153,6 +158,7 @@ export function SecurityPage() {
           {isPageRead ? (
             <NameProxy
               named={valueOf(report, TRUSTED_PROXY)}
+              isHidden={isVisitor}
               arrival={report.arrival}
               page={page}
               onDone={() => goTo("reach")}
@@ -249,6 +255,38 @@ export function SecurityPage() {
               onOpenPeople={() => setSearchParams({ page: "people" })}
               onDone={() => goTo("service")}
               onCancel={() => goTo("service")}
+            />
+          ) : null}
+        </SettingsPart>
+      );
+    case "demo":
+      return (
+        <SettingsPart
+          key={open}
+          title="Public demo"
+          blurb="On a demo anyone can look around without signing in, and nobody can change anything."
+          notice={notice}
+          back={back}
+        >
+          <PublicDemoPage
+            onPick={() => goTo("pick-demo-person")}
+            onOpenAgents={() => setSearchParams({ page: "agents" })}
+            onOpenVault={(vault) => setSearchParams({ vault })}
+          />
+        </SettingsPart>
+      );
+    case "pick-demo-person":
+      return (
+        <SettingsPart
+          key={open}
+          title="Who do visitors look around as?"
+          back={{ label: "Back", onClick: () => goTo("demo") }}
+        >
+          {isPageRead ? (
+            <PickDemoPerson
+              page={page}
+              onDone={() => goTo("demo")}
+              onCancel={() => goTo("demo")}
             />
           ) : null}
         </SettingsPart>

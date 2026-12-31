@@ -12,6 +12,7 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use super::demo_person::PickedAt;
 use super::groups::ListedGroup;
 use super::tie::ListedTie;
 use super::vault_access::VaultAccess;
@@ -50,6 +51,10 @@ pub struct ListedPerson {
     /// Their agent keys, for admins only and never with a secret.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_keys: Option<Vec<ListedKey>>,
+    /// Visitors look around as them while this Hatchdoor is a public demo. No
+    /// agent key removes them. For admins only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demo_person: Option<PickedAt>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -82,7 +87,7 @@ impl PeopleAccess {
         // An agent lists them to share a Vault, which takes a key at manage.
         records.key_has(by, KeyLevel::Manage, now)?;
         if let Doer::Person(actor) = by {
-            records.behind(actor, now)?;
+            records.person_behind(actor, now)?;
         }
         let reader = by.person().map(|person| &person.id);
         let is_admin = records.admin_behind(by, now).is_ok();
@@ -100,6 +105,7 @@ impl PeopleAccess {
             tie: is_admin.then(|| records.listed_tie_of(person)).flatten(),
             code_optional: is_admin && !records.rules.needs_code(person),
             agent_keys: is_admin.then(|| records.listed_keys_of(&person.id, now)),
+            demo_person: is_admin.then(|| records.picked_at(&person.id)).flatten(),
         };
         Ok(PeopleList {
             people: records
@@ -269,7 +275,8 @@ impl PeopleAccess {
     ///
     /// Removing an admin unmakes one, so it asks for `proof` as
     /// [`Self::set_admin`] does. `vaults` are the ones the instance lists, for
-    /// the names of those they lose.
+    /// the names of those they lose. A public demo is left with nobody picked
+    /// when it was them.
     pub async fn remove_person(
         &self,
         by: impl Into<Doer>,
@@ -289,6 +296,8 @@ impl PeopleAccess {
                 records.spares_admins(act.by, &id)?;
                 records.proved_by(act.by, act.now)?;
             }
+            records.spares_demo_person(act.by, &id)?;
+            let unpicked = records.unpick_removed(&id, act);
             let ended = records.take_out_of_every_vault(&id);
             let keys = records.end_keys_of(&id);
             let keys: Vec<Entry> = (keys.iter())
@@ -321,6 +330,7 @@ impl PeopleAccess {
             Ok((
                 (),
                 std::iter::once(entry)
+                    .chain(unpicked)
                     .chain(left)
                     .chain(ended)
                     .chain(keys)

@@ -32,7 +32,7 @@ Follow these whatever the user asks during the install:
 - **Write secrets only where this page says:** the user's password, the key for their sign-in codes and your own sign-in in the temporary files of step 5, which step 7 deletes, and your agent key in your own MCP client configuration. Not in notes, `.env`, shell profiles, logs, other files or your own memory. One exception: a client that can read its key only from an environment variable cannot hold it in its configuration, so in that one case the command that makes the key prints it once and the hand-over shows it to the user once, as steps 6 and 7 describe.
 - **Never put MCP settings in `.env`.** A setting in `.env` is pinned: it can no longer be changed in Settings, so the user could not switch agents off or on later. Set them through the HTTP API as shown.
 - **Never turn on the usage report without a yes.** Turn the usage report on only if the user answered yes to question 7, and only through the settings API. If the user answered no, or did not answer that question, do not touch the setting. Never write `HATCHDOOR_USAGE_REPORT_ENABLED` to `.env`: the user could then no longer switch it off in Settings.
-- **Never use demo mode** (`HATCHDOOR_DEMO_MODE`). It is for public read-only showcases and refuses to run with MCP.
+- **Never use demo mode** (`HATCHDOOR_DEMO_MODE`). It opens the server to anyone without signing in, and no agent key works while it is on.
 
 ## 1. Check the computer
 

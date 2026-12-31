@@ -36,6 +36,9 @@ const PLACES = {
   proxy: "through a proxy",
 };
 
+/** "at home", where that is known. */
+export const placeOf = ({ place }: Device) => (place ? PLACES[place] : null);
+
 /** "192.168.1.20, at home". */
 export function whereIs({ address, place }: Device): string {
   if (!address) {

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { isWholeCode, NOT_A_CODE } from "./digits";
 import { proofStands, workingTie, type OwnPage } from "./ownPage";
 import type { Refusal } from "./signInApi";
+import { useIsVisitor } from "../../lib/visiting";
 import { useSlowed, type Slowed } from "./useSlowed";
 
 /** The proof that goes with a sensitive change (design system, "Field for the
@@ -55,7 +56,10 @@ export function useProof(page: OwnPage | null, isAsked = true): Proof {
   const [askedAgain, setAskedAgain] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const slowed = useSlowed();
-  const needed = ranOut === true || (isAsked && !page?.proved_until);
+  // A demo refuses the change itself, before any proof.
+  const isVisitor = useIsVisitor();
+  const needed =
+    !isVisitor && (ranOut === true || (isAsked && !page?.proved_until));
   // It was not in the form until the server asked for it.
   useEffect(() => {
     if (askedAgain) {

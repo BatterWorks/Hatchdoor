@@ -83,6 +83,11 @@ export const CONTEXTUAL_HELP = {
     page: "guides/how-to-connect-a-sign-in-service",
     topic: "Connecting a sign-in service",
   },
+  publicDemo: {
+    page: "concepts/the-security-model",
+    heading: "a-public-demo",
+    topic: "Setting up a public demo",
+  },
   addHttps: {
     page: "get-started/install-hatchdoor-with-docker-compose",
     heading: "behind-a-reverse-proxy",

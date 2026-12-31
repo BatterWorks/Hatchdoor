@@ -6,6 +6,7 @@ pub mod cache;
 pub mod chunk;
 pub mod clock;
 pub mod config;
+mod demo_answers;
 pub mod docs_bundle;
 mod door;
 pub mod embed;

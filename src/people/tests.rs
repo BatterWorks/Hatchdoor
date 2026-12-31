@@ -1200,9 +1200,9 @@ async fn a_demo_has_no_sign_in_and_touches_no_people_file() {
             let unknown = status(&demo.app, uri, Some(&cookie)).await;
             assert_eq!(unknown, StatusCode::NOT_FOUND, "{uri}");
         }
-        for page in ["/setup", "/invite", "/reset"] {
-            let answer = status(&demo.app, page, None).await;
-            assert_eq!(answer, StatusCode::NOT_FOUND, "{page}");
+        for page in ["/setup", "/invite", "/reset", "/sign-in"] {
+            let answer = get(&demo.app, page, None).await;
+            assert_eq!(answer.headers()["location"], "/", "{page}");
         }
         for uri in [
             "/api/v1/setup",
@@ -1469,6 +1469,7 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
 }
 
 mod agent_keys;
+mod demo_person;
 mod getting_back_in;
 mod groups;
 mod home_folders;

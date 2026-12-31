@@ -9,6 +9,7 @@ import {
   readFailureSentence,
   type VaultSlotState,
 } from "../../app/vaultSlotLogic";
+import { HiddenInDemo, SwitchedOffInput } from "../../components/HiddenInDemo";
 import { StateBlock } from "../../components/ui";
 import {
   CONTEXTUAL_HELP,
@@ -18,6 +19,7 @@ import {
 } from "../help";
 import { useRunningSave } from "../../hooks/useRunningSave";
 import { copyText } from "../../lib/clipboard";
+import { isHiddenInDemo, useIsVisitor } from "../../lib/visiting";
 import type { VaultId, VaultSource, VaultSummary } from "../../types";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
 import { useAmAdmin, useOwnPage } from "../signing-in";
@@ -66,6 +68,8 @@ import {
   REPOSITORY_URL_REQUIRED_MESSAGE,
   requestJson,
   sameSourceIdentity,
+  isFolderHidden,
+  isFromGit,
   sourceFolder,
   sourceLabel,
 } from "./vaultGitBehavior";
@@ -167,7 +171,6 @@ export function VaultSettingsIndex({
     allVaults: vaults,
     unreadableVaults: unreadable,
     noteCounts: counts,
-    demoMode,
     recovery: registryRecovery,
     readState,
     error: discoveryError,
@@ -291,30 +294,25 @@ export function VaultSettingsIndex({
   };
   const own = vaults.filter(isOwn);
   const shared = vaults.filter((vault) => !isOwn(vault));
-  const canAdd = !demoMode;
 
   return (
     <section className="settings-vault-index" aria-label="Vaults">
-      {own.length > 0 || canAdd || shared.length === 0 ? (
-        <p className="settings-index-group">Your Vaults</p>
-      ) : null}
+      <p className="settings-index-group">Your Vaults</p>
       {own.map((vault) => row(vault))}
       {!isAdmin && readState !== "loading" && vaults.length === 0 ? (
         <p className="vault-access-more">No Vault is shared with you yet.</p>
       ) : null}
-      {canAdd ? (
-        // A row in the index, not a link under it: adding a Vault is the last
-        // entry in the collection this list is, and the underlined link made
-        // the one thing you cannot select the loudest thing in the list
-        // (#120).
-        <button
-          className="settings-index-item settings-vault-index-add"
-          type="button"
-          onClick={() => setCreationOpen(true)}
-        >
-          <span className="settings-index-title">Add a Vault</span>
-        </button>
-      ) : null}
+      {/* A row in the index, not a link under it: adding a Vault is the last
+          entry in the collection this list is, and the underlined link made
+          the one thing you cannot select the loudest thing in the list
+          (#120). */}
+      <button
+        className="settings-index-item settings-vault-index-add"
+        type="button"
+        onClick={() => setCreationOpen(true)}
+      >
+        <span className="settings-index-title">Add a Vault</span>
+      </button>
       {shared.length > 0 ? (
         <>
           <p className="settings-index-group">Shared with you</p>
@@ -349,7 +347,7 @@ export function VaultSettingsIndex({
           <span className="settings-index-count">{removed.count}</span>
         </button>
       ) : null}
-      {creationOpen && canAdd ? (
+      {creationOpen ? (
         <AddVault
           isAdmin={isAdmin}
           onClose={() => setCreationOpen(false)}
@@ -607,6 +605,7 @@ export function VaultSettingsDetail({
   onLeft?: (name: string) => void;
 }) {
   // Whose name this server signs with is a setting, which only an admin gets.
+  const isVisitor = useIsVisitor();
   const amAdmin = useAmAdmin();
   const {
     allVaults,
@@ -1125,7 +1124,8 @@ export function VaultSettingsDetail({
   /** Save Vault and "Save and leave" are the same save. */
   const save = async () => {
     if (!draftSource) return send(() => plainSave(undefined));
-    if (missingRequiredRepositoryUrl(draftSource)) {
+    // A demo hides the address, and the server refuses the change.
+    if (!isVisitor && missingRequiredRepositoryUrl(draftSource)) {
       setFailure(REPOSITORY_URL_REQUIRED_MESSAGE);
       return false;
     }
@@ -1253,10 +1253,10 @@ export function VaultSettingsDetail({
   // not have (#267). Read off the capability record rather than the Git mode
   // string, and definition-derived, so a failing Vault keeps its own label.
   // The record leaves out what this reader may not do, so an admin who cannot
-  // read the Vault goes by its source.
+  // read the Vault goes by its source, and so does a visitor to a demo.
   const remoteBacked =
     vault.capabilities.sync ||
-    (!changeable &&
+    ((!changeable || isVisitor) &&
       vault.source !== undefined &&
       isRemoteBacked(behaviorOf(vault.source)));
   const actionLabel = gitFailure
@@ -1570,7 +1570,16 @@ export function VaultSettingsDetail({
           <dl>
             <div className="settings-plaque-row">
               <dt>Where this Vault came from</dt>
-              <dd>{sourceFolder(vault.source) ?? sourceLabel(vault)}</dd>
+              <dd>
+                {isFolderHidden(vault.source) ? (
+                  <>
+                    {isFromGit(vault) ? "Cloned from" : "Folder"}{" "}
+                    <HiddenInDemo />
+                  </>
+                ) : (
+                  (sourceFolder(vault.source) ?? sourceLabel(vault))
+                )}
+              </dd>
             </div>
             <div className="settings-plaque-row">
               <dt>Commit identity</dt>
@@ -1588,7 +1597,10 @@ export function VaultSettingsDetail({
               <div className="settings-plaque-row" key={field}>
                 <dt>{name}</dt>
                 <dd>
-                  {plaqueFieldsEditable ? (
+                  {field === "repositoryUrl" &&
+                  isHiddenInDemo(vault.source, "repository_url") ? (
+                    <HiddenInDemo />
+                  ) : plaqueFieldsEditable ? (
                     <input
                       className="settings-input settings-plaque-field"
                       aria-label={label}
@@ -1699,7 +1711,9 @@ export function VaultSettingsDetail({
                       Access token
                     </button>
                   </div>
-                  {form.signIn === "token" ? (
+                  {form.signIn === "token" && isVisitor ? (
+                    <SwitchedOffInput label="Repository access token" />
+                  ) : form.signIn === "token" ? (
                     <input
                       className="settings-input"
                       type="password"

@@ -286,12 +286,16 @@ fn admit(people: &PeopleAccess, actor: Actor, request: &mut Request) {
 }
 
 /// Middleware for a demo's routes, which ask nobody to sign in: its handlers
-/// get what a visitor reaches.
+/// get what a visitor reaches, and whom they look around as where there is
+/// one.
 pub(crate) async fn admit_a_visitor(
     State(people): State<PeopleAccess>,
     mut request: Request,
     next: Next,
 ) -> Response {
+    if let Some(visitor) = people.visitor() {
+        request.extensions_mut().insert(visitor);
+    }
     let access = people.vaults_of_a_visitor();
     request.extensions_mut().insert(access);
     next.run(request).await

@@ -158,6 +158,11 @@ pub enum Action {
     ServiceConnected,
     ServiceChanged,
     ServiceDisconnected,
+    /// An admin picked whom visitors look around as while this instance is a
+    /// public demo.
+    DemoPersonPicked,
+    /// Nobody is picked any more, also because the person was removed.
+    DemoPersonUnpicked,
 }
 
 /// Who did something: a person, one of their agents, an agent with the token of
@@ -354,6 +359,8 @@ pub fn log(entry: &Entry) {
         Action::ServiceConnected => "connected an outside sign-in service",
         Action::ServiceChanged => "changed the outside sign-in service",
         Action::ServiceDisconnected => "disconnected the outside sign-in service",
+        Action::DemoPersonPicked => "picked a person for a public demo",
+        Action::DemoPersonUnpicked => "left a public demo with nobody picked",
     };
     tracing::info!(
         person = %entry.actor.name(),

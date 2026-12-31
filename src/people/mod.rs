@@ -16,6 +16,7 @@ mod actor;
 mod agent_keys;
 mod authenticator;
 mod circles;
+mod demo_person;
 mod device;
 mod doer;
 mod files;
@@ -59,6 +60,7 @@ pub use agent_keys::{
     Agent, KeyChange, KeyLevel, KeyVaults, ListedKey, MadeKey, NewKey, NoticedKey, sent,
 };
 pub use circles::Circle;
+pub use demo_person::{DEMO_PERSON, DemoChoices, DemoStart, named_in as demo_person_in};
 pub use doer::Doer;
 pub use getting_back_in::{GettingBackIn, Resetting, print_reset_link};
 pub use groups::AddedGroup;
@@ -66,6 +68,7 @@ pub use invite::{Invited, Joining};
 pub use managing::{Added, PeopleList};
 pub use one_time_link::OneTimeLink;
 pub use own_page::{NewPassword, OwnPage, PasswordAlone};
+pub use refusals::DEMO_CHANGES_NOTHING;
 pub use rules::{
     LONGEST_SIGN_IN_DAYS, SECOND_STEP, SECOND_STEP_CHOICES, SIGN_IN_DAYS, SignInRules, days,
 };
@@ -439,6 +442,10 @@ pub enum Refused {
     /// Too many wrong guesses came before this try, so nothing it sent was
     /// looked at. It may come again after this long.
     TooManyTries(Duration),
+    /// The environment names the demo person, so nobody picks one in the web app.
+    DemoPersonSetOnServer,
+    /// This is a demo, where nothing changes (ADR-63 decision 5).
+    Demo,
     /// The people files cannot be read.
     Damaged,
     /// The state folder did not take the change. The reason is for the log.
@@ -452,10 +459,12 @@ pub struct PeopleAccess {
 }
 
 struct Inner {
-    /// `None` keeps everything in memory: a demo, which never reads the
-    /// people files or writes them (ADR-63), and a test's bare state.
+    /// Where changes are written. `None` keeps everything in memory: a demo,
+    /// which never writes the people files (ADR-63), and a test's bare state.
     state_dir: Option<PathBuf>,
-    /// `None` where nobody is ever added: a demo, and a test's bare state.
+    /// `Some` on a demo.
+    demo: Option<OnADemo>,
+    /// `None` where nobody is ever added: a test's bare state.
     homes: Option<HomeFolders>,
     /// The instance's bookkeeping file. `None` where nothing is kept.
     instance_state: Option<InstanceStateStore>,
@@ -485,6 +494,13 @@ struct Inner {
     setup_address: OnceLock<String>,
 }
 
+/// What a demo has in place of a state folder to write in.
+struct OnADemo {
+    /// The state folder, to read. `None` with nobody picked, when nothing about
+    /// the people of the instance is looked at.
+    reads_from: Option<PathBuf>,
+}
+
 struct OnFile {
     /// `None` when the files are damaged.
     records: Option<Records>,
@@ -494,9 +510,21 @@ struct OnFile {
 }
 
 impl PeopleAccess {
-    /// A demo's: nobody is on file, and nothing is read or written.
+    /// A demo's with nobody picked: nobody is on file, and nothing is read or
+    /// written.
     pub fn of_a_demo(clock: Clock) -> Self {
-        Self::holding(None, None, None, clock, Some(Records::default()))
+        let mut inner = Self::parts(None, None, None, clock, Some(Records::default()));
+        inner.demo = Some(OnADemo { reads_from: None });
+        Self {
+            inner: Arc::new(inner),
+        }
+    }
+
+    /// The state folder, for what is read from it at each request.
+    fn reads_from(&self) -> Option<&Path> {
+        let demo = self.inner.demo.as_ref();
+        let read = demo.and_then(|demo| demo.reads_from.as_deref());
+        read.or(self.inner.state_dir.as_deref())
     }
 
     fn holding(
@@ -506,32 +534,44 @@ impl PeopleAccess {
         clock: Clock,
         records: Option<Records>,
     ) -> Self {
-        let uses_saved_at = clock.now();
+        let inner = Self::parts(state_dir, instance_state, homes, clock, records);
         Self {
-            inner: Arc::new(Inner {
-                state_dir,
-                homes,
-                wrong_guesses: Arc::new(WrongGuesses::new(instance_state.clone(), clock.clone())),
-                instance_state,
-                clock,
-                on_file: Mutex::new(OnFile {
-                    records,
-                    uses_saved_at,
-                    key_uses_saved: HashMap::new(),
-                }),
-                changing: Mutex::new(()),
-                password_checks: Arc::new(Semaphore::new(PASSWORD_CHECKS_AT_ONCE)),
-                service_trips: Arc::new(Semaphore::new(SERVICE_TRIPS_AT_ONCE)),
-                sign_out_messages: Arc::new(Semaphore::new(1)),
-                heard: Mutex::new(Heard::default()),
-                signed_out_there: Mutex::default(),
-                provider: Mutex::new(None),
-                half_way: Mutex::new(Vec::new()),
-                errand_trips: Mutex::new(Vec::new()),
-                token_from_2x: Mutex::default(),
-                security_events: Mutex::new(Vec::new()),
-                setup_address: OnceLock::new(),
+            inner: Arc::new(inner),
+        }
+    }
+
+    fn parts(
+        state_dir: Option<PathBuf>,
+        instance_state: Option<InstanceStateStore>,
+        homes: Option<HomeFolders>,
+        clock: Clock,
+        records: Option<Records>,
+    ) -> Inner {
+        let uses_saved_at = clock.now();
+        Inner {
+            state_dir,
+            demo: None,
+            homes,
+            wrong_guesses: Arc::new(WrongGuesses::new(instance_state.clone(), clock.clone())),
+            instance_state,
+            clock,
+            on_file: Mutex::new(OnFile {
+                records,
+                uses_saved_at,
+                key_uses_saved: HashMap::new(),
             }),
+            changing: Mutex::new(()),
+            password_checks: Arc::new(Semaphore::new(PASSWORD_CHECKS_AT_ONCE)),
+            service_trips: Arc::new(Semaphore::new(SERVICE_TRIPS_AT_ONCE)),
+            sign_out_messages: Arc::new(Semaphore::new(1)),
+            heard: Mutex::new(Heard::default()),
+            signed_out_there: Mutex::default(),
+            provider: Mutex::new(None),
+            half_way: Mutex::new(Vec::new()),
+            errand_trips: Mutex::new(Vec::new()),
+            token_from_2x: Mutex::default(),
+            security_events: Mutex::new(Vec::new()),
+            setup_address: OnceLock::new(),
         }
     }
 
@@ -645,7 +685,7 @@ impl PeopleAccess {
             records,
         );
         people.begin_with_the_last_rules();
-        people.read_security_events();
+        people.read_security_events(state_dir);
         people.make_missing_homes();
         Ok(people)
     }
@@ -1104,6 +1144,10 @@ impl PeopleAccess {
     /// Who the first of these codes that still is a sign-in belongs to.
     /// `in_use` says that the person is there, which keeps it going.
     pub fn actor(&self, codes: &[&str], in_use: bool) -> Option<Actor> {
+        // Nobody is signed in to a demo, also with a sign-in that is on file.
+        if self.is_a_demo() {
+            return None;
+        }
         let now = self.inner.clock.now();
         let mut on_file = self.on_file();
         let (sign_in, person) = codes
@@ -1134,6 +1178,9 @@ impl PeopleAccess {
     /// Whether one of these codes still is a sign-in, without that counting as
     /// a use.
     pub fn stands(&self, codes: &[String]) -> bool {
+        if self.is_a_demo() {
+            return false;
+        }
         let now = self.inner.clock.now();
         let on_file = self.on_file();
         on_file.records.as_ref().is_some_and(|records| {
@@ -1215,6 +1262,9 @@ impl PeopleAccess {
         unsaved: Unsaved,
         change: impl FnOnce(&mut Records) -> Result<Vec<Entry>, Refused>,
     ) -> Result<(), Refused> {
+        if self.is_a_demo() {
+            return Err(Refused::Demo);
+        }
         let _changing = self.changing();
         let before = self.on_file().records.clone().ok_or(Refused::Damaged)?;
         let now = self.inner.clock.now();
@@ -1304,6 +1354,7 @@ fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<()
     if after.people != before.people
         || after.groups != before.groups
         || after.old_web_token != before.old_web_token
+        || after.demo_person != before.demo_person
     {
         let mut staying = before.sign_ins.clone();
         staying.retain(|sign_in| {
@@ -1759,6 +1810,8 @@ mod for_tests {
                     rules: SignInRules::default(),
                     service: None,
                     old_web_token: None,
+                    demo_person: None,
+                    demo_person_on_server: None,
                 }),
             )
         }

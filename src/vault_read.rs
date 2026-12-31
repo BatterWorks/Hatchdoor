@@ -547,10 +547,11 @@ pub struct RecentNotes {
 ///
 /// An ordinary instance browses `Everything`: layers demote a Note from the
 /// default *search* surface, but the operator still reaches it by slug, in the
-/// explorer, and on the graph. A public read-only demo (#109) has no operator
-/// and no layer toggle, so demoted Notes are withheld from every read instead:
-/// they cannot be fetched, searched, resolved, downloaded, or inferred from a
-/// tree, graph, recent list, or statistic.
+/// explorer, and on the graph. A demo with a demo person does the same, for
+/// that person (ADR-63 decision 11). On one with nobody picked (#109) there is
+/// no operator and no layer toggle, so demoted Notes are withheld from every
+/// read instead: they cannot be fetched, searched, resolved, downloaded, or
+/// inferred from a tree, graph, recent list, or statistic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowseSurface {
     /// Every Note, demoted or not. The ordinary authenticated instance.
@@ -560,11 +561,10 @@ pub enum BrowseSurface {
 }
 
 impl BrowseSurface {
-    /// The surface a request to this instance may browse. Demo mode is the
-    /// only thing that narrows it: #109 makes a demo a browsing product with
-    /// no operator and no layer toggle.
-    pub fn for_demo_mode(demo_mode: bool) -> Self {
-        if demo_mode {
+    /// The surface this request may browse. Only a demo with nobody picked
+    /// narrows it.
+    pub fn of(demo_mode: bool, access: &VaultAccess) -> Self {
+        if demo_mode && access.is_for_notes_alone() {
             Self::DefaultOnly
         } else {
             Self::Everything
@@ -774,8 +774,8 @@ impl VaultReads {
         Self {
             cache: state.startup_sqlite.clone(),
             vaults: state.vaults.clone(),
+            surface: BrowseSurface::of(state.demo_mode, &access),
             access,
-            surface: BrowseSurface::for_demo_mode(state.demo_mode),
         }
     }
 

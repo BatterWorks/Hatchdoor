@@ -429,7 +429,7 @@ impl PeopleAccess {
 
     /// The unused reset links of the people here, for the list an admin gets.
     pub(super) fn unused_reset_links(&self) -> impl Fn(&Person) -> Option<ListedReset> {
-        let from_server = made_on_server(self.inner.state_dir.as_deref());
+        let from_server = made_on_server(self.reads_from());
         let now = self.inner.clock.now();
         move |person| {
             person.live_reset(&from_server, now).map(|link| {

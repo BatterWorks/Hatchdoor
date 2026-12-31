@@ -188,6 +188,14 @@ impl WrongGuesses {
         }
     }
 
+    /// The counts `store` holds, for a demo, which saves none.
+    pub fn as_saved(store: &InstanceStateStore, clock: Clock) -> Self {
+        Self {
+            store: None,
+            ..Self::new(Some(store.clone()), clock)
+        }
+    }
+
     fn counted(&self) -> MutexGuard<'_, Counted> {
         self.counted
             .lock()

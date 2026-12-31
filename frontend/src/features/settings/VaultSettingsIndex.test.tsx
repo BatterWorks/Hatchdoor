@@ -5,6 +5,7 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch } from "../../api/api";
 import { CONTEXTUAL_HELP, type ContextualHelp, helpLinkName } from "../help";
 import { HelpContext } from "../help/useHelp";
+import { noteVisiting } from "../../lib/visiting";
 import { refreshVaultCollection } from "../../vaults";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
 import {
@@ -2018,9 +2020,75 @@ describe("VaultSettingsIndex — the creation flow entry point (#153)", () => {
       document.body,
     );
   });
+});
 
-  it("renders no Add a Vault affordance in demo mode", async () => {
+describe("for a visitor to a public demo (#1052)", () => {
+  beforeEach(() => noteVisiting(true));
+  afterEach(() => noteVisiting(false));
+
+  it("says that the folder and the Git address of a Vault are hidden", async () => {
+    mockDetail(
+      baseVault(
+        {
+          type: "existing_git",
+          mode: "pull_only",
+          poll_interval_secs: 300,
+          hidden_in_a_demo: ["repository_path", "repository_url"],
+        },
+        { credential_configured: true },
+      ),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={null}
+        onDisconnect={() => {}}
+      />,
+    );
+    for (const name of ["Where this Vault came from", "Repository"]) {
+      const row = (await screen.findByText(name)).closest(
+        ".settings-plaque-row",
+      );
+      expect(row).toHaveTextContent("hidden in a demo");
+    }
+    expect(screen.getByLabelText("Repository access token")).toBeDisabled();
+  });
+
+  it("sends a save whose Git address is hidden, for the server to refuse", async () => {
+    mockDetail(
+      baseVault({
+        type: "existing_git",
+        mode: "pull_only",
+        poll_interval_secs: 300,
+        hidden_in_a_demo: ["repository_path", "repository_url"],
+      }),
+    );
+    render(
+      <VaultSettingsDetail
+        vaultId={VAULT_ID}
+        serverIdentity={null}
+        onDisconnect={() => {}}
+      />,
+    );
+    fireEvent.change(await screen.findByLabelText("Sync schedule in minutes"), {
+      target: { value: "20" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save/ }));
+    await waitFor(() =>
+      expect(
+        mockedApiFetch.mock.calls.some(([, init]) => init?.method === "PATCH"),
+      ).toBe(true),
+    );
+  });
+
+  it("opens Add a Vault, with no list of folders and no field for a token", async () => {
+    const asked: string[] = [];
     mockRoutes({
+      "/api/v1/vaults/all/stats": () => json({ data: [] }),
+      "/api/v1/vaults/folders": () => {
+        asked.push("folders");
+        return json({});
+      },
       "/api/v1/vaults": () =>
         json({
           registry_revision: 0,
@@ -2028,58 +2096,30 @@ describe("VaultSettingsIndex — the creation flow entry point (#153)", () => {
           vaults: [],
           demo_mode: true,
         }),
-      "/api/v1/vaults/all/stats": () => json({ data: [] }),
+      "/api/v1/me": () =>
+        json({
+          home_folders: { ready: true },
+          other_admins: [],
+          sign_ins: [],
+          notices: [],
+          agent_keys: [],
+        }),
+      "/api/v1/people": () => json({ people: [], groups: [] }),
     });
-
     render(
       <VaultSettingsIndex selectedVaultId={null} onSelectVault={() => {}} />,
     );
-
-    await vi.waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Add a Vault" }),
-      ).not.toBeInTheDocument(),
-    );
-  });
-
-  it("does not leave an already-open dialog usable once discovery reports demo mode", async () => {
-    let resolveDiscovery!: (value: Response) => void;
-    mockedApiFetch.mockImplementation(async (input) => {
-      const url = String(input);
-      if (url === "/api/v1/vaults") {
-        return new Promise<Response>((resolve) => {
-          resolveDiscovery = resolve;
-        });
-      }
-      if (url === "/api/v1/vaults/all/stats") return json({ data: [] });
-      throw new Error(`Unexpected API request: ${url}`);
-    });
-
-    render(
-      <VaultSettingsIndex selectedVaultId={null} onSelectVault={() => {}} />,
-    );
-
-    // `demoMode` starts `false`, so the button renders before discovery
-    // resolves — exactly the window a demo visitor could click through.
     fireEvent.click(screen.getByRole("button", { name: "Add a Vault" }));
-    expect(
+    const dialog = within(
       await screen.findByRole("dialog", { name: "Add a Vault" }),
-    ).toBeVisible();
-
-    resolveDiscovery(
-      json({
-        registry_revision: 0,
-        collection_revision: 0,
-        vaults: [],
-        demo_mode: true,
-      }),
     );
-
-    await vi.waitFor(() =>
-      expect(
-        screen.queryByRole("dialog", { name: "Add a Vault" }),
-      ).not.toBeInTheDocument(),
+    fireEvent.click(dialog.getByRole("button", { name: "A Git address" }));
+    expect(dialog.getByLabelText("Access token (optional)")).toBeDisabled();
+    fireEvent.click(
+      dialog.getByRole("button", { name: "A folder on this server" }),
     );
+    expect(dialog.getByText("hidden in a demo")).toBeVisible();
+    expect(asked).toEqual([]);
   });
 });
 

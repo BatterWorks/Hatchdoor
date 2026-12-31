@@ -56,6 +56,7 @@ impl VaultOperationError {
             Denied::NotAtThisLevel { .. } | Denied::KeyNotAtThisLevel { .. } => {
                 "vault_access_too_low"
             }
+            Denied::Demo => "demo_read_only",
         };
         Self::new(code, denied.to_string(), Some(vault_id), false)
     }

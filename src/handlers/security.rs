@@ -16,8 +16,9 @@ use super::own_page::ProofRequest;
 use super::people::{RequestCaller, done, no_store, refusal, unreadable};
 use crate::app_state::AppState;
 use crate::arrival::SeenArrival;
-use crate::people::{Actor, SecurityReport};
+use crate::people::{Actor, Refused, SecurityReport};
 use crate::settings::{SettingResponse, for_the_security_page};
+use crate::vault_management::demo_report;
 
 #[derive(Serialize)]
 struct SecurityResponse {
@@ -42,9 +43,14 @@ pub async fn security_handler(
 ) -> Response {
     match state.people.security(&actor) {
         Ok(report) => {
+            let arrival = SeenArrival::of(&extensions, &headers);
             let page = SecurityResponse {
                 report,
-                arrival: SeenArrival::of(&extensions, &headers),
+                arrival: if state.demo_mode {
+                    arrival.for_a_visitor()
+                } else {
+                    arrival
+                },
                 settings: for_the_security_page(&state.runtime_snapshot()),
                 public_url: super::spa::public_url(&state),
             };
@@ -104,4 +110,42 @@ pub async fn sign_everyone_out_handler(
         .people
         .sign_everyone_out(&actor, request.proof, caller);
     done(ended.await)
+}
+
+/// `GET /api/v1/security/demo`: whom visitors look around as while this
+/// instance is a public demo, and what they would see.
+pub async fn public_demo_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+) -> Response {
+    let report = tokio::task::spawn_blocking(move || demo_report(&state, &actor)).await;
+    match report {
+        Ok(Ok(report)) => no_store(Json(report).into_response()),
+        Ok(Err(refused)) => refusal(refused),
+        Err(stopped) => refusal(Refused::Failed(stopped.to_string())),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PickRequest {
+    /// `null` for nobody.
+    person_id: Option<String>,
+    proof: Option<String>,
+}
+
+/// `PUT /api/v1/security/demo`
+pub async fn pick_demo_person_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<PickRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let picked = state
+        .people
+        .pick_demo_person(&actor, request.person_id, request.proof, caller);
+    done(picked.await)
 }

@@ -155,7 +155,14 @@ impl PeopleAccess {
         let home_folders = self.home_folders_here();
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
-        let (here, person) = records.behind(actor, now)?;
+        let person = records.person_behind(actor, now)?;
+        // Nobody on a demo sits at one of these devices.
+        let here = if actor.is_a_visitor() {
+            None
+        } else {
+            Some(records.behind(actor, now)?.0)
+        };
+        let is_here = |each: &SignIn| here.is_some_and(|here| here.fingerprint == each.fingerprint);
         let mut sign_ins: Vec<&SignIn> = records
             .sign_ins
             .iter()
@@ -166,8 +173,7 @@ impl PeopleAccess {
         let token_ends = records.token_from_2x_ends(now);
         // Written times of one form sort as text.
         sign_ins.sort_by(|one, other| {
-            let is_other = |each: &SignIn| each.fingerprint != here.fingerprint;
-            (is_other(one), &other.last_used_at).cmp(&(is_other(other), &one.last_used_at))
+            (!is_here(one), &other.last_used_at).cmp(&(!is_here(other), &one.last_used_at))
         });
         Ok(OwnPage {
             sign_in_name: person.sign_in_name.clone(),
@@ -198,12 +204,14 @@ impl PeopleAccess {
             tie: records.listed_tie_of(person),
             sign_in_service: records.service.as_ref().map(|service| service.name.clone()),
             code_needed: records.rules.needs_code(person),
-            proved_until: proof_ends(here, now).map(written_time),
+            proved_until: here
+                .and_then(|here| proof_ends(here, now))
+                .map(written_time),
             sign_ins: sign_ins
                 .into_iter()
                 .map(|each| OwnSignIn {
                     id: public_id(&each.fingerprint),
-                    this_device: each.fingerprint == here.fingerprint,
+                    this_device: is_here(each),
                     device: Device::of(&each.from),
                     way_in: each.way_in.clone(),
                     signed_in_at: each.made_at.clone(),
@@ -218,8 +226,10 @@ impl PeopleAccess {
                 .notices
                 .iter()
                 .filter(|notice| {
-                    let here = here.known_as();
-                    notice.on != here && !notice.answered_on.iter().any(|on| on == here)
+                    // They are for the person, and no visitor is them.
+                    here.map(SignIn::known_as).is_some_and(|here| {
+                        notice.on != here && !notice.answered_on.iter().any(|on| on == here)
+                    })
                 })
                 .filter(|notice| notice.what != NoticeOf::KeyFrom2x || token_ends.is_some())
                 .map(|notice| OwnNotice {
@@ -750,6 +760,16 @@ impl Records {
             .iter()
             .find(|person| person.id == actor.person().id && person.is_here());
         sign_in.zip(person).ok_or(Refused::SignInEnded)
+    }
+
+    /// Whose page or list a request reads: whoever is signed in, or the demo
+    /// person for a visitor. Anything that changes something asks
+    /// [`Self::behind`].
+    pub(super) fn person_behind(&self, actor: &Actor, now: SystemTime) -> Result<&Person, Refused> {
+        if actor.is_a_visitor() {
+            return self.person(&actor.person().id).ok_or(Refused::SignInEnded);
+        }
+        self.behind(actor, now).map(|(_, person)| person)
     }
 
     pub(super) fn sign_in_of(&mut self, actor: &Actor) -> Result<&mut SignIn, Refused> {

@@ -175,6 +175,8 @@ fn is_done_to_oneself(action: Action) -> bool {
         | Action::SecondStepLifted
         | Action::ServiceConnected
         | Action::ServiceChanged
-        | Action::ServiceDisconnected => false,
+        | Action::ServiceDisconnected
+        | Action::DemoPersonPicked
+        | Action::DemoPersonUnpicked => false,
     }
 }

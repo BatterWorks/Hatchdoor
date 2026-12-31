@@ -4,6 +4,9 @@
 use super::vault_access::key_stops_short;
 use super::*;
 
+/// What a visitor to a demo is told of any change, at every door.
+pub const DEMO_CHANGES_NOTHING: &str = "This is a demo. Nothing can be changed here.";
+
 /// A refusal as a program and a person read it.
 pub struct Told {
     pub code: &'static str,
@@ -373,9 +376,15 @@ impl Refused {
             }
             Refused::NotForAKey => (
                 "not_for_an_agent_key",
-                "No agent key does this. An admin does it in the web app: whether someone is an admin, how an admin signs in and their keys are theirs alone, and so are the files of a removed Vault.".to_string(),
+                "No agent key does this. An admin does it in the web app: whether someone is an admin, how an admin signs in and their keys are theirs alone, and so are the files of a removed Vault and removing the person picked for a public demo.".to_string(),
                 None,
             ),
+            Refused::DemoPersonSetOnServer => (
+                "demo_person_set_on_server",
+                "The person for a public demo is set on the server, with HATCHDOOR_DEMO_PERSON. Change it there.".to_string(),
+                None,
+            ),
+            Refused::Demo => ("demo_read_only", DEMO_CHANGES_NOTHING.to_string(), None),
             Refused::Failed(error) => {
                 tracing::error!("A change to who can sign in failed: {error}");
                 (

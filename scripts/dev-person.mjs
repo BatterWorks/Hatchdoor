@@ -166,6 +166,10 @@ export async function devSignIn({ backendPort = BACKEND_PORT, devDir = DEV_DIR }
       return undefined;
     }
     const { state, person: signedIn } = await session.json().catch(() => ({}));
+    // A demo that shows the app as somebody (ADR-63).
+    if (state === "visiting") {
+      return undefined;
+    }
     if (state === "signed_in" && signedIn?.sign_in_name === kept?.sign_in_name) {
       return kept.sign_in;
     } else if (state === "not_set_up") {

@@ -241,6 +241,23 @@ impl SeenArrival {
     }
 }
 
+impl SeenArrival {
+    /// The same for a visitor to a demo, who reads their own address and no
+    /// other (ADR-63 decision 6). Behind a proxy nobody named, the one
+    /// Hatchdoor sees is the proxy's.
+    pub fn for_a_visitor(self) -> Self {
+        if self.proxy.is_none() || self.proxy_is_named {
+            return self;
+        }
+        Self {
+            address: self.claimed_address,
+            at_home: self.claimed_address.is_none_or(is_home),
+            claimed_address: None,
+            ..self
+        }
+    }
+}
+
 fn connection(extensions: &Extensions) -> Option<IpAddr> {
     extensions
         .get::<ConnectInfo<SocketAddr>>()

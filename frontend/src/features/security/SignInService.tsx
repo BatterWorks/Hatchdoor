@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
+import { HiddenInDemo } from "../../components/HiddenInDemo";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { isHiddenInDemo, isVisitor } from "../../lib/visiting";
 import { CONTEXTUAL_HELP } from "../help";
 import { CopyLine, SettingsLine, SettingsModal } from "../settings";
 import {
@@ -96,7 +98,7 @@ function Connected({
   page: OwnPage | null;
   onChange: () => void;
 }) {
-  const { name, address, people } = service;
+  const { name, address = "", people } = service;
   /** The address of the one to disconnect, once that is asked. */
   const [ending, setEnding] = useState<string | null>(null);
   const disconnect = () => {
@@ -128,7 +130,7 @@ function Connected({
           </>
         }
       >
-        {address} · {usedBy(people)}
+        <AddressOf service={service} /> · {usedBy(people)}
       </SettingsLine>
       {ending !== null ? (
         <EndService
@@ -148,6 +150,9 @@ function Connected({
     </>
   );
 }
+
+const AddressOf = ({ service }: { service: ConnectedService }) =>
+  isHiddenInDemo(service, "address") ? <HiddenInDemo /> : service.address;
 
 /** Whether the reader comes in through the service alone. The server refuses to
  * let them go without it: nobody takes their own last way in away. */
@@ -356,9 +361,9 @@ function OnTheServer({
   service: ConnectedService;
   publicUrl?: string;
 }) {
-  const rows = [
+  const rows: [string, ReactNode][] = [
     ["Name", service.name],
-    ["Address", service.address],
+    ["Address", <AddressOf service={service} />],
     ["Client ID", service.client_id],
     ["Client secret", "set"],
     ["Words for a strong sign-in", service.strong_words.join(", ")],
@@ -479,7 +484,9 @@ export function ServiceForm({
   const [name, setName] = useState(service?.name ?? "");
   const [address, setAddress] = useState(service?.address ?? "");
   // At another address it is another service, and that is asked first.
-  const isAnother = service ? plainAddress(address) !== service.address : false;
+  const isAnother = service
+    ? plainAddress(address) !== (service.address ?? "")
+    : false;
   /** The address said so at some point. */
   const [wasAnother, setWasAnother] = useState(false);
   const [isAsking, setIsAsking] = useState(false);
@@ -560,6 +567,8 @@ export function ServiceForm({
     ].find(
       ([field, typed]) =>
         typed.trim() === "" &&
+        // A visitor to a demo has no such field, and the server says no.
+        !isVisitor() &&
         // Left empty, it stays the one it is.
         !(field === "client_secret" && service && !isAnother),
     );
@@ -628,18 +637,29 @@ export function ServiceForm({
         autoFocus={!service && !onPhone}
         error={at("name")}
       />
-      <TextField
-        label="Address"
-        placeholder="https://id.example.org"
-        type="url"
-        value={address}
-        onChange={(typed) => {
-          setAddress(typed);
-          setWasAnother(wasAnother || plainAddress(typed) !== service?.address);
-        }}
-        inputRef={fields.address}
-        error={at("address")}
-      />
+      {isHiddenInDemo(service, "address") ? (
+        <div className="settings-field">
+          <span className="settings-row-label">Address</span>
+          <span>
+            <HiddenInDemo />
+          </span>
+        </div>
+      ) : (
+        <TextField
+          label="Address"
+          placeholder="https://id.example.org"
+          type="url"
+          value={address}
+          onChange={(typed) => {
+            setAddress(typed);
+            setWasAnother(
+              wasAnother || plainAddress(typed) !== service?.address,
+            );
+          }}
+          inputRef={fields.address}
+          error={at("address")}
+        />
+      )}
       <TextField
         label="Client ID"
         value={clientId}

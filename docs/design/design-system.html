@@ -1890,6 +1890,7 @@
     <a href="#removed-vaults">Removing and giving away</a>
     <a href="#agent-keys">Agent keys</a>
     <a href="#security">Checklist of a server</a>
+    <a href="#public-demo">Public demo</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -4266,6 +4267,41 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb"><b>A shared server without HTTPS says so</b> on <i>People and groups</i> too, in a <span class="key">.settings-notice-warn</span> at the top that cannot be closed: what works, what somebody on the network could read, and <i>How to add HTTPS</i>. Here the checklist has a line for it.</p>
 
       <div class="tag-row"><span class="key">features/security/SecurityPage.tsx</span><span class="key">features/security/WhatWasTried.tsx</span><span class="key">features/security/SigningInRules.tsx</span><span class="key">features/security/HowPeopleReach.tsx</span><span class="key">features/security/SignInService.tsx</span><span class="key">features/security/SecurityDot.tsx</span><span class="key">features/security/PlainHttpNote.tsx</span><span class="key">.security-checks</span><span class="key">.security-mark</span><span class="key">.security-numbers</span><span class="key">.security-count</span><span class="key">.security-word</span><span class="key">.security-dot</span></div>
+    </section>
+
+    <section class="doc-section" id="public-demo">
+      <div class="doc-section-num">&sect;48</div>
+      <h2>Public demo</h2>
+      <p class="blurb"><b>Visitors to a public demo see the whole app as one person sees it, and a few values are left out</b> (#1027, option A; #1052). Those are where things are on the server, and every network address but the visitor&rsquo;s own. The server leaves the value out of its answer and names the field under <span class="key">hidden_in_a_demo</span>. The page puts one label in its place, <span class="key">.hidden-in-demo</span>: 0.68rem mono in <span class="key">--muted</span> on <span class="key">--paper-2</span>, inside a dashed <span class="key">--rule-strong</span> line, always the words <i>hidden in a demo</i>. It is the same width whatever it stands for, so it says nothing about the value. Nothing else on the page says that this is a demo.</p>
+
+      <div class="stage">
+        <div style="max-width:36rem;">
+          <div style="padding:0.75rem 0; border-bottom:1px solid var(--rule);"><span style="font-size:0.9rem; font-weight:600;">Firefox on Linux</span><span style="display:block; margin-top:0.15rem; font-size:0.79rem; line-height:1.55; color:var(--muted);">Last used 2 hours ago &middot; <span style="display:inline-block; font:0.68rem var(--font-mono); color:var(--muted); border:1px dashed var(--rule-strong); background:var(--paper-2); padding:0.1rem 0.4rem; white-space:nowrap;">hidden in a demo</span>, at home</span></div>
+          <div style="display:flex; justify-content:space-between; gap:1rem; padding:0.75rem 0; border-bottom:1px solid var(--rule);"><span style="font-size:0.84rem;">Repository</span><span><span style="display:inline-block; font:0.68rem var(--font-mono); color:var(--muted); border:1px dashed var(--rule-strong); background:var(--paper-2); padding:0.1rem 0.4rem; white-space:nowrap;">hidden in a demo</span></span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>The label stands in a sentence, in a table or in place of a field.</b> A form whose field would hold such a value shows the name of the field with the label under it, and no input. A field for a password or another secret stays a field: <span class="key">.settings-input.is-switched-off</span>, disabled, on <span class="key">--paper-2</span> with a dashed line, and <i>switched off in a demo</i> as its placeholder. The field for the proof is left out.</p>
+
+      <div class="stage">
+        <div style="max-width:24rem; display:grid; gap:1rem;">
+          <div style="display:grid; gap:0.35rem; justify-items:start;"><span style="font-size:0.9rem; font-weight:600;">Address of the proxy</span><span style="display:inline-block; font:0.68rem var(--font-mono); color:var(--muted); border:1px dashed var(--rule-strong); background:var(--paper-2); padding:0.1rem 0.4rem; white-space:nowrap;">hidden in a demo</span></div>
+          <label style="display:grid; gap:0.35rem;"><span style="font-size:0.9rem; font-weight:600;">Access token (optional)</span><input disabled placeholder="switched off in a demo" style="font:0.82rem var(--font-mono); padding:0.45rem 0.6rem; border:1px dashed var(--rule-strong); background:var(--paper-2); color:var(--muted); border-radius:0; cursor:not-allowed;"></label>
+        </div>
+      </div>
+
+      <p class="blurb"><b><i>Public demo</i> is the last line of the <a href="#security">checklist</a>, always there</b>, with the mark for <i>Your choice</i>: <i>Not a public demo</i>, or <i>This server is a public demo</i>. Its page says on a <span class="key">.settings-line</span> whether the switch is on, which only the setup file on the server changes, and on the next one whom visitors look around as. While something would keep a demo from starting, a <span class="key">.settings-notice-warn</span> between the two lists it, each with a link to where it is put right.</p>
+
+      <p class="blurb"><b>Two lists say what visitors get</b>, <span class="key">.demo-lists</span>: <i>What visitors see</i> with a tick in <span class="key">--co-success</span>, and beside it, a little narrower, <i>What stays hidden</i> with a &times; in <span class="key">--muted</span>. Below 800px they stand under each other. Each line has a name in 600 0.88rem and a sentence in <span class="key">--muted</span> with the real names and numbers of this server. The form that picks somebody shows the same two lists under its one field, and they change with the choice before anything is saved.</p>
+
+      <div class="stage">
+        <div style="display:grid; grid-template-columns:minmax(0,1.35fr) minmax(0,1fr); gap:0 2rem;">
+          <section><p style="font-family:var(--font-display); font-variation-settings:'wdth' 84,'wght' 700; font-size:0.78rem; letter-spacing:0.12em; text-transform:uppercase; margin:0; padding-bottom:0.45rem; border-bottom:1px solid var(--rule-strong);">What visitors see</p><ul style="list-style:none; margin:0; padding:0;"><li style="position:relative; padding:0.65rem 0 0.65rem 1.6rem; border-bottom:1px solid var(--rule);"><span style="position:absolute; left:0; top:0.6rem; font:700 0.85rem var(--font-mono); color:var(--co-success);">&#10003;</span><b style="font-size:0.88rem; font-weight:600;">The notes in 2 Vaults</b><small style="display:block; margin-top:0.1rem; font-size:0.79rem; line-height:1.5; color:var(--muted);">Family and Work. 214 notes.</small></li><li style="position:relative; padding:0.65rem 0 0.65rem 1.6rem; border-bottom:1px solid var(--rule);"><span style="position:absolute; left:0; top:0.6rem; font:700 0.85rem var(--font-mono); color:var(--co-success);">&#10003;</span><b style="font-size:0.88rem; font-weight:600;">Ann&rsquo;s devices</b><small style="display:block; margin-top:0.1rem; font-size:0.79rem; line-height:1.5; color:var(--muted);">2 devices, such as Firefox on Linux, with dates.</small></li></ul></section>
+          <section><p style="font-family:var(--font-display); font-variation-settings:'wdth' 84,'wght' 700; font-size:0.78rem; letter-spacing:0.12em; text-transform:uppercase; margin:0; padding-bottom:0.45rem; border-bottom:1px solid var(--rule-strong);">What stays hidden</p><ul style="list-style:none; margin:0; padding:0;"><li style="position:relative; padding:0.65rem 0 0.65rem 1.6rem; border-bottom:1px solid var(--rule);"><span style="position:absolute; left:0; top:0.6rem; font:700 0.85rem var(--font-mono); color:var(--muted);">&times;</span><b style="font-size:0.88rem; font-weight:600;">Folders on the server</b><small style="display:block; margin-top:0.1rem; font-size:0.79rem; line-height:1.5; color:var(--muted);">Where each Vault and each person&rsquo;s folder is kept.</small></li><li style="position:relative; padding:0.65rem 0 0.65rem 1.6rem; border-bottom:1px solid var(--rule);"><span style="position:absolute; left:0; top:0.6rem; font:700 0.85rem var(--font-mono); color:var(--muted);">&times;</span><b style="font-size:0.88rem; font-weight:600;">Network addresses</b><small style="display:block; margin-top:0.1rem; font-size:0.79rem; line-height:1.5; color:var(--muted);">Of Git, your proxy, a sign-in service and every device.</small></li></ul></section>
+        </div>
+      </div>
+
+      <div class="tag-row"><span class="key">components/HiddenInDemo.tsx</span><span class="key">features/public-demo/PublicDemoPage.tsx</span><span class="key">features/public-demo/PickDemoPerson.tsx</span><span class="key">features/public-demo/WhatVisitorsSee.tsx</span><span class="key">.hidden-in-demo</span><span class="key">.is-switched-off</span><span class="key">.demo-lists</span></div>
     </section>
 
   </main>

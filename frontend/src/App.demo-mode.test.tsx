@@ -1,8 +1,10 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { VaultApp as App } from "./App";
+import { noteVisiting } from "./lib/visiting";
+import { lastSignedInAs, readSession } from "./features/signing-in/signInApi";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
 
 const VAULT = healthyVault("Vault");
@@ -24,16 +26,23 @@ function collectionEnvelope(data: unknown): Response {
   });
 }
 
+beforeEach(() => noteVisiting(false));
+
 afterEach(() => {
   cleanup();
+  noteVisiting(false);
   window.localStorage.clear();
   vi.restoreAllMocks();
 });
 
+function Address() {
+  return <p data-testid="address">{useLocation().pathname}</p>;
+}
+
 /** A demo instance, matching the real server: `GET .../write-capabilities`
  * carries the same `demo_guard` layer every mutation route does, so it
  * 403s with `demo_read_only` rather than answering `enabled: true`. */
-function mockDemoInstance() {
+function mockDemoInstance(person?: { sign_in_name: string; admin: boolean }) {
   return vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async (input: RequestInfo | URL) => {
@@ -41,6 +50,9 @@ function mockDemoInstance() {
 
       if (url.endsWith("/api/v1/vaults")) {
         return jsonResponse(discoveryResponse([VAULT], true));
+      }
+      if (url.endsWith("/api/v1/session") && person) {
+        return jsonResponse({ state: "visiting", person, sign_in_days: 30 });
       }
       if (url.includes("/write-capabilities")) {
         return jsonResponse(
@@ -122,21 +134,59 @@ describe("Demo mode (#152)", () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each(["/sign-in", "/setup", "/invite", "/reset", "/auth/callback"])(
+    "leads %s to the front page",
+    async (path) => {
+      mockDemoInstance({ sign_in_name: "nora", admin: true });
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <App
+            startupStatus={{ state: "ready" }}
+            onRetryModelSetup={() => {}}
+          />
+          <Address />
+        </MemoryRouter>,
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId("address")).toHaveTextContent(/^\/$/),
+      );
+    },
+  );
+
   it("redirects /settings to the ordinary workspace, silently, rather than rendering Vault management", async () => {
     mockDemoInstance();
 
     render(
       <MemoryRouter initialEntries={["/settings"]}>
         <App startupStatus={{ state: "ready" }} onRetryModelSetup={() => {}} />
+        <Address />
       </MemoryRouter>,
     );
 
-    await waitFor(() => {
-      expect(screen.queryByText("Vaults")).not.toBeInTheDocument();
-    });
+    await waitFor(() =>
+      expect(screen.getByTestId("address")).toHaveTextContent(/^\/$/),
+    );
+    expect(screen.queryByText("Vaults")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: /settings/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it("opens Settings for a visitor who looks around as somebody, once that is known (#1052)", async () => {
+    mockDemoInstance({ sign_in_name: "tomas", admin: false });
+    render(
+      <MemoryRouter initialEntries={["/settings?page=you"]}>
+        <App startupStatus={{ state: "ready" }} onRetryModelSetup={() => {}} />
+        <Address />
+      </MemoryRouter>,
+    );
+    await act(() => readSession());
+    expect(lastSignedInAs()).toBeNull();
+    await waitFor(() =>
+      expect(document.querySelector(".settings-page")).toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("address")).toHaveTextContent("/settings");
+    expect(screen.queryByRole("button", { name: "New note" })).toBeNull();
   });
 
   it("never mounts SettingsPage while discovery is still resolving demoMode, even for one frame", async () => {

@@ -4,6 +4,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { apiFetch } from "../../api/api";
+import { isHiddenInDemo, isVisitor, type OnADemo } from "../../lib/visiting";
 import { loadPeople } from "../people";
 import { saveProved } from "../settings";
 import {
@@ -64,27 +65,29 @@ export type WrongTries = {
 };
 
 /** How this browser's own request got to the server. */
-export type SeenArrival = {
+export type SeenArrival = OnADemo & {
   address: string | null;
   at_home: boolean;
   https: boolean;
-  /** The program in front of Hatchdoor that passed it on. */
-  proxy: string | null;
+  /** The program in front of Hatchdoor that passed it on. A public demo
+   * leaves it out. */
+  proxy?: string | null;
   proxy_is_named: boolean;
   /** What a program nobody named says the address is. */
-  claimed_address: string | null;
+  claimed_address?: string | null;
 };
 
-type Setting = {
+type Setting = OnADemo & {
   key: string;
-  value: string | null;
+  value?: string | null;
   locked: "environment" | "never" | "demo" | null;
 };
 
 /** The outside sign-in service, without its secret. */
-export type ConnectedService = {
+export type ConnectedService = OnADemo & {
   name: string;
-  address: string;
+  /** A public demo leaves it out. */
+  address?: string;
   client_id: string;
   strong_words: string[];
   /** People skip Hatchdoor's sign-in page and go straight there. */
@@ -116,6 +119,9 @@ export type SecurityReport = {
   settings: Setting[];
   /** `HATCHDOOR_PUBLIC_URL`. */
   public_url?: string;
+  /** Whether this server is a public demo, and whom visitors look around as
+   * while it is one. */
+  public_demo: { on: boolean; person: string | null };
 };
 
 export const SECOND_STEP = "HATCHDOOR_SECOND_STEP";
@@ -127,6 +133,16 @@ export const valueOf = ({ settings }: SecurityReport, key: string): string =>
   settings.find((setting) => setting.key === key)?.value ?? "";
 export const isOn = (report: SecurityReport, key: string) =>
   valueOf(report, key) === "true";
+/** Whether it has a value that a public demo keeps from its visitors. */
+export const isHiddenValue = ({ settings }: SecurityReport, key: string) =>
+  isHiddenInDemo(
+    settings.find((setting) => setting.key === key),
+    "value",
+  );
+/** Whether a program in front of Hatchdoor passed this browser's request on,
+ * which a visitor to a demo is told without its address. */
+export const cameThroughProxy = (arrival: SeenArrival) =>
+  Boolean(arrival.proxy) || isHiddenInDemo(arrival, "proxy");
 /** Set in the environment, which wins over this page. */
 export const isLocked = ({ settings }: SecurityReport, key: string) =>
   Boolean(settings.find((setting) => setting.key === key)?.locked);
@@ -194,7 +210,7 @@ export async function loadSecurity(): Promise<SecurityReport | null> {
     is_new: newThisVisit.has(idOf(event)),
   }));
   show({ report: { ...report, events }, answered: true });
-  if (hadNews) {
+  if (hadNews && !isVisitor()) {
     const seen = await send("/api/v1/security/seen", { as_of: report.as_of });
     if (seen instanceof Response) {
       await lookForNews();

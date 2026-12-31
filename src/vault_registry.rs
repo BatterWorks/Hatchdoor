@@ -451,6 +451,18 @@ impl VaultDefinition {
         &self.source
     }
 
+    /// Whether it is on and syncs both ways, so that Hatchdoor pushes to its
+    /// Git server.
+    pub fn writes_to_git_server(&self) -> bool {
+        let mode = match &self.source {
+            VaultSource::ExistingGit { mode, .. } | VaultSource::ManagedGit { mode, .. } => {
+                Some(*mode)
+            }
+            VaultSource::Local { .. } => None,
+        };
+        self.enabled && mode == Some(VaultGitMode::TwoWay)
+    }
+
     pub fn exclude_patterns(&self) -> &[String] {
         &self.exclude_patterns
     }

@@ -12,8 +12,7 @@
 //! Two things stay here because they are transport and have no MCP
 //! counterpart: the collection-wide SSE invalidation stream, and the shared
 //! `403 demo_read_only` refusal body that `src/server.rs`'s
-//! `reject_demo_mutation` middleware returns before a Vault-control route
-//! runs (#109).
+//! `refuse_changes_on_a_demo` returns before any change runs (ADR-63).
 //!
 //! This is the first HTTP surface over the Vault collection registry and
 //! runtime: it carries no instance-wide readiness gate, so collection
@@ -127,7 +126,7 @@ pub(crate) fn internal_error_response(
 pub(crate) fn demo_read_only_response() -> Response {
     VaultApiError::new(
         "demo_read_only",
-        "This is a public read-only demo instance; mutations and Vault-control operations are disabled.",
+        crate::people::DEMO_CHANGES_NOTHING,
         None,
         false,
     )

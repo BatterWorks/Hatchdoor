@@ -8,10 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Extension;
 use axum::extract::DefaultBodyLimit;
-use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::extract::{MatchedPath, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use tokio::task::JoinHandle;
@@ -31,6 +31,7 @@ use crate::auth::{
 use crate::cache::{ModelFiles, SqliteCache};
 use crate::clock::Clock;
 use crate::config::AppConfig;
+use crate::demo_answers::{marked_alone, without_reasons};
 use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
@@ -50,12 +51,13 @@ use crate::handlers::{
     leave_to_sign_in_handler, leave_to_tie_handler, list_folders_handler, list_people_handler,
     list_vaults_handler, make_key_handler, make_own_key_handler, make_reset_link_handler,
     offer_authenticator_handler, old_token_handler, own_page_handler, patch_settings_handler,
-    prove_for_reset_handler, prove_handler, publish_recovery_branch_handler, put_in_group_handler,
-    refresh_vault_handler, remove_authenticator_handler, remove_group_handler,
-    remove_password_handler, remove_person_handler, removed_vaults_handler, rename_group_handler,
-    rename_person_handler, replace_authenticator_handler, retry_vault_handler, return_handler,
-    saw_security_handler, security_handler, security_news_handler, session_handler,
-    set_admin_handler, settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
+    pick_demo_person_handler, prove_for_reset_handler, prove_handler, public_demo_handler,
+    publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
+    remove_authenticator_handler, remove_group_handler, remove_password_handler,
+    remove_person_handler, removed_vaults_handler, rename_group_handler, rename_person_handler,
+    replace_authenticator_handler, retry_vault_handler, return_handler, saw_security_handler,
+    security_handler, security_news_handler, session_handler, set_admin_handler,
+    settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
     sign_everyone_out_handler, sign_in_handler, sign_out_handler, sign_out_person_handler,
     signed_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
     stop_sharing_vault_handler, stop_sharing_vault_with_group_handler, sync_vault_handler,
@@ -78,7 +80,9 @@ use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
     CacheIntegrity, GEMMA_REVISION, ModelSetup, NOMIC_REVISION, SelectedModel,
 };
-use crate::people::{KeyLevel, LeftBy2x, PeopleAccess, VaultAccess, saved_copies};
+use crate::people::{
+    DEMO_PERSON, DemoStart, KeyLevel, LeftBy2x, PeopleAccess, VaultAccess, saved_copies,
+};
 use crate::runtime_config::{Environment, live_settings_defaults};
 use crate::settings_place::{SettingsPlace, WEB_TOKEN_OF_2X};
 use crate::startup::StartupTracker;
@@ -115,19 +119,19 @@ async fn shutdown_signal() {
     ctrl_c.await;
 }
 
-/// Refuse a demo start whose operator has MCP configured. The registry check
-/// in [`check_demo_mode_registry_posture`] is the one that refuses Git
-/// writeback; the retired `HATCHDOOR_GIT_SYNC_ENABLED` is never read, so a
-/// value left in `.env` cannot stop a start (#644).
-pub fn check_demo_mode_posture(demo_mode: bool, mcp_enabled: bool) -> Result<(), String> {
-    if !demo_mode {
-        return Ok(());
-    }
-    if mcp_enabled {
-        return Err(
-            "HATCHDOOR_DEMO_MODE=true is incompatible with HATCHDOOR_MCP_ENABLED=true; disable MCP for public demos."
-                .to_string(),
-        );
+/// Refuse to start a demo with agent access on while nobody is picked for its
+/// visitors to look around as. With somebody picked they read that it is on,
+/// and still no agent gets in (ADR-63 decision 8). The registry check in
+/// [`check_demo_mode_registry_posture`] is the one that refuses Git writeback;
+/// the retired `HATCHDOOR_GIT_SYNC_ENABLED` is never read, so a value left in
+/// `.env` cannot stop a start (#644).
+pub fn check_demo_agent_access(mcp_enabled: bool, somebody_picked: bool) -> Result<(), String> {
+    if mcp_enabled && !somebody_picked {
+        return Err(format!(
+            "HATCHDOOR_DEMO_MODE=true is refused while agents can connect and nobody is picked \
+             for the demo. Set HATCHDOOR_MCP_ENABLED=false, or give the sign-in name of the \
+             person visitors look around as in {DEMO_PERSON}."
+        ));
     }
     Ok(())
 }
@@ -176,16 +180,9 @@ fn legacy_environment_warning(environment_keys: &[String]) -> Option<String> {
     Some(message)
 }
 
-/// `check_demo_mode_posture` above only inspects the legacy single-vault Git
-/// sync of `config.vault_source`; it cannot see the durable Vault registry,
-/// which is
-/// loaded afterward and then activated by
-/// `VaultCollectionRuntime::reconcile_and_reconstruct`. A registry Vault
-/// configured for two-way Git sync would otherwise pass startup and later
-/// have Git writeback scheduled for it while demo mode is enabled, missing
-/// the same fail-fast refusal (#109). Read-only acquisition/pull
-/// (`LocalHistory`/`PullOnly`) remains permitted, matching the accepted demo
-/// boundary.
+/// A Vault that syncs both ways would write to its Git server while this is a
+/// demo, so it refuses the start (#109). Local history and Pull-only stay
+/// allowed.
 pub fn check_demo_mode_registry_posture(
     demo_mode: bool,
     snapshot: &crate::vault_registry::VaultRegistrySnapshot,
@@ -194,15 +191,7 @@ pub fn check_demo_mode_registry_posture(
         return Ok(());
     }
     for definition in snapshot.definitions() {
-        if !definition.enabled() {
-            continue;
-        }
-        let mode = match definition.source() {
-            crate::vault_registry::VaultSource::ExistingGit { mode, .. }
-            | crate::vault_registry::VaultSource::ManagedGit { mode, .. } => Some(*mode),
-            crate::vault_registry::VaultSource::Local { .. } => None,
-        };
-        if mode == Some(crate::vault_registry::VaultGitMode::TwoWay) {
+        if definition.writes_to_git_server() {
             return Err(format!(
                 "HATCHDOOR_DEMO_MODE=true is incompatible with Git writeback; Vault {} is \
                  registered with two-way Git mode; disable demo mode or change the Vault to \
@@ -252,6 +241,20 @@ pub fn build_router(state: AppState) -> Router {
 
     let admin_only = axum::middleware::from_fn(require_admin);
     let visitor = axum::middleware::from_fn_with_state(state.people.clone(), admit_a_visitor);
+    // ADR-63: a demo that shows the app as somebody sees it has the Settings
+    // pages too, and each of their answers goes through `demo_answers`. With
+    // nobody picked it has none of them, as on 2.x.
+    let shows_somebody = state.demo_mode && state.people.visitor().is_some();
+    let has_settings = !state.demo_mode || shows_somebody;
+    let about_somebody = |routes: Router<AppState>| {
+        if state.demo_mode {
+            routes
+                .layer(visitor.clone())
+                .layer(axum::middleware::from_fn(marked_alone))
+        } else {
+            routes.layer(sign_in.clone())
+        }
+    };
 
     let model_setup = Router::new()
         .route("/api/model/accept-gemma", post(accept_gemma_handler))
@@ -265,18 +268,20 @@ pub fn build_router(state: AppState) -> Router {
             reject_demo_model_setup,
         ));
 
-    // Settings deliberately do not exist in demo mode, rather than existing
-    // and refusing writes. They are operator controls, not demo content.
-    let settings = if state.demo_mode {
+    let settings = if !has_settings {
         Router::new()
     } else {
-        Router::new()
+        let settings = Router::new()
             .route(
                 "/api/settings",
                 get(get_settings_handler).patch(patch_settings_handler),
             )
             .route("/api/v1/security", get(security_handler))
             .route("/api/v1/security/news", get(security_news_handler))
+            .route(
+                "/api/v1/security/demo",
+                get(public_demo_handler).put(pick_demo_person_handler),
+            )
             .route("/api/v1/security/seen", post(saw_security_handler))
             .route(
                 "/api/v1/security/sign-everyone-out",
@@ -295,16 +300,21 @@ pub fn build_router(state: AppState) -> Router {
                 post(go_straight_handler),
             )
             .layer(admin_only.clone())
-            .layer(web_activity.clone())
-            .layer(sign_in.clone())
+            .layer(web_activity.clone());
+        about_somebody(settings)
     };
 
-    // How someone comes to have a sign-in, so no sign-in guards them. A demo
-    // has neither page, and answers these like any unknown API path.
-    let people = if state.demo_mode {
-        Router::new()
-    } else {
-        Router::new()
+    // How someone comes to have a sign-in, so no sign-in guards them. On a demo
+    // the addresses lead to its front page.
+    let sign_in_page = || {
+        if state.demo_mode {
+            get(|| async { Redirect::temporary("/") })
+        } else {
+            get(spa_index_handler)
+        }
+    };
+    let people = if has_settings {
+        let people = Router::new()
             .route("/api/v1/session", get(session_handler))
             .route("/api/v1/setup/check", post(check_setup_handler))
             .route("/api/v1/setup/old-token", post(old_token_handler))
@@ -328,19 +338,27 @@ pub fn build_router(state: AppState) -> Router {
                 post(code_after_service_handler),
             )
             .route(SIGNED_OUT_PATH, post(signed_out_handler))
-            .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
-            .route("/setup", get(spa_index_handler))
-            .route("/invite", get(spa_index_handler))
-            .route("/reset", get(spa_index_handler))
-            .route("/sign-in", get(spa_index_handler))
-            .route(CALLBACK_PATH, get(spa_index_handler))
-    };
-
-    // A person's own sign-in. A demo has nobody to show it to.
-    let own_page = if state.demo_mode {
-        Router::new()
+            .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT));
+        if state.demo_mode {
+            people.layer(axum::middleware::from_fn(marked_alone))
+        } else {
+            people
+        }
     } else {
         Router::new()
+    };
+    let people = people
+        .route("/setup", sign_in_page())
+        .route("/invite", sign_in_page())
+        .route("/reset", sign_in_page())
+        .route("/sign-in", sign_in_page())
+        .route(CALLBACK_PATH, sign_in_page());
+
+    // A person's own sign-in.
+    let own_page = if !has_settings {
+        Router::new()
+    } else {
+        let own_page = Router::new()
             .route("/api/v1/me", get(own_page_handler))
             .route("/api/v1/me/proof", post(prove_handler))
             .route("/api/v1/me/proof/leave", post(leave_to_prove_handler))
@@ -378,15 +396,15 @@ pub fn build_router(state: AppState) -> Router {
                 patch(change_own_key_handler).delete(cancel_own_key_handler),
             )
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
-            .layer(web_activity.clone())
-            .layer(sign_in.clone())
+            .layer(web_activity.clone());
+        about_somebody(own_page)
     };
 
-    // Who is on the instance. A demo publishes nobody.
-    let people_page = if state.demo_mode {
+    // Who is on the instance.
+    let people_page = if !has_settings {
         Router::new()
     } else {
-        Router::new()
+        let people_page = Router::new()
             .route(
                 "/api/v1/people",
                 get(list_people_handler).post(add_person_handler),
@@ -440,8 +458,8 @@ pub fn build_router(state: AppState) -> Router {
                 put(put_in_group_handler).delete(take_out_of_group_handler),
             )
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
-            .layer(web_activity.clone())
-            .layer(sign_in.clone())
+            .layer(web_activity.clone());
+        about_somebody(people_page)
     };
 
     // MCP remains reachable during initial setup. It advertises the full stable
@@ -471,19 +489,27 @@ pub fn build_router(state: AppState) -> Router {
     // (#101's documented gap). Discovery, events, exact reads, contained
     // assets/downloads, resolve/resolve-batch, and one-or-all
     // tree/recent/stats/graph/search stay reachable unauthenticated. Every
-    // mutation and Vault-control route (collection management, manual Git
-    // sync/retry, Markdown mutations, write-capabilities discovery) is
-    // wrapped individually below in `reject_demo_mutation`, which refuses
-    // with the shared `403 demo_read_only` error before running — mounted
-    // per mutating route/method rather than over this whole group, so a GET
-    // read sharing a path with a mutating verb is unaffected.
-    let demo_guard = axum::middleware::from_fn_with_state(state.clone(), reject_demo_mutation);
+    // change is refused around all of these routes at once, by
+    // `refuse_changes_on_a_demo` below. `demo_guard` is for the reads a demo
+    // refuses too, with the same `403 demo_read_only`.
+    let demo_guard = axum::middleware::from_fn_with_state(state.clone(), refuse_on_a_demo);
+    // Two of these reads name folders and Git addresses of the server.
+    let vault_list = get(list_vaults_handler);
+    let removed_vaults = get(removed_vaults_handler);
+    let (vault_list, removed_vaults) = if shows_somebody {
+        let marked = axum::middleware::from_fn(marked_alone);
+        (
+            vault_list.layer(marked.clone()),
+            removed_vaults.layer(marked),
+        )
+    } else {
+        (vault_list, removed_vaults.layer(demo_guard.clone()))
+    };
     let vaults_v1 = {
         let vaults_v1 = Router::new()
             .route(
                 "/api/v1/vaults",
-                get(list_vaults_handler)
-                    .merge(post(create_vault_handler).layer(demo_guard.clone())),
+                vault_list.merge(post(create_vault_handler)),
             )
             .route(
                 "/api/v1/vaults/events",
@@ -491,97 +517,77 @@ pub fn build_router(state: AppState) -> Router {
             )
             .route(
                 "/api/v1/vaults/{vault_id}",
-                patch(edit_vault_handler)
-                    .delete(disconnect_vault_handler)
-                    .layer(demo_guard.clone()),
+                patch(edit_vault_handler).delete(disconnect_vault_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/enable",
-                post(enable_vault_handler).layer(demo_guard.clone()),
+                post(enable_vault_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/disable",
-                post(disable_vault_handler).layer(demo_guard.clone()),
+                post(disable_vault_handler),
             )
-            .route(
-                "/api/v1/vaults/{vault_id}/sync",
-                post(sync_vault_handler).layer(demo_guard.clone()),
-            )
-            .route(
-                "/api/v1/vaults/{vault_id}/retry",
-                post(retry_vault_handler).layer(demo_guard.clone()),
-            )
+            .route("/api/v1/vaults/{vault_id}/sync", post(sync_vault_handler))
+            .route("/api/v1/vaults/{vault_id}/retry", post(retry_vault_handler))
             .route(
                 "/api/v1/vaults/{vault_id}/recovery-branch",
-                post(publish_recovery_branch_handler).layer(demo_guard.clone()),
+                post(publish_recovery_branch_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/refresh",
-                post(refresh_vault_handler).layer(demo_guard.clone()),
+                post(refresh_vault_handler),
             )
-            .route(
-                "/api/v1/vaults/{vault_id}/owner",
-                put(give_vault_handler).layer(demo_guard.clone()),
-            )
-            .route(
-                "/api/v1/removed-vaults",
-                get(removed_vaults_handler).layer(demo_guard.clone()),
-            )
+            .route("/api/v1/vaults/{vault_id}/owner", put(give_vault_handler))
+            .route("/api/v1/removed-vaults", removed_vaults)
             .route(
                 "/api/v1/removed-vaults/{vault_id}",
-                delete(forget_removed_vault_handler).layer(demo_guard.clone()),
+                delete(forget_removed_vault_handler),
             )
             .route(
                 "/api/v1/removed-vaults/{vault_id}/bring-back",
-                post(bring_vault_back_handler).layer(demo_guard.clone()),
+                post(bring_vault_back_handler),
             )
             .route(
                 "/api/v1/removed-vaults/{vault_id}/delete-files",
-                post(delete_vault_files_handler).layer(demo_guard.clone()),
+                post(delete_vault_files_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/access/{person_id}",
-                put(share_vault_handler)
-                    .delete(stop_sharing_vault_handler)
-                    .layer(demo_guard.clone()),
+                put(share_vault_handler).delete(stop_sharing_vault_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/access/groups/{group_id}",
-                put(share_vault_with_group_handler)
-                    .delete(stop_sharing_vault_with_group_handler)
-                    .layer(demo_guard.clone()),
+                put(share_vault_with_group_handler).delete(stop_sharing_vault_with_group_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes",
-                post(vault_scoped_create_note_handler).layer(demo_guard.clone()),
+                post(vault_scoped_create_note_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}",
                 get(vault_scoped_note_handler).merge(
-                    put(vault_scoped_update_note_handler)
-                        .delete(vault_scoped_delete_note_handler)
-                        .layer(demo_guard.clone()),
+                    put(vault_scoped_update_note_handler).delete(vault_scoped_delete_note_handler),
                 ),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/undo-delete",
-                post(vault_scoped_undo_delete_handler).layer(demo_guard.clone()),
+                post(vault_scoped_undo_delete_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/rename",
-                patch(vault_scoped_rename_note_handler).layer(demo_guard.clone()),
+                patch(vault_scoped_rename_note_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/move",
-                patch(vault_scoped_move_note_handler).layer(demo_guard.clone()),
+                patch(vault_scoped_move_note_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/move-rename",
-                patch(vault_scoped_move_rename_note_handler).layer(demo_guard.clone()),
+                patch(vault_scoped_move_rename_note_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/archive",
-                patch(vault_scoped_archive_note_handler).layer(demo_guard.clone()),
+                patch(vault_scoped_archive_note_handler),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/notes/{slug}/links",
@@ -646,12 +652,8 @@ pub fn build_router(state: AppState) -> Router {
                 get(vault_scope_search_handler),
             )
             .layer(web_activity.clone());
-        // #109: on a demo an unauthenticated request must reach the
-        // mutation-specific `demo_guard` (`reject_demo_mutation`) already
-        // layered on individual routes above, which answers mutations with
-        // the stable `403 demo_read_only` refusal, never a bare `401`.
         if state.demo_mode {
-            vaults_v1.layer(visitor.clone())
+            (vaults_v1.layer(visitor.clone())).layer(axum::middleware::from_fn(without_reasons))
         } else {
             vaults_v1.layer(sign_in.clone())
         }
@@ -672,7 +674,7 @@ pub fn build_router(state: AppState) -> Router {
     // Open on a demo, as `vaults_v1` is: asset visibility is decided there by
     // the handler's own layer rules.
     let vault_assets = if state.demo_mode {
-        vault_assets.layer(visitor.clone())
+        (vault_assets.layer(visitor.clone())).layer(axum::middleware::from_fn(without_reasons))
     } else {
         vault_assets.layer(axum::middleware::from_fn_with_state(
             AssetReaders {
@@ -688,19 +690,12 @@ pub fn build_router(state: AppState) -> Router {
     // auth, mirroring the legacy `/api/attachment` route it replaces: an MCP
     // agent that already holds its key can use it directly. It
     // accepts a sign-in too, since the web UI's paste-to-upload flow
-    // hits the same endpoint. #109: mounted in demo mode too, like the rest of
-    // this router, but gated by `reject_demo_mutation` since it is a content
-    // mutation.
+    // hits the same endpoint.
     let vault_attachment = Router::new().route(
         "/api/v1/vaults/{vault_id}/attachments",
         post(vault_scoped_upload_attachment_handler)
-            .layer(DefaultBodyLimit::max(attachment_body_limit))
-            .layer(demo_guard.clone()),
+            .layer(DefaultBodyLimit::max(attachment_body_limit)),
     );
-    // #109: same reasoning as `vaults_v1` above. This route is a content
-    // mutation, so demo mode must answer with `403 demo_read_only` from the
-    // route's own `demo_guard` layer rather than a bare `401` from the
-    // gate that would otherwise wrap the whole subrouter first.
     let vault_attachment = if state.demo_mode {
         vault_attachment.layer(visitor)
     } else {
@@ -724,9 +719,7 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/vaults/{vault_id}/transfers/{*path}",
             get(download_transfer_handler).merge(
-                post(upload_transfer_handler)
-                    .layer(DefaultBodyLimit::max(attachment_body_limit))
-                    .layer(demo_guard.clone()),
+                post(upload_transfer_handler).layer(DefaultBodyLimit::max(attachment_body_limit)),
             ),
         )
         .layer(Extension(mcp_transport.limiter()));
@@ -778,7 +771,6 @@ pub fn build_router(state: AppState) -> Router {
         .route(READINESS_PATH, get(readiness_handler))
         .route("/api/startup-status", get(startup_status_handler))
         .merge(docs)
-        .merge(model_setup)
         .merge(settings)
         .merge(people)
         .merge(own_page)
@@ -808,7 +800,17 @@ pub fn build_router(state: AppState) -> Router {
             ServeFile::new("frontend/dist/registerSW.js"),
         )
         .route_service("/sw.js", ServeFile::new("frontend/dist/sw.js"))
-        .nest_service("/assets", ServeDir::new("frontend/dist/assets"))
+        .nest_service("/assets", ServeDir::new("frontend/dist/assets"));
+    // Around every route there is, before a handler reads anything of the
+    // request. An address no route matches changes nothing.
+    let web = if state.demo_mode {
+        web.route_layer(axum::middleware::from_fn(refuse_changes_on_a_demo))
+    } else {
+        web
+    };
+    let web = web
+        // On a demo these do not exist, rather than refuse.
+        .merge(model_setup)
         // An address no route or built file matches still loads the app, which
         // renders its own not-found state (#302); the reserved prefixes keep a
         // bare 404.
@@ -1495,19 +1497,29 @@ async fn reject_demo_model_setup(
     next.run(request).await
 }
 
-/// Demo mode (#109) publishes the whole enabled Vault collection as public
-/// read-only: every content mutation and Vault-control route stays mounted
-/// and reachable — unlike settings/setup, which stay absent (`404`) as
-/// operator-only surfaces — but refuses with the structured `403
-/// demo_read_only` error before any state changes. Applied per mutating
-/// route/method in `build_router` so a GET read sharing a path with a
-/// mutating verb (e.g. `POST /api/v1/vaults`, `PUT
-/// .../notes/{slug}`) is unaffected.
-async fn reject_demo_mutation(
-    State(state): State<AppState>,
-    request: Request,
-    next: Next,
-) -> Response {
+/// ADR-63 decision 5: a demo changes nothing, for anybody. This one check is
+/// around every route, so a new one that changes something is refused too.
+async fn refuse_changes_on_a_demo(request: Request, next: Next) -> Response {
+    // It reads, and takes its question in the body. By the route and not by the
+    // address, because a note can be called this too.
+    const READS_WITH_A_POST: &str = "/api/v1/vaults/{vault_id}/resolve-batch";
+    let reads = matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) || (request.method() == Method::POST
+        && request
+            .extensions()
+            .get::<MatchedPath>()
+            .is_some_and(|route| route.as_str() == READS_WITH_A_POST));
+    if reads {
+        next.run(request).await
+    } else {
+        demo_read_only_response()
+    }
+}
+
+/// For the reads a demo refuses as it does a change.
+async fn refuse_on_a_demo(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if state.demo_mode {
         return demo_read_only_response();
     }
@@ -1819,7 +1831,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     if let Some(message) = arrival_rules.warning() {
         warn!("{message}");
     }
-    crate::people::SignInRules::from_snapshot(&startup_snapshot)
+    let sign_in_rules = crate::people::SignInRules::from_snapshot(&startup_snapshot)
         .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
     let sign_in_service = crate::people::SignInService::from_environment(&environment)
         .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
@@ -1833,10 +1845,6 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
             None
         }
     };
-
-    if let Err(message) = check_demo_mode_posture(config.demo_mode, mcp_config.enabled) {
-        return Err(refuse_start(message));
-    }
 
     // The registry fences its own state directory off Vault roots; the cache
     // directory and the settings file's directory are instance state too, so
@@ -1874,6 +1882,26 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         vault_registry.clone(),
     )
     .map_err(refuse_start)?;
+    let demo_person = crate::people::demo_person_in(&environment);
+    // Read before the first write of this start: a demo that is refused leaves
+    // nothing behind.
+    let people_of_a_demo = if config.demo_mode {
+        let people = PeopleAccess::open_for_a_demo(DemoStart {
+            state_dir: &state_dir,
+            instance_state: &instance_state,
+            homes: homes.clone(),
+            named: demo_person.clone(),
+            service: sign_in_service.clone(),
+            rules: sign_in_rules,
+            clock: clock.clone(),
+        })
+        .map_err(refuse_start)?;
+        check_demo_agent_access(mcp_config.enabled, people.visitor().is_some())
+            .map_err(refuse_start)?;
+        Some(people)
+    } else {
+        None
+    };
     // The registry step below may write an empty registry, so it runs only
     // after the security and configuration refusals above.
     // ADR-40 decision 6: whether this install existed is read before anything
@@ -1915,8 +1943,8 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?;
     // ADR-61 decision 8: the people files are written before the start is
     // recorded. A demo leaves them alone (ADR-63).
-    let people = if config.demo_mode {
-        PeopleAccess::of_a_demo(clock.clone())
+    let people = if let Some(people) = people_of_a_demo {
+        people
     } else {
         let listed: Vec<_> = match &registry_state {
             VaultRegistryState::Ready(listed) => listed.vault_ids().collect(),
@@ -1963,6 +1991,7 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
         crate::vault_management::settle_stopped_moves(&vault_registry, &people);
         people.record_changes_in_the_environment(&startup_snapshot, &instance_state);
         people.begin_with_service(sign_in_service);
+        people.begin_with_demo_person(demo_person);
         let listed = vault_registry
             .load()
             .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?;
@@ -2741,11 +2770,11 @@ mod tests {
     }
 
     #[test]
-    fn demo_mode_posture_rejects_external_write_surfaces() {
-        assert!(check_demo_mode_posture(true, false).is_ok());
-        assert!(check_demo_mode_posture(false, true).is_ok());
+    fn a_demo_takes_agent_access_only_with_somebody_picked() {
+        assert!(check_demo_agent_access(false, false).is_ok());
+        assert!(check_demo_agent_access(true, true).is_ok());
 
-        let mcp_error = check_demo_mode_posture(true, true).expect_err("mcp rejected");
+        let mcp_error = check_demo_agent_access(true, false).expect_err("mcp rejected");
         assert!(mcp_error.contains("HATCHDOOR_MCP_ENABLED"));
     }
 
@@ -8777,7 +8806,7 @@ mod tests {
     async fn demo_mode_reads_stay_open_and_mutations_stay_403_not_401() {
         // #109 finding 2: people on file must not turn public demo reads into
         // `401`, nor let the sign-in gate answer a mutation before
-        // `reject_demo_mutation` can, whether a request presents nothing, a
+        // `refuse_changes_on_a_demo` can, whether a request presents nothing, a
         // wrong token or a sign-in.
         let (app, tmp, state) = demo_app_for_tests();
         let vault_path = tmp.path().join("demo-vault");
@@ -9595,6 +9624,9 @@ mod tests {
         let body = json_body(response).await;
         assert_eq!(body["recovery"]["code"], "vault_registry_recovery_required");
         assert_eq!(body["demo_mode"], true);
+        // Its own words name the file on the server (ADR-63 decision 6).
+        let folder = state.vault_registry.path().parent().expect("folder");
+        assert!(!body.to_string().contains(folder.to_str().expect("text")));
     }
 
     /// #427 removed the legacy import's recovery: discovery no longer carries

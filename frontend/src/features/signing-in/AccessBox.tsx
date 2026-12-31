@@ -8,7 +8,9 @@ import {
 } from "react";
 
 import { Brand, ThemeCycler } from "../../components/Brand";
+import { SwitchedOffInput } from "../../components/HiddenInDemo";
 import { UiButton } from "../../components/ui";
+import { useIsVisitor } from "../../lib/visiting";
 import { useHelp, type HelpLocation } from "../help";
 import { isWholeCode, onlyDigits } from "./digits";
 import { ErrorLine } from "./ErrorLine";
@@ -205,6 +207,16 @@ export function PasswordField({
   const id = useId();
   const classes = LOOKS[look];
   const [shown, setShown] = useState(false);
+  if (useIsVisitor()) {
+    return (
+      <div className={classes.field}>
+        <label className={classes.label} htmlFor={id}>
+          {label}
+        </label>
+        <SwitchedOffInput id={id} />
+      </div>
+    );
+  }
   return (
     <div className={classes.field}>
       <label className={classes.label} htmlFor={id}>

@@ -251,7 +251,7 @@ export function ProvedDialog({
   run: (proof?: string) => Promise<Refusal | null>;
   /** What the page says once it is made, if anything. A function when that
    * depends on what the change did. */
-  done: string | null | (() => string | null);
+  done: Exclude<ReactNode, (...args: never) => unknown> | (() => ReactNode);
   onDone: () => void;
   onCancel: () => void;
   className?: string;

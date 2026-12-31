@@ -289,9 +289,7 @@ describe("write mode re-reads keep or drop Edit for the right reasons (#339)", (
     fireEvent.click(screen.getByRole("button", { name: "Create and open" }));
 
     expect(
-      await screen.findByText(
-        "This is a public read-only demo, so that change was not saved.",
-      ),
+      await screen.findByText("This is a demo. Nothing can be changed here."),
     ).toBeInTheDocument();
     await waitFor(() => {
       expect(server.capabilityReads).toBeGreaterThan(readsBefore);

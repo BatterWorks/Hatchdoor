@@ -7,6 +7,7 @@
  */
 
 import { apiFetch } from "../../api/api";
+import { isHiddenInDemo } from "../../lib/visiting";
 import type {
   VaultId,
   VaultRuntimeError,
@@ -56,9 +57,14 @@ export const MAX_POLL_MINUTES = 1440;
 export const MIN_POLL_MINUTES = 1;
 
 /** What a Vault is. */
-export function sourceLabel({ source, downloaded }: VaultSummary): string {
+/** Whether Hatchdoor downloaded it from a Git address. */
+export const isFromGit = ({ source, downloaded }: VaultSummary): boolean =>
+  downloaded === true || source?.type === "managed_git";
+
+export function sourceLabel(vault: VaultSummary): string {
+  const { source } = vault;
   if (!source) return "Vault source";
-  if (downloaded || source.type === "managed_git") return "Downloaded from Git";
+  if (isFromGit(vault)) return "Downloaded from Git";
   if (source.type === "local") return "A folder on this server";
   return "An existing Git folder";
 }
@@ -68,6 +74,10 @@ export function sourceFolder(source: VaultSource): string | undefined {
   if (source.type === "local") return source.path;
   return source.type === "existing_git" ? source.repository_path : undefined;
 }
+
+/** Whether a public demo keeps that folder from its visitors. */
+export const isFolderHidden = (source: VaultSource): boolean =>
+  isHiddenInDemo(source, "path") || isHiddenInDemo(source, "repository_path");
 
 /** Issue #121: what the record stores is two facts (where the folder came
  * from, and what Git does with it), not one four-valued field. This reads
@@ -448,7 +458,9 @@ export function describeGitFailure(
     return {
       label: "sync failed",
       tier: "error",
-      sentence: `Something unexpected stopped this Vault's sync: ${error.message} Press Try again.`,
+      sentence: error.message
+        ? `Something unexpected stopped this Vault's sync: ${error.message} Press Try again.`
+        : "Something unexpected stopped this Vault's sync. Press Try again.",
     };
   }
   const description: GitFailureDescription = {

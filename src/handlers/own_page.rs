@@ -5,8 +5,8 @@
 //! person's app shows or the password of someone without one, which is needed
 //! once in 15 minutes and may be left out until the answer says `proof_needed`.
 //! Someone with neither proves it at the outside sign-in service first
-//! (`handlers::sign_in_service`). `people` decides all of it. A demo has none of
-//! these routes (`src/server.rs`).
+//! (`handlers::sign_in_service`). `people` decides all of it. A visitor to a
+//! demo reads the demo person's page (`src/demo_answers.rs`).
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;

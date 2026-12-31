@@ -95,7 +95,7 @@ Two switches on **Agent access (MCP)** count for every key on the server, and bo
 
 Select **Remove** at the bottom of the person's page. They are signed out everywhere at their next request, their agent keys stop at once, and their password, their codes and the account they connected at [[How to connect a sign-in service|a sign-in service]] are gone. It does not work the other way around: somebody removed at that service is still a person here. No note is deleted. Everything shared with them ends, they leave every group, and [[How to share a Vault#When someone is removed|the Vaults they owned]] go to the care of the admins. Hatchdoor lists those Vaults before you confirm. Their home folder stays on disk. Their name stays on file, so nobody else gets it, nor the folder.
 
-If they never joined, their invite link stops working and the name is free again. Whoever gets it next gets the home folder of that name too. Removing an admin asks for the code from your phone.
+If they never joined, their invite link stops working and the name is free again. Whoever gets it next gets the home folder of that name too. Removing an admin asks for the code from your phone. Hatchdoor also warns you when the person is the one whom visitors of a [[The security model#A public demo|public demo]] look around as.
 
 ## What everyone else sees
 

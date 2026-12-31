@@ -2,9 +2,10 @@
 // they still have to be told. The page in Settings and the dialog at the next
 // visit show one copy of it, read again after every change.
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore, type ReactNode } from "react";
 
 import { apiFetch } from "../../api/api";
+import { isVisitor, type OnADemo } from "../../lib/visiting";
 import type { AgentKey, AgentSwitches, NoticedKey } from "../agent-keys";
 import {
   NOT_REACHED,
@@ -14,10 +15,11 @@ import {
 } from "./signInApi";
 
 /** A device as its person can recognise it. */
-export type Device = {
+export type Device = OnADemo & {
   /** "Firefox on Linux", or `null` when it did not say. */
   device: string | null;
-  address: string | null;
+  /** A public demo leaves it out. */
+  address?: string | null;
   /** `proxy`: the address is that of a proxy, which hides where the device
    * is. */
   place: "home" | "outside" | "proxy" | null;
@@ -74,7 +76,7 @@ export type OwnTie = {
 };
 
 /** Whether people can have Vaults of their own on this server (ADR-60). */
-export type HomeFolders = {
+export type HomeFolders = OnADemo & {
   ready: boolean;
   /** For an admin: the lines the setup file needs. */
   to_add?: { volume: string; variable?: string };
@@ -110,7 +112,7 @@ type State = {
   page: OwnPage | null;
   answered: boolean;
   /** What the last change did, until it is closed. */
-  said: string | null;
+  said: ReactNode;
   /** What takes that change back, where something can. */
   undo: Undo | null;
 };
@@ -145,7 +147,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** What stays at the top of the page after a change. */
-export const say = (said: string | null, undo: Undo | null = null) =>
+export const say = (said: ReactNode, undo: Undo | null = null) =>
   show({ said, undo });
 
 /** Take back the change the page tells of. What was said since then stays. */
@@ -190,9 +192,10 @@ export function useOwnPage(): State {
 }
 
 /** Whether a change needs no proof now, as far as can be told here. The server
- * asks when it disagrees. */
+ * asks when it disagrees. A demo asks for none. */
 export const proofStands = ({ proved_until }: OwnPage) =>
-  proved_until !== null && Date.now() - ahead < Date.parse(proved_until);
+  isVisitor() ||
+  (proved_until !== null && Date.now() - ahead < Date.parse(proved_until));
 
 /** The outside service the reader can sign in at today, by name. */
 export const workingTie = ({ tie }: OwnPage): string | null =>

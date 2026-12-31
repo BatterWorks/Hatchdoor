@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { isVisitor } from "../../lib/visiting";
 import { SettingsLine } from "../settings";
 import { PasswordField } from "./AccessBox";
 import { AddAuthenticator } from "./AddAuthenticator";
@@ -209,11 +210,12 @@ export function ChangePassword({
     if (busy) {
       return;
     }
-    if (current === "") {
+    // Nobody types a password on a demo, and the server refuses the change.
+    if (current === "" && !isVisitor()) {
       isWrong("current", "Type the password you have now.");
       return;
     }
-    if (missingChars(fresh, least) > 0) {
+    if (missingChars(fresh, least) > 0 && !isVisitor()) {
       isWrong("fresh", tooShort(least));
       return;
     }
@@ -340,7 +342,7 @@ export function AddPassword({
       return;
     }
     setError(null);
-    if (missingChars(fresh, least) > 0) {
+    if (missingChars(fresh, least) > 0 && !isVisitor()) {
       isWrong(tooShort(least));
       return;
     }
@@ -482,7 +484,7 @@ export function StopUsingCode({
     if (busy) {
       return;
     }
-    if (missingChars(fresh, ALONE) > 0) {
+    if (missingChars(fresh, ALONE) > 0 && !isVisitor()) {
       isWrong(tooShort(ALONE));
       return;
     }

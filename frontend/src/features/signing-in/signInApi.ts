@@ -15,6 +15,7 @@ import {
   signedInPerson,
 } from "../../lib/appPerson";
 import { safeGetItem, safeRemoveItem, safeSetItem } from "../../lib/storage";
+import { noteVisiting } from "../../lib/visiting";
 
 /** What the server says about whoever is asking. */
 export type Session = {
@@ -34,6 +35,8 @@ export type Session = {
       agents_of_2x_until?: string;
     }
   | { state: "signed_in"; person: Person }
+  /** A public demo, where everybody looks around as this person. */
+  | { state: "visiting"; person: Person }
 );
 
 /** Whether nobody set this server up since it ran 2.x with a web token, which
@@ -150,12 +153,15 @@ export function lastSignedInAs(): string | null {
 }
 
 /** Who is signed in, or why nobody is. `null` when the server gave no such
- * answer: it is away, or it is a demo, which has no sign-in. */
+ * answer: it is away, or it is a demo that shows notes alone. */
 export async function readSession(): Promise<Session | null> {
   const before = signedInPerson();
   try {
     const response = await apiFetch("/api/v1/session");
     if (!response.ok) {
+      if (response.status === 404) {
+        noteVisiting(false);
+      }
       return null;
     }
     const session = (await response.json()) as Session;
@@ -166,8 +172,12 @@ export async function readSession(): Promise<Session | null> {
       // answer can be from before that.
       return await readSession();
     }
+    noteVisiting(session.state === "visiting");
     if (session.state === "signed_in") {
       enterWith(session.person);
+    } else if (session.state === "visiting") {
+      // Nothing about them is kept in this browser.
+      noteAdmin(session.person.admin);
     }
     if (session.state === "signed_in" || session.state === "signed_out") {
       // Set up, so the token of 2.x opens nothing any more.
@@ -182,7 +192,11 @@ export async function readSession(): Promise<Session | null> {
 /** Whether this server is a demo, which has nobody to sign in. */
 export async function isDemo(): Promise<boolean> {
   try {
-    return (await apiFetch("/api/v1/session")).status === 404;
+    const response = await apiFetch("/api/v1/session");
+    if (!response.ok) {
+      return response.status === 404;
+    }
+    return ((await response.json()) as Session).state === "visiting";
   } catch {
     return false;
   }
@@ -227,6 +241,7 @@ function whyNot(refused: Refusal): Exclude<SetupLink, "live"> {
       return "dead";
     case "people_files_damaged":
       return "damaged";
+    case "demo_read_only":
     case "not_found":
       return "demo";
     default:

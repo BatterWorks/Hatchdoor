@@ -22,23 +22,34 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | --- | --- |
 | `/health`, `/ready`, `/api/startup-status` | None, always |
 | `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs a sign-in |
-| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-in-service/*`, `/api/v1/sign-out`, `/auth/signed-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
-| `/api/v1/me*` | A sign-in, see [[#Your own sign-in]] and [[#Agent keys]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
-| `/api/v1/people*` | A sign-in, and for every change an admin's, see [[#People]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
+| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-in-service/*`, `/api/v1/sign-out`, `/auth/signed-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. On a demo, see [[#In demo mode]] |
+| `/api/v1/me*` | A sign-in, see [[#Your own sign-in]] and [[#Agent keys]]. On a demo, see [[#In demo mode]] |
+| `/api/v1/people*` | A sign-in, and for every change an admin's, see [[#People]]. On a demo, see [[#In demo mode]] |
 | `/api/model/*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
-| `/api/settings*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
-| `/mcp` | An agent key, see [[Connect your agent]] |
-| `/api/v1/vaults/...` reads (`GET`) | A sign-in with access to the Vault, see [[#Who can open a Vault]]; **none in demo mode** |
+| `/api/settings*`, `/api/v1/security*` | An admin's sign-in, otherwise `403 not_an_admin`. On a demo, see [[#In demo mode]] |
+| `/mcp` | An agent key, see [[Connect your agent]]. **No key works in demo mode**, see [[#In demo mode]] |
+| `/api/v1/vaults/...` reads (`GET`) | A sign-in with access to the Vault, see [[#Who can open a Vault]]; **none in demo mode**, for the Vaults a visitor reads |
 | `/api/v1/vaults/...` writes and Vault control | A sign-in with enough access to the Vault; **refused with `403 demo_read_only` in demo mode**. The route exists there, so the answer is never `404` |
 | `/api/v1/vaults/{vault_id}/attachments` (upload) | A sign-in **or** an agent key with read and write on the Vault, while MCP and its writes are on; same demo-mode refusal as other writes |
-| `/api/v1/removed-vaults*` | An admin's sign-in, otherwise `403 not_an_admin`; **refused with `403 demo_read_only` in demo mode** |
+| `/api/v1/removed-vaults*` | An admin's sign-in, otherwise `403 not_an_admin`; on a demo, see [[#In demo mode]] |
 | `/api/v1/folders` (`GET` and `POST`) | An admin's sign-in, otherwise `403 not_an_admin`; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/whats-new` | A sign-in; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/demo/analytics` | None. **Exists in demo mode only**; elsewhere it is a plain `404` |
 | `/api/v1/vaults/{vault_id}/transfers/{*path}` | No key: the transfer link's own signed query string is the credential, and only while MCP is enabled and the agent key behind the link still reaches the Vault, see [[#Transfer links]] |
 
-> [!warning]
-> In demo mode the settings, model setup and sign-in routes do not exist (`404`, or `405` for a `POST`), and every Vault-scoped route does: reads are public, and writes and Vault control answer `403 demo_read_only`. A `404` on a `/api/v1/vaults/...` path does not mean the route is missing. Check the method and the mode first.
+### In demo mode
+
+On a public demo (`HATCHDOOR_DEMO_MODE=true`) nobody signs in, and a cookie from before it opens nothing. Every request that would change something answers `403 demo_read_only`, before any proof is asked. `POST .../resolve-batch` reads, so it works. `/mcp` answers `403` with a JSON-RPC error that says the server is a public demo.
+
+**With a demo person** every read answers a visitor as it answers that person. `GET /api/v1/session` is `{"state": "visiting", "person": {...}, "sign_in_days"}`. The routes for people, groups, keys, settings, security and removed Vaults answer too, when that person may read them. They leave out what a demo hides, and an object that misses something for that reason names the fields in `hidden_in_a_demo`:
+
+```json
+{ "type": "managed_git", "mode": "pull_only", "hidden_in_a_demo": ["repository_url"] }
+```
+
+**A read that fails** with a `5xx` keeps its `code` and `retryable`, and its `message` is a general sentence. The same goes for the `error` of a Vault in `participants`. The real reason, which can name a folder or an address of the server, is not sent. This holds with nobody picked too.
+
+**With nobody picked** the session, sign-in, `/api/v1/me`, people, groups, settings and security routes do not exist: `404`, or `405` for another method than `GET`. Reads of a Vault are public for every Vault that is on.
 
 A sign-in is a cookie, which `POST /api/v1/sign-in`, `POST /api/v1/setup`, `POST /api/v1/invite` and `POST /api/v1/reset` set (see [[#Signing in]]). Its name starts with `hatchdoor_sign_in_` and ends with a few characters of this install's own, so that two installs at one host name do not replace each other's: keep the cookie under the name it came with. Over HTTPS the name starts with `__Host-hatchdoor_sign_in_` and the cookie is `Secure`. That one counts over HTTPS only, and the other over plain HTTP only. It works on every route above that needs a sign-in, reads and changes alike, and there is no other way to send it: no header and no query parameter carries it. An agent key is sent as `Authorization: Bearer <key>`, where the word `Bearer` may be in any case.
 
@@ -234,6 +245,7 @@ Each person in the list has:
 - `signs_in_with`, only when an admin asks: `password` and `authenticator`, as far as the person has them.
 - `tie`, only when an admin asks: the person's account at an outside sign-in service, as in `GET /api/v1/me`.
 - `code_optional`, only when an admin asks and only when `true`: the person may do without a code.
+- `demo_person`, only when an admin asks and only on the person whom visitors of a public demo look around as: `here` when an admin picked them, `on_server` when `HATCHDOOR_DEMO_PERSON` names them.
 
 Each group has `id`, which stays the same when the name changes, `name`, and `people`, the `id` of each person in it. Everyone who is signed in sees them all.
 
@@ -267,6 +279,8 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 | POST | `/api/v1/security/sign-in-service/disconnect` | Go without one. Body: `{"current_address"?, "sign_out"?, "proof"?}`, with the first two as above. The accounts people connected are kept, and work again when a service at the same address is connected. `204`. |
 | POST | `/api/v1/security/sign-in-service/direct` | Go straight to the service, or show the sign-in page again. Body: `{"direct", "proof"?}`. `204`, or `409 no_sign_in_service` when none is connected. |
 | POST | `/api/v1/security/sign-everyone-out` | End every sign-in on this server but the one the request carries. Body: `{"proof"?}`. `204`. |
+| GET | `/api/v1/security/demo` | Whom visitors of a public demo look around as, and what they would see. The fields are below. |
+| PUT | `/api/v1/security/demo` | Pick the demo person. Body: `{"person_id", "proof"?}`, where `null` picks nobody. `204`, or `409 demo_person_set_on_server` while `HATCHDOOR_DEMO_PERSON` names one. |
 
 `GET /api/v1/security` answers with:
 
@@ -284,6 +298,16 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 - `public_url`, only when one is set: the public address.
 - `arrival`, how this very request arrived: `address`, `at_home`, `https`, `proxy` (the address of a program that passed it on), `proxy_is_named`, and `claimed_address`, the visitor's address according to a proxy that nobody named.
 - `settings`: the four settings of the page and the two agent switches, as `GET /api/settings` has them.
+- `public_demo`: `on`, whether the server is a demo now, and `person`, the sign-in name of the demo person or `null`.
+
+`GET /api/v1/security/demo` answers with:
+
+- `demo`, whether the server is a demo now.
+- `person_id`, the demo person or `null`, and `named_on_server`, the name in `HATCHDOOR_DEMO_PERSON` or `null`. `nobody_has_that_name` is `true` when somebody is named or picked who is not here, so a demo would not start.
+- `agents_can_connect` and `two_way_vaults` (each with `vault_id` and `name`), the other two things that keep a demo from starting. The first does so only while nobody is picked.
+- `people`, everyone who can be picked: `id`, `sign_in_name`, `admin`, `joined`, `reads` (the IDs of the Vaults they read), `agent_keys` and `devices` as numbers, and the name of one of each in `an_agent_key` and `a_device`.
+- `vaults`: `vault_id`, `name`, `enabled`, `notes` and `demoted_notes`, which are `null` when the folder cannot be read.
+- `groups`, their names, and `service`, the name of the outside sign-in service or `null`.
 
 These refuse the routes that connect, change and disconnect a service and go straight to it, beside `unusable` with a `field` and those above:
 
@@ -299,7 +323,7 @@ These refuse the routes that connect, change and disconnect a service and go str
 
 ### Agent keys
 
-What **Agent keys** in Settings uses. A sign-in opens these routes and an agent key never does. An agent with an admin key makes and changes the keys of people who are not admins with the [[MCP tools reference#People, groups, keys and settings|MCP tools]]. **Absent in demo mode**, like the rest of `/api/v1/me*` and `/api/v1/people*`.
+What **Agent keys** in Settings uses. A sign-in opens these routes and an agent key never does. An agent with an admin key makes and changes the keys of people who are not admins with the [[MCP tools reference#People, groups, keys and settings|MCP tools]].
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -358,7 +382,7 @@ In demo mode (`HATCHDOOR_DEMO_MODE=true`) the page carries a link preview, the t
 
 Every response carries `<title>`, `<meta name="description">`, `og:title`, `og:description`, `og:type`, `og:site_name` (`Hatchdoor`) and `twitter:card`. When **Public address** (`HATCHDOOR_PUBLIC_URL`) is set it also carries `og:url` (the public address plus the path asked for), `og:image` (the public address plus `/link-preview.png`, one fixed 1200 by 630 picture), `og:image:width`, `og:image:height` and `og:image:alt`, and `twitter:card` is `summary_large_image`. With no public address those are left out and `twitter:card` is `summary`. Hatchdoor never builds an address from the `Host` header or a forwarded header here.
 
-A note address previews the note only when the unauthenticated read of that note would succeed. A missing note, an unknown or disabled Vault, or a note on a demoted layer gets the general wording, so a preview tells a fetcher nothing the demo's API would not. Every value is HTML-escaped. `/link-preview.png` is served without a token on every instance.
+A note address previews the note only when the unauthenticated read of that note would succeed. A missing note, an unknown or disabled Vault, a Vault the demo person cannot open, or a note on a demoted layer when nobody is picked gets the general wording, so a preview tells a fetcher nothing the demo's API would not. Every value is HTML-escaped. `/link-preview.png` is served without a token on every instance.
 
 ## Model setup
 
@@ -372,7 +396,7 @@ First-run embedding model selection. Not present in demo mode.
 
 ## Settings
 
-Server-wide instance configuration. Not present in demo mode (routes don't exist, rather than existing and refusing).
+Server-wide instance configuration. On a demo with a demo person the read works and every change is refused. With nobody picked the routes do not exist.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -448,7 +472,7 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/vaults` | List every Vault the caller reads, plus `registry_revision`/`collection_revision`. An admin also gets the Vaults they manage and cannot read, under `unreadable_vaults`, which only an admin's answer has. In demo mode, only enabled Vaults, each `source` is omitted (never exposes host paths or remote URLs to a public visitor), and the `capabilities` block is rewritten for a visitor (see below). |
+| GET | `/api/v1/vaults` | List every Vault the caller reads, plus `registry_revision`/`collection_revision`. An admin also gets the Vaults they manage and cannot read, under `unreadable_vaults`, which only an admin's answer has. On a demo the `capabilities` block is rewritten for a visitor (see below). With a demo person the list is that person's, without folder paths and Git addresses. With nobody picked it has only enabled Vaults, and no `source`. |
 | POST | `/api/v1/vaults` | Add a Vault, which the caller then owns. Anyone who is signed in can add one with a `new_folder` or `managed_git` source, and only an admin one with a folder that is on the server already. Body: `CreateVaultRequest` (below). `201` with the new definition. |
 | GET | `/api/v1/vaults/events` | Server-Sent Events stream of collection-revision changes (`vault-collection-revision` events carrying `collection_revision`, affected `vault_ids`, and a change `category`). It names only Vaults the caller reaches. Carries no Note content. |
 | PATCH | `/api/v1/vaults/{vault_id}` | Replace a Vault's whole definition. Resend every field you want to keep. Body: `EditVaultRequest`. |
@@ -483,7 +507,7 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 - **`existing_git`**: `{ "type": "existing_git", "repository_path": "...", "repository_url": "...|null", "branch": "...|null", "vault_subdirectory": "...|null", "mode": "local_history"|"pull_only"|"two_way", "poll_interval_secs": 86400 }`. A Git working copy that already exists on disk; Hatchdoor uses it in place. With `local_history`, `repository_path` may also be a plain folder: Hatchdoor creates the repository there when the Vault is added or switched to Local history, with no commit of its own. Enabling a Local history Vault whose repository has gone missing is refused instead. `repository_url` is required for `pull_only`/`two_way`, may be null only for `local_history`.
 - **`managed_git`**: `{ "type": "managed_git", "repository_url": "...", "branch": "...|null", "vault_subdirectory": "...|null", "mode": "pull_only"|"two_way", "poll_interval_secs": 900 }`. Hatchdoor clones the repository into a folder named after the Vault in the caller's home folder, and the Vault is listed as an `existing_git` one with `downloaded: true` from then on. On a server without a people folder only an admin can add one: it is cloned into the state folder and stays listed as `managed_git`, with no `local_history` mode (there is always a remote to track). `poll_interval_secs` minimum 60, default 86400. There is no maximum, but the scheduler treats anything beyond ten years as ten years, so a very large value is stored as sent and read back unchanged while still producing a `next_attempt_at` you can read.
 
-**Git schedule fields on a listed Vault.** Alongside the status fields, a Vault whose source has a remote to poll (`managed_git`, or `existing_git` in `pull_only`/`two_way`) carries two optional RFC 3339 UTC timestamps: `last_checked_at`, when its last completed Git turn finished, and `next_attempt_at`, when the next scheduled one is due. Both are absent for a source with no remote and in demo mode. They are the supported way to tell a Vault that checked and found nothing from one that has stopped checking, because a fetch that brings nothing new leaves no trace in the repository.
+**Git schedule fields on a listed Vault.** Alongside the status fields, a Vault whose source has a remote to poll (`managed_git`, or `existing_git` in `pull_only`/`two_way`) carries two optional RFC 3339 UTC timestamps: `last_checked_at`, when its last completed Git turn finished, and `next_attempt_at`, when the next scheduled one is due. Both are absent for a source with no remote and on a demo with nobody picked. They are the supported way to tell a Vault that checked and found nothing from one that has stopped checking, because a fetch that brings nothing new leaves no trace in the repository.
 
 `last_checked_at` reports the last check whether it succeeded or failed, so read it together with `git` and `git_error` rather than as a successful sync: a Vault that cannot authenticate still reports the time it last tried. It is absent until the first check completes, and it survives a restart. It is absent again, until the next check, once the Vault's repository, branch or folder changes, or its Git mode in a way its last check says nothing about, and after a restart or a resume that follows a failure Hatchdoor retries by itself (see [[Vault lifecycle states]]). `next_attempt_at` is present for every Vault with a remote, and a Vault that has never checked is due at once. It follows the live countdown, so it also accounts for a manual sync, a retry backoff, or an edit to the Vault's `poll_interval_secs`. Shortening the interval moves `next_attempt_at` back to one new interval after `last_checked_at`, which may be immediately; lengthening it leaves the pending attempt where it is. A Vault mid-backoff after a failed check keeps the backoff's own timing, so its `next_attempt_at` does not move until a check succeeds.
 
@@ -495,7 +519,7 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 
 **The `downloaded` field on a listed Vault.** `true` on an `existing_git` Vault whose folder is a clone Hatchdoor made in a home folder, and absent on any other. Changing its repository, branch or folder sets that clone aside and downloads again, where Hatchdoor would refuse the change on a checkout that somebody else made.
 
-**The `access` field on a listed Vault.** Present for a signed-in caller, absent in demo mode. `level` is what the caller can do with the notes, `owner`, `read_write` or `read`, and is absent for an admin who cannot read the Vault. `manages` says whether they may share, rename, change, pause and remove it. `owner` is `{"person_id", "sign_in_name", "you"}`, absent while the Vault has no owner, and `shared_with` lists everyone else with access as the same fields, their `level`, and `joined`, `false` for someone who never signed in. A group in that list has `group_id`, `name`, `level` and `people`, each person in it with the same fields, in place of the fields of a person. Someone who gets in several ways has the highest level, and `level` of the Vault already counts the caller's groups. A caller who does not manage the Vault gets no `source`, no `commit_identity`, no `archive_folder`, no `recovery_branch`, an empty `exclude_patterns`, `credential_configured` as `false` and no error details.
+**The `access` field on a listed Vault.** Present for a signed-in caller and for a visitor who looks around as somebody, absent on a demo with nobody picked. `level` is what the caller can do with the notes, `owner`, `read_write` or `read`, and is absent for an admin who cannot read the Vault. `manages` says whether they may share, rename, change, pause and remove it. `owner` is `{"person_id", "sign_in_name", "you"}`, absent while the Vault has no owner, and `shared_with` lists everyone else with access as the same fields, their `level`, and `joined`, `false` for someone who never signed in. A group in that list has `group_id`, `name`, `level` and `people`, each person in it with the same fields, in place of the fields of a person. Someone who gets in several ways has the highest level, and `level` of the Vault already counts the caller's groups. A caller who does not manage the Vault gets no `source`, no `commit_identity`, no `archive_folder`, no `recovery_branch`, an empty `exclude_patterns`, `credential_configured` as `false` and no error details.
 
 **The `capabilities` block on a listed Vault.** Nine booleans: `browse`, `search`, `mutate`, `pull`, `push`, `retry`, `commit`, `sync`, `publish_recovery`. On a normal instance they are derived from the Vault itself, whether its directory is readable and writable, whether its source has a remote to pull or push, whether a failure is worth retrying, and `search` only while the Vault is `active`. For a signed-in caller, what their access does not allow is `false` as well. `commit` (this Vault keeps Git history of its own: `local_history` or `two_way`) and `sync` (this Vault has a remote: `pull_only` or `two_way`) come from the Vault's definition rather than its current status, unlike `pull` and `push`, so they keep their answer while the Vault is failing. Between them they say whether `POST .../sync` will do anything and which of the two things it will do. `publish_recovery` is true for a Two-way Vault whose `git_error` is `managed_git_conflict`, and is the one state `POST .../recovery-branch` accepts. To find out whether this caller may write, read `GET /api/v1/vaults/{vault_id}/write-capabilities`, which answers for the caller and is what the Web UI gates its write controls on.
 
@@ -683,7 +707,7 @@ Hatchdoor keeps the version record in `instance.json`, beside the Vault list in 
 
 ## Vault-scoped content: one Vault
 
-Every route below is a read and stays reachable unauthenticated in demo mode, subject to the collection-wide token gate above. Note content and hashes come directly from the live file, so indexing lag never applies to them. Links are kept until Hatchdoor notices a file change; detailed statistics and saved-query rows use the published index.
+Every route below is a read, and in demo mode it answers without a sign-in. Note content and hashes come directly from the live file, so indexing lag never applies to them. Links are kept until Hatchdoor notices a file change; detailed statistics and saved-query rows use the published index.
 
 | Method | Path | Purpose |
 | --- | --- | --- |

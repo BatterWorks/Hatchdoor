@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
 import { notifyUnauthorized } from "../../api/api";
+import { isVisitor } from "../../lib/visiting";
 import {
   ChangeKey,
   EndedKey,
@@ -365,11 +366,7 @@ export function YourSignIn({
           />
           <OpenLine
             title="Where you are signed in"
-            summary={
-              others.length > 0
-                ? `${page.sign_ins.length} devices, this one included`
-                : "Only on this device"
-            }
+            summary={devicesOf(page)}
             onOpen={() => goTo("devices")}
           />
           <OpenLine
@@ -431,6 +428,17 @@ function waysIn({ password, authenticator, tie }: OwnPage): string {
     ...(tie && !tie.waiting ? [tieName(tie)] : []),
   ]);
   return ways.charAt(0).toUpperCase() + ways.slice(1);
+}
+
+/** "3 devices, this one included". No visitor to a demo is on one of them. */
+function devicesOf(page: OwnPage): string {
+  const count = page.sign_ins.length;
+  if (isVisitor()) {
+    return count === 0 ? "Nowhere" : `${count} device${count === 1 ? "" : "s"}`;
+  }
+  return othersOf(page).length > 0
+    ? `${count} devices, this one included`
+    : "Only on this device";
 }
 
 /** "3 keys, Claude Code on the laptop used 20 minutes ago". */

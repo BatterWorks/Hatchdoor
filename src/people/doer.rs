@@ -110,7 +110,7 @@ impl Records {
     /// of an agent was lowered.
     pub(super) fn admin_behind(&self, by: &Doer, now: SystemTime) -> Result<(), Refused> {
         if let Doer::Person(actor) = by {
-            let (_, person) = self.behind(actor, now)?;
+            let person = self.person_behind(actor, now)?;
             return person.admin.then_some(()).ok_or(Refused::NotAnAdmin);
         }
         self.key_has(by, KeyLevel::Admin, now)

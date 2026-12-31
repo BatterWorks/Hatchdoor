@@ -235,7 +235,7 @@ function stripSnippet(raw: string): string {
 /** What a demo visitor reads when search's model is missing or failed: no
  * operator diagnostic and nothing to act on (#339), the same posture
  * `vaultSlotLogic.ts` takes for Vault conditions in demo mode (#152). */
-const DEMO_SEARCH_UNAVAILABLE = "Search is unavailable on this demo right now.";
+const DEMO_SEARCH_UNAVAILABLE = "Search is unavailable right now.";
 
 export function SearchDialog({
   query,

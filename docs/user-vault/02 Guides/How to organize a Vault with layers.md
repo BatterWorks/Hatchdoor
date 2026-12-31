@@ -50,7 +50,7 @@ Now ask for it, by naming the layer or by asking for everything:
 { "name": "search_notes", "arguments": { "scope": "<vault_id>", "query": "...", "layers": ["all"] } }
 ```
 
-Browsing does not change. On an ordinary deployment, one that is not a public demo, the explorer tree, the graph and `get_note` by slug all still show the note. Only default search changed.
+Browsing does not change. On any deployment but a public demo with no demo person, the explorer tree, the graph and `get_note` by slug all still show the note. Only default search changed.
 
 > [!note]
 > No tool lists every layer. To find the layer names a Vault already has, search with `layers: ["all"]` and read the `layer` field of the hits, or look at the marker files while browsing.

@@ -1,11 +1,14 @@
 import { useState } from "react";
 
+import { HiddenInDemo } from "../../components/HiddenInDemo";
+import { isHiddenInDemo, useIsVisitor } from "../../lib/visiting";
 import { SettingsLine } from "../settings";
 import {
   lastUsed,
   nameOf,
   onDay,
   othersOf,
+  placeOf,
   wayIn,
   whereIs,
 } from "./deviceWords";
@@ -26,6 +29,7 @@ export function OwnDevices({
   page: OwnPage;
   onEnd: (signIn: OwnSignIn) => void;
 }) {
+  const isVisitor = useIsVisitor();
   return (
     <>
       {page.sign_ins.map((signIn) => (
@@ -50,7 +54,7 @@ export function OwnDevices({
           {signIn.this_device
             ? "You are using it now"
             : `Last used ${lastUsed(signIn.last_used_at)}`}{" "}
-          · {whereIs(signIn)}
+          · <Where device={signIn} />
           <br />
           Signed in on {onDay(signIn.signed_in_at)} {wayIn(signIn, page)} ·{" "}
           {signIn.kept && signIn.ends_at
@@ -60,9 +64,22 @@ export function OwnDevices({
       ))}
       {othersOf(page).length === 0 ? (
         <p className="settings-muted settings-line-empty">
-          You are signed in nowhere else.
+          {isVisitor ? "Signed in nowhere." : "You are signed in nowhere else."}
         </p>
       ) : null}
+    </>
+  );
+}
+
+function Where({ device }: { device: OwnSignIn }) {
+  if (!isHiddenInDemo(device, "address")) {
+    return whereIs(device);
+  }
+  const place = placeOf(device);
+  return (
+    <>
+      <HiddenInDemo />
+      {place ? `, ${place}` : ""}
     </>
   );
 }

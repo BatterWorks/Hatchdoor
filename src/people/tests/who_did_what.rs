@@ -526,10 +526,12 @@ const THE_WALK: &[&str] = &[
     "the server: reset_link_used, person Ann",
     "Ann: authenticator_replaced",
     "Robin: second_step_lifted, setting HATCHDOOR_SECOND_STEP",
+    "Robin: demo_person_picked, person Ann",
     "Ann: code_given_up",
     "Robin: person_signed_out, person Ann",
     "Robin: vault_sharing_stopped, person Ann, vault Work",
     "Robin: person_removed, person Ann",
+    "Robin: demo_person_unpicked",
     "Robin: vault_sharing_stopped, person Ann, vault Family",
     "Robin: key_cancelled, person Ann, key Keeper",
     "Robin: vault_removed, vault Family",
@@ -800,6 +802,15 @@ async fn every_action_is_one_entry_and_one_log_line_and_none_is_ever_lost() {
     });
     ok(came_to(&mut tablet, "POST", "/api/v1/reset", Some(chosen)).await);
     here.set(crate::people::SECOND_STEP, "admins").await;
+    here.admin.prove(&here.instance).await;
+    let picking = json!({ "person_id": anns });
+    ok(came_to(
+        &mut here.admin,
+        "PUT",
+        "/api/v1/security/demo",
+        Some(picking),
+    )
+    .await);
     let alone = json!({
         "new_password": "nine very old kettles",
         "proof": code_shown(FIRST_KEY, here.instance.now()),

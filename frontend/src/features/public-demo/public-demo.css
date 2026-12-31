@@ -1,0 +1,87 @@
+/* "Public demo" in Settings (design system, "Public demo"): what visitors see
+   and what stays hidden, side by side. */
+.demo-lists {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 0 2rem;
+}
+
+.demo-lists ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.demo-lists li {
+  position: relative;
+  padding: 0.65rem 0 0.65rem 1.6rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.demo-lists li::before {
+  content: "✓" / "";
+  position: absolute;
+  top: 0.65rem;
+  left: 0.1rem;
+  font: 700 0.85rem var(--font-mono);
+  color: var(--co-success);
+}
+
+.demo-lists [data-hidden] li::before {
+  content: "×" / "";
+  color: var(--muted);
+}
+
+.demo-lists b {
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.demo-lists small {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.79rem;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.demo-lists .settings-row-help {
+  margin: 0.8rem 0 0;
+}
+
+.demo-switch {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.demo-stops ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.1rem;
+  line-height: 1.6;
+}
+
+/* The lists take the whole width, the fields do not. */
+.demo-pick > :not(.demo-lists) {
+  max-width: 38rem;
+}
+
+/* As wide as the names in it, and in their font. Without a least width of 0 a
+   long name makes the page wider than a phone. */
+.demo-pick select.settings-input {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  justify-self: start;
+  font-family: var(--font-sans);
+}
+
+.demo-pick .demo-lists {
+  margin-bottom: 1.4rem;
+}
+
+@media (max-width: 800px) {
+  .demo-lists {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1133,9 +1133,7 @@ describe("live editor autosave", () => {
       fireEvent.blur(input);
     });
 
-    await screen.findByText(
-      "This is a public read-only demo, so that change was not saved.",
-    );
+    await screen.findByText("This is a demo. Nothing can be changed here.");
     expect(
       screen.queryByText(
         /Edits aren't saving\. Hatchdoor could not reach the vault\./,
