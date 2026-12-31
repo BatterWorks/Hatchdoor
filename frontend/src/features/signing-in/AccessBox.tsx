@@ -180,6 +180,7 @@ export function PasswordField({
   onChange,
   inputRef,
   fresh = false,
+  autoComplete = fresh ? "new-password" : "current-password",
   autoFocus = false,
   hint,
   error = null,
@@ -193,6 +194,8 @@ export function PasswordField({
   inputRef?: Ref<HTMLInputElement>;
   /** A password being chosen, which a password manager may offer to make. */
   fresh?: boolean;
+  /** "off" for a secret that is nobody's password. */
+  autoComplete?: string;
   autoFocus?: boolean;
   hint?: string;
   /** What is wrong with it, for a form that says so at the field. */
@@ -214,7 +217,7 @@ export function PasswordField({
           className={classes.input}
           type={shown ? "text" : "password"}
           name={name}
-          autoComplete={fresh ? "new-password" : "current-password"}
+          autoComplete={autoComplete}
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}

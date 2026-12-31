@@ -33,6 +33,7 @@ import {
   finishSetup,
   readSession,
   type SetupLink,
+  wasJustUpdated,
 } from "./signInApi";
 import { END_OF_SETUP, useFirstWayIn } from "./useFirstWayIn";
 
@@ -51,6 +52,7 @@ export function SetupRoute({
   const code = useLocation().hash.slice(1);
   const [link, setLink] = useState<SetupLink | null>(null);
   const [service, setService] = useState<string | null>(null);
+  const [updated, setUpdated] = useState(false);
   // The outside service can have sent the reader back without letting them in.
   const [failure] = useState(tripFailure);
   useEffect(() => () => noteTripFailure(null), []);
@@ -61,6 +63,7 @@ export function SetupRoute({
       const session = answer === "live" ? await readSession() : null;
       if (!gone) {
         setService(session?.sign_in_service ?? null);
+        setUpdated(wasJustUpdated(session));
         setLink(answer);
       }
     })();
@@ -80,6 +83,7 @@ export function SetupRoute({
         <SetupPage
           code={code}
           service={service}
+          updated={updated}
           failure={failure}
           onSignedIn={onSignedIn}
           onDeadLink={() => setLink("dead")}
@@ -109,6 +113,7 @@ export function SetupRoute({
 function SetupPage({
   code,
   service,
+  updated,
   failure,
   onSignedIn,
   onDeadLink,
@@ -116,6 +121,8 @@ function SetupPage({
   code: string;
   /** The outside sign-in service of this server, by name. */
   service: string | null;
+  /** It ran 2.x with a web token until now. */
+  updated: boolean;
   failure: TripFailure | null;
   onSignedIn: () => void;
   onDeadLink: () => void;
@@ -209,12 +216,26 @@ function SetupPage({
     <AccessPage
       key="name"
       step={`Step 1 of ${steps}`}
-      title="Set up this Hatchdoor"
+      title={updated ? "Hatchdoor was updated" : "Set up this Hatchdoor"}
     >
-      <p className="access-text">
-        You opened the setup link, so you become the first admin. An admin adds
-        the other people and changes the settings.
-      </p>
+      {updated ? (
+        <>
+          <p className="access-text">
+            Everyone now signs in with a name of their own, and you go first.
+            This step is for the person who runs this server. If that is someone
+            else, close this page and tell them.
+          </p>
+          <p className="access-text">
+            Your Vaults stay where they are, and they will be yours. The access
+            token you used until now stops once you finish.
+          </p>
+        </>
+      ) : (
+        <p className="access-text">
+          You opened the setup link, so you become the first admin. An admin
+          adds the other people and changes the settings.
+        </p>
+      )}
       <form onSubmit={takeName} noValidate>
         <AccessError message={error} />
         <NameField

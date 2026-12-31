@@ -43,7 +43,7 @@ vi.mock("./startup/useStartupStatus", () => ({
 }));
 
 import { App } from "./App";
-import { SIGNED_IN_ID_KEY } from "./app/constants";
+import { SIGNED_IN_ID_KEY, TOKEN_OF_2X_KEY } from "./app/constants";
 import { holdAppReload, resetAppReloadHolds } from "./lib/reloadGuard";
 import { notifyUnauthorized, onSignedInAgain } from "./api/api";
 import { LeaveDialog } from "./app/LeaveGuard";
@@ -1030,6 +1030,102 @@ describe("the setup link (#1034)", () => {
     expect(
       screen.queryByRole("heading", { name: "Set up this Hatchdoor" }),
     ).toBeNull();
+  });
+});
+
+describe("after an update from 2.x (#1050)", () => {
+  const UPDATED: Answer = () =>
+    json({ state: "not_set_up", old_web_token: true });
+  const WRONG = refusedWith("wrong_old_token", "That isn't the token.");
+  const TRADED: Answer = () => json({ code: "a-fresh-code" });
+  const LIVE: Answer = () => new Response(null, { status: 204 });
+  const TRADE = "POST /api/v1/setup/old-token";
+  const YOU_GO_FIRST =
+    /and you go first\. This step is for the person who runs/;
+
+  it("opens the setup page by itself in a browser that still holds the token", async () => {
+    window.localStorage.setItem(TOKEN_OF_2X_KEY, "the-old-token");
+    const { sent } = serve({
+      "GET /api/v1/session": UPDATED,
+      [TRADE]: TRADED,
+      "POST /api/v1/setup/check": LIVE,
+    });
+    await openRefused();
+
+    expect(await screen.findByText(YOU_GO_FIRST)).toBeVisible();
+    expect(screen.getByText(/the access token you used/i)).toBeVisible();
+    // Until #1051 keeps them working, the page does not say they do.
+    expect(screen.queryByText(/agents/)).toBeNull();
+    expect(screen.getByLabelText("Sign-in name")).toHaveFocus();
+    expect(sent).toEqual([
+      { to: TRADE, body: { token: "the-old-token" } },
+      { to: "POST /api/v1/setup/check", body: { code: "a-fresh-code" } },
+    ]);
+  });
+
+  it("asks for the token in a browser that has none", async () => {
+    const { sent } = serve({
+      "GET /api/v1/session": UPDATED,
+      [TRADE]: inTurn(WRONG, TRADED),
+      "POST /api/v1/setup/check": LIVE,
+    });
+    await openRefused();
+
+    expect(
+      await screen.findByRole("heading", { name: "Hatchdoor was updated" }),
+    ).toBeVisible();
+    press("Open the setup page");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Type the old access token first.",
+    );
+    expect(sent).toEqual([]);
+    type("Old access token", "a guess");
+    press("Open the setup page");
+    expect(await screen.findByText("That isn't the token.")).toBeVisible();
+    type("Old access token", "the-old-token");
+    press("Open the setup page");
+    expect(await screen.findByText(YOU_GO_FIRST)).toBeVisible();
+  });
+
+  it("asks for it when the one in the browser is wrong, and forgets that one", async () => {
+    window.localStorage.setItem(TOKEN_OF_2X_KEY, "an-older-one");
+    serve({ "GET /api/v1/session": UPDATED, [TRADE]: WRONG });
+    await openRefused();
+    expect(await screen.findByLabelText("Old access token")).toHaveValue("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(window.localStorage.getItem(TOKEN_OF_2X_KEY)).toBeNull();
+  });
+
+  it("waits after too many wrong tries, like every other form", async () => {
+    window.localStorage.setItem(TOKEN_OF_2X_KEY, "the-old-token");
+    serve({ "GET /api/v1/session": UPDATED, [TRADE]: slowedDown(24) });
+    await openRefused();
+    expect(await screen.findByText(TOO_MANY_TRIES)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Try again in 24 s" }),
+    ).toBeDisabled();
+    // It was not wrong, so it stays for the next visit.
+    expect(window.localStorage.getItem(TOKEN_OF_2X_KEY)).not.toBeNull();
+  });
+
+  it("shows the sign-in page once somebody finished the setup, and forgets the token", async () => {
+    window.localStorage.setItem(TOKEN_OF_2X_KEY, "the-old-token");
+    serve({ "GET /api/v1/session": SIGNED_OUT });
+    await openRefused();
+    expect(await screen.findByLabelText("Sign-in name")).toBeVisible();
+    expect(window.localStorage.getItem(TOKEN_OF_2X_KEY)).toBeNull();
+  });
+
+  it("does the same when that happened a moment ago", async () => {
+    window.localStorage.setItem(TOKEN_OF_2X_KEY, "the-old-token");
+    serve({
+      "GET /api/v1/session": UPDATED,
+      [TRADE]: () =>
+        json({ code: "old_token_dead", error: "It is over." }, 410),
+    });
+    await openRefused();
+    expect(await screen.findByLabelText("Sign-in name")).toBeVisible();
+    expect(window.localStorage.getItem(TOKEN_OF_2X_KEY)).toBeNull();
   });
 });
 

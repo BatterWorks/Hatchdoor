@@ -50,7 +50,7 @@ impl PeopleAccess {
         if before.as_ref() == Some(&after) {
             return;
         }
-        match files::write_people(state_dir, &after.people, &after.groups) {
+        match files::write_people(state_dir, &after) {
             Ok(()) => self.on_file().records = Some(after),
             Err(error) => tracing::warn!("Could not save whose home folder is whose: {error}"),
         }

@@ -22,6 +22,7 @@ import {
 } from "./AccessBox";
 import { AddAuthenticator } from "./AddAuthenticator";
 import { isWholeCode, NOT_A_CODE } from "./digits";
+import { UpdatedPage } from "./UpdatedPage";
 import {
   leaveToSignIn,
   noteTripFailure,
@@ -36,6 +37,7 @@ import {
   type NewAuthenticator,
   type Person,
   type Session,
+  wasJustUpdated,
 } from "./signInApi";
 import { useSlowed } from "./useSlowed";
 
@@ -93,6 +95,7 @@ export function SignedOutPage({
 }) {
   const [state, setState] = useState<Session["state"] | null>(null);
   const [service, setService] = useState<string | null>(null);
+  const [updated, setUpdated] = useState(false);
   const [isDirect, setIsDirect] = useState(false);
   // Not away from an edit that waits, and not again when the service just let
   // nobody in.
@@ -118,6 +121,7 @@ export function SignedOutPage({
         setState(session?.state ?? "signed_out");
         setService(session?.sign_in_service ?? null);
         setIsDirect(session?.sign_in_direct ?? false);
+        setUpdated(wasJustUpdated(session));
         if (session?.state === "signed_in") {
           signedIn.current(session.person);
         }
@@ -136,7 +140,11 @@ export function SignedOutPage({
     case "signed_in":
       return <div className="access-page" aria-busy="true" />;
     case "not_set_up":
-      return <NotSetUpPage />;
+      return updated ? (
+        <UpdatedPage onDeadToken={() => setState("signed_out")} />
+      ) : (
+        <NotSetUpPage />
+      );
     case "damaged":
       return <DamagedPage />;
     default:
@@ -524,7 +532,7 @@ export function DamagedPage() {
       </p>
       <p className="access-text">
         Tell the person who runs the server. If that is you, the server's log
-        names the file.
+        names the file and the copies you can put back.
       </p>
       <p>
         <ManualLink to={CONTEXTUAL_HELP.damagedPeopleFiles}>

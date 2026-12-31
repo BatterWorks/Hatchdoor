@@ -28,6 +28,8 @@ A fresh install has nobody on file, so nobody can sign in. At its start Hatchdoo
 
 A link works once, for 24 hours, and only the newest one works. `hatchdoor --setup-link`, run on the server, prints a fresh one and keeps it in `setup-link-fresh.txt` beside the first file. Once somebody is on file, no setup link works and the command refuses to make one. Anyone who opens Hatchdoor without the link before that sees a page that says it isn't set up yet, and can read the manual.
 
+After an update from 2.x, its web token opens the setup page too, because whoever knew it could already read and change everything. `people.json` holds a scrambled form of it until somebody finishes the setup, and from then on it opens nothing. Wrong tries slow down like those at a password. The first start of 3.0 also saves a copy of what 2.x needs: [[How to upgrade Hatchdoor#Go back from 3.0 to 2.x]]. That copy can hold the MCP password of 2.x, readable.
+
 ### More people, and who is an admin
 
 An admin adds a person under a sign-in name, and Hatchdoor shows an **invite link** once. The admin passes it on. It works once, for 7 days, and a newer one ends the one before. Whoever holds it chooses the password and adds the code from their own phone, so the admin never knows either. Like the setup link, it carries its code behind a `#`, which a browser does not send to a server, so it lands in no proxy's log. A link that no longer works gets one answer, whatever the reason.
@@ -345,7 +347,7 @@ Security: event=<event> address=<address>
 | `wrong_password` | A sign-in name and a password that do not go together, or a wrong current password |
 | `wrong_code` | A wrong code from an authenticator app |
 | `wrong_agent_key` | An agent key that does not work |
-| `wrong_link` | The code of an invite or reset link that does not work, or of a setup link while nobody has set Hatchdoor up |
+| `wrong_link` | The code of an invite or reset link that does not work, or of a setup link or the web token of 2.x while nobody has set Hatchdoor up |
 | `too_many_tries` | A try that was refused because it had to wait |
 | `plain_http_refused` | Plain HTTP from outside the home network, or from anywhere with "HTTPS only" on |
 

@@ -21,7 +21,7 @@ The first command downloads the newest image for the tag your `compose.yaml` nam
 
 If your `compose.yaml` names a fixed version, such as `battermanz/hatchdoor:2.7.0`, change that line to the new version first. The `latest` tag always means the newest release. Podman users run the same two commands with `podman compose`. Docker and Podman use the same image and tags. If your `image:` line still names a `podman-` tag, drop that prefix, so `podman-latest` becomes `battermanz/hatchdoor:latest`: the `podman-` tags stopped at 2.11.0 and get no new versions.
 
-Want to go back? Put the previous version in the `image:` line and run the same two commands. Your notes are plain Markdown files, so no version can lock you out of them. Leaving a nightly build may also need the backup you made before switching to it: see [[Install Hatchdoor with Docker Compose#Go back from a nightly]].
+Want to go back? Put the previous version in the `image:` line and run the same two commands. Your notes are plain Markdown files, so no version can lock you out of them. Going back from 3.0 to 2.x takes [[#Go back from 3.0 to 2.x|one step more]]. Leaving a nightly build may also need the backup you made before switching to it: see [[Install Hatchdoor with Docker Compose#Go back from a nightly]].
 
 ## Before you update to 3.0
 
@@ -34,10 +34,41 @@ When people get Vaults of their own on your server, 3.0 needs one more folder. T
 3.0 asks three things of you:
 
 - **HTTPS, if you reach Hatchdoor from the internet.** Have it in place before you update, because 3.0 refuses plain HTTP from outside your home network, for browsers and agents alike. A reverse proxy or a tunnel in front of Hatchdoor adds it. Then tell 3.0 its address with `HATCHDOOR_TRUSTED_PROXY` in `.env`, which 2.x ignores: [[Install Hatchdoor with Docker Compose#Behind a reverse proxy]]. While you are on 2.x, HTTPS alone is not enough: keep Hatchdoor behind a VPN or another service with its own sign-in. Plain HTTP keeps working at home and over a VPN such as Tailscale.
-- **A sign-in, the first time you open 3.0.** Use a browser where you are already signed in to Hatchdoor. It shows a setup page, where you choose a sign-in name and a password and set up an authenticator code, a six-digit code from an app on your phone. Do this yourself, because the first person through that page becomes the admin, who manages Hatchdoor and the people in it. An install without a web token gets there through a one-time setup link instead, which 3.0 writes to its [[Understand where your data lives|state folder]]. The link works for 24 hours, and a command on the server prints a fresh one.
+- **A sign-in, the first time you open 3.0.** Use a browser where you are already signed in to Hatchdoor. It shows a setup page, where you choose a sign-in name and a password and set up an authenticator code, a six-digit code from an app on your phone. Do this yourself, because the first person through that page becomes the admin, who manages Hatchdoor and the people in it. [[#Open the setup page after the update]] has the other ways to get there.
 - **An agent key for each agent, within 30 days.** The MCP password your agents use today keeps working for 30 days from the first start of 3.0, with no change to their settings. After that it stops, and an agent without a key of its own is refused. You make the keys in 3.0.
 
-Going back from 3.0 to 2.x will take one step more than changing the `image:` line. This page will give the steps when 3.0 comes out.
+Leave the `HATCHDOOR_WEB_BEARER_TOKEN` and `HATCHDOOR_MCP_BEARER_TOKEN` lines in `.env`. The first opens the setup page, 2.x needs both if you go back, and neither keeps 3.0 from starting.
+
+### Open the setup page after the update
+
+Until somebody finishes the setup, 3.0 opens the setup page in one of three ways:
+
+- **In a browser that was signed in to 2.x**, by itself. It can show the old page for a few seconds first. If it stays on **Access token required**, reload the page.
+- **In any other browser**, once you type the old access token. That is the value of `HATCHDOOR_WEB_BEARER_TOKEN` in the `.env` file next to your `compose.yaml`, as it was when 3.0 first started. An install that had none skips this page.
+- **With the setup link**, which 3.0 also writes to its [[Understand where your data lives|state folder]]: [[Install Hatchdoor with Docker Compose#Open the setup link]]. The link works for 24 hours, and a command on the server prints a fresh one.
+
+Whoever finishes the setup owns every Vault that is on the list. The Vaults keep their folder, name and Git settings. From then on the old access token opens nothing.
+
+### Go back from 3.0 to 2.x
+
+Before 3.0 changes anything, it saves a copy of what 2.x needs in `data/state/saved-copies`, in a folder named after the version you left and the moment, such as `2.12.1_20270115T080000Z`. A release before 2.8.0 is called `2.7-or-older`. The three newest copies are kept. They hold your tokens, so treat them as secret.
+
+These commands use the default folders. If you set `HOST_STATE_PATH`, use that folder in place of `data/state`.
+
+1. Stop Hatchdoor with `docker compose stop`.
+2. List the copies with `sudo ls data/state/saved-copies`, and put the files of the newest one from 2.x back:
+
+   ```bash
+   sudo sh -c 'cp -a data/state/saved-copies/2.12.1_20270115T080000Z/[iv]*.json data/state/'
+   ```
+
+   That puts back `vaults.json`, `vault-runtime.json` and `instance.json`, as far as your version had them. The copy of `settings.json` is left out because 2.x still has its own in `data/cache`, which 3.0 never touches. If you deleted that one, copy the one from the saved copy to `data/cache/settings.json`. If you set `HATCHDOOR_SETTINGS_FILE`, or keep state and cache in one folder, both versions share one file: copy the saved one over it, which also undoes what you changed in Settings on 3.0.
+3. In `compose.yaml`, name the version you left, such as `image: battermanz/hatchdoor:2.12.1`.
+4. Run `docker compose pull` and `docker compose up -d`.
+
+2.x opens with your old access token, your Vault list and your settings of the day you updated. Every change to your notes stays. What you did to the Vault list in 3.0 is undone: a Vault you added is not on the list, though its folder is still on disk, and a Vault you gave to somebody is still in their home folder while the list names its old place.
+
+To return to 3.0, upgrade as usual. The people, groups, agent keys and activity record are as you left them, and so are the shares of every Vault that is still on the list. A Vault that is not, because you removed it on 2.x or had added it in 3.0, is no longer shared with anybody, and the activity record says so. Add it and share it again. A Vault you added on 2.x has no owner until an admin gives it one. What you changed in Settings on 2.x stays with 2.x, unless both versions share one settings file: then 3.0 goes on with that one, and you change its settings for signing in again. After a stay on 2.7 or older, 3.0 does not save a new copy.
 
 ### Stay on 2.x
 
@@ -64,7 +95,7 @@ Hatchdoor 2.8.0 and later upgrade directly only from 2.5.0 or later. An install 
 1. Set the `image:` line to `battermanz/hatchdoor:2.7.0`, on Podman too, run the two commands above and open Hatchdoor once. That release moves your single Vault into the Vault list.
 2. Set the `image:` line back to `latest`, or to the version you want, and run the two commands again.
 
-If you skip the first step, an install that used Git sync refuses to start and changes nothing; [[How to troubleshoot common problems#Hatchdoor won't start]] shows the log line. An install that never used Git sync opens with no Vaults instead. Its notes are untouched, and you add their folder as a Vault yourself, as in [[Connect your first Vault]]. The [legacy single-Vault upgrade guide](https://github.com/BatterWorks/Hatchdoor/blob/main/docs/migrations/legacy-single-vault.md) in the repository has the details.
+If you skip the first step, an install that used Git sync refuses to start and changes nothing; [[How to troubleshoot common problems#Hatchdoor won't start]] shows the log line. An install that never used Git sync opens with no Vaults instead, and usually with the default settings. Its notes are untouched, and you add their folder as a Vault yourself, as in [[Connect your first Vault]]. The [legacy single-Vault upgrade guide](https://github.com/BatterWorks/Hatchdoor/blob/main/docs/migrations/legacy-single-vault.md) in the repository has the details.
 
 ## What you see after an upgrade
 

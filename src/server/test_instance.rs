@@ -43,9 +43,9 @@ pub(crate) const FIRST_PASSWORD: &str = "three brown foxes";
 pub(crate) const FIRST_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
 /// A started instance. The folder it runs over is laid out like the deployed
-/// `/data`: `state/` holds the Vault registry and everything beside it,
-/// `cache/` the index and `settings.json`, `vault/` is the Vault mount, and
-/// `people/` the people folder, once the test makes one.
+/// `/data`: `state/` holds the Vault registry, `settings.json` and everything
+/// beside them, `cache/` the index, `vault/` is the Vault mount, and `people/`
+/// the people folder, once the test makes one.
 pub(crate) struct TestInstance {
     /// The assembled router, its requests arriving from this machine.
     pub(crate) app: Router,

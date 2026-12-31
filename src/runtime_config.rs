@@ -187,6 +187,10 @@ impl Environment {
     pub fn empty() -> Self {
         Self::default()
     }
+
+    pub(crate) fn value(&self, key: &str) -> Option<&str> {
+        self.values.get(key).map(String::as_str)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -370,8 +374,44 @@ impl RuntimeConfig {
         defaults: BTreeMap<String, String>,
     ) -> Result<Self, String> {
         let (store, stored_values) = SettingsStore::load(settings_path)?;
+        Ok(Self::holding(store, stored_values, environment, defaults))
+    }
+
+    /// What the file `from` stores, after `change`, for a configuration that is
+    /// saved in `settings_path` from now on. Nothing is written before
+    /// [`Self::write_down`] or a save.
+    pub(crate) fn load_from(
+        from: &Path,
+        settings_path: impl Into<PathBuf>,
+        environment: Environment,
+        defaults: BTreeMap<String, String>,
+        change: impl FnOnce(&mut BTreeMap<String, String>),
+    ) -> Result<Self, String> {
+        let (_, mut stored_values) = SettingsStore::load(from)?;
+        change(&mut stored_values);
+        let store = SettingsStore {
+            path: settings_path.into(),
+        };
+        Ok(Self::holding(store, stored_values, environment, defaults))
+    }
+
+    /// Write the stored settings to their file as they are.
+    pub(crate) fn write_down(&self) -> Result<(), String> {
+        let stored_values = self
+            .stored_values
+            .lock()
+            .map_err(|_| "configuration save lock was poisoned".to_string())?;
+        self.store.persist(&stored_values)
+    }
+
+    fn holding(
+        store: SettingsStore,
+        stored_values: BTreeMap<String, String>,
+        environment: Environment,
+        defaults: BTreeMap<String, String>,
+    ) -> Self {
         let snapshot = resolve(&environment, &stored_values, &defaults);
-        Ok(Self {
+        Self {
             environment,
             defaults: Arc::new(defaults),
             snapshot: Arc::new(ArcSwap::from_pointee(snapshot)),
@@ -379,7 +419,7 @@ impl RuntimeConfig {
             store: Arc::new(store),
             #[cfg(test)]
             _test_directory: None,
-        })
+        }
     }
 
     /// Bind the current immutable configuration once at the start of an
@@ -544,21 +584,6 @@ fn resolve(
     ConfigSnapshot { settings }
 }
 
-/// Default `settings.json` location: next to the disposable cache database.
-/// A caller may pass the environment-only `HATCHDOOR_SETTINGS_FILE` value as
-/// `override_path` when it captures deployment configuration at startup.
-pub fn settings_file_path(cache_db_path: &Path, override_path: Option<&str>) -> PathBuf {
-    override_path
-        .filter(|path| !path.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            cache_db_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("settings.json")
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -566,7 +591,7 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::{Environment, RuntimeConfig, SettingSource, settings_file_path};
+    use super::{Environment, RuntimeConfig, SettingSource};
 
     fn defaults() -> BTreeMap<String, String> {
         [(
@@ -890,20 +915,5 @@ mod tests {
         let config = RuntimeConfig::load(&path, environment, defaults()).expect("load");
 
         assert_eq!(config.snapshot().pinned_count(), 1);
-    }
-
-    #[test]
-    fn settings_file_defaults_beside_cache_unless_overridden() {
-        assert_eq!(
-            settings_file_path(std::path::Path::new("data/cache/cache.sqlite3"), None),
-            std::path::PathBuf::from("data/cache/settings.json")
-        );
-        assert_eq!(
-            settings_file_path(
-                std::path::Path::new("data/cache/cache.sqlite3"),
-                Some("/state/custom-settings.json")
-            ),
-            std::path::PathBuf::from("/state/custom-settings.json")
-        );
     }
 }

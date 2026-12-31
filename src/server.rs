@@ -49,13 +49,13 @@ use crate::handlers::{
     leave_to_join_handler, leave_to_prove_handler, leave_to_set_up_handler,
     leave_to_sign_in_handler, leave_to_tie_handler, list_folders_handler, list_people_handler,
     list_vaults_handler, make_key_handler, make_own_key_handler, make_reset_link_handler,
-    offer_authenticator_handler, own_page_handler, patch_settings_handler, prove_for_reset_handler,
-    prove_handler, publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
-    remove_authenticator_handler, remove_group_handler, remove_password_handler,
-    remove_person_handler, removed_vaults_handler, rename_group_handler, rename_person_handler,
-    replace_authenticator_handler, retry_vault_handler, return_handler, saw_security_handler,
-    security_handler, security_news_handler, session_handler, set_admin_handler,
-    settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
+    offer_authenticator_handler, old_token_handler, own_page_handler, patch_settings_handler,
+    prove_for_reset_handler, prove_handler, publish_recovery_branch_handler, put_in_group_handler,
+    refresh_vault_handler, remove_authenticator_handler, remove_group_handler,
+    remove_password_handler, remove_person_handler, removed_vaults_handler, rename_group_handler,
+    rename_person_handler, replace_authenticator_handler, retry_vault_handler, return_handler,
+    saw_security_handler, security_handler, security_news_handler, session_handler,
+    set_admin_handler, settle_notices_handler, share_vault_handler, share_vault_with_group_handler,
     sign_everyone_out_handler, sign_in_handler, sign_out_handler, sign_out_person_handler,
     signed_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
     stop_sharing_vault_handler, stop_sharing_vault_with_group_handler, sync_vault_handler,
@@ -73,14 +73,14 @@ use crate::handlers::{
     vault_scoped_write_capabilities_handler, whats_new_handler,
 };
 use crate::home_folders::{ApartFrom, HomeFolders, PEOPLE_PATH};
+use crate::instance_state::InstanceStateStore;
 use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
     CacheIntegrity, GEMMA_REVISION, ModelSetup, NOMIC_REVISION, SelectedModel,
 };
-use crate::people::{PeopleAccess, VaultAccess};
-use crate::runtime_config::{
-    Environment, RuntimeConfig, live_settings_defaults, settings_file_path,
-};
+use crate::people::{PeopleAccess, VaultAccess, saved_copies};
+use crate::runtime_config::{Environment, live_settings_defaults};
+use crate::settings_place::{SettingsPlace, WEB_TOKEN_OF_2X};
 use crate::startup::StartupTracker;
 use crate::transfer_link::TransferLinks;
 use crate::update_check::FetchLatest;
@@ -307,6 +307,7 @@ pub fn build_router(state: AppState) -> Router {
         Router::new()
             .route("/api/v1/session", get(session_handler))
             .route("/api/v1/setup/check", post(check_setup_handler))
+            .route("/api/v1/setup/old-token", post(old_token_handler))
             .route("/api/v1/setup", post(finish_setup_handler))
             .route("/api/v1/setup/leave", post(leave_to_set_up_handler))
             .route("/api/v1/invite/check", post(check_invite_handler))
@@ -1536,6 +1537,31 @@ fn is_existing_install(registry_path: &std::path::Path, settings_path: &std::pat
     registry_path.exists() || settings_path.exists()
 }
 
+/// ADR-61 decision 7. A Vault that was removed here can still be brought back,
+/// so it is not gone. Nothing ends while either list cannot be read, or while
+/// the first one is as Hatchdoor writes it when there is none: the file can have
+/// been lost, and the operator can still put the right one back.
+fn end_sharing_of_gone_vaults(
+    registry: &VaultRegistryStore,
+    listed: &VaultRegistryState,
+    people: &PeopleAccess,
+) {
+    let VaultRegistryState::Ready(listed) = listed else {
+        return;
+    };
+    if listed.is_untouched() {
+        return;
+    }
+    match registry.removed() {
+        Ok(removed) => {
+            let removed = removed.iter().map(|vault| vault.definition.vault_id());
+            let known: Vec<_> = listed.vault_ids().chain(removed).collect();
+            people.end_sharing_of_gone_vaults(&known);
+        }
+        Err(error) => warn!(%error, "Could not read which Vaults can still be brought back"),
+    }
+}
+
 /// Record this start in the instance state and return the version record.
 fn record_instance_start(
     store: &crate::instance_state::InstanceStateStore,
@@ -1658,27 +1684,32 @@ fn where_links_go(
             "A public demo {on_a_demo}. Turn HATCHDOOR_DEMO_MODE off first."
         ));
     }
-    let live_defaults = live_settings_defaults();
-    let settings = RuntimeConfig::load(
-        settings_file_path(
-            &config.cache_db_path,
-            environment
-                .get("HATCHDOOR_SETTINGS_FILE")
-                .map(String::as_str),
-        ),
-        Environment::of_live_settings(environment, &live_defaults),
-        live_defaults,
-    )?;
-    let public_url = McpConfig::from_snapshot(&settings.snapshot())?.public_url;
     let registry = VaultRegistryStore::at_configured_path(
         environment
             .get("HATCHDOOR_VAULT_REGISTRY_PATH")
             .map(String::as_str),
     );
-    Ok((
-        state_directory(&registry),
-        link_address(public_url.as_deref(), config.port),
-    ))
+    let state_dir = state_directory(&registry);
+    let live_defaults = live_settings_defaults();
+    let instance_state = InstanceStateStore::in_folder(&state_dir);
+    let settings = place_of_settings(environment, &state_dir, &config).load(
+        registry.path(),
+        &instance_state,
+        saved_copies::left_by_2x(registry.path(), &instance_state),
+        Environment::of_live_settings(environment, &live_defaults),
+        live_defaults,
+    )?;
+    let public_url = McpConfig::from_snapshot(&settings.config.snapshot())?.public_url;
+    Ok((state_dir, link_address(public_url.as_deref(), config.port)))
+}
+
+fn place_of_settings(
+    environment: &BTreeMap<String, String>,
+    state_dir: &std::path::Path,
+    config: &AppConfig,
+) -> SettingsPlace {
+    let chosen = environment.get("HATCHDOOR_SETTINGS_FILE");
+    SettingsPlace::of(state_dir, &config.cache_db_path, chosen.map(String::as_str))
 }
 
 /// The state folder: the one the Vault registry is in.
@@ -1727,19 +1758,30 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     let mut config = AppConfig::from_environment(&environment)
         .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
 
-    let settings_path = settings_file_path(
-        &config.cache_db_path,
+    // Only the registry's location is read here; nothing is written to it
+    // before the refusals below have passed.
+    let vault_registry = VaultRegistryStore::at_configured_path(
         environment
-            .get("HATCHDOOR_SETTINGS_FILE")
+            .get("HATCHDOOR_VAULT_REGISTRY_PATH")
             .map(String::as_str),
     );
+    let state_dir = state_directory(&vault_registry);
+    let instance_state = InstanceStateStore::beside_registry(vault_registry.path());
+    let left_by_2x =
+        !config.demo_mode && saved_copies::left_by_2x(vault_registry.path(), &instance_state);
+    let settings_place = place_of_settings(&environment, &state_dir, &config);
+    let settings_path = settings_place.file().to_path_buf();
     let live_defaults = live_settings_defaults();
-    let runtime_config = RuntimeConfig::load(
-        settings_path.clone(),
-        Environment::of_live_settings(&environment, &live_defaults),
-        live_defaults,
-    )
-    .map_err(|e| refuse_start(format!("Settings configuration error: {e}")))?;
+    let starting_settings = settings_place
+        .load(
+            vault_registry.path(),
+            &instance_state,
+            left_by_2x,
+            Environment::of_live_settings(&environment, &live_defaults),
+            live_defaults,
+        )
+        .map_err(|e| refuse_start(format!("Settings configuration error: {e}")))?;
+    let runtime_config = starting_settings.config.clone();
     // Named before any refusal below, so an operator whose start fails for
     // another reason still sees which `.env` lines do nothing (#644).
     let environment_keys = environment
@@ -1782,14 +1824,6 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     let sign_in_service = crate::people::SignInService::from_environment(&environment)
         .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
 
-    // Only the registry's location is read here; nothing is written to it
-    // before the refusals below have passed.
-    let vault_registry = VaultRegistryStore::at_configured_path(
-        environment
-            .get("HATCHDOOR_VAULT_REGISTRY_PATH")
-            .map(String::as_str),
-    );
-    let state_dir = state_directory(&vault_registry);
     // ADR-55: one warning naming what is wrong, never the values, and the
     // demo counts nothing.
     let demo_analytics = match &config.demo_analytics {
@@ -1846,16 +1880,39 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     // below can write a registry, so a registry or settings file on disk still
     // means an install that existed before this start.
     let existing_install = is_existing_install(vault_registry.path(), &settings_path);
+    // ADR-61 decision 6: the way back comes before the first change.
+    if left_by_2x {
+        let copy = saved_copies::save(
+            &state_dir,
+            &instance_state,
+            &saved_copies::Record {
+                theirs: &[vault_registry.path(), settings_place.file_of_2x()],
+                bookkeeping: &[
+                    instance_state.path(),
+                    &state_dir.join(crate::vault_runtime_state::RUNTIME_STATE_FILE_NAME),
+                ],
+            },
+            clock.now(),
+        )
+        .map_err(|error| refuse_start(format!("The update stopped before it began: {error}")))?;
+        info!(
+            "This instance ran Hatchdoor 2.x until now. What it takes to go back is in '{}'",
+            copy.display()
+        );
+    }
     // A crash mid-write can leave a full registry copy, credentials included,
     // beside the registry. Nothing of this process writes it yet (#640).
     vault_registry.remove_stale_temporary_files();
+    if !vault_registry.path().exists()
+        && !crate::vault_migration::holds_an_unconverted_install(&startup_snapshot)
+    {
+        saved_copies::note_a_fresh_start(&instance_state);
+    }
     // ADR-40: a start with no registry writes an empty one, whatever
     // `VAULT_PATH` holds; an install from 2.4.x or earlier refuses instead,
     // before this start is recorded, so a refusal writes nothing.
     let registry_state = prepare_registry(&vault_registry, &runtime_config)
         .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?;
-    let instance_state =
-        crate::instance_state::InstanceStateStore::beside_registry(vault_registry.path());
     // ADR-61 decision 8: the people files are written before the start is
     // recorded. A demo leaves them alone (ADR-63).
     let people = if config.demo_mode {
@@ -1869,6 +1926,10 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
             &state_dir,
             &instance_state,
             &listed,
+            environment
+                .get(WEB_TOKEN_OF_2X)
+                .filter(|_| left_by_2x)
+                .map(String::as_str),
             homes.clone(),
             clock.clone(),
         )
@@ -1879,12 +1940,18 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     let registry_state = if config.demo_mode {
         registry_state
     } else {
+        // The people files are there by now (ADR-61 decision 6).
+        starting_settings
+            .settle(&instance_state)
+            .map_err(|e| refuse_start(format!("Settings configuration error: {e}")))?;
         crate::vault_management::settle_stopped_moves(&vault_registry, &people);
         people.record_changes_in_the_environment(&startup_snapshot, &instance_state);
         people.begin_with_service(sign_in_service);
-        vault_registry
+        let listed = vault_registry
             .load()
-            .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?
+            .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?;
+        end_sharing_of_gone_vaults(&vault_registry, &listed, &people);
+        listed
     };
     let instance_versions = Arc::new(record_instance_start(&instance_state, existing_install));
     // One store for every section, so their writes share its lock (#426).

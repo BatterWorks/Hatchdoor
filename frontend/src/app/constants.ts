@@ -14,6 +14,9 @@ export const SIGNED_IN_AS_KEY = "hatchdoor.signedInAs";
 // Set by signing out until the next sign-in, so that a server that goes straight
 // to the outside sign-in service does not sign the reader back in at once.
 export const SIGNED_OUT_KEY = "hatchdoor.signedOut";
+// Where the web app of 2.x kept the token everybody shared. It opens the setup
+// page after an update, and is removed once somebody has set Hatchdoor up.
+export const TOKEN_OF_2X_KEY = "hatchdoor_web_token";
 // The same person's id, which a rename leaves as it is (`lib/appPerson.ts`).
 export const SIGNED_IN_ID_KEY = "hatchdoor.signedInId";
 export const LAST_NOTE_KEY = "hatchdoor.lastNote";

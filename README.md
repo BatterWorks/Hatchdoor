@@ -332,7 +332,7 @@ Docker Compose mounts:
 | --- | --- |
 | `/data/vault` | Markdown vault, source of truth |
 | `/data/cache` | Generated SQLite cache |
-| `/data/state` | Authoritative Vault identities and source definitions |
+| `/data/state` | The Vault list, the people and their keys, the settings, and copies for going back to an older version. Back it up. |
 | `/data/people` | One folder per person, for the Vaults they add by name or from a Git address |
 | `/models` | Downloaded search model and local Gemma terms receipt |
 
@@ -524,8 +524,9 @@ models in `./models` by default, so no model-prefetch command is required.
 
 Nobody has opened the setup link. It is in `data/state/setup-link.txt` on the
 server; `docker compose exec hatchdoor /app/hatchdoor --setup-link` prints a
-fresh one, and the one in that file then no longer works. An install that comes from 2.x is set up the same way once, and
-`HATCHDOOR_WEB_BEARER_TOKEN` no longer does anything.
+fresh one, and the one in that file then no longer works. On an install that
+comes from 2.x, the old web token opens the setup page too, until somebody has
+finished the setup.
 
 ### You forgot your password or lost your phone
 

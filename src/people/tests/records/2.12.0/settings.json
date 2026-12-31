@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "values": {
+    "HATCHDOOR_ARCHIVE_PREFIX": "attic/",
+    "HATCHDOOR_MCP_BEARER_TOKEN": "the-old-mcp-token-that-is-long-enough",
+    "HATCHDOOR_MCP_ENABLED": "true"
+  }
+}

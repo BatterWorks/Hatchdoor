@@ -25,11 +25,13 @@ mod groups;
 mod homes;
 mod invite;
 mod managing;
+mod old_web_token;
 mod one_time_link;
 mod own_page;
 mod password_rules;
 mod refusals;
 mod rules;
+pub mod saved_copies;
 mod security;
 mod server_settings;
 mod service_exchange;
@@ -46,7 +48,7 @@ mod wrong_guesses;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use tokio::sync::Semaphore;
@@ -299,6 +301,10 @@ pub enum Refused {
     NotSetUp,
     /// The setup link was used, has ended or never was one.
     DeadSetupLink,
+    /// Not the web token this instance had on 2.x.
+    WrongOldToken,
+    /// It had none, or somebody finished the setup since.
+    DeadOldToken,
     /// The chosen name or password will not do. The words say why.
     Unusable {
         field: &'static str,
@@ -467,6 +473,8 @@ struct Inner {
     wrong_guesses: Arc<WrongGuesses>,
     /// What happened that the admins hear of on the Security page.
     security_events: Mutex<Vec<SecurityEvent>>,
+    /// What the setup link starts with, once the server knows.
+    setup_address: OnceLock<String>,
 }
 
 struct OnFile {
@@ -513,6 +521,7 @@ impl PeopleAccess {
                 half_way: Mutex::new(Vec::new()),
                 errand_trips: Mutex::new(Vec::new()),
                 security_events: Mutex::new(Vec::new()),
+                setup_address: OnceLock::new(),
             }),
         }
     }
@@ -522,16 +531,23 @@ impl PeopleAccess {
     /// error is a state folder that takes no files. `vaults` are those on the
     /// Vault list: where people signed in before Vaults had owners, the first
     /// admin owns them from now on, as after a setup (ADR-60 decision 11).
+    /// `old_web_token` is the one 2.x ran with, at a start right after it.
     pub fn open(
         state_dir: &Path,
         instance_state: &InstanceStateStore,
         vaults: &[VaultId],
+        old_web_token: Option<&str>,
         homes: HomeFolders,
         clock: Clock,
     ) -> Result<Self, String> {
         let written_before = were_written(instance_state);
         let records = match files::load(state_dir) {
             Loaded::Usable(mut records) => {
+                // Back from 2.x before anybody finished the setup.
+                if !written_before && records.people.is_empty() && old_web_token.is_some() {
+                    records.old_web_token = old_web_token::fingerprint_of(old_web_token)?;
+                    files::write_people(state_dir, &records)?;
+                }
                 // A first start that was cut between its two writes.
                 if !state_dir.join(files::SIGN_INS_FILE).exists() {
                     files::write_sign_ins(state_dir, &records.sign_ins)?;
@@ -555,11 +571,15 @@ impl PeopleAccess {
                 Err(files::missing(&state_dir.join(files::PEOPLE_FILE)))
             }
             Loaded::Missing => {
-                files::write_people(state_dir, &[], &[])?;
+                let records = Box::new(Records {
+                    old_web_token: old_web_token::fingerprint_of(old_web_token)?,
+                    ..Records::default()
+                });
+                files::write_people(state_dir, &records)?;
                 files::write_sign_ins(state_dir, &[])?;
                 files::write_vaults(state_dir, &[])?;
                 files::write_keys(state_dir, &[])?;
-                Ok(Box::default())
+                Ok(records)
             }
             Loaded::Damaged(damage) => Err(damage),
         };
@@ -580,8 +600,8 @@ impl PeopleAccess {
         let records = records
             .inspect_err(|damage| {
                 tracing::error!(
-                    "Nobody can sign in: {damage}. Hatchdoor leaves it as it is. Put back the \
-                     state folder from a backup, then restart."
+                    "Nobody can sign in: {damage}. Hatchdoor leaves it as it is. {}",
+                    saved_copies::what_to_put_back(state_dir)
                 );
             })
             .ok()
@@ -620,6 +640,7 @@ impl PeopleAccess {
         if self.standing() != Standing::NotSetUp {
             return Ok(None);
         }
+        let _ = self.inner.setup_address.set(address.to_string());
         let now = self.inner.clock.now();
         if let Some(live) = setup_link::live_file(state_dir, now) {
             return Ok(Some(live));
@@ -793,6 +814,7 @@ impl PeopleAccess {
                 // in this list or finds the first admin on file.
                 records.give_every_vault_to(&vaults(), &person.id);
                 records.people.push(person);
+                records.old_web_token = None;
                 Ok(along)
             })?;
         if let Some(state_dir) = &self.inner.state_dir {
@@ -1184,7 +1206,7 @@ impl PeopleAccess {
                 for put_back in [
                     files::write_keys(state_dir, &before.keys),
                     files::write_vaults(state_dir, &before.vaults),
-                    files::write_people(state_dir, &before.people, &before.groups),
+                    files::write_people(state_dir, &before),
                     files::write_sign_ins(state_dir, &before.sign_ins),
                     save_service(state_dir, &after, &before),
                 ] {
@@ -1246,7 +1268,10 @@ fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<()
     if after.vaults != before.vaults {
         files::write_vaults(state_dir, &after.vaults)?;
     }
-    if after.people != before.people || after.groups != before.groups {
+    if after.people != before.people
+        || after.groups != before.groups
+        || after.old_web_token != before.old_web_token
+    {
         let mut staying = before.sign_ins.clone();
         staying.retain(|sign_in| {
             let mut kept = after.sign_ins.iter();
@@ -1255,7 +1280,7 @@ fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<()
         if staying.len() < before.sign_ins.len() {
             files::write_sign_ins(state_dir, &staying)?;
         }
-        files::write_people(state_dir, &after.people, &after.groups)?;
+        files::write_people(state_dir, after)?;
     }
     files::write_sign_ins(state_dir, &after.sign_ins)?;
     save_service(state_dir, before, after)?;
@@ -1578,8 +1603,8 @@ pub fn print_fresh_setup_link(state_dir: &Path, address: &str) -> Result<String,
             state_dir.display()
         )),
         Loaded::Damaged(damage) => Err(format!(
-            "No setup link was made: {damage}. Put back the state folder from a backup, then \
-             restart Hatchdoor."
+            "No setup link was made: {damage}. {}",
+            saved_copies::what_to_put_back(state_dir)
         )),
     }
 }
@@ -1700,6 +1725,7 @@ mod for_tests {
                     keys: Vec::new(),
                     rules: SignInRules::default(),
                     service: None,
+                    old_web_token: None,
                 }),
             )
         }

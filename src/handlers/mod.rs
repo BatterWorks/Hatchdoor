@@ -41,8 +41,8 @@ pub use own_page::{
     remove_password_handler, replace_authenticator_handler, settle_notices_handler,
 };
 pub use people::{
-    BODY_LIMIT as PEOPLE_BODY_LIMIT, check_setup_handler, finish_setup_handler, session_handler,
-    sign_in_handler, sign_out_handler,
+    BODY_LIMIT as PEOPLE_BODY_LIMIT, check_setup_handler, finish_setup_handler, old_token_handler,
+    session_handler, sign_in_handler, sign_out_handler,
 };
 pub use people_page::{
     add_person_handler, cancel_reset_link_handler, check_invite_handler, check_reset_handler,

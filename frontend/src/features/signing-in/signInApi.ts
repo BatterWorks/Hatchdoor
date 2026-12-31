@@ -4,7 +4,11 @@
 import { useSyncExternalStore } from "react";
 
 import { apiFetch } from "../../api/api";
-import { SIGNED_IN_AS_KEY, SIGNED_OUT_KEY } from "../../app/constants";
+import {
+  SIGNED_IN_AS_KEY,
+  SIGNED_OUT_KEY,
+  TOKEN_OF_2X_KEY,
+} from "../../app/constants";
 import {
   forgetSignedInPerson,
   noteSignedInPerson,
@@ -21,9 +25,19 @@ export type Session = {
   /** Go there without a sign-in page in between. */
   sign_in_direct?: boolean;
 } & (
-  | { state: "not_set_up" | "signed_out" | "damaged" }
+  | { state: "signed_out" | "damaged" }
+  | {
+      state: "not_set_up";
+      /** It was updated from 2.x, and its old web token opens the setup. */
+      old_web_token?: boolean;
+    }
   | { state: "signed_in"; person: Person }
 );
+
+/** Whether nobody set this server up since it ran 2.x with a web token, which
+ * then opens the setup. */
+export const wasJustUpdated = (session: Session | null): boolean =>
+  session?.state === "not_set_up" && session.old_web_token === true;
 
 /** `id` outlives a rename. */
 export type Person = { id: string; sign_in_name: string; admin: boolean };
@@ -139,6 +153,10 @@ export async function readSession(): Promise<Session | null> {
     if (session.state === "signed_in") {
       enterWith(session.person);
     }
+    if (session.state === "signed_in" || session.state === "signed_out") {
+      // Set up, so the token of 2.x opens nothing any more.
+      safeRemoveItem(TOKEN_OF_2X_KEY);
+    }
     return session;
   } catch {
     return null;
@@ -153,6 +171,27 @@ export async function isDemo(): Promise<boolean> {
     return false;
   }
 }
+
+/** Trade the web token of 2.x for the code of a setup link. */
+export async function tradeOldToken(
+  token: string,
+): Promise<{ code: string; refused?: undefined } | { refused: Refusal }> {
+  const answer = await send("/api/v1/setup/old-token", { token });
+  if (!(answer instanceof Response)) {
+    return { refused: answer };
+  }
+  try {
+    const { code } = (await answer.json()) as { code: string };
+    return { code };
+  } catch {
+    return { refused: NOT_REACHED };
+  }
+}
+
+/** The token this browser kept from 2.x. */
+export const keptOldToken = () => safeGetItem(TOKEN_OF_2X_KEY);
+
+export const forgetOldToken = () => safeRemoveItem(TOKEN_OF_2X_KEY);
 
 export type SetupLink = "live" | "dead" | "demo" | "damaged" | "unreachable";
 

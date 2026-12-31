@@ -70,6 +70,11 @@ export const CONTEXTUAL_HELP = {
     heading: "make-a-fresh-setup-link",
     topic: "Making a fresh setup link",
   },
+  oldWebToken: {
+    page: "guides/how-to-upgrade-hatchdoor",
+    heading: "open-the-setup-page-after-the-update",
+    topic: "Finding the old access token",
+  },
   gettingBackIn: {
     page: "guides/how-to-get-back-in-when-you-are-locked-out",
     topic: "Getting back in",

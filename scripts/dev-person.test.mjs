@@ -179,7 +179,11 @@ test("the test person owns the fixture Vaults nobody has on file yet", () => {
     fs.mkdirSync(state);
     write("vaults.json", { vaults: { a: {}, b: {} } });
     own(devDir);
-    assert.deepEqual(fs.readdirSync(state), ["vaults.json"], "the setup gives them out");
+    assert.deepEqual(
+      fs.readdirSync(state).sort(),
+      ["instance.json", "people.json", "sign-ins.json", "vaults.json"],
+      "the setup gives them out, and it is no install of 2.x",
+    );
 
     const people = [
       { id: "p0", sign_in_name: TEST_PERSON, removed_at: "2027-01-15T08:00:00Z" },

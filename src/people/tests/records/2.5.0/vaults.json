@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "revision": 2,
+  "vaults": {
+    "4c6f6e08-ceff-4457-af6e-ac255589c5b1": {
+      "name": "family",
+      "enabled": true,
+      "source": {
+        "type": "local",
+        "path": "@DATA@/vault/family"
+      },
+      "exclude_patterns": []
+    },
+    "9b461ec1-4242-4517-bff1-f257d40237e1": {
+      "name": "Recipes",
+      "enabled": true,
+      "source": {
+        "type": "managed_git",
+        "repository_url": "https://127.0.0.1:9/recipes.git",
+        "branch": "main",
+        "vault_subdirectory": null,
+        "mode": "two_way",
+        "poll_interval_secs": 86400
+      },
+      "exclude_patterns": [],
+      "https_credentials": {
+        "username": "robin",
+        "token": "a-git-token"
+      }
+    }
+  }
+}

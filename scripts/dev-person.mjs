@@ -313,11 +313,35 @@ export function reset(devDir) {
   fs.writeFileSync(instance, `${JSON.stringify(kept, null, 2)}\n`);
 }
 
+function beginAsFresh(state) {
+  const at = (file) => path.join(state, file);
+  const write = (file, content) =>
+    fs.writeFileSync(at(file), `${JSON.stringify(content, null, 2)}\n`, { mode: 0o600 });
+  let kept = { schema_version: 1 };
+  try {
+    kept = JSON.parse(fs.readFileSync(at("instance.json"), "utf8"));
+  } catch {
+    // None yet.
+  }
+  const [people, signIns] = PEOPLE_FILES;
+  if (!fs.existsSync(at("vaults.json")) || fs.existsSync(at(people)) || kept[WRITTEN_SECTION]) {
+    return;
+  }
+  write(people, { schema_version: 1, people: [] });
+  write(signIns, { schema_version: 1, sign_ins: [] });
+  write("instance.json", { ...kept, [WRITTEN_SECTION]: { files_written_by: "the dev helpers" } });
+}
+
 // Give every listed Vault the server has nothing on file about to the test
 // person, or to the first admin when somebody set the instance up by hand. One
 // that is on file stays as it is, also when its owner was removed.
+//
+// A state folder with a Vault list and nobody on file is what 2.x leaves, and
+// the server would update it as one. The dev instance is none, so this says so
+// first, the way a first start does.
 export function own(devDir) {
   const state = path.join(devDir, "state");
+  beginAsFresh(state);
   const read = (file) => {
     try {
       return JSON.parse(fs.readFileSync(path.join(state, file), "utf8"));
