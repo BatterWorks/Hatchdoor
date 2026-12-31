@@ -249,8 +249,9 @@ export function ProvedDialog({
   isProofAsked?: boolean;
   /** Make the change, with the proof while one is needed. */
   run: (proof?: string) => Promise<Refusal | null>;
-  /** What the page says once it is made, if anything. */
-  done: string | null;
+  /** What the page says once it is made, if anything. A function when that
+   * depends on what the change did. */
+  done: string | null | (() => string | null);
   onDone: () => void;
   onCancel: () => void;
   className?: string;
@@ -277,7 +278,7 @@ export function ProvedDialog({
       if (stillHere.current) {
         onDone();
       }
-      say(done);
+      say(typeof done === "function" ? done() : done);
     } else if (!proof.refused(refusal)) {
       setError(refusal.message);
     }

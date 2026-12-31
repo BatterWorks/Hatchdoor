@@ -345,7 +345,7 @@ pub fn log(entry: &Entry) {
         Action::InstanceSettingsChanged => "changed the settings of this Hatchdoor",
         Action::SecondStepLifted => "let people who are no admin do without a code",
         Action::TieMade => "connected their account at the outside sign-in service",
-        Action::TieRemoved => "removed their account at the outside sign-in service",
+        Action::TieRemoved => "removed an account at the outside sign-in service",
         Action::ServiceConnected => "connected an outside sign-in service",
         Action::ServiceChanged => "changed the outside sign-in service",
         Action::ServiceDisconnected => "disconnected the outside sign-in service",

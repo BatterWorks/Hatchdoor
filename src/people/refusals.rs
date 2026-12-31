@@ -134,6 +134,17 @@ impl Refused {
                 "It is your only way in, so it can't be removed.".to_string(),
                 None,
             ),
+            Refused::ServiceIsOnlyWayIn(name) => (
+                "service_is_only_way_in",
+                format!("{name} is your own only way in. Choose a password first, on your own page."),
+                None,
+            ),
+            Refused::ServiceChangedMeanwhile => (
+                "service_changed_meanwhile",
+                "Somebody else changed the sign-in service just now. Look at it again first."
+                    .to_string(),
+                None,
+            ),
             Refused::NoSuchSignIn => (
                 "sign_in_not_found",
                 "That device is signed out already.".to_string(),
@@ -184,7 +195,7 @@ impl Refused {
             ),
             Refused::LastAdmin => (
                 "last_admin",
-                "A server always needs an admin, and this is the only one. Make someone else an admin first.".to_string(),
+                "A server always needs an admin who can sign in, and this is the only one. Make someone else an admin first.".to_string(),
                 None,
             ),
             Refused::NoSuchPerson => (

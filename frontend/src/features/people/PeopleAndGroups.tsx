@@ -9,6 +9,7 @@ import {
   ListOf,
   say,
   takeBack,
+  tieName,
   useOwnPage,
   useStillHere,
 } from "../signing-in";
@@ -456,6 +457,8 @@ function PersonLine({
             : waysIn(person),
         reset &&
           `A reset link is waiting. It runs out in ${timeLeft(reset.ends_at)}`,
+        person.tie?.waiting &&
+          `${tieName(person.tie)}, waiting: that service is no longer connected`,
         isIn.length > 0 && `In ${joinNames(isIn)}`,
         keys > 0 && `${keys} agent key${keys === 1 ? "" : "s"}`,
       ]

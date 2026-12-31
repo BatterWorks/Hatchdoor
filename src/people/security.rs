@@ -49,6 +49,8 @@ pub enum Happened {
     WayInReset,
     /// An admin took somebody's authenticator app off file.
     CodeRemoved,
+    /// An admin took somebody's account at the sign-in service away.
+    AccountRemoved,
     ServiceConnected,
     ServiceChanged,
     ServiceDisconnected,
@@ -348,6 +350,8 @@ fn event_in(entry: &serde_json::Value) -> Option<SecurityEvent> {
         Action::SecondStepLifted => Happened::SecondStepLifted,
         Action::ResetLinkUsed => Happened::WayInReset,
         Action::AuthenticatorRemoved => Happened::CodeRemoved,
+        // Not one's own, which has no person beside the actor.
+        Action::TieRemoved if entry["person"].is_object() => Happened::AccountRemoved,
         Action::ServiceConnected => Happened::ServiceConnected,
         Action::ServiceChanged => Happened::ServiceChanged,
         Action::ServiceDisconnected => Happened::ServiceDisconnected,

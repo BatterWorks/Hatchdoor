@@ -2,10 +2,11 @@ import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { CONTEXTUAL_HELP } from "../help";
-import { CopyLine, SettingsLine } from "../settings";
+import { CopyLine, SettingsLine, SettingsModal } from "../settings";
 import {
   ErrorLine,
   FormButtons,
+  ListOf,
   ManualLink,
   PasswordField,
   ProofField,
@@ -16,12 +17,16 @@ import {
   useProof,
   useStillHere,
   type OwnPage,
+  type Refusal,
 } from "../signing-in";
 import { Toggle } from "./Control";
 import {
+  changeService,
   connectService,
+  disconnectService,
   goStraight,
   type ConnectedService,
+  type GivenService,
   type SecurityReport,
 } from "./security";
 import { usedBy } from "./words";
@@ -35,11 +40,13 @@ export function SignInService({
   },
   page,
   onConnect,
+  onChange,
   onOpenPeople,
 }: {
   report: SecurityReport;
   page: OwnPage | null;
   onConnect: () => void;
+  onChange: () => void;
   onOpenPeople: () => void;
 }) {
   if (!service) {
@@ -71,14 +78,187 @@ export function SignInService({
         <OnTheServer service={service} publicUrl={publicUrl} />
       ) : (
         <>
-          <SettingsLine title={service.name} control={null}>
-            {service.address} · {usedBy(service.people)}
-          </SettingsLine>
+          <Connected service={service} page={page} onChange={onChange} />
           <GoingStraight service={service} page={page} />
         </>
       )}
       <RemovalNote name={service.name} onOpenPeople={onOpenPeople} />
     </>
+  );
+}
+
+function Connected({
+  service,
+  page,
+  onChange,
+}: {
+  service: ConnectedService;
+  page: OwnPage | null;
+  onChange: () => void;
+}) {
+  const { name, address, people } = service;
+  /** The address of the one to disconnect, once that is asked. */
+  const [ending, setEnding] = useState<string | null>(null);
+  const disconnect = () => {
+    say(null);
+    setEnding(address);
+  };
+  return (
+    <>
+      <SettingsLine
+        title={name}
+        control={
+          <>
+            <button
+              type="button"
+              className="settings-mini"
+              aria-label={`Change ${name}`}
+              onClick={onChange}
+            >
+              Change
+            </button>
+            <button
+              type="button"
+              className="settings-mini"
+              aria-label={`Disconnect ${name}`}
+              onClick={disconnect}
+            >
+              Disconnect
+            </button>
+          </>
+        }
+      >
+        {address} · {usedBy(people)}
+      </SettingsLine>
+      {ending !== null ? (
+        <EndService
+          service={service}
+          title={`Disconnect ${name}?`}
+          action="Disconnect"
+          page={page}
+          run={(signOut, proof) => disconnectService(ending, signOut, proof)}
+          done={`${name} is disconnected.`}
+          onDone={() => setEnding(null)}
+          onCancel={() => setEnding(null)}
+        >
+          Nobody can sign in through it any more. If you connect the same
+          service again later, everyone's account works again.
+        </EndService>
+      ) : null}
+    </>
+  );
+}
+
+/** Whether the reader comes in through the service alone. The server refuses to
+ * let them go without it: nobody takes their own last way in away. */
+const isOwnOnlyWayIn = (page: OwnPage | null) =>
+  page !== null && !page.password && page.tie !== null && !page.tie.waiting;
+
+/** Whose only way in the service is, with what to do for them. */
+const StuckNote = ({ name, stuck }: { name: string; stuck: string[] }) =>
+  stuck.length > 0 ? (
+    <p className="settings-notice settings-notice-warn">
+      <span>
+        <ListOf names={stuck} bold /> {stuck.length > 1 ? "have" : "has"} no
+        password, so {name} is their only way in. Make{" "}
+        {stuck.length > 1 ? "each of them" : "them"} a reset link afterwards,
+        under People and groups.
+      </span>
+    </p>
+  ) : null;
+
+/** The question before people can no longer sign in through `service`. */
+function EndService({
+  service: serviceNow,
+  title,
+  action,
+  page,
+  run,
+  done,
+  onDone,
+  onCancel,
+  children,
+}: {
+  service: ConnectedService;
+  title: string;
+  action: string;
+  page: OwnPage | null;
+  run: (signOut: boolean, proof?: string) => Promise<Refusal | null>;
+  done: string | (() => string);
+  onDone: () => void;
+  onCancel: () => void;
+  children: ReactNode;
+}) {
+  // As it was when the question came up.
+  const [{ name, only_way_in: stuck }] = useState(serviceNow);
+  const [asked] = useState(title);
+  const [signOut, setSignOut] = useState(true);
+  /** From then on the page is about the next service. */
+  const [isSent, setIsSent] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const send = async (proof?: string) => {
+    setIsSent(true);
+    const refusal = await run(signOut, proof);
+    setIsSent(refusal === null);
+    return refusal;
+  };
+  if (!isSent && isOwnOnlyWayIn(page)) {
+    return (
+      <SettingsModal
+        label={asked}
+        className="own-dialog"
+        onClose={onCancel}
+        initialFocus={heading}
+      >
+        <div className="settings-form">
+          <h3 ref={heading} tabIndex={-1}>
+            {asked}
+          </h3>
+          <p>
+            {name} is your own only way in. Choose a password first, on your own
+            page.
+          </p>
+          <StuckNote
+            name={name}
+            stuck={stuck.filter((each) => each !== page?.sign_in_name)}
+          />
+          <div className="settings-modal-actions">
+            <button type="button" className="settings-btn" onClick={onCancel}>
+              Close
+            </button>
+          </div>
+        </div>
+      </SettingsModal>
+    );
+  }
+  return (
+    <ProvedDialog
+      className="own-dialog"
+      title={asked}
+      action={action}
+      page={page}
+      run={send}
+      done={done}
+      onDone={onDone}
+      onCancel={onCancel}
+    >
+      <p>{children}</p>
+      <StuckNote name={name} stuck={stuck} />
+      <label className="access-tick">
+        <input
+          type="checkbox"
+          checked={signOut}
+          onChange={(event) => setSignOut(event.target.checked)}
+        />
+        <span>
+          Sign out the devices that came in through {name}
+          <small>
+            You stay signed in here. Without the tick, they stay in until their
+            sign-in ends.
+          </small>
+        </span>
+      </label>
+    </ProvedDialog>
   );
 }
 
@@ -272,13 +452,20 @@ function OurAddresses({ publicUrl }: { publicUrl?: string }) {
   );
 }
 
-export function ConnectService({
+/** An address of a service the way the server compares them. */
+const plainAddress = (typed: string) => typed.trim().replace(/\/+$/, "");
+
+/** Connects a service, or changes the one that is there. */
+export function ServiceForm({
+  service,
   report,
   page,
   onOpenPeople,
   onDone,
   onCancel,
 }: {
+  /** The one to change. */
+  service?: ConnectedService;
   report: SecurityReport;
   page: OwnPage | null;
   onOpenPeople: () => void;
@@ -286,13 +473,24 @@ export function ConnectService({
   onCancel: () => void;
 }) {
   const onPhone = useIsMobile(640);
-  const proof = useProof(page);
   const stillHere = useStillHere();
-  const [name, setName] = useState("");
-  const [address, setAddress] = useState("");
-  const [clientId, setClientId] = useState("");
+  // The one the form was filled in from.
+  const [addressNow] = useState(service?.address ?? "");
+  const [name, setName] = useState(service?.name ?? "");
+  const [address, setAddress] = useState(service?.address ?? "");
+  // At another address it is another service, and that is asked first.
+  const isAnother = service ? plainAddress(address) !== service.address : false;
+  /** The address said so at some point. */
+  const [wasAnother, setWasAnother] = useState(false);
+  const [isAsking, setIsAsking] = useState(false);
+  /** How many people's accounts work at the one it moved to. */
+  const usersThere = useRef(0);
+  const proof = useProof(page);
+  const [clientId, setClientId] = useState(service?.client_id ?? "");
   const [secret, setSecret] = useState("");
-  const [words, setWords] = useState(report.shipped_strong_words);
+  const [words, setWords] = useState(
+    service?.strong_words ?? report.shipped_strong_words,
+  );
   const [word, setWord] = useState("");
   const [wrong, setWrong] = useState<{
     field?: string;
@@ -323,6 +521,25 @@ export function ConnectService({
     const typed = word.trim();
     return typed === "" || words.includes(typed) ? words : [...words, typed];
   };
+  const given = (): GivenService => ({
+    name: name.trim(),
+    address,
+    client_id: clientId,
+    client_secret: secret,
+    strong_words: allWords(),
+  });
+  /** Its refusal goes to its field, for when the question is closed. */
+  const move = async (signOut: boolean, typed?: string) => {
+    const { refused, report: after } = await changeService({
+      ...given(),
+      current_address: addressNow,
+      sign_out: signOut,
+      proof: typed,
+    });
+    usersThere.current = after?.service?.people ?? 0;
+    setWrong(refused && isField(refused.field) ? refused : null);
+    return refused ?? null;
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) {
@@ -340,55 +557,65 @@ export function ConnectService({
         secret,
         "Type the client secret the service shows for Hatchdoor.",
       ],
-    ].find(([, typed]) => typed.trim() === "");
+    ].find(
+      ([field, typed]) =>
+        typed.trim() === "" &&
+        // Left empty, it stays the one it is.
+        !(field === "client_secret" && service && !isAnother),
+    );
     if (empty) {
       isWrong(empty[2], empty[0]);
       return;
     }
     setWrong(null);
+    if (isAnother) {
+      setIsAsking(true);
+      return;
+    }
     if (!proof.ready()) {
       return;
     }
     setBusy(true);
-    const answer = await connectService({
-      name: name.trim(),
-      address,
-      client_id: clientId,
-      client_secret: secret,
-      strong_words: allWords(),
-      proof: proof.given(),
-    });
+    const sent = { ...given(), proof: proof.given() };
+    const { refused, report: after } = await (service
+      ? changeService({ ...sent, current_address: addressNow })
+      : connectService(sent));
     setBusy(false);
-    if ("refused" in answer) {
-      if (!proof.refused(answer.refused)) {
-        const { message, field } = answer.refused;
-        isWrong(message, field);
+    if (refused) {
+      if (!proof.refused(refused)) {
+        isWrong(refused.message, refused.field);
       }
       return;
     }
     if (stillHere.current) {
       onDone();
     }
-    const connected = answer.report?.service;
+    if (service) {
+      say("Saved.");
+      return;
+    }
+    const connected = after?.service;
     // One that is back at its old address finds its people again.
     const users = connected?.people ?? 0;
     say(
       `${connected?.name ?? shown} is connected. ${usedBy(users)}${users === 0 ? ": each" : ". Each"} person connects their own account.`,
     );
   };
-  return (
+  const form = (
     <form
       className="settings-form is-page"
       onSubmit={(event) => void submit(event)}
       noValidate
     >
-      <p>
-        It lets in only people you added here. Everyone connects their own
-        account on their own page.{" "}
-        <ManualLink to={CONTEXTUAL_HELP.signInService}>
-          How to connect one
-        </ManualLink>
-      </p>
+      {service ? null : (
+        <p>
+          It lets in only people you added here. Everyone connects their own
+          account on their own page.{" "}
+          <ManualLink to={CONTEXTUAL_HELP.signInService}>
+            How to connect one
+          </ManualLink>
+        </p>
+      )}
       <PlainAddressNote />
       <p className="settings-group-label">From the service</p>
       <TextField
@@ -398,7 +625,7 @@ export function ConnectService({
         value={name}
         onChange={setName}
         inputRef={fields.name}
-        autoFocus={!onPhone}
+        autoFocus={!service && !onPhone}
         error={at("name")}
       />
       <TextField
@@ -406,7 +633,10 @@ export function ConnectService({
         placeholder="https://id.example.org"
         type="url"
         value={address}
-        onChange={setAddress}
+        onChange={(typed) => {
+          setAddress(typed);
+          setWasAnother(wasAnother || plainAddress(typed) !== service?.address);
+        }}
         inputRef={fields.address}
         error={at("address")}
       />
@@ -424,6 +654,11 @@ export function ConnectService({
         onChange={setSecret}
         inputRef={fields.client_secret}
         fresh
+        hint={
+          service && !isAnother
+            ? "Leave it empty to keep the one you have."
+            : undefined
+        }
         error={at("client_secret")}
         look="settings"
       />
@@ -492,19 +727,52 @@ export function ConnectService({
         name={name.trim() || "the service"}
         onOpenPeople={onOpenPeople}
       />
-      <ProofField proof={proof} />
+      {/* The question before a move asks for it instead. */}
+      {isAnother ? null : <ProofField proof={proof} isUnasked={wasAnother} />}
       <ErrorLine
         message={wrong && !isField(wrong.field) ? wrong.message : null}
       />
       <FormButtons
         busy={busy}
         wait={proof.slowed.wait}
-        action="Connect"
+        action={service ? "Save" : "Connect"}
         onCancel={onCancel}
       />
     </form>
   );
+  return (
+    <>
+      {form}
+      {service && isAsking ? (
+        <EndService
+          service={service}
+          title={`Move to ${plainAddress(address)}?`}
+          action="Change the service"
+          page={page}
+          run={move}
+          done={() =>
+            usersThere.current === 0
+              ? `Saved. Everyone connects ${name.trim() || hostOf(address)} again on their own page.`
+              : `Saved. ${usedBy(usersThere.current)} again. Everyone else connects their account on their own page.`
+          }
+          onDone={onDone}
+          onCancel={() => setIsAsking(false)}
+        >
+          Hatchdoor sees another address as another service, so everyone has to
+          connect again, on their own page. An account that somebody connected
+          at that address before works again.
+        </EndService>
+      ) : null}
+    </>
+  );
 }
+
+/** What the server calls a service without a name. */
+const hostOf = (address: string) =>
+  address
+    .trim()
+    .replace(/^\w+:\/\//, "")
+    .replace(/[/:].*$/, "");
 
 const Addresses = ({
   title,

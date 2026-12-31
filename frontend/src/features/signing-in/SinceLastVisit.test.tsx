@@ -165,11 +165,22 @@ it("names the admin or the server behind a way back in", async () => {
         address: null,
         place: null,
       }),
+      notice({
+        id: "n4",
+        what: "tie_removed",
+        service: "Pocket ID",
+        by: "ines",
+        device_id: "none",
+        device: null,
+        address: null,
+        place: null,
+      }),
     ],
   });
   show();
   const dialog = await screen.findByRole("dialog");
   for (const line of [
+    "ines removed your account at Pocket ID on 28 December. If you asked for that, it was you.",
     "Your password was changed with a reset link from nora on 28 December, on Chrome on Windows (203.0.113.40).",
     "Your password was changed with a reset link made on the server there the same day.",
     "ines removed your authenticator code on 28 December. If you asked for that, it was you.",

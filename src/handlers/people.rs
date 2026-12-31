@@ -351,6 +351,8 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::NotForAKey => StatusCode::FORBIDDEN,
         Refused::NotSetUp
         | Refused::LastWayIn
+        | Refused::ServiceIsOnlyWayIn(_)
+        | Refused::ServiceChangedMeanwhile
         | Refused::KeyEnded
         | Refused::Renamed(_)
         | Refused::LastAdmin

@@ -177,6 +177,8 @@ export function fakePeople(
         return (
           lacksProof(body.proof) ?? update(id, { signs_in_with: ["password"] })
         );
+      case "sign-in-service/remove":
+        return lacksProof(body.proof) ?? update(id, { tie: undefined });
       default: {
         const refused = person?.admin ? lacksProof(body.proof) : null;
         if (!refused) {

@@ -3,7 +3,9 @@
 
 use super::agent_keys::{DAY, *};
 use super::managing::{joined, own_id, people, role};
-use super::own_page::{Browser, FIREFOX, SECOND_KEY};
+use super::own_page::{Browser, CHROME, FIREFOX, SECOND_KEY, made};
+use super::sign_in_service::{CONNECT as CONNECT_SERVICE, arrives, form, prove_as_joined, ties};
+use super::stand_in_service::{StandIn, lotte, robin};
 use super::vault_access::{came_to, listing, share};
 use super::*;
 use crate::people::code_shown;
@@ -547,6 +549,7 @@ async fn an_admin_key_touches_no_admin_no_admin_key_and_no_protection_setting() 
             ("make_reset_link", them.clone()),
             ("cancel_reset_link", them.clone()),
             ("remove_authenticator", them.clone()),
+            ("remove_outside_account", them.clone()),
             ("make_agent_key", with(asked("Mine", "read"))),
         ]);
         for key in [&key_id, &ordinary] {
@@ -852,4 +855,39 @@ async fn with_changes_off_a_manage_key_and_an_admin_key_only_read() {
 
 async fn tools(here: &Shared, secret: &str) -> Vec<Value> {
     listed_tools(&here.instance.app, secret).await
+}
+
+/// Ann's account at the outside sign-in service, and then the admin's own.
+#[tokio::test]
+async fn an_admin_key_takes_away_the_outside_account_of_a_person_and_of_no_admin() {
+    let mut here = shared().await;
+    let secret = here.admin_key("House keeper").await;
+    let service = StandIn::start();
+    here.admin.prove(&here.instance).await;
+    let connected = here.admin.change("POST", CONNECT_SERVICE, form(&service));
+    assert_eq!(connected.await, made());
+    prove_as_joined(&mut here.ann, &here.instance).await;
+    ties(&mut here.ann, &service, &lotte()).await;
+    here.admin.prove(&here.instance).await;
+    ties(&mut here.admin, &service, &robin()).await;
+    let mut anns_phone = Browser::at(&here.instance, "192.168.1.30", CHROME);
+    let came = arrives(&mut anns_phone, &service, &lotte()).await;
+    assert_eq!(came, "signed_in");
+
+    let before = activity(&here.data).len();
+    let me = own_id(&mut here.admin).await;
+    let mine = json!({ "person_id": me });
+    let refused = here.comes_to(&secret, "remove_outside_account", mine).await;
+    assert_eq!(refused, "not_for_an_agent_key");
+    assert_eq!(activity(&here.data).len(), before);
+
+    let anns = json!({ "person_id": here.ann_id });
+    here.does(&secret, "remove_outside_account", anns).await;
+    assert!(!anns_phone.is_in().await && here.ann.is_in().await);
+    assert_eq!(here.ann.page().await["tie"], Value::Null);
+    let entries = here.entries_by(before, FIRST_ADMIN, "House keeper");
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["action"], "tie_removed");
+    assert_eq!(entries[0]["person"]["sign_in_name"], "Ann");
+    assert_eq!(here.admin.page().await["tie"]["account"], "robin.k");
 }

@@ -195,6 +195,7 @@ Take every ID from `list_people`, `list_vaults` or `list_removed_vaults`. A chan
 | `make_reset_link` | `admin` | A link with which somebody chooses a new password. |
 | `cancel_reset_link` | `admin` | Stop a reset link that was not used. |
 | `remove_authenticator` | `admin` | Take somebody's authenticator code away, for a lost phone. |
+| `remove_outside_account` | `admin` | Take off the account that somebody connected at the outside sign-in service, and end the sign-ins they made with it: [[How to connect a sign-in service#Take somebody's account off]]. |
 | `add_group`, `rename_group`, `remove_group` | `admin` | Keep the groups. |
 | `add_person_to_group`, `remove_person_from_group` | `admin` | Put a person in a group, or take them out. |
 | `make_agent_key` | `admin` | Make a key at `read`, `read_write` or `manage` for somebody who is not an admin. Returns the key this one time. |

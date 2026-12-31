@@ -233,6 +233,24 @@ pub async fn remove_authenticator_handler(
     done(removed)
 }
 
+/// `POST /api/v1/people/{person_id}/sign-in-service/remove`: their account at
+/// the outside sign-in service.
+pub async fn untie_person_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    Path(id): Path<String>,
+    request: Result<Json<WayInRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let people = &state.people;
+    let removed = people.untie_person(&actor, id, request.proof, caller);
+    done(removed.await)
+}
+
 /// `POST /api/v1/people/{person_id}/sign-ins/end`: sign them out everywhere.
 /// The answer says nothing about where that was.
 pub async fn sign_out_person_handler(

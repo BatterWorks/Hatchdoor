@@ -22,7 +22,7 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | --- | --- |
 | `/health`, `/ready`, `/api/startup-status` | None, always |
 | `/docs/*`, `/llms.txt` | None, always, demo mode included. A private manual page needs a sign-in |
-| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-in-service/*`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
+| `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-in-service/*`, `/api/v1/sign-out`, `/auth/signed-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
 | `/api/v1/me*` | A sign-in, see [[#Your own sign-in]] and [[#Agent keys]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/v1/people*` | A sign-in, and for every change an admin's, see [[#People]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/model/*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
@@ -93,6 +93,8 @@ Every body and answer is JSON, and every answer carries `Cache-Control: no-store
 - `{"state": "stranger", "service", "account"?}`: the account belongs to nobody here. Nothing was made.
 - `{"state": "tied", "service"}`: the trip began at `/api/v1/me/sign-in-service/leave`, and the account is the person's own now.
 - `{"state": "proved", "service"}`: the trip began at `/api/v1/me/proof/leave`, and counts as proof for 15 minutes.
+
+`POST /auth/signed-out` is for the service, and not for a browser: the address it sends its sign-out message to (OpenID Connect Back-Channel Logout 1.0). The body is a form with `logout_token`. A message that the service signed for this Hatchdoor ends the sign-in it names, or every sign-in the person made through the service when it names only the person. `200`, also when nothing was left to end, `400` with `{"error": "invalid_request"}` for a message that does not hold, or `503` with `{"error": "temporarily_unavailable"}` when Hatchdoor cannot check one or save what it ended, for example because the service does not answer it or the disk is full. A service such as Pocket ID sends a message again after `503` and never after `400`.
 
 After a trip that began on a setup or invite link, `signed_in` is the new person, `account_taken`, `setup_link_dead` and `invite_link_dead` below can come back, from this route and from `/api/v1/sign-in-service/code`, and a sign-in is never kept, whatever `keep_signed_in` says.
 
@@ -209,6 +211,7 @@ What the page **People and groups** in Settings uses. Everyone who is signed in 
 | POST | `/api/v1/people/{person_id}/reset-link` | Make a reset link for somebody else, and end the one before it. Body: `{"proof"?}`. `{"code", "link", "ends_at"}`. |
 | POST | `/api/v1/people/{person_id}/reset-link/cancel` | End the reset link that waits for this person, if there is one. `204`. |
 | POST | `/api/v1/people/{person_id}/authenticator/remove` | Remove the authenticator app of somebody else and end all their sign-ins. Body: `{"proof"?}`. `204`, also when they had none. |
+| POST | `/api/v1/people/{person_id}/sign-in-service/remove` | Take off the account of somebody else at the outside sign-in service, and end the sign-ins they made through it. Body: `{"proof"?}`. `204`, also when they had none. |
 | POST | `/api/v1/people/{person_id}/sign-ins/end` | End every sign-in of somebody else. Body: `{"proof"?}`. `204`. No route says which devices somebody else is signed in on. |
 | POST | `/api/v1/people/{person_id}/remove` | Remove a person, end their sign-ins and take them out of every group. Body: `{"proof"?}`, which only the removal of an admin needs. `204`. |
 | POST | `/api/v1/groups` | Add a group. Body: `{"name", "person_ids"?}`. `201` with `{"id", "name"}`. |
@@ -236,9 +239,9 @@ These refusals come on top of the ones above:
 | Status | `code` | When |
 | --- | --- | --- |
 | `403` | `not_an_admin` | Only an admin can make this change. |
-| `403` | `not_yourself` | An admin makes no reset link for themselves and does not remove their own authenticator app this way. |
+| `403` | `not_yourself` | An admin makes no reset link for themselves and removes neither their own authenticator app nor their own account at the sign-in service this way. |
 | `404` | `person_not_found` | Nobody on this server has that `id`. |
-| `409` | `last_admin` | The change would leave the server without an admin. |
+| `409` | `last_admin` | The change would leave the server without an admin, or without one who can sign in. |
 | `409` | `not_joined` | Someone who has not joined yet cannot be an admin, and gets a new invite link instead of a reset link. |
 | `409` | `already_joined` | The person has joined, so they get no invite link. |
 | `409` | `sign_in_name_taken` | Somebody on this server has that name, in these or other capitals. |
@@ -257,32 +260,37 @@ What the page **Security** in Settings uses. Every route needs an admin's sign-i
 | GET | `/api/v1/security/news` | `{"news"}`, whether something happened that this admin has not seen on the page. |
 | POST | `/api/v1/security/seen` | This admin saw the page. Body: `{"as_of"}`, the time in the answer they saw, so that something that happened since stays new. `204`. |
 | POST | `/api/v1/security/sign-in-service` | Connect an outside sign-in service. Body: `{"name"?, "address", "client_id", "client_secret", "strong_words"?, "proof"?}`. Without a `name` it is called after the host in the address, and without `strong_words` it begins with the shipped ones. Hatchdoor asks the service who it is before it answers. `204`. |
+| PUT | `/api/v1/security/sign-in-service` | Change it. The body is the same, with an optional `sign_out` and `current_address`, the address you saw: another one is refused. An empty `client_secret` keeps the one there is, at the same address. Another `address` is another service: everyone connects their account again, and the sign-ins made through the old one end, except the one that asks, unless `sign_out` is `false`. `204`. |
+| POST | `/api/v1/security/sign-in-service/disconnect` | Go without one. Body: `{"current_address"?, "sign_out"?, "proof"?}`, with the first two as above. The accounts people connected are kept, and work again when a service at the same address is connected. `204`. |
 | POST | `/api/v1/security/sign-in-service/direct` | Go straight to the service, or show the sign-in page again. Body: `{"direct", "proof"?}`. `204`, or `409 no_sign_in_service` when none is connected. |
 | POST | `/api/v1/security/sign-everyone-out` | End every sign-in on this server but the one the request carries. Body: `{"proof"?}`. `204`. |
 
 `GET /api/v1/security` answers with:
 
 - `as_of`, when this was true.
-- `events`, the newest first: `at`, `what` (`guessing`, `admin_made`, `admin_key_made`, `second_step_lifted`, `way_in_reset`, `code_removed`, `service_connected`, `service_changed` or `service_disconnected`), `is_new`, and as far as they apply `by` and `person` (sign-in names), `key` (the name of an agent key), `service` (the name of a sign-in service) and `tries`. `guessing` never has `by`. In any other, no `by` means that the server's command or its environment did it.
+- `events`, the newest first: `at`, `what` (`guessing`, `admin_made`, `admin_key_made`, `second_step_lifted`, `way_in_reset`, `code_removed`, `account_removed`, `service_connected`, `service_changed` or `service_disconnected`), `is_new`, and as far as they apply `by` and `person` (sign-in names), `key` (the name of an agent key), `service` (the name of a sign-in service) and `tries`. `guessing` never has `by`. In any other, no `by` means that the server's command or its environment did it.
 - `wrong_tries`, of the last 30 days: `passwords`, `codes`, `agent_keys`, `links`, `made_to_wait`, `plain_http`, `names` (each with `person_id`, `sign_in_name`, `has_code`, `tries`, and `lately` for those since yesterday), and `nobody` with `nobody_lately` for the names that nobody here has.
 - `guessing_from`: from how many tries at one person since yesterday it counts as guessing.
 - `without_a_code`: the sign-in names of the people who have a password and no code, and are no admin.
 - `agent_keys`: how many keys work now.
-- `service`: the outside sign-in service, or `null`: `name`, `address`, `client_id`, `strong_words`, `direct` (whether the web app goes straight there), `set_on_server` (`true` when the environment names it) and `people`, how many connected their account. Never the secret.
+- `service`: the outside sign-in service, or `null`: `name`, `address`, `client_id`, `strong_words`, `direct` (whether the web app goes straight there), `set_on_server` (`true` when the environment names it), `people`, how many connected their account, and `only_way_in`, the sign-in names of those among them who have no password. Never the secret.
 - `an_admin_has_a_password`: `false` when only the service lets the admins in.
 - `shipped_strong_words`: the words for a strong sign-in that a new service begins with.
 - `public_url`, only when one is set: the public address.
 - `arrival`, how this very request arrived: `address`, `at_home`, `https`, `proxy` (the address of a program that passed it on), `proxy_is_named`, and `claimed_address`, the visitor's address according to a proxy that nobody named.
 - `settings`: the four settings of the page and the two agent switches, as `GET /api/settings` has them.
 
-These refuse the routes that connect a service and go straight to it, beside `unusable` with a `field` and those above:
+These refuse the routes that connect, change and disconnect a service and go straight to it, beside `unusable` with a `field` and those above:
 
 | Status | `code` | When |
 | --- | --- | --- |
 | `422` | `no_sign_in_service_there` | Nothing answered at the `address`, or it is no sign-in service. `error` says which. |
 | `422` | `sign_in_service_elsewhere` | The service uses another address for itself, which `error` names. |
 | `409` | `sign_in_service_there` | One is connected already. |
+| `409` | `no_sign_in_service` | None is connected, so there is nothing to change. |
 | `409` | `set_on_the_server` | The environment names the service. |
+| `409` | `service_changed_meanwhile` | Another admin changed the service while this change was on its way, or it is not at `current_address`. Read `service` again first. |
+| `409` | `service_is_only_way_in` | The admin who asks has no other way in, and would lose it with the old service. |
 
 ### Agent keys
 

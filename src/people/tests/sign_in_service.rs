@@ -139,7 +139,7 @@ async fn a_tied_person_signs_in_and_a_stranger_gets_the_page_and_no_person() {
     // What its sign-out message will name.
     let sign_ins = on_file(&data, "sign-ins.json");
     let through = &sign_ins["sign_ins"][1]["through"];
-    let expected = json!({"service": service.url, "session": "sid-of-account-1", "strong": true});
+    let expected = json!({"service": service.url, "account": "account-1", "session": "sid-of-account-1", "issued_at": 1_800_000_000, "strong": true});
     assert_eq!(*through, expected);
 
     let before = on_file(&data, "people.json");
@@ -180,7 +180,7 @@ async fn an_account_tied_to_someone_else_is_refused() {
 }
 
 /// Whoever joined with [`joined`] proves that it is them.
-async fn prove_as_joined(browser: &mut Browser, instance: &TestInstance) {
+pub(super) async fn prove_as_joined(browser: &mut Browser, instance: &TestInstance) {
     instance.advance(Duration::from_secs(30));
     let code = code_shown(SECOND_KEY, instance.now());
     let proof = json!({ "proof": code });
@@ -622,7 +622,7 @@ async fn an_admin_connects_a_service_with_proof_and_its_secret_is_shown_nowhere(
     assert_eq!(admin.change("POST", CONNECT, sent).await, made());
     let expected = json!({
         "name": "Pocket ID", "address": service.url, "client_id": CLIENT_ID,
-        "strong_words": ["phr", "mfa", "hwk"], "direct": false, "set_on_server": false, "people": 0,
+        "strong_words": ["phr", "mfa", "hwk"], "direct": false, "set_on_server": false, "people": 0, "only_way_in": [],
     });
     let answer = admin.ask("GET", "/api/v1/security", None).await;
     let report = body(answer).await;
@@ -722,7 +722,7 @@ async fn the_environment_names_the_service_and_the_page_shows_it_as_set_there() 
     let report = body(admin.ask("GET", "/api/v1/security", None).await).await;
     let shown = json!({
         "name": "Authelia", "address": service.url, "client_id": CLIENT_ID,
-        "strong_words": ["phr", "phrh", "mfa", "user", "hwk"], "direct": false, "set_on_server": true, "people": 0,
+        "strong_words": ["phr", "phrh", "mfa", "user", "hwk"], "direct": false, "set_on_server": true, "people": 0, "only_way_in": [],
     });
     assert_eq!(report["service"], shown);
     admin.prove(&instance).await;
@@ -967,6 +967,34 @@ async fn the_environment_leaves_the_service_on_file_alone() {
     let page = laptop.page().await;
     assert_eq!(page["tie"]["waiting"], false);
     assert_eq!(page["sign_in_service"], "Pocket ID");
+    instance.stop().await;
+}
+
+/// Also when no admin can sign in any more: the environment wins, and there is
+/// the command on the server.
+#[tokio::test]
+async fn the_environment_wins_when_the_admins_have_no_password() {
+    let data = data_folder();
+    let clock = stopped_clock();
+    let service = StandIn::start();
+    let (instance, mut laptop) = connected(&data, &clock, &service).await;
+    ties(&mut laptop, &service, &robin()).await;
+    let mut phone = Browser::at(&instance, "192.168.1.30", CHROME);
+    assert_eq!(arrives(&mut phone, &service, &robin()).await, "signed_in");
+    let gone = laptop.change("POST", "/api/v1/me/password/remove", json!({}));
+    assert_eq!(gone.await, made());
+    instance.stop().await;
+
+    let other = StandIn::start();
+    let mut environment = named(&other);
+    environment.push(("HATCHDOOR_SIGN_IN_SERVICE_NAME", "Authelia".to_string()));
+    let instance = start_with(&data, &clock, &environment)
+        .await
+        .expect("start");
+    phone.moves_to(&instance);
+    assert!(!phone.is_in().await);
+    let session = body(phone.ask("GET", "/api/v1/session", None).await).await;
+    assert_eq!(session["sign_in_service"], "Authelia");
     instance.stop().await;
 }
 

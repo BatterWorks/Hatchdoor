@@ -433,6 +433,7 @@ const POCKET_ID: ConnectedService = {
   direct: false,
   set_on_server: false,
   people: 4,
+  only_way_in: [],
 };
 
 describe("the outside sign-in service (#1047)", () => {
@@ -588,6 +589,197 @@ describe("the outside sign-in service (#1047)", () => {
     ]);
   });
 
+  const CHANGE = "/api/v1/security/sign-in-service";
+
+  it("changes one at the same address without a question, and keeps its secret (#1049)", async () => {
+    const server = fakeSecurity({ service: { ...POCKET_ID, direct: true } });
+    show("service");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change Pocket ID" }),
+    );
+    expect(
+      screen.getByRole("heading", { name: "Change Pocket ID" }),
+    ).toBeVisible();
+    expect(await screen.findByLabelText("Address")).toHaveValue(
+      "https://id.example.org",
+    );
+    expect(screen.getByLabelText("Client ID")).toHaveValue("hatchdoor");
+    expect(screen.getByLabelText("Client secret")).toHaveValue("");
+    expect(
+      screen.getByText("Leave it empty to keep the one you have."),
+    ).toBeVisible();
+    type("Name", "Home login");
+    // The same one, however it is typed.
+    type("Address", "https://id.example.org/");
+    press("Remove mfa");
+    type(CODE, RIGHT_CODE);
+    press("Save");
+    expect(await screen.findByText("Saved.")).toBeVisible();
+    expect(server.sent).toEqual([
+      [
+        CHANGE,
+        {
+          current_address: POCKET_ID.address,
+          name: "Home login",
+          address: "https://id.example.org/",
+          client_id: "hatchdoor",
+          client_secret: "",
+          strong_words: ["phr", "phrh"],
+          proof: RIGHT_CODE,
+        },
+      ],
+    ]);
+    expect(lineOf("Home login")).toBeVisible();
+  });
+
+  it("says who is back after a move to an earlier service (#1049)", async () => {
+    const server = fakeSecurity({ service: POCKET_ID });
+    server.usersThere = 2;
+    // Among them the reader, who has nothing else and whose account waited.
+    const me = {
+      password: null,
+      tie: { service: "Pocket ID", account: "nora", waiting: true },
+    };
+    server.me = me;
+    server.meAfter = { ...me, tie: { ...me.tie, waiting: false } };
+    show("change-service");
+    await screen.findByLabelText(CODE);
+    type("Address", "https://sso.example.org");
+    type("Client secret", "another secret");
+    press("Save");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "An account that somebody connected at that address before works again.",
+    );
+    type(CODE, RIGHT_CODE);
+    answer("Change the service");
+    expect(
+      await screen.findByText(
+        "Saved. 2 people use it again. Everyone else connects their account on their own page.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("asks before a move to another address, and says whose only way in it is (#1049)", async () => {
+    const server = fakeSecurity({
+      service: { ...POCKET_ID, only_way_in: ["wim", "lotte"] },
+    });
+    show("change-service");
+    await screen.findByLabelText(CODE);
+    type("Address", "https://sso.example.org/");
+    // The question asks for the code instead.
+    expect(screen.queryByLabelText(CODE)).toBeNull();
+    press("Save");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Type the client secret the service shows for Hatchdoor.",
+    );
+    type("Client secret", "another secret");
+    press("Save");
+    const dialog = screen.getByRole("dialog", {
+      name: "Move to https://sso.example.org?",
+    });
+    expect(dialog).toHaveTextContent(
+      "Hatchdoor sees another address as another service, so everyone has to connect again, on their own page.",
+    );
+    expect(dialog).toHaveTextContent(
+      "wim and lotte have no password, so Pocket ID is their only way in. Make each of them a reset link afterwards, under People and groups.",
+    );
+    expect(
+      inDialog().getByRole("checkbox", {
+        name: /Sign out the devices that came in through Pocket ID/,
+      }),
+    ).toBeChecked();
+    type(CODE, RIGHT_CODE);
+
+    // What is wrong with the address is there still once the question closes.
+    server.serviceRefusal = { field: "address", error: "Nothing answered." };
+    answer("Change the service");
+    expect(await inDialog().findByText("Nothing answered.")).toBeVisible();
+    answer("Cancel");
+    expect(screen.getByRole("alert")).toHaveTextContent("Nothing answered.");
+    server.serviceRefusal = null;
+    press("Save");
+    answer("Change the service");
+    expect(
+      await screen.findByText(
+        "Saved. Everyone connects Pocket ID again on their own page.",
+      ),
+    ).toBeVisible();
+    expect(server.sent.at(-1)?.[1]).toMatchObject({
+      address: "https://sso.example.org/",
+      client_secret: "another secret",
+      sign_out: true,
+    });
+  });
+
+  it("disconnects one, and leaves people signed in without the tick (#1049)", async () => {
+    const server = fakeSecurity({
+      service: { ...POCKET_ID, only_way_in: ["wim"] },
+    });
+    show("service");
+    const button = { name: "Disconnect Pocket ID" };
+    fireEvent.click(await screen.findByRole("button", button));
+    const dialog = screen.getByRole("dialog", {
+      name: "Disconnect Pocket ID?",
+    });
+    expect(dialog).toHaveTextContent(
+      "Nobody can sign in through it any more. If you connect the same service again later, everyone's account works again.",
+    );
+    expect(dialog).toHaveTextContent(
+      "wim has no password, so Pocket ID is their only way in. Make them a reset link afterwards, under People and groups.",
+    );
+    fireEvent.click(inDialog().getByRole("checkbox"));
+    type(CODE, RIGHT_CODE);
+    answer("Disconnect");
+    expect(await screen.findByText("Pocket ID is disconnected.")).toBeVisible();
+    expect(screen.getByText("None connected")).toBeVisible();
+    expect(server.sent).toEqual([
+      [
+        `${CHANGE}/disconnect`,
+        {
+          current_address: POCKET_ID.address,
+          sign_out: false,
+          proof: RIGHT_CODE,
+        },
+      ],
+    ]);
+  });
+
+  it("keeps the one that is the reader's own only way in (#1049)", async () => {
+    const server = fakeSecurity({
+      service: { ...POCKET_ID, only_way_in: ["nora", "wim"] },
+      me: {
+        password: null,
+        tie: { service: "Pocket ID", account: "nora", waiting: false },
+      },
+    });
+    show("service");
+    const refused = () => {
+      const dialog = screen.getByRole("dialog");
+      expect(dialog).toHaveTextContent(
+        "Pocket ID is your own only way in. Choose a password first, on your own page.",
+      );
+      // The others are named all the same.
+      expect(dialog).toHaveTextContent(
+        "wim has no password, so Pocket ID is their only way in.",
+      );
+      expect(inDialog().getAllByRole("button")).toHaveLength(1);
+      answer("Close");
+      expect(screen.queryByRole("dialog")).toBeNull();
+    };
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Disconnect Pocket ID" }),
+    );
+    // The reader's own page can come after the button.
+    await inDialog().findByRole("button", { name: "Close" });
+    refused();
+    press("Change Pocket ID");
+    type("Address", "https://sso.example.org");
+    type("Client secret", "another secret");
+    press("Save");
+    refused();
+    expect(server.sent).toEqual([]);
+  });
+
   it("only tells whether people go straight there when the server decides (#1048)", async () => {
     fakeSecurity({
       service: { ...POCKET_ID, set_on_server: true, direct: true },
@@ -623,9 +815,41 @@ describe("the outside sign-in service (#1047)", () => {
           by: "nora",
         },
         { ...event, at: "2026-12-28T10:00:00Z", what: "service_changed" },
+        {
+          ...event,
+          at: "2026-12-27T10:00:00Z",
+          what: "service_changed",
+          by: "ines",
+        },
+        {
+          ...event,
+          at: "2026-12-26T10:00:00Z",
+          what: "service_disconnected",
+          by: "ines",
+        },
+        {
+          ...event,
+          at: "2026-12-25T10:00:00Z",
+          what: "account_removed",
+          by: "ines",
+          person: "tomas",
+        },
       ],
     });
     show("lately");
+    expect(
+      await screen.findByText(
+        "ines changed Pocket ID, the outside sign-in service.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText(
+        "ines disconnected Pocket ID, the outside sign-in service.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText("ines removed Pocket ID from tomas."),
+    ).toBeVisible();
     expect(
       await screen.findByText(
         "nora connected Pocket ID, an outside sign-in service.",

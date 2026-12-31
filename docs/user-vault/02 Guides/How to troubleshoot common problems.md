@@ -121,6 +121,8 @@ A reset link works once, for 24 hours, and only the newest one works. Ask for a 
 
 **"Pocket ID didn't say that you used a passkey, or a password and a code, so it doesn't show that it's you."** You have to give a second step on this Hatchdoor, so the sign-in that proves it is you needs one too. Sign in at the service with a passkey, or with a password and a code.
 
+**You signed out at Pocket ID and are still signed in here.** The service has to have Hatchdoor's sign-out address, and has to be able to reach it from where it runs. When Hatchdoor could not reach the service to check a message, or the message did not hold, its log says so. A sign-in that you made with a password, or at the service in another browser, goes on either way. See [[How to connect a sign-in service#Sign out there, and you are signed out here]].
+
 **You are asked for a code from your phone all the same.** The service did not say that you used a passkey or a second step. [[How to connect a sign-in service#When Hatchdoor still asks for a code]] says what it has to say, and how to have Keycloak say it.
 
 ## Nobody can sign in right now

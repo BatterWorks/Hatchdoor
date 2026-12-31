@@ -8,6 +8,8 @@ use super::manage_and_admin_keys::{renamed, vault_in_the_list};
 use super::managing::{finish, invite, name_of, own_id, removal};
 use super::own_page::{Browser, FIREFOX, NEW_PASSWORD, SECOND_KEY};
 use super::own_vaults::{add_by_name, adding, id_of, list_revision, vault_uri};
+use super::service_change::{DISCONNECT, account_of};
+use super::service_without_a_password::lottes;
 use super::sign_in_service::{CONNECT as CONNECT_SERVICE, UNTIE, form, named, ties};
 use super::stand_in_service::{AccountThere, StandIn};
 use super::vault_access::{came_to, share, stop_sharing};
@@ -539,6 +541,11 @@ const THE_WALK: &[&str] = &[
     "Robin: password_removed",
     "Robin: password_added",
     "Robin: tie_removed, service Pocket ID",
+    "Robin: person_added, person Lotte",
+    "Lotte: invite_used, service Pocket ID",
+    "Robin: tie_removed, person Lotte, service Pocket ID",
+    "Robin: service_changed, service Home login",
+    "Robin: service_disconnected, service Home login",
 ];
 
 /// The server starts with one outside sign-in service, then with another and
@@ -569,6 +576,19 @@ async fn meets_sign_in_services(mut here: Shared) -> Shared {
     ] {
         ok(came_to(&mut here.admin, "POST", uri, Some(sent)).await);
     }
+    let mut lottes = lottes(&here.instance, &mut here.admin, &service).await;
+    let lotte = own_id(&mut lottes).await;
+    ok(came_to(
+        &mut here.admin,
+        "POST",
+        &account_of(&lotte),
+        Some(json!({})),
+    )
+    .await);
+    let mut changed = form(&service);
+    changed["name"] = json!("Home login");
+    ok(came_to(&mut here.admin, "PUT", CONNECT_SERVICE, Some(changed)).await);
+    ok(came_to(&mut here.admin, "POST", DISCONNECT, Some(json!({}))).await);
     here
 }
 

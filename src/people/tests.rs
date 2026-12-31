@@ -1209,6 +1209,9 @@ async fn a_demo_has_no_sign_in_and_touches_no_people_file() {
             "/api/v1/reset",
             "/api/v1/sign-in",
             "/api/v1/sign-out",
+            "/api/v1/security/sign-in-service/disconnect",
+            "/api/v1/people/somebody/sign-in-service/remove",
+            "/auth/signed-out",
         ] {
             let answer = send(&demo.app, post_json(uri, json!({}))).await;
             // The web app's setup page knows a demo by this answer.
@@ -1474,7 +1477,9 @@ mod other_peoples_vaults;
 mod own_page;
 mod own_vaults;
 mod security;
+mod service_change;
 mod service_on_links;
+mod service_sign_out;
 mod service_without_a_password;
 mod sign_in_service;
 pub(super) mod stand_in_service;

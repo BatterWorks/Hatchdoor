@@ -257,6 +257,7 @@ const SURFACES = [
     label: "The outside sign-in service",
     paths: [
       "src/people/service_exchange.rs",
+      "src/people/service_sign_out.rs",
       "src/people/sign_in_service.rs",
       "src/people/tie.rs",
       "src/handlers/sign_in_service.rs",

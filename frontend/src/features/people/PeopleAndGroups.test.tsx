@@ -411,7 +411,10 @@ describe("getting someone back in", () => {
     expect(lineOf("tomas")).toHaveTextContent(
       "Signs in with a password, an authenticator code and Pocket ID (tom)",
     );
-    expect(lineOf("nora (you)")).not.toHaveTextContent("Pocket ID");
+    // One that waits lets nobody in (#1049).
+    expect(lineOf("nora (you)")).toHaveTextContent(
+      "Signs in with a password and an authenticator code · Pocket ID: tom, waiting",
+    );
   });
 
   it("says in the list that a link waits, and lets the reader end their own", async () => {
@@ -525,6 +528,41 @@ describe("the admin role", () => {
       screen.getByText(/You are the only admin, and a server always needs one/),
     ).toBeVisible();
     expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
+  });
+
+  it("does not count an admin who can't sign in (#1049)", async () => {
+    fakePeople([NORA, { ...INES, signs_in_with: ["authenticator"] }]);
+    await showPerson("nora");
+    expect(screen.getByRole("button", { name: "Admin" })).toBeDisabled();
+    expect(
+      screen.getByText(/You are the only admin who can sign in, and a server/),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /^Remove yourself/ }),
+    ).toBeNull();
+  });
+
+  it("can be taken from an admin who can't sign in either (#1049)", async () => {
+    fakePeople([
+      { ...NORA, signs_in_with: ["authenticator"] },
+      { ...INES, signs_in_with: ["authenticator"] },
+    ]);
+    await showPerson("ines");
+    expect(screen.getByRole("button", { name: "Admin" })).toBeEnabled();
+    expect(screen.queryByText(/only admin/)).toBeNull();
+  });
+
+  it("says that a code taken from someone without a way in opens nothing (#1049)", async () => {
+    const waits = { service: "Authelia", account: "ines.m", waiting: true };
+    fakePeople([
+      NORA,
+      { ...INES, signs_in_with: ["authenticator"], tie: waits },
+    ]);
+    await showPerson("ines");
+    press(/^Remove .*code/);
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "They have no way in now, so they also need a reset link before they can sign in again.",
+    );
   });
 
   it("keeps its words when the other admin goes meanwhile", async () => {
@@ -661,5 +699,86 @@ describe("removing", () => {
       inDialog().getByText(/Their invite link stops working/),
     ).toBeVisible();
     expect(inDialog().queryByText(/can't be given/)).toBeNull();
+  });
+});
+
+describe("an account at the outside sign-in service (#1049)", () => {
+  const TIE = { service: "Pocket ID", account: "tomas.v", waiting: false };
+  const REMOVAL = "id-tomas/sign-in-service/remove";
+
+  it("is removed with a proof, and never the reader's own", async () => {
+    const server = fakePeople([
+      { ...NORA, tie: TIE },
+      { ...TOMAS, tie: TIE },
+    ]);
+    await showPerson("tomas");
+    expect(lineOf("Pocket ID: tomas.v")).toHaveTextContent(
+      "Their account at the outside sign-in service.",
+    );
+    press("Remove Pocket ID from tomas");
+    const dialog = screen.getByRole("dialog", {
+      name: "Remove Pocket ID from tomas?",
+    });
+    expect(dialog).toHaveTextContent(
+      "tomas can no longer sign in with Pocket ID, and the browsers where they did are signed out now.",
+    );
+    expect(dialog).not.toHaveTextContent("only way");
+    type(CODE, RIGHT_CODE);
+    answer("Remove it");
+    expect(await screen.findByText("Removed.")).toBeVisible();
+    expect(server.sent).toEqual([["POST", REMOVAL, { proof: RIGHT_CODE }]]);
+    expect(screen.queryByText(/^Pocket ID:/)).toBeNull();
+    cleanup();
+    await showPerson("nora");
+    expect(screen.queryByRole("button", { name: /Pocket ID/ })).toBeNull();
+  });
+
+  it("warns when it is the only way in, and goes on to the reset link", async () => {
+    fakePeople([
+      NORA,
+      {
+        ...TOMAS,
+        signs_in_with: [],
+        tie: { service: "Pocket ID", waiting: false },
+      },
+    ]);
+    await showPerson("tomas");
+    expect(lineOf("Pocket ID: connected")).toBeVisible();
+    press("Remove Pocket ID from tomas");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "This is the only way tomas can sign in. Make them a reset link right after, so they can choose a password.",
+    );
+    type(CODE, RIGHT_CODE);
+    answer("Remove it");
+    const next = await screen.findByRole("dialog", {
+      name: "Make a reset link for tomas?",
+    });
+    expect(next).toHaveTextContent(
+      "The link gives them a password to sign in with.",
+    );
+    expect(screen.getByText("tomas has no way in now.")).toBeVisible();
+    answer("Cancel");
+    expect(screen.getByText("Has no way in now")).toBeVisible();
+    expect(lineOf("Password")).toHaveTextContent(
+      "None, and nothing else lets them in. A reset link gives them one.",
+    );
+  });
+
+  it("says that one waits, and what removing it does", async () => {
+    const waits = { service: "Authelia", account: "ines.m", waiting: true };
+    fakePeople([NORA, { ...INES, tie: waits }]);
+    show();
+    await screen.findByText("ines");
+    expect(lineOf("ines")).toHaveTextContent(
+      "Signs in with a password and an authenticator code · Authelia: ines.m, waiting: that service is no longer connected",
+    );
+    press("ines");
+    expect(lineOf("Authelia: ines.m")).toHaveTextContent(
+      "waiting Authelia is no longer connected to this server, so this opens nothing for now.",
+    );
+    press("Remove Authelia from ines");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Authelia is not connected any more, so ines can't sign in with it today either. A browser that is still signed in from before is signed out now. If it comes back, ines has to connect it again.",
+    );
   });
 });

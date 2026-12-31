@@ -623,6 +623,7 @@ test("a change to the outside sign-in service names its guide", async () => {
     "docs/user-vault/02 Guides/How to get back in when you are locked out.md",
   ];
   for (const file of [
+    "src/people/service_sign_out.rs",
     "src/people/tie.rs",
     "src/handlers/sign_in_service.rs",
     "frontend/src/features/security/SignInService.tsx",

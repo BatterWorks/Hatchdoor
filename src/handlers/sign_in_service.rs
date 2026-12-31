@@ -8,10 +8,10 @@
 //! routes (`src/server.rs`).
 
 use axum::extract::State;
-use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{FormRejection, JsonRejection};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
+use axum::{Extension, Form, Json};
 use serde::{Deserialize, Serialize};
 
 use super::own_page::ProofRequest;
@@ -22,13 +22,16 @@ use super::people::{
 use crate::app_state::AppState;
 use crate::auth::{TripCookie, actor_of, presented_device_marks};
 use crate::people::{
-    Actor, Arrived, CameBack, CodeAlong, Departure, HalfWayIn, NewService, Refused,
+    Actor, Arrived, CameBack, CodeAlong, Departure, HalfWayIn, NewService, OldService, Refused,
 };
 use crate::vault_management::{come_back_from_service, sign_in_after_service};
 
 /// The page of the web app the service sends a browser back to. Whoever runs
 /// the service types this address in there.
 pub const CALLBACK_PATH: &str = "/auth/callback";
+
+/// Where the service itself tells this server that someone signed out there.
+pub const SIGNED_OUT_PATH: &str = "/auth/signed-out";
 
 /// Where the page that asks is, as the browser itself says. A proxy can hide
 /// both the name and the scheme from this server, and the service compares the
@@ -365,6 +368,33 @@ pub async fn untie_handler(
 }
 
 #[derive(Deserialize)]
+pub struct SignedOutRequest {
+    logout_token: String,
+}
+
+/// `POST /auth/signed-out`: the service's sign-out message. Its answers are
+/// those of OpenID Connect Back-Channel Logout, 2.8, and `503` when it cannot be
+/// looked at now. Pocket ID sends one again after that, and never after a `400`.
+pub async fn signed_out_handler(
+    State(state): State<AppState>,
+    request: Result<Form<SignedOutRequest>, FormRejection>,
+) -> Response {
+    let heard = match request {
+        Ok(Form(request)) => state.people.hear_a_sign_out(request.logout_token).await,
+        Err(_) => Err(Refused::DeadTrip),
+    };
+    let (status, error) = match heard {
+        Ok(()) => return no_store(StatusCode::OK.into_response()),
+        Err(Refused::ServiceDown(_) | Refused::Damaged | Refused::Failed(_)) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
+        }
+        Err(_) => (StatusCode::BAD_REQUEST, "invalid_request"),
+    };
+    let error = serde_json::json!({ "error": error });
+    no_store((status, Json(error)).into_response())
+}
+
+#[derive(Deserialize)]
 pub struct ConnectServiceRequest {
     #[serde(default)]
     name: String,
@@ -374,6 +404,19 @@ pub struct ConnectServiceRequest {
     /// Every word that means a strong sign-in. The shipped ones when left out.
     strong_words: Option<Vec<String>>,
     proof: Option<String>,
+}
+
+impl ConnectServiceRequest {
+    fn into_parts(self) -> (NewService, Option<String>) {
+        let given = NewService {
+            name: self.name,
+            address: self.address,
+            client_id: self.client_id,
+            client_secret: self.client_secret,
+            strong_words: self.strong_words,
+        };
+        (given, self.proof)
+    }
 }
 
 /// `POST /api/v1/security/sign-in-service`: connect a service, for an admin.
@@ -387,20 +430,77 @@ pub async fn connect_service_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let given = NewService {
-        name: request.name,
-        address: request.address,
-        client_id: request.client_id,
-        client_secret: request.client_secret,
-        strong_words: request.strong_words,
+    let (given, proof) = request.into_parts();
+    let people = &state.people;
+    done(people.connect_service(&actor, given, proof, caller).await)
+}
+
+/// The browser sign-ins made through the old service end, unless the admin
+/// clears the tick.
+fn signs_out() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub struct ChangeServiceRequest {
+    /// With an empty secret it keeps the one it has, at the same address.
+    #[serde(flatten)]
+    service: ConnectServiceRequest,
+    /// Of the service it replaces, as the admin saw it.
+    current_address: Option<String>,
+    #[serde(default = "signs_out")]
+    sign_out: bool,
+}
+
+/// `PUT /api/v1/security/sign-in-service`: change the service, for an admin.
+pub async fn change_service_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<ChangeServiceRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
     };
-    let connected = state
-        .people
-        .connect_service(&actor, given, request.proof, caller);
-    match connected.await {
-        Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
-        Err(refused) => refusal(refused),
-    }
+    let old = OldService {
+        address: request.current_address,
+        sign_out: request.sign_out,
+    };
+    let (given, proof) = request.service.into_parts();
+    let people = &state.people;
+    let changed = people.change_service(&actor, given, old, proof, caller);
+    done(changed.await)
+}
+
+#[derive(Deserialize)]
+pub struct DisconnectServiceRequest {
+    /// As in [`ChangeServiceRequest`].
+    current_address: Option<String>,
+    #[serde(default = "signs_out")]
+    sign_out: bool,
+    proof: Option<String>,
+}
+
+/// `POST /api/v1/security/sign-in-service/disconnect`: go without one, for an
+/// admin.
+pub async fn disconnect_service_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    request: Result<Json<DisconnectServiceRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let old = OldService {
+        address: request.current_address,
+        sign_out: request.sign_out,
+    };
+    let people = &state.people;
+    let gone = people.disconnect_service(&actor, old, request.proof, caller);
+    done(gone.await)
 }
 
 #[derive(Deserialize)]

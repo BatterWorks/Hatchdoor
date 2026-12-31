@@ -246,6 +246,10 @@ export const cancelResetLink = async (person: ListedPerson) =>
 export const removeCode = async (person: ListedPerson, proof?: string) =>
   refusalOf(await change(at(person, "authenticator/remove"), { proof }));
 
+/** Take their account at the outside sign-in service off file. */
+export const removeTie = async (person: ListedPerson, proof?: string) =>
+  refusalOf(await change(at(person, "sign-in-service/remove"), { proof }));
+
 /** End every sign-in of theirs. */
 export const signOutPerson = async (person: ListedPerson, proof?: string) =>
   refusalOf(await change(at(person, "sign-ins/end"), { proof }));

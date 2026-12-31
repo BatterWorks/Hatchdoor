@@ -106,6 +106,11 @@ export function fakeSecurity({
     refusal: null as string | null,
     /** What the next service is refused with, by field. */
     serviceRefusal: null as { field: string; error: string } | null,
+    me,
+    /** The same once the service changed. */
+    meAfter: null as Partial<OwnPage> | null,
+    /** How many connected an account at the next service before. */
+    usersThere: 0,
     isAway: false,
     provedUntil: null as string | null,
     /** The changes sent, as `[route, body]`. */
@@ -167,6 +172,9 @@ export function fakeSecurity({
       const service = { ...connected, direct: body.direct === true };
       server.report = { ...server.report, service };
     }
+    if (!refused && route.endsWith("/sign-in-service/disconnect")) {
+      server.report = { ...server.report, service: null };
+    }
     if (refused || route !== "/api/v1/security/sign-in-service") {
       return refused ?? new Response(null, { status: 204 });
     }
@@ -180,11 +188,18 @@ export function fakeSecurity({
       address,
       client_id,
       strong_words,
-      direct: false,
       set_on_server: false,
-      people: 0,
-    };
+      // Another address is another service.
+      ...(connected?.address === address
+        ? connected && {
+            direct: connected.direct,
+            people: connected.people,
+            only_way_in: connected.only_way_in,
+          }
+        : { direct: false, people: server.usersThere, only_way_in: [] }),
+    } as ConnectedService;
     server.report = { ...server.report, service };
+    server.me = server.meAfter ?? server.me;
     return new Response(null, { status: 204 });
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -219,7 +234,7 @@ export function fakeSecurity({
           agent_keys: [],
           agents: { connect: true, change_notes: true },
           notices: [],
-          ...me,
+          ...server.me,
         });
       default:
         return json({ state: "signed_in", person: NORA });

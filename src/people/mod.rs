@@ -33,6 +33,7 @@ mod rules;
 mod security;
 mod server_settings;
 mod service_exchange;
+mod service_sign_out;
 mod setup_link;
 mod sign_in_name;
 mod sign_in_service;
@@ -66,7 +67,7 @@ pub use rules::{
     LONGEST_SIGN_IN_DAYS, SECOND_STEP, SECOND_STEP_CHOICES, SIGN_IN_DAYS, SignInRules, days,
 };
 pub use security::SecurityReport;
-pub use sign_in_service::{NewService, SignInService};
+pub use sign_in_service::{NewService, OldService, SignInService};
 pub use tie::{Arrived, CameBack, CodeAlong, Departure, HalfWayIn, TRIP_LASTS};
 pub use vault_access::{
     Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, VaultChange, WhoHasAccess,
@@ -85,6 +86,7 @@ use files::{
 use getting_back_in::ListedReset;
 use managing::Act;
 use security::SecurityEvent;
+use service_sign_out::{Heard, SignedOutThere};
 use tie::{ErrandTrip, HalfWay, KeptProvider, Through};
 use vault_access::named_in;
 use wrong_guesses::{Key as CountedUnder, Try, Wrong, WrongGuesses};
@@ -336,6 +338,10 @@ pub enum Refused {
     WrongNewCode(WrongCode),
     /// It would leave the person with no way to sign in.
     LastWayIn,
+    /// The same by a change of the service with this name.
+    ServiceIsOnlyWayIn(String),
+    /// Somebody else changed the service since this change began.
+    ServiceChangedMeanwhile,
     /// The person is not signed in there.
     NoSuchSignIn,
     /// The invite link was used, ran out, was replaced or cancelled, or never
@@ -448,6 +454,10 @@ struct Inner {
     changing: Mutex<()>,
     password_checks: Arc<Semaphore>,
     service_trips: Arc<Semaphore>,
+    /// Its sign-out messages, one after the other.
+    sign_out_messages: Arc<Semaphore>,
+    heard: Mutex<Heard>,
+    signed_out_there: Mutex<Vec<SignedOutThere>>,
     /// What the connected service published about itself, for a while.
     provider: Mutex<Option<KeptProvider>>,
     /// The sign-ins through it that wait for a code.
@@ -496,6 +506,9 @@ impl PeopleAccess {
                 changing: Mutex::new(()),
                 password_checks: Arc::new(Semaphore::new(PASSWORD_CHECKS_AT_ONCE)),
                 service_trips: Arc::new(Semaphore::new(SERVICE_TRIPS_AT_ONCE)),
+                sign_out_messages: Arc::new(Semaphore::new(1)),
+                heard: Mutex::new(Heard::default()),
+                signed_out_there: Mutex::default(),
                 provider: Mutex::new(None),
                 half_way: Mutex::new(Vec::new()),
                 errand_trips: Mutex::new(Vec::new()),
@@ -1156,12 +1169,13 @@ impl PeopleAccess {
         (after.sign_ins).retain(|sign_in| !has_ended(sign_in, now, longest));
         let entries = change(&mut after)?;
         self.make_homes_of_the_new(&before, &mut after);
-        if after.took_the_last_way_in_since(&before) {
+        if after.took_the_last_way_in_since(&before, &entries) {
             return Err(Refused::LastWayIn);
         }
-        if before.has_an_admin() && !after.has_an_admin() {
+        if after.lost_the_last_admin_since(&before) {
             return Err(Refused::LastAdmin);
         }
+        self.no_sign_in_that_ended_there(&before, &after)?;
         let mut answer = Ok(());
         if let Some(state_dir) = &self.inner.state_dir {
             let written = save_change(state_dir, &before, &after)
@@ -1305,11 +1319,19 @@ impl Records {
 
     /// No change to a person may lock them out who could get in before it. Both
     /// are asked with the service of today: another service locks people out
-    /// without any change to them.
-    fn took_the_last_way_in_since(&self, before: &Self) -> bool {
+    /// without any change to them. An admin who takes somebody else's tie away
+    /// may, as `entries` says: a reset link gives them another way in.
+    fn took_the_last_way_in_since(&self, before: &Self, entries: &[Entry]) -> bool {
+        let lost_a_tie = |id: &str| {
+            entries.iter().any(|entry| {
+                matches!(entry.action, Action::TieRemoved)
+                    && (entry.person.as_ref()).is_some_and(|person| person.person_id == id)
+            })
+        };
         self.people.iter().any(|person| {
             person.is_here()
                 && !self.gets_in(person)
+                && !lost_a_tie(&person.id)
                 && before
                     .people
                     .iter()
@@ -1317,12 +1339,15 @@ impl Records {
         })
     }
 
-    /// Nobody who has yet to join can be one ([`PeopleAccess::set_admin`]), so
-    /// every admin here can sign in.
-    fn has_an_admin(&self) -> bool {
-        self.people
-            .iter()
-            .any(|person| person.is_here() && person.admin)
+    /// Whether no admin is left, or none who can sign in, where there was one.
+    /// An admin whose only way in another one took away does not count (#1049).
+    fn lost_the_last_admin_since(&self, before: &Self) -> bool {
+        let is_one = |person: &&Person| person.is_here() && person.admin;
+        let gets_in = |person: &Person| self.gets_in(person);
+        let had = || before.people.iter().filter(is_one);
+        let has = || self.people.iter().filter(is_one);
+        (had().next().is_some() && has().next().is_none())
+            || (had().any(gets_in) && !has().any(gets_in))
     }
 
     /// The person with this `id`, while they are here.

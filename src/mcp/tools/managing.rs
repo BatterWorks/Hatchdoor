@@ -34,7 +34,7 @@ use crate::vault_management::{
 
 const AT_MANAGE: [&str; 3] = ["list_people", "share_vault", "stop_sharing_vault"];
 
-const AT_ADMIN: [&str; 20] = [
+const AT_ADMIN: [&str; 21] = [
     "add_person",
     "rename_person",
     "remove_person",
@@ -42,6 +42,7 @@ const AT_ADMIN: [&str; 20] = [
     "make_reset_link",
     "cancel_reset_link",
     "remove_authenticator",
+    "remove_outside_account",
     "add_group",
     "rename_group",
     "remove_group",
@@ -269,6 +270,11 @@ pub(super) async fn dispatch(
             let people = &state.people;
             let removed = people.remove_authenticator(by, args.person_id, None, caller);
             done(removed.await)
+        }
+        "remove_outside_account" => {
+            let args: PersonArgs = parse(name, arguments)?;
+            let people = &state.people;
+            done(people.untie_person(by, args.person_id, None, caller).await)
         }
         "add_group" => {
             let args: AddGroupArgs = parse(name, arguments)?;
@@ -600,6 +606,13 @@ pub(super) fn tools() -> Vec<Value> {
         tool(
             "remove_authenticator",
             "Take a person's authenticator app off file, for a lost phone. They add another at their next sign-in. Needs an admin key, and refuses an admin.",
+            json!({"person_id": person}),
+            &["person_id"],
+            changes(),
+        ),
+        tool(
+            "remove_outside_account",
+            "Take a person's account at the outside sign-in service off file, and sign out the browsers that came in through it. It can be their only way in: then make them a reset link right after. Needs an admin key, and refuses an admin.",
             json!({"person_id": person}),
             &["person_id"],
             changes(),
