@@ -423,6 +423,7 @@ mod tests {
     use super::*;
     use crate::app_state::test_embedder;
     use crate::mcp::limits::TOOL_CALLS_PER_MINUTE;
+    use crate::people::VaultAccess;
     use axum::body::to_bytes;
     use serde_json::json;
     use std::sync::Arc;
@@ -3136,8 +3137,11 @@ mod tests {
 
     /// The HTTP Vault list for the same state: ADR-19 keeps `docs` off it.
     async fn http_vault_list(state: &AppState) -> Value {
-        let response =
-            crate::handlers::vaults::list_vaults_handler(axum::extract::State(state.clone())).await;
+        let response = crate::handlers::vaults::list_vaults_handler(
+            axum::extract::State(state.clone()),
+            axum::Extension(VaultAccess::to_everything()),
+        )
+        .await;
         let bytes = to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("Vault list body");
@@ -3700,21 +3704,24 @@ mod tests {
         let (state, _tmp, inside, outside) = mount_test_state();
 
         // The maintainer adds the outside folder from the web app.
-        crate::vault_management::VaultCollectionManagement::new(&state)
-            .create(crate::vault_management::CreateVaultRequest {
-                expected_registry_revision: 0,
-                name: "Outside".to_string(),
-                enabled: false,
-                source: crate::vault_registry::VaultSource::Local {
-                    path: outside.clone(),
-                },
-                exclude_patterns: Vec::new(),
-                https_credentials: None,
-                archive_folder: None,
-                commit_identity: None,
-            })
-            .await
-            .expect("web create outside the mount");
+        crate::vault_management::VaultCollectionManagement::new(
+            &state,
+            VaultAccess::to_everything(),
+        )
+        .create(crate::vault_management::CreateVaultRequest {
+            expected_registry_revision: 0,
+            name: "Outside".to_string(),
+            enabled: false,
+            source: crate::vault_registry::VaultSource::Local {
+                path: outside.clone(),
+            },
+            exclude_patterns: Vec::new(),
+            https_credentials: None,
+            archive_folder: None,
+            commit_identity: None,
+        })
+        .await
+        .expect("web create outside the mount");
         let created = create_local_over_mcp(&state, "Inside", &inside).await;
         assert_eq!(created["result"]["isError"], false, "{created}");
 
@@ -5588,6 +5595,7 @@ mod tests {
         );
         let response = crate::handlers::vault_scoped_asset_handler(
             axum::extract::State(demo.clone()),
+            axum::Extension(VaultAccess::to_everything()),
             None,
             axum::extract::Path((vault_id.to_string(), "sources/clip.png".to_string())),
             axum::http::HeaderMap::new(),
@@ -6742,6 +6750,7 @@ mod tests {
                 &state.startup_sqlite,
                 &state.vaults,
                 state.embedder.as_ref(),
+                VaultAccess::to_everything(),
             )
             .search(VaultSearchRequest {
                 scope: crate::vault_read::VaultScope::One(vault_id_of(&state)),

@@ -1884,6 +1884,7 @@
     <a href="#open-line">Line that opens a page</a>
     <a href="#proof">Field for the proof</a>
     <a href="#people">People and groups</a>
+    <a href="#vault-access">Who can open a Vault</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -4053,6 +4054,24 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <div class="tag-row">
         <span class="key">features/people/PeopleAndGroups.tsx</span><span class="key">features/people/PersonPage.tsx</span><span class="key">features/people/OneTimeLinkDialog.tsx</span><span class="key">features/people/people.css</span><span class="key">.person-waiting</span><span class="key">.person-dialog</span><span class="key">.person-actions</span><span class="key">.one-time-link</span>
       </div>
+    </section>
+
+    <section class="doc-section" id="vault-access">
+      <div class="doc-section-num">&sect;42</div>
+      <h2>Who can open a Vault</h2>
+      <p class="blurb"><b>The Share window</b> (#843, option D; #1039) opens from <i>Share</i>, a plain <span class="key">.settings-btn</span> beside <i>Save Vault</i>, and from the link in the line under the title: <i>Shared with tomas and wim. Change</i>, or <i>Not shared with anyone. Share it</i>. It is 32rem wide. A row on top adds a person: who, what they can do, and a hot <i>Share</i>. On a phone the button takes a row of its own. Below it is the list, one <span class="key">.settings-line</span> of <a href="#open-line">&sect;39</a> each, the owner first with the word <i>Owner</i> and no control. Everyone else has a choice between <i>Read</i> and <i>Read and write</i>, which counts as soon as it is picked, and a <span class="key">.settings-mini</span> <i>Stop</i>, which asks first. The window opens with the focus on its title, so that no key press changes the first person in the list.</p>
+
+      <div class="stage">
+        <div style="max-width:32rem; padding:1.2rem; background:var(--surface); border:1px solid var(--rule-strong);">
+          <div style="display:flex; gap:0.5rem; margin-bottom:0.6rem;"><span style="flex:1; padding:0.45rem 0.6rem; border:1px solid var(--rule-strong); font-size:0.82rem;">lotte</span><span style="padding:0.45rem 0.6rem; border:1px solid var(--rule-strong); font-size:0.82rem;">Read</span><span style="padding:0.5rem 0.9rem; background:var(--hot); color:var(--bg); font:600 0.68rem var(--font-display); letter-spacing:0.08em; text-transform:uppercase;">Share</span></div>
+          <div style="display:flex; align-items:center; padding:0.75rem 0; border-bottom:1px solid var(--rule);"><span style="flex:1; font:620 0.88rem var(--font-display);">nora (you)</span><span style="font-size:0.82rem; color:var(--muted);">Owner</span></div>
+          <div style="display:flex; gap:0.5rem; align-items:center; padding:0.75rem 0; border-bottom:1px solid var(--rule);"><span style="flex:1; font:620 0.88rem var(--font-display);">tomas</span><span style="padding:0.35rem 0.4rem; border:1px solid var(--rule-strong); font-size:0.82rem;">Read and write</span><span style="padding:0.35rem 0.6rem; border:1px solid var(--rule-strong); font:600 0.6rem var(--font-display); letter-spacing:0.08em; text-transform:uppercase;">Stop</span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>The list in Settings has two groups</b>, <i>Your Vaults</i> and <i>Shared with you</i>. An admin has a link under them, <i>Show 4 more you can&rsquo;t read</i>, that unfolds the rest in <span class="key">--muted</span> with <i>no access</i> in the count column. Such a Vault&rsquo;s page has a <span class="key">.settings-notice</span> on top that says so, with <i>Give yourself access</i> in it. That dialog asks for the level with a <span class="key">.settings-segmented</span> no wider than its two words, and says who will see it.</p>
+
+      <p class="blurb"><b>A Vault shared with the reader</b> has no fields. Its page says what they can do and who shared it, then lists <i>Who has access</i> in the same lines without controls. <i>Leave this Vault</i> stands apart at the foot, in <span class="key">--err-fg</span>, at the right edge and on a phone at the left, as removing a person does in <a href="#people">&sect;41</a>.</p>
     </section>
 
   </main>

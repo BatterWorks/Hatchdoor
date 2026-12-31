@@ -81,6 +81,7 @@ import {
   SetupRoute,
   SinceLastVisit,
   SignedOutPage,
+  useAmAdmin,
 } from "./features/signing-in";
 import { useLayoutSettings } from "./features/settings";
 import { StatsPage } from "./components/StatsPage";
@@ -188,6 +189,9 @@ function VaultWorkspace({
     recovery: registryRecovery,
     noteCounts: vaultNoteCounts,
     revision: collectionRevision,
+    allVaults,
+    unreadableVaults,
+    listedForAdmin,
     refresh: loadVaults,
   } = useVaultCollection();
   const vaultProjection = useVaultProjection();
@@ -245,9 +249,14 @@ function VaultWorkspace({
   });
   // While a note in another Vault loads, write mode may still describe the
   // previous or first Vault. Do not show or remember that Vault's warnings
-  // as if they belonged to the addressed note.
+  // as if they belonged to the addressed note. A Vault shared for reading is
+  // as its owner wants it, so nothing warns about it.
+  const isSharedForReading =
+    vaults.find((vault) => vault.vault_id === primaryVaultId)?.access?.level ===
+    "read";
   const visibleWriteWarnings =
-    noteRoute && noteRoute.params.vaultId !== primaryVaultId
+    isSharedForReading ||
+    (noteRoute && noteRoute.params.vaultId !== primaryVaultId)
       ? []
       : writeWarnings;
   // A stored scope whose Vault left the browsing list has already been put
@@ -265,9 +274,21 @@ function VaultWorkspace({
   const settingsEnabled = !vaultsLoading && !demoMode;
   // Whether Changed on disk and Recently viewed show, in the sidebar and on
   // Home (#684), and how wide a note's text may run (#698).
+  // The server's settings answer admins only, so nobody else asks for them:
+  // they get the defaults, like a demo's visitors.
+  const amAdmin = useAmAdmin();
+  const serverSettingsEnabled = settingsEnabled && amAdmin !== false;
+  // Another admin can give or take the role while this is open. The list of
+  // Vaults hears of it, and who is signed in is then asked again.
+  const listedForAdminBefore = useRef(listedForAdmin);
+  useEffect(() => {
+    if (listedForAdminBefore.current === listedForAdmin) return;
+    listedForAdminBefore.current = listedForAdmin;
+    if (amAdmin !== null && amAdmin !== listedForAdmin) void readSession();
+  }, [amAdmin, listedForAdmin]);
   const { sidebarSections, noteWidth } = useLayoutSettings({
-    settingsEnabled,
-    demoMode,
+    settingsEnabled: serverSettingsEnabled,
+    demoMode: demoMode || amAdmin === false,
   });
   // The first-run checklist (#419): on a fresh install (#424) until closed,
   // or once reopened from Help, and never in demo mode.
@@ -281,8 +302,10 @@ function VaultWorkspace({
     });
     return () => controller.abort();
   }, [settingsEnabled]);
+  // It connects folders and agents, which is an admin's to do.
   const showFirstRun =
     settingsEnabled &&
+    amAdmin === true &&
     shouldShowFirstRun({
       demoMode,
       freshInstall,
@@ -1150,9 +1173,9 @@ function VaultWorkspace({
         {scopeLiveMessage}
       </div>
 
-      {/* The opt-in update check's banner (#425). Signed in only: it reads
-          the settings response, which demo mode does not serve. */}
-      {settingsEnabled ? <UpdateBanner /> : null}
+      {/* The opt-in update check's banner (#425), an admin's: it reads the
+          settings response, which nobody else gets. */}
+      {serverSettingsEnabled ? <UpdateBanner /> : null}
 
       {/* A report of what just happened ("Moved to trash", "Tidied on
           save"), so it floats in the bottom corner: as a strip above the
@@ -1176,7 +1199,13 @@ function VaultWorkspace({
           settingsEnabled={settingsEnabled}
           onCreateNoteInFolder={openCreateDialog}
           locationPathname={location.pathname}
-          recentNotes={recentNotes}
+          recentNotes={
+            // With no Vault left, the sidebar cannot tell a list still on its
+            // way from one that is empty.
+            collectionReadState === "empty" && !hasRegistryRecovery
+              ? []
+              : recentNotes
+          }
           modifiedNotes={modifiedNotes}
           modifiedNotesTotal={modifiedNotesTotal}
           moreModifiedNotesLinkState={changedRows.linkState}
@@ -1299,6 +1328,9 @@ function VaultWorkspace({
                 ) : vaults.length === 0 ? (
                   <ZeroVaultState
                     demoMode={demoMode}
+                    isAdmin={amAdmin !== false}
+                    hasPaused={allVaults.length > 0}
+                    managesOthers={unreadableVaults.length > 0}
                     onAddVault={() =>
                       navigate("/settings", {
                         state: { openVaultCreation: true },
@@ -1452,7 +1484,7 @@ function VaultWorkspace({
           inputRef={searchInputRef}
           startupStatus={startupStatus}
           modelSetupError={modelSetupError}
-          onRetryModelSetup={onRetryModelSetup}
+          onRetryModelSetup={amAdmin === false ? null : onRetryModelSetup}
           demoMode={demoMode}
           onClose={() => setSearchOpen(false)}
           onQueryChange={setSearchQuery}
@@ -1682,6 +1714,7 @@ function AppSession({
   // The first refusal decides that. Later ones find the page under it with
   // nothing focused any more, and would let the edit go.
   const refused = useRef(false);
+  const amAdmin = useAmAdmin();
   const collection = useVaultCollection();
   const hasRegistryRecovery = Boolean(collection.recovery);
   // Only a discovery that answered can say there are no Vaults; a failed one
@@ -1784,7 +1817,10 @@ function AppSession({
       demoMode={collection.demoMode}
       signedOut={authRequired}
       onOpenSetupChecklist={
-        authRequired || collection.loading || collection.demoMode
+        authRequired ||
+        collection.loading ||
+        collection.demoMode ||
+        amAdmin === false
           ? undefined
           : () => {
               reopenFirstRun();
@@ -1834,6 +1870,7 @@ function AppSession({
             hasRegistryRecovery={hasRegistryRecovery}
             hasNoVaults={hasNoVaults}
             demoMode={collection.demoMode}
+            isAdmin={amAdmin !== false}
             actionError={startup.actionError}
             onAcceptGemma={() => void startup.acceptGemma()}
             onDeclineGemma={() => void startup.declineGemma()}
@@ -1881,18 +1918,41 @@ function NotFoundState({ onGoHome }: { onGoHome: () => void }) {
  * disabled in demo mode, matching every other operator affordance. */
 function ZeroVaultState({
   demoMode,
+  isAdmin,
+  hasPaused,
+  managesOthers,
   onAddVault,
 }: {
   demoMode: boolean;
+  /** Whether the reader has a Vault that is not turned on. */
+  hasPaused: boolean;
+  /** Whether there are Vaults the reader manages and cannot read. */
+  managesOthers: boolean;
+  /** Whether the reader can connect a folder. */
+  isAdmin: boolean;
   onAddVault: () => void;
 }) {
+  if (!demoMode && !isAdmin) {
+    return (
+      <StateBlock
+        title="No Vaults Yet"
+        description={
+          hasPaused
+            ? "The Vaults you can open are paused. Settings shows which ones, and whose they are."
+            : "No Vault is shared with you yet. Ask whoever added you to this server to share one."
+        }
+      />
+    );
+  }
   return (
     <StateBlock
       title="No Vaults Yet"
       description={
         demoMode
           ? "This demo has no Vaults loaded."
-          : "Add a Vault to start browsing and searching your notes."
+          : managesOthers
+            ? "None of the Vaults on this server is shared with you. Settings lists them, and lets you give yourself access."
+            : "Add a Vault to start browsing and searching your notes."
       }
       actionLabel={demoMode ? undefined : "Add a Vault"}
       onAction={demoMode ? undefined : onAddVault}

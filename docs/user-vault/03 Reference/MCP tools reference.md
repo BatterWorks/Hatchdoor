@@ -63,7 +63,7 @@ Each listed Vault also carries its link style: `link_style` (`wikilink` or `mark
 | Tool | Gating | Purpose |
 | --- | --- | --- |
 | `list_vaults` | Always | Every Vault's ID, name, status, redacted source, capabilities, Git schedule, and link style, plus the registry's `registry_revision`. Call this first, because every write below needs a fresh `expected_registry_revision`. |
-| `create_vault` | Write mode | Create a Vault definition. The registry assigns the Vault ID, which you read back from `list_vaults`. |
+| `create_vault` | Write mode | Create a Vault definition. The registry assigns the Vault ID, which you read back from `list_vaults`. The first admin owns the new Vault and can share it: [[How to share a Vault]]. |
 | `edit_vault` | Write mode | Replace one whole Vault definition. Send back every field you want to keep. |
 | `enable_vault` | Write mode | Enable a disabled Vault definition. |
 | `disable_vault` | Write mode | Disable a Vault without deleting its files. |

@@ -1,6 +1,8 @@
 // Setting up, signing in and signing out (ADR-58). The sign-in itself is a
 // cookie the page's scripts cannot read, so nothing here holds a credential.
 
+import { useSyncExternalStore } from "react";
+
 import { apiFetch } from "../../api/api";
 import { SIGNED_IN_AS_KEY } from "../../app/constants";
 import {
@@ -47,8 +49,28 @@ export const NOT_REACHED: Refusal = {
 // that is still open after another one signed out.
 let signedInAs: string | null = null;
 
+// Whether that person is an admin, `null` until the server said so.
+let amAdmin: boolean | null = null;
+const adminListeners = new Set<() => void>();
+
+function noteAdmin(next: boolean | null): void {
+  amAdmin = next;
+  adminListeners.forEach((listener) => listener());
+}
+
+function watchAdmin(listener: () => void): () => void {
+  adminListeners.add(listener);
+  return () => adminListeners.delete(listener);
+}
+
+/** Whether the reader is an admin, as last heard. It only decides what the
+ * app shows: the server refuses the rest by itself. */
+export const useAmAdmin = (): boolean | null =>
+  useSyncExternalStore(watchAdmin, () => amAdmin);
+
 function remember(person: Person): void {
   signedInAs = person.sign_in_name;
+  noteAdmin(person.admin);
   // With no room for the new name, the one before must not stay.
   safeRemoveItem(SIGNED_IN_AS_KEY);
   safeSetItem(SIGNED_IN_AS_KEY, person.sign_in_name);
@@ -57,6 +79,7 @@ function remember(person: Person): void {
 
 export function forgetSignedInAs(): void {
   signedInAs = null;
+  noteAdmin(null);
   safeRemoveItem(SIGNED_IN_AS_KEY);
   forgetSignedInPerson();
 }
@@ -251,7 +274,7 @@ async function post(url: string, body: object): Promise<Refusal | null> {
 export async function send(
   url: string,
   body: object,
-  method: "POST" | "PUT" = "POST",
+  method: "POST" | "PUT" | "DELETE" = "POST",
 ): Promise<Response | Refusal> {
   let response: Response;
   try {
@@ -270,13 +293,15 @@ export async function send(
     const refused = (await response.json()) as {
       code?: unknown;
       error?: unknown;
+      /** Where a Vault's own refusal has its words. */
+      message?: unknown;
       field?: string;
       authenticator?: NewAuthenticator;
     };
     if (typeof refused.code === "string") {
       return {
         code: refused.code,
-        message: String(refused.error),
+        message: String(refused.error ?? refused.message),
         field: refused.field,
         authenticator: refused.authenticator,
       };

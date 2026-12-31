@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { TEST_PERSON, codeAt, devSignIn, personFile, reset } from "./dev-person.mjs";
+import { TEST_PERSON, codeAt, devSignIn, own, personFile, reset } from "./dev-person.mjs";
 import {
   FAKE_TOKEN,
   fakePeople,
@@ -114,7 +114,7 @@ test("a reset takes everybody off and keeps the rest of the state", async () => 
   const state = path.join(devDir, "state");
   try {
     writeSetupLink(devDir);
-    for (const file of ["people.json", "sign-ins.json", "reset-links.json", "activity.jsonl", "vaults.json"]) {
+    for (const file of ["people.json", "sign-ins.json", "vault-access.json", "reset-links.json", "activity.jsonl", "vaults.json"]) {
       fs.writeFileSync(path.join(state, file), "{}");
     }
     fs.writeFileSync(personFile(devDir), "{}");
@@ -134,6 +134,47 @@ test("a reset takes everybody off and keeps the rest of the state", async () => 
       { versions: { current: "1" } },
     );
     reset(devDir);
+  } finally {
+    fs.rmSync(devDir, { recursive: true, force: true });
+  }
+});
+
+test("the test person owns the fixture Vaults nobody has on file yet", () => {
+  const devDir = fs.mkdtempSync(path.join(tmpdir(), "dev-person-test-"));
+  const state = path.join(devDir, "state");
+  const write = (file, content) =>
+    fs.writeFileSync(path.join(state, file), JSON.stringify(content));
+  const access = () =>
+    JSON.parse(fs.readFileSync(path.join(state, "vault-access.json"), "utf8")).vaults;
+  try {
+    fs.mkdirSync(state);
+    write("vaults.json", { vaults: { a: {}, b: {} } });
+    own(devDir);
+    assert.deepEqual(fs.readdirSync(state), ["vaults.json"], "the setup gives them out");
+
+    const people = [
+      { id: "p0", sign_in_name: TEST_PERSON, removed_at: "2027-01-15T08:00:00Z" },
+      { id: "p1", sign_in_name: "ann", admin: true },
+      { id: "p2", sign_in_name: TEST_PERSON, admin: true },
+    ];
+    write("people.json", { people });
+    write("vault-access.json", { schema_version: 1, vaults: [{ vault_id: "a", grants: [] }] });
+    own(devDir);
+    own(devDir);
+    assert.deepEqual(access(), [
+      { vault_id: "a", grants: [] },
+      { vault_id: "b", owner: "p2", grants: [] },
+    ]);
+
+    fs.writeFileSync(path.join(state, "vault-access.json"), "half a fi");
+    own(devDir);
+    assert.equal(fs.readFileSync(path.join(state, "vault-access.json"), "utf8"), "half a fi");
+
+    // Set up by hand, under another name.
+    fs.rmSync(path.join(state, "vault-access.json"));
+    write("people.json", { people: people.slice(0, 2) });
+    own(devDir);
+    assert.deepEqual(access().map((vault) => vault.owner), ["p1", "p1"]);
   } finally {
     fs.rmSync(devDir, { recursive: true, force: true });
   }

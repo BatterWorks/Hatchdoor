@@ -11,6 +11,7 @@ use tracing::{error, warn};
 use crate::cache::SqliteCache;
 use crate::cache::vault_snapshots::VaultSnapshotFreshness;
 use crate::git::ManagedGitScheduler;
+use crate::people::{Level, Reach};
 use crate::startup::IndexingProgressSnapshot;
 use crate::vault_registry::{
     VaultDefinition, VaultGitMode, VaultId, VaultRegistrySnapshot, VaultRegistryStore,
@@ -126,15 +127,27 @@ impl VaultCapabilities {
     /// demo, and passing them through keeps a Vault that is indexing or
     /// unavailable as honest here as it is anywhere else.
     pub(crate) fn for_public_demo(self) -> Self {
+        self.within(Reach {
+            level: Some(Level::Read),
+            manages: false,
+        })
+    }
+
+    /// The part of these that somebody with this reach may use. The others name
+    /// requests that would be refused.
+    pub(crate) fn within(self, reach: Reach) -> Self {
+        let reads = reach.level.is_some();
+        let changes = reach.level == Some(Level::ReadWrite);
         Self {
-            mutate: false,
-            pull: false,
-            push: false,
-            retry: false,
-            commit: false,
-            sync: false,
-            publish_recovery: false,
-            ..self
+            browse: self.browse && reads,
+            search: self.search && reads,
+            mutate: self.mutate && changes,
+            pull: self.pull && changes,
+            push: self.push && changes,
+            retry: self.retry && changes,
+            commit: self.commit && changes,
+            sync: self.sync && changes,
+            publish_recovery: self.publish_recovery && reach.manages,
         }
     }
 }
@@ -1854,12 +1867,7 @@ impl CollectionRevisionPublisher {
         };
         let event = {
             let mut state = state.write().expect("Vault collection runtime poisoned");
-            state.collection_revision = state.collection_revision.saturating_add(1);
-            VaultCollectionRevisionEvent {
-                collection_revision: state.collection_revision,
-                vault_ids: vec![vault_id],
-                category,
-            }
+            state.advance(vec![vault_id], category)
         };
         self.revisions.send_replace(event);
     }
@@ -1882,6 +1890,10 @@ struct VaultCollectionState {
     /// holding still says whether a read includes a given write: that is
     /// what a collection read's `participants[].state` answers (#259).
     collection_revision: u64,
+    /// The last revision each Vault moved, disconnected ones included, for a
+    /// subscriber that hears of some Vaults only
+    /// ([`VaultCollectionRuntime::changed_since`]).
+    changed_at: BTreeMap<VaultId, u64>,
     vaults: BTreeMap<VaultId, VaultCollectionEntry>,
     /// Every control block a lifecycle replaced or removed (an edit, a
     /// Pause, a disconnect), kept until that lifecycle's safe boundary has
@@ -1901,6 +1913,25 @@ struct VaultCollectionState {
     /// activated and dropped when the Vault ends up disabled or removed. A
     /// sync already answered "queued" survives a rename (#640).
     discarded_work: BTreeMap<VaultId, Vec<VaultWorkKind>>,
+}
+
+impl VaultCollectionState {
+    /// Count one change to these Vaults.
+    fn advance(
+        &mut self,
+        vault_ids: Vec<VaultId>,
+        category: VaultChangeCategory,
+    ) -> VaultCollectionRevisionEvent {
+        self.collection_revision = self.collection_revision.saturating_add(1);
+        for vault_id in &vault_ids {
+            self.changed_at.insert(*vault_id, self.collection_revision);
+        }
+        VaultCollectionRevisionEvent {
+            collection_revision: self.collection_revision,
+            vault_ids,
+            category,
+        }
+    }
 }
 
 impl VaultCollectionRuntime {
@@ -1932,6 +1963,7 @@ impl VaultCollectionRuntime {
             state: Arc::new(RwLock::new(VaultCollectionState {
                 registry_revision: 0,
                 collection_revision: 0,
+                changed_at: BTreeMap::new(),
                 vaults: BTreeMap::new(),
                 retiring: Vec::new(),
                 discarded_work: BTreeMap::new(),
@@ -1954,6 +1986,7 @@ impl VaultCollectionRuntime {
             state: Arc::new(RwLock::new(VaultCollectionState {
                 registry_revision: 0,
                 collection_revision: 0,
+                changed_at: BTreeMap::new(),
                 vaults: BTreeMap::new(),
                 retiring: Vec::new(),
                 discarded_work: BTreeMap::new(),
@@ -1985,6 +2018,7 @@ impl VaultCollectionRuntime {
             state: Arc::new(RwLock::new(VaultCollectionState {
                 registry_revision: 0,
                 collection_revision: 0,
+                changed_at: BTreeMap::new(),
                 vaults: BTreeMap::new(),
                 retiring: Vec::new(),
                 discarded_work: BTreeMap::new(),
@@ -2122,12 +2156,7 @@ impl VaultCollectionRuntime {
         let event = if changed_vault_ids.is_empty() {
             None
         } else {
-            state.collection_revision = state.collection_revision.saturating_add(1);
-            Some(VaultCollectionRevisionEvent {
-                collection_revision: state.collection_revision,
-                vault_ids: changed_vault_ids,
-                category: VaultChangeCategory::Definition,
-            })
+            Some(state.advance(changed_vault_ids, VaultChangeCategory::Definition))
         };
         state.vaults = next;
         drop(state);
@@ -2778,6 +2807,36 @@ impl VaultCollectionRuntime {
         if let Some(runtime) = self.runtime(vault_id) {
             runtime.notify_definition_changed();
         }
+    }
+
+    /// Tell subscribers that who reaches these Vaults changed, paused ones
+    /// included. Nothing about the Vaults themselves moved.
+    pub fn notify_access_changed(&self, vault_ids: Vec<VaultId>) {
+        if vault_ids.is_empty() {
+            return;
+        }
+        let event = self
+            .state
+            .write()
+            .expect("Vault collection runtime poisoned")
+            .advance(vault_ids, VaultChangeCategory::Definition);
+        self.revisions.send_replace(event);
+    }
+
+    /// The revision now, and every Vault that moved after `revision`. The
+    /// channel keeps the latest event only, so whoever leaves some Vaults out
+    /// asks here, or an event about one of those would hide an earlier one.
+    pub fn changed_since(&self, revision: u64) -> (u64, Vec<VaultId>) {
+        let state = self
+            .state
+            .read()
+            .expect("Vault collection runtime poisoned");
+        let changed = state.changed_at.iter();
+        let changed = changed.filter(|(_, at)| **at > revision);
+        (
+            state.collection_revision,
+            changed.map(|(vault_id, _)| *vault_id).collect(),
+        )
     }
 
     /// Re-probe one Vault's folder (`reprobe_local_content`) and ask for an

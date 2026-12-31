@@ -99,7 +99,7 @@ pub(super) fn public_url(state: &AppState) -> Option<String> {
 /// so the two cannot disagree about what is public. Any refusal is `None`.
 async fn note_preview(state: &AppState, raw_vault_id: &str, slug: String) -> Option<LinkPreview> {
     let vault_id = parse_vault_id(raw_vault_id).ok()?;
-    VaultReads::new(state)
+    VaultReads::new(state, state.people.vaults_of_a_visitor())
         .read(move |core| {
             let Some(note) = core.exact_note(vault_id, &slug)? else {
                 return Ok(None);

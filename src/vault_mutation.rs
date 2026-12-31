@@ -25,6 +25,7 @@ use std::sync::Arc;
 use crate::app_state::AppState;
 use crate::cache::SqliteCache;
 use crate::git::{WriteOrigin, WriteRecord};
+use crate::people::{Need, VaultAccess};
 use crate::runtime_config::ConfigSnapshot;
 use crate::vault::{
     AttachmentOutcome, ExcludeMatcher, LayerMap, MovedFile, NoteEntry, SectionMode, TagDelete,
@@ -128,6 +129,8 @@ pub struct VaultMutationCore<'a> {
     /// The caller's summary of the change, given to every target
     /// [`VaultMutationCore::open`] opens (#249, #598).
     commit_summary: Option<String>,
+    /// Asked in [`Self::open`], which every change goes through.
+    access: VaultAccess,
 }
 
 impl<'a> VaultMutationCore<'a> {
@@ -136,6 +139,7 @@ impl<'a> VaultMutationCore<'a> {
         vaults: &'a VaultCollectionRuntime,
         settings: Arc<ConfigSnapshot>,
         origin: WriteOrigin,
+        access: VaultAccess,
     ) -> Self {
         Self {
             cache,
@@ -143,6 +147,7 @@ impl<'a> VaultMutationCore<'a> {
             settings,
             origin,
             commit_summary: None,
+            access,
         }
     }
 
@@ -153,18 +158,24 @@ impl<'a> VaultMutationCore<'a> {
         self
     }
 
+    fn reads(&self) -> VaultReadCore<'a> {
+        VaultReadCore::new(self.cache, self.vaults, self.access.clone())
+    }
+
     /// The core as an adapter holding an [`AppState`] builds it.
-    pub fn from_state(state: &'a AppState, origin: WriteOrigin) -> Self {
+    pub fn from_state(state: &'a AppState, origin: WriteOrigin, access: VaultAccess) -> Self {
         Self::new(
             &state.startup_sqlite,
             &state.vaults,
             state.runtime_snapshot(),
             origin,
+            access,
         )
     }
 
-    /// Resolve and gate one Vault for mutation: the same not-found, disabled,
-    /// and no-runtime check an exact read applies, then the Vault's own
+    /// Resolve and gate one Vault for mutation: whether this actor may change
+    /// it, the same not-found, disabled, and no-runtime check an exact read
+    /// applies, then the Vault's own
     /// source/lifecycle capability — a pull-only managed Git Vault never
     /// allows mutation (#62).
     ///
@@ -174,15 +185,16 @@ impl<'a> VaultMutationCore<'a> {
     /// which holds one Vault's lock for a whole call — builds its target with
     /// [`VaultMutation::gated`] instead and takes the lock itself.
     fn open(&self, vault_id: VaultId) -> Result<VaultMutation, VaultOperationError> {
-        let control = VaultReadCore::new(self.cache, self.vaults).control_block(vault_id)?;
-        ensure_mutable(vault_id, &control)?;
-        Ok(VaultMutation::gated(
+        let control = self.reads().control_block(vault_id)?;
+        let target = VaultMutation::gated(
             vault_id,
             control,
             Arc::clone(&self.settings),
             self.origin.clone(),
-        )
-        .with_commit_summary(self.commit_summary.clone()))
+            &self.access,
+        )?;
+        ensure_mutable(vault_id, &target.control)?;
+        Ok(target.with_commit_summary(self.commit_summary.clone()))
     }
 
     /// Whether this Vault is worth offering a write surface for. Unlike every
@@ -193,11 +205,12 @@ impl<'a> VaultMutationCore<'a> {
         &self,
         vault_id: VaultId,
     ) -> Result<WriteCapabilities, VaultOperationError> {
-        let reads = VaultReadCore::new(self.cache, self.vaults);
+        let reads = self.reads();
         let control = reads.control_block(vault_id)?;
         let vault_path = reads.vault_directory(vault_id)?;
         Ok(WriteCapabilities {
-            mutate_capable: control.snapshot().capabilities.mutate,
+            mutate_capable: control.snapshot().capabilities.mutate
+                && self.access.allows(vault_id, Need::Change).is_ok(),
             vault_writable: std::fs::metadata(&vault_path)
                 .map(|metadata| !metadata.permissions().readonly())
                 .unwrap_or(false),
@@ -824,6 +837,7 @@ pub fn tag_delete_error(vault_id: VaultId, error: TagDeleteError) -> VaultOperat
 }
 
 /// One gated, capability-checked Vault, ready to mutate.
+#[derive(Clone)]
 pub struct VaultMutation {
     vault_id: VaultId,
     control: VaultControlBlock,
@@ -853,14 +867,18 @@ impl VaultMutation {
         control: VaultControlBlock,
         settings: Arc<ConfigSnapshot>,
         origin: WriteOrigin,
-    ) -> Self {
-        Self {
+        access: &VaultAccess,
+    ) -> Result<Self, VaultOperationError> {
+        access
+            .allows(vault_id, Need::Change)
+            .map_err(|denied| VaultOperationError::denied(vault_id, denied))?;
+        Ok(Self {
             vault_id,
             control,
             settings,
             commit_summary: None,
             origin,
-        }
+        })
     }
 
     /// Attach the caller's summary of this change. It reaches the body of the
@@ -1808,6 +1826,7 @@ fn sibling_path(relative_path: &str, file_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::people::VaultAccess;
     use std::path::PathBuf;
 
     use tempfile::TempDir;
@@ -1959,6 +1978,7 @@ mod tests {
                 &self.vaults,
                 std::sync::Arc::clone(&self.settings),
                 crate::git::WriteOrigin::web(),
+                VaultAccess::to_everything(),
             )
         }
 
@@ -1981,7 +2001,9 @@ mod tests {
                 control,
                 std::sync::Arc::clone(&self.settings),
                 crate::git::WriteOrigin::mcp(Some("claude-code")),
+                &VaultAccess::to_everything(),
             )
+            .expect("reaches the Vault")
             .with_commit_summary(Some(summary.to_string()))
         }
 
@@ -2450,6 +2472,7 @@ mod tests {
             &restarted,
             std::sync::Arc::clone(&workspace.settings),
             crate::git::WriteOrigin::web(),
+            VaultAccess::to_everything(),
         );
 
         let capabilities = core

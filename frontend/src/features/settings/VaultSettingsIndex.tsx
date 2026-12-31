@@ -20,10 +20,25 @@ import { useRunningSave } from "../../hooks/useRunningSave";
 import { copyText } from "../../lib/clipboard";
 import type { VaultId, VaultSource, VaultSummary } from "../../types";
 import { useVaultCollection, useVaultProjection } from "../../vaults";
+import { useAmAdmin } from "../signing-in";
+import {
+  AccessList,
+  canDo,
+  CannotRead,
+  isOwn,
+  LeaveVault,
+  manages,
+  SharedWith,
+  ShareVault,
+  whose,
+  canChange,
+  canRead,
+} from "../vault-access";
 import { formatWhen } from "./relativeTime";
 import { SettingsModal } from "./SettingsModal";
 import { VaultCreationDialog } from "./VaultCreation";
 import {
+  behaviorOf,
   behaviorOptions,
   clearRecoveryPending,
   describeGitFailure,
@@ -31,6 +46,7 @@ import {
   fetchRegistryRevision,
   gitSource,
   type GitBehavior,
+  type GitFailureDescription,
   isRecoveryPending,
   isRemoteBacked,
   markRecoveryPending,
@@ -113,6 +129,7 @@ export function VaultSettingsIndex({
   onSelectVault,
   autoOpenCreation,
   serverAwaySaid = false,
+  isAdmin = true,
 }: {
   selectedVaultId: VaultId | null;
   onSelectVault: (vaultId: VaultId) => void;
@@ -124,6 +141,8 @@ export function VaultSettingsIndex({
   /** The page already says that the server is away, with a Try again that
    * reads this list too, so a list that never loaded adds nothing (#845). */
   serverAwaySaid?: boolean;
+  /** Whether the reader can connect a folder. */
+  isAdmin?: boolean;
 }) {
   const [recovering, setRecovering] = useState<Record<VaultId, boolean>>({});
   // Why the last Try again on a row failed, in the server's words: the
@@ -138,6 +157,7 @@ export function VaultSettingsIndex({
   // attention` recovery below, it replaces the whole group.
   const {
     allVaults: vaults,
+    unreadableVaults: unreadable,
     noteCounts: counts,
     demoMode,
     recovery: registryRecovery,
@@ -146,12 +166,21 @@ export function VaultSettingsIndex({
     refresh: loadVaults,
   } = useVaultCollection();
 
+  // Whether the Vaults an admin can't read are unfolded: as last pressed, and
+  // until then when one of them is open.
+  const [unfolded, setUnfolded] = useState<boolean | null>(null);
+  const showsUnreadable =
+    unfolded ?? unreadable.some((vault) => vault.vault_id === selectedVaultId);
+
   // A reason stops describing its Vault once the Vault is running again,
   // brought back from its own page or by an assistant, or gone: a later
   // failure must not show it (#645). Dropped during render, which React
   // settles before painting.
   const staleFailures = Object.keys(recoveryFailures).filter(
-    (id) => !vaults.some((vault) => vault.vault_id === id && !vault.enabled),
+    (id) =>
+      ![...vaults, ...unreadable].some(
+        (vault) => vault.vault_id === id && !vault.enabled,
+      ),
   );
   if (staleFailures.length > 0)
     setRecoveryFailures((old) =>
@@ -204,54 +233,68 @@ export function VaultSettingsIndex({
     );
   }
 
+  const row = (vault: VaultSummary, noAccess = false) => {
+    const needsRecovery =
+      manages(vault) && !vault.enabled && isRecoveryPending(vault.vault_id);
+    const failureReason = recoveryFailures[vault.vault_id];
+    return (
+      <Fragment key={vault.vault_id}>
+        <button
+          className={`settings-index-item settings-vault-index-item${noAccess ? " vault-access-dim" : ""}`}
+          data-active={vault.vault_id === selectedVaultId}
+          data-paused={!vault.enabled}
+          data-recovery={needsRecovery}
+          onClick={() => onSelectVault(vault.vault_id)}
+          type="button"
+        >
+          <span className="settings-index-title">{vault.name}</span>
+          {needsRecovery ? (
+            <span className="settings-vault-paused settings-vault-needs-attention">
+              needs attention
+            </span>
+          ) : noAccess ? (
+            <span className="settings-vault-paused vault-access-none">
+              no access
+            </span>
+          ) : vault.enabled ? (
+            <VaultSlot vault={vault} noteCount={counts[vault.vault_id]} />
+          ) : (
+            <span className="settings-vault-paused">paused</span>
+          )}
+        </button>
+        {needsRecovery ? (
+          <div className="settings-recovery-line" role="alert">
+            <span>
+              This Vault changed but did not start back up.
+              {failureReason ? ` ${failureReason}` : null}
+            </span>
+            <button
+              type="button"
+              className="settings-mini settings-btn-danger"
+              disabled={recovering[vault.vault_id]}
+              onClick={() => void handleRecover(vault.vault_id)}
+            >
+              Try again
+            </button>
+          </div>
+        ) : null}
+      </Fragment>
+    );
+  };
+  const own = vaults.filter(isOwn);
+  const shared = vaults.filter((vault) => !isOwn(vault));
+  const canAdd = isAdmin && !demoMode;
+
   return (
     <section className="settings-vault-index" aria-label="Vaults">
-      <p className="settings-index-group">Vaults</p>
-      {vaults.map((vault) => {
-        const needsRecovery =
-          !vault.enabled && isRecoveryPending(vault.vault_id);
-        const failureReason = recoveryFailures[vault.vault_id];
-        return (
-          <Fragment key={vault.vault_id}>
-            <button
-              className="settings-index-item settings-vault-index-item"
-              data-active={vault.vault_id === selectedVaultId}
-              data-paused={!vault.enabled}
-              data-recovery={needsRecovery}
-              onClick={() => onSelectVault(vault.vault_id)}
-              type="button"
-            >
-              <span className="settings-index-title">{vault.name}</span>
-              {needsRecovery ? (
-                <span className="settings-vault-paused settings-vault-needs-attention">
-                  needs attention
-                </span>
-              ) : vault.enabled ? (
-                <VaultSlot vault={vault} noteCount={counts[vault.vault_id]} />
-              ) : (
-                <span className="settings-vault-paused">paused</span>
-              )}
-            </button>
-            {needsRecovery ? (
-              <div className="settings-recovery-line" role="alert">
-                <span>
-                  This Vault changed but did not start back up.
-                  {failureReason ? ` ${failureReason}` : null}
-                </span>
-                <button
-                  type="button"
-                  className="settings-mini settings-btn-danger"
-                  disabled={recovering[vault.vault_id]}
-                  onClick={() => void handleRecover(vault.vault_id)}
-                >
-                  Try again
-                </button>
-              </div>
-            ) : null}
-          </Fragment>
-        );
-      })}
-      {demoMode ? null : (
+      {own.length > 0 || canAdd || shared.length === 0 ? (
+        <p className="settings-index-group">Your Vaults</p>
+      ) : null}
+      {own.map((vault) => row(vault))}
+      {!isAdmin && readState !== "loading" && vaults.length === 0 ? (
+        <p className="vault-access-more">No Vault is shared with you yet.</p>
+      ) : null}
+      {canAdd ? (
         // A row in the index, not a link under it: adding a Vault is the last
         // entry in the collection this list is, and the underlined link made
         // the one thing you cannot select the loudest thing in the list
@@ -263,8 +306,31 @@ export function VaultSettingsIndex({
         >
           <span className="settings-index-title">Add a Vault</span>
         </button>
-      )}
-      {creationOpen && !demoMode ? (
+      ) : null}
+      {shared.length > 0 ? (
+        <>
+          <p className="settings-index-group">Shared with you</p>
+          {shared.map((vault) => row(vault))}
+        </>
+      ) : null}
+      {unreadable.length > 0 ? (
+        <button
+          type="button"
+          className="settings-link vault-access-more"
+          aria-expanded={showsUnreadable}
+          onClick={() => setUnfolded(!showsUnreadable)}
+        >
+          {showsUnreadable
+            ? "Hide Vaults you can't read"
+            : `Show ${unreadable.length} more you can't read`}
+        </button>
+      ) : vaults.length > 0 &&
+        isAdmin &&
+        vaults.every((vault) => vault.access) ? (
+        <p className="vault-access-more">You can read every Vault here</p>
+      ) : null}
+      {showsUnreadable ? unreadable.map((vault) => row(vault, true)) : null}
+      {creationOpen && canAdd ? (
         <VaultCreationDialog
           onClose={() => setCreationOpen(false)}
           onCreated={(vault) => {
@@ -473,7 +539,10 @@ export function VaultSettingsDetail({
   vaultId,
   serverIdentity,
   otherUnsaved = NOTHING_ELSE_UNSAVED,
+  arrivedWith = null,
   onDisconnect,
+  onLeave = () => {},
+  onLeft = onDisconnect,
 }: {
   vaultId: VaultId;
   /** `null` when the server's settings did not load, so nobody knows it. */
@@ -481,18 +550,31 @@ export function VaultSettingsDetail({
   /** The router holds one guard at a time, so while this page is open its
    * guard asks for the other sections too. */
   otherUnsaved?: OtherUnsavedSettings;
+  /** What the change that brought the reader here did. */
+  arrivedWith?: string | null;
   onDisconnect: () => void;
+  /** The reader is about to leave a Vault that was shared with them, and
+   * then did. */
+  onLeave?: () => void;
+  onLeft?: (name: string) => void;
 }) {
+  // Whose name this server signs with is a setting, which only an admin gets.
+  const amAdmin = useAmAdmin();
   const {
     allVaults,
+    unreadableVaults,
     registryRevision,
     noteCounts,
     readState,
     recovery: registryRecovery,
+    error: collectionError,
     refresh: refreshCollection,
   } = useVaultCollection();
   const vaultProjection = useVaultProjection();
-  const summary = allVaults.find((item) => item.vault_id === vaultId);
+  const summary = [...allVaults, ...unreadableVaults].find(
+    (item) => item.vault_id === vaultId,
+  );
+  const readable = !summary || canRead(summary);
   const count = noteCounts[vaultId];
   // The Vault as last heard of, and the fields as they stand. Kept together,
   // because the fields follow each newer record except where they were edited.
@@ -510,7 +592,7 @@ export function VaultSettingsDetail({
   // A failure is announced assertively and drawn as one; progress and
   // success stay polite (#338).
   const [notice, setNotice] = useState<{ text: string; alert: boolean } | null>(
-    null,
+    arrivedWith === null ? null : { text: arrivedWith, alert: false },
   );
   const setMessage = (text: string | null) =>
     setNotice(text === null ? null : { text, alert: false });
@@ -527,8 +609,9 @@ export function VaultSettingsDetail({
   const [syncing, setSyncing] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [recoveryPending, setRecoveryPending] = useState(false);
-  // Set while this page's own Disconnect runs: the collection may drop the
-  // Vault before the request answers, and that is not "disconnected
+  const [sharing, setSharing] = useState(false);
+  // Set while this page's own Disconnect or Leave runs: the collection may
+  // drop the Vault before the request answers, and that is not "disconnected
   // elsewhere".
   const [disconnecting, setDisconnecting] = useState(false);
 
@@ -613,6 +696,9 @@ export function VaultSettingsDetail({
   // Reset on every Vault switch, and a refusal recorded as one: otherwise the
   // previous Vault's date would stay printed under this Vault's name (#338).
   useEffect(() => {
+    if (!readable) {
+      return;
+    }
     let cancelled = false;
     setChanged({ state: "loading" });
     void (async () => {
@@ -635,7 +721,7 @@ export function VaultSettingsDetail({
     return () => {
       cancelled = true;
     };
-  }, [vaultId]);
+  }, [readable, vaultId]);
 
   // The collection no longer lists the Vault this page was showing: another
   // tab or an agent disconnected it. A known list is evidence; a collection
@@ -656,6 +742,7 @@ export function VaultSettingsDetail({
 
   const unsaved =
     page !== null &&
+    manages(page.vault) &&
     !gone &&
     !disconnecting &&
     hasUnsavedChanges(page.vault, page.form);
@@ -669,23 +756,55 @@ export function VaultSettingsDetail({
     <VaultLeaveGuard vaultId={vaultId} otherUnsaved={otherUnsaved} />
   );
 
+  // A Vault just added is not in the list yet, so an address that is not there
+  // is looked for once more before the page says so.
+  const missing = page === null && collectionKnown && !summary;
+  const [lookedAgain, setLookedAgain] = useState(false);
+  useEffect(() => {
+    if (!missing) return;
+    let left = false;
+    void refreshCollection().finally(() => {
+      if (!left) setLookedAgain(true);
+    });
+    return () => {
+      left = true;
+    };
+  }, [missing, refreshCollection]);
+
   if (!page)
     return (
       <div className="settings-main">
         {idleGuard}
-        <p className="settings-muted">Loading Vault…</p>
+        {missing && lookedAgain && !collectionError ? (
+          <StateBlock
+            title="Vault Gone"
+            description="This Vault is not shared with you, or it was disconnected."
+          />
+        ) : (
+          <p className="settings-muted">Loading Vault…</p>
+        )}
       </div>
     );
   const { vault, form } = page;
+  const access = summary?.access ?? vault.access;
+  const canManage = manages(vault);
+  const changeable = canChange({ ...vault, access });
 
   if (gone)
     return (
       <div className="settings-main settings-vault-detail">
         {idleGuard}
-        <StateBlock
-          title="Vault Disconnected"
-          description={`${vault.name} was disconnected elsewhere, from another tab or by an assistant, so there is nothing left here to save. Its notes and folder are untouched.`}
-        />
+        {canManage ? (
+          <StateBlock
+            title="Vault Disconnected"
+            description={`${vault.name} was disconnected elsewhere, from another tab or by an assistant, so there is nothing left here to save. Its notes and folder are untouched.`}
+          />
+        ) : (
+          <StateBlock
+            title="Vault Gone"
+            description={`${vault.name} is no longer shared with you, or it was disconnected. Its notes are untouched.`}
+          />
+        )}
       </div>
     );
 
@@ -1060,16 +1179,34 @@ export function VaultSettingsDetail({
     setPublishing(false);
   };
 
-  const gitFailure =
-    vault.git === "unavailable" && vault.git_error
-      ? describeGitFailure(vault.git_error)
-      : null;
-  const consoleVisible = vault.source !== undefined && vault.git !== "disabled";
+  const gitFailure: GitFailureDescription | null =
+    vault.git !== "unavailable"
+      ? null
+      : vault.git_error
+        ? describeGitFailure(vault.git_error)
+        : canManage
+          ? null
+          : {
+              // The reason names folders and addresses of the server.
+              label: "sync failed",
+              tier: "warn",
+              sentence:
+                "The last sync of this Vault did not succeed. Its owner and the admins can see why.",
+            };
+  const consoleVisible =
+    vault.git !== "disabled" &&
+    (canManage ? vault.source !== undefined : changeable);
   // A Vault with no remote commits and nothing else, so the console must not
   // offer it a sync the backend would only refuse, or claim a remote it does
   // not have (#267). Read off the capability record rather than the Git mode
   // string, and definition-derived, so a failing Vault keeps its own label.
-  const remoteBacked = vault.capabilities.sync;
+  // The record leaves out what this reader may not do, so an admin who cannot
+  // read the Vault goes by its source.
+  const remoteBacked =
+    vault.capabilities.sync ||
+    (!changeable &&
+      vault.source !== undefined &&
+      isRemoteBacked(behaviorOf(vault.source)));
   const actionLabel = gitFailure
     ? "Try again"
     : remoteBacked
@@ -1089,6 +1226,10 @@ export function VaultSettingsDetail({
         ? "This Vault's Git sync is healthy."
         : "This Vault's Git history is up to date.";
 
+  const slot = vaultProjection.slotFor(vault);
+  const conditionShown =
+    paused || slot.kind === "condition" || (canManage && readable);
+
   return (
     <div className="settings-main settings-vault-detail">
       <VaultLeaveGuard
@@ -1107,25 +1248,67 @@ export function VaultSettingsDetail({
         <div>
           <h2 className="settings-sec-title">{vault.name}</h2>
           <p className="settings-sec-blurb">
-            {sourceLabel(vault.source)} ·{" "}
-            {count === undefined ? <UnknownCount inline /> : count} notes ·{" "}
-            {lastChanged(changed)}
+            {access ? whose(access) : sourceLabel(vault.source)}
+            {readable ? (
+              <>
+                {" "}
+                · {count === undefined ? <UnknownCount inline /> : count} notes
+                · {lastChanged(changed)}
+              </>
+            ) : null}
           </p>
         </div>
         {/* Save sits in the section head, where every instance section on this
             page keeps it — a Vault is a section like any other (#120). */}
-        <div className="settings-sec-actions">
-          <button
-            className="settings-btn settings-btn-hot"
-            disabled={revision === null || busy || saving || !unsaved}
-            onClick={() => void save()}
-            type="button"
-          >
-            Save Vault
-          </button>
-        </div>
+        {canManage ? (
+          <div className="settings-sec-actions">
+            {access ? (
+              <button
+                className="settings-btn"
+                onClick={() => setSharing(true)}
+                type="button"
+              >
+                Share
+              </button>
+            ) : null}
+            <button
+              className="settings-btn settings-btn-hot"
+              disabled={revision === null || busy || saving || !unsaved}
+              onClick={() => void save()}
+              type="button"
+            >
+              Save Vault
+            </button>
+          </div>
+        ) : null}
       </div>
-      {recoveryPending ? (
+      {access && !readable ? (
+        <CannotRead vault={vault} access={access} onDone={setMessage} />
+      ) : null}
+      {access && !canManage ? (
+        <>
+          <p className="settings-vault-condition">
+            You can {canDo(access.level)} these notes.
+            {access.owner
+              ? ` ${access.owner.sign_in_name} shared it with you.`
+              : " Its owner was removed, so the admins look after it."}
+          </p>
+          <p className="settings-group-label">Who has access</p>
+          <AccessList access={access} />
+        </>
+      ) : access ? (
+        <p className="settings-vault-condition">
+          <SharedWith grants={access.shared_with} />.{" "}
+          <button
+            type="button"
+            className="settings-link"
+            onClick={() => setSharing(true)}
+          >
+            {access.shared_with.length > 0 ? "Change" : "Share it"}
+          </button>
+        </p>
+      ) : null}
+      {canManage && recoveryPending ? (
         <div className="settings-recovery-line" role="alert">
           <span>
             This Vault changed but did not start back up. It is paused and
@@ -1185,41 +1368,47 @@ export function VaultSettingsDetail({
                 onPublish={() => void publishRecovery()}
               />
             ) : null}
-            <button
-              type="button"
-              className="settings-btn"
-              disabled={!vault.enabled || syncing || vault.git === "pending"}
-              onClick={() => void syncOrRetry()}
-            >
-              {actionLabel}
-            </button>
+            {changeable ? (
+              <button
+                type="button"
+                className="settings-btn"
+                disabled={!vault.enabled || syncing || vault.git === "pending"}
+                onClick={() => void syncOrRetry()}
+              >
+                {actionLabel}
+              </button>
+            ) : null}
           </div>
         </div>
       ) : null}
-      <p className="settings-vault-condition">
-        {paused
-          ? "This Vault is paused. It is kept here so you can turn it back on."
-          : conditionSentence(vaultProjection.slotFor(vault))}
-        {conditionHelp ? (
-          <>
-            {" "}
-            <ContextualHelpLink to={conditionHelp} />
-          </>
-        ) : null}
-        {folderRetry ? (
-          <>
-            {" "}
-            <button
-              type="button"
-              className="settings-mini"
-              disabled={syncing}
-              onClick={() => void retryFolder()}
-            >
-              Try again
-            </button>
-          </>
-        ) : null}
-      </p>
+      {conditionShown ? (
+        <p className="settings-vault-condition">
+          {!paused
+            ? conditionSentence(slot)
+            : canManage
+              ? "This Vault is paused. It is kept here so you can turn it back on."
+              : "This Vault is paused, so nobody can open its notes for now."}
+          {conditionHelp ? (
+            <>
+              {" "}
+              <ContextualHelpLink to={conditionHelp} />
+            </>
+          ) : null}
+          {folderRetry ? (
+            <>
+              {" "}
+              <button
+                type="button"
+                className="settings-mini"
+                disabled={syncing}
+                onClick={() => void retryFolder()}
+              >
+                Try again
+              </button>
+            </>
+          ) : null}
+        </p>
+      ) : null}
       {notice ? (
         <div
           className={
@@ -1238,82 +1427,84 @@ export function VaultSettingsDetail({
           sections marks which one.
         </div>
       ) : null}
-      <div className="settings-rows" inert={fieldsHeld}>
-        <label className="settings-row">
-          <span>
-            <span className="settings-row-label">Name</span>
-            <span className="settings-row-help">
-              The name used everywhere this Vault is shown.
+      {canManage ? (
+        <div className="settings-rows" inert={fieldsHeld}>
+          <label className="settings-row">
+            <span>
+              <span className="settings-row-label">Name</span>
+              <span className="settings-row-help">
+                The name used everywhere this Vault is shown.
+              </span>
             </span>
-          </span>
-          <input
-            className="settings-input"
-            aria-label="Vault name"
-            value={form.name}
-            onChange={(event) => edit({ name: event.target.value })}
-          />
-        </label>
-        <label className="settings-row">
-          <span>
-            <span className="settings-row-label">
-              Ignore these files and folders
+            <input
+              className="settings-input"
+              aria-label="Vault name"
+              value={form.name}
+              onChange={(event) => edit({ name: event.target.value })}
+            />
+          </label>
+          <label className="settings-row">
+            <span>
+              <span className="settings-row-label">
+                Ignore these files and folders
+              </span>
+              <span className="settings-row-help">
+                Comma-separated patterns left out of this Vault’s search.
+              </span>
             </span>
-            <span className="settings-row-help">
-              Comma-separated patterns left out of this Vault’s search.
+            <input
+              className="settings-input"
+              aria-label="Ignore these files and folders"
+              value={form.exclude}
+              onChange={(event) => edit({ exclude: event.target.value })}
+            />
+          </label>
+          <label className="settings-row">
+            <span>
+              <span className="settings-row-label">Archive folder</span>
+              <span className="settings-row-help">
+                Empty uses this server’s archive folder.
+              </span>
             </span>
-          </span>
-          <input
-            className="settings-input"
-            aria-label="Ignore these files and folders"
-            value={form.exclude}
-            onChange={(event) => edit({ exclude: event.target.value })}
-          />
-        </label>
-        <label className="settings-row">
-          <span>
-            <span className="settings-row-label">Archive folder</span>
-            <span className="settings-row-help">
-              Empty uses this server’s archive folder.
+            <input
+              className="settings-input"
+              aria-label="Archive folder"
+              value={form.archive}
+              onChange={(event) => edit({ archive: event.target.value })}
+            />
+          </label>
+          <label className="settings-row">
+            <span>
+              <span className="settings-row-label">Recorded as (name)</span>
+              <span className="settings-row-help">
+                Empty uses the server identity.
+              </span>
             </span>
-          </span>
-          <input
-            className="settings-input"
-            aria-label="Archive folder"
-            value={form.archive}
-            onChange={(event) => edit({ archive: event.target.value })}
-          />
-        </label>
-        <label className="settings-row">
-          <span>
-            <span className="settings-row-label">Recorded as (name)</span>
-            <span className="settings-row-help">
-              Empty uses the server identity.
+            <input
+              className="settings-input"
+              aria-label="Recorded as (name)"
+              placeholder={serverIdentity?.name || "server value"}
+              value={form.identityName}
+              onChange={(event) => edit({ identityName: event.target.value })}
+            />
+          </label>
+          <label className="settings-row">
+            <span>
+              <span className="settings-row-label">Recorded as (email)</span>
+              <span className="settings-row-help">
+                Empty uses the server identity.
+              </span>
             </span>
-          </span>
-          <input
-            className="settings-input"
-            aria-label="Recorded as (name)"
-            placeholder={serverIdentity?.name || "server value"}
-            value={form.identityName}
-            onChange={(event) => edit({ identityName: event.target.value })}
-          />
-        </label>
-        <label className="settings-row">
-          <span>
-            <span className="settings-row-label">Recorded as (email)</span>
-            <span className="settings-row-help">
-              Empty uses the server identity.
-            </span>
-          </span>
-          <input
-            className="settings-input"
-            aria-label="Recorded as (email)"
-            placeholder={serverIdentity?.email || "server value"}
-            value={form.identityEmail}
-            onChange={(event) => edit({ identityEmail: event.target.value })}
-          />
-        </label>
-      </div>
+            <input
+              className="settings-input"
+              aria-label="Recorded as (email)"
+              placeholder={serverIdentity?.email || "server value"}
+              value={form.identityEmail}
+              onChange={(event) => edit({ identityEmail: event.target.value })}
+            />
+          </label>
+        </div>
+      ) : null}
       {vault.source ? (
         <div className="settings-plaque" inert={fieldsHeld}>
           <div className="settings-plaque-head-row">
@@ -1340,7 +1531,9 @@ export function VaultSettingsDetail({
                   ? `${vault.commit_identity.name} <${vault.commit_identity.email}>`
                   : serverIdentity
                     ? `${serverIdentity.name || "not set"} <${serverIdentity.email || "not set"}>`
-                    : "–"}
+                    : amAdmin === false
+                      ? "This server's"
+                      : "–"}
               </dd>
             </div>
             {plaqueRows.map(({ name, label, field, unset }) => (
@@ -1501,63 +1694,89 @@ export function VaultSettingsDetail({
         </div>
       ) : null}
       <div className="settings-vault-actions">
-        <button
-          className="settings-btn"
-          disabled={busy}
-          onClick={() =>
-            void runAction(
-              (expected) =>
-                `/api/v1/vaults/${vaultId}/${paused ? "enable" : "disable"}?expected_registry_revision=${expected}`,
-              { method: "POST" },
-              paused ? "This Vault is back on." : "This Vault is paused.",
-            )
-          }
-          type="button"
-        >
-          {paused ? "Resume Vault" : "Pause Vault"}
-        </button>
-        <button
-          className="settings-btn"
-          disabled={paused}
-          onClick={() =>
-            void mutate(
-              `/api/v1/vaults/${vaultId}/refresh`,
-              { method: "POST" },
-              { success: "Rebuilding this Vault's search index." },
-            )
-          }
-          type="button"
-        >
-          Rebuild search index
-        </button>
-        <button
-          className="settings-btn settings-btn-danger"
-          disabled={busy}
-          onClick={async () => {
-            setDisconnecting(true);
-            if (
-              await runAction(
+        {canManage ? (
+          <button
+            className="settings-btn"
+            disabled={busy}
+            onClick={() =>
+              void runAction(
                 (expected) =>
-                  `/api/v1/vaults/${vaultId}?expected_registry_revision=${expected}`,
-                { method: "DELETE" },
-                "This Vault was disconnected.",
+                  `/api/v1/vaults/${vaultId}/${paused ? "enable" : "disable"}?expected_registry_revision=${expected}`,
+                { method: "POST" },
+                paused ? "This Vault is back on." : "This Vault is paused.",
               )
-            )
-              onDisconnect();
-            else setDisconnecting(false);
-          }}
-          type="button"
-        >
-          Disconnect Vault
-        </button>
+            }
+            type="button"
+          >
+            {paused ? "Resume Vault" : "Pause Vault"}
+          </button>
+        ) : null}
+        {changeable ? (
+          <button
+            className="settings-btn"
+            disabled={paused}
+            onClick={() =>
+              void mutate(
+                `/api/v1/vaults/${vaultId}/refresh`,
+                { method: "POST" },
+                { success: "Rebuilding this Vault's search index." },
+              )
+            }
+            type="button"
+          >
+            Rebuild search index
+          </button>
+        ) : null}
+        {canManage ? (
+          <button
+            className="settings-btn settings-btn-danger"
+            disabled={busy}
+            onClick={async () => {
+              setDisconnecting(true);
+              if (
+                await runAction(
+                  (expected) =>
+                    `/api/v1/vaults/${vaultId}?expected_registry_revision=${expected}`,
+                  { method: "DELETE" },
+                  "This Vault was disconnected.",
+                )
+              )
+                onDisconnect();
+              else setDisconnecting(false);
+            }}
+            type="button"
+          >
+            Disconnect Vault
+          </button>
+        ) : access ? (
+          <LeaveVault
+            vault={vault}
+            access={access}
+            onLeave={() => {
+              setDisconnecting(true);
+              onLeave();
+            }}
+            onStayed={() => setDisconnecting(false)}
+            onLeft={() => onLeft(vault.name)}
+          />
+        ) : null}
       </div>
       {/* Said before the click, not after it: the word "disconnect" carries no
           promise about the notes on disk, and this is the only place that can
           make one (#120). */}
-      <p className="settings-vault-disconnect-note">
-        Disconnecting forgets this Vault. It never deletes your notes, the
-        folder, its history, or anything on the server.
-      </p>
+      {canManage ? (
+        <p className="settings-vault-disconnect-note">
+          Disconnecting removes this Vault for you and for everyone it is shared
+          with. It never deletes your notes, the folder or its history.
+        </p>
+      ) : null}
+      {access && canManage && sharing ? (
+        <ShareVault
+          vault={vault}
+          access={access}
+          onClose={() => setSharing(false)}
+        />
+      ) : null}
       {confirmation ? (
         <SettingsModal
           label="Before this is saved"

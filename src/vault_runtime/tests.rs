@@ -1,4 +1,5 @@
 use super::*;
+use crate::people::VaultAccess;
 use crate::vault_executor::dispatch_vault_index_turn;
 use tempfile::tempdir;
 
@@ -3352,6 +3353,7 @@ async fn a_write_to_a_vault_without_a_watcher_marks_its_snapshot_stale_and_asks_
         &collection,
         crate::runtime_config::RuntimeConfig::for_tests().snapshot(),
         crate::git::WriteOrigin::web(),
+        VaultAccess::to_everything(),
     )
     .create_note(vault_id, "New.md", "# New\n", false)
     .await
@@ -3409,6 +3411,7 @@ async fn a_refused_write_neither_stales_the_snapshot_nor_asks_for_turns() {
         &collection,
         crate::runtime_config::RuntimeConfig::for_tests().snapshot(),
         crate::git::WriteOrigin::web(),
+        VaultAccess::to_everything(),
     )
     .create_note(vault_id, "Home.md", "# Clobber\n", false)
     .await
@@ -3564,9 +3567,10 @@ async fn every_hatchdoor_write_shows_on_the_next_links_read() {
         &collection,
         crate::runtime_config::RuntimeConfig::for_tests().snapshot(),
         crate::git::WriteOrigin::web(),
+        VaultAccess::to_everything(),
     );
     let hash_of = |slug: &str| {
-        crate::vault_read::VaultReadCore::new(&cache, &collection)
+        crate::vault_read::VaultReadCore::new(&cache, &collection, VaultAccess::to_everything())
             .exact_note(vault_id, slug)
             .expect("note read")
             .expect("note")
@@ -3766,8 +3770,9 @@ async fn a_kept_graph_still_hides_demoted_notes_on_the_demo_surface() {
         .runtime(vault_id)
         .expect("active runtime")
         .report_write();
-    let operator = VaultReadCore::new(&cache, &collection);
-    let demo = VaultReadCore::new(&cache, &collection).on_surface(BrowseSurface::DefaultOnly);
+    let operator = VaultReadCore::new(&cache, &collection, VaultAccess::to_everything());
+    let demo = VaultReadCore::new(&cache, &collection, VaultAccess::to_everything())
+        .on_surface(BrowseSurface::DefaultOnly);
     let backlinks = |reads: &VaultReadCore<'_>| -> Vec<String> {
         reads
             .exact_note_links(vault_id, "target")
@@ -3842,10 +3847,14 @@ fn demo_asset_vault() -> DemoAssetVault {
 
 impl DemoAssetVault {
     fn on_demo(&self, relative_path: &str) -> bool {
-        crate::vault_read::VaultReadCore::new(&self.cache, &self.collection)
-            .on_surface(crate::vault_read::BrowseSurface::DefaultOnly)
-            .asset_on_surface(self.vault_id, relative_path)
-            .expect("asset check")
+        crate::vault_read::VaultReadCore::new(
+            &self.cache,
+            &self.collection,
+            VaultAccess::to_everything(),
+        )
+        .on_surface(crate::vault_read::BrowseSurface::DefaultOnly)
+        .asset_on_surface(self.vault_id, relative_path)
+        .expect("asset check")
     }
 
     async fn index_turn(&self) {

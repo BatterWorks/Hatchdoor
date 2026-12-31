@@ -123,6 +123,31 @@ export function isNoteNotFoundError(error: unknown): boolean {
   );
 }
 
+/** The Vault is disconnected, or not shared with the reader (any more): the
+ * server does not say which. */
+export const VAULT_NOT_FOUND_CODE = "vault_not_found";
+export function isVaultNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as Error & { code?: string | null }).code === VAULT_NOT_FOUND_CODE
+  );
+}
+
+/** The Vault is shared with the reader to read, and no longer to change. */
+const isReadOnlyNowError = (error: unknown): boolean =>
+  error instanceof Error &&
+  (error as Error & { code?: string | null }).code === "vault_access_too_low";
+
+/** What makes every later save to a note pointless. */
+export type SavingEnded = "note" | "vault" | "access";
+
+/** Why no later save can land in the note, or null when one can. */
+export function savingEndedBy(error: unknown): SavingEnded | null {
+  if (isNoteNotFoundError(error)) return "note";
+  if (isVaultNotFoundError(error)) return "vault";
+  return isReadOnlyNowError(error) ? "access" : null;
+}
+
 /** The note changed since the version the write was made against. */
 export function isConflictError(error: unknown): boolean {
   return error instanceof Error && error.name === "ConflictError";
@@ -265,7 +290,8 @@ export const ATTACHMENT_LIMIT_FETCH_TIMEOUT_MS = 5_000;
  * The largest attachment the server accepts, in bytes, as `GET /api/settings`
  * reports it. Read fresh for each file, since Settings changes the limit
  * without a restart. `null` when the browser cannot learn it: a failed or slow
- * request, or demo mode, where the settings do not exist.
+ * request, a reader who is no admin, or demo mode, where the settings do not
+ * exist. The server then says itself what is too large.
  */
 export async function fetchAttachmentMaxBytes(): Promise<number | null> {
   try {
@@ -273,6 +299,9 @@ export async function fetchAttachmentMaxBytes(): Promise<number | null> {
       timeoutMs: ATTACHMENT_LIMIT_FETCH_TIMEOUT_MS,
     });
     if (!response.ok) {
+      // Only an admin gets the settings. A refusal nobody reads to the end
+      // would keep its connection.
+      void response.body?.cancel();
       return null;
     }
     const payload = (await response.json()) as {

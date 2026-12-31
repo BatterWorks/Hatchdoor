@@ -6,6 +6,7 @@ import {
   collectionEnvelope,
   discoveryResponse,
   healthyVault,
+  readOnlyVault,
   participantFor,
   pausedVault,
   unavailableVault,
@@ -161,7 +162,7 @@ describe("useVaultScope reconciles against the live collection (#335)", () => {
     await waitFor(() => expect(result.current.scope).toBe("all"));
     await waitFor(() =>
       expect(result.current.notice?.message).toBe(
-        "The Vault you were browsing has been disconnected, so the explorer now shows All Vaults.",
+        "The Vault you were browsing was disconnected or is no longer shared with you, so the explorer now shows All Vaults.",
       ),
     );
     expect(window.localStorage.getItem(VAULT_SCOPE_KEY)).toBe("all");
@@ -217,6 +218,13 @@ describe("resolvePrimaryVaultId", () => {
     expect(resolvePrimaryVaultId(undefined, [first, second])).toBe(
       first.vault_id,
     );
+  });
+
+  it("passes over a Vault that takes no notes, while there is another", () => {
+    const shared = readOnlyVault("Shared for reading");
+    const own = healthyVault("Own");
+    expect(resolvePrimaryVaultId(undefined, [shared, own])).toBe(own.vault_id);
+    expect(resolvePrimaryVaultId(undefined, [shared])).toBe(shared.vault_id);
   });
 
   it("is undefined at zero enabled Vaults", () => {

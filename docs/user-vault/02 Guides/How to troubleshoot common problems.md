@@ -158,9 +158,10 @@ If search works but finds poor matches, the model's quality is the likely cause:
 
 ## Notes are missing or not showing up
 
-Work down this list. Most of the time it is the first or second item.
+Work down this list. Most of the time it is one of the first three.
 
-- **The Vault is paused.** A paused Vault disappears from the sidebar and search but keeps all its notes. Look for it in **Settings**, where every Vault is listed, and resume it there. See [[How to manage multiple Vaults#Pause and resume a Vault]].
+- **The Vault is not shared with you.** You see only your own Vaults and the ones shared with you, also as an admin. Ask its owner or an admin. An admin finds it in **Settings**, behind **Show more you can't read**. See [[How to share a Vault]].
+- **The Vault is paused.** A paused Vault disappears from the sidebar and search but keeps all its notes. Look for it in **Settings**, where its owner or an admin can resume it. See [[How to manage multiple Vaults#Pause and resume a Vault]].
 - **The Vault is still indexing.** A newly added Vault, or one with many new notes, takes a while to read. Notes appear in the sidebar first, and search by meaning catches up after. See the next section.
 - **The file is not a note.** Only files ending in `.md` are notes, in any case, so `Report.MD` counts. Hidden folders such as `.git`, `.obsidian`, `.trash` and `.hatchdoor-trash` are left out, as is anything matching the Vault's **Ignore these files and folders** setting. When a folder holds both `Report.md` and `Report.MD`, only `Report.md` is listed.
 - **Hatchdoor may not open its folder, or its name is not valid UTF-8.** A folder Hatchdoor's user has no permission to read is skipped, and so is a file or folder whose name is not valid UTF-8 text, such as one copied from an old system in another encoding. The server log names each one with `Skipping`. Give Hatchdoor's user read access to the folder, or rename the file. A note whose *contents* are not UTF-8 is still listed and found by search, but opening it answers `note_unreadable`: re-save it as UTF-8.

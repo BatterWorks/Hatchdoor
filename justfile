@@ -311,6 +311,7 @@ _start-backend: _prepare-cargo
     mkdir -p {{dev_dir}}
     places=$(node --disable-warning=ExperimentalWarning scripts/dev-index.mjs "{{dev_root}}")
     { read -r index; read -r settings; } <<<"$places"
+    node scripts/dev-person.mjs own "{{dev_dir}}"
     echo "starting backend ({{backend_command}})..."
     PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" \
         HATCHDOOR_CACHE_DB="$index" HATCHDOOR_SETTINGS_FILE="$settings" \
@@ -469,6 +470,7 @@ prod-check: _prepare-cargo
     (cd frontend && npm run build)
     places=$(node --disable-warning=ExperimentalWarning scripts/dev-index.mjs "{{dev_root}}")
     { read -r index; read -r settings; } <<<"$places"
+    node scripts/dev-person.mjs own "{{dev_dir}}"
     echo "starting backend in foreground (serves frontend/dist) - Ctrl+C to stop"
     PORT={{backend_port}} VAULT_PATH="{{dev_vault_mount}}" \
         HATCHDOOR_CACHE_DB="$index" HATCHDOOR_SETTINGS_FILE="$settings" cargo run

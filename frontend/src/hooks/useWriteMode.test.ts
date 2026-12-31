@@ -43,6 +43,32 @@ it("lets nobody type before it is known whose text it would be (#1062)", async (
   await waitFor(() => expect(result.current.writeEnabled).toBe(true));
 });
 
+it("stops writing when the Vault is no longer shared, and not for a passing fault", async () => {
+  const fetching = mockCapabilities();
+  const { result, rerender } = renderHook(
+    ({ revision }) => useWriteMode("vault-a", { revision }),
+    { initialProps: { revision: 1 } },
+  );
+  await waitFor(() => expect(result.current.writeEnabled).toBe(true));
+
+  const answers = async (status: number, code: string, revision: number) => {
+    const before = fetching.mock.calls.length;
+    fetching.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ code, message: "No." }), { status }),
+    );
+    rerender({ revision });
+    await waitFor(() =>
+      expect(fetching.mock.calls.length).toBeGreaterThan(before),
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  };
+  await answers(503, "vault_unavailable", 2);
+  expect(result.current.writeEnabled).toBe(true);
+  await answers(404, "vault_not_found", 3);
+  expect(result.current.writeEnabled).toBe(false);
+});
+
 it("remembers only the swap warning for the Vault across reloads", async () => {
   mockCapabilities();
   const first = renderHook(() => useWriteMode("vault-a"));

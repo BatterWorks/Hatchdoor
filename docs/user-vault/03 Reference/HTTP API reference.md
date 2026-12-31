@@ -23,13 +23,13 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | `/api/v1/session`, `/api/v1/setup*`, `/api/v1/invite*`, `/api/v1/reset*`, `/api/v1/sign-in`, `/api/v1/sign-out` | None: they are how a caller gets a sign-in, see [[#Signing in]]. **Absent in demo mode**: `404`, or `405` for a `POST` |
 | `/api/v1/me*` | A sign-in, see [[#Your own sign-in]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
 | `/api/v1/people*` | A sign-in, and for every change an admin's, see [[#People]]. **Absent in demo mode**: `404`, or `405` for another method than `GET` |
-| `/api/model/*` | A sign-in. **Absent (`404`) in demo mode** |
-| `/api/settings*` | A sign-in. **Absent (`404`) in demo mode** |
+| `/api/model/*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
+| `/api/settings*` | An admin's sign-in, otherwise `403 not_an_admin`. **Absent (`404`) in demo mode** |
 | `/mcp` | Its own MCP bearer token, see [[Connect your agent]] |
-| `/api/v1/vaults/...` reads (`GET`) | A sign-in, **none in demo mode** |
-| `/api/v1/vaults/...` writes and Vault control | A sign-in; **refused with `403 demo_read_only` in demo mode**. The route exists there, so the answer is never `404` |
+| `/api/v1/vaults/...` reads (`GET`) | A sign-in with access to the Vault, see [[#Who can open a Vault]]; **none in demo mode** |
+| `/api/v1/vaults/...` writes and Vault control | A sign-in with enough access to the Vault; **refused with `403 demo_read_only` in demo mode**. The route exists there, so the answer is never `404` |
 | `/api/v1/vaults/{vault_id}/attachments` (upload) | A sign-in **or** a live MCP bearer token; same demo-mode refusal as other writes |
-| `/api/v1/folders` (`GET` and `POST`) | A sign-in; **refused with `403 demo_read_only` in demo mode** |
+| `/api/v1/folders` (`GET` and `POST`) | An admin's sign-in, otherwise `403 not_an_admin`; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/whats-new` | A sign-in; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/demo/analytics` | None. **Exists in demo mode only**; elsewhere it is a plain `404` |
 | `/api/v1/vaults/{vault_id}/transfers/{*path}` | No token: the transfer link's own signed query string is the credential, and only while MCP is enabled, see [[#Transfer links]] |
@@ -272,15 +272,36 @@ Server-wide instance configuration. Not present in demo mode (routes don't exist
 | GET | `/mcp` | Always `405`; MCP is POST-only. |
 | POST | `/mcp` | JSON-RPC 2.0 Streamable HTTP MCP endpoint. See [[MCP tools reference]] for every tool, and [[Connect your agent]] for client setup. |
 
+## Who can open a Vault
+
+A signed-in caller reaches the Vaults they own and the ones shared with them. [[How to share a Vault#Who can do what]] says what each level allows. A collection read with `scope` `all` answers for those alone. The MCP bearer token reaches every Vault.
+
+- A Vault the caller cannot reach answers `404 vault_not_found` on every route, as a `vault_id` that does not exist does.
+- A Vault they reach without the level for what they asked answers `403 vault_access_too_low`.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| PUT | `/api/v1/vaults/{vault_id}/access/{person_id}` | Share the Vault with a person, or change what they can do with it. Body: `{"level": "read"\|"read_write"}`. `204`. For its owner and the admins. An admin gives themselves access with their own `person_id`. |
+| DELETE | `/api/v1/vaults/{vault_id}/access/{person_id}` | End a person's access. `204`. For its owner and the admins, and for the person themselves, who leaves the Vault that way. |
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `403` | `vault_access_too_low` | The caller reads the Vault, and this needs **Read and write**, or its owner or an admin. |
+| `403` | `not_an_admin` | Only an admin can do this, such as connecting a folder. |
+| `403` | `vault_folder_needs_admin` | The owner of a Vault tried to point it at another folder on the server. |
+| `404` | `person_not_found` | Nobody on this server has that `id`. |
+| `404` | `vault_not_shared` | The person has no access that could end. |
+| `409` | `owns_the_vault` | The person owns the Vault, so they are not in the list to change or take out. |
+
 ## Vault collection management
 
 `/api/v1/vaults` and Vault-control routes. Every mutation here uses optimistic concurrency: read `registry_revision` from `GET /api/v1/vaults` first, and pass it back as `expected_registry_revision`. A stale value is rejected, so one change never overwrites another.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/vaults` | List every Vault definition plus `registry_revision`/`collection_revision`. In demo mode, only enabled Vaults, each `source` is omitted (never exposes host paths or remote URLs to a public visitor), and the `capabilities` block is rewritten for a visitor (see below). |
-| POST | `/api/v1/vaults` | Create a Vault. Body: `CreateVaultRequest` (below). `201` with the new definition. |
-| GET | `/api/v1/vaults/events` | Server-Sent Events stream of collection-revision changes (`vault-collection-revision` events carrying `collection_revision`, affected `vault_ids`, and a change `category`). Carries no Note content. |
+| GET | `/api/v1/vaults` | List every Vault the caller reads, plus `registry_revision`/`collection_revision`. An admin also gets the Vaults they manage and cannot read, under `unreadable_vaults`, which only an admin's answer has. In demo mode, only enabled Vaults, each `source` is omitted (never exposes host paths or remote URLs to a public visitor), and the `capabilities` block is rewritten for a visitor (see below). |
+| POST | `/api/v1/vaults` | Create a Vault, for admins. The caller owns it. Body: `CreateVaultRequest` (below). `201` with the new definition. |
+| GET | `/api/v1/vaults/events` | Server-Sent Events stream of collection-revision changes (`vault-collection-revision` events carrying `collection_revision`, affected `vault_ids`, and a change `category`). It names only Vaults the caller reaches. Carries no Note content. |
 | PATCH | `/api/v1/vaults/{vault_id}` | Replace a Vault's whole definition. Resend every field you want to keep. Body: `EditVaultRequest`. |
 | DELETE | `/api/v1/vaults/{vault_id}` | Disconnect a Vault from the registry. Deletes no files, checkout, Git history, or credentials outside the registry record itself. |
 | POST | `/api/v1/vaults/{vault_id}/enable` | Enable a disabled Vault. Query: `expected_registry_revision`. |
@@ -321,7 +342,9 @@ Server-wide instance configuration. Not present in demo mode (routes don't exist
 
 **Link style fields on a listed Vault.** `GET /api/v1/vaults` also reports the form the Vault writes new links in, so a client adding links can match it: `link_style` is `wikilink` (`[[Note]]`, `![[file.png]]`) or `markdown` (`[Note](Note.md)`, `![](file.png)`), and `link_path_form` is `relative`, `absolute` or `shortest`, the path form a Markdown link takes. `link_path_form` is present whenever `link_style` is, whichever style that is. Both are read from the Vault on every request, from Obsidian's `.obsidian/app.json` when it exists and otherwise from the links the Vault already has; [[Supported Markdown reference#Which link style Hatchdoor writes]] gives the rule. Both are absent for a Vault Hatchdoor cannot read, which is still listed, in demo mode, and in the `vault` a create or edit returns. Hatchdoor never rewrites a client's links into this style. Without an Obsidian settings file, working out the style means checking every note in the Vault and reading the ones that changed since the last listing, so this listing costs more on a large Vault that has none, most of all the first time after a restart.
 
-**The `capabilities` block on a listed Vault.** Nine booleans: `browse`, `search`, `mutate`, `pull`, `push`, `retry`, `commit`, `sync`, `publish_recovery`. On a normal instance they are derived from the Vault itself, whether its directory is readable and writable, whether its source has a remote to pull or push, whether a failure is worth retrying, and `search` only while the Vault is `active`. They describe the Vault, not your request. `commit` (this Vault keeps Git history of its own: `local_history` or `two_way`) and `sync` (this Vault has a remote: `pull_only` or `two_way`) come from the Vault's definition rather than its current status, unlike `pull` and `push`, so they keep their answer while the Vault is failing. Between them they say whether `POST .../sync` will do anything and which of the two things it will do. `publish_recovery` is true for a Two-way Vault whose `git_error` is `managed_git_conflict`, and is the one state `POST .../recovery-branch` accepts. To find out whether this caller may write, read `GET /api/v1/vaults/{vault_id}/write-capabilities`, which answers for the caller and is what the Web UI gates its write controls on.
+**The `access` field on a listed Vault.** Present for a signed-in caller, absent in demo mode. `level` is what the caller can do with the notes, `owner`, `read_write` or `read`, and is absent for an admin who cannot read the Vault. `manages` says whether they may share, rename, change, pause and disconnect it. `owner` is `{"person_id", "sign_in_name", "you"}`, absent while the Vault has no owner, and `shared_with` lists everyone else with access as the same fields, their `level`, and `joined`, `false` for someone who never signed in. A caller who does not manage the Vault gets no `source`, no `commit_identity`, no `archive_folder`, no `recovery_branch`, an empty `exclude_patterns`, `credential_configured` as `false` and no error details.
+
+**The `capabilities` block on a listed Vault.** Nine booleans: `browse`, `search`, `mutate`, `pull`, `push`, `retry`, `commit`, `sync`, `publish_recovery`. On a normal instance they are derived from the Vault itself, whether its directory is readable and writable, whether its source has a remote to pull or push, whether a failure is worth retrying, and `search` only while the Vault is `active`. For a signed-in caller, what their access does not allow is `false` as well. `commit` (this Vault keeps Git history of its own: `local_history` or `two_way`) and `sync` (this Vault has a remote: `pull_only` or `two_way`) come from the Vault's definition rather than its current status, unlike `pull` and `push`, so they keep their answer while the Vault is failing. Between them they say whether `POST .../sync` will do anything and which of the two things it will do. `publish_recovery` is true for a Two-way Vault whose `git_error` is `managed_git_conflict`, and is the one state `POST .../recovery-branch` accepts. To find out whether this caller may write, read `GET /api/v1/vaults/{vault_id}/write-capabilities`, which answers for the caller and is what the Web UI gates its write controls on.
 
 **The `recovery_branch` field on a listed Vault.** Present once a recovery branch has been requested for the Vault's current conflict, and cleared by the first sync that goes through. `branch` is `hatchdoor-recovery/<configured branch>/<vault_id>`; `published_commit`, `conflicting_commit` (the remote side of the conflict) and `published_at` describe the last publish; `error` says why the latest request published nothing, with the earlier publication's fields left in place. Its codes are `managed_git_recovery_diverged` (someone added commits to the branch, so Hatchdoor left it alone), `managed_git_recovery_push_rejected` (the remote refused the branch, with its reason), `managed_git_file_too_large` (the branch would carry a file of 2 GiB or more that Hatchdoor cannot read), `managed_git_authentication_failed`, `managed_git_remote_unreachable`, and `capability_unavailable` (the conflict had already cleared). Hatchdoor only ever fast-forwards this branch, never touches the configured branch while publishing, and never deletes a branch. The field is held in memory, so a restart clears it until the next publish. Absent in demo mode.
 

@@ -20,6 +20,7 @@ import {
   participantFor,
   THREE_VAULTS,
 } from "./test/fixtures/vaults";
+import { readSession } from "./features/signing-in";
 import { resetVaultCollection } from "./vaults/vaultCollectionStore";
 
 const [ALPHA, BETA] = THREE_VAULTS;
@@ -38,6 +39,12 @@ function mockServer() {
     const participants = THREE_VAULTS.map((vault) =>
       participantFor(vault, "fresh"),
     );
+    if (path === "/api/v1/session") {
+      return json({
+        state: "signed_in",
+        person: { id: "id-nora", sign_in_name: "nora", admin: true },
+      });
+    }
     if (path === "/api/v1/whats-new") {
       return json({ fresh_install: freshInstall });
     }
@@ -210,6 +217,8 @@ describe("Home's Changed on disk list grows (#850)", () => {
   it("opens the list even while the setup checklist holds Home's place", async () => {
     freshInstall = true;
     mockServer();
+    // The checklist is an admin's, which the app around this one asks.
+    await readSession();
     const router = renderAt("/");
     await screen.findByText("and 25 more");
     await waitFor(() => expect(homeList()).toBeNull());

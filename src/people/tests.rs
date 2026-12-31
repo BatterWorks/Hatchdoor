@@ -1064,7 +1064,14 @@ async fn the_record_and_the_log_have_the_setup_and_every_sign_in_and_no_secret()
 #[tokio::test]
 async fn damaged_people_files_let_nobody_in_and_are_left_alone() {
     type Damage = fn(&Path);
-    let cases: [(&str, Damage); 5] = [
+    const FILES: [&str; 3] = ["people.json", "sign-ins.json", "vault-access.json"];
+    let cases: [(&str, Damage); 7] = [
+        ("half a file of owners", |state| {
+            std::fs::write(state.join("vault-access.json"), b"{\"schema_version\": 1,").unwrap();
+        }),
+        ("no owners", |state| {
+            std::fs::remove_file(state.join("vault-access.json")).unwrap();
+        }),
         ("half a file", |state| {
             std::fs::write(state.join("people.json"), b"{\"schema_version\": 1, \"peo").unwrap();
         }),
@@ -1089,8 +1096,7 @@ async fn damaged_people_files_let_nobody_in_and_are_left_alone() {
         instance.stop().await;
         let state = data.path().join("state");
         damage(&state);
-        let people_files =
-            || ["people.json", "sign-ins.json"].map(|name| std::fs::read(state.join(name)).ok());
+        let people_files = || FILES.map(|name| std::fs::read(state.join(name)).ok());
         let before = people_files();
 
         let logs = CapturedLogs::default();
@@ -1444,3 +1450,4 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
 mod getting_back_in;
 mod managing;
 mod own_page;
+mod vault_access;

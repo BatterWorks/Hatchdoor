@@ -30,7 +30,9 @@ import {
   loadNoteDraft,
   noteDraftKey,
   onDraftHeld,
+  saveNoteDraft,
 } from "../lib/writeDrafts";
+import type { VaultSummary } from "../types";
 import { NotePage } from "./NotePage";
 
 const json = (body: unknown, status = 200) =>
@@ -47,6 +49,11 @@ function serve() {
   const server = {
     slug: "plan" as string | null,
     away: false,
+    /** The Vault is disconnected, or shared with the reader no longer. */
+    vaultGone: false,
+    /** The reader may read the Vault and no longer change it. */
+    readOnly: false,
+    refused: 0,
     lookupFails: false,
     /** Hears where the page asks the note went, and gets no answer. */
     unansweredLookup: undefined as (() => void) | undefined,
@@ -74,6 +81,22 @@ function serve() {
         status: 401,
         headers: { "X-Hatchdoor-Auth": "required" },
       });
+    }
+    if (server.vaultGone) {
+      if (init?.method === "PUT") {
+        await server.beforeWrite;
+      }
+      return json(
+        { code: "vault_not_found", message: "No such Vault", retryable: false },
+        404,
+      );
+    }
+    if (server.readOnly && init?.method === "PUT") {
+      server.refused += 1;
+      return json(
+        { code: "vault_access_too_low", message: "No", retryable: false },
+        403,
+      );
     }
     if (url.includes("/resolve-batch")) {
       const { note_link_targets = [] } = JSON.parse(String(init?.body));
@@ -168,20 +191,33 @@ function serve() {
   return server;
 }
 
+const VAULT = {
+  vault_id: "v",
+  name: "House",
+  enabled: true,
+  capabilities: { mutate: true },
+} as unknown as VaultSummary;
+
 function open() {
   let setRevision: (revision: number) => void = () => {};
+  let setWriteEnabled: (enabled: boolean) => void = () => {};
+  let setVaults: (vaults: VaultSummary[]) => void = () => {};
   function Page() {
     const [revision, set] = useState(1);
     setRevision = set;
+    const [writeEnabled, setWrite] = useState(true);
+    setWriteEnabled = setWrite;
+    const [vaults, setList] = useState<VaultSummary[]>([]);
+    setVaults = setList;
     return (
       <NotePage
         onActiveNoteChange={vi.fn()}
         onTagSelect={vi.fn()}
         propertiesCollapsedStorageKey={NOTE_PROPERTIES_COLLAPSED_KEY}
         vaultRevision={revision}
-        writeEnabled={true}
+        writeEnabled={writeEnabled}
         editRequestId={0}
-        vaults={[]}
+        vaults={vaults}
       />
     );
   }
@@ -200,6 +236,8 @@ function open() {
   return {
     router,
     bump: (revision: number) => act(() => setRevision(revision)),
+    allowWriting: (enabled: boolean) => act(() => setWriteEnabled(enabled)),
+    list: (vaults: VaultSummary[]) => act(() => setVaults(vaults)),
   };
 }
 
@@ -250,6 +288,368 @@ describe("typing in a note once the sign-in has ended (#1035)", () => {
     await waitFor(() => expect(server.content).toBe("Typed after.\n"));
     await waitFor(() => expect(heldEdit()).toBeNull());
     expect(loadNoteDraft("v", PATH)).toBeNull();
+  });
+});
+
+describe("a note whose Vault goes while it is open (#1039)", () => {
+  const VAULT_GONE =
+    "Its Vault is no longer shared with you, or it was disconnected.";
+  const NOT_SAVING =
+    /Edits aren't saving\. This Vault is no longer shared with you, or it was disconnected\./;
+
+  it("takes the note off the screen", async () => {
+    const server = serve();
+    const { bump } = open();
+    expect(await editor()).toHaveTextContent("As it was.");
+    server.vaultGone = true;
+    bump(2);
+    expect(await screen.findByText(VAULT_GONE)).toBeVisible();
+    expect(screen.queryByText("As it was.")).toBeNull();
+    expect(screen.queryByText(/under its new name/)).toBeNull();
+  });
+
+  it("leaves text on the screen that no save has taken", async () => {
+    const server = serve();
+    const { bump } = open();
+    await editor();
+    server.vaultGone = true;
+    await type("Typed after.\n");
+    bump(2);
+    await settle();
+    expect(await editor()).toHaveTextContent("Typed after.");
+    await waitFor(() =>
+      expect(loadNoteDraft("v", PATH)?.content).toBe("Typed after.\n"),
+    );
+    expect(await screen.findByText(NOT_SAVING)).toHaveTextContent(
+      "Once you leave this page, find it in Settings, under Unsaved drafts.",
+    );
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("lists that text in Settings on leaving for Home", async () => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.vaultGone = true;
+    await type("Typed after.\n");
+    await screen.findByText(NOT_SAVING);
+    await act(() => router.navigate("/"));
+    await waitFor(() =>
+      expect(listHeldDrafts()).toMatchObject([{ content: "Typed after.\n" }]),
+    );
+  });
+
+  it("lists it too when the refusal comes after leaving", async () => {
+    const server = serve();
+    const { router } = open();
+    await editor();
+    server.vaultGone = true;
+    let answer = () => {};
+    server.beforeWrite = new Promise((resolve) => (answer = resolve));
+    await type("Typed after.\n");
+    await act(() => router.navigate("/"));
+    act(() => answer());
+    await waitFor(() =>
+      expect(listHeldDrafts()).toMatchObject([{ content: "Typed after.\n" }]),
+    );
+  });
+
+  it("saves it once the Vault is back", async () => {
+    const server = serve();
+    const { bump, allowWriting } = open();
+    await editor();
+    server.vaultGone = true;
+    await type("Typed after.\n");
+    await screen.findByText(NOT_SAVING);
+    allowWriting(false);
+    server.vaultGone = false;
+    // The note is asked for before the app hears that it may write again.
+    bump(2);
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    await waitFor(() => expect(screen.queryByText(NOT_SAVING)).toBeNull());
+  });
+
+  /** Types and leaves the caret in the note, as somebody still typing. */
+  async function typeOn(text: string) {
+    const view = EditorView.findFromDOM(await editor())!;
+    act(() => view.contentDOM.focus());
+    act(() =>
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: text },
+      }),
+    );
+  }
+
+  it("keeps what is being typed when writing ends first", async () => {
+    const server = serve();
+    const { router, allowWriting } = open();
+    await editor();
+    await typeOn("Still typing.\n");
+    server.vaultGone = true;
+    allowWriting(false);
+    expect(await editor()).toHaveTextContent("Still typing.");
+    await screen.findByText(NOT_SAVING, undefined, { timeout: 4000 });
+    await act(() => router.navigate("/"));
+    await waitFor(() =>
+      expect(listHeldDrafts()).toMatchObject([{ content: "Still typing.\n" }]),
+    );
+  });
+
+  it("keeps it too when the reader may only read from now on", async () => {
+    const server = serve();
+    const { router, allowWriting } = open();
+    await editor();
+    await typeOn("Still typing.\n");
+    server.readOnly = true;
+    allowWriting(false);
+    expect(
+      await screen.findByText(
+        /Edits aren't saving\. You can only read this Vault now\./,
+        undefined,
+        { timeout: 4000 },
+      ),
+    ).toHaveTextContent("find it in Settings, under Unsaved drafts.");
+    expect(screen.queryByText(/could not reach the vault/)).toBeNull();
+    expect(await editor()).toHaveTextContent("Still typing.");
+    await act(() => router.navigate("/"));
+    await waitFor(() =>
+      expect(listHeldDrafts()).toMatchObject([{ content: "Still typing.\n" }]),
+    );
+    expect(server.content).toBe("As it was.\n");
+  });
+
+  it("stops offering the editor once there is nothing left to save", async () => {
+    serve();
+    const { allowWriting } = open();
+    await editor();
+    allowWriting(false);
+    await waitFor(() =>
+      expect(screen.queryByRole("textbox", { name: "Note body" })).toBeNull(),
+    );
+    expect(screen.getByText("As it was.")).toBeVisible();
+  });
+
+  it("takes the note off the screen with the caret in it, too", async () => {
+    const server = serve();
+    const { bump, list } = open();
+    list([VAULT]);
+    const body = await editor();
+    act(() => body.focus());
+    server.vaultGone = true;
+    bump(2);
+    list([]);
+    expect(await screen.findByText(VAULT_GONE)).toBeVisible();
+    expect(screen.queryByText("As it was.")).toBeNull();
+  });
+
+  it("keeps what is typed in the open field of a property", async () => {
+    const server = serve();
+    server.content = "---\nstatus: draft\n---\nAs it was.\n";
+    const { bump } = open();
+    await editor();
+    fireEvent.click(screen.getByRole("button", { name: /Properties/ }));
+    fireEvent.click(await screen.findByText("draft"));
+    fireEvent.change(await screen.findByDisplayValue("draft"), {
+      target: { value: "half a thought" },
+    });
+    server.vaultGone = true;
+    bump(2);
+    await screen.findByText(NOT_SAVING, undefined, { timeout: 4000 });
+    await waitFor(() =>
+      expect(loadNoteDraft("v", PATH)?.content).toContain("half a thought"),
+    );
+  });
+
+  it("lists an older edit in Settings that waited for the note", async () => {
+    const server = serve();
+    saveNoteDraft("v", PATH, {
+      vaultId: "v",
+      relativePath: PATH,
+      content: "An older edit.\n",
+      baseContentHash: "before",
+      savedAt: Date.now(),
+    });
+    const { bump } = open();
+    await screen.findByText(/An unsaved edit to this note is being held/);
+    server.vaultGone = true;
+    bump(2);
+    await screen.findByText(VAULT_GONE);
+    expect(listHeldDrafts()).toMatchObject([{ content: "An older edit.\n" }]);
+  });
+
+  const READ_ONLY = {
+    ...VAULT,
+    capabilities: { mutate: false },
+    access: { level: "read" },
+  } as unknown as VaultSummary;
+
+  async function typeInSource(text: string) {
+    await editor();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    const source = await screen.findByLabelText("Markdown content");
+    fireEvent.change(source, { target: { value: text } });
+    return source;
+  }
+
+  it("keeps what is typed in Source when the reader may only read", async () => {
+    const server = serve();
+    const { router, allowWriting, list, bump } = open();
+    list([VAULT]);
+    const source = await typeInSource("Typed in Source.\n");
+    server.readOnly = true;
+    allowWriting(false);
+    list([READ_ONLY]);
+    bump(2);
+    await settle();
+    expect(source).toHaveValue("Typed in Source.\n");
+    expect(heldEdit()).not.toBeNull();
+    expect(
+      screen.getByText(/^You can only read this Vault now\./),
+    ).toHaveTextContent("find it in Settings, under Unsaved drafts.");
+    await act(() => router.navigate("/"));
+    await waitFor(() =>
+      expect(listHeldDrafts()).toMatchObject([
+        { content: "Typed in Source.\n" },
+      ]),
+    );
+  });
+
+  it("sends refused text again only once the reader may write", async () => {
+    const server = serve();
+    const { allowWriting, list, bump } = open();
+    list([VAULT]);
+    await editor();
+    server.readOnly = true;
+    await type("Typed after.\n");
+    await screen.findByText(/You can only read this Vault now\./);
+    allowWriting(false);
+    list([READ_ONLY]);
+    const sent = server.refused;
+    bump(2);
+    bump(3);
+    await settle();
+    expect(server.refused).toBe(sent);
+    expect(
+      screen.getByText(/You can only read this Vault now\./),
+    ).toBeVisible();
+    server.readOnly = false;
+    allowWriting(true);
+    list([VAULT]);
+    await waitFor(() => expect(server.content).toBe("Typed after.\n"));
+    await waitFor(() =>
+      expect(screen.queryByText(/You can only read/)).toBeNull(),
+    );
+  });
+
+  it("lists an older edit in Settings that the reader may not save", async () => {
+    serve();
+    saveNoteDraft("v", PATH, {
+      vaultId: "v",
+      relativePath: PATH,
+      content: "An older edit.\n",
+      baseContentHash: "before",
+      savedAt: Date.now(),
+    });
+    const { allowWriting, list } = open();
+    list([VAULT]);
+    await screen.findByText(/An unsaved edit to this note is being held/);
+    allowWriting(false);
+    list([READ_ONLY]);
+    await waitFor(() =>
+      expect(listHeldDrafts()).toMatchObject([{ content: "An older edit.\n" }]),
+    );
+    expect(screen.queryByText(/is being held/)).toBeNull();
+  });
+
+  it("brings the note back with its Vault after the caret was in it", async () => {
+    const server = serve();
+    const { bump, list } = open();
+    list([VAULT]);
+    const body = await editor();
+    act(() => body.focus());
+    server.vaultGone = true;
+    bump(2);
+    list([]);
+    await screen.findByText(VAULT_GONE);
+    server.vaultGone = false;
+    list([VAULT]);
+    bump(3);
+    expect(await screen.findByText("As it was.")).toBeVisible();
+  });
+
+  /** Text that saved itself while the caret stayed in the note. */
+  async function saveWhileTyping(server: ReturnType<typeof serve>) {
+    await editor();
+    await typeOn("Saved by itself.\n");
+    await waitFor(() => expect(server.content).toBe("Saved by itself.\n"), {
+      timeout: 4000,
+    });
+    await settle();
+  }
+
+  it("takes text that saved itself for saved when only reading is left", async () => {
+    const server = serve();
+    const { router, allowWriting, list } = open();
+    list([VAULT]);
+    await saveWhileTyping(server);
+    server.readOnly = true;
+    allowWriting(false);
+    list([READ_ONLY]);
+    const body = await editor();
+    act(() => body.blur());
+    await settle();
+    expect(server.refused).toBe(0);
+    expect(screen.getByText("Saved by itself.")).toBeVisible();
+    expect(screen.queryByText(/You can only read/)).toBeNull();
+    await act(() => router.navigate("/"));
+    await settle();
+    expect(listHeldDrafts()).toEqual([]);
+  });
+
+  it("brings a note back that lost its Vault right after saving itself", async () => {
+    const server = serve();
+    const { bump, list } = open();
+    list([VAULT]);
+    await saveWhileTyping(server);
+    // A browser says that an element lost focus as it removes it; jsdom does not.
+    const remove = Element.prototype.removeChild;
+    vi.spyOn(Element.prototype, "removeChild").mockImplementation(function <
+      T extends Node,
+    >(this: Element, child: T): T {
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && child.contains(focused)) {
+        focused.blur();
+      }
+      return remove.call(this, child) as T;
+    });
+    server.vaultGone = true;
+    bump(2);
+    list([]);
+    await screen.findByText(VAULT_GONE);
+    server.vaultGone = false;
+    list([VAULT]);
+    bump(3);
+    expect(await screen.findByText("Saved by itself.")).toBeVisible();
+  });
+
+  it("says so in Source, and of a Save there", async () => {
+    const server = serve();
+    open();
+    await editor();
+    fireEvent.click(screen.getByRole("button", { name: "Source" }));
+    const source = await screen.findByLabelText("Markdown content");
+    fireEvent.change(source, { target: { value: "Typed in Source.\n" } });
+    server.vaultGone = true;
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(
+      await screen.findByText(
+        /^This Vault is no longer shared with you, or it was disconnected\./,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getByText("Nothing was saved. Your text is still here."),
+    ).toBeVisible();
+    expect(source).toHaveValue("Typed in Source.\n");
   });
 });
 

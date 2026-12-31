@@ -29,12 +29,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use std::str::FromStr;
-use std::sync::Arc;
 
 use crate::app_state::AppState;
 use crate::git::WriteOrigin;
 use crate::mcp::results::UploadKind;
-use crate::runtime_config::ConfigSnapshot;
 use crate::transfer_link::UploadRequest;
 use crate::vault::{AttachmentOutcome, SectionMode};
 use crate::vault_error::VaultOperationError;
@@ -45,21 +43,21 @@ use crate::vault_runtime::VaultControlBlock;
 
 use super::super::config::McpConfig;
 use super::super::protocol::{JsonRpcFailure, tool_success};
-use super::{non_empty_argument, write_tool_annotations};
+use super::{agent_access, non_empty_argument, write_tool_annotations};
 
 /// A target resolved from the explicit MCP `vault_id`.  It is intentionally
 /// not recoverable from `AppState`'s legacy single-Vault fields.
 pub(super) struct McpVault {
     pub(super) vault_id: VaultId,
     control: VaultControlBlock,
-    /// The live settings snapshot bound when this target was resolved, so the
-    /// mutation core reads the same instance-wide defaults (the archive
-    /// folder) the rest of this call does.
-    settings: Arc<ConfigSnapshot>,
     /// The origin of every write this call makes: MCP, with the name the
     /// calling client sent (ADR-49). One per call, so every item of a
     /// `batch` shares it.
     origin: WriteOrigin,
+    /// The mutation core's view of this Vault, on the live settings snapshot
+    /// bound when it was resolved, so every write reads the same
+    /// instance-wide defaults (the archive folder) the rest of this call does.
+    target: VaultMutation,
 }
 
 impl McpVault {
@@ -71,13 +69,7 @@ impl McpVault {
     /// for the length of a whole batch), which is why the operations below
     /// never re-take it.
     fn mutation(&self, commit_summary: Option<String>) -> VaultMutation {
-        VaultMutation::gated(
-            self.vault_id,
-            self.control.clone(),
-            Arc::clone(&self.settings),
-            self.origin.clone(),
-        )
-        .with_commit_summary(commit_summary)
+        self.target.clone().with_commit_summary(commit_summary)
     }
 
     /// Whether the control block this target was resolved from is still the
@@ -97,24 +89,6 @@ impl McpVault {
             .write_exclusion()
             .is_same(&other.control.write_exclusion())
     }
-}
-
-/// Resolve the explicit `vault_id` without asserting anything about the
-/// Vault's write posture, so [`scoped_vault`] can apply the capability check
-/// separately and report it as its own outcome.
-fn readable_vault_by_id(
-    state: &AppState,
-    vault_id: VaultId,
-    config: &McpConfig,
-) -> Result<McpVault, JsonRpcFailure> {
-    let core = VaultReadCore::new(&state.startup_sqlite, &state.vaults);
-    let control = core.control_block(vault_id).map_err(vault_error)?;
-    Ok(McpVault {
-        vault_id,
-        control,
-        settings: state.runtime_snapshot(),
-        origin: WriteOrigin::mcp(config.client_name.as_deref()),
-    })
 }
 
 /// The `vault_id` a write item addresses, parsed but not resolved. `batch`
@@ -142,10 +116,26 @@ pub(super) fn scoped_vault_by_id(
     vault_id: VaultId,
     config: &McpConfig,
 ) -> Result<McpVault, JsonRpcFailure> {
-    let vault = readable_vault_by_id(state, vault_id, config)?;
-    crate::vault_mutation::ensure_mutable(vault.vault_id, &vault.control)
-        .map_err(mutation_error)?;
-    Ok(vault)
+    let access = agent_access(state);
+    let control = VaultReadCore::new(&state.startup_sqlite, &state.vaults, access.clone())
+        .control_block(vault_id)
+        .map_err(vault_error)?;
+    let origin = WriteOrigin::mcp(config.client_name.as_deref());
+    let target = VaultMutation::gated(
+        vault_id,
+        control.clone(),
+        state.runtime_snapshot(),
+        origin.clone(),
+        &access,
+    )
+    .map_err(mutation_error)?;
+    crate::vault_mutation::ensure_mutable(vault_id, &control).map_err(mutation_error)?;
+    Ok(McpVault {
+        vault_id,
+        control,
+        origin,
+        target,
+    })
 }
 
 /// A batch write item that can no longer run under the exclusion its call

@@ -8,6 +8,8 @@ import {
   useOwnPage,
   type Refusal,
 } from "../signing-in";
+import { SharedWith } from "../vault-access";
+import { useVaultCollection } from "../../vaults";
 import { NameDialog } from "./NameDialog";
 import {
   cancelResetLink,
@@ -407,13 +409,13 @@ function ChangeAdmin({
           title: "Stop being an admin?",
           action: "Stop being an admin",
           done: "You are no longer an admin.",
-          what: "You can no longer add, rename or remove people, or choose who is an admin.",
+          what: "You keep your own Vaults and everything shared with you. You no longer see this server's settings or the Vaults of others.",
         }
       : {
           title: `Take the admin role from ${name}?`,
           action: "Take the role away",
           done: `${name} is no longer an admin.`,
-          what: `${name} can no longer add, rename or remove people, or choose who is an admin.`,
+          what: `${name} keeps their own Vaults and everything shared with them. They no longer see this server's settings.`,
         };
   return (
     <ProvedDialog
@@ -449,6 +451,10 @@ function Remove({
 }) {
   const { page } = useOwnPage();
   const { sign_in_name: name, you, invite, admin } = person;
+  const { allVaults, unreadableVaults } = useVaultCollection();
+  const owned = [...allVaults, ...unreadableVaults].filter(
+    (vault) => vault.access?.owner?.person_id === person.id,
+  );
   return (
     <ProvedDialog
       className="person-dialog"
@@ -473,6 +479,26 @@ function Remove({
             : "They are signed out everywhere."}{" "}
         No note is deleted.
       </p>
+      {owned.length > 0 ? (
+        <>
+          <p>
+            {owned.length === 1
+              ? "This Vault loses its owner, and the admins look after it from then on:"
+              : "These Vaults lose their owner, and the admins look after them from then on:"}
+          </p>
+          <ul className="person-vaults">
+            {owned.map((vault) => (
+              <li key={vault.vault_id}>
+                <b>{vault.name}</b>:{" "}
+                <SharedWith
+                  grants={vault.access?.shared_with ?? []}
+                  midSentence
+                />
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
       {invite ? null : (
         <p>The name {name} can't be given to anyone else later.</p>
       )}

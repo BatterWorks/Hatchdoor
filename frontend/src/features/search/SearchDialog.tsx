@@ -289,7 +289,8 @@ export function SearchDialog({
   startupStatus: StartupStatus | null;
   /** Why the last "Retry setup" did not start (#642), shown under it. */
   modelSetupError?: string | null;
-  onRetryModelSetup: () => void;
+  /** `null` for someone who is no admin, whom the server refuses it. */
+  onRetryModelSetup: (() => void) | null;
   /** A public demo (#339): model-setup trouble is described in a visitor's
    * words, never the server's operator diagnostic, and offers no retry — the
    * server 404s `/api/model/retry` in demo mode, so the button could never
@@ -715,8 +716,8 @@ export function SearchDialog({
                   </p>
                 ) : undefined
               }
-              actionLabel="Retry setup"
-              onAction={onRetryModelSetup}
+              actionLabel={onRetryModelSetup ? "Retry setup" : undefined}
+              onAction={onRetryModelSetup ?? undefined}
             />
           )
         ) : null}

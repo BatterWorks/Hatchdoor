@@ -30,9 +30,10 @@ import {
   onDraftHeld,
   type HeldDraft,
 } from "../../lib/writeDrafts";
-import { refreshVaultCollection } from "../../vaults";
+import { refreshVaultCollection, useVaultCollection } from "../../vaults";
 import { PeopleAndGroups, usePeople } from "../people";
 import { YourSignIn } from "../signing-in";
+import { isOwn } from "../vault-access";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
@@ -375,6 +376,18 @@ export function SettingsPage({
         ?.openVaultCreation,
     ),
   );
+  /** What leaving a Vault says on the page of the next one. */
+  const left = (location.state as { left?: string } | null)?.left ?? null;
+  useEffect(() => {
+    if (left !== null) {
+      // Once: neither a reload nor Back says it again.
+      navigate(location.pathname + location.search, {
+        replace: true,
+        state: null,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [left]);
   useEffect(() => {
     if (autoOpenCreation) {
       navigate(location.pathname + location.search, {
@@ -416,6 +429,8 @@ export function SettingsPage({
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [replacing, setReplacing] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
+  /** The server keeps its settings to admins, and said so. */
+  const [isRefused, setIsRefused] = useState(false);
   const [runningSave, trackSave] = useRunningSave();
   const saving = runningSave !== null;
   // The open page is in the address (`?page=layout`, `?vault=<id>`), so Back
@@ -425,17 +440,40 @@ export function SettingsPage({
   // server answers `/settings` alone as a page it knows.
   const [searchParams, setSearchParams] = useSearchParams();
   const pageParam = searchParams.get("page");
-  const selectedVaultId = searchParams.get("vault");
   const active: SectionId =
     SECTIONS.find((item) => item.id === pageParam)?.id ?? "notes";
-  const showYou = !selectedVaultId && pageParam === "you";
+  const { allVaults } = useVaultCollection();
+  const { people } = usePeople();
+  // Somebody can become an admin, or stop being one, while this is open.
+  const isAdmin = people?.find((person) => person.you)?.admin ?? !isRefused;
+  const addressedVaultId = searchParams.get("vault");
+  // Someone who is no admin has no section, so theirs opens on their first
+  // Vault, and on their sign-in while they have none.
+  const firstVaultId =
+    isAdmin || pageParam
+      ? undefined
+      : (allVaults.find(isOwn) ?? allVaults[0])?.vault_id;
+  /** The Vault being left, for as long as the reader stays at the address
+   * they left it from. */
+  const [leaving, setLeaving] = useState<{
+    vaultId: string;
+    from: string;
+  } | null>(null);
+  const leavingVaultId =
+    leaving?.from === location.key ? leaving.vaultId : undefined;
+  const selectedVaultId =
+    addressedVaultId ?? leavingVaultId ?? firstVaultId ?? null;
   const showPeople = !selectedVaultId && pageParam === "people";
   const showDrafts =
     !selectedVaultId && pageParam === "drafts" && heldDrafts.length > 0;
+  const showYou =
+    !selectedVaultId &&
+    !showPeople &&
+    !showDrafts &&
+    (pageParam === "you" || !isAdmin);
   /** Whether the page is a section of settings. */
   const showSection =
     !selectedVaultId && !showYou && !showPeople && !showDrafts;
-  const { people } = usePeople();
   // Below 900px the index stacks above the page it opens, so choosing a row
   // changed nothing on screen (#844): bring the opened page into view.
   const indexRef = useRef<HTMLElement>(null);
@@ -459,7 +497,7 @@ export function SettingsPage({
   // it used to sit below the fold, under the whole index. Plain `/settings`
   // names no page and stays at the top, unless the settings did not load: the
   // reason stands where the page would (#845).
-  const openedByAddress = selectedVaultId ?? pageParam;
+  const openedByAddress = addressedVaultId ?? pageParam;
   useEffect(() => {
     if ((openedByAddress || loadFailure) && !loading) revealOpenedPage();
     // `revealOpenedPage` reads refs and the viewport only.
@@ -494,17 +532,24 @@ export function SettingsPage({
 
   const loadPage = () =>
     load()
-      .then(() => setLoadFailure(null))
-      .catch((error: unknown) =>
-        setLoadFailure(asReadFailure(error, "Settings could not be loaded.")),
-      )
+      .then(() => {
+        setLoadFailure(null);
+        setIsRefused(false);
+      })
+      .catch((error: unknown) => {
+        const failure = asReadFailure(error, "Settings could not be loaded.");
+        const refused = failure.code === "not_an_admin";
+        setIsRefused(refused);
+        setLoadFailure(refused ? null : failure);
+      })
       .finally(() => setLoading(false));
 
   useEffect(() => {
-    void loadPage();
-    // Once, on opening the page; Try again asks again.
+    if (isAdmin) void loadPage();
+    // Once, on opening the page, and again for a new admin; Try again asks
+    // again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isAdmin]);
 
   const loadFailureSentence = loadFailure?.serverAway
     ? "These settings could not be loaded because the server can't be reached."
@@ -939,6 +984,7 @@ export function SettingsPage({
             }}
             autoOpenCreation={autoOpenCreation}
             serverAwaySaid={loadFailure?.serverAway}
+            isAdmin={isAdmin}
           />
           <p className="settings-index-group">You</p>
           <nav aria-label="You">
@@ -965,7 +1011,7 @@ export function SettingsPage({
                 revealOpenedPage();
               }}
             >
-              <span className="settings-index-num">01</span>
+              {isAdmin ? <span className="settings-index-num">01</span> : null}
               <span className="settings-index-title">People and groups</span>
               {people ? (
                 <span className="settings-index-count">{people.length}</span>
@@ -987,7 +1033,7 @@ export function SettingsPage({
                 </span>
               </button>
             ) : null}
-            {SECTIONS.map((item) => {
+            {(isAdmin ? SECTIONS : []).map((item) => {
               const rows = inSection(item.id);
               const dirty = rows.some(
                 (row) => drafts[row.key] !== undefined && !row.locked,
@@ -1019,34 +1065,36 @@ export function SettingsPage({
               );
             })}
           </nav>
-          <div className="settings-index-foot">
-            {loadFailure ? (
-              // A section's page says it in full, where its rows would be. A
-              // Vault's page and the drafts have rows of their own.
-              !showSection ? (
+          {isAdmin ? (
+            <div className="settings-index-foot">
+              {loadFailure ? (
+                // A section's page says it in full, where its rows would be. A
+                // Vault's page and the drafts have rows of their own.
+                !showSection ? (
+                  <p>
+                    {loadFailureSentence}{" "}
+                    <button
+                      type="button"
+                      className="settings-link"
+                      onClick={tryAgain}
+                    >
+                      Try again
+                    </button>
+                  </p>
+                ) : null
+              ) : editableCount === 0 ? (
                 <p>
-                  {loadFailureSentence}{" "}
-                  <button
-                    type="button"
-                    className="settings-link"
-                    onClick={tryAgain}
-                  >
-                    Try again
-                  </button>
+                  Every setting is set in <code>.env</code>. Nothing on this
+                  page can be changed from here.
                 </p>
-              ) : null
-            ) : editableCount === 0 ? (
-              <p>
-                Every setting is set in <code>.env</code>. Nothing on this page
-                can be changed from here.
-              </p>
-            ) : (
-              <p>
-                {editableCount} editable here, {pinnedCount} set in{" "}
-                <code>.env</code>.
-              </p>
-            )}
-          </div>
+              ) : (
+                <p>
+                  {editableCount} editable here, {pinnedCount} set in{" "}
+                  <code>.env</code>.
+                </p>
+              )}
+            </div>
+          ) : null}
         </aside>
 
         {selectedVaultId ? (
@@ -1056,7 +1104,7 @@ export function SettingsPage({
             key={selectedVaultId}
             vaultId={selectedVaultId}
             serverIdentity={
-              loadFailure
+              loadFailure || !isAdmin
                 ? null
                 : {
                     name:
@@ -1075,10 +1123,27 @@ export function SettingsPage({
               runningSave,
               save: saveEverything,
             }}
+            arrivedWith={left}
             onDisconnect={() => setSearchParams({}, { replace: true })}
+            onLeave={() => {
+              // This page can be the one Settings opened on by itself. It
+              // has to outlive the Vault, to say how leaving went. Not by a
+              // change of address: the Vault can be off the list before the
+              // router has drawn one.
+              setLeaving({ vaultId: selectedVaultId, from: location.key });
+            }}
+            onLeft={(name) => {
+              const next = allVaults.find(
+                (vault) => vault.vault_id !== selectedVaultId,
+              );
+              setSearchParams(next ? { vault: next.vault_id } : {}, {
+                replace: true,
+                state: { left: `You left ${name}.` },
+              });
+            }}
           />
         ) : showYou ? (
-          <YourSignIn />
+          <YourSignIn arrivedWith={left} />
         ) : showPeople ? (
           <PeopleAndGroups />
         ) : showDrafts ? (

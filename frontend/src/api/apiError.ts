@@ -12,7 +12,13 @@ export const SERVER_AWAY = `${SERVER_UNREACHABLE} It may be restarting. Your not
  * a proxy's JSON does not carry. */
 const GATEWAY_STATUSES = new Set([502, 503, 504]);
 
-type ErrorBody = { code?: unknown; message?: unknown; retryable?: unknown };
+type ErrorBody = {
+  code?: unknown;
+  message?: unknown;
+  /** Where a refusal about a person has its words. */
+  error?: unknown;
+  retryable?: unknown;
+};
 
 /** The structured `VaultApiError` body of a failed response, or `null` when
  * the body is absent, not JSON, or carries no message. */
@@ -21,8 +27,9 @@ async function errorBody(
 ): Promise<(ErrorBody & { message: string }) | null> {
   try {
     const json = (await res.json()) as ErrorBody;
-    if (typeof json.message === "string" && json.message.trim().length > 0) {
-      return { ...json, message: json.message };
+    const message = json.message ?? json.error;
+    if (typeof message === "string" && message.trim().length > 0) {
+      return { ...json, message };
     }
   } catch {
     // Body was not JSON.

@@ -69,9 +69,12 @@ import {
   describeWriteOutcome,
   isConflictError,
   isNoteMovedError,
-  isNoteNotFoundError,
+  savingEndedBy,
+  type SavingEnded,
+  isVaultNotFoundError,
   isRefusedWrite,
   NOTE_NOT_FOUND_CODE,
+  VAULT_NOT_FOUND_CODE,
   saveNoteText,
   uploadAttachment,
   vaultNoteUrl,
@@ -366,7 +369,7 @@ export function NotePage({
   onTagSelect,
   propertiesCollapsedStorageKey,
   vaultRevision,
-  writeEnabled,
+  writeEnabled: mayWrite,
   readOnlyVault = false,
   onCreateNoteFromLink,
   editRequestId,
@@ -505,6 +508,13 @@ export function NotePage({
   // The URL's slug names no note any more (#974). Where the opened note went,
   // if anywhere, is `movedLookup`'s to say, as for a moved one.
   const [addressEmpty, setAddressEmpty] = useState(false);
+  /** Whether that is because the whole Vault went (#1039). Says nothing while
+   * `addressEmpty` is false. */
+  const [emptyWithVault, setEmptyWithVault] = useState(false);
+  /** A save was refused because the reader may only read the Vault now. */
+  const [accessLost, setAccessLost] = useState(false);
+  const accessLostRef = useRef(false);
+  accessLostRef.current = accessLost;
   const [editorError, setEditorError] = useState<string | null>(null);
   const [inlineDirty, setInlineDirty] = useState(false);
   // The live editor has focus: text may be sitting in it that no save has
@@ -897,6 +907,31 @@ export function NotePage({
   // long as the page lives: Chrome runs a window's own `beforeunload` and
   // `pagehide` listeners in the order they were added, capture or not.
   const openFieldRef = useRef<(() => void) | null>(null);
+
+  // Writing can end while somebody types. The editor and autosave stay until
+  // that text is saved or refused, since taking them away would drop it with
+  // nothing said (#1039). A demo ends at once: nothing there is anybody's.
+  const wroteInRef = useRef<string | null>(null);
+  if (mayWrite) {
+    wroteInRef.current = noteKey;
+  }
+  const writeEnabled =
+    mayWrite ||
+    (!demoMode &&
+      !autosaveDemoRefusal &&
+      wroteInRef.current === noteKey &&
+      (inlineDirty ||
+        isEditing ||
+        editorFocused ||
+        openFieldRef.current !== null));
+  const mayOnlyRead = !mayWrite && activeVault?.access?.level === "read";
+  const accessEnded =
+    !noteMoved &&
+    !addressEmpty &&
+    (accessLost || (mayOnlyRead && (inlineDirty || isEditing)));
+  /** Not this one note but its whole Vault takes no more saves. */
+  const vaultClosed =
+    accessEnded || (addressEmpty && !noteMoved && emptyWithVault);
   useEffect(() => {
     const handOver = () => openFieldRef.current?.();
     const onVisibility = () => {
@@ -955,8 +990,13 @@ export function NotePage({
   const [lookupAttempt, setLookupAttempt] = useState(0);
   /** The server said the slug names no note: ask who is at the opened path,
    * again if it was asked before. */
-  const flagAddressEmpty = useCallback(() => {
+  const flagSavingEnded = useCallback((why: SavingEnded) => {
+    if (why === "access") {
+      setAccessLost(true);
+      return;
+    }
     setAddressEmpty(true);
+    setEmptyWithVault(why === "vault");
     // Nothing on disk to compare with.
     setNoteChangedOnDisk(false);
     setConflictDisk(null);
@@ -1173,9 +1213,23 @@ export function NotePage({
         ) {
           return false;
         }
-        if (openPath !== null && isNoteNotFoundError(err)) {
+        const why = savingEndedBy(err);
+        if (openPath !== null && why) {
           takenReadRef.current = asked;
-          flagAddressEmpty();
+          flagSavingEnded(why);
+        }
+        if (why === "vault" && !editingRef.current) {
+          // Somebody who lost the Vault has nothing of it left to read. Text
+          // of their own stays, what an open field still holds included.
+          openFieldRef.current?.();
+          if (!autosaveRef.current?.hasUnsaved()) {
+            // An edit from an earlier visit has no note to wait for.
+            if (openPath !== null) holdDraft(vaultId, openPath);
+            setNote(null);
+            // Its editor goes with it, and need not say that it lost focus.
+            editorFocusedRef.current = false;
+            setEditorFocused(false);
+          }
         }
         setFailure({
           error: asReadFailure(err, "Unknown note loading error"),
@@ -1187,7 +1241,8 @@ export function NotePage({
     },
     [
       cancelDraftWrite,
-      flagAddressEmpty,
+      flagSavingEnded,
+      holdDraft,
       moveDraftTo,
       noteId,
       noteKey,
@@ -1275,8 +1330,8 @@ export function NotePage({
         ) {
           return;
         }
-        if (code === NOTE_NOT_FOUND_CODE) {
-          flagAddressEmpty();
+        if (code === NOTE_NOT_FOUND_CODE || code === VAULT_NOT_FOUND_CODE) {
+          flagSavingEnded(code === VAULT_NOT_FOUND_CODE ? "vault" : "note");
         } else {
           setNoteChangedOnDisk(true);
         }
@@ -1348,7 +1403,7 @@ export function NotePage({
     } catch {
       // Unreachable for now; the next revision asks again.
     }
-  }, [flagAddressEmpty, noteKey, notePath, tookSameText]);
+  }, [flagSavingEnded, noteKey, notePath, tookSameText]);
 
   // Ctrl+S or ⌘S while writing in place saves now. The page saves by itself
   // after a pause, but the habit is older than autosave, and unhandled the
@@ -1425,6 +1480,7 @@ export function NotePage({
     setNoteMoved(false);
     setAskLeaveSource(false);
     setAddressEmpty(false);
+    setAccessLost(false);
     setEditorError(null);
     setSaving(false);
     setInlineDirty(false);
@@ -1528,6 +1584,47 @@ export function NotePage({
     isEditing,
     inlineDirty,
   ]);
+
+  // Text refused because the reader could only read is sent again once they
+  // may write, and not at every change of the collection meanwhile.
+  useEffect(() => {
+    if (!mayWrite || !accessLostRef.current) {
+      return;
+    }
+    setAccessLost(false);
+    if (editingRef.current) {
+      setEditorError(null);
+    } else {
+      autosaveRef.current?.retry(latestContentRef.current);
+    }
+  }, [mayWrite, vaultRevision]);
+
+  // No visit offers an edit of a note its reader cannot change, so one that
+  // waits for the note goes where Settings lists it.
+  useEffect(() => {
+    // Until the next note is read, `note` is still the one left.
+    const loaded = noteLoadedForRef.current === noteKey;
+    if (!note || !loaded || writeEnabled || !mayOnlyRead) {
+      return;
+    }
+    const stored = loadNoteDraft(vaultId, note.relative_path);
+    if (stored && !isSameText(stored.content, note.content)) {
+      holdDraft(vaultId, note.relative_path);
+      setRecoveredDraftNotice(null);
+    }
+  }, [holdDraft, mayOnlyRead, note, noteKey, vaultId, writeEnabled]);
+
+  // A new revision leaves a page alone while the caret is in its note. A
+  // Vault that leaves the list is a reason to look all the same.
+  const vaultListed = activeVault !== undefined;
+  const wasListedRef = useRef(vaultListed);
+  useEffect(() => {
+    const left = wasListedRef.current && !vaultListed;
+    wasListedRef.current = vaultListed;
+    if (left && !editingRef.current && !addressEmptyRef.current) {
+      void loadNote(false, true);
+    }
+  }, [loadNote, vaultListed]);
 
   // The key moves when the window crosses 920px (a tablet rotating), and the
   // fold follows the key's own stored answer rather than carrying the other
@@ -1901,10 +1998,10 @@ export function NotePage({
     (sentFor: string, error: unknown) => {
       const left =
         !onScreenRef.current || sentFor !== currentNoteKeyRef.current;
-      const noNote = isNoteNotFoundError(error);
+      const why = savingEndedBy(error);
       if (
         left &&
-        (noNote || isNoteMovedError(error)) &&
+        (why || isNoteMovedError(error)) &&
         openPathAtRender !== undefined
       ) {
         void holdDraftIfGone(vaultId, openPathAtRender, slug);
@@ -1913,8 +2010,8 @@ export function NotePage({
       if (left) {
         return;
       }
-      if (noNote) {
-        flagAddressEmpty();
+      if (why) {
+        flagSavingEnded(why);
         return;
       }
       if (onDemoRefusal?.(error)) {
@@ -1924,7 +2021,7 @@ export function NotePage({
       }
     },
     [
-      flagAddressEmpty,
+      flagSavingEnded,
       holdDraftIfGone,
       onDemoRefusal,
       openPathAtRender,
@@ -2176,7 +2273,16 @@ export function NotePage({
   // conflict is not retried, since that one waits for the reader's choice.
   // Nor is one for a note that is gone, which can only be refused again; it is
   // sent when the note comes back (`flagIfChangedOnDisk`).
-  const emptyLookup = addressEmpty && !noteMoved ? movedLookup.kind : null;
+  const emptyLookup = vaultClosed
+    ? "gone"
+    : addressEmpty && !noteMoved
+      ? movedLookup.kind
+      : null;
+  const goneSentence = !vaultClosed
+    ? "This note is no longer in the Vault."
+    : accessEnded
+      ? "You can only read this Vault now."
+      : "This Vault is no longer shared with you, or it was disconnected.";
   const resendIsPointless = emptyLookup !== null && emptyLookup !== "unknown";
   const autosaveCanRetry =
     autosave.status === "error" &&
@@ -2238,7 +2344,11 @@ export function NotePage({
   // the answer means the note is just back, so saving may be tried again.
   const handoffTriedRef = useRef<NoteMovedHere | null>(null);
   useEffect(() => {
-    if ((!noteMoved && !addressEmpty) || openPathAtRender === undefined) {
+    if (
+      (!noteMoved && !addressEmpty) ||
+      vaultClosed ||
+      openPathAtRender === undefined
+    ) {
       setMovedLookup({ kind: "pending" });
       return;
     }
@@ -2279,6 +2389,7 @@ export function NotePage({
   }, [
     noteMoved,
     addressEmpty,
+    vaultClosed,
     openPathAtRender,
     movedHere,
     vaultId,
@@ -2302,14 +2413,14 @@ export function NotePage({
   if (openPathAtRender !== undefined) {
     strandedRef.current =
       (inlineDirty || isEditing) &&
-      (noteMoved || addressEmpty) &&
-      movedLookup.kind !== "taken"
+      (noteMoved || addressEmpty || accessEnded) &&
+      (vaultClosed || movedLookup.kind !== "taken")
         ? {
             vaultId,
             relativePath: openPathAtRender,
             slug,
             sourceText: inlineDirty ? null : draftContent,
-            asking: movedLookup.kind === "pending",
+            asking: movedLookup.kind === "pending" && !vaultClosed,
           }
         : null;
   }
@@ -2633,7 +2744,18 @@ export function NotePage({
   };
   const handleEditorCommit = (body: string) => {
     setDraftOutline(undefined);
-    handleInlineChange(composeContent(latestContentRef.current, body));
+    const whole = composeContent(latestContentRef.current, body);
+    // The editor hands its text over on losing focus, also when a pause has
+    // saved it by then. Sent again after access ended, it would be refused and
+    // kept as an edit nobody made (#1039).
+    if (
+      whole === latestContentRef.current &&
+      !autosaveRef.current?.hasUnsaved()
+    ) {
+      setNote((prev) => (prev ? { ...prev, content: whole } : prev));
+      return;
+    }
+    handleInlineChange(whole);
   };
   // The body is the editor's newest: `note` lags behind text that reached the
   // body while a property's field was open, such as a late upload's embed.
@@ -3083,6 +3205,17 @@ export function NotePage({
   if (loading || folderInDoubt) {
     return <NoteSkeleton />;
   }
+  if (error && !note && isVaultNotFoundError(error)) {
+    return (
+      <StateBlock
+        tone="error"
+        title="Note Unavailable"
+        description="Its Vault is no longer shared with you, or it was disconnected."
+        actionLabel="Go to notes"
+        onAction={() => navigate("/")}
+      />
+    );
+  }
   if (error && !note) {
     // A note that is gone gets the way out, not a Retry that cannot bring it
     // back (#844). A failure the server calls final gets the way out too, and
@@ -3258,11 +3391,14 @@ export function NotePage({
           : "Loaded the latest version. Your text is preserved — review it, then Save to apply your changes over the latest.",
       );
     } catch (reloadError) {
-      if (isNoteNotFoundError(reloadError)) {
+      const why = savingEndedBy(reloadError);
+      if (why) {
         if (reloadKey === currentNoteKeyRef.current) {
-          flagAddressEmpty();
+          flagSavingEnded(why);
           setEditorError(
-            "There is no note at this address any more, so there is no latest version to load. Your text is still here.",
+            why === "note"
+              ? "There is no note at this address any more, so there is no latest version to load. Your text is still here."
+              : "There is no latest version to load. Your text is still here.",
           );
         }
         return;
@@ -3357,6 +3493,7 @@ export function NotePage({
           dropOwnDraft(vaultId, note.relative_path, writer);
         }
       }
+      const saveEndedBy = savingEndedBy(saveError);
       if (onDemoRefusal?.(saveError)) {
         if (savedKey !== currentNoteKeyRef.current) {
           return false;
@@ -3366,7 +3503,7 @@ export function NotePage({
       } else if (savedKey !== currentNoteKeyRef.current) {
         // The draft for the note that failed is still in its store, which no
         // page looks in once that note is gone.
-        if (isNoteNotFoundError(saveError)) {
+        if (savingEndedBy(saveError)) {
           void holdDraftIfGone(vaultId, note.relative_path, slug);
         }
         return false;
@@ -3377,10 +3514,12 @@ export function NotePage({
         setEditorError(
           "This note's address now opens a different note, so nothing was saved.",
         );
-      } else if (isNoteNotFoundError(saveError)) {
-        flagAddressEmpty();
+      } else if (saveEndedBy) {
+        flagSavingEnded(saveEndedBy);
         setEditorError(
-          "There is no note at this address any more, so nothing was saved. Your text is still here.",
+          saveEndedBy === "note"
+            ? "There is no note at this address any more, so nothing was saved. Your text is still here."
+            : "Nothing was saved. Your text is still here.",
         );
       } else if (isConflictError(saveError)) {
         setConflict(true);
@@ -3663,7 +3802,7 @@ export function NotePage({
         (autosave.status === "conflict" || autosave.status === "error") ? (
           <div className="write-notice" role="status">
             <div className="write-notice-messages">
-              {`Edits aren't saving. This note is no longer in the Vault.${textKept ? KEPT_FOR_SETTINGS : ""}`}
+              {`Edits aren't saving. ${goneSentence}${textKept ? KEPT_FOR_SETTINGS : ""}`}
             </div>
           </div>
         ) : null}
@@ -3879,7 +4018,7 @@ export function NotePage({
             error={editorError}
             notice={
               emptyLookup === "gone"
-                ? `This note is no longer in the Vault.${textKept ? KEPT_FOR_SETTINGS : ""}`
+                ? `${goneSentence}${textKept ? KEPT_FOR_SETTINGS : ""}`
                 : emptyLookup === "unknown"
                   ? `Hatchdoor found no note at this address and could not find out where it went.${textKept ? KEPT_HERE : ""} Reload latest looks again.`
                   : noteChangedOnDisk

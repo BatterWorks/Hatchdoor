@@ -33,6 +33,27 @@ impl Browser {
     }
 
     pub(super) async fn ask(&mut self, method: &str, uri: &str, sent: Option<Value>) -> Response {
+        let sent = sent.map(|sent| ("application/json".to_string(), sent.to_string()));
+        self.send(method, uri, sent).await
+    }
+
+    /// Upload a small file, as the form of the web app does.
+    pub(super) async fn attach(&mut self, uri: &str, name: &str) -> Response {
+        let form = format!(
+            "--form\r\nContent-Disposition: form-data; name=\"target_relative_path\"\r\n\r\n\
+             {name}\r\n--form\r\nContent-Disposition: form-data; name=\"file\"; \
+             filename=\"{name}\"\r\n\r\nbytes\r\n--form--\r\n"
+        );
+        let kind = "multipart/form-data; boundary=form".to_string();
+        self.send("POST", uri, Some((kind, form))).await
+    }
+
+    /// Go on with the same cookies on the instance started after this one.
+    pub(super) fn moves_to(&mut self, instance: &TestInstance) {
+        self.app = Self::at(instance, "192.168.1.20", FIREFOX).app;
+    }
+
+    async fn send(&mut self, method: &str, uri: &str, sent: Option<(String, String)>) -> Response {
         let cookies: Vec<String> = self
             .cookies
             .iter()
@@ -48,9 +69,7 @@ impl Browser {
             request = request.header(*name, *value);
         }
         let request = match sent {
-            Some(sent) => request
-                .header("content-type", "application/json")
-                .body(Body::from(sent.to_string())),
+            Some((kind, sent)) => request.header("content-type", kind).body(Body::from(sent)),
             None => request.body(Body::empty()),
         };
         let response = send(&self.app, request.expect("request")).await;

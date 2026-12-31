@@ -35,6 +35,8 @@ function collection(demoMode: boolean) {
     error: null,
     recovery: null,
     allVaults: [],
+    unreadableVaults: [],
+    listedForAdmin: false,
     registryRevision: 0,
     revision: null,
     noteCounts: {},

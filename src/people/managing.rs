@@ -208,12 +208,14 @@ impl PeopleAccess {
     /// joined leaves nothing behind, and their name is free again.
     ///
     /// Removing an admin unmakes one, so it asks for `proof` as
-    /// [`Self::set_admin`] does.
+    /// [`Self::set_admin`] does. `vaults` are the ones the instance lists, for
+    /// the names of those they lose.
     pub async fn remove_person(
         &self,
         actor: &Actor,
         id: String,
         proof: Option<String>,
+        vaults: Vec<NamedVault>,
         caller: Caller,
     ) -> Result<(), Refused> {
         self.require_admin(actor)?;
@@ -225,8 +227,22 @@ impl PeopleAccess {
             if records.person(&id).ok_or(Refused::NoSuchPerson)?.admin {
                 records.proved(act.actor, act.now)?;
             }
+            let ended = records.take_out_of_every_vault(&id);
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
             let mut entry = act.entry(Action::PersonRemoved, person);
+            let ended = ended.into_iter().map(|(vault_id, level)| {
+                let known = vaults.iter().find(|vault| vault.id == vault_id).cloned();
+                let vault = known.unwrap_or(NamedVault {
+                    id: vault_id,
+                    name: None,
+                });
+                Entry {
+                    vault: Some((&vault).into()),
+                    earlier_level: Some(level),
+                    ..act.entry(Action::VaultSharingStopped, person)
+                }
+            });
+            let ended: Vec<Entry> = ended.collect();
             if person.has_joined() {
                 person.removed_at = Some(written_time(act.now));
                 person.ways_in.clear();
@@ -238,7 +254,7 @@ impl PeopleAccess {
                 records.people.retain(|person| person.id != id);
             }
             entry.signed_out = records.sign_out(&id, |_| true);
-            Ok(((), vec![entry]))
+            Ok(((), std::iter::once(entry).chain(ended).collect()))
         })
         .await
     }

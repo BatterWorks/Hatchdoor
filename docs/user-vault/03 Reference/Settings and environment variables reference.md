@@ -90,11 +90,11 @@ These live in `settings.json`. Leave them out of `.env` to manage them from **Se
 
 | Key | Default | Class | Purpose |
 | --- | --- | --- | --- |
-| `HATCHDOOR_SIDEBAR_CHANGED_ON_DISK` | `true` | instant | Shown in Settings as **Show Changed on disk**. Off removes the **Changed on disk** list from the sidebar, the phone's drawer and Home, for everyone. Hatchdoor keeps noticing changes, so turning it back on shows them all, folded or unfolded as each browser last left it. |
-| `HATCHDOOR_SIDEBAR_RECENTLY_VIEWED` | `true` | instant | Shown in Settings as **Show Recently viewed**. Off removes the **Recently viewed** list from the sidebar, the phone's drawer and Home, for everyone. Each browser keeps its own list underneath, so turning it back on shows it as it was. |
-| `HATCHDOOR_NOTE_WIDTH` | `default` | instant | Shown in Settings as **Note width**. How wide a note's text may run in the Reading view and the editor, for everyone: `default` keeps about 80 characters a line, `wide` about 100, and `full` uses the whole pane. Each is an upper limit, so on a screen narrower than it all three look the same. **Source** keeps its own wider column unless this is `full`. Wide tables and code blocks still scroll sideways. The manual in the Help panel always reads at the default width. A browser picks up a change the next time it draws a note, with no reload. |
+| `HATCHDOOR_SIDEBAR_CHANGED_ON_DISK` | `true` | instant | Shown in Settings as **Show Changed on disk**. Off removes the **Changed on disk** list from the sidebar, the phone's drawer and Home, for every admin. Hatchdoor keeps noticing changes, so turning it back on shows them all, folded or unfolded as each browser last left it. |
+| `HATCHDOOR_SIDEBAR_RECENTLY_VIEWED` | `true` | instant | Shown in Settings as **Show Recently viewed**. Off removes the **Recently viewed** list from the sidebar, the phone's drawer and Home, for every admin. Each browser keeps its own list underneath, so turning it back on shows it as it was. |
+| `HATCHDOOR_NOTE_WIDTH` | `default` | instant | Shown in Settings as **Note width**. How wide a note's text may run in the Reading view and the editor, for every admin: `default` keeps about 80 characters a line, `wide` about 100, and `full` uses the whole pane. Each is an upper limit, so on a screen narrower than it all three look the same. **Source** keeps its own wider column unless this is `full`. Wide tables and code blocks still scroll sideways. The manual in the Help panel always reads at the default width. A browser picks up a change the next time it draws a note, with no reload. |
 
-A public demo (`HATCHDOOR_DEMO_MODE=true`) has no Settings, so it always shows both lists and the default note width, whatever these settings say.
+A public demo (`HATCHDOOR_DEMO_MODE=true`) has no Settings, so it always shows both lists and the default note width, whatever these settings say. Only an admin's browser reads these settings for now, so someone who is not an admin sees the same.
 
 **Agent access (MCP)**
 

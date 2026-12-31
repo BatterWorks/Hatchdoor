@@ -882,6 +882,19 @@ describe("SearchDialog surfaces the shrunk startup gate's state (#150)", () => {
     expect(screen.queryByText("No matching notes.")).not.toBeInTheDocument();
   });
 
+  it("offers no retry to someone the server refuses it", () => {
+    renderDialog({
+      query: "plan",
+      onRetryModelSetup: null,
+      startupStatus: { state: "failed", message: "It did not load." },
+    });
+
+    expect(screen.getByText("It did not load.")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Retry setup" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("says the model is downloading rather than 'No matching notes' (#339)", () => {
     renderDialog({
       query: "plan",

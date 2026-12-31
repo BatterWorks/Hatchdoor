@@ -6,6 +6,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::cell::Cell;
 
+use axum::Extension;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
@@ -13,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine;
 
 use crate::api_types::ErrorResponse;
-use crate::people::{Actor, NewSignIn, PeopleAccess};
+use crate::people::{Actor, NewSignIn, PeopleAccess, VaultAccess};
 
 #[cfg(test)]
 thread_local! {
@@ -203,8 +204,44 @@ pub(crate) fn device_cookie(people: &PeopleAccess, sign_in: &NewSignIn) -> Optio
     )
 }
 
+/// Leave the [`Actor`] and the Vaults they reach among the request's
+/// extensions, where the handler finds them.
+fn admit(people: &PeopleAccess, actor: Actor, request: &mut Request) {
+    let caller = crate::handlers::people::caller_of(request.extensions(), request.headers());
+    let access = people.vaults_of(&actor, &caller);
+    request.extensions_mut().insert(actor);
+    request.extensions_mut().insert(access);
+}
+
+/// Middleware for a demo's routes, which ask nobody to sign in: its handlers
+/// get what a visitor reaches.
+pub(crate) async fn admit_a_visitor(
+    State(people): State<PeopleAccess>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let access = people.vaults_of_a_visitor();
+    request.extensions_mut().insert(access);
+    next.run(request).await
+}
+
+/// Middleware letting only an admin through, behind [`require_sign_in`]: for
+/// the instance settings and the folders of the server, which no Vault core
+/// holds (ADR-58 decision 3).
+pub(crate) async fn require_admin(
+    Extension(access): Extension<VaultAccess>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match access.runs_the_instance() {
+        Ok(()) => next.run(request).await,
+        Err(refused) => crate::handlers::people::refusal(refused),
+    }
+}
+
 /// Middleware letting only someone who is signed in through. The handler
-/// finds the [`Actor`] among the request's extensions.
+/// finds the [`Actor`] and their [`VaultAccess`] among the request's
+/// extensions.
 pub(crate) async fn require_sign_in(
     State(people): State<PeopleAccess>,
     mut request: Request,
@@ -212,7 +249,7 @@ pub(crate) async fn require_sign_in(
 ) -> Response {
     match expected_actor(&people, request.headers()) {
         Some(actor) => {
-            request.extensions_mut().insert(actor);
+            admit(&people, actor, &mut request);
             next.run(request).await
         }
         None => unauthorized(),
@@ -256,7 +293,7 @@ pub(crate) async fn require_sign_in_or_live_mcp_token(
     next: Next,
 ) -> Response {
     if let Some(actor) = expected_actor(&accepted.people, request.headers()) {
-        request.extensions_mut().insert(actor);
+        admit(&accepted.people, actor, &mut request);
         return next.run(request).await;
     }
     let mcp = match crate::mcp::McpConfig::from_snapshot(&accepted.runtime_config.snapshot()) {
@@ -274,6 +311,8 @@ pub(crate) async fn require_sign_in_or_live_mcp_token(
     });
 
     if matches_mcp && mcp.write_enabled {
+        let access = accepted.people.vaults_of_the_shared_token();
+        request.extensions_mut().insert(access);
         next.run(request).await
     } else if matches_mcp {
         forbidden()
@@ -327,7 +366,7 @@ pub(crate) async fn require_sign_in_or_live_mcp_read_token(
     next: Next,
 ) -> Response {
     if let Some(actor) = expected_actor(&readers.people, request.headers()) {
-        request.extensions_mut().insert(actor);
+        admit(&readers.people, actor, &mut request);
         return next.run(request).await;
     }
 
@@ -350,6 +389,8 @@ pub(crate) async fn require_sign_in_or_live_mcp_read_token(
         return unauthorized();
     }
 
+    let access = readers.people.vaults_of_the_shared_token();
+    request.extensions_mut().insert(access);
     request.extensions_mut().insert(McpAssetRead {
         max_bytes: mcp.max_base64_bytes,
     });

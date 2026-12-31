@@ -14,6 +14,7 @@ use crate::cache::{
     vault_snapshots::{NoteBodies, NoteProperties, VaultSnapshotNote, VaultSnapshotRead},
 };
 use crate::embed::Embedder;
+use crate::people::VaultAccess;
 use crate::vault::NoteMetadata;
 use crate::vault_read::{
     BrowseSurface, VaultParticipant, VaultParticipantState, VaultReadError, VaultReadProjection,
@@ -101,6 +102,7 @@ pub struct VaultSearchCore<'a> {
     cache: &'a SqliteCache,
     vaults: &'a VaultCollectionRuntime,
     embedder: &'a dyn Embedder,
+    access: VaultAccess,
     surface: BrowseSurface,
     #[cfg(test)]
     after_snapshot_read_hook: Option<SnapshotReadHook>,
@@ -111,11 +113,13 @@ impl<'a> VaultSearchCore<'a> {
         cache: &'a SqliteCache,
         vaults: &'a VaultCollectionRuntime,
         embedder: &'a dyn Embedder,
+        access: VaultAccess,
     ) -> Self {
         Self {
             cache,
             vaults,
             embedder,
+            access,
             surface: BrowseSurface::Everything,
             #[cfg(test)]
             after_snapshot_read_hook: None,
@@ -184,7 +188,7 @@ impl<'a> VaultSearchCore<'a> {
             ));
         }
         let collection = self.vaults.snapshot();
-        let selected = selected_vaults(&collection, request.scope)?;
+        let selected = selected_vaults(&collection, request.scope, &self.access)?;
         // Resolved before the read lease because it decides whether this query
         // needs vectors at all: a tag query is answered from structural rows,
         // so a Vault without vectors is a full participant in it.
@@ -894,6 +898,7 @@ fn error(vault_id: Option<VaultId>, code: &str, message: &str, retryable: bool) 
 
 #[cfg(test)]
 mod tests {
+    use crate::people::VaultAccess;
     use std::collections::BTreeMap;
     use std::path::Path;
     use std::str::FromStr;
@@ -1070,7 +1075,12 @@ mod tests {
         ];
         let workspace = workspace(&[("Pathological", files)]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let titles = |query: &str| {
             let mut search = request(VaultScope::All, query);
             search.mode = SearchMode::Keyword;
@@ -1111,7 +1121,12 @@ mod tests {
         let content = format!("# Home\n{}", "word ".repeat(8_000));
         let workspace = file_backed_workspace(&[("Pathological", &[("Home.md", &content)])]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let mut single = request(VaultScope::All, "word");
         single.mode = SearchMode::Keyword;
         let expected = core.search(single.clone()).unwrap().data.results;
@@ -1122,17 +1137,26 @@ mod tests {
         // searches in flight and every reader slot taken.
         let in_flight = Arc::new(std::sync::Barrier::new(5));
         let hook_barrier = in_flight.clone();
-        let held = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder)
-            .with_after_snapshot_read_hook(Arc::new(move || {
-                hook_barrier.wait();
-            }));
+        let held = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        )
+        .with_after_snapshot_read_hook(Arc::new(move || {
+            hook_barrier.wait();
+        }));
         let start = std::time::Instant::now();
         std::thread::scope(|scope| {
             let queries = (0..4)
                 .map(|_| scope.spawn(|| held.search(repeated.clone())))
                 .collect::<Vec<_>>();
             in_flight.wait();
-            let reads = crate::vault_read::VaultReadCore::new(&workspace.cache, &workspace.vaults);
+            let reads = crate::vault_read::VaultReadCore::new(
+                &workspace.cache,
+                &workspace.vaults,
+                VaultAccess::to_everything(),
+            );
             assert_eq!(
                 reads
                     .trees(VaultScope::All, Default::default())
@@ -1162,17 +1186,27 @@ mod tests {
         let embedder = StubEmbedder::new(384);
         let mut query = request(VaultScope::All, "word");
         query.mode = SearchMode::Keyword;
-        let delayed = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder)
-            .with_after_snapshot_read_hook(Arc::new(|| {
-                std::thread::sleep(Duration::from_secs(1));
-            }));
+        let delayed = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        )
+        .with_after_snapshot_read_hook(Arc::new(|| {
+            std::thread::sleep(Duration::from_secs(1));
+        }));
         let failure = delayed
             .search(query.clone())
             .expect_err("deadline must interrupt SQLite");
         assert!(failure.message.contains("time limit"), "{failure:?}");
-        let response = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder)
-            .search(query)
-            .expect("a returned connection must have no expired handler");
+        let response = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        )
+        .search(query)
+        .expect("a returned connection must have no expired handler");
         assert_eq!(response.data.results.len(), 1);
     }
 
@@ -1186,7 +1220,12 @@ mod tests {
             ("Second", &[("Home.md", "# Home\n\nzeno needle")]),
         ]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         // One search at a time. A slot dropped on the floor would push this
         // above zero and never come back down.
@@ -1245,7 +1284,12 @@ mod tests {
             arrived: arrived_tx,
             release: release.clone(),
         };
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         std::thread::scope(|scope| {
             let searches = (0..4)
@@ -1385,7 +1429,12 @@ mod tests {
             )
             .expect("publish structure-only snapshot");
 
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let semantic = core
             .search(VaultSearchRequest {
                 mode: SearchMode::Semantic,
@@ -1418,7 +1467,12 @@ mod tests {
             ("Second", &[("Home.md", "# Home\n\nshared term")]),
         ]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         let all = core
             .search(request(VaultScope::All, "shared"))
@@ -1484,7 +1538,12 @@ mod tests {
             alpha_chunks > 8,
             "fixture must exceed the former fixed raw candidate window"
         );
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         let response = core
             .search(VaultSearchRequest {
@@ -1579,10 +1638,15 @@ mod tests {
         std::thread::scope(|scope| {
             let search = scope.spawn(|| {
                 let embedder = StubEmbedder::new(384);
-                VaultSearchCore::new(&cache, &workspace.vaults, &embedder)
-                    .with_after_snapshot_read_hook(hook)
-                    .search(request(VaultScope::One(vault_id), "needle"))
-                    .expect("search")
+                VaultSearchCore::new(
+                    &cache,
+                    &workspace.vaults,
+                    &embedder,
+                    VaultAccess::to_everything(),
+                )
+                .with_after_snapshot_read_hook(hook)
+                .search(request(VaultScope::One(vault_id), "needle"))
+                .expect("search")
             });
             entered.wait();
             write_files(
@@ -1617,7 +1681,12 @@ mod tests {
             ("Plain", &[("Home.md", "# Home\n\nneedle")]),
         ]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let (sources, warnings) =
             LayerSelection::parse(&["sources".to_string()], &["sources".to_string()]);
         assert!(warnings.is_empty());
@@ -1665,7 +1734,12 @@ mod tests {
             ("Plain", &[("Home.md", "# Home\n\nneedle")]),
         ]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let (selection, warnings) = LayerSelection::parse(
             &["sources".to_string(), "ghost".to_string()],
             &["sources".to_string(), "ghost".to_string()],
@@ -1695,7 +1769,12 @@ mod tests {
             ],
         )]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let (selection, warnings) =
             LayerSelection::parse(&["archive".to_string()], &["archive".to_string()]);
         assert!(warnings.is_empty());
@@ -1727,7 +1806,12 @@ mod tests {
             .expect_err("failed refresh keeps the prior snapshot stale");
 
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let response = core
             .search(VaultSearchRequest {
                 mode: SearchMode::Semantic,
@@ -1770,7 +1854,12 @@ mod tests {
             )],
         )]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let expected = serde_json::json!({
             "tags": ["topic/sub"],
             "aliases": ["Homepage"],
@@ -1811,7 +1900,12 @@ mod tests {
             &[("Home.md", "---\ntags: [topic]\n---\n# Home\n\nneedle body")],
         )]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         for (mode, query, expected) in [
             (SearchMode::Semantic, "#topic", SearchResponseMode::Tag),
@@ -1865,7 +1959,12 @@ mod tests {
             ),
         ]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let response = core
             .search(VaultSearchRequest {
                 per_note_cap: 0,
@@ -1947,7 +2046,12 @@ mod tests {
                 &embedder,
             )
             .expect("republish with controlled vectors");
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let response = core
             .search(VaultSearchRequest {
                 mode: SearchMode::Semantic,
@@ -1995,7 +2099,12 @@ mod tests {
             .collect::<Vec<_>>();
         let workspace = workspace(&[("Only", &files)]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         let response = core
             .search(VaultSearchRequest {
@@ -2037,7 +2146,12 @@ mod tests {
             .execute("UPDATE vault_notes SET frontmatter_json = 'not json'", [])
             .expect("corrupt the stored frontmatter");
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         for (mode, query) in [
             (SearchMode::Keyword, "needle"),
@@ -2077,7 +2191,12 @@ mod tests {
             ),
         ]);
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         let response = core
             .search(VaultSearchRequest {
@@ -2143,7 +2262,12 @@ mod tests {
             .disconnect_vault_snapshot(workspace.vault_ids[0])
             .expect("drop the declaring Vault's snapshot");
         let embedder = StubEmbedder::new(384);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let (sources, _) =
             LayerSelection::parse(&["sources".to_string()], &["sources".to_string()]);
 
@@ -2190,7 +2314,12 @@ mod tests {
             .mark_vault_snapshot_stale(vault_id)
             .expect("the embedding pass failed");
 
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let semantic = core
             .search(VaultSearchRequest {
                 mode: SearchMode::Semantic,
@@ -2231,7 +2360,12 @@ mod tests {
                 false,
             )
             .expect("republish without demoted vectors");
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let (sources, _) =
             LayerSelection::parse(&["sources".to_string()], &["sources".to_string()]);
 
@@ -2384,7 +2518,12 @@ mod tests {
         let workspace = workspace(&[BAKERY, ALLOTMENT]);
         let embedder = SubjectEmbedder::new(true);
         index_with(&workspace, &embedder);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let (bakery, allotment) = (workspace.vault_ids[0], workspace.vault_ids[1]);
         let judged = |scope, query: &str| {
             core.search_judged(semantic(scope, query))
@@ -2419,7 +2558,12 @@ mod tests {
         let workspace = workspace(&[BAKERY, ALLOTMENT]);
         let embedder = SubjectEmbedder::new(true);
         index_with(&workspace, &embedder);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let judged = |query: &str| {
             let mut single = semantic(VaultScope::All, query);
             single.limit = 1;
@@ -2448,7 +2592,12 @@ mod tests {
         let workspace = workspace(&[("Loaf", &[("Loaf.md", "# Loaf\n\nbread")])]);
         let embedder = SubjectEmbedder::new(true);
         index_with(&workspace, &embedder);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let close = |query: &str| {
             core.search_judged(semantic(VaultScope::All, query))
                 .expect("judged search")
@@ -2465,7 +2614,12 @@ mod tests {
         let workspace = workspace(&[BAKERY, ALLOTMENT]);
         let embedder = SubjectEmbedder::new(true);
         index_with(&workspace, &embedder);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         for query in ["bread", "zxqv blorptang"] {
             let plain = core
                 .search(semantic(VaultScope::All, query))
@@ -2490,10 +2644,15 @@ mod tests {
         let measured = SubjectEmbedder::new(true);
         index_with(&workspace, &measured);
         let unjudged = |embedder: &SubjectEmbedder, search: VaultSearchRequest| {
-            let data = VaultSearchCore::new(&workspace.cache, &workspace.vaults, embedder)
-                .search_judged(search)
-                .expect("search")
-                .data;
+            let data = VaultSearchCore::new(
+                &workspace.cache,
+                &workspace.vaults,
+                embedder,
+                VaultAccess::to_everything(),
+            )
+            .search_judged(search)
+            .expect("search")
+            .data;
             assert!(!data.response.results.is_empty());
             let json = serde_json::to_value(&data).unwrap();
             assert!(json.get("close_match").is_none(), "{json}");
@@ -2538,7 +2697,12 @@ mod tests {
                 true,
             )
             .expect("publish structure");
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
 
         let judged = core
             .search_judged(semantic(VaultScope::All, "zxqv blorptang"))
@@ -2557,7 +2721,12 @@ mod tests {
         index_with(&workspace, &learned);
         let mut fresh = SubjectEmbedder::new(true);
         fresh.name = "fresh-384";
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &fresh);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &fresh,
+            VaultAccess::to_everything(),
+        );
         let search = || {
             let before = fresh.calls.load(Ordering::SeqCst);
             let data = core
@@ -2582,7 +2751,12 @@ mod tests {
         let workspace = workspace(&[BAKERY]);
         let embedder = SubjectEmbedder::new(true);
         index_with(&workspace, &embedder);
-        let core = VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder);
+        let core = VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        );
         let baseline_after_a_search = || {
             core.search_judged(semantic(VaultScope::All, "bread"))
                 .expect("judged search");
@@ -2614,9 +2788,14 @@ mod tests {
         let workspace = workspace(&[BAKERY]);
         let embedder = SubjectEmbedder::new(true);
         index_with(&workspace, &embedder);
-        VaultSearchCore::new(&workspace.cache, &workspace.vaults, &embedder)
-            .search_judged(semantic(VaultScope::All, "bread"))
-            .expect("judged search");
+        VaultSearchCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            &embedder,
+            VaultAccess::to_everything(),
+        )
+        .search_judged(semantic(VaultScope::All, "bread"))
+        .expect("judged search");
         let kept = || {
             workspace
                 .cache

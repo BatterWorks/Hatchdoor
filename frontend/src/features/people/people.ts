@@ -5,6 +5,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
 import { apiFetch } from "../../api/api";
+import { refreshVaultCollection } from "../../vaults";
 import {
   loadOwnPage,
   NOT_REACHED,
@@ -183,7 +184,16 @@ export const setAdmin = async (
   person: ListedPerson,
   admin: boolean,
   proof?: string,
-) => refusalOf(await change(at(person, "admin"), { admin, proof }, "PUT"));
+) => {
+  const refusal = refusalOf(
+    await change(at(person, "admin"), { admin, proof }, "PUT"),
+  );
+  if (!refusal && person.you) {
+    // The app offers them less from now on, and lists fewer Vaults.
+    await Promise.all([readSession(), refreshVaultCollection()]);
+  }
+  return refusal;
+};
 
 export const removePerson = async (person: ListedPerson, proof?: string) =>
   refusalOf(await change(at(person, "remove"), { proof }));

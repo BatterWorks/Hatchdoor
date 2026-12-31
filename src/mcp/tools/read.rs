@@ -38,7 +38,7 @@ use crate::vault_registry::VaultId;
 use super::super::config::McpConfig;
 use super::super::docs_pointers;
 use super::super::protocol::{JsonRpcFailure, tool_structured_error, tool_success};
-use super::read_only_tool_annotations;
+use super::{agent_access, read_only_tool_annotations};
 
 /// One tool's answer: the structure whose schema `tools/list` advertises,
 /// serialised once.
@@ -281,7 +281,7 @@ pub(super) async fn search_notes_tool(
         Ok(scope) => scope,
         Err(refusal) => return Ok(refusal),
     };
-    let reads = VaultReads::new(&state);
+    let reads = VaultReads::new(&state, agent_access(&state));
     let surface = reads.surface();
     // The same comma-separated token grammar the `layers=` query uses, so a
     // selector means the same thing on both surfaces.
@@ -306,7 +306,7 @@ pub(super) async fn search_notes_tool(
     // Query embedding (semantic mode) and SQLite work both run off the async
     // runtime, exactly as the HTTP search route runs them.
     let result = tokio::task::spawn_blocking(move || {
-        VaultSearchCore::new(&cache, &vaults, embedder.as_ref())
+        VaultSearchCore::new(&cache, &vaults, embedder.as_ref(), agent_access(&state))
             .on_surface(surface)
             .search(request)
     })
@@ -346,7 +346,7 @@ pub(super) async fn get_note_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.exact_note(vault_id, &slug))
         .await
     {
@@ -366,7 +366,7 @@ pub(super) async fn get_note_outline_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.note_outline(vault_id, &slug))
         .await
     {
@@ -386,7 +386,7 @@ pub(super) async fn get_note_section_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.note_sections(vault_id, &slug, &args.headings))
         .await
     {
@@ -406,7 +406,7 @@ pub(super) async fn evaluate_saved_query_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.saved_query(vault_id, &slug, args.name.as_deref()))
         .await
     {
@@ -428,7 +428,7 @@ pub(super) async fn get_note_links_tool(
         Err(refusal) => return Ok(refusal),
     };
     let slug = args.slug.clone();
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.exact_note_links(vault_id, &slug))
         .await
     {
@@ -447,7 +447,7 @@ pub(super) async fn resolve_wikilink_tool(
         Ok(vault_id) => vault_id,
         Err(refusal) => return Ok(refusal),
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.resolve_wikilink(vault_id, &args.target))
         .await
     {
@@ -477,7 +477,7 @@ pub(super) async fn get_tree_tool(
         // An agent gets no canvases in its tree (ADR-53).
         include_files: false,
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.trees(scope, tree_scope))
         .await
     {
@@ -495,7 +495,7 @@ pub(super) async fn get_stats_tool(
         Ok(scope) => scope,
         Err(refusal) => return Ok(refusal),
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.statistics(scope))
         .await
     {
@@ -536,7 +536,7 @@ where
         Ok(scope) => scope,
         Err(refusal) => return Ok(refusal),
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| project(core, scope))
         .await
     {
@@ -551,7 +551,7 @@ pub(super) async fn find_link_problems_tool(
 ) -> Result<Value, JsonRpcFailure> {
     let args: LinkFindingsArgs = parse("find_link_problems", arguments)?;
     let vault_id = scoped_vault_id(&args.vault_id)?;
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| {
             core.find_link_problems(vault_id, args.kind, args.limit, args.cursor.as_deref())
         })
@@ -572,7 +572,7 @@ pub(super) async fn recently_modified_tool(
         Err(refusal) => return Ok(refusal),
     };
     let limit = clamp_recent_limit(args.limit);
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.recently_modified(scope, limit))
         .await
     {
@@ -596,7 +596,7 @@ pub(super) async fn query_notes_tool(
         // Clamped by the core, so the two adapters cannot bound it differently.
         limit: args.limit,
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.query_notes(scope, &request))
         .await
     {
@@ -623,7 +623,7 @@ pub(super) async fn find_text_tool(
         limit: args.limit,
         snippets_per_note: args.snippets_per_note,
     };
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.find_text(scope, &request))
         .await
     {
@@ -642,7 +642,7 @@ pub(super) async fn get_frontmatter_tool(
     // Note up, kept at the protocol level rather than folded into not-found.
     let slug = super::non_empty_argument("slug", args.slug)?;
     let lookup_slug = slug.clone();
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.exact_note_frontmatter(vault_id, &lookup_slug))
         .await
     {
@@ -669,7 +669,7 @@ pub(super) async fn list_note_attachments_tool(
     let vault_id = scoped_vault_id(&args.vault_id)?;
     let slug = super::non_empty_argument("slug", args.slug)?;
     let lookup_slug = slug.clone();
-    match VaultReads::new(&state)
+    match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.note_attachments(vault_id, &lookup_slug))
         .await
     {
@@ -734,7 +734,7 @@ pub(super) async fn get_attachment_tool(
     // Resolution, the size check, and the read are all blocking filesystem
     // work; they happen in one offloaded trip rather than on a tokio worker.
     let lookup_path = relative_path.clone();
-    let fetched = VaultReads::new(&state)
+    let fetched = VaultReads::new(&state, agent_access(&state))
         .read(move |core| {
             let asset: ResolvedAsset = match core.contained_asset(vault_id, &lookup_path)? {
                 Ok(asset) => asset,
@@ -846,7 +846,7 @@ pub(super) async fn attachment_import_config_tool(
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("get_attachment_import_config", arguments)?;
     let vault_id = scoped_vault_id(&args.vault_id)?;
-    let capabilities = match VaultReads::new(&state)
+    let capabilities = match VaultReads::new(&state, agent_access(&state))
         .read(move |core| core.vault_capabilities(vault_id))
         .await
     {
@@ -939,12 +939,13 @@ pub(super) async fn list_vaults_tool(
 ) -> Result<Value, JsonRpcFailure> {
     let _: EmptyArgs = parse("list_vaults", arguments)?;
     // Off the async runtime: a Vault's link style can mean reading every note.
-    let listing =
-        tokio::task::spawn_blocking(move || VaultCollectionManagement::new(&state).list())
-            .await
-            .map_err(|join_error| {
-                JsonRpcFailure::internal(format!("background task panicked: {join_error}"))
-            })?;
+    let listing = tokio::task::spawn_blocking(move || {
+        VaultCollectionManagement::new(&state, agent_access(&state)).list()
+    })
+    .await
+    .map_err(|join_error| {
+        JsonRpcFailure::internal(format!("background task panicked: {join_error}"))
+    })?;
     Ok(match listing {
         // A Vault status error the manual explains names its page (#583).
         Ok(listing) => tool_success(docs_pointers::attach_to_vault_listing(
@@ -1044,7 +1045,7 @@ pub(super) async fn create_vault_tool(
 ) -> Result<Value, JsonRpcFailure> {
     let request: CreateVaultRequest = parse("create_vault", arguments)?;
     management_result::<results::CreateVaultResult>(
-        VaultCollectionManagement::within_vault_mount(&state)
+        VaultCollectionManagement::within_vault_mount(&state, agent_access(&state))
             .create(request)
             .await,
     )
@@ -1067,7 +1068,7 @@ pub(super) async fn edit_vault_tool(
         archive_folder: args.archive_folder,
         commit_identity: args.commit_identity,
     };
-    let core = VaultCollectionManagement::within_vault_mount(&state);
+    let core = VaultCollectionManagement::within_vault_mount(&state, agent_access(&state));
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => core.edit(vault_id, request).await,
         Err(error) => Err(error),
@@ -1080,7 +1081,7 @@ pub(super) async fn enable_vault_tool(
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultControlArgs = parse("enable_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::new(&state, agent_access(&state));
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => {
             core.set_enabled(vault_id, args.expected_registry_revision, true)
@@ -1096,7 +1097,7 @@ pub(super) async fn disable_vault_tool(
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultControlArgs = parse("disable_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::new(&state, agent_access(&state));
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => {
             core.set_enabled(vault_id, args.expected_registry_revision, false)
@@ -1112,7 +1113,7 @@ pub(super) async fn disconnect_vault_tool(
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultControlArgs = parse("disconnect_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::new(&state, agent_access(&state));
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => {
             core.disconnect(vault_id, args.expected_registry_revision)
@@ -1128,7 +1129,7 @@ pub(super) async fn sync_vault_tool(
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("sync_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::new(&state, agent_access(&state));
     management_result::<results::SyncVaultResult>(
         management_vault_id(&args.vault_id).and_then(|vault_id| core.sync(vault_id)),
     )
@@ -1139,7 +1140,7 @@ pub(super) async fn retry_vault_tool(
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("retry_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::new(&state, agent_access(&state));
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => core.retry(vault_id).await,
         Err(error) => Err(error),
@@ -1155,7 +1156,7 @@ pub(super) async fn publish_recovery_branch_tool(
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("publish_recovery_branch", arguments)?;
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::new(&state, agent_access(&state));
     management_result::<results::PublishRecoveryBranchResult>(
         management_vault_id(&args.vault_id).and_then(|vault_id| core.publish_recovery(vault_id)),
     )
@@ -1171,7 +1172,7 @@ pub(super) async fn refresh_vault_tool(
     arguments: Value,
 ) -> Result<Value, JsonRpcFailure> {
     let args: VaultIdArgs = parse("refresh_vault", arguments)?;
-    let core = VaultCollectionManagement::new(&state);
+    let core = VaultCollectionManagement::new(&state, agent_access(&state));
     let result = match management_vault_id(&args.vault_id) {
         Ok(vault_id) => core.refresh(vault_id).await,
         Err(error) => Err(error),

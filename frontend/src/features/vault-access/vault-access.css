@@ -1,0 +1,106 @@
+/* Who can open a Vault: only what the pages of Settings do not have already. */
+.vault-access-dialog {
+  width: min(32rem, 100%);
+}
+
+.vault-access-dialog .settings-row-label {
+  font-size: 0.88rem;
+}
+
+.vault-access-list {
+  margin-bottom: 1rem;
+}
+
+.vault-access-list .settings-line-end {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.vault-access-list .settings-input {
+  width: auto;
+  padding: 0.35rem 0.4rem;
+  font-family: var(--font-sans);
+}
+
+.vault-access-level {
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.vault-access-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.9rem 0 0.4rem;
+}
+
+.vault-access-add .settings-input {
+  flex: 0 1 auto;
+  width: auto;
+  max-width: 100%;
+  font-family: var(--font-sans);
+}
+
+.vault-access-add .settings-input:first-child {
+  flex: 1 1 11rem;
+}
+
+.settings-modal .vault-access-alone {
+  margin: 0.7rem 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.vault-access-notice {
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.vault-access-notice .settings-mini {
+  flex: none;
+}
+
+/* The fold of what an admin manages and cannot read, under their own list. */
+.settings-index .vault-access-more {
+  display: block;
+  margin: 0.6rem;
+  font-size: 0.78rem;
+  text-align: left;
+}
+
+p.vault-access-more {
+  color: var(--muted);
+}
+
+.vault-access-dialog .settings-segmented {
+  justify-self: start;
+}
+
+.vault-access-none,
+.vault-access-dim .settings-index-title {
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .vault-access-add .settings-btn {
+    flex: 1 1 100%;
+  }
+
+  .vault-access-add .settings-input,
+  .vault-access-add .settings-input:first-child {
+    flex: 1 1 8rem;
+    min-width: 0;
+  }
+
+  .vault-access-notice {
+    flex-wrap: wrap;
+  }
+
+  .settings-vault-actions .settings-btn.vault-access-leave {
+    margin-left: 0;
+    margin-right: auto;
+  }
+}

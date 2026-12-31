@@ -1093,6 +1093,25 @@ describe("recheckVault (#867)", () => {
     expect(sent.slice(0, 2)).toEqual(["POST /ID/refresh", "GET "]);
   });
 
+  it("asks nothing for someone who can only read the Vault", async () => {
+    const access = {
+      level: "read" as const,
+      manages: false,
+      shared_with: [],
+    };
+    const sent = await sentFor(healthyVault("Shared", { access }));
+    expect(sent.filter((request) => request.startsWith("POST"))).toEqual([]);
+    // Who changes its notes is not told that it is a download.
+    expect(
+      await sentFor(
+        healthyVault("Shared", {
+          access: { ...access, level: "read_write" },
+          git: "unavailable",
+        }),
+      ),
+    ).toContain("POST /ID/retry");
+  });
+
   it("asks for a sync of a folder Hatchdoor downloads", async () => {
     const sent = await sentFor(
       healthyVault("Git", { source, git: "unavailable" }),

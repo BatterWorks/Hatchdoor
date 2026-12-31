@@ -34,6 +34,10 @@ use tracing::{error, info};
 
 use crate::app_state::AppState;
 use crate::git::GitPollingClock;
+use crate::people::{
+    Actor, Caller, Credentials, Level, NamedVault, Need, NewSignIn, Refused, VaultAccess,
+    WhoHasAccess,
+};
 use crate::vault::{LinkPathForm, LinkStyle};
 use crate::vault_error::VaultOperationError;
 use crate::vault_registry::{
@@ -44,9 +48,9 @@ use crate::vault_registry::{
 };
 use crate::vault_runtime::{
     CollectionVaultSnapshot, LocalContentStatus, RecoveryBranchStatus, VaultActivationStatus,
-    VaultCapabilities, VaultCollectionRevisionEvent, VaultCollectionSnapshot, VaultGitStatus,
-    VaultIndexTurn, VaultRuntimeError, VaultSearchStatus, VaultWatcherStatus,
-    git_status_outlives_edit,
+    VaultCapabilities, VaultCollectionRevisionEvent, VaultCollectionRuntime,
+    VaultCollectionSnapshot, VaultGitStatus, VaultIndexTurn, VaultRuntimeError, VaultSearchStatus,
+    VaultWatcherStatus, git_status_outlives_edit,
 };
 use crate::vault_runtime_state::format_timestamp;
 use crate::vault_work::{ScheduleResult, VaultWorkKind};
@@ -123,6 +127,11 @@ pub struct VaultSummary {
     /// `link_style` is, whichever style that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_path_form: Option<LinkPathForm>,
+    /// Who reads, changes and manages this Vault, for a signed-in person. An
+    /// agent and a demo visitor get none, so no tool's schema names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub access: Option<WhoHasAccess>,
 }
 
 #[derive(Debug, Serialize, JsonSchema, Deserialize)]
@@ -155,7 +164,13 @@ pub struct VaultDiscoveryResponse {
     /// write does not advance it, so it cannot say whether a collection read
     /// includes a write. That read's participants can.
     pub collection_revision: u64,
+    /// The Vaults whoever asks can read.
     pub vaults: Vec<VaultSummary>,
+    /// The ones an admin manages and cannot read. Present for an admin, also
+    /// when there are none, and absent for everyone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub unreadable_vaults: Option<Vec<VaultSummary>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<RegistryRecoveryInfo>,
     /// Instance-wide publication posture: `true` only under
@@ -337,6 +352,9 @@ pub(crate) const MANAGEMENT_ERROR_CODES: &[&str] = &[
     "registry_revision_conflict",
     "checkout_set_aside_failed",
     "vault_path_outside_mount",
+    "vault_access_too_low",
+    "not_an_admin",
+    "vault_folder_needs_admin",
     "vault_disabled",
     "capability_unavailable",
     "vault_registry_recovery_required",
@@ -472,6 +490,9 @@ fn resolve_folder(path: &Path) -> PathBuf {
 enum FolderScope {
     Anywhere,
     InsideMount,
+    /// None but the one the Vault is on: an owner who is not an admin
+    /// (ADR-59).
+    TheVaultsOwn,
 }
 
 fn vault_not_found(vault_id: VaultId) -> VaultOperationError {
@@ -565,7 +586,24 @@ fn vault_summary(
         recovery_branch: snapshot.recovery_branch.clone(),
         link_style: None,
         link_path_form: None,
+        access: None,
     }
+}
+
+/// The same for somebody who reads the Vault and does not manage it. The words
+/// of an error name folders of the server, and the rest is what only its owner
+/// and the admins set. They are not told whether a sign-in is on file either.
+fn withhold_settings(summary: &mut VaultSummary) {
+    summary.source = None;
+    summary.exclude_patterns.clear();
+    summary.commit_identity = None;
+    summary.archive_folder = None;
+    summary.credential_configured = false;
+    summary.activation_error = None;
+    summary.search_error = None;
+    summary.git_error = None;
+    summary.watcher_error = None;
+    summary.recovery_branch = None;
 }
 
 /// The public-safe projection of one enabled Vault for a read-only demo (#109).
@@ -620,22 +658,8 @@ fn public_vault_summary(
         recovery_branch: None,
         link_style: None,
         link_path_form: None,
+        access: None,
     }
-}
-
-fn vault_summary_for(
-    collection_snapshot: &VaultCollectionSnapshot,
-    registry_snapshot: &VaultRegistrySnapshot,
-    vault_id: VaultId,
-    clock: Option<GitPollingClock>,
-) -> Option<VaultSummary> {
-    let definition = registry_snapshot.definition(vault_id)?;
-    let runtime_snapshot = collection_snapshot
-        .vaults
-        .get(&vault_id)
-        .cloned()
-        .unwrap_or_else(|| unreconciled_snapshot(&definition));
-    Some(vault_summary(&definition, &runtime_snapshot, clock))
 }
 
 // ---------------------------------------------------------------------------
@@ -650,13 +674,17 @@ fn vault_summary_for(
 /// together, and reconciling them in that order within one call is the behaviour this module exists to own.
 pub struct VaultCollectionManagement<'a> {
     state: &'a AppState,
+    /// Asked first in every operation, so that a Vault out of reach is
+    /// answered before anything about it can show.
+    access: VaultAccess,
     folder_scope: FolderScope,
 }
 
 impl<'a> VaultCollectionManagement<'a> {
-    pub fn new(state: &'a AppState) -> Self {
+    pub fn new(state: &'a AppState, access: VaultAccess) -> Self {
         Self {
             state,
+            access,
             folder_scope: FolderScope::Anywhere,
         }
     }
@@ -667,23 +695,44 @@ impl<'a> VaultCollectionManagement<'a> {
     /// refused with `vault_path_outside_mount`; every other operation, and an
     /// edit that leaves a Vault's folder where it is, behaves as from
     /// [`Self::new`].
-    pub fn within_vault_mount(state: &'a AppState) -> Self {
+    pub fn within_vault_mount(state: &'a AppState, access: VaultAccess) -> Self {
         Self {
             state,
+            access,
             folder_scope: FolderScope::InsideMount,
         }
     }
 
-    /// Refuse a source whose local folder lies outside the mount, unless it
-    /// is the folder `previous` already names (ADR-54 decisions 1 and 2).
-    /// A caller from [`Self::new`] is never refused.
-    fn ensure_folder_inside_mount(
+    fn may(&self, vault_id: VaultId, need: Need) -> Result<(), VaultOperationError> {
+        self.access
+            .allows(vault_id, need)
+            .map_err(|denied| VaultOperationError::denied(vault_id, denied))
+    }
+
+    /// Which folders this caller may name for a Vault that is there.
+    fn scope_of_an_edit(&self) -> FolderScope {
+        if self.access.runs_the_instance().is_ok() {
+            self.folder_scope
+        } else {
+            FolderScope::TheVaultsOwn
+        }
+    }
+
+    /// Refuse a source whose folder this caller may not name. An admin in the
+    /// web app names any. An agent names one inside the mount, or the folder
+    /// `previous` already names (ADR-54 decisions 1 and 2). An owner names the
+    /// latter only.
+    fn ensure_folder_allowed(
         &self,
         source: &VaultSource,
         previous: Option<&VaultSource>,
         vault_id: Option<VaultId>,
     ) -> Result<(), VaultOperationError> {
-        if self.folder_scope == FolderScope::Anywhere {
+        let scope = match previous {
+            Some(_) => self.scope_of_an_edit(),
+            None => self.folder_scope,
+        };
+        if scope == FolderScope::Anywhere {
             return Ok(());
         }
         let Some(folders) = LocalFolders::resolved(source) else {
@@ -700,6 +749,25 @@ impl<'a> VaultCollectionManagement<'a> {
             && (LocalFolders::as_written(source).as_ref() == Some(&saved) || folders == saved)
         {
             return Ok(());
+        }
+        if scope == FolderScope::TheVaultsOwn {
+            // Turning Local history on or off changes the kind of source on
+            // the same notes, and that is the owner's to decide.
+            let stays = previous
+                .and_then(LocalFolders::as_written)
+                .is_some_and(|saved| {
+                    folders.read == saved.read && folders.checked.starts_with(&saved.checked)
+                });
+            return if stays {
+                Ok(())
+            } else {
+                Err(VaultOperationError::new(
+                    "vault_folder_needs_admin",
+                    "Only an admin can point a Vault at another folder on the server. Nothing changed.",
+                    vault_id,
+                    false,
+                ))
+            };
         }
         let resolved_mount = resolve_folder(&self.state.vault_mount_root);
         if folders.checked.starts_with(&resolved_mount) {
@@ -721,6 +789,9 @@ impl<'a> VaultCollectionManagement<'a> {
     /// and while the registry itself needs operator recovery, which it
     /// reports as an explicit `recovery` object rather than as an error.
     ///
+    /// It lists only what the caller reaches. An admin gets the Vaults they
+    /// manage and cannot read under a key of their own (ADR-59).
+    ///
     /// The projection forks on demo mode (#109) because the same read is
     /// unauthenticated there: a demo lists only *enabled* definitions and
     /// builds each through [`public_vault_summary`]. A disabled definition is
@@ -731,35 +802,30 @@ impl<'a> VaultCollectionManagement<'a> {
             Ok(VaultRegistryState::Ready(registry_snapshot)) => {
                 let collection_snapshot = self.state.vaults.snapshot();
                 let demo_mode = self.state.demo_mode;
-                let vaults = registry_snapshot
-                    .definitions()
-                    .filter(|definition| !demo_mode || definition.enabled())
-                    .map(|definition| {
-                        let runtime_snapshot = collection_snapshot
-                            .vaults
-                            .get(&definition.vault_id())
-                            .cloned()
-                            .unwrap_or_else(|| unreconciled_snapshot(&definition));
-                        if demo_mode {
-                            public_vault_summary(&definition, &runtime_snapshot)
-                        } else {
-                            let mut summary = vault_summary(
-                                &definition,
-                                &runtime_snapshot,
-                                self.state.managed_git.polling_clock(definition.vault_id()),
-                            );
-                            if let Some(style) = self.link_style(definition.vault_id()) {
-                                summary.link_style = Some(style.style);
-                                summary.link_path_form = Some(style.path_form);
-                            }
-                            summary
-                        }
-                    })
-                    .collect();
+                let mut vaults = Vec::new();
+                let mut unreadable_vaults = Vec::new();
+                for definition in registry_snapshot.definitions() {
+                    let vault_id = definition.vault_id();
+                    let reach = self.access.reach(vault_id);
+                    if !reach.sees() || (demo_mode && !definition.enabled()) {
+                        continue;
+                    }
+                    let mut summary = self.summary(&definition, &collection_snapshot);
+                    if reach.level.is_none() {
+                        unreadable_vaults.push(summary);
+                        continue;
+                    }
+                    if !demo_mode && let Some(style) = self.link_style(vault_id) {
+                        summary.link_style = Some(style.style);
+                        summary.link_path_form = Some(style.path_form);
+                    }
+                    vaults.push(summary);
+                }
                 Ok(VaultDiscoveryResponse {
                     registry_revision: Some(registry_snapshot.revision()),
                     collection_revision: collection_snapshot.collection_revision,
                     vaults,
+                    unreadable_vaults: self.access.is_an_admin().then_some(unreadable_vaults),
                     recovery: None,
                     demo_mode,
                 })
@@ -768,11 +834,24 @@ impl<'a> VaultCollectionManagement<'a> {
                 registry_revision: None,
                 collection_revision: 0,
                 vaults: Vec::new(),
-                recovery: Some(RegistryRecoveryInfo::from(&recovery)),
+                unreadable_vaults: self.access.is_an_admin().then(Vec::new),
+                recovery: Some(self.recovery_info(&recovery)),
                 demo_mode: self.state.demo_mode,
             }),
             Err(error) => Err(internal_error(error.to_string(), None)),
         }
+    }
+
+    /// Why the Vault list cannot be read. Someone who is not an admin can only
+    /// ask one, and the words name a file of the server.
+    fn recovery_info(&self, recovery: &VaultRegistryRecovery) -> RegistryRecoveryInfo {
+        let mut info = RegistryRecoveryInfo::from(recovery);
+        if !self.state.demo_mode && self.access.runs_the_instance().is_err() {
+            info.message =
+                "The list of Vaults cannot be read right now. Ask an admin of this server."
+                    .to_string();
+        }
+        info
     }
 
     /// One active Vault's link style, read from its directory now (ADR-33).
@@ -792,10 +871,14 @@ impl<'a> VaultCollectionManagement<'a> {
     }
 
     /// Create a new Vault definition.
+    ///
+    /// Whoever connects it owns it, and the first admin what an agent with the
+    /// shared token connects.
     pub async fn create(
         &self,
         request: CreateVaultRequest,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        self.ensure_admin()?;
         // `VaultRegistryStore::add` generates the new Vault's ID internally
         // but returns only the resulting snapshot, so the created ID is
         // recovered by diffing the ID sets before and after. This is sound
@@ -810,7 +893,7 @@ impl<'a> VaultCollectionManagement<'a> {
             Ok(VaultRegistryState::Recovery(recovery)) => return Err(recovery_error(&recovery)),
             Err(error) => return Err(internal_error(error.to_string(), None)),
         };
-        self.ensure_folder_inside_mount(&request.source, None, None)?;
+        self.ensure_folder_allowed(&request.source, None, None)?;
 
         let definition = NewVaultDefinition {
             name: request.name,
@@ -828,6 +911,21 @@ impl<'a> VaultCollectionManagement<'a> {
             .map_err(|error| registry_error(error, None))?;
 
         let vault_id = snapshot.vault_ids().find(|id| !before_ids.contains(id));
+        // Before the collection takes the Vault in: its owner then hears of it
+        // with everyone else, and has it also when that step fails.
+        if let Some(vault_id) = vault_id {
+            let owned = self
+                .state
+                .people
+                .own_connected_vault(&self.access, vault_id);
+            if let Err(refused) = owned.await {
+                error!(
+                    %vault_id,
+                    ?refused,
+                    "Could not save who owns a new Vault. It has no owner, and any admin can manage it"
+                );
+            }
+        }
         self.reconcile_after_commit(&snapshot)
             .await
             .map_err(|error| internal_error(error, vault_id))?;
@@ -840,6 +938,7 @@ impl<'a> VaultCollectionManagement<'a> {
         vault_id: VaultId,
         request: EditVaultRequest,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        self.may(vault_id, Need::Manage)?;
         // Captured before `request.https_credentials` moves into `edit`
         // below. `VaultDefinition`'s `PartialEq` only ever compares
         // `credential_configured` (a bool), never the redacted credential
@@ -862,15 +961,11 @@ impl<'a> VaultCollectionManagement<'a> {
         // the mount is refused before the registry says whether it exists,
         // and again below against the definition the save replaces, so a
         // change that lands in between cannot slip past (ADR-54 decision 2).
-        if self.folder_scope == FolderScope::InsideMount
+        if self.scope_of_an_edit() != FolderScope::Anywhere
             && let Ok(VaultRegistryState::Ready(snapshot)) = self.state.vault_registry.load()
             && let Some(current) = snapshot.definition(vault_id)
         {
-            self.ensure_folder_inside_mount(
-                &request.source,
-                Some(current.source()),
-                Some(vault_id),
-            )?;
+            self.ensure_folder_allowed(&request.source, Some(current.source()), Some(vault_id))?;
         }
         let checked_source = request.source.clone();
 
@@ -893,7 +988,7 @@ impl<'a> VaultCollectionManagement<'a> {
                 vault_id,
                 edit,
                 |pending| {
-                    self.ensure_folder_inside_mount(
+                    self.ensure_folder_allowed(
                         &checked_source,
                         Some(pending.previous),
                         Some(vault_id),
@@ -1057,6 +1152,7 @@ impl<'a> VaultCollectionManagement<'a> {
         expected_registry_revision: u64,
         enabled: bool,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        self.may(vault_id, Need::Manage)?;
         let result = if enabled {
             self.state
                 .vault_registry
@@ -1080,6 +1176,8 @@ impl<'a> VaultCollectionManagement<'a> {
         vault_id: VaultId,
         expected_registry_revision: u64,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
+        self.may(vault_id, Need::Manage)?;
+        let vault = self.named(vault_id);
         let snapshot = self
             .state
             .vault_registry
@@ -1088,6 +1186,11 @@ impl<'a> VaultCollectionManagement<'a> {
         self.reconcile_after_commit(&snapshot)
             .await
             .map_err(|error| internal_error(error, Some(vault_id)))?;
+        if let Err(refused) = self.state.people.forget_vault(&self.access, vault).await {
+            // Nothing opens by what is left: the Vault is gone, and no other
+            // one ever gets its ID.
+            error!(%vault_id, ?refused, "Could not end the sharing of a disconnected Vault");
+        }
         Ok(self.mutation_response(&snapshot, None))
     }
 
@@ -1095,6 +1198,7 @@ impl<'a> VaultCollectionManagement<'a> {
     /// remote sync for a Vault that has a remote, and a local commit for one
     /// that does not.
     pub fn sync(&self, vault_id: VaultId) -> Result<VaultScheduleResponse, VaultOperationError> {
+        self.may(vault_id, Need::Change)?;
         self.managed_git_control(vault_id, false)
     }
 
@@ -1111,6 +1215,7 @@ impl<'a> VaultCollectionManagement<'a> {
         &self,
         vault_id: VaultId,
     ) -> Result<VaultScheduleResponse, VaultOperationError> {
+        self.may(vault_id, Need::Change)?;
         let definition = self.enabled_definition(vault_id)?;
         if !matches!(definition.source(), VaultSource::Local { .. }) {
             return self.managed_git_control(vault_id, true);
@@ -1156,6 +1261,7 @@ impl<'a> VaultCollectionManagement<'a> {
         &self,
         vault_id: VaultId,
     ) -> Result<VaultScheduleResponse, VaultOperationError> {
+        self.may(vault_id, Need::Manage)?;
         self.enabled_definition(vault_id)?;
         let eligible = self
             .state
@@ -1232,6 +1338,7 @@ impl<'a> VaultCollectionManagement<'a> {
         &self,
         vault_id: VaultId,
     ) -> Result<VaultScheduleResponse, VaultOperationError> {
+        self.may(vault_id, Need::Change)?;
         self.enabled_definition(vault_id)?;
         let runtime = self.state.vaults.runtime(vault_id);
         // A Local Vault's folder is looked at again first, off the request
@@ -1257,6 +1364,100 @@ impl<'a> VaultCollectionManagement<'a> {
                 .vault_work
                 .request(vault_id, VaultWorkKind::Index),
         )
+    }
+
+    /// Let someone into a Vault, or change what they can do with it.
+    pub async fn share(
+        &self,
+        vault_id: VaultId,
+        person_id: String,
+        level: Level,
+    ) -> Result<(), SharingRefused> {
+        let vault = self.shared_vault(vault_id)?;
+        let people = &self.state.people;
+        people
+            .share_vault(&self.access, vault, person_id, level)
+            .await
+            .map_err(|refused| sharing_refused(vault_id, refused))?;
+        self.state.vaults.notify_access_changed(vec![vault_id]);
+        Ok(())
+    }
+
+    /// Take someone out of a Vault, or leave it.
+    pub async fn stop_sharing(
+        &self,
+        vault_id: VaultId,
+        person_id: String,
+    ) -> Result<(), SharingRefused> {
+        let vault = self.shared_vault(vault_id)?;
+        let people = &self.state.people;
+        people
+            .stop_sharing_vault(&self.access, vault, person_id)
+            .await
+            .map_err(|refused| sharing_refused(vault_id, refused))?;
+        self.state.vaults.notify_access_changed(vec![vault_id]);
+        Ok(())
+    }
+
+    /// A Vault that is there and that this caller knows of.
+    fn shared_vault(&self, vault_id: VaultId) -> Result<NamedVault, VaultOperationError> {
+        let vault = self.named(vault_id);
+        if vault.name.is_none() || !self.access.reach(vault_id).sees() {
+            return Err(vault_not_found(vault_id));
+        }
+        Ok(vault)
+    }
+
+    fn named(&self, vault_id: VaultId) -> NamedVault {
+        let named = vaults_by_name(self.state).into_iter();
+        named
+            .into_iter()
+            .find(|vault| vault.id == vault_id)
+            .unwrap_or(NamedVault {
+                id: vault_id,
+                name: None,
+            })
+    }
+
+    fn ensure_admin(&self) -> Result<(), VaultOperationError> {
+        self.access.runs_the_instance().map_err(|_| {
+            VaultOperationError::new("not_an_admin", "Only an admin can do that.", None, false)
+        })
+    }
+
+    /// One Vault as this caller may see it.
+    fn summary(
+        &self,
+        definition: &VaultDefinition,
+        collection: &VaultCollectionSnapshot,
+    ) -> VaultSummary {
+        let vault_id = definition.vault_id();
+        let snapshot = collection
+            .vaults
+            .get(&vault_id)
+            .cloned()
+            .unwrap_or_else(|| unreconciled_snapshot(definition));
+        if self.state.demo_mode {
+            return public_vault_summary(definition, &snapshot);
+        }
+        let clock = self.state.managed_git.polling_clock(vault_id);
+        let mut summary = vault_summary(definition, &snapshot, clock);
+        let reach = self.access.reach(vault_id);
+        summary.access = self.access.who_has_access(vault_id);
+        summary.capabilities = summary.capabilities.within(reach);
+        if !reach.manages {
+            withhold_settings(&mut summary);
+        }
+        summary
+    }
+
+    /// The changes this caller hears of, for the event stream.
+    pub fn news(&self) -> CollectionNews {
+        CollectionNews {
+            vaults: self.state.vaults.clone(),
+            access: self.access.clone(),
+            told: None,
+        }
     }
 
     /// The collection-revision channel the HTTP adapter's SSE route publishes
@@ -1323,12 +1524,8 @@ impl<'a> VaultCollectionManagement<'a> {
         // collection state they describe.
         let collection_snapshot = self.state.vaults.snapshot();
         let vault = vault_id.and_then(|vault_id| {
-            vault_summary_for(
-                &collection_snapshot,
-                snapshot,
-                vault_id,
-                self.state.managed_git.polling_clock(vault_id),
-            )
+            let definition = snapshot.definition(vault_id)?;
+            Some(self.summary(&definition, &collection_snapshot))
         });
         VaultMutationResponse {
             vault,
@@ -1380,6 +1577,143 @@ impl<'a> VaultCollectionManagement<'a> {
         if let Some(poll_interval) = definition.source().managed_git_poll_interval() {
             self.state.managed_git.retry_now(vault_id, poll_interval);
         }
+    }
+}
+
+/// Why a Vault was not shared, or somebody not taken out of it.
+#[derive(Debug)]
+pub enum SharingRefused {
+    Vault(VaultOperationError),
+    /// It is about the person, and `handlers/people.rs` has the words.
+    Person(Refused),
+}
+
+impl From<VaultOperationError> for SharingRefused {
+    fn from(error: VaultOperationError) -> Self {
+        Self::Vault(error)
+    }
+}
+
+fn sharing_refused(vault_id: VaultId, refused: Refused) -> SharingRefused {
+    match refused {
+        Refused::NoVaultAccess(denied) => VaultOperationError::denied(vault_id, denied).into(),
+        refused => SharingRefused::Person(refused),
+    }
+}
+
+/// Make the first admin, who owns every Vault on the list from then on.
+pub async fn finish_setup(
+    state: &AppState,
+    code: String,
+    chosen: Credentials,
+    caller: Caller,
+) -> Result<NewSignIn, Refused> {
+    let listing = state.clone();
+    let listed = move || {
+        let listed = vaults_by_name(&listing).into_iter();
+        listed.map(|vault| vault.id).collect()
+    };
+    state
+        .people
+        .finish_setup(code, chosen, listed, caller)
+        .await
+}
+
+/// Remove a person, which ends every grant they held and leaves the Vaults
+/// they owned to the admins.
+pub async fn remove_person(
+    state: &AppState,
+    actor: &Actor,
+    id: String,
+    proof: Option<String>,
+    caller: Caller,
+) -> Result<(), Refused> {
+    let listed = vaults_by_name(state);
+    let removed = state
+        .people
+        .remove_person(actor, id, proof, listed, caller)
+        .await;
+    removed.inspect(|_| access_changed_everywhere(state))
+}
+
+/// Give or take the admin role, and with it the management of every Vault.
+pub async fn set_admin(
+    state: &AppState,
+    actor: &Actor,
+    id: String,
+    admin: bool,
+    proof: Option<String>,
+    caller: Caller,
+) -> Result<(), Refused> {
+    let set = state.people.set_admin(actor, id, admin, proof, caller);
+    set.await.inspect(|_| access_changed_everywhere(state))
+}
+
+/// An admin manages every Vault, and any Vault may have been shared with
+/// somebody who is gone, so open pages look at the whole list again.
+fn access_changed_everywhere(state: &AppState) {
+    let vaults = state.vaults.snapshot().vaults.into_keys().collect();
+    state.vaults.notify_access_changed(vaults);
+}
+
+/// Every Vault on the list, paused ones included. Empty while the list cannot
+/// be read.
+fn vaults_by_name(state: &AppState) -> Vec<NamedVault> {
+    let Ok(VaultRegistryState::Ready(listed)) = state.vault_registry.load() else {
+        return Vec::new();
+    };
+    listed
+        .definitions()
+        .map(|definition| NamedVault {
+            id: definition.vault_id(),
+            name: Some(definition.name().to_string()),
+        })
+        .collect()
+}
+
+/// What one subscriber has heard of the collection. A change to a Vault they do
+/// not see sends them nothing.
+pub struct CollectionNews {
+    vaults: VaultCollectionRuntime,
+    access: VaultAccess,
+    /// The revision they heard last, and the Vaults they saw then.
+    told: Option<(u64, BTreeSet<VaultId>)>,
+}
+
+impl CollectionNews {
+    /// What to tell them after `event`, if anything. A Vault they saw and no
+    /// longer see is news too, once.
+    pub fn after(
+        &mut self,
+        event: &VaultCollectionRevisionEvent,
+    ) -> Option<VaultCollectionRevisionEvent> {
+        let heard = self.told.as_ref().map(|(revision, _)| *revision);
+        let (revision, changed) = match heard {
+            Some(heard) => self.vaults.changed_since(heard),
+            None => (event.collection_revision, event.vault_ids.clone()),
+        };
+        let sees: BTreeSet<VaultId> = self
+            .vaults
+            .snapshot()
+            .vaults
+            .into_keys()
+            .filter(|vault_id| self.access.reach(*vault_id).sees())
+            .collect();
+        let saw = self.told.replace((revision, sees.clone()));
+        let first = saw.is_none();
+        let saw = saw.map(|(_, saw)| saw).unwrap_or_default();
+        let mut news: BTreeSet<VaultId> = changed
+            .into_iter()
+            .filter(|vault_id| sees.contains(vault_id) || saw.contains(vault_id))
+            .collect();
+        if !first {
+            news.extend(sees.symmetric_difference(&saw));
+        }
+        (first || !news.is_empty()).then(|| VaultCollectionRevisionEvent {
+            collection_revision: revision,
+            vault_ids: news.into_iter().collect(),
+            category: event.category,
+        })
     }
 }
 
@@ -1520,7 +1854,8 @@ mod tests {
         std::fs::create_dir_all(&outside).expect("outside dir");
         state.vault_mount_root = mount.clone();
         let outside = outside.canonicalize().expect("canonical outside");
-        let agent = VaultCollectionManagement::within_vault_mount(&state);
+        let agent =
+            VaultCollectionManagement::within_vault_mount(&state, VaultAccess::to_everything());
         let refused = |result: Result<(), VaultOperationError>| {
             assert_eq!(
                 result.expect_err("refused").code,
@@ -1541,30 +1876,30 @@ mod tests {
 
         let saved = local(&outside);
         agent
-            .ensure_folder_inside_mount(&local(&outside), Some(&saved), None)
+            .ensure_folder_allowed(&local(&outside), Some(&saved), None)
             .expect("the saved folder, as listed");
         agent
-            .ensure_folder_inside_mount(&local(&outside.join(".")), Some(&saved), None)
+            .ensure_folder_allowed(&local(&outside.join(".")), Some(&saved), None)
             .expect("the saved folder, spelled differently");
-        refused(agent.ensure_folder_inside_mount(&local(&outside), None, None));
+        refused(agent.ensure_folder_allowed(&local(&outside), None, None));
         // A plain folder turned into a Local history repository in place
         // would make Hatchdoor create `.git` outside the mount.
-        refused(agent.ensure_folder_inside_mount(&history(&outside), Some(&saved), None));
+        refused(agent.ensure_folder_allowed(&history(&outside), Some(&saved), None));
 
         // A saved folder inside the mount that became a symlink to the
         // outside is compared as saved, not as it resolves today.
         let swapped = mount.join("swapped");
         std::os::unix::fs::symlink(&outside, &swapped).expect("symlink");
-        refused(agent.ensure_folder_inside_mount(&local(&outside), Some(&local(&swapped)), None));
+        refused(agent.ensure_folder_allowed(&local(&outside), Some(&local(&swapped)), None));
 
         agent
-            .ensure_folder_inside_mount(&local(&inside), Some(&saved), None)
+            .ensure_folder_allowed(&local(&inside), Some(&saved), None)
             .expect("a move into the mount");
         agent
-            .ensure_folder_inside_mount(&managed_git_source(900), Some(&saved), None)
+            .ensure_folder_allowed(&managed_git_source(900), Some(&saved), None)
             .expect("managed Git places its own checkout");
-        VaultCollectionManagement::new(&state)
-            .ensure_folder_inside_mount(&local(&outside), None, None)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
+            .ensure_folder_allowed(&local(&outside), None, None)
             .expect("the web app may name any folder");
     }
 
@@ -1632,7 +1967,7 @@ mod tests {
         std::fs::create_dir_all(&offline_path).expect("vault dir");
         std::fs::create_dir_all(&indexing_path).expect("vault dir");
 
-        let core = VaultCollectionManagement::new(&state);
+        let core = VaultCollectionManagement::new(&state, VaultAccess::to_everything());
         core.create(CreateVaultRequest {
             exclude_patterns: vec!["Private/**".to_string()],
             archive_folder: Some("Archive".to_string()),
@@ -1745,7 +2080,7 @@ mod tests {
         // Queued behind another Vault's indexing (ADR-35 decision 5).
         indexing_runtime.refresh_index_turn(|| Some(VaultIndexTurn::Waiting));
 
-        let authenticated = VaultCollectionManagement::new(&state)
+        let authenticated = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .list()
             .expect("authenticated discovery");
         assert_eq!(authenticated.vaults.len(), 4);
@@ -1821,7 +2156,7 @@ mod tests {
         );
 
         state.demo_mode = true;
-        let demo = VaultCollectionManagement::new(&state)
+        let demo = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .list()
             .expect("demo discovery");
         assert!(demo.demo_mode);
@@ -1918,7 +2253,7 @@ mod tests {
         url: &str,
         vault_subdirectory: Option<&str>,
     ) -> (VaultId, std::path::PathBuf) {
-        VaultCollectionManagement::new(state)
+        VaultCollectionManagement::new(state, VaultAccess::to_everything())
             .create(CreateVaultRequest {
                 enabled: false,
                 ..create_request("Remote notes", two_way_source(url, vault_subdirectory))
@@ -1993,7 +2328,7 @@ mod tests {
             disabled_vault_with_checkout(&state, "https://example.test/owner/old.git", None).await;
         std::fs::write(checkout.join("After.md"), "after\n").expect("note not yet committed");
 
-        let response = VaultCollectionManagement::new(&state)
+        let response = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 identity_edit(
@@ -2054,7 +2389,7 @@ mod tests {
         std::fs::write(checkout.join("Outside.md"), "outside\n").expect("outside change");
         let revision = ready_snapshot(&state).revision();
 
-        let refused = VaultCollectionManagement::new(&state)
+        let refused = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 identity_edit(
@@ -2080,7 +2415,7 @@ mod tests {
         let (state, mut worker, _directory) = test_state();
         let (vault_id, _checkout) =
             disabled_vault_with_checkout(&state, "https://example.test/owner/old.git", None).await;
-        let management = VaultCollectionManagement::new(&state);
+        let management = VaultCollectionManagement::new(&state, VaultAccess::to_everything());
 
         // The Vault runs and syncs, which remembers that turn and arms the
         // next one a day away.
@@ -2169,7 +2504,7 @@ mod tests {
         state.managed_git.deactivate(vault_id);
         std::fs::write(checkout.join("Outside.md"), "outside\n").expect("outside change");
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 identity_edit(
@@ -2190,7 +2525,7 @@ mod tests {
 
         // Resuming, as Settings does after a refusal, brings back the old
         // schedule and status rather than a fresh turn.
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .set_enabled(vault_id, ready_snapshot(&state).revision(), true)
             .await
             .expect("resume");
@@ -2246,7 +2581,7 @@ mod tests {
             )
             .expect("commit");
 
-        let response = VaultCollectionManagement::new(&state)
+        let response = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 identity_edit(
@@ -2279,7 +2614,7 @@ mod tests {
         repository.set_head_detached(head).expect("detach HEAD");
         let revision = ready_snapshot(&state).revision();
 
-        let refused = VaultCollectionManagement::new(&state)
+        let refused = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 identity_edit(
@@ -2318,7 +2653,7 @@ mod tests {
         let (vault_id, checkout) =
             disabled_vault_with_checkout(&state, "https://example.test/owner/old.git", None).await;
 
-        let response = VaultCollectionManagement::new(&state)
+        let response = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 EditVaultRequest {
@@ -2344,7 +2679,7 @@ mod tests {
     async fn credential_replacement_on_a_disabled_vault_registers_no_git_schedule() {
         let (state, _worker, _directory) = test_state();
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(CreateVaultRequest {
                 enabled: false,
                 https_credentials: Some(HttpsCredentialsInput {
@@ -2362,7 +2697,7 @@ mod tests {
         let vault_id = snapshot.vault_ids().next().expect("one Vault");
         assert_eq!(state.managed_git.poll_interval_for_test(vault_id), None);
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 EditVaultRequest {
@@ -2404,7 +2739,7 @@ mod tests {
     async fn credential_replacement_requests_an_immediate_retry_after_an_authentication_failure() {
         let (state, mut worker, _directory) = test_state();
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(CreateVaultRequest {
                 https_credentials: Some(HttpsCredentialsInput {
                     username: Some("git-user".to_string()),
@@ -2465,7 +2800,7 @@ mod tests {
         // stays `true` before and after, so without this fix nothing would
         // notice the value actually changed.
         let current = ready_snapshot(&state);
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 EditVaultRequest {
@@ -2502,7 +2837,7 @@ mod tests {
     async fn credential_replacement_notifies_definition_change_for_sse_consumers() {
         let (state, _worker, _directory) = test_state();
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(CreateVaultRequest {
                 https_credentials: Some(HttpsCredentialsInput {
                     username: Some("git-user".to_string()),
@@ -2521,7 +2856,7 @@ mod tests {
         let mut revisions = state.vaults.subscribe_revisions();
         let before = revisions.borrow().collection_revision;
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 EditVaultRequest {
@@ -2588,7 +2923,7 @@ mod tests {
     {
         let (state, mut worker, _directory) = test_state();
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Remote notes",
                 managed_git_source(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
@@ -2654,7 +2989,7 @@ mod tests {
         // credentials, no confirmation needed.
         let current = ready_snapshot(&state);
         let new_interval_secs = DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS * 2;
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 EditVaultRequest {
@@ -2748,7 +3083,8 @@ mod tests {
                     ),
                     ..state
                 };
-                let management = VaultCollectionManagement::new(&state);
+                let management =
+                    VaultCollectionManagement::new(&state, VaultAccess::to_everything());
                 management
                     .create(create_request(
                         "Remote notes",
@@ -2844,7 +3180,7 @@ mod tests {
         std::fs::create_dir_all(&repository_path).expect("create repo directory");
         git2::Repository::init(&repository_path).expect("init git repo");
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Existing checkout",
                 VaultSource::ExistingGit {
@@ -2875,7 +3211,7 @@ mod tests {
             "an ExistingGit PullOnly Vault must be tracked by the scheduler on activation"
         );
 
-        let core = VaultCollectionManagement::new(&state);
+        let core = VaultCollectionManagement::new(&state, VaultAccess::to_everything());
         core.sync(vault_id)
             .expect("manual sync must no longer be refused for an ExistingGit PullOnly Vault");
         core.retry(vault_id)
@@ -2898,7 +3234,7 @@ mod tests {
         std::fs::create_dir_all(&repository_path).expect("create repo directory");
         git2::Repository::init(&repository_path).expect("init git repo");
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Local history checkout",
                 VaultSource::ExistingGit {
@@ -2923,7 +3259,7 @@ mod tests {
             "a LocalHistory Vault must never be tracked by the scheduler"
         );
 
-        let core = VaultCollectionManagement::new(&state);
+        let core = VaultCollectionManagement::new(&state, VaultAccess::to_everything());
         core.sync(vault_id)
             .expect("manual sync admits a commit turn for a Vault with no remote");
         assert!(
@@ -2954,7 +3290,7 @@ mod tests {
         let path = directory.path().join("plain-notes");
         std::fs::create_dir_all(&path).expect("vault dir");
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request("Plain notes", VaultSource::Local { path }))
             .await
             .expect("create the Vault");
@@ -2963,7 +3299,7 @@ mod tests {
             .next()
             .expect("one Vault");
 
-        let core = VaultCollectionManagement::new(&state);
+        let core = VaultCollectionManagement::new(&state, VaultAccess::to_everything());
         assert_eq!(
             core.sync(vault_id).expect_err("sync refused").code,
             "capability_unavailable"
@@ -2989,7 +3325,7 @@ mod tests {
         let (state, _worker, directory) = test_state();
         let path = directory.path().join("later-notes");
         std::fs::create_dir_all(&path).expect("vault dir");
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Later notes",
                 VaultSource::Local { path: path.clone() },
@@ -3002,7 +3338,7 @@ mod tests {
             .expect("one Vault");
         std::fs::remove_dir_all(&path).expect("the folder goes away");
 
-        let core = VaultCollectionManagement::new(&state);
+        let core = VaultCollectionManagement::new(&state, VaultAccess::to_everything());
         let refused = core
             .retry(vault_id)
             .await
@@ -3037,7 +3373,7 @@ mod tests {
         let path = directory.path().join("fresh-notes");
         std::fs::create_dir_all(&path).expect("vault dir");
 
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Fresh notes",
                 VaultSource::Local { path: path.clone() },
@@ -3063,7 +3399,7 @@ mod tests {
     #[tokio::test]
     async fn a_managed_git_vaults_summary_reports_its_last_and_next_git_turn() {
         let (state, _worker, _directory) = test_state();
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Remote notes",
                 VaultSource::ManagedGit {
@@ -3084,7 +3420,7 @@ mod tests {
             .managed_git
             .record_outcome(vault_id, &Ok(crate::git::ManagedGitOutcome::UpToDate));
 
-        let listed = VaultCollectionManagement::new(&state)
+        let listed = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .list()
             .expect("list the collection");
         let summary = listed
@@ -3130,7 +3466,7 @@ mod tests {
     #[tokio::test]
     async fn shortening_the_poll_interval_brings_the_armed_next_turn_forward() {
         let (state, _worker, _directory) = test_state();
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Remote notes",
                 managed_git_source(DEFAULT_MANAGED_GIT_POLL_INTERVAL_SECS),
@@ -3154,7 +3490,7 @@ mod tests {
             "this test only means anything if the edit shortens the interval"
         );
         let current = ready_snapshot(&state);
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .edit(
                 vault_id,
                 EditVaultRequest {
@@ -3171,7 +3507,7 @@ mod tests {
             .await
             .expect("edit the Vault");
 
-        let listed = VaultCollectionManagement::new(&state)
+        let listed = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .list()
             .expect("list the collection");
         let summary = listed
@@ -3209,7 +3545,7 @@ mod tests {
     #[tokio::test]
     async fn a_managed_git_vault_reports_its_next_turn_before_its_first_one_completes() {
         let (state, _worker, _directory) = test_state();
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Remote notes",
                 VaultSource::ManagedGit {
@@ -3223,7 +3559,7 @@ mod tests {
             .await
             .expect("create the Vault");
 
-        let listed = VaultCollectionManagement::new(&state)
+        let listed = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .list()
             .expect("list the collection");
         let summary = listed.vaults.first().expect("the managed Vault");
@@ -3245,7 +3581,7 @@ mod tests {
         let (state, _worker, directory) = test_state();
         let vault_path = directory.path().join("local-notes");
         std::fs::create_dir_all(&vault_path).expect("create the Vault directory");
-        VaultCollectionManagement::new(&state)
+        VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .create(create_request(
                 "Local notes",
                 VaultSource::Local { path: vault_path },
@@ -3253,7 +3589,7 @@ mod tests {
             .await
             .expect("create the Vault");
 
-        let listed = VaultCollectionManagement::new(&state)
+        let listed = VaultCollectionManagement::new(&state, VaultAccess::to_everything())
             .list()
             .expect("list the collection");
         let summary = listed.vaults.first().expect("the Local Vault");

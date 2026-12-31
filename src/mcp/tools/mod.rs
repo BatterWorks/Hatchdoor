@@ -30,6 +30,12 @@ pub(super) const WRITE_DISABLED_MESSAGE: &str =
 /// an agent can branch on rather than the JSON-RPC number.
 pub(super) const WRITE_DISABLED_CODE: &str = "mcp_writes_disabled";
 
+/// What an agent reaches. The transport checked the shared MCP token before any
+/// tool runs, and that token opens every Vault until agent keys come (#1042).
+fn agent_access(state: &AppState) -> crate::people::VaultAccess {
+    state.people.vaults_of_the_shared_token()
+}
+
 /// Runs one `tools/call`. A structured error for a code the manual explains
 /// gains a `docs` field naming the page (#423); `batch` item errors sit inside
 /// a successful call and are never touched.

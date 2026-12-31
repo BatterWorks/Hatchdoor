@@ -84,6 +84,6 @@ Hatchdoor can tell you when a newer release is out. This is off until you turn i
 
 While it is on, Hatchdoor asks GitHub's public list of Hatchdoor releases once a day whether a newer one exists. The request carries your server's IP address, as any web request does, and the user-agent `Hatchdoor`. Nothing else goes with it: not your version, your notes, your Vaults, your settings or any token.
 
-When a newer release exists, a line at the top of the page says **Hatchdoor 2.9.0 is available** (with the real version number), with a **What's new** link to that release's notes on GitHub and a **How to upgrade** link back to this page. Close it with **×** and it stays closed in that browser until the next release comes out. If GitHub cannot be reached, the line goes away and Hatchdoor tries again the next day.
+When a newer release exists, a line at the top of the page tells the admins that **Hatchdoor 2.9.0 is available** (with the real version number), with a **What's new** link to that release's notes on GitHub and a **How to upgrade** link back to this page. Close it with **×** and it stays closed in that browser until the next release comes out. If GitHub cannot be reached, the line goes away and Hatchdoor tries again the next day.
 
 Turning it off stops the daily request at once, with no restart. A public demo instance never checks.

@@ -12,6 +12,7 @@ use crate::cache::{
     SqliteCache,
     vault_snapshots::{NoteBodies, VaultSnapshotRead},
 };
+use crate::people::VaultAccess;
 use crate::search::LayerSelection;
 use crate::vault::{Note, NoteLink, NoteLinks};
 use crate::vault_error::VaultOperationError;
@@ -762,15 +763,18 @@ pub enum OffloadedReadError {
 pub struct VaultReads {
     cache: Arc<SqliteCache>,
     vaults: VaultCollectionRuntime,
+    access: VaultAccess,
     surface: BrowseSurface,
 }
 
 impl VaultReads {
-    /// The handle for one request, on the browse surface this instance serves.
-    pub fn new(state: &crate::app_state::AppState) -> Self {
+    /// The handle for one request of whoever `access` is for, on the browse
+    /// surface this instance serves.
+    pub fn new(state: &crate::app_state::AppState, access: VaultAccess) -> Self {
         Self {
             cache: state.startup_sqlite.clone(),
             vaults: state.vaults.clone(),
+            access,
             surface: BrowseSurface::for_demo_mode(state.demo_mode),
         }
     }
@@ -789,9 +793,10 @@ impl VaultReads {
     {
         let cache = self.cache.clone();
         let vaults = self.vaults.clone();
+        let access = self.access.clone();
         let surface = self.surface;
         match tokio::task::spawn_blocking(move || {
-            work(&VaultReadCore::new(&cache, &vaults).on_surface(surface))
+            work(&VaultReadCore::new(&cache, &vaults, access).on_surface(surface))
         })
         .await
         {
@@ -812,14 +817,22 @@ impl VaultReads {
 pub struct VaultReadCore<'a> {
     cache: &'a SqliteCache,
     vaults: &'a VaultCollectionRuntime,
+    /// Asked in [`Self::control_block`] and [`selected_vaults`], which every
+    /// read goes through.
+    access: VaultAccess,
     surface: BrowseSurface,
 }
 
 impl<'a> VaultReadCore<'a> {
-    pub fn new(cache: &'a SqliteCache, vaults: &'a VaultCollectionRuntime) -> Self {
+    pub fn new(
+        cache: &'a SqliteCache,
+        vaults: &'a VaultCollectionRuntime,
+        access: VaultAccess,
+    ) -> Self {
         Self {
             cache,
             vaults,
+            access,
             surface: BrowseSurface::Everything,
         }
     }
@@ -1662,13 +1675,12 @@ impl<'a> VaultReadCore<'a> {
         vault_id: VaultId,
     ) -> Result<crate::vault_runtime::VaultControlBlock, VaultReadError> {
         let snapshot = self.vaults.snapshot();
-        let Some(vault) = snapshot.vaults.get(&vault_id) else {
-            return Err(unavailable(
-                vault_id,
-                "vault_not_found",
-                "Vault definition was not found".to_string(),
-                false,
-            ));
+        let vault = snapshot
+            .vaults
+            .get(&vault_id)
+            .filter(|_| self.access.reads(vault_id));
+        let Some(vault) = vault else {
+            return Err(vault_not_found(vault_id));
         };
         if !vault.enabled {
             return Err(unavailable(
@@ -1805,7 +1817,7 @@ impl<'a> VaultReadCore<'a> {
         map: impl Fn(VaultId, &str, &VaultSnapshotRead) -> Result<T, VaultReadError>,
     ) -> Result<VaultReadProjection<Vec<T>>, VaultReadError> {
         let snapshot = self.vaults.snapshot();
-        let selected = selected_vaults(&snapshot, scope)?;
+        let selected = selected_vaults(&snapshot, scope, &self.access)?;
         let mut data = Vec::new();
         let mut participants = Vec::with_capacity(selected.len());
         for selected in selected {
@@ -1872,6 +1884,16 @@ impl<'a> VaultReadCore<'a> {
     }
 }
 
+/// For a Vault that does not exist and one the reader does not reach alike.
+fn vault_not_found(vault_id: VaultId) -> VaultReadError {
+    unavailable(
+        vault_id,
+        "vault_not_found",
+        "Vault definition was not found".to_string(),
+        false,
+    )
+}
+
 pub(crate) struct SelectedVault {
     pub(crate) vault_id: VaultId,
     pub(crate) vault_name: String,
@@ -1891,24 +1913,26 @@ pub(crate) fn inactive_vault_message(
     }
 }
 
+/// The Vaults of a one-or-all read. Under `all` the ones the reader does not
+/// reach are left out here, before anything is ranked, cut off or counted.
 pub(crate) fn selected_vaults(
     snapshot: &crate::vault_runtime::VaultCollectionSnapshot,
     scope: VaultScope,
+    access: &VaultAccess,
 ) -> Result<Vec<SelectedVault>, VaultReadError> {
     let selected = match scope {
         VaultScope::All => snapshot
             .vaults
             .values()
-            .filter(|vault| vault.enabled)
+            .filter(|vault| vault.enabled && access.reads(vault.vault_id))
             .collect::<Vec<_>>(),
         VaultScope::One(vault_id) => {
-            let Some(vault) = snapshot.vaults.get(&vault_id) else {
-                return Err(unavailable(
-                    vault_id,
-                    "vault_not_found",
-                    "Vault definition was not found".to_string(),
-                    false,
-                ));
+            let vault = snapshot
+                .vaults
+                .get(&vault_id)
+                .filter(|_| access.reads(vault_id));
+            let Some(vault) = vault else {
+                return Err(vault_not_found(vault_id));
             };
             if !vault.enabled {
                 return Err(unavailable(
@@ -3146,6 +3170,7 @@ mod parsing_tests {
 
 #[cfg(test)]
 mod tests {
+    use crate::people::VaultAccess;
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
@@ -3252,7 +3277,11 @@ mod tests {
                 "[[Absent]] [missing](Gone.md) `[[Inline]]`\n```md\n[[Fenced]]\n```\n![[missing.png]]",
             )],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let result = reads
             .find_link_problems(
                 workspace.vault_ids[0],
@@ -3284,7 +3313,11 @@ mod tests {
                 ("There.md", "# There"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let result = reads
             .find_link_problems(
                 workspace.vault_ids[0],
@@ -3314,7 +3347,11 @@ mod tests {
                 ("Broken.md", "[[Missing]]"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let id = workspace.vault_ids[0];
         let orphans = reads
             .find_link_problems(id, Orphans, None, None)
@@ -3385,7 +3422,11 @@ mod tests {
             ],
         )]);
         let id = workspace.vault_ids[0];
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         // A note added after publication must not change this generation's resolution.
         std::fs::write(
             workspace.vault_paths[0].join("Shared missing.md"),
@@ -3460,7 +3501,11 @@ mod tests {
                 ("Plain.md", "# Plain\n\nNothing relevant."),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let projection = reads
             .find_text(VaultScope::All, &text("old-name.md"))
@@ -3501,7 +3546,11 @@ mod tests {
             ),
             ("Second", &[("b/Two.md", "kiwi\nkiwi")]),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let all = found(&reads, VaultScope::All, &text("kiwi"));
         // Path first, across Vaults, so the second Vault's Note sits between
@@ -3538,7 +3587,11 @@ mod tests {
                 ("zebra-notes/Plan.md", "# Plan\n\nnothing here"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let response = found(&reads, VaultScope::All, &text("zebra"));
         assert_eq!(found_paths(&response), ["Aliased", "zebra-notes/Plan"]);
@@ -3585,7 +3638,11 @@ mod tests {
                 ("Composed.md", "caf\u{e9} list"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let paths = |request: &TextMatchRequest| {
             found(&reads, VaultScope::All, request)
                 .notes
@@ -3633,7 +3690,11 @@ mod tests {
                 ("Home.md", "needle at home"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let layers = |names: &[&str]| TextMatchRequest {
             layers: names.iter().map(|name| name.to_string()).collect(),
             ..text("needle")
@@ -3655,8 +3716,12 @@ mod tests {
         assert_eq!(error.code, "invalid_layer_selection");
 
         // #109: a demo cannot reach a demoted Note by any selector.
-        let demo = VaultReadCore::new(&workspace.cache, &workspace.vaults)
-            .on_surface(BrowseSurface::DefaultOnly);
+        let demo = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        )
+        .on_surface(BrowseSurface::DefaultOnly);
         for request in [text("needle"), layers(&["sources"]), layers(&["all"])] {
             assert_eq!(
                 found_paths(&found(&demo, VaultScope::All, &request)),
@@ -3677,7 +3742,11 @@ mod tests {
                 ("Notes.md", "needle"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let narrowed = found(
             &reads,
@@ -3697,7 +3766,11 @@ mod tests {
             "Notes",
             &[("Edited.md", "before the edit"), ("Gone.md", "before too")],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let root = &workspace.vault_paths[0];
         std::fs::write(root.join("Edited.md"), "after the edit").expect("edit");
         std::fs::remove_file(root.join("Gone.md")).expect("delete");
@@ -3723,7 +3796,11 @@ mod tests {
     #[test]
     fn a_text_match_reads_a_file_with_invalid_utf8() {
         let workspace = workspace(&[("Notes", &[("Binary.md", "placeholder")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         std::fs::write(
             workspace.vault_paths[0].join("Binary.md"),
             b"valid start \xff\xfe then needle here",
@@ -3744,7 +3821,11 @@ mod tests {
                 ("Decoy.md", "see [[axb]] and 2  3 and a11"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         for needle in ["[[a.b]]", "*", "(", "a\\d+", "] and 2 * ("] {
             let response = found(&reads, VaultScope::All, &text(needle));
@@ -3758,7 +3839,11 @@ mod tests {
         let content =
             format!("needle one\nneedle two needle\nneedle three\nneedle four\n{long_line}");
         let workspace = workspace(&[("Notes", &[("Many.md", content.as_str())])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let with = |snippets: Option<usize>, needle: &str| {
             found(
                 &reads,
@@ -3808,7 +3893,11 @@ mod tests {
     #[test]
     fn a_text_match_reports_a_vault_whose_note_list_may_be_behind_as_stale() {
         let workspace = workspace(&[("Notes", &[("Old.md", "needle")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         std::fs::write(workspace.vault_paths[0].join("New.md"), "needle").expect("new note");
         workspace
             .cache
@@ -3832,7 +3921,11 @@ mod tests {
         // A capital sigma lowercases differently at the end of a word, which
         // must not stop a string matching inside a longer one.
         let workspace = workspace(&[("Notes", &[("Greek.md", "ΦΟΣΦΟΡΟΣ και φως")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         assert_eq!(
             found(&reads, VaultScope::All, &text("ΦΟΣ")).total_occurrences,
@@ -3850,7 +3943,11 @@ mod tests {
             "Notes",
             &[("Spanning.md", "---\nstatus: done\n---\n# Spanning\n")],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let response = found(&reads, VaultScope::All, &text("done\n---\n# Spanning"));
         let note = &response.notes[0];
@@ -3872,7 +3969,11 @@ mod tests {
         // 600, so the match's column as written is not its folded column.
         let line = format!("{}needle{}", "e\u{301}".repeat(300), "x".repeat(300));
         let workspace = workspace(&[("Notes", &[("Long.md", line.as_str())])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let response = found(&reads, VaultScope::All, &text("needle"));
         let snippet = &response.notes[0].snippets[0].text;
@@ -3889,7 +3990,11 @@ mod tests {
                 ("Home.md", "needle"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let response = found(
             &reads,
@@ -3906,7 +4011,11 @@ mod tests {
     #[test]
     fn a_text_match_does_not_follow_a_link_that_replaced_an_indexed_folder() {
         let workspace = workspace(&[("Notes", &[("inside/Note.md", "harmless")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let root = &workspace.vault_paths[0];
         let outside = root.parent().expect("parent").join("outside");
         std::fs::create_dir_all(&outside).expect("outside dir");
@@ -3925,7 +4034,11 @@ mod tests {
     #[test]
     fn a_text_match_reports_a_note_replaced_by_a_fifo_as_unread_without_blocking() {
         let workspace = workspace(&[("Notes", &[("Other.md", "zzz"), ("Kept.md", "zzz")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let path = workspace.vault_paths[0].join("Other.md");
         std::fs::remove_file(&path).expect("remove note");
         crate::vault::make_fifo(&path);
@@ -3940,7 +4053,11 @@ mod tests {
     #[test]
     fn a_text_match_reports_a_note_over_the_size_limit_as_unread() {
         let workspace = workspace(&[("Notes", &[("Big.md", "zzz"), ("Kept.md", "zzz")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(workspace.vault_paths[0].join("Big.md"))
@@ -3956,7 +4073,11 @@ mod tests {
     #[test]
     fn an_exact_read_refuses_a_note_over_the_size_limit() {
         let workspace = workspace(&[("Notes", &[("Big.md", "# Big")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let vault = workspace.vault_ids[0];
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -3983,7 +4104,11 @@ mod tests {
     #[test]
     fn every_exact_read_refuses_a_note_that_is_not_utf8_the_same_way() {
         let workspace = workspace(&[("Notes", &[("Odd.md", "# Odd")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let vault = workspace.vault_ids[0];
         std::fs::write(
             workspace.vault_paths[0].join("Odd.md"),
@@ -4016,7 +4141,11 @@ mod tests {
     #[test]
     fn an_exact_read_of_a_note_replaced_by_a_fifo_finds_no_note_without_blocking() {
         let workspace = workspace(&[("Notes", &[("Odd.md", "# Odd")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let vault = workspace.vault_ids[0];
         let path = workspace.vault_paths[0].join("Odd.md");
         std::fs::remove_file(&path).expect("remove note");
@@ -4053,7 +4182,11 @@ mod tests {
                 &StubEmbedder::new(384),
             )
             .expect("publish snapshot");
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let response = found(&reads, VaultScope::One(vault), &text("unique-token"));
         assert_eq!(found_paths(&response), ["Upper"]);
@@ -4081,7 +4214,11 @@ mod tests {
     #[test]
     fn a_text_match_refuses_an_empty_string_and_an_empty_folder() {
         let workspace = workspace(&[("Notes", &[("Home.md", "home")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         for request in [
             text(""),
@@ -4177,7 +4314,11 @@ mod tests {
     #[test]
     fn every_query_named_in_issue_19_answers_against_a_fixture_vault() {
         let workspace = workspace(&[("Reference", PROPERTY_VAULT)]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let scope = VaultScope::One(workspace.vault_ids[0]);
 
         // "Find all notes tagged space/hobby/selfhosting" — including the Note
@@ -4228,7 +4369,11 @@ mod tests {
     #[test]
     fn a_path_prefix_selects_a_folder_and_never_its_namesake() {
         let workspace = workspace(&[("Reference", PROPERTY_VAULT)]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let scope = VaultScope::One(workspace.vault_ids[0]);
 
         assert_eq!(
@@ -4258,7 +4403,11 @@ mod tests {
     #[test]
     fn property_conditions_cover_equality_ordering_existence_and_emptiness() {
         let workspace = workspace(&[("Reference", PROPERTY_VAULT)]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let scope = VaultScope::One(workspace.vault_ids[0]);
         let select = |condition| selected(&reads, scope, &query(vec![condition]));
 
@@ -4332,7 +4481,11 @@ mod tests {
     #[test]
     fn a_query_projects_only_the_properties_it_asked_for() {
         let workspace = workspace(&[("Reference", PROPERTY_VAULT)]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let scope = VaultScope::One(workspace.vault_ids[0]);
 
         let rows = reads
@@ -4387,7 +4540,11 @@ mod tests {
                 ],
             ),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let request = query(vec![tag_condition("topic")]);
 
         let projection = reads
@@ -4452,7 +4609,11 @@ mod tests {
             .cache
             .disconnect_vault_snapshot(second)
             .expect("remove second snapshot");
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let projection = reads
             .query_notes(VaultScope::All, &query(vec![tag_condition("topic")]))
@@ -4493,7 +4654,11 @@ mod tests {
             .expect("structure-only publish");
         assert!(published, "the structure pass must have run");
 
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let projection = reads
             .query_notes(
                 VaultScope::One(vault_id),
@@ -4513,7 +4678,11 @@ mod tests {
     #[test]
     fn a_malformed_query_is_refused_before_any_vault_is_resolved() {
         let workspace = workspace(&[("Reference", PROPERTY_VAULT)]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let missing_vault = VaultId::generate().expect("generate Vault id");
 
         // The same refusal at every scope, including a Vault that does not
@@ -4564,7 +4733,11 @@ mod tests {
                 ],
             ),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let trees = reads
             .trees(VaultScope::All, TreeScope::default())
@@ -4632,7 +4805,11 @@ mod tests {
     #[test]
     fn zero_enabled_vaults_is_a_complete_empty_projection() {
         let workspace = workspace(&[]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let projection = reads
             .trees(VaultScope::All, TreeScope::default())
@@ -4666,7 +4843,11 @@ mod tests {
             .disconnect_vault_snapshot(second)
             .expect("remove second snapshot");
 
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let stale = reads
             .trees(VaultScope::One(first), TreeScope::default())
             .expect("stale projection");
@@ -4713,7 +4894,11 @@ mod tests {
                 ],
             ),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
         let second = workspace.vault_ids[1];
 
@@ -4752,7 +4937,11 @@ mod tests {
                 ("98_Attachments/Some document.pdf", "pdf"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
 
         let (notes, assets, _) = reads
@@ -4782,7 +4971,11 @@ mod tests {
                 ("Shared.md", "# Shared"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
 
         let targets = vec!["Shared".to_string(), "Missing".to_string()];
@@ -4806,7 +4999,11 @@ mod tests {
             ("First", &[("Home.md", "# Home")]),
             ("Second", &[("Home.md", "# Home")]),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
 
         let directory = reads.vault_directory(first).expect("first Vault directory");
@@ -4830,7 +5027,11 @@ mod tests {
         // would, not an unrelated non-retryable filesystem error surfaced
         // later by a caller that only checked existence indirectly.
         let workspace = workspace(&[("First", &[("Home.md", "# Home")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
         std::fs::remove_dir_all(&workspace.vault_paths[0]).expect("remove vault directory");
 
@@ -4844,7 +5045,11 @@ mod tests {
     #[test]
     fn exact_note_for_download_returns_the_note_and_directory_from_one_control_block_fetch() {
         let workspace = workspace(&[("First", &[("Home.md", "# Home\n\nfirst")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
 
         let NoteDownload {
@@ -4881,7 +5086,11 @@ mod tests {
                 ("Scalar.md", "---\njust a string\n---\n# Scalar"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
         let metadata = |slug: &str| {
             reads
@@ -4955,7 +5164,11 @@ mod tests {
                 ("pic.png", "png"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
         let other = workspace.vault_paths[0].join("Other.md");
         std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000))
@@ -5012,7 +5225,11 @@ mod tests {
     #[test]
     fn a_note_read_returns_what_an_outside_process_just_wrote() {
         let workspace = workspace(&[("First", &[("Home.md", "# Home\n\nbefore")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
         let before = reads
             .exact_note(first, "home")
@@ -5050,7 +5267,11 @@ mod tests {
                 ("Folder/Orphan.md", "# Orphan\n\nlonely"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let first = workspace.vault_ids[0];
 
         let result = reads
@@ -5122,7 +5343,11 @@ mod tests {
                 ("Short.md", "one two\n\n![](b.png)\n![](c.png)\n"),
             ],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let stats = reads
             .statistics_detail(workspace.vault_ids[0])
@@ -5152,7 +5377,11 @@ mod tests {
             "First",
             &[("Home.md", "# Home\n"), ("Second.md", "# Second\n")],
         )]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         // The report reads the clock itself, so bracket the call rather than
         // comparing against a second reading that a month rollover could have
@@ -5288,7 +5517,7 @@ mod tests {
             .replace_vault_snapshot(vault_id, &index, &StubEmbedder::new(384))
             .expect("publish snapshot");
 
-        let stats = VaultReadCore::new(&cache, &vaults)
+        let stats = VaultReadCore::new(&cache, &vaults, VaultAccess::to_everything())
             .statistics_detail(vault_id)
             .expect("statistics detail succeeds")
             .stats;
@@ -5322,7 +5551,11 @@ mod tests {
     #[test]
     fn statistics_detail_reports_vault_not_found_for_an_unregistered_vault() {
         let workspace = workspace(&[("First", &[("Home.md", "# Home\n")])]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let missing = VaultId::generate().expect("generate Vault id");
         let error = reads
@@ -5373,7 +5606,11 @@ mod tests {
         )]);
         let vault_id = workspace.vault_ids[0];
         let index = VaultIndex::build(&workspace.vault_paths[0]).expect("index");
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let with_files = TreeScope {
             include_files: true,
             ..TreeScope::default()
@@ -5438,7 +5675,11 @@ mod tests {
     }
 
     fn read_tree(workspace: &Workspace, tree_scope: TreeScope) -> VaultExplorerFolder {
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         reads
             .trees(VaultScope::One(workspace.vault_ids[0]), tree_scope)
             .expect("tree")
@@ -5525,7 +5766,11 @@ mod tests {
     fn a_missing_folder_refuses_while_a_real_folder_without_notes_reads_empty() {
         let workspace = tree_workspace();
         let vault_id = workspace.vault_ids[0];
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         // A real folder that holds no Note of its own is a successful read.
         let archive = read_tree(
@@ -5712,7 +5957,11 @@ mod tests {
             ("First", &[("archive/2024/Old.md", "# Old")]),
             ("Second", &[("Home.md", "# Home")]),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let second = workspace.vault_ids[1];
 
         let projection = reads
@@ -5746,7 +5995,11 @@ mod tests {
             ("First", &[("Home.md", "# Home")]),
             ("Second", &[("Home.md", "# Home")]),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let error = reads
             .trees(
@@ -5777,7 +6030,11 @@ mod tests {
         // Nothing refused the folder here — there was nothing to ask. That is
         // a different fact from every Vault lacking it, and reads differently.
         let workspace = workspace(&[]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let projection = reads
             .trees(
@@ -5916,7 +6173,11 @@ mod tests {
                 )],
             ),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let vault_id = workspace.vault_ids[0];
 
         let response = saved(&reads, vault_id);
@@ -5951,7 +6212,11 @@ mod tests {
     #[test]
     fn evaluating_saved_queries_never_changes_the_note_or_what_the_index_holds() {
         let workspace = workspace(&[("Home", SUBSCRIPTION_VAULT)]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let vault_id = workspace.vault_ids[0];
         let path = workspace.vault_paths[0].join("Active subscriptions.md");
         let before = std::fs::read(&path).expect("read note");
@@ -5981,6 +6246,7 @@ mod tests {
             &workspace.cache,
             &workspace.vaults,
             &embedder,
+            VaultAccess::to_everything(),
         );
         let hits = search
             .search(crate::search::vault_scoped::VaultSearchRequest {
@@ -6017,7 +6283,11 @@ mod tests {
     #[test]
     fn a_note_without_saved_queries_answers_an_empty_list_and_a_missing_note_answers_none() {
         let workspace = workspace(&[("Home", SUBSCRIPTION_VAULT)]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let vault_id = workspace.vault_ids[0];
         let plain = reads
             .saved_queries(vault_id, "netflix")
@@ -6047,9 +6317,17 @@ mod tests {
             ],
         )]);
         let vault_id = workspace.vault_ids[0];
-        let everything = VaultReadCore::new(&workspace.cache, &workspace.vaults);
-        let demo = VaultReadCore::new(&workspace.cache, &workspace.vaults)
-            .on_surface(super::BrowseSurface::DefaultOnly);
+        let everything = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
+        let demo = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        )
+        .on_surface(super::BrowseSurface::DefaultOnly);
 
         let rows = |reads: &VaultReadCore<'_>| {
             let response = reads
@@ -6075,7 +6353,11 @@ mod tests {
                 )],
             ),
         ]);
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let vault_id = workspace.vault_ids[0];
 
         let evaluation = reads
@@ -6126,7 +6408,11 @@ mod tests {
         let content = "---\ntitle: Home\n---\nintro\n# A\na\n## B\nb\n";
         let workspace = workspace(&[("Notes", &[("Home.md", content)])]);
         let vault_id = workspace.vault_ids[0];
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
 
         let note = reads.exact_note(vault_id, "home").unwrap().unwrap();
         let outline = reads.note_outline(vault_id, "home").unwrap().unwrap();
@@ -6161,7 +6447,11 @@ mod tests {
             ],
         )]);
         let vault_id = workspace.vault_ids[0];
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let headings = ["A".to_string()];
         assert!(reads.note_outline(vault_id, "ghost").unwrap().is_none());
         assert!(
@@ -6180,8 +6470,12 @@ mod tests {
         assert!(reads.note_outline(vault_id, &clip).unwrap().is_some());
 
         // #109: a demo is told a demoted Note is absent.
-        let demo = VaultReadCore::new(&workspace.cache, &workspace.vaults)
-            .on_surface(BrowseSurface::DefaultOnly);
+        let demo = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        )
+        .on_surface(BrowseSurface::DefaultOnly);
         assert!(demo.note_outline(vault_id, &clip).unwrap().is_none());
         assert!(
             demo.note_sections(vault_id, &clip, &headings)
@@ -6194,7 +6488,11 @@ mod tests {
     fn a_malformed_heading_list_is_refused_before_the_note_is_looked_up() {
         let workspace = workspace(&[("Notes", &[("Home.md", "# A\n")])]);
         let vault_id = workspace.vault_ids[0];
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         for headings in [Vec::new(), vec![String::new()], vec!["A".to_string(); 11]] {
             // Refused for a Note that does not exist too: the list is checked
             // first.
@@ -6213,7 +6511,11 @@ mod tests {
         let content = "---\nk: v\n---\nintro\n# A\na\n## B\nb\n```\n# fenced\n```\n### C\nc\n## D\r\nd\r\n# E\ne";
         let workspace = workspace(&[("Notes", &[("Home.md", content)])]);
         let vault_id = workspace.vault_ids[0];
-        let reads = VaultReadCore::new(&workspace.cache, &workspace.vaults);
+        let reads = VaultReadCore::new(
+            &workspace.cache,
+            &workspace.vaults,
+            VaultAccess::to_everything(),
+        );
         let path = workspace.vault_paths[0].join("Home.md");
         let outline = reads.note_outline(vault_id, "home").unwrap().unwrap();
         assert_eq!(outline.headings.len(), 5);

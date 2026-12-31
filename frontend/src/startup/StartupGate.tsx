@@ -13,7 +13,8 @@ import type { StartupStatus } from "./useStartupStatus";
  * nothing else in the app can offer the model choice. A demo instance never
  * gates on `terms_required`, latched or not: its server 404s both accept and
  * decline, so the visitor gets the workspace and the search dialog's
- * visitor-grade "unavailable" sentence instead of dead operator controls.
+ * visitor-grade "unavailable" sentence instead of dead operator controls. The
+ * same goes for a person who is no admin, whom the server refuses both.
  *
  * The decision waits for its inputs (#339): until discovery has resolved and
  * the first startup answer has landed, nothing mounts, so the workspace is
@@ -30,6 +31,7 @@ export function StartupGate({
   hasRegistryRecovery,
   hasNoVaults,
   demoMode = false,
+  isAdmin = true,
   actionError = null,
   onAcceptGemma,
   onDeclineGemma,
@@ -42,6 +44,7 @@ export function StartupGate({
   hasRegistryRecovery: boolean;
   hasNoVaults: boolean;
   demoMode?: boolean;
+  isAdmin?: boolean;
   /** Why the last Accept or Decline did not start setup (#642). */
   actionError?: string | null;
   onAcceptGemma: () => void;
@@ -68,7 +71,7 @@ export function StartupGate({
 
   const shouldGate =
     statusExpected &&
-    ((status?.state === "terms_required" && !demoMode) ||
+    ((status?.state === "terms_required" && !demoMode && isAdmin) ||
       (status?.state === "downloading" && !hasSteppedPastGate));
   if (!shouldGate) {
     return children;

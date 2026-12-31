@@ -587,6 +587,26 @@ test("a change to managing people names its guides", async () => {
   }
 });
 
+test("a change to who can open a Vault names the guide on sharing", async () => {
+  const guide = "docs/user-vault/02 Guides/How to share a Vault.md";
+  for (const file of [
+    "src/people/vault_access.rs",
+    "frontend/src/features/vault-access/ShareVault.tsx",
+  ]) {
+    const root = await fixture();
+    git(root, ["switch", "--quiet", "development"]);
+    await write(root, guide);
+    await commit(root, "guide");
+    git(root, ["switch", "--quiet", "-c", "sharing"]);
+    await write(root, file, "// a new level\n");
+    await commit(root, "sharing");
+
+    const result = run(root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /How to share a Vault\.md/);
+  }
+});
+
 // #486: the Docker Hub overview is published from this repository and repeats
 // the install steps, so whatever can outdate them must name it. It is the one
 // reading-list entry outside docs/user-vault.
