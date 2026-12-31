@@ -16,6 +16,8 @@ use crate::people::{Agent, PeopleAccess, Refused};
 use super::config::{McpConfig, is_supported_protocol_version};
 use super::limits::retry_after_seconds;
 
+const DEMO_TAKES_NO_AGENT: &str = "This Hatchdoor is a public demo right now, so no agent key works here. Tell the person you work for: whoever runs this server can switch the demo off, and your key then works again.";
+
 /// Who is asking, once MCP is on, the page that asks is an allowed one and the
 /// key works, in that order. Counts as a use of the key.
 pub async fn validate_mcp_request(
@@ -24,6 +26,17 @@ pub async fn validate_mcp_request(
     config: &McpConfig,
     people: &PeopleAccess,
 ) -> Result<Agent, Box<Response>> {
+    // ADR-63 decision 8. Whatever the key, and whether or not agent access is
+    // on or anybody is picked.
+    if people.is_a_demo() {
+        return Err(Box::new(jsonrpc_error_response(
+            StatusCode::FORBIDDEN,
+            Value::Null,
+            -32001,
+            DEMO_TAKES_NO_AGENT.to_string(),
+        )));
+    }
+
     if !config.enabled {
         return Err(Box::new(StatusCode::NOT_FOUND.into_response()));
     }

@@ -3,8 +3,8 @@
 //! reset link lead to.
 //!
 //! A sign-in guards `/api/v1/people`. Everyone who has one reads the list, and
-//! `people` refuses every change to someone who is not an admin. A demo has
-//! none of these routes (`src/server.rs`).
+//! `people` refuses every change to someone who is not an admin. A visitor
+//! to a demo reads the list as the demo person does (`src/demo_answers.rs`).
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};

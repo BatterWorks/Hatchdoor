@@ -872,9 +872,7 @@ describe("SearchDialog surfaces the shrunk startup gate's state (#150)", () => {
       startupStatus: { state: "failed", message: operatorCopy },
     });
 
-    expect(
-      screen.getByText("Search is unavailable on this demo right now."),
-    ).toBeVisible();
+    expect(screen.getByText("Search is unavailable right now.")).toBeVisible();
     expect(screen.queryByText(operatorCopy)).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Retry setup" }),

@@ -1,3 +1,5 @@
+import type { OnADemo } from "./lib/visiting";
+
 // A Vault's immutable identity: a canonical UUID string. Never a display
 // name — names are editable and not unique (docs/migrations/vault-scoped-clients.md).
 export type VaultId = string;
@@ -57,7 +59,8 @@ export type VaultRuntimeErrorDetail =
 
 export type VaultRuntimeError = {
   code: string;
-  message: string;
+  /** A public demo leaves it out, as it can name a folder or an address. */
+  message?: string;
   retryable: boolean;
   detail?: VaultRuntimeErrorDetail;
 };
@@ -105,25 +108,28 @@ export type VaultGitMode = "local_history" | "pull_only" | "two_way";
  * `#[serde(tag = "type")] VaultSource`). Never carries credentials — those
  * live behind `credential_configured` on `VaultSummary` instead. The folder is
  * there for an admin only, and an edit without it means the same one (ADR-60). */
-export type VaultSource =
-  | { type: "local"; path?: string }
-  | {
-      type: "existing_git";
-      repository_path?: string;
-      repository_url?: string;
-      branch?: string;
-      vault_subdirectory?: string;
-      mode: VaultGitMode;
-      poll_interval_secs: number;
-    }
-  | {
-      type: "managed_git";
-      repository_url: string;
-      branch?: string;
-      vault_subdirectory?: string;
-      mode: VaultGitMode;
-      poll_interval_secs: number;
-    };
+export type VaultSource = OnADemo &
+  (
+    | { type: "local"; path?: string }
+    | {
+        type: "existing_git";
+        repository_path?: string;
+        repository_url?: string;
+        branch?: string;
+        vault_subdirectory?: string;
+        mode: VaultGitMode;
+        poll_interval_secs: number;
+      }
+    | {
+        type: "managed_git";
+        /** A public demo leaves it out. */
+        repository_url?: string;
+        branch?: string;
+        vault_subdirectory?: string;
+        mode: VaultGitMode;
+        poll_interval_secs: number;
+      }
+  );
 
 /** One Vault's discovery entry from `GET /api/v1/vaults`. The four status
  * fields are independent — a Vault can be `activation: "active"` and
@@ -153,12 +159,12 @@ export type VaultSummary = {
   /** When this Vault's last scheduled or manual Git turn finished, RFC 3339
    * UTC — whether it succeeded or failed, so read it with `git` rather than
    * as a successful sync. Absent for a Vault with no remote to poll, one
-   * that has not completed a turn yet, and on the read-only demo. */
+   * that has not completed a turn yet, and on a demo with nobody picked. */
   last_checked_at?: string;
   /** When this Vault's next scheduled Git turn is due, RFC 3339 UTC. Present
    * for every Vault with a remote to poll, including one that has never
    * completed a turn — it is due immediately, not unscheduled. Absent for a
-   * Vault with no remote, and on the read-only demo. */
+   * Vault with no remote, and on a demo with nobody picked. */
   next_attempt_at?: string;
   watcher: "running" | "disabled" | "unavailable";
   capabilities: VaultCapabilities;
@@ -167,16 +173,16 @@ export type VaultSummary = {
   git_error?: VaultRuntimeError;
   watcher_error?: VaultRuntimeError;
   /** Absent until a recovery branch is requested, once the conflict clears,
-   * and on the read-only demo. */
+   * and on a demo with nobody picked. */
   recovery_branch?: RecoveryBranchStatus;
   /** The form this Vault writes new note links and embeds in (ADR-33), read
    * from the Vault on every listing. Absent when the Vault cannot be read and
-   * on the read-only demo; treat absent as `"wikilink"`. */
+   * on a demo with nobody picked; treat absent as `"wikilink"`. */
   link_style?: LinkStyle;
   /** The path form a Markdown link takes in this Vault. */
   link_path_form?: LinkPathForm;
   /** Who can open this Vault, and what the reader can do with it (ADR-59).
-   * Absent on the read-only demo, which nobody signs in to. */
+   * Absent on a demo with nobody picked. */
   access?: VaultAccess;
 };
 
@@ -597,7 +603,8 @@ export type LastAgentConnection = {
  * not vouched for. Never the key. */
 export type ExternalSearchModel = {
   model: string;
-  address: string;
+  /** A public demo leaves it out. */
+  address?: string;
   note: string;
 };
 

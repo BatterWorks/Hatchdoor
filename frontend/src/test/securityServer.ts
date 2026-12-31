@@ -8,6 +8,7 @@ import type {
   SecurityReport,
   SeenArrival,
 } from "../features/security/security";
+import type { DemoReport } from "../features/public-demo/publicDemo";
 import type { OwnPage } from "../features/signing-in/ownPage";
 import { INES, NORA, RIGHT_CODE, TOMAS } from "./peopleServer";
 
@@ -70,6 +71,10 @@ type Over = Partial<Omit<SecurityReport, "wrong_tries" | "settings">> & {
   values?: Record<string, string>;
   /** Set by the environment. */
   locked?: string[];
+  /** The settings whose value a demo leaves out. */
+  hidden?: string[];
+  /** What `GET /api/v1/security/demo` says. */
+  demo?: DemoReport;
   /** The reader's own page, where it differs. */
   me?: Partial<OwnPage>;
 };
@@ -78,6 +83,8 @@ export function fakeSecurity({
   wrong_tries,
   values = {},
   locked = [],
+  hidden = [],
+  demo,
   me = {},
   ...over
 }: Over = {}) {
@@ -93,6 +100,7 @@ export function fakeSecurity({
       an_admin_has_a_password: true,
       shipped_strong_words: ["phr", "phrh", "mfa"],
       arrival: AT_HOME,
+      public_demo: { on: false, person: null },
       ...over,
       wrong_tries: { ...NO_TRIES, ...wrong_tries },
       settings: [],
@@ -112,6 +120,7 @@ export function fakeSecurity({
     meAfter: null as Partial<OwnPage> | null,
     /** How many connected an account at the next service before. */
     usersThere: 0,
+    demo,
     isAway: false,
     provedUntil: null as string | null,
     /** The changes sent, as `[route, body]`. */
@@ -132,7 +141,7 @@ export function fakeSecurity({
   const settings = () =>
     Object.entries(server.values).map(([key, value]) => ({
       key,
-      value,
+      ...(hidden.includes(key) ? { hidden_in_a_demo: ["value"] } : { value }),
       locked: locked.includes(key) ? ("environment" as const) : null,
     }));
   const change = (route: string, body: Record<string, unknown>) => {
@@ -168,6 +177,10 @@ export function fakeSecurity({
       return json({ settings: settings() });
     }
     const refused = lacksProof(body.proof);
+    if (!refused && route === "/api/v1/security/demo" && server.demo) {
+      const person_id = body.person_id as string | null;
+      server.demo = { ...server.demo, person_id };
+    }
     const { service: connected } = server.report;
     if (!refused && connected && route.endsWith("/sign-in-service/direct")) {
       const service = { ...connected, direct: body.direct === true };
@@ -216,6 +229,8 @@ export function fakeSecurity({
     switch (url) {
       case "/api/v1/security":
         return json({ ...server.report, settings: settings() });
+      case "/api/v1/security/demo":
+        return json(server.demo);
       case "/api/v1/security/news":
         return json({ news: server.report.events.some((each) => each.is_new) });
       case "/api/v1/people":

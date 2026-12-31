@@ -1,6 +1,9 @@
+import { isHiddenInDemo } from "../../lib/visiting";
 import { joinNames } from "../signing-in";
 import {
+  cameThroughProxy,
   HTTPS_ONLY,
+  isHiddenValue,
   isOn,
   SECOND_STEP,
   SIGN_IN_DAYS,
@@ -67,7 +70,7 @@ export function eventWords({
   }
 }
 
-export type Part = "lately" | "codes" | "reach" | "folder" | "service";
+export type Part = "lately" | "codes" | "reach" | "folder" | "service" | "demo";
 
 /** One line of the checklist. */
 export type Check = {
@@ -139,14 +142,16 @@ function codeRule(report: SecurityReport): Check {
 }
 
 function connections(report: SecurityReport): Check {
-  const { proxy, proxy_is_named, address, https } = report.arrival;
+  const { proxy_is_named, address, https } = report.arrival;
+  const proxy = cameThroughProxy(report.arrival);
   const opens = "reach";
   if (proxy && !proxy_is_named) {
     return {
       state: "look",
-      title: valueOf(report, TRUSTED_PROXY)
-        ? "The wrong proxy is named"
-        : "A proxy in front isn't named",
+      title:
+        valueOf(report, TRUSTED_PROXY) || isHiddenValue(report, TRUSTED_PROXY)
+          ? "The wrong proxy is named"
+          : "A proxy in front isn't named",
       summary:
         "Hatchdoor can't see where visitors come from, or whether they use HTTPS.",
       opens,
@@ -252,7 +257,9 @@ function sharedToken(
 
 /** Whether there is something to do before people can have home folders. */
 export const hasNoHomeFolders = ({ home_folders: here }: SecurityReport) =>
-  !here.ready && Boolean(here.to_add || here.in_the_way?.length);
+  !here.ready &&
+  (isHiddenInDemo(here, "to_add") ||
+    Boolean(here.to_add || here.in_the_way?.length));
 
 const noHomeFolders = (report: SecurityReport): Check[] =>
   hasNoHomeFolders(report)
@@ -266,6 +273,20 @@ const noHomeFolders = (report: SecurityReport): Check[] =>
         },
       ]
     : [];
+
+/** The line about a public demo, always the last one. */
+const publicDemo = ({
+  public_demo: { on, person },
+}: SecurityReport): Check => ({
+  state: "choice",
+  title: on ? "This server is a public demo" : "Not a public demo",
+  summary: on
+    ? `Anyone can look around${person ? ` as ${person}` : ""}. Nobody can change anything.`
+    : person
+      ? `If it becomes one, visitors look around as ${person}.`
+      : "Everyone has to sign in.",
+  opens: "demo",
+});
 
 /** Everything the page checks, what needs a look first. */
 export function checklist(
@@ -301,6 +322,7 @@ export function checklist(
     connections(report),
     outsideService(report),
     agents(report),
+    publicDemo(report),
   ];
   const isLook = ({ state }: Check) => state === "look";
   return [...checks.filter(isLook), ...checks.filter((each) => !isLook(each))];

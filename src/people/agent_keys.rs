@@ -256,6 +256,9 @@ impl PeopleAccess {
         secret: &str,
         address: Option<IpAddr>,
     ) -> Result<Agent, Refused> {
+        if self.is_a_demo() {
+            return Err(Refused::Demo);
+        }
         let fingerprint = fingerprint::of_code(secret);
         let opens = |key: &KeyOnFile| match &key.opened_by {
             OpenedBy::Secret { fingerprint: known } => *known == fingerprint,

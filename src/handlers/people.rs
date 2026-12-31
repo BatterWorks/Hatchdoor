@@ -1,8 +1,8 @@
 //! Setting the instance up, signing in and signing out, over HTTP.
 //!
 //! These routes are open: they are how someone comes to have a sign-in. What
-//! they are given goes to `people`, which decides. A demo has none of them
-//! (`src/server.rs`).
+//! they are given goes to `people`, which decides. A demo refuses all of them
+//! but the read of who is here, which says whom a visitor looks around as.
 
 use axum::Json;
 use axum::extract::State;
@@ -100,6 +100,10 @@ pub async fn session_handler(
 ) -> Response {
     let session = match actor_of(&state.people, &arrival, &headers) {
         Some(actor) => session_of(&actor),
+        None if let Some(visitor) = state.people.visitor() => SessionResponse {
+            state: "visiting",
+            ..session_of(&visitor)
+        },
         None => {
             let (service, direct) = state.people.offered_service().unzip();
             let standing = state.people.standing();
@@ -399,7 +403,8 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::ServiceRefused(_)
         | Refused::KeyTooLow { .. }
         | Refused::TokenFrom2xIsLimited
-        | Refused::NotForAKey => StatusCode::FORBIDDEN,
+        | Refused::NotForAKey
+        | Refused::Demo => StatusCode::FORBIDDEN,
         Refused::NotSetUp
         | Refused::LastWayIn
         | Refused::ServiceIsOnlyWayIn(_)
@@ -419,7 +424,8 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::AccountTakenOnALink(_)
         | Refused::TiedAlready(_)
         | Refused::HasAPassword
-        | Refused::GroupNameTaken(_) => StatusCode::CONFLICT,
+        | Refused::GroupNameTaken(_)
+        | Refused::DemoPersonSetOnServer => StatusCode::CONFLICT,
         Refused::DeadSetupLink
         | Refused::DeadOldToken
         | Refused::DeadInvite

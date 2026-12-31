@@ -90,12 +90,15 @@ pub enum Denied {
         has: Level,
         needs: Need,
     },
+    /// They visit a demo, which changes for nobody.
+    Demo,
 }
 
 impl std::fmt::Display for Denied {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unreachable => formatter.write_str("Vault definition was not found"),
+            Self::Demo => formatter.write_str(DEMO_CHANGES_NOTHING),
             Self::NotAtThisLevel {
                 has,
                 needs: Need::Manage,
@@ -163,8 +166,9 @@ pub struct VaultAccess {
 pub(super) enum Who {
     /// A person here, or an agent of theirs.
     Known(Doer),
-    /// Anyone on a demo, which publishes the reads of every Vault it serves
-    /// (ADR-63).
+    /// Anyone on a demo with nobody picked, which publishes the reads of every
+    /// Vault it serves (ADR-63 decision 3). With a demo person a visitor is
+    /// [`Doer::Person`], by an [`Actor`] that changes nothing.
     Visitor,
     /// Whoever a test of another module needs.
     #[cfg(test)]
@@ -312,7 +316,10 @@ impl PeopleAccess {
 
     /// What anyone reaches on a demo.
     pub fn vaults_of_a_visitor(&self) -> VaultAccess {
-        self.asked_by(Who::Visitor, CameFrom::default())
+        let who = self
+            .visitor()
+            .map_or(Who::Visitor, |visitor| Who::Known(Doer::Person(visitor)));
+        self.asked_by(who, CameFrom::default())
     }
 
     pub(super) fn asked_by(&self, who: Who, from: CameFrom) -> VaultAccess {
@@ -832,7 +839,11 @@ impl Who {
         need: Need,
         now: SystemTime,
     ) -> Result<(), Denied> {
-        let (has, needs) = match self.reach(records, vault_id, now).allows(need) {
+        let reach = self.reach(records, vault_id, now);
+        if self.is_a_visitor() && need != Need::Read && reach.sees() {
+            return Err(Denied::Demo);
+        }
+        let (has, needs) = match reach.allows(need) {
             Err(Denied::NotAtThisLevel { has, needs }) => (has, needs),
             answer => return answer,
         };
@@ -840,6 +851,16 @@ impl Who {
             Some(key) => Denied::KeyNotAtThisLevel { key, has, needs },
             None => Denied::NotAtThisLevel { has, needs },
         })
+    }
+
+    fn is_a_visitor(&self) -> bool {
+        match self {
+            Self::Known(Doer::Person(actor)) => actor.is_a_visitor(),
+            Self::Known(Doer::Agent { .. }) => false,
+            Self::Visitor => true,
+            #[cfg(test)]
+            Self::Everything => false,
+        }
     }
 
     /// The level of an agent's key on this instance now. `None` for anyone
@@ -884,6 +905,12 @@ impl VaultAccess {
             Who::Known(Doer::Agent { agent, .. }) => Some(agent),
             _ => None,
         }
+    }
+
+    /// Whether nobody is behind this. On a demo that is a visitor while nobody
+    /// is picked, who gets notes and nothing about the instance.
+    pub fn is_for_notes_alone(&self) -> bool {
+        !matches!(self.who, Who::Known(_))
     }
 
     /// The names a change to a note is kept under. `None` for a visitor to a

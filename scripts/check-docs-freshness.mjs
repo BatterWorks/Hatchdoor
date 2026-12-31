@@ -273,6 +273,21 @@ const SURFACES = [
     ],
   },
   {
+    id: "public-demo",
+    label: "What a public demo shows and hides",
+    paths: [
+      "src/demo_answers.rs",
+      "src/people/demo_person.rs",
+      "src/vault_management/public_demo.rs",
+      "frontend/src/features/public-demo/",
+    ],
+    notes: [
+      `${CONCEPTS}/The security model.md`,
+      `${REFERENCE}/HTTP API reference.md`,
+      `${REFERENCE}/Settings and environment variables reference.md`,
+    ],
+  },
+  {
     id: "vault-access",
     label: "Who can open which Vault",
     paths: ["src/people/vault_access.rs", "frontend/src/features/vault-access/"],

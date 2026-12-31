@@ -127,6 +127,15 @@ pub struct SecurityReport {
     pub an_admin_has_a_password: bool,
     /// The words for a strong sign-in that a new service begins with.
     pub shipped_strong_words: [&'static str; 3],
+    pub public_demo: PublicDemo,
+}
+
+/// For the line about it on the page. `demo_choices` has the rest.
+#[derive(Debug, Serialize)]
+pub struct PublicDemo {
+    pub on: bool,
+    /// Whom visitors look around as.
+    pub person: Option<String>,
 }
 
 impl PeopleAccess {
@@ -137,7 +146,7 @@ impl PeopleAccess {
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         records.admin_behind(&actor.into(), now)?;
-        let (_, reader) = records.behind(actor, now)?;
+        let reader = records.person_behind(actor, now)?;
         let joined = |person: &&Person| person.is_here() && person.has_joined();
         let mut without_a_code: Vec<String> = Vec::new();
         for person in records.people.iter().filter(joined) {
@@ -179,6 +188,12 @@ impl PeopleAccess {
                 person.is_here() && person.admin && person.password_fingerprint().is_some()
             }),
             shipped_strong_words: SHIPPED_STRONG_WORDS,
+            public_demo: PublicDemo {
+                on: self.is_a_demo(),
+                person: records
+                    .demo_person()
+                    .map(|person| person.sign_in_name.clone()),
+            },
         })
     }
 
@@ -189,7 +204,7 @@ impl PeopleAccess {
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         records.admin_behind(&actor.into(), now)?;
-        let (_, reader) = records.behind(actor, now)?;
+        let reader = records.person_behind(actor, now)?;
         let events = self.events(records);
         let now = written_time(now);
         Ok(events.iter().any(|event| event.is_new_to(reader, &now)))
@@ -311,10 +326,7 @@ impl PeopleAccess {
     }
 
     /// The same from the whole activity record, once at the start.
-    pub(super) fn read_security_events(&self) {
-        let Some(state_dir) = &self.inner.state_dir else {
-            return;
-        };
+    pub(super) fn read_security_events(&self, state_dir: &Path) {
         match activity::read(state_dir) {
             Ok(written) => {
                 let mut events = self.security_events();

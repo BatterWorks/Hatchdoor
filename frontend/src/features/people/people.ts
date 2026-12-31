@@ -40,6 +40,9 @@ export type ListedPerson = {
   code_optional?: boolean;
   /** For an admin only. */
   agent_keys?: AgentKey[];
+  /** Visitors look around as them while this server is a public demo, and
+   * where that is set. For an admin only. */
+  demo_person?: "here" | "on_server";
 };
 
 export type ListedGroup = {

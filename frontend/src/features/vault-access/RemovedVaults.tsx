@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { HiddenInDemo } from "../../components/HiddenInDemo";
 import {
   formatWhen,
   KeptNotice,
@@ -86,7 +87,7 @@ export function RemovedVaults({
             · removed {formatWhen(vault.removed_at)}
             <span className="vault-access-folder">
               {vault.folder_present ? "" : "Its folder is not there any more: "}
-              <code>{vault.folder}</code>
+              {vault.folder ? <code>{vault.folder}</code> : <HiddenInDemo />}
             </span>
           </SettingsLine>
         ))}
@@ -111,8 +112,7 @@ export function RemovedVaults({
           onCancel={() => setAsked(null)}
         >
           <p>
-            Hatchdoor doesn't find its folder{" "}
-            <code className="vault-access-path">{asked.vault.folder}</code>. If
+            Hatchdoor doesn't find its folder <Folder of={asked.vault} />. If
             that is on a disk that is not connected, connect it first. Taken off
             the list, the Vault can't be brought back from here, and Hatchdoor
             forgets its settings.
@@ -130,16 +130,21 @@ export function RemovedVaults({
           onCancel={() => setAsked(null)}
         >
           <p>
-            This deletes the folder{" "}
-            <code className="vault-access-path">{asked.vault.folder}</code> and
-            everything in it from the server. Nobody can bring the Vault back
-            after that.
+            This deletes the folder <Folder of={asked.vault} /> and everything
+            in it from the server. Nobody can bring the Vault back after that.
           </p>
         </ProvedDialog>
       ) : null}
     </SettingsPart>
   );
 }
+
+const Folder = ({ of: { folder } }: { of: RemovedVault }) =>
+  folder ? (
+    <code className="vault-access-path">{folder}</code>
+  ) : (
+    <HiddenInDemo />
+  );
 
 function BringBack({
   vault,

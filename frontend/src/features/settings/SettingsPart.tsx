@@ -72,7 +72,7 @@ export function KeptNotice({
   onClose,
   children,
 }: {
-  said: string;
+  said: ReactNode;
   /** What to do next, after the words. */
   children?: ReactNode;
   /** Takes the change back, where something can. */

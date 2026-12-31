@@ -1,5 +1,7 @@
 import { useId, useRef, useState } from "react";
 
+import { HiddenInDemo, SwitchedOffInput } from "../../components/HiddenInDemo";
+import { useIsVisitor } from "../../lib/visiting";
 import { joinNames, type HomeFolders } from "../signing-in";
 import { FolderPicker } from "./FolderPicker";
 import { NoHomeFolders } from "./NoHomeFolders";
@@ -56,6 +58,7 @@ export function VaultCreationDialog({
   /** Whom to ask while there is no place for home folders. */
   otherAdmins: string[];
 }) {
+  const isVisitor = useIsVisitor();
   const hasHomes = homeFolders.ready;
   const helpId = useId();
   const [name, setName] = useState("");
@@ -273,15 +276,19 @@ export function VaultCreationDialog({
             <span className="settings-row-help" id={`${helpId}-token`}>
               For a repository that needs a sign-in.
             </span>
-            <input
-              className="settings-input"
-              type="password"
-              autoComplete="off"
-              aria-label="Access token (optional)"
-              aria-describedby={`${helpId}-token`}
-              value={credToken}
-              onChange={(event) => setCredToken(event.target.value)}
-            />
+            {isVisitor ? (
+              <SwitchedOffInput label="Access token (optional)" />
+            ) : (
+              <input
+                className="settings-input"
+                type="password"
+                autoComplete="off"
+                aria-label="Access token (optional)"
+                aria-describedby={`${helpId}-token`}
+                value={credToken}
+                onChange={(event) => setCredToken(event.target.value)}
+              />
+            )}
           </label>
         </>
       ) : null}
@@ -308,14 +315,22 @@ export function VaultCreationDialog({
               The folders Hatchdoor can see, with how many notes each holds.
             </span>
           </span>
-          <FolderPicker value={pathDraft} onPick={setPathDraft} />
-          <button
-            type="button"
-            className="folder-picker-more"
-            onClick={() => setPathMode("type")}
-          >
-            Type a path instead
-          </button>
+          {isVisitor ? (
+            <span>
+              <HiddenInDemo />
+            </span>
+          ) : (
+            <>
+              <FolderPicker value={pathDraft} onPick={setPathDraft} />
+              <button
+                type="button"
+                className="folder-picker-more"
+                onClick={() => setPathMode("type")}
+              >
+                Type a path instead
+              </button>
+            </>
+          )}
         </div>
       ) : null}
 
@@ -453,7 +468,9 @@ export function VaultCreationDialog({
                   Access token
                 </button>
               </div>
-              {signIn === "token" ? (
+              {signIn === "token" && isVisitor ? (
+                <SwitchedOffInput label="Repository access token" />
+              ) : signIn === "token" ? (
                 <input
                   className="settings-input"
                   type="password"

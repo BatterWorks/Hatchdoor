@@ -85,6 +85,7 @@ that production inventory are still checked for stale paths and duplicates.
 - `src/server/test_instance.rs` (tests only)
 - `src/app_state.rs`
 - `src/arrival.rs`
+- `src/demo_answers.rs`
 - `src/door.rs`
 - `src/clock.rs`
 - `src/config.rs`
@@ -145,6 +146,19 @@ that production inventory are still checked for stale paths and duplicates.
   `TestInstance::start` over a prepared data folder (`start_indexed` where a
   tool reads Vault content) on a clock the test moves, and `app_from` an
   address, through the one router that holds the web API and `/mcp`.
+- `demo_answers.rs` (#1052, ADR-63 decisions 6 and 7) is what a visitor to a demo
+  with a demo person reads of the instance itself. Its middleware `marked_alone`
+  is layered over every route that answers about the instance, and lets out only
+  the fields its lists mark, per route. A field marked hidden is left out and
+  named under `hidden_in_a_demo` beside it; one nobody marked is left out
+  silently, and a route without marks answers nothing. So a new field in a
+  Settings answer needs a decision there before a visitor sees it, and
+  the tests in `src/people/tests/demo_person.rs` fail until it has one. Changes never reach it: the
+  demo refusals in `server.rs` answer them first.
+  Its `without_reasons` is layered over the Vault reads and assets of every demo, with
+  somebody picked or nobody, and `handlers/vault_collection_reads.rs` calls its
+  `drop_reasons`: a failed read keeps its code and loses its message, which can name a
+  folder or the search model's address.
 - `AppState` carries shared runtime state. Every field has a production
   reader, and each is one of: collection runtime (`vault_registry`, `vaults`,
   `vault_work`, `managed_git`, `startup_sqlite`, `embedder`,
@@ -1499,6 +1513,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/circles.rs`
 - `src/people/common_passwords.txt`
 - `src/people/device.rs`
+- `src/people/demo_person.rs`
 - `src/people/doer.rs`
 - `src/people/files.rs`
 - `src/people/fingerprint.rs`
@@ -1532,6 +1547,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/own_page.rs`
 - `src/people/tests/own_vaults.rs`
 - `src/people/tests/security.rs`
+- `src/people/tests/demo_person.rs`
 - `src/people/tests/service_change.rs`
 - `src/people/tests/service_on_links.rs`
 - `src/people/tests/service_sign_out.rs`
@@ -1548,7 +1564,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/vault_access.rs`
 - `src/people/wrong_guesses.rs`
 
-**Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
+**Public contract:** `PeopleAccess` (`open`, `open_for_a_demo`, `of_a_demo`, `begin_with_demo_person`, `visitor`, `demo_person`, `demo_choices`, `pick_demo_person`, `standing`,
 `offer_setup_link`, `check_setup_code`, `takes_the_old_web_token`, `setup_code_for_the_old_token`, `end_sharing_of_gone_vaults`, `finish_setup`, `sign_in`, `actor`,
 `sign_out`, and for a person's own page `own_page`, `prove`, `change_password`, `add_password`, `remove_password`,
 `offer_authenticator`, `replace_authenticator`, `give_up_code`,
@@ -1676,7 +1692,7 @@ Background work reads the Vaults without a core and has no actor. `reach` answer
 from memory at the moment of the question, so a grant that ended counts at once,
 also for an open event stream, which asks again before each event. An admin
 manages every Vault and reads one only as its owner or through a grant. A
-demo's visitor reads all. `setup` makes the first admin the owner of every Vault listed, and so does the first
+demo's visitor reads what its demo person reads, and all while nobody is picked (ADR-63). `setup` makes the first admin the owner of every Vault listed, and so does the first
 start with owners on an instance that already has people. An owner is no grant, so
 `Refused::OwnsTheVault` keeps them in their own list. Removing a person ends their
 grants and leaves their Vaults without an owner, in the step that removes them.
@@ -1826,7 +1842,11 @@ no group, and nobody is matched by a name or an email address. A wrong name, a w
 password and a removed person get one answer after the same work. Damaged or
 missing people files are never overwritten and let nobody in: files gone after
 they were first written are damage, not a fresh install. Wrong guesses are not
-in the activity record. A demo reads and writes none of these files. The module
+in the activity record. A demo writes none of these files. It reads them only with a demo
+person, once at its start, and refuses to start when they are damaged or missing or nobody
+has the name in `HATCHDOOR_DEMO_PERSON`. A visitor is an `Actor` of its own kind, which
+reaches what the demo person reaches and changes nothing: every change is refused with
+`Refused::Demo` before a proof is asked (#1052). An agent key cannot remove the demo person. The module
 answers from memory, but for the command's reset links and the activity record, which it reads from disk
 off the async threads before it holds any lock, or in the queue of changes, and for the
 outside service, which it asks before it takes the lock of a change, a few trips at a time;
@@ -1858,7 +1878,8 @@ scripts/dev-person.test.mjs`.
 **Public contract:** the guards in front of the web routes. `require_sign_in`
 lets a signed-in person through and puts their `Actor` and their `VaultAccess`
 (#1039) among the request's extensions, as the two attachment guards do.
-`admit_a_visitor` leaves a demo visitor's `VaultAccess` there instead, and
+`admit_a_visitor` leaves a demo visitor's `VaultAccess` there instead, and with a demo
+person the visitor's `Actor` too, and
 `require_admin`, behind `require_sign_in`, lets only an admin through to the
 instance settings, the model setup and the folders of the server. `require_sign_in_or_agent_key` (attachment upload) and
 `require_sign_in_or_reading_key` (asset read) also take an
@@ -2880,10 +2901,11 @@ wire types (`SavedQueryEvaluation`, `SavedQueryRows`), and `VaultReadCore::find_
 carries `saved_queries: Vec<SavedQuerySummary>` (#277). `BrowseSurface` names which layer surface a caller may read.
 `Everything` is the established behavior and stays the default: a layer demotes
 a Note from the default *search* surface only, and an operator still reaches it
-by slug, in the explorer, and on the graph. `DefaultOnly` is demo mode's clamp
-(#109), selected through `BrowseSurface::for_demo_mode` and applied by both
+by slug, in the explorer, and on the graph, as do a demo's visitors who look
+around as somebody (#1052). `DefaultOnly` is the clamp of a demo with nobody
+picked (#109), selected through `BrowseSurface::of` and applied by both
 `VaultReadCore::on_surface` and `search::vault_scoped::VaultSearchCore::on_surface`:
-a demo has no operator and no layer toggle, so a demoted Note is withheld from
+such a demo has no operator and no layer toggle, so a demoted Note is withheld from
 exact reads, links, resolve, and download (as an ordinary not-found, so
 withheld is indistinguishable from absent), and `BrowseSurface::restrict` drops
 its rows from a published snapshot before any projection reads it, covering
@@ -2932,7 +2954,7 @@ between namesakes goes to the one nearest it (#626); assets are returned as
 Vault-relative paths, since an asset has no slug. Resolution does not apply
 the browse surface: an embed only resolves for a caller already reading the
 note that contains it. Fetching the resolved asset does, through
-`asset_on_surface`, so on a demo an embed pointing under a demoted directory
+`asset_on_surface`, so on a demo with nobody picked an embed pointing under a demoted directory
 resolves but its fetch is refused (#154). `vault_directory`
 resolves one Vault's local Markdown directory under the same
 not-found/disabled/unavailable gating as exact reads (reusing
@@ -2953,7 +2975,7 @@ answers a page of embeds without walking the Vault per image, and a file
 added, removed or moved under a layer marker changes the answer when the
 turn after it lands; before a Vault's first turn has scanned, a one-off
 `authoritative_catalog` build answers instead. A file gone from disk is still
-refused by `contained_asset`'s own containment and regular-file checks. A demo therefore cannot bypass
+refused by `contained_asset`'s own containment and regular-file checks. A demo with nobody picked therefore cannot bypass
 its default-only Note surface by requesting a demoted, noise, or excluded asset
 directly; ordinary `Everything` reads retain the legacy contained-asset
 behavior. `AssetSurface` is that same decision captured from one index, for a
@@ -3340,13 +3362,15 @@ backend checks.
 - `src/vault_management.rs`
 - `src/vault_management/described_source.rs`
 - `src/vault_management/placing.rs`
+- `src/vault_management/public_demo.rs`
 - `src/vault_management/removed_and_given.rs`
 
 **Public contract:** `VaultCollectionManagement`, the collection wire types
 (`VaultSummary`, `VaultDiscoveryResponse`, `VaultMutationResponse`,
 `VaultScheduleResponse`, `RegistryRecoveryInfo`), the two definition inputs
 (`CreateVaultRequest`, `EditVaultRequest`, with `HttpsCredentialsInput` and
-the three-state `HttpsCredentialsPatch`), and `parse_vault_id`. This is the
+the three-state `HttpsCredentialsPatch`), and `parse_vault_id`. `demo_report` (#1052) counts for the "Public demo" page what
+visitors would see, and names the Vaults that keep a demo from starting. This is the
 one place a Vault definition changes, so it owns the sequence every change
 runs — commit to the registry, reconcile the live runtime through its
 foreground-mutation safe boundary, then answer from a single collection
@@ -3526,7 +3550,9 @@ from the same structures the core returns.
 
 - HTTPS credentials never appear in any projection, error, or status;
   `credential_configured` is the only signal (#133).
-- Demo mode lists only enabled Vaults and withholds `source`, exclusion
+- A demo with a demo person lists what that person's list has, and
+  `src/demo_answers.rs` then leaves the folders and Git addresses out (#1052).
+- A demo with nobody picked lists only enabled Vaults and withholds `source`, exclusion
   patterns, archive folder, commit identity, and runtime error details (#109),
   and reports per-Vault `capabilities` as what an unauthenticated visitor may
   do rather than as derived: `mutate`, `pull`, `push`, `retry`, `commit`, and
@@ -4768,7 +4794,7 @@ disconnects a service at `/api/v1/security/sign-in-service`, and `POST /auth/sig
 one the service itself calls, with `service_is_only_way_in` and `service_changed_meanwhile` as the new
 codes (`people_page.rs` serves `POST /api/v1/people/{person_id}/sign-in-service/remove`); the return address it gives the service is the `Origin` of
 the page that asks, with `/auth/callback`, which `server.rs` answers with the web app. The HTTP API
-reference in the manual lists every route. `server.rs` leaves all six out in demo mode. The one non-handler seam this module used to export
+reference in the manual lists every route. `server.rs` leaves all six out on a demo with nobody picked. With a demo person their reads answer through `src/demo_answers.rs`, and `security.rs` also serves `/api/v1/security/demo`, whom visitors look around as (#1052). The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
 now belong to the read core (`src/vault_read/assets.rs`), which applies
@@ -4930,12 +4956,11 @@ the core, so nothing here re-reports it.
 
 Discovery and the event stream are pure reads and stay reachable in demo mode
 (#109: demo mode publishes every enabled Vault in the instance as a public
-read-only collection, unlike `settings.rs`'s operator-controls posture, which
-remains absent), where the core answers with its public projection. Collection
+read-only collection while nobody is picked, and what the demo person reads
+otherwise). Collection
 management, manual Git sync/retry, and one-Vault Index refresh are
-Vault-control operations, so `src/server.rs` wraps each of their routes —
-individually, since some share a path with a read (`POST /api/v1/vaults`
-alongside `GET`) — in `reject_demo_mutation`, which calls this file's
+Vault-control operations. In demo mode `src/server.rs` puts
+`refuse_changes_on_a_demo` around every route, which goes by the method and calls this file's
 `demo_read_only_response` to refuse with a shared `403 demo_read_only`
 `VaultApiError` before any registry mutation runs, rather than being absent.
 That refusal body and the SSE stream's `Event` framing are the two things that
@@ -5056,9 +5081,8 @@ legacy unscoped refresh and all-Vault refresh remain absent. `diagnostics`
 remains retired because it needs new per-Vault cache-query domain methods.
 
 Every route here is a content mutation, attachment upload, or write-capability
-discovery, so `src/server.rs` wraps each one — individually, since Markdown
-mutations share a path with a read (`PUT`/`DELETE .../notes/{slug}` alongside
-`GET`) — in `reject_demo_mutation` (#109): in demo mode it refuses with
+discovery. In demo mode `refuse_changes_on_a_demo` in `src/server.rs`, which goes by
+the method, answers each change with
 `vaults.rs`'s shared `403 demo_read_only` error before any mutation runs,
 unlike `vault_content.rs`'s exact reads and `vault_collection_reads.rs`'s
 one-or-all reads, which are pure reads and stay reachable in demo mode.
@@ -5586,6 +5610,43 @@ feature boundaries. The ownership below assigns each production file to one
 capability or marks it shared. Except for Search's TS/TSX façade rule,
 boundaries are currently documentation-enforced.
 
+### Public demo page
+
+**Status:** Added by #1052.
+
+**Kind:** product capability/adapter.
+
+**Owned paths:**
+
+- `frontend/src/features/public-demo/index.ts`
+- `frontend/src/features/public-demo/publicDemo.ts`
+- `frontend/src/features/public-demo/PublicDemoPage.tsx`
+- `frontend/src/features/public-demo/PickDemoPerson.tsx`
+- `frontend/src/features/public-demo/WhatVisitorsSee.tsx`
+- `frontend/src/features/public-demo/CouldNotRead.tsx`
+- `frontend/src/features/public-demo/public-demo.css`
+
+**Public contract:** `PublicDemoPage` and `PickDemoPerson`, the parts `demo` and
+`pick-demo-person` of the Security page. `publicDemo.ts` is the one client of
+`/api/v1/security/demo`. `WhatVisitorsSee.tsx` turns its counts into the two lists,
+which follow the person in the form before anything is saved.
+
+**Consumers:** `features/security/SecurityPage.tsx`.
+
+**Consumed dependencies:** `api/api.ts`, Settings' `SettingsLine` and form classes, Signing
+in's proof, buttons and request helpers, `components/HiddenInDemo.tsx`, and the Help
+reader's links.
+
+**Invariants:** what the lists promise is what `src/demo_answers.rs` and the people module
+do: a change to either changes the words here. The screens follow section 48 of the design
+system.
+
+**Coordination paths:** `features/security/SecurityPage.tsx`, `App.css` (which imports the
+stylesheet), `src/handlers/security.rs`, `src/vault_management/public_demo.rs`.
+
+**Validation:** `PublicDemo.test.tsx` (against `frontend/src/test/securityServer.ts`) and
+full frontend checks.
+
 ### Application shell and navigation
 
 **Kind:** composition/shared.
@@ -5614,9 +5675,13 @@ boundaries are currently documentation-enforced.
 - `frontend/src/hooks/useVaultScope.ts`
 - `frontend/src/lib/storage.ts`
 - `frontend/src/lib/inTurn.ts`
+- `frontend/src/lib/visiting.ts`
 - `frontend/src/styles/home.css`
 
-**Contract and responsibility:** bootstraps React/router/PWA, composes feature
+**Contract and responsibility:** `lib/visiting.ts` (#1052) holds whether this page is a
+visitor's to a public demo, as `GET /api/v1/session` said last (`noteVisiting`, called by Signing in
+alone), and reads which fields a demo left out of an answer (`isHiddenInDemo`). `App.tsx`
+opens Settings on a demo only for such a visitor. The shell bootstraps React/router/PWA, composes feature
 hooks and routes, owns responsive shell state, navigation, persistent shell
 preferences, topbar actions, and explorer placement. `main.tsx` mounts the app
 under a data router with one catch-all route, because only that kind can hold
@@ -5868,17 +5933,18 @@ Vaults (a neutral `Add a Vault` empty state; the action itself is Settings'
 `ZeroVaultState`'s `onAddVault` navigates to `/settings` with
 `{state: {openVaultCreation: true}}` instead, absent entirely in demo mode via
 the collection client's `demoMode` — a demo instance's own
-description reads "This demo has no Vaults loaded." in that state (#152),
+description reads "There are no Vaults here right now." in that state (#152),
 never the ordinary "Add a Vault…" sentence with nothing left to act on it)
 versus a broken start:
 The collection client
 also exposes `recovery` (the persisted registry file is unreadable), rendered
 as the documented error block with a `Try again` action (a plain re-fetch).
 
-A demo instance is a faithful Hatchdoor with the operator removed, not one
+A demo with nobody picked is a faithful Hatchdoor with the operator removed, not one
 with its controls greyed out (#152): `App.tsx`'s `"/settings"` route renders
 `<Navigate to="/" replace>` instead of `SettingsPage` whenever `demoMode` is
-true — silently, like every other withheld operator affordance, rather than
+true and the page is not a visitor's who looks around as somebody (`lib/visiting.ts`,
+#1052; nothing is drawn until the server said which) — silently, like every other withheld operator affordance, rather than
 disabled-and-explained — which is what makes Vault management, `Add a
 Vault`, Git behaviour/credential controls, `Sync now`, and `Unsaved drafts`
 disappear together in one place instead of needing separate gates inside
@@ -5890,7 +5956,7 @@ without that guard a demo visitor opening `/settings` directly — a bookmark,
 a shared link, a reload on that route — would see `SettingsPage` begin
 mounting for one frame before flipping to the redirect. The sidebar footer's
 own Settings link (`settingsEnabled`, passed to `app/ExplorerPane.tsx`) takes
-the identical `!vaultsLoading && !demoMode` guard for the same reason: gating
+the identical guard for the same reason: gating
 on `!demoMode` alone would leave that link live and clickable for the whole
 discovery fetch, not just one frame, since nothing else in the shell blocks
 on `vaultsLoading` the way the `"/"` route's own content does. Everywhere a
@@ -6291,7 +6357,7 @@ page load names somebody else than the browser remembers (#1062).
 - `frontend/src/features/security/security.css`
 
 **Public contract:** `SecurityPage`, the page `?page=security` in Settings for admins, with
-its parts at `&open=lately`, `codes`, `length`, `reach`, `proxy`, `service`, `connect-service` (#1047), `change-service` (#1049) and `folder` (what adds a place for home folders, #1051); `useSecurityNews`, whether
+its parts at `&open=lately`, `codes`, `length`, `reach`, `proxy`, `service`, `connect-service` (#1047), `change-service` (#1049), `folder` (what adds a place for home folders, #1051), and `demo` and `pick-demo-person` (the Public demo page, #1052); `useSecurityNews`, whether
 something happened that this admin has not seen, with `SecurityDot`, the mark, and `SECURITY`,
 the address the marked button opens; `PlainHttpNote`, the note on a shared server without
 HTTPS. `security.ts` is the one client of `/api/v1/security` and holds the one copy of its
@@ -6789,7 +6855,7 @@ model download it shows the reason with a "Retry setup" action instead of
 the ordinary empty/error states. A post-latch `downloading` (the re-download
 "Retry setup" starts) and `terms_required` get their own blocks too (#339),
 so neither falls through to "No matching notes." With `demoMode` (#339) the
-failed and terms states read "Search is unavailable on this demo right
+failed and terms states read "Search is unavailable right
 now." with no action: never the server's operator diagnostic, never a retry
 the server 404s in demo mode. All of these replace the normal
 loading/error/empty rendering only — the facet rail and results list underneath are unaffected
@@ -8189,8 +8255,7 @@ the two switches `HATCHDOOR_SIDEBAR_CHANGED_ON_DISK` and
 `GET /api/settings` once Settings exist, again on that event and when the tab
 comes back into view, caches the answer in `hatchdoor.sidebarSections` and
 `hatchdoor.noteWidth` so a reload never flashes a hidden list or a different
-width, and answers both lists on and the default width in demo mode, where
-Settings do not exist. `ExplorerPane` and `HomePage` take `sidebarSections`
+width, and answers both lists on and the default width in demo mode. `ExplorerPane` and `HomePage` take `sidebarSections`
 as `sections` and draw nothing of a list switched off, leaving its stored fold
 untouched; `NotePage` takes `noteWidth`. A `choice`-kind row draws its
 options, listed in `COPY`, as a `.settings-segmented` group. The shell still imports `SettingsPage`
@@ -8352,7 +8417,7 @@ page the same way clicking it in the index does. A registry-revision conflict
 and every structured API failure render as a form-level notice without
 clearing entered fields; a credential token is held only in the dialog's own
 React state, never logged, never echoed back, and simply omitted from the
-request body when no sign-in is chosen. Demo mode removes the button in both
+request body when no sign-in is chosen. A demo with nobody picked removes the button in both
 entry points (`VaultSettingsIndex`'s own `demo_mode` read, and `App.tsx`
 passing its `demoMode` down as `ZeroVaultState`'s `demoMode` prop) — belt and
 suspenders alongside the invariant below, since the zero-Vault state renders
@@ -8494,7 +8559,8 @@ Its buttons are `type="button"` and Enter in the name is caught, because the
 picker renders inside the Add a Vault form. A refusal about the folder rather
 than the name links to `CONTEXTUAL_HELP.newFolderRefused`.
 
-**Invariants:** demo mode exposes no Settings navigation or endpoints;
+**Invariants:** a demo with nobody picked exposes no Settings navigation or endpoints, and one with a
+demo person shows its visitors "hidden in a demo" for each field named in `hidden_in_a_demo` (#1052);
 environment-managed and permanently unavailable values are records rather than
 disabled form controls; secret values are never rendered from the settings
 document; a held draft is deleted only through an explicit Restore or
@@ -8517,6 +8583,7 @@ frontend typecheck, then full frontend checks.
 **Paths:**
 
 - `frontend/src/components/Brand.tsx`
+- `frontend/src/components/HiddenInDemo.tsx`
 - `frontend/src/components/ui.tsx`
 - `frontend/src/components/icons.tsx`
 - `frontend/src/components/iconPaths.ts`
@@ -8530,7 +8597,8 @@ frontend typecheck, then full frontend checks.
 
 **Contract and responsibility:** shared primitives, the mark with the wordmark
 and the theme button of the pages outside the app's own frame (`Brand.tsx`, for
-the model-setup gate and the sign-in pages), global tokens/base rules,
+the model-setup gate and the sign-in pages), what stands in place of a value or a secret's field
+on a public demo (`HiddenInDemo.tsx`, #1052), global tokens/base rules,
 style aggregation, topbar/shell styles, and cross-feature responsive overrides.
 The tokens in `base.css` are governed by
 [`docs/design/design-system.html`](../design/design-system.html), which is

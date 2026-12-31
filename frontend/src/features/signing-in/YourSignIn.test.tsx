@@ -17,6 +17,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { onUnauthorized } from "../../api/api";
+import { noteVisiting } from "../../lib/visiting";
 import {
   CHROME,
   fakeOwnPage,
@@ -144,6 +145,39 @@ describe("the lines that open a page", () => {
     expect(
       screen.queryByRole("button", { name: "Sign out everywhere else" }),
     ).toBeNull();
+  });
+});
+
+describe("for a visitor to a public demo (#1052)", () => {
+  beforeEach(() => noteVisiting(true));
+  afterEach(() => noteVisiting(false));
+  const without = { address: undefined, hidden_in_a_demo: ["address"] };
+
+  it("marks no device as theirs, and hides where each one is", async () => {
+    fakeOwnPage({
+      sign_ins: [{ ...HERE, ...without, this_device: false }],
+    });
+    const { unmount } = show();
+    expect(await screen.findByText("1 device")).toBeVisible();
+    unmount();
+    show("?page=you&open=devices");
+    const line = (await screen.findByText("Firefox on Linux")).closest(
+      ".settings-line",
+    );
+    expect(line).toHaveTextContent(/· hidden in a demo, at home/);
+    expect(line).not.toHaveTextContent("this device");
+    expect(
+      within(line as HTMLElement).getByRole("button", { name: /Sign out/ }),
+    ).toBeVisible();
+    expect(screen.queryByText("You are signed in nowhere else.")).toBeNull();
+  });
+
+  it("takes no password, and asks for none", async () => {
+    fakeOwnPage({ authenticator: null, code_needed: false });
+    show("?page=you&open=password");
+    for (const label of ["Current password", "New password"]) {
+      expect(await screen.findByLabelText(label)).toBeDisabled();
+    }
   });
 });
 

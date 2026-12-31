@@ -18,8 +18,8 @@
 //! `handlers/vault_content.rs`, sharing their auth posture, `VaultApiError`
 //! shape, and rejection-mapping helpers (`query_rejection_response`,
 //! `vault_read_error_response`). Every route here is a read, so — like exact
-//! reads in `vault_content.rs` — none of them is wrapped in `reject_demo_mutation`
-//! (#109): they stay reachable unauthenticated in demo mode, unlike the
+//! reads in `vault_content.rs` — `refuse_changes_on_a_demo` lets them through:
+//! they stay reachable unauthenticated in demo mode, unlike the
 //! mutation and Vault-control routes in `vaults.rs`/`vault_write.rs`.
 
 use axum::extract::rejection::QueryRejection;
@@ -27,18 +27,19 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::api_types::RecentlyModifiedQuery;
 use crate::app_state::{AppState, internal_error, run_blocking};
+use crate::demo_answers::drop_reasons;
 use crate::handlers::vault_content::vault_read_error_response;
 use crate::handlers::vaults::query_rejection_response;
 use crate::people::VaultAccess;
 use crate::search::SearchMode;
 use crate::search::vault_scoped::{VaultSearchCore, VaultSearchRequest};
 use crate::vault_read::{
-    BrowseSurface, OffloadedReadError, TreeScope, VaultReads, VaultScope, clamp_search_limit,
-    clamp_search_per_note_cap, web_recent_limit,
+    BrowseSurface, OffloadedReadError, TreeScope, VaultReadProjection, VaultReads, VaultScope,
+    clamp_search_limit, clamp_search_per_note_cap, web_recent_limit,
 };
 
 // ---------------------------------------------------------------------------
@@ -76,6 +77,14 @@ fn read_error_response(error: OffloadedReadError) -> Response {
     }
 }
 
+/// On a demo, why a Vault sat out can name a folder of the server.
+fn answer<T: Serialize>(demo: bool, mut projection: VaultReadProjection<T>) -> Response {
+    if demo {
+        drop_reasons(&mut projection.participants);
+    }
+    (StatusCode::OK, Json(projection)).into_response()
+}
+
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
@@ -92,6 +101,7 @@ pub async fn vault_scope_tree_handler(
     Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
 ) -> Response {
+    let demo = state.demo_mode;
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
@@ -108,7 +118,7 @@ pub async fn vault_scope_tree_handler(
         })
         .await
     {
-        Ok(projection) => (StatusCode::OK, Json(projection)).into_response(),
+        Ok(projection) => answer(demo, projection),
         Err(error) => read_error_response(error),
     }
 }
@@ -119,6 +129,7 @@ pub async fn vault_scope_stats_handler(
     Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
 ) -> Response {
+    let demo = state.demo_mode;
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
@@ -127,7 +138,7 @@ pub async fn vault_scope_stats_handler(
         .read(move |core| core.statistics(scope))
         .await
     {
-        Ok(projection) => (StatusCode::OK, Json(projection)).into_response(),
+        Ok(projection) => answer(demo, projection),
         Err(error) => read_error_response(error),
     }
 }
@@ -139,6 +150,7 @@ pub async fn vault_scope_graph_handler(
     Extension(access): Extension<VaultAccess>,
     Path(raw_scope): Path<String>,
 ) -> Response {
+    let demo = state.demo_mode;
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
@@ -147,7 +159,7 @@ pub async fn vault_scope_graph_handler(
         .read(move |core| core.graphs(scope))
         .await
     {
-        Ok(projection) => (StatusCode::OK, Json(projection)).into_response(),
+        Ok(projection) => answer(demo, projection),
         Err(error) => read_error_response(error),
     }
 }
@@ -161,6 +173,7 @@ pub async fn vault_scope_recent_handler(
     Path(raw_scope): Path<String>,
     query: Result<Query<RecentlyModifiedQuery>, QueryRejection>,
 ) -> Response {
+    let demo = state.demo_mode;
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
@@ -174,7 +187,12 @@ pub async fn vault_scope_recent_handler(
         .read(move |core| core.recent_notes(scope, limit))
         .await
     {
-        Ok(projection) => (StatusCode::OK, Json(projection)).into_response(),
+        Ok(mut recent) => {
+            if demo {
+                drop_reasons(&mut recent.projection.participants);
+            }
+            (StatusCode::OK, Json(recent)).into_response()
+        }
         Err(error) => read_error_response(error),
     }
 }
@@ -190,6 +208,7 @@ pub async fn vault_scope_search_handler(
     Path(raw_scope): Path<String>,
     query: Result<Query<VaultScopeSearchQuery>, QueryRejection>,
 ) -> Response {
+    let demo = state.demo_mode;
     let scope = match VaultScope::parse(&raw_scope) {
         Ok(scope) => scope,
         Err(error) => return vault_read_error_response(error),
@@ -200,7 +219,7 @@ pub async fn vault_scope_search_handler(
     };
     let cache = state.startup_sqlite.clone();
     let vaults = state.vaults.clone();
-    let surface = BrowseSurface::for_demo_mode(state.demo_mode);
+    let surface = BrowseSurface::of(state.demo_mode, &access);
     let embedder = state.embedder.clone();
     let request = VaultSearchRequest {
         scope,
@@ -219,7 +238,7 @@ pub async fn vault_scope_search_handler(
     })
     .await;
     match result {
-        Ok(Ok(projection)) => (StatusCode::OK, Json(projection)).into_response(),
+        Ok(Ok(projection)) => answer(demo, projection),
         Ok(Err(error)) => vault_read_error_response(error),
         Err(error) => error.into_response(),
     }

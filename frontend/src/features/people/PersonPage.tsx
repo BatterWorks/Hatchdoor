@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import { KeysOf, Pill } from "../agent-keys";
 import { SettingsLine, SettingsPart, type Back } from "../settings";
@@ -742,6 +743,15 @@ function Remove({
   const owned = vaults.filter(
     (vault) => vault.access?.owner?.person_id === person.id,
   );
+  // A paused Vault is in no demo.
+  const open = vaults.filter((vault) => vault.enabled).length;
+  // As it was when the question came up.
+  const [pickedAt] = useState(person.demo_person);
+  const publicDemo = (words: string) => (
+    <Link className="settings-link" to="/settings?page=security&open=demo">
+      {words}
+    </Link>
+  );
   return (
     <ProvedDialog
       className="person-dialog"
@@ -754,7 +764,14 @@ function Remove({
         // Gone meanwhile, which is what was asked for.
         return refusal?.code === "person_not_found" ? null : refusal;
       }}
-      done={`${name} was removed. No note was deleted.`}
+      done={
+        <>
+          {name} was removed. No note was deleted.
+          {pickedAt === "here" ? (
+            <> Nobody is picked for a {publicDemo("public demo")} any more.</>
+          ) : null}
+        </>
+      }
       onDone={onRemoved}
       onCancel={onCancel}
     >
@@ -795,6 +812,24 @@ function Remove({
       {invite ? null : (
         <p>The name {name} can't be given to anyone else later.</p>
       )}
+      {pickedAt === "on_server" ? (
+        <div className="settings-notice settings-notice-warn">
+          The server's setup file says that visitors to a public demo look
+          around as {name}. Without {name} this server would not start as a
+          demo, until that line is changed.
+        </div>
+      ) : pickedAt === "here" ? (
+        <div className="settings-notice settings-notice-warn">
+          On a public demo, visitors look around as {name}. Without {name} they
+          get the notes of{" "}
+          {!isListRead || open === 0
+            ? "every Vault"
+            : open === 1
+              ? "the one Vault here"
+              : `all ${open} Vaults`}
+          , until you pick someone else under {publicDemo("Public demo")}.
+        </div>
+      ) : null}
     </ProvedDialog>
   );
 }

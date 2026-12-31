@@ -273,6 +273,10 @@ pub struct Records {
     /// The fingerprint of the web token of 2.x, from the update until somebody
     /// finished the setup.
     pub old_web_token: Option<String>,
+    /// The ID of the person an admin picked for a public demo.
+    pub demo_person: Option<String>,
+    /// The name the environment gives for the same, which wins. Written nowhere.
+    pub demo_person_on_server: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -286,6 +290,9 @@ struct PeopleFile {
     /// Here, so that the first person and its end are one write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     old_web_token: Option<String>,
+    /// Here, so that removing them and taking them off this is one write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    demo_person: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -350,6 +357,8 @@ pub fn load(state_dir: &Path) -> Loaded {
             rules: SignInRules::default(),
             service,
             old_web_token: people.old_web_token,
+            demo_person: people.demo_person,
+            demo_person_on_server: None,
         })),
         (Err(damage), _) | (_, Err(damage)) => Loaded::Damaged(damage),
         // Nobody is on file, so there is no sign-in to miss: a first start that
@@ -416,6 +425,7 @@ pub fn write_people(state_dir: &Path, records: &Records) -> Result<(), String> {
             people: records.people.clone(),
             groups: records.groups.clone(),
             old_web_token: records.old_web_token.clone(),
+            demo_person: records.demo_person.clone(),
         },
         None,
     )

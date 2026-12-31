@@ -134,6 +134,7 @@ An IPv6 visitor counts by the first half of their address, because one connectio
 - **Signing in** has the rule about the code and the longest sign-in.
 - **No outside sign-in service**, or the name of the one that is connected, is where you [[How to connect a sign-in service|connect one]]. It says how many people use it, and warns when no admin has a password.
 - **How people reach this server** shows the address that Hatchdoor sees you at, the [[#Where a visitor comes from|trusted proxy]] and [[#HTTPS|"HTTPS only"]].
+- **Not a public demo**, the last line, is where you [[#A public demo|pick the person]] visitors of a public demo would look around as.
 
 After an update from 2.x two more lines can be there: one while agents still use [[#The shared token from 2.x|the shared token]], with the day it stops, and one while the server has no [[Install Hatchdoor with Docker Compose#Add the people folder to an older install|people folder]].
 
@@ -141,7 +142,7 @@ After an update from 2.x two more lines can be there: one while agents still use
 
 **A small square on the Settings button** means that something happened since you last opened the page: somebody keeps guessing at a name, there is a new admin or admin key, people were let off the code, somebody's password or code was reset, an admin removed somebody's account at the sign-in service, or that service was connected, changed or disconnected. The button then opens **Security**, and the square goes away for you. Other admins keep theirs until they look.
 
-Letting people off the code, asking for it again, naming a proxy, "HTTPS only", connecting, changing or disconnecting a sign-in service and going straight to it ask for the code from your phone. No agent can change anything on this page, not even with an admin key.
+Letting people off the code, asking for it again, naming a proxy, "HTTPS only", connecting, changing or disconnecting a sign-in service, going straight to it and picking the person of a public demo ask for the code from your phone. No agent can change anything on this page, not even with an admin key.
 
 ### Your own page
 
@@ -412,21 +413,58 @@ The usage report is telemetry, and it is off unless you turn it on. With **Send 
 
 The first request goes within a minute of turning the report on. After that Hatchdoor makes at most one successful request in any 24 hours, and tries again an hour after one that failed. Each is a single `POST` that carries your IP address, the user-agent `Hatchdoor` and the report, and Hatchdoor uses nothing from the answer beyond whether the report got through. While the report is off, and in a public demo, no request is made at all.
 
-## Demo mode's narrower rule
+## A public demo
 
-A public, read-only demo (`HATCHDOOR_DEMO_MODE=true`) changes these rules, and not in the same way everywhere:
+A public demo (`HATCHDOOR_DEMO_MODE=true`) is a server that anyone can look around in without signing in, and where nothing can be changed. The switch is in the setup file on the server, because no screen and no agent may open a server to everyone.
 
-- Plain HTTP works from everywhere, because a demo has no password to protect. "HTTPS only" ends that.
-- Settings and model setup do not exist: their routes answer `404`.
-- Vault reads are public and need no token, which is the point of a demo.
-- Vault write and Vault control routes exist and answer `403 demo_read_only`.
-- The page the browser loads carries a link preview, so a demo link shared in a chat app shows a title, a short description and a picture. A note's link previews that note's title and opening words, and only for a note the demo already serves to anyone: a missing note, a disabled Vault or a note on a demoted layer previews as Hatchdoor itself. The picture and the page's own address appear only when **Public address** (`HATCHDOOR_PUBLIC_URL`) is set, because Hatchdoor never builds them from the `Host` or forwarded headers a request carries.
+What visitors see depends on the **demo person**, one person of the server whom visitors look around as:
 
-- A demo can count its visits with Umami, when both `HATCHDOOR_DEMO_UMAMI_SCRIPT` and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` are set. The app then loads that one script on every page, so visitors' browsers contact the Umami server the operator named. It sets no cookie and asks for no consent.
+- **With a demo person** visitors see the whole app as that person does: the same Vaults, Settings, people and groups, sharing, agent keys and devices. Nothing on screen says that it is a demo.
+- **With nobody picked** visitors get the notes of every Vault that is on, also of Vaults that are shared with nobody. There is no Settings. Notes in a demoted folder are left out everywhere, and so is any file in one.
 
-Outside demo mode none of this applies, and the Umami settings are ignored, so a regular install never makes a visitor's browser contact an outside service. The page is sent before any token is checked, so it stays the same file for every address and names no note.
+### Set up a demo
 
-Demo mode and MCP cannot run together: Hatchdoor refuses to start with both `HATCHDOOR_DEMO_MODE=true` and `HATCHDOOR_MCP_ENABLED=true`. A demo has nobody to make an agent key.
+Use a server made for it, with invented people and Vaults that anyone may read.
+
+1. Add the people, Vaults and sharing you want to show, like on any other server.
+2. In **Settings** → **Security**, open **Not a public demo**. Under **Visitors look around**, press **Pick someone**. The form lists what visitors will see and what stays hidden for each person, before you save. Saving asks for the code from your phone. You can also name the person in the setup file with `HATCHDOOR_DEMO_PERSON`, by sign-in name, and that one wins.
+3. The page says it when this server would not start as a demo, and links to the place that fixes it.
+4. Add `HATCHDOOR_DEMO_MODE=true` to the setup file and restart.
+
+To change anything afterwards, take the line out, restart, sign in, and put it back when you are done. Everybody's sign-ins, keys and sharing are kept while the demo is on, and nobody can use them.
+
+### What visitors never see
+
+- **Where things are on the server.** Every folder path is left out, and so is the list of folders in **Add a Vault**.
+- **Network addresses other than the visitor's own.** That covers the Git address of a Vault, the trusted proxy, the outside sign-in service, an external search model, and the address beside a device or an entry.
+- **Links that open something**, such as an invite or a reset link. A demo makes none.
+
+The server leaves the first two out of its answers, and the app shows "hidden in a demo" in their place. When something can't be read, visitors are told so without the reason, since that can name a folder or an address. Names, notes, group names and the names of agent keys are shown as they are, so keep those fit for everyone.
+
+A demoted folder is no hiding place on a demo with a demo person. Its notes stay out of an ordinary search, and visitors open them from the sidebar, the graph or a link, as that person does.
+
+### What else is different
+
+- **Every change is refused**, with `403 demo_read_only`, before Hatchdoor asks for a code. The buttons that change a note are not shown. Forms in Settings open, but nobody can type in a field for a password or a secret.
+- **No agent key works**, and an agent that tries is told that the server is a public demo.
+- **Plain HTTP works from everywhere**, because no password or key travels. **HTTPS only** still ends that. HTTPS is still the better choice: over plain HTTP a network in between can change what a visitor reads.
+- **The sign-in page is gone.** Its address leads to the front page, and so do those of the setup, invite and reset links.
+- **The update check and the usage report never run.**
+- **A shared link gets a preview** in a chat app: a title, a short description and a picture. A note's link previews that note's title and opening words, and only for a note a visitor can open. The picture and the page's own address appear only when **Public address** (`HATCHDOOR_PUBLIC_URL`) is set, because Hatchdoor never builds them from the `Host` or forwarded headers a request carries.
+- **Visits can be counted with Umami**, when both `HATCHDOOR_DEMO_UMAMI_SCRIPT` and `HATCHDOOR_DEMO_UMAMI_WEBSITE_ID` are set. The app then loads that one script on every page, so visitors' browsers contact the Umami server the operator named. It sets no cookie and asks for no consent.
+
+On a server that is no demo the Umami settings are ignored, so a regular install never makes a visitor's browser contact an outside service. The page there is the same file for every address and names no note.
+
+### When a demo does not start
+
+Hatchdoor stops with the reason in its log, and publishes nothing, when the switch is on and:
+
+- agents can connect (**Let assistants connect**, `HATCHDOOR_MCP_ENABLED`) while nobody is picked. That is what a household's own server looks like when it is switched by mistake.
+- a Vault that is on syncs both ways with Git. **Pull-only** and **Local history** are fine.
+- nobody on the server has the name in `HATCHDOOR_DEMO_PERSON`, or the person who was picked is gone.
+- the files that hold the people of the server are damaged or missing.
+
+An admin who removes the demo person is warned first. After that nobody is picked, so a demo would show the notes of every Vault.
 
 ---
 

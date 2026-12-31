@@ -19,7 +19,8 @@ export type RemovedVault = {
   removed_at: string;
   /** Whose it is when it comes back, `null` when they were removed. */
   owner: { person_id: string; sign_in_name: string } | null;
-  folder: string;
+  /** A public demo leaves it out. */
+  folder?: string;
   folder_present: boolean;
 };
 

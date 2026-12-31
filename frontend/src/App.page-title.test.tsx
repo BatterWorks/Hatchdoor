@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { VaultApp as App } from "./App";
+import { noteVisiting } from "./lib/visiting";
 import { discoveryResponse, healthyVault } from "./test/fixtures/vaults";
 
 const VAULT = healthyVault("Vault");
@@ -132,8 +133,9 @@ describe.each([
     expect(document.title).toBe("Hatchdoor");
   });
 
-  it("names Settings, or the home page a demo instance sends it to", async () => {
+  it("names Settings, or the home page a demo with nobody picked sends it to", async () => {
     mockInstance(demoMode);
+    noteVisiting(false);
     renderAt("/settings");
 
     await waitFor(() =>

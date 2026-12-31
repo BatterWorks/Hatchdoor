@@ -1,6 +1,8 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 
+import { HiddenInDemo } from "../../components/HiddenInDemo";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { isHiddenInDemo } from "../../lib/visiting";
 import { CONTEXTUAL_HELP } from "../help";
 import { SettingsLine } from "../settings";
 import {
@@ -16,7 +18,9 @@ import {
 } from "../signing-in";
 import { Control, Toggle } from "./Control";
 import {
+  cameThroughProxy,
   HTTPS_ONLY,
+  isHiddenValue,
   isLocked,
   isOn,
   saveSecurity,
@@ -39,9 +43,15 @@ export function HowPeopleReach({
 }) {
   const [isAsking, setIsAsking] = useState(false);
   const { arrival } = report;
-  const named = valueOf(report, TRUSTED_PROXY);
+  const named = isHiddenValue(report, TRUSTED_PROXY) ? (
+    <HiddenInDemo />
+  ) : (
+    valueOf(report, TRUSTED_PROXY)
+  );
+  const seen = <SeenProxy arrival={arrival} />;
   const httpsOnly = isOn(report, HTTPS_ONLY);
-  const isHidden = arrival.proxy !== null && !arrival.proxy_is_named;
+  const isBehindUnnamedProxy =
+    cameThroughProxy(arrival) && !arrival.proxy_is_named;
   return (
     <>
       <SettingsLine title="Where you come from" control={null}>
@@ -62,22 +72,21 @@ export function HowPeopleReach({
           </Control>
         }
       >
-        {named && isHidden ? (
+        {named && isBehindUnnamedProxy ? (
           <>
             <span className="vault-slot-condition vault-tier-warn">
               wrong address
             </span>{" "}
-            You named <b>{named}</b>, but requests come through{" "}
-            <b>{arrival.proxy}</b>.
+            You named <b>{named}</b>, but requests come through {seen}.
           </>
         ) : named ? (
           <>
             <b>{named}</b>. Hatchdoor believes what it says about where visitors
             come from.
           </>
-        ) : isHidden ? (
+        ) : isBehindUnnamedProxy ? (
           <>
-            None named. Requests come through <b>{arrival.proxy}</b>
+            None named. Requests come through {seen}
             {arrival.claimed_address
               ? `, which says you are at ${arrival.claimed_address}`
               : ""}
@@ -108,7 +117,7 @@ export function HowPeopleReach({
           "Anything without encryption is refused, at home too."
         ) : arrival.https ? (
           "Off. Without encryption, Hatchdoor lets people in from home only."
-        ) : isHidden ? (
+        ) : isBehindUnnamedProxy ? (
           "Hatchdoor can't see yet whether you use HTTPS. Name the proxy first."
         ) : (
           <>
@@ -131,13 +140,20 @@ export function HowPeopleReach({
   );
 }
 
+/** The address of the program in front of Hatchdoor. */
+const SeenProxy = ({ arrival }: { arrival: SeenArrival }) =>
+  isHiddenInDemo(arrival, "proxy") ? <HiddenInDemo /> : <b>{arrival.proxy}</b>;
+
 function WhereFrom({ arrival }: { arrival: SeenArrival }): ReactNode {
-  const { address, at_home, https, proxy, proxy_is_named } = arrival;
-  if (proxy && !proxy_is_named) {
+  const { address, at_home, https, proxy_is_named } = arrival;
+  const proxy = cameThroughProxy(arrival);
+  const isUnnamed = proxy && !proxy_is_named;
+  // A visitor to a demo gets the address such a program passes on instead.
+  if (isUnnamed && (arrival.proxy || !address)) {
     return (
       <>
-        <b>{proxy}</b>. That is a program in front of Hatchdoor, not your
-        device.
+        <SeenProxy arrival={arrival} />. That is a program in front of
+        Hatchdoor, not your device.
       </>
     );
   }
@@ -148,8 +164,9 @@ function WhereFrom({ arrival }: { arrival: SeenArrival }): ReactNode {
   }
   return (
     <>
-      <b>{address}</b>, {at_home ? "at home" : "from outside"},{" "}
-      {https ? "over HTTPS" : "without encryption (http)"}.
+      <b>{address}</b>, {at_home ? "at home" : "from outside"}
+      {/* Hatchdoor believes no program that nobody named about this. */}
+      {isUnnamed ? "" : https ? ", over HTTPS" : ", without encryption (http)"}.
       {proxy ? " Your proxy reported this." : ""} If this isn't your device, the
       proxy below is wrong or missing.
     </>
@@ -231,12 +248,16 @@ function afterNaming(named: string, arrival?: SeenArrival): string {
 
 export function NameProxy({
   named,
+  isHidden = false,
   arrival,
   page,
   onDone,
   onCancel,
 }: {
   named: string;
+  /** Whether a public demo keeps the address, and what is known of it, from
+   * this reader. */
+  isHidden?: boolean;
   arrival: SeenArrival;
   page: OwnPage | null;
   onDone: () => void;
@@ -295,69 +316,78 @@ export function NameProxy({
         what that program says about where a visitor comes from, and nobody
         else.
       </p>
-      <div className="settings-field">
-        <label className="settings-row-label" htmlFor={id}>
-          Address of the proxy
-        </label>
-        <span id={`${id}-help`} className="settings-row-help">
-          As Hatchdoor sees it. Leave it empty if there is none.
-        </span>
-        <input
-          ref={field}
-          id={id}
-          className="settings-input"
-          type="text"
-          placeholder="172.20.0.2"
-          autoFocus={!onPhone}
-          autoComplete="off"
-          autoCapitalize="none"
-          autoCorrect="off"
-          spellCheck={false}
-          aria-invalid={error !== null || undefined}
-          aria-describedby={`${error ? `${id}-error ` : ""}${id}-help`}
-          value={address}
-          onChange={(event) => {
-            setAddress(event.target.value);
-            setError(null);
-          }}
-        />
-        <ErrorLine id={`${id}-error`} message={error} />
-        <span className="settings-row-help">
-          {seen ? (
-            <>
-              Your own request came through <b>{seen}</b>.{" "}
-              {seen === wanted ? null : (
-                <button
-                  type="button"
-                  className="settings-link"
-                  onClick={() => {
-                    setAddress(seen);
-                    setError(null);
-                  }}
-                >
-                  Use that one
-                </button>
-              )}
-            </>
-          ) : (
-            "Your own request came straight from your device, so there seems to be no proxy."
-          )}
-        </span>
-        {wanted.includes("/") ? (
-          <span className="settings-row-help">
-            This is a range, so Hatchdoor believes every program in it. Let only
-            the proxy reach Hatchdoor's port.
+      {isHidden ? (
+        <div className="settings-field">
+          <span className="settings-row-label">Address of the proxy</span>
+          <span>
+            <HiddenInDemo />
           </span>
-        ) : null}
-        {/* What counts as HTTPS changes with the name, and with it the cookie
+        </div>
+      ) : (
+        <div className="settings-field">
+          <label className="settings-row-label" htmlFor={id}>
+            Address of the proxy
+          </label>
+          <span id={`${id}-help`} className="settings-row-help">
+            As Hatchdoor sees it. Leave it empty if there is none.
+          </span>
+          <input
+            ref={field}
+            id={id}
+            className="settings-input"
+            type="text"
+            placeholder="172.20.0.2"
+            autoFocus={!onPhone}
+            autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            aria-invalid={error !== null || undefined}
+            aria-describedby={`${error ? `${id}-error ` : ""}${id}-help`}
+            value={address}
+            onChange={(event) => {
+              setAddress(event.target.value);
+              setError(null);
+            }}
+          />
+          <ErrorLine id={`${id}-error`} message={error} />
+          <span className="settings-row-help">
+            {seen ? (
+              <>
+                Your own request came through <b>{seen}</b>.{" "}
+                {seen === wanted ? null : (
+                  <button
+                    type="button"
+                    className="settings-link"
+                    onClick={() => {
+                      setAddress(seen);
+                      setError(null);
+                    }}
+                  >
+                    Use that one
+                  </button>
+                )}
+              </>
+            ) : (
+              "Your own request came straight from your device, so there seems to be no proxy."
+            )}
+          </span>
+          {wanted.includes("/") ? (
+            <span className="settings-row-help">
+              This is a range, so Hatchdoor believes every program in it. Let
+              only the proxy reach Hatchdoor's port.
+            </span>
+          ) : null}
+          {/* What counts as HTTPS changes with the name, and with it the cookie
             that a sign-in is in. */}
-        {wanted === named ? null : (
-          <span className="settings-row-help">
-            People at an https:// address may have to sign in once more after
-            this.
-          </span>
-        )}
-      </div>
+          {wanted === named ? null : (
+            <span className="settings-row-help">
+              People at an https:// address may have to sign in once more after
+              this.
+            </span>
+          )}
+        </div>
+      )}
       <ProofField proof={proof} />
       <FormButtons
         busy={busy}

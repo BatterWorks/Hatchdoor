@@ -645,6 +645,29 @@ describe("renaming", () => {
 });
 
 describe("removing", () => {
+  it("warns of what a public demo would then show", async () => {
+    const server = fakePeople([NORA, { ...TOMAS, demo_person: "here" }]);
+    await showPerson("tomas");
+    press("Remove tomas");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "On a public demo, visitors look around as tomas. Without tomas they get the notes of every Vault, until you pick someone else under Public demo.",
+    );
+    answer("Remove tomas");
+    expect(
+      await screen.findByText(/^tomas was removed\. No note was deleted\./),
+    ).toHaveTextContent(/for a public demo any more\.$/);
+    expect(server.sent).toHaveLength(1);
+  });
+
+  it("warns that a demo would not start without someone the setup file names", async () => {
+    fakePeople([NORA, { ...TOMAS, demo_person: "on_server" }]);
+    await showPerson("tomas");
+    press("Remove tomas");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Without tomas this server would not start as a demo, until that line is changed.",
+    );
+  });
+
   it("lets an admin go themselves while another stays", async () => {
     const server = fakePeople();
     await showPerson("nora");

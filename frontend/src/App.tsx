@@ -19,6 +19,7 @@ import {
 
 import "./App.css";
 import "./noteEnhancements.css";
+import { isVisitingKnown, useVisiting } from "./lib/visiting";
 import { AppTopbar } from "./app/AppTopbar";
 import { loadDemoAnalytics } from "./app/demoAnalytics";
 import {
@@ -288,7 +289,10 @@ function VaultWorkspace({
   // (#152) — the same gap the "/settings" route itself guards below.
   // Without `!vaultsLoading` here, the sidebar footer's Settings link would
   // render and stay clickable for that entire fetch on a demo instance.
-  const settingsEnabled = !vaultsLoading && !demoMode;
+  // On a demo they are there for a visitor who looks around as somebody.
+  const visiting = useVisiting();
+  const isVisitor = visiting === true;
+  const settingsEnabled = !vaultsLoading && (!demoMode || isVisitor);
   // Whether Changed on disk and Recently viewed show, in the sidebar and on
   // Home (#684), and how wide a note's text may run (#698).
   // The server's settings answer admins only, so nobody else asks for them:
@@ -305,20 +309,20 @@ function VaultWorkspace({
   }, [amAdmin, listedForAdmin]);
   const { sidebarSections, noteWidth } = useLayoutSettings({
     settingsEnabled: serverSettingsEnabled,
-    demoMode: demoMode || amAdmin === false,
+    demoMode: (demoMode && !isVisitor) || amAdmin === false,
   });
   // The first-run checklist (#419): on a fresh install (#424) until closed,
   // or once reopened from Help, and never in demo mode.
   const firstRun = useFirstRunState();
   const [freshInstall, setFreshInstall] = useState(false);
   useEffect(() => {
-    if (!settingsEnabled) return;
+    if (!settingsEnabled || demoMode) return;
     const controller = new AbortController();
     void fetchFreshInstall(controller.signal).then((fresh) => {
       if (!controller.signal.aborted) setFreshInstall(fresh);
     });
     return () => controller.abort();
-  }, [settingsEnabled]);
+  }, [settingsEnabled, demoMode]);
   // It connects folders and agents, which is an admin's to do.
   const showFirstRun =
     settingsEnabled &&
@@ -343,9 +347,7 @@ function VaultWorkspace({
       if (!isDemoReadOnlyError(error)) {
         return false;
       }
-      setWriteNotice(
-        "This is a public read-only demo, so that change was not saved.",
-      );
+      setWriteNotice("This is a demo. Nothing can be changed here.");
       void loadVaults();
       recheckWriteMode();
       return true;
@@ -1192,7 +1194,7 @@ function VaultWorkspace({
 
       {/* The opt-in update check's banner (#425), an admin's: it reads the
           settings response, which nobody else gets. */}
-      {serverSettingsEnabled ? <UpdateBanner /> : null}
+      {serverSettingsEnabled && !demoMode ? <UpdateBanner /> : null}
 
       {/* A report of what just happened ("Moved to trash", "Tidied on
           save"), so it floats in the bottom corner: as a strip above the
@@ -1344,7 +1346,7 @@ function VaultWorkspace({
                   />
                 ) : vaults.length === 0 ? (
                   <ZeroVaultState
-                    demoMode={demoMode}
+                    demoMode={demoMode && !isVisitor}
                     isAdmin={amAdmin !== false}
                     hasPaused={allVaults.length > 0}
                     managesOthers={unreadableVaults.length > 0}
@@ -1406,12 +1408,13 @@ function VaultWorkspace({
                 // opens this route directly (bookmark, shared link, reload)
                 // from ever seeing SettingsPage begin its own mount, even
                 // for one frame (#152).
-                vaultsLoading ? null : demoMode || hasRegistryRecovery ? (
-                  // Settings is an operator surface, absent rather than
-                  // disabled in demo mode (#152) — same posture the backend
-                  // already takes by not registering these routes at all.
-                  // Silent, like every other withheld operator affordance:
-                  // no explanation, just back to the ordinary workspace.
+                vaultsLoading ||
+                (demoMode && visiting === null) ? null : (demoMode &&
+                    !isVisitor) ||
+                  hasRegistryRecovery ? (
+                  // A demo with nobody picked has no Settings, and neither
+                  // has its server (#152). Silent: no explanation, just back
+                  // to the ordinary workspace.
                   <Navigate to="/" replace />
                 ) : (
                   <SettingsPage
@@ -1473,6 +1476,23 @@ function VaultWorkspace({
               path="*"
               element={<NotFoundState onGoHome={() => navigate("/")} />}
             />
+            {/* The server sends these to the front page of a demo. A service
+                worker answers before it can. */}
+            {["/sign-in", "/setup", "/invite", "/reset", "/auth/callback"].map(
+              (path) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={
+                    demoMode ? (
+                      <Navigate to="/" replace />
+                    ) : vaultsLoading ? null : (
+                      <NotFoundState onGoHome={() => navigate("/")} />
+                    )
+                  }
+                />
+              ),
+            )}
           </Routes>
         </main>
       </div>
@@ -1798,8 +1818,9 @@ function AppSession({
   // a browser that signed in at another address of this Hatchdoor and for a
   // person who was renamed. Nothing can be typed on a page that does not know
   // yet, so it goes on asking until it does, or the sign-in page takes over.
+  // A demo says whom its visitors look around as, or that it is nobody.
   useEffect(() => {
-    if (collection.loading || collection.demoMode) {
+    if (collection.loading) {
       return;
     }
     let gone = false;
@@ -1813,7 +1834,11 @@ function AppSession({
         if (!giveUpIfSomeoneElses()) {
           claimApp();
         }
-      } else if (appPerson() === null && !refused.current) {
+      } else if (
+        collection.demoMode
+          ? !isVisitingKnown()
+          : appPerson() === null && !refused.current
+      ) {
         again = window.setTimeout(() => void ask(), ASK_WHO_AGAIN_MS);
       }
     };
@@ -2005,7 +2030,7 @@ function ZeroVaultState({
       title="No Vaults Yet"
       description={
         demoMode
-          ? "This demo has no Vaults loaded."
+          ? "There are no Vaults here right now."
           : managesOthers
             ? "None of the Vaults on this server is shared with you. Settings lists them, and lets you give yourself access."
             : "Add a Vault to start browsing and searching your notes."

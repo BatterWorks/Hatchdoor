@@ -253,7 +253,7 @@ describe("the first-run checklist in the app (#419)", () => {
     mockServer({ freshInstall: true, demoMode: true });
     renderApp();
     expect(
-      await screen.findByText("This demo has no Vaults loaded."),
+      await screen.findByText("There are no Vaults here right now."),
     ).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(
@@ -284,7 +284,7 @@ describe("the first-run checklist in the app (#419)", () => {
   it("offers no Setup checklist entry in demo mode Help", async () => {
     mockServer({ freshInstall: false, demoMode: true });
     renderApp();
-    await screen.findByText("This demo has no Vaults loaded.");
+    await screen.findByText("There are no Vaults here right now.");
     fireEvent.click(screen.getAllByRole("button", { name: "Help" })[0]);
     await screen.findByRole("complementary", { name: "Help" });
     expect(

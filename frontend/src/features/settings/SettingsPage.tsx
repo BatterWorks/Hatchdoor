@@ -12,6 +12,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { LeaveGuard, type LeaveSaveAnswer } from "../../app/LeaveGuard";
 
 import { asReadFailure, readJson, type ReadFailure } from "../../api/apiError";
+import { HiddenInDemo } from "../../components/HiddenInDemo";
 import { StateBlock } from "../../components/ui";
 import { useRunningSave } from "../../hooks/useRunningSave";
 import {
@@ -24,6 +25,7 @@ import type {
   LastAgentConnection,
   VaultSummary,
 } from "../../types";
+import { isHiddenInDemo, type OnADemo } from "../../lib/visiting";
 import {
   discardHeldDraft,
   listHeldDrafts,
@@ -53,9 +55,9 @@ import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
 const NO_CARD: Card = { show: () => {}, close: () => {} };
 
 type SettingKind = "switch" | "number" | "text" | "secret" | "mode" | "choice";
-type Setting = {
+type Setting = OnADemo & {
   key: string;
-  value: string | null;
+  value?: string | null;
   configured?: boolean;
   source: "environment" | "stored" | "default";
   locked: "environment" | "never" | "demo" | null;
@@ -208,11 +210,6 @@ const COPY: Record<
     section: "notes",
     label: "Meaning search in demoted layers",
     help: "Folders marked with a .hatchdoor-layer file stay out of normal search but still show in the sidebar; assistants can ask for them by name. On, those notes can also be found by meaning. Off, only by exact words, which saves disk space and indexing time.",
-  },
-  HATCHDOOR_DEMO_MODE: {
-    section: "notes",
-    label: "Public demo mode",
-    help: "Read-only public browsing with every write surface disabled. Set for this deployment; there is nothing to change from here.",
   },
   HATCHDOOR_SIDEBAR_CHANGED_ON_DISK: {
     section: "layout",
@@ -1005,7 +1002,10 @@ export function SettingsPage({
               onSelectVault={(vaultId, said) => {
                 setSearchParams(
                   { vault: vaultId },
-                  said ? { state: { left: said } } : undefined,
+                  // The browser keeps text there, and no more.
+                  typeof said === "string"
+                    ? { state: { left: said } }
+                    : undefined,
                 );
                 revealOpenedPage();
               }}
@@ -1252,8 +1252,12 @@ export function SettingsPage({
                       data-testid="external-search-model"
                     >
                       Search model: {externalSearchModel.model} at{" "}
-                      <code>{externalSearchModel.address}</code>, set in{" "}
-                      <code>.env</code>. {externalSearchModel.note}
+                      {externalSearchModel.address ? (
+                        <code>{externalSearchModel.address}</code>
+                      ) : (
+                        <HiddenInDemo />
+                      )}
+                      , set in <code>.env</code>. {externalSearchModel.note}
                     </p>
                   ) : null}
                 </div>
@@ -1366,7 +1370,13 @@ export function SettingsPage({
                             <p className="settings-error">{error}</p>
                           ) : null}
                         </div>
-                        <div>{control(setting)}</div>
+                        <div>
+                          {isHiddenInDemo(setting, "value") ? (
+                            <HiddenInDemo />
+                          ) : (
+                            control(setting)
+                          )}
+                        </div>
                       </div>
                     </Fragment>
                   );
@@ -1390,7 +1400,13 @@ export function SettingsPage({
                               <ContextualHelpLink to={copy.manual} />
                             ) : null}
                           </dt>
-                          <dd>{plaqueValue(setting)}</dd>
+                          <dd>
+                            {isHiddenInDemo(setting, "value") ? (
+                              <HiddenInDemo />
+                            ) : (
+                              plaqueValue(setting)
+                            )}
+                          </dd>
                         </div>
                       );
                     })}

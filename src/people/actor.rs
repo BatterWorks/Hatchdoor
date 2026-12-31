@@ -6,10 +6,22 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Actor {
     person: PersonRef,
-    /// The fingerprint of the sign-in the request came with.
-    sign_in: String,
-    /// How that sign-in was made, for the activity record.
-    way_in: &'static str,
+    comes: Comes,
+}
+
+/// What let the request in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Comes {
+    SignedIn {
+        /// The fingerprint of the sign-in the request came with.
+        sign_in: String,
+        /// How that sign-in was made, for the activity record.
+        way_in: &'static str,
+    },
+    /// Anyone, on a demo that shows the app as this person sees it (ADR-63
+    /// decision 2). They have no sign-in, so nothing that asks for one lets
+    /// them through.
+    Visiting,
 }
 
 /// The person behind an actor, as the web app shows them.
@@ -28,17 +40,35 @@ impl Actor {
     ) -> Self {
         Self {
             person,
-            sign_in,
-            way_in,
+            comes: Comes::SignedIn { sign_in, way_in },
         }
     }
 
-    pub(super) fn way_in(&self) -> &'static str {
-        self.way_in
+    pub(super) fn visiting_as(person: PersonRef) -> Self {
+        Self {
+            person,
+            comes: Comes::Visiting,
+        }
     }
 
+    pub(super) fn is_a_visitor(&self) -> bool {
+        self.comes == Comes::Visiting
+    }
+
+    /// A visitor does nothing that has an entry.
+    pub(super) fn way_in(&self) -> &'static str {
+        match self.comes {
+            Comes::SignedIn { way_in, .. } => way_in,
+            Comes::Visiting => "demo",
+        }
+    }
+
+    /// Empty for a visitor, which is the fingerprint of nothing.
     pub(super) fn sign_in(&self) -> &str {
-        &self.sign_in
+        match &self.comes {
+            Comes::SignedIn { sign_in, .. } => sign_in,
+            Comes::Visiting => "",
+        }
     }
 
     pub fn person(&self) -> &PersonRef {

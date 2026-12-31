@@ -26,6 +26,7 @@
 
 mod described_source;
 mod placing;
+mod public_demo;
 mod removed_and_given;
 
 use std::collections::BTreeSet;
@@ -38,6 +39,7 @@ use tracing::{error, info, warn};
 
 pub use described_source::DescribedSource;
 use placing::{Placed, no_folder_named};
+pub use public_demo::{DemoReport, demo_report};
 pub(crate) use removed_and_given::settle_stopped_moves;
 pub use removed_and_given::{RemovedVaultOwner, RemovedVaultSummary, RemovedVaults};
 
@@ -74,7 +76,7 @@ pub struct VaultSummary {
     pub vault_id: VaultId,
     pub name: String,
     pub enabled: bool,
-    /// Absent on a public read-only demo (#109): the source names an absolute
+    /// Absent on a demo with nobody picked (#109): the source names an absolute
     /// path on the operator's disk, or the remote a Vault tracks, and a demo
     /// visitor is not an operator. Absent also for somebody who does not
     /// manage the Vault. For an owner who is not an admin it leaves out the
@@ -136,7 +138,7 @@ pub struct VaultSummary {
     pub recovery_branch: Option<RecoveryBranchStatus>,
     /// The form this Vault writes new note links and embeds in (ADR-33), read
     /// from the Vault on every listing. Absent when the Vault cannot be read,
-    /// on a read-only demo, and on a mutation response.
+    /// on a demo with nobody picked, and on a mutation response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_style: Option<LinkStyle>,
     /// The path form a Markdown link takes in this Vault. Present whenever
@@ -144,7 +146,7 @@ pub struct VaultSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_path_form: Option<LinkPathForm>,
     /// Who reads, changes and manages this Vault, for a signed-in person. An
-    /// agent and a demo visitor get none, so no tool's schema names it.
+    /// agent gets none, nor a visitor to a demo with nobody picked, so no tool's schema names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub access: Option<WhoHasAccess>,
@@ -710,7 +712,8 @@ fn without_the_folders(message: &str, source: &VaultSource, folder: &Path) -> St
         })
 }
 
-/// The public-safe projection of one enabled Vault for a read-only demo (#109).
+/// The public-safe projection of one enabled Vault for a demo with nobody
+/// picked (#109).
 ///
 /// Keeps everything a visitor browses with — identity, name, and the four
 /// independent status fields, so partial/stale/unavailable participation stays
@@ -887,22 +890,22 @@ impl<'a> VaultCollectionManagement<'a> {
     /// It lists only what the caller reaches. An admin gets the Vaults they
     /// manage and cannot read under a key of their own (ADR-59).
     ///
-    /// The projection forks on demo mode (#109) because the same read is
-    /// unauthenticated there: a demo lists only *enabled* definitions and
-    /// builds each through [`public_vault_summary`]. A disabled definition is
-    /// an operator's own bookkeeping about an instance a visitor cannot
-    /// administer, and listing it would name a Vault the demo does not serve.
+    /// A demo with nobody picked (#109) lists only *enabled* definitions and
+    /// builds each through [`public_vault_summary`]: a visitor there gets the
+    /// notes and nothing about the instance. With a demo person the list is
+    /// that person's, and the HTTP adapter leaves out what a demo hides
+    /// (`demo_answers`).
     pub fn list(&self) -> Result<VaultDiscoveryResponse, VaultOperationError> {
         match self.state.vault_registry.load() {
             Ok(VaultRegistryState::Ready(registry_snapshot)) => {
                 let collection_snapshot = self.state.vaults.snapshot();
-                let demo_mode = self.state.demo_mode;
+                let notes_alone = self.gives_out_notes_alone();
                 let mut vaults = Vec::new();
                 let mut unreadable_vaults = Vec::new();
                 for definition in registry_snapshot.definitions() {
                     let vault_id = definition.vault_id();
                     let reach = self.access.reach(vault_id);
-                    if !reach.sees() || (demo_mode && !definition.enabled()) {
+                    if !reach.sees() || (notes_alone && !definition.enabled()) {
                         continue;
                     }
                     let mut summary = self.summary(&definition, &collection_snapshot);
@@ -910,7 +913,7 @@ impl<'a> VaultCollectionManagement<'a> {
                         unreadable_vaults.push(summary);
                         continue;
                     }
-                    if !demo_mode && let Some(style) = self.link_style(vault_id) {
+                    if !notes_alone && let Some(style) = self.link_style(vault_id) {
                         summary.link_style = Some(style.style);
                         summary.link_path_form = Some(style.path_form);
                     }
@@ -926,7 +929,7 @@ impl<'a> VaultCollectionManagement<'a> {
                         .is_ok()
                         .then_some(unreadable_vaults),
                     recovery: None,
-                    demo_mode,
+                    demo_mode: self.state.demo_mode,
                 })
             }
             Ok(VaultRegistryState::Recovery(recovery)) => Ok(VaultDiscoveryResponse {
@@ -941,11 +944,11 @@ impl<'a> VaultCollectionManagement<'a> {
         }
     }
 
-    /// Why the Vault list cannot be read. Someone who is not an admin can only
-    /// ask one, and the words name a file of the server.
+    /// Why the Vault list cannot be read. Someone who is not an admin, a visitor
+    /// to a demo included, can only ask one, and the words name a file of the server.
     fn recovery_info(&self, recovery: &VaultRegistryRecovery) -> RegistryRecoveryInfo {
         let mut info = RegistryRecoveryInfo::from(recovery);
-        if !self.state.demo_mode && self.access.runs_the_instance().is_err() {
+        if self.access.runs_the_instance().is_err() {
             info.message =
                 "The list of Vaults cannot be read right now. Ask an admin of this server."
                     .to_string();
@@ -1784,7 +1787,7 @@ impl<'a> VaultCollectionManagement<'a> {
             .get(&vault_id)
             .cloned()
             .unwrap_or_else(|| unreconciled_snapshot(definition));
-        if self.state.demo_mode {
+        if self.gives_out_notes_alone() {
             return public_vault_summary(definition, &snapshot);
         }
         let clock = self.state.managed_git.polling_clock(vault_id);
@@ -1802,7 +1805,16 @@ impl<'a> VaultCollectionManagement<'a> {
                 &self.state.vault_registry.vault_path(definition),
             );
         }
+        if self.state.demo_mode {
+            // What the person may do, a visitor may not.
+            summary.capabilities = summary.capabilities.for_public_demo();
+        }
         summary
+    }
+
+    /// Whether this is a demo with nobody picked, for a visitor.
+    fn gives_out_notes_alone(&self) -> bool {
+        self.state.demo_mode && self.access.is_for_notes_alone()
     }
 
     /// The changes this caller hears of, for the event stream.

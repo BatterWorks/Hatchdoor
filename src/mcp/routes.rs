@@ -5461,7 +5461,12 @@ mod tests {
             .expect("the agent's key");
         let access = state.people.vaults_of_agent(&agent, false);
         let tool = |state: AppState, name: &'static str, arguments: Value| {
-            let access = access.clone();
+            // On a demo nobody comes in but a visitor.
+            let access = if state.demo_mode {
+                state.people.vaults_of_a_visitor()
+            } else {
+                access.clone()
+            };
             async move {
                 let result = crate::mcp::tools::handle_tools_call(
                     state,

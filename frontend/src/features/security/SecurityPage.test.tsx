@@ -78,6 +78,7 @@ describe("the checklist", () => {
       "Connections are encrypted",
       "No outside sign-in service",
       "Agents may only read",
+      "Not a public demo",
     ]);
     expect(screen.queryByRole("img", { name: "Needs a look" })).toBeNull();
     press(/A sign-in ends/);
@@ -313,6 +314,15 @@ describe("signing in", () => {
 });
 
 describe("how people reach the server", () => {
+  it("says so when the address it sees is that of a proxy nobody named", async () => {
+    fakeSecurity({ arrival: HIDDEN });
+    show("reach");
+    await screen.findByText("Where you come from");
+    expect(lineOf("Where you come from")).toHaveTextContent(
+      "That is a program in front of Hatchdoor, not your device.",
+    );
+  });
+
   it("shows the address it sees, and turns on HTTPS only after a proof", async () => {
     const server = fakeSecurity({
       values: { HATCHDOOR_TRUSTED_PROXY: "172.20.0.2" },

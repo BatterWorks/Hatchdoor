@@ -410,7 +410,8 @@ Three defaults worth knowing before you deploy:
   To reach Hatchdoor from the internet, put a reverse proxy or tunnel that adds
   HTTPS in front, and name its address in `HATCHDOOR_TRUSTED_PROXY`.
 - `HATCHDOOR_DEMO_MODE=true` runs a read-only, unauthenticated instance for
-  public browsing. It has no rate limiting of its own (search embeds every
+  public browsing. Visitors get the notes of every vault, or look around the
+  whole app as one person you pick. It has no rate limiting of its own (search embeds every
   query, note downloads bundle attachments in memory), so put a
   rate-limiting reverse proxy in front before exposing it publicly.
   A demo can count its visits with Umami: set `HATCHDOOR_DEMO_UMAMI_SCRIPT`

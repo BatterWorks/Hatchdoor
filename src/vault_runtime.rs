@@ -118,7 +118,7 @@ impl VaultCapabilities {
     /// Both derivations above answer a question about the Vault: is this
     /// directory writable, does this source have a remote to pull, is there a
     /// retryable failure to clear. For an operator that is the right answer,
-    /// because their request is admitted. On a demo it is not: `demo_guard`
+    /// because their request is admitted. On a demo it is not: `src/server.rs`
     /// refuses every mutating route and every Vault-control route with `403
     /// demo_read_only` before the handler runs, so a derived `mutate`, `pull`,
     /// `push` or `retry` names a request that cannot succeed.

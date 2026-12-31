@@ -1571,3 +1571,27 @@
     padding-inline: 0.8rem;
   }
 }
+
+/* ── on a public demo (design system, "Public demo") ────────────────────── */
+
+.hidden-in-demo {
+  display: inline-block;
+  padding: 0.1rem 0.4rem;
+  border: 1px dashed var(--rule-strong);
+  background: var(--paper-2);
+  color: var(--muted);
+  font: 0.68rem var(--font-mono);
+  white-space: nowrap;
+}
+
+.settings-input.is-switched-off {
+  border-style: dashed;
+  background: var(--paper-2);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+.settings-input.is-switched-off::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}

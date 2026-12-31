@@ -121,6 +121,10 @@ test("a demo has nobody to sign in as", async () => {
   await withBackend({ answer: async () => false }, async (at) => {
     assert.equal(await devSignIn(at), undefined);
   });
+  // The kind that shows the app as somebody says so.
+  await withBackend(fakePeople({ state: "visiting" }), async (at) => {
+    assert.equal(await devSignIn(at), undefined);
+  });
 });
 
 test("an instance somebody else set up, a damaged one and one that is down are named", async () => {
