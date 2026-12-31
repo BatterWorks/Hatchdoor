@@ -18,6 +18,7 @@ mod device;
 mod files;
 mod fingerprint;
 mod getting_back_in;
+mod groups;
 mod invite;
 mod managing;
 mod one_time_link;
@@ -36,14 +37,12 @@ use tokio::sync::Semaphore;
 
 pub use actor::{Actor, PersonRef};
 pub use getting_back_in::{GettingBackIn, Resetting, print_reset_link};
+pub use groups::AddedGroup;
 pub use invite::{Invited, Joining};
 pub use managing::{Added, PeopleList};
 pub use one_time_link::OneTimeLink;
 pub use own_page::{NewPassword, OwnPage};
-pub use vault_access::{
-    Denied, Level, NamedVault, Need, Reach, SharedWith, SomeoneWithAccess, VaultAccess,
-    WhoHasAccess,
-};
+pub use vault_access::{Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, WhoHasAccess};
 
 use crate::clock::Clock;
 use crate::instance_state::InstanceStateStore;
@@ -56,6 +55,7 @@ use files::{
 };
 use getting_back_in::ListedReset;
 use managing::Act;
+use vault_access::named_in;
 
 /// How long a sign-in lasts at most, however much it is used (ADR-58
 /// decision 5).
@@ -269,7 +269,10 @@ pub enum Refused {
     /// The owner of a Vault has it whole, so nobody grants it to them or takes
     /// it from them.
     OwnsTheVault,
-    /// The Vault is not shared with that person.
+    NoSuchGroup,
+    /// Another group has that name.
+    GroupNameTaken(String),
+    /// The Vault is not shared with that person or group.
     NoSuchGrant,
     /// The people files cannot be read.
     Damaged,
@@ -359,7 +362,7 @@ impl PeopleAccess {
                 Err(files::missing(&state_dir.join(files::PEOPLE_FILE)))
             }
             Loaded::Missing => {
-                files::write_people(state_dir, &[])?;
+                files::write_people(state_dir, &[], &[])?;
                 files::write_sign_ins(state_dir, &[])?;
                 files::write_vaults(state_dir, &[])?;
                 Ok(Records::default())
@@ -841,7 +844,7 @@ impl PeopleAccess {
             if let Err(error) = written {
                 for put_back in [
                     files::write_vaults(state_dir, &before.vaults),
-                    files::write_people(state_dir, &before.people),
+                    files::write_people(state_dir, &before.people, &before.groups),
                     files::write_sign_ins(state_dir, &before.sign_ins),
                 ] {
                     if let Err(second) = put_back {
@@ -884,7 +887,7 @@ fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<()
     if after.vaults != before.vaults {
         files::write_vaults(state_dir, &after.vaults)?;
     }
-    if after.people != before.people {
+    if after.people != before.people || after.groups != before.groups {
         let mut staying = before.sign_ins.clone();
         staying.retain(|sign_in| {
             let mut kept = after.sign_ins.iter();
@@ -893,7 +896,7 @@ fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<()
         if staying.len() < before.sign_ins.len() {
             files::write_sign_ins(state_dir, &staying)?;
         }
-        files::write_people(state_dir, &after.people)?;
+        files::write_people(state_dir, &after.people, &after.groups)?;
     }
     files::write_sign_ins(state_dir, &after.sign_ins)
 }
@@ -1043,6 +1046,7 @@ fn entry(action: Action, actor: &Actor, from: &CameFrom, now: SystemTime) -> Ent
         way_in: PASSWORD,
         person: None,
         vault: None,
+        group: None,
         level: None,
         earlier_level: None,
         new_name: None,
@@ -1206,6 +1210,7 @@ mod for_tests {
                 Clock::default(),
                 Some(Records {
                     people: vec![person],
+                    groups: Vec::new(),
                     sign_ins: vec![sign_in],
                     vaults: Vec::new(),
                 }),

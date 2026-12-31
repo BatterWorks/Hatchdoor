@@ -44,7 +44,7 @@ use tokio_stream::wrappers::{IntervalStream, WatchStream};
 use tracing::error;
 
 use crate::app_state::AppState;
-use crate::people::{Level, VaultAccess};
+use crate::people::{Holder, Level, VaultAccess};
 use crate::vault_error::VaultOperationError;
 use crate::vault_management::{
     CreateVaultRequest, EditVaultRequest, SharingRefused, VaultCollectionManagement,
@@ -387,7 +387,7 @@ pub async fn refresh_vault_handler(
     }
 }
 
-/// What `PUT .../access/{person_id}` lets that person do.
+/// What `PUT .../access/{person_id}` lets that person do, or that group.
 #[derive(Debug, Deserialize)]
 pub struct ShareVaultRequest {
     level: Level,
@@ -410,7 +410,28 @@ pub async fn share_vault_handler(
     Path((raw_id, person_id)): Path<(String, String)>,
     request: Result<Json<ShareVaultRequest>, JsonRejection>,
 ) -> Response {
-    let vault_id = match parse_vault_id(&raw_id) {
+    share_vault(&state, access, &raw_id, Holder::Person(person_id), request).await
+}
+
+/// `PUT /api/v1/vaults/{vault_id}/access/groups/{group_id}`: the same for
+/// everyone in a group, whether or not the caller is in it.
+pub async fn share_vault_with_group_handler(
+    State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
+    Path((raw_id, group_id)): Path<(String, String)>,
+    request: Result<Json<ShareVaultRequest>, JsonRejection>,
+) -> Response {
+    share_vault(&state, access, &raw_id, Holder::Group(group_id), request).await
+}
+
+async fn share_vault(
+    state: &AppState,
+    access: VaultAccess,
+    raw_id: &str,
+    to: Holder,
+    request: Result<Json<ShareVaultRequest>, JsonRejection>,
+) -> Response {
+    let vault_id = match parse_vault_id(raw_id) {
         Ok(vault_id) => vault_id,
         Err(error) => return management_error_response(error),
     };
@@ -419,8 +440,8 @@ pub async fn share_vault_handler(
         Err(error) => return json_rejection_response(error),
     };
     sharing_response(
-        VaultCollectionManagement::new(&state, access)
-            .share(vault_id, person_id, request.level)
+        VaultCollectionManagement::new(state, access)
+            .share(vault_id, to, request.level)
             .await,
     )
 }
@@ -432,13 +453,31 @@ pub async fn stop_sharing_vault_handler(
     Extension(access): Extension<VaultAccess>,
     Path((raw_id, person_id)): Path<(String, String)>,
 ) -> Response {
-    let vault_id = match parse_vault_id(&raw_id) {
+    stop_sharing_vault(&state, access, &raw_id, Holder::Person(person_id)).await
+}
+
+/// `DELETE /api/v1/vaults/{vault_id}/access/groups/{group_id}`
+pub async fn stop_sharing_vault_with_group_handler(
+    State(state): State<AppState>,
+    Extension(access): Extension<VaultAccess>,
+    Path((raw_id, group_id)): Path<(String, String)>,
+) -> Response {
+    stop_sharing_vault(&state, access, &raw_id, Holder::Group(group_id)).await
+}
+
+async fn stop_sharing_vault(
+    state: &AppState,
+    access: VaultAccess,
+    raw_id: &str,
+    from: Holder,
+) -> Response {
+    let vault_id = match parse_vault_id(raw_id) {
         Ok(vault_id) => vault_id,
         Err(error) => return management_error_response(error),
     };
     sharing_response(
-        VaultCollectionManagement::new(&state, access)
-            .stop_sharing(vault_id, person_id)
+        VaultCollectionManagement::new(state, access)
+            .stop_sharing(vault_id, from)
             .await,
     )
 }

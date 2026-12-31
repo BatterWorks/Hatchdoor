@@ -225,8 +225,10 @@ const SURFACES = [
     label: "People, invites and admins",
     paths: [
       "src/people/getting_back_in.rs",
+      "src/people/groups.rs",
       "src/people/invite.rs",
       "src/people/managing.rs",
+      "src/handlers/groups.rs",
       "src/handlers/people_page.rs",
       "frontend/src/features/people/",
     ],

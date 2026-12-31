@@ -12,7 +12,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use tokio::task::JoinHandle;
 use tower_http::classify::{
@@ -36,24 +36,26 @@ use crate::embed::{
     Embedder, ExternalEmbedder, ExternalSearchModel, FastembedEmbedder, RuntimeEmbedder,
 };
 use crate::handlers::{
-    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_person_handler, cancel_reset_link_handler,
-    change_password_handler, check_invite_handler, check_reset_handler, check_setup_handler,
-    create_folder_handler, create_vault_handler, demo_analytics_handler, demo_read_only_response,
-    disable_vault_handler, disconnect_vault_handler, docs_router, download_transfer_handler,
-    edit_vault_handler, enable_vault_handler, end_other_sign_ins_handler, end_sign_in_handler,
-    finish_reset_handler, finish_setup_handler, generate_mcp_token_handler, get_settings_handler,
-    health_handler, invite_again_handler, join_handler, list_folders_handler, list_people_handler,
-    list_vaults_handler, make_reset_link_handler, offer_authenticator_handler, own_page_handler,
-    patch_settings_handler, prove_for_reset_handler, prove_handler,
-    publish_recovery_branch_handler, refresh_vault_handler, remove_authenticator_handler,
-    remove_person_handler, rename_person_handler, replace_authenticator_handler,
-    retry_vault_handler, session_handler, set_admin_handler, settle_notices_handler,
-    share_vault_handler, sign_in_handler, sign_out_handler, spa_index_handler,
-    spa_not_found_handler, spa_note_handler, stop_sharing_vault_handler, sync_vault_handler,
-    upload_transfer_handler, vault_collection_events_handler, vault_scope_graph_handler,
-    vault_scope_recent_handler, vault_scope_search_handler, vault_scope_stats_handler,
-    vault_scope_tree_handler, vault_scoped_archive_note_handler, vault_scoped_asset_handler,
-    vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
+    MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler,
+    cancel_reset_link_handler, change_password_handler, check_invite_handler, check_reset_handler,
+    check_setup_handler, create_folder_handler, create_vault_handler, demo_analytics_handler,
+    demo_read_only_response, disable_vault_handler, disconnect_vault_handler, docs_router,
+    download_transfer_handler, edit_vault_handler, enable_vault_handler,
+    end_other_sign_ins_handler, end_sign_in_handler, finish_reset_handler, finish_setup_handler,
+    generate_mcp_token_handler, get_settings_handler, health_handler, invite_again_handler,
+    join_handler, list_folders_handler, list_people_handler, list_vaults_handler,
+    make_reset_link_handler, offer_authenticator_handler, own_page_handler, patch_settings_handler,
+    prove_for_reset_handler, prove_handler, publish_recovery_branch_handler, put_in_group_handler,
+    refresh_vault_handler, remove_authenticator_handler, remove_group_handler,
+    remove_person_handler, rename_group_handler, rename_person_handler,
+    replace_authenticator_handler, retry_vault_handler, session_handler, set_admin_handler,
+    settle_notices_handler, share_vault_handler, share_vault_with_group_handler, sign_in_handler,
+    sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
+    stop_sharing_vault_handler, stop_sharing_vault_with_group_handler, sync_vault_handler,
+    take_out_of_group_handler, upload_transfer_handler, vault_collection_events_handler,
+    vault_scope_graph_handler, vault_scope_recent_handler, vault_scope_search_handler,
+    vault_scope_stats_handler, vault_scope_tree_handler, vault_scoped_archive_note_handler,
+    vault_scoped_asset_handler, vault_scoped_create_note_handler, vault_scoped_delete_note_handler,
     vault_scoped_move_note_handler, vault_scoped_move_rename_note_handler,
     vault_scoped_note_download_handler, vault_scoped_note_handler, vault_scoped_note_links_handler,
     vault_scoped_note_saved_queries_handler, vault_scoped_rename_note_handler,
@@ -356,6 +358,13 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/v1/people/{person_id}/authenticator/remove",
                 post(remove_authenticator_handler),
             )
+            .route("/api/v1/groups", post(add_group_handler))
+            .route("/api/v1/groups/{group_id}", delete(remove_group_handler))
+            .route("/api/v1/groups/{group_id}/name", put(rename_group_handler))
+            .route(
+                "/api/v1/groups/{group_id}/people/{person_id}",
+                put(put_in_group_handler).delete(take_out_of_group_handler),
+            )
             .layer(DefaultBodyLimit::max(PEOPLE_BODY_LIMIT))
             .layer(web_activity.clone())
             .layer(sign_in.clone())
@@ -440,6 +449,12 @@ pub fn build_router(state: AppState) -> Router {
                 "/api/v1/vaults/{vault_id}/access/{person_id}",
                 put(share_vault_handler)
                     .delete(stop_sharing_vault_handler)
+                    .layer(demo_guard.clone()),
+            )
+            .route(
+                "/api/v1/vaults/{vault_id}/access/groups/{group_id}",
+                put(share_vault_with_group_handler)
+                    .delete(stop_sharing_vault_with_group_handler)
                     .layer(demo_guard.clone()),
             )
             .route(

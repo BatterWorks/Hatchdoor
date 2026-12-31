@@ -141,15 +141,20 @@ What the page **People and groups** in Settings uses. Everyone who is signed in 
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/people` | Who is on this server, as `{"people": [...]}`, in the order they were added. The fields are below. |
-| POST | `/api/v1/people` | Add a person. Body: `{"sign_in_name"}`. `201` with `{"id", "sign_in_name", "code", "link", "ends_at"}`: the invite link, which no later answer shows again. |
+| GET | `/api/v1/people` | Who is on this server, as `{"people": [...], "groups": [...]}`, in the order they were added. The fields are below. |
+| POST | `/api/v1/people` | Add a person. Body: `{"sign_in_name", "group_ids"?}`, the groups to put them in. `201` with `{"id", "sign_in_name", "code", "link", "ends_at"}`: the invite link, which no later answer shows again. |
 | POST | `/api/v1/people/{person_id}/invite` | Make a new invite link for someone who has not joined yet, and end the one before it. `{"code", "link", "ends_at"}`. |
 | PUT | `/api/v1/people/{person_id}/sign-in-name` | Rename a person. Body: `{"sign_in_name"}`. `204`. |
 | PUT | `/api/v1/people/{person_id}/admin` | Make a person an admin, or take the role away. Body: `{"admin", "proof"?}`. `204`. |
 | POST | `/api/v1/people/{person_id}/reset-link` | Make a reset link for somebody else, and end the one before it. Body: `{"proof"?}`. `{"code", "link", "ends_at"}`. |
 | POST | `/api/v1/people/{person_id}/reset-link/cancel` | End the reset link that waits for this person, if there is one. `204`. |
 | POST | `/api/v1/people/{person_id}/authenticator/remove` | Remove the authenticator app of somebody else and end all their sign-ins. Body: `{"proof"?}`. `204`, also when they had none. |
-| POST | `/api/v1/people/{person_id}/remove` | Remove a person and end their sign-ins. Body: `{"proof"?}`, which only the removal of an admin needs. `204`. |
+| POST | `/api/v1/people/{person_id}/remove` | Remove a person, end their sign-ins and take them out of every group. Body: `{"proof"?}`, which only the removal of an admin needs. `204`. |
+| POST | `/api/v1/groups` | Add a group. Body: `{"name", "person_ids"?}`. `201` with `{"id", "name"}`. |
+| PUT | `/api/v1/groups/{group_id}/name` | Rename a group. Body: `{"name"}`. `204`. |
+| DELETE | `/api/v1/groups/{group_id}` | Remove a group, and with it everything shared with it. `204`. |
+| PUT | `/api/v1/groups/{group_id}/people/{person_id}` | Put a person in a group. `204`, also when they are in it already. |
+| DELETE | `/api/v1/groups/{group_id}/people/{person_id}` | Take a person out of a group. `204`, also when they are not in it. |
 
 `link` starts with the public address, and is `null` when none is set. The link is then `/invite#` or `/reset#` and the `code`, after whatever address people open this server at. `proof` works as it does [[#Your own sign-in|for your own sign-in]].
 
@@ -159,6 +164,8 @@ Each person in the list has:
 - `invite`, only for someone who has not joined yet: `{"ends_at", "ran_out"}`.
 - `reset_link`, only when an admin asks and only while one waits: `{"ends_at", "made_on_server"}`, `true` when the command on the server made it.
 - `signs_in_with`, only when an admin asks: `password` and `authenticator`, as far as the person has them.
+
+Each group has `id`, which stays the same when the name changes, `name`, and `people`, the `id` of each person in it. Everyone who is signed in sees them all.
 
 These refusals come on top of the ones above:
 
@@ -172,6 +179,9 @@ These refusals come on top of the ones above:
 | `409` | `already_joined` | The person has joined, so they get no invite link. |
 | `409` | `sign_in_name_taken` | Somebody on this server has that name, in these or other capitals. |
 | `409` | `sign_in_name_used` | Somebody else had that name before, so it is not given out again. |
+| `404` | `group_not_found` | No group on this server has that `id`. |
+| `409` | `group_name_taken` | Another group has that name, in these or other capitals. |
+| `422` | `unusable` | A group's name is empty, longer than 60 characters or holds an invisible character. `field` is `name`. |
 
 ## Manual
 
@@ -283,6 +293,8 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 | --- | --- | --- |
 | PUT | `/api/v1/vaults/{vault_id}/access/{person_id}` | Share the Vault with a person, or change what they can do with it. Body: `{"level": "read"\|"read_write"}`. `204`. For its owner and the admins. An admin gives themselves access with their own `person_id`. |
 | DELETE | `/api/v1/vaults/{vault_id}/access/{person_id}` | End a person's access. `204`. For its owner and the admins, and for the person themselves, who leaves the Vault that way. |
+| PUT | `/api/v1/vaults/{vault_id}/access/groups/{group_id}` | Share the Vault with a group, or change what everyone in it can do. Body and answer as for a person. For its owner and the admins. |
+| DELETE | `/api/v1/vaults/{vault_id}/access/groups/{group_id}` | Stop sharing the Vault with a group. `204`. For its owner and the admins. |
 
 | Status | `code` | When |
 | --- | --- | --- |
@@ -290,7 +302,8 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 | `403` | `not_an_admin` | Only an admin can do this, such as connecting a folder. |
 | `403` | `vault_folder_needs_admin` | The owner of a Vault tried to point it at another folder on the server. |
 | `404` | `person_not_found` | Nobody on this server has that `id`. |
-| `404` | `vault_not_shared` | The person has no access that could end. |
+| `404` | `group_not_found` | No group on this server has that `id`. |
+| `404` | `vault_not_shared` | The person or the group has no share of this Vault that could end. A person who gets in through a group has none of their own. |
 | `409` | `owns_the_vault` | The person owns the Vault, so they are not in the list to change or take out. |
 
 ## Vault collection management
@@ -342,7 +355,7 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 
 **Link style fields on a listed Vault.** `GET /api/v1/vaults` also reports the form the Vault writes new links in, so a client adding links can match it: `link_style` is `wikilink` (`[[Note]]`, `![[file.png]]`) or `markdown` (`[Note](Note.md)`, `![](file.png)`), and `link_path_form` is `relative`, `absolute` or `shortest`, the path form a Markdown link takes. `link_path_form` is present whenever `link_style` is, whichever style that is. Both are read from the Vault on every request, from Obsidian's `.obsidian/app.json` when it exists and otherwise from the links the Vault already has; [[Supported Markdown reference#Which link style Hatchdoor writes]] gives the rule. Both are absent for a Vault Hatchdoor cannot read, which is still listed, in demo mode, and in the `vault` a create or edit returns. Hatchdoor never rewrites a client's links into this style. Without an Obsidian settings file, working out the style means checking every note in the Vault and reading the ones that changed since the last listing, so this listing costs more on a large Vault that has none, most of all the first time after a restart.
 
-**The `access` field on a listed Vault.** Present for a signed-in caller, absent in demo mode. `level` is what the caller can do with the notes, `owner`, `read_write` or `read`, and is absent for an admin who cannot read the Vault. `manages` says whether they may share, rename, change, pause and disconnect it. `owner` is `{"person_id", "sign_in_name", "you"}`, absent while the Vault has no owner, and `shared_with` lists everyone else with access as the same fields, their `level`, and `joined`, `false` for someone who never signed in. A caller who does not manage the Vault gets no `source`, no `commit_identity`, no `archive_folder`, no `recovery_branch`, an empty `exclude_patterns`, `credential_configured` as `false` and no error details.
+**The `access` field on a listed Vault.** Present for a signed-in caller, absent in demo mode. `level` is what the caller can do with the notes, `owner`, `read_write` or `read`, and is absent for an admin who cannot read the Vault. `manages` says whether they may share, rename, change, pause and disconnect it. `owner` is `{"person_id", "sign_in_name", "you"}`, absent while the Vault has no owner, and `shared_with` lists everyone else with access as the same fields, their `level`, and `joined`, `false` for someone who never signed in. A group in that list has `group_id`, `name`, `level` and `people`, each person in it with the same fields, in place of the fields of a person. Someone who gets in several ways has the highest level, and `level` of the Vault already counts the caller's groups. A caller who does not manage the Vault gets no `source`, no `commit_identity`, no `archive_folder`, no `recovery_branch`, an empty `exclude_patterns`, `credential_configured` as `false` and no error details.
 
 **The `capabilities` block on a listed Vault.** Nine booleans: `browse`, `search`, `mutate`, `pull`, `push`, `retry`, `commit`, `sync`, `publish_recovery`. On a normal instance they are derived from the Vault itself, whether its directory is readable and writable, whether its source has a remote to pull or push, whether a failure is worth retrying, and `search` only while the Vault is `active`. For a signed-in caller, what their access does not allow is `false` as well. `commit` (this Vault keeps Git history of its own: `local_history` or `two_way`) and `sync` (this Vault has a remote: `pull_only` or `two_way`) come from the Vault's definition rather than its current status, unlike `pull` and `push`, so they keep their answer while the Vault is failing. Between them they say whether `POST .../sync` will do anything and which of the two things it will do. `publish_recovery` is true for a Two-way Vault whose `git_error` is `managed_git_conflict`, and is the one state `POST .../recovery-branch` accepts. To find out whether this caller may write, read `GET /api/v1/vaults/{vault_id}/write-capabilities`, which answers for the caller and is what the Web UI gates its write controls on.
 

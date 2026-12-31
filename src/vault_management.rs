@@ -35,8 +35,8 @@ use tracing::{error, info};
 use crate::app_state::AppState;
 use crate::git::GitPollingClock;
 use crate::people::{
-    Actor, Caller, Credentials, Level, NamedVault, Need, NewSignIn, Refused, VaultAccess,
-    WhoHasAccess,
+    Actor, Added, AddedGroup, Caller, Credentials, Holder, Level, NamedVault, Need, NewSignIn,
+    Refused, VaultAccess, WhoHasAccess,
 };
 use crate::vault::{LinkPathForm, LinkStyle};
 use crate::vault_error::VaultOperationError;
@@ -1366,33 +1366,33 @@ impl<'a> VaultCollectionManagement<'a> {
         )
     }
 
-    /// Let someone into a Vault, or change what they can do with it.
+    /// Let someone or a group into a Vault, or change what they can do with it.
     pub async fn share(
         &self,
         vault_id: VaultId,
-        person_id: String,
+        to: Holder,
         level: Level,
     ) -> Result<(), SharingRefused> {
         let vault = self.shared_vault(vault_id)?;
         let people = &self.state.people;
         people
-            .share_vault(&self.access, vault, person_id, level)
+            .share_vault(&self.access, vault, to, level)
             .await
             .map_err(|refused| sharing_refused(vault_id, refused))?;
         self.state.vaults.notify_access_changed(vec![vault_id]);
         Ok(())
     }
 
-    /// Take someone out of a Vault, or leave it.
+    /// Take someone or a group out of a Vault, or leave it.
     pub async fn stop_sharing(
         &self,
         vault_id: VaultId,
-        person_id: String,
+        from: Holder,
     ) -> Result<(), SharingRefused> {
         let vault = self.shared_vault(vault_id)?;
         let people = &self.state.people;
         people
-            .stop_sharing_vault(&self.access, vault, person_id)
+            .stop_sharing_vault(&self.access, vault, from)
             .await
             .map_err(|refused| sharing_refused(vault_id, refused))?;
         self.state.vaults.notify_access_changed(vec![vault_id]);
@@ -1636,6 +1636,74 @@ pub async fn remove_person(
     removed.inspect(|_| access_changed_everywhere(state))
 }
 
+/// Add a person. The groups they start in let them into Vaults, whose owners
+/// see them in the list from then on.
+pub async fn add_person(
+    state: &AppState,
+    actor: &Actor,
+    sign_in_name: String,
+    groups: Vec<String>,
+    caller: Caller,
+) -> Result<Added, Refused> {
+    let added = state.people.add_person(actor, sign_in_name, groups, caller);
+    added.await.inspect(|_| access_changed_everywhere(state))
+}
+
+/// Rename a person, whom the access lists of open pages name.
+pub async fn rename_person(
+    state: &AppState,
+    actor: &Actor,
+    id: String,
+    sign_in_name: String,
+    caller: Caller,
+) -> Result<(), Refused> {
+    let renamed = state.people.rename(actor, id, sign_in_name, caller);
+    renamed.await.inspect(|_| access_changed_everywhere(state))
+}
+
+/// Add a group. It opens nothing yet.
+pub async fn add_group(
+    state: &AppState,
+    actor: &Actor,
+    name: String,
+    people: Vec<String>,
+    caller: Caller,
+) -> Result<AddedGroup, Refused> {
+    let added = state.people.add_group(actor, name, people, caller);
+    added.await.inspect(|_| access_changed_everywhere(state))
+}
+
+/// What an admin does to a group that is there, and that changes who reaches a
+/// Vault or what its access list says.
+pub enum GroupChange {
+    Rename(String),
+    Remove,
+    PutIn(String),
+    TakeOut(String),
+}
+
+pub async fn change_group(
+    state: &AppState,
+    actor: &Actor,
+    id: String,
+    change: GroupChange,
+    caller: Caller,
+) -> Result<(), Refused> {
+    let people = &state.people;
+    match change {
+        GroupChange::Rename(name) => people.rename_group(actor, id, name, caller).await,
+        GroupChange::Remove => {
+            let listed = vaults_by_name(state);
+            people.remove_group(actor, id, listed, caller).await
+        }
+        GroupChange::PutIn(person_id) => people.put_in_group(actor, id, person_id, caller).await,
+        GroupChange::TakeOut(person_id) => {
+            people.take_out_of_group(actor, id, person_id, caller).await
+        }
+    }
+    .inspect(|_| access_changed_everywhere(state))
+}
+
 /// Give or take the admin role, and with it the management of every Vault.
 pub async fn set_admin(
     state: &AppState,
@@ -1649,8 +1717,10 @@ pub async fn set_admin(
     set.await.inspect(|_| access_changed_everywhere(state))
 }
 
-/// An admin manages every Vault, and any Vault may have been shared with
-/// somebody who is gone, so open pages look at the whole list again.
+/// An admin manages every Vault, and any Vault may have been shared with a group
+/// or with somebody who is gone, so open pages look at the whole list again.
+/// They read the people and the groups with it. A page of somebody who sees no
+/// Vault hears of none of this, and shows it when it is opened again.
 fn access_changed_everywhere(state: &AppState) {
     let vaults = state.vaults.snapshot().vaults.into_keys().collect();
     state.vaults.notify_access_changed(vaults);

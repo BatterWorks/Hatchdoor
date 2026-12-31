@@ -1,0 +1,186 @@
+/* The table of who can open what (design system §43). */
+.settings-page > .access-table-page {
+  max-width: none;
+}
+
+/* Positioned, so it also clips the words only a screen reader gets. */
+.access-table-wrap {
+  position: relative;
+  margin: 0 0 6rem;
+  overflow-x: auto;
+}
+
+.access-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.access-table th,
+.access-table td {
+  padding: 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: center;
+  vertical-align: middle;
+}
+
+.access-table thead tr:not(.access-over) th {
+  min-width: 5.5rem;
+  padding: 0.5rem 0.4rem;
+  vertical-align: bottom;
+}
+
+.access-table th .settings-link {
+  font: 620 0.82rem var(--font-display);
+  text-align: inherit;
+  color: var(--ink);
+  text-decoration-color: var(--rule-strong);
+}
+
+.access-table small {
+  display: block;
+  font: 0.62rem var(--font-mono);
+  color: var(--muted);
+}
+
+/* The names stay in place while the squares go by under them. */
+.access-table tbody th[scope="row"],
+.access-table thead td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg);
+}
+
+.access-table tbody th[scope="row"] {
+  padding: 0.4rem 0.8rem 0.4rem 0;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.access-table-wrap.is-wide thead td:first-child,
+.access-table-wrap.is-wide tbody th[scope="row"] {
+  box-shadow: 1px 0 0 var(--rule-strong);
+}
+
+.access-table .is-dim {
+  background: var(--paper-2);
+}
+
+.access-table .access-over th {
+  padding: 0.4rem;
+  border: 0;
+  font: 0.62rem var(--font-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.access-table .access-over td {
+  border: 0;
+}
+
+/* In sight for as long as one of its columns is. */
+.access-over span {
+  position: sticky;
+  right: 0.4rem;
+  left: 7rem;
+}
+
+.access-table .access-band th {
+  padding: 1.1rem 0 0.4rem;
+  border-bottom-color: var(--rule-strong);
+  font: 700 0.72rem var(--font-display);
+  letter-spacing: 0.1em;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.access-band span {
+  position: sticky;
+  left: 0;
+}
+
+.access-square {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 5.5rem;
+  min-height: 2.9rem;
+  padding: 0.2rem 0.3rem;
+  border: 1px solid transparent;
+  border-radius: 0;
+  background: none;
+  font: 600 0.76rem var(--font-sans);
+  color: var(--ink);
+}
+
+button.access-square {
+  cursor: pointer;
+}
+
+button.access-square:hover,
+button.access-square:focus-visible,
+button.access-square[aria-expanded="true"] {
+  border-color: var(--hot);
+}
+
+.access-square[data-level="none"] {
+  color: var(--tertiary);
+}
+
+.access-square[data-level="read"] {
+  background: var(--paper);
+}
+
+.access-square[data-level="read_write"] {
+  background: var(--hot-soft);
+}
+
+.access-square[data-level="owner"] {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.access-square[data-via="true"] {
+  font-weight: 400;
+}
+
+/* Over the page and the corner card, under the top bar (40) and its menus. */
+.access-menu {
+  position: fixed;
+  z-index: 35;
+  width: 15.5rem;
+}
+
+.access-menu .topbar-menu {
+  position: static;
+  min-width: 0;
+}
+
+.access-menu-words {
+  margin: 0;
+  padding: 0.4rem 0.7rem;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .access-square {
+    min-width: 6rem;
+  }
+
+  .access-table tbody th[scope="row"] {
+    box-sizing: border-box;
+    min-width: 6.4rem;
+    max-width: 6.4rem;
+    padding-right: 0.4rem;
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+}

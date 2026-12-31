@@ -569,6 +569,8 @@ test("a change to managing people names its guides", async () => {
   for (const file of [
     "src/people/getting_back_in.rs",
     "src/people/managing.rs",
+    "src/people/groups.rs",
+    "src/handlers/groups.rs",
     "frontend/src/features/people/PersonPage.tsx",
   ]) {
     const root = await fixture();

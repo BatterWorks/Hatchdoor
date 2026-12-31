@@ -186,14 +186,26 @@ export type AccessPerson = {
   you: boolean;
 };
 
-export type Grant = AccessPerson & {
-  level: GrantLevel;
+export type PersonWithAccess = AccessPerson & {
   /** Whether they have signed in yet. */
   joined: boolean;
 };
 
+export type PersonGrant = PersonWithAccess & { level: GrantLevel };
+
+/** A share with everyone who is in a group. */
+export type GroupGrant = {
+  group_id: string;
+  name: string;
+  level: GrantLevel;
+  people: PersonWithAccess[];
+};
+
+export type Grant = PersonGrant | GroupGrant;
+
 export type VaultAccess = {
-  /** What the reader can do with the notes, absent when nothing. */
+  /** What the reader can do with the notes by the highest of their routes,
+   * absent when nothing. */
   level?: "owner" | GrantLevel;
   /** Whether the reader shares, renames and removes it. */
   manages: boolean;

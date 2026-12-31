@@ -19,7 +19,7 @@ use crate::server::test_instance::mcp_tool_call;
 
 /// A data folder whose registry lists a Vault for each of `names`, holding one
 /// note, "Home".
-fn with_vaults(names: &[&str]) -> (TempDir, Vec<String>) {
+pub(super) fn with_vaults(names: &[&str]) -> (TempDir, Vec<String>) {
     let data = data_folder();
     let registry = VaultRegistryStore::new(state_file(&data, "vaults.json"));
     let mut ids: Vec<String> = Vec::new();
@@ -59,7 +59,7 @@ fn with_vaults(names: &[&str]) -> (TempDir, Vec<String>) {
 }
 
 /// The first admin's browser on an instance over `data`.
-async fn set_up(data: &TempDir) -> (TestInstance, Browser) {
+pub(super) async fn set_up(data: &TempDir) -> (TestInstance, Browser) {
     set_up_with(data, &[]).await
 }
 
@@ -74,13 +74,13 @@ async fn set_up_with(data: &TempDir, settings: &[(&str, &str)]) -> (TestInstance
     (instance, admin)
 }
 
-async fn listing(browser: &mut Browser) -> Value {
+pub(super) async fn listing(browser: &mut Browser) -> Value {
     let answer = browser.ask("GET", "/api/v1/vaults", None).await;
     assert_eq!(answer.status(), StatusCode::OK);
     body(answer).await
 }
 
-fn names(vaults: &Value) -> Vec<&str> {
+pub(super) fn names(vaults: &Value) -> Vec<&str> {
     vaults
         .as_array()
         .map(|vaults| {
@@ -116,19 +116,24 @@ fn access(vault: &str, person: &str) -> String {
     format!("/api/v1/vaults/{vault}/access/{person}")
 }
 
-async fn share(browser: &mut Browser, vault: &str, person: &str, level: &str) -> StatusCode {
+pub(super) async fn share(
+    browser: &mut Browser,
+    vault: &str,
+    person: &str,
+    level: &str,
+) -> StatusCode {
     let sent = json!({ "level": level });
     let uri = access(vault, person);
     browser.ask("PUT", &uri, Some(sent)).await.status()
 }
 
-async fn stop_sharing(browser: &mut Browser, vault: &str, person: &str) -> StatusCode {
+pub(super) async fn stop_sharing(browser: &mut Browser, vault: &str, person: &str) -> StatusCode {
     let uri = access(vault, person);
     browser.ask("DELETE", &uri, None).await.status()
 }
 
 /// The status and, for a refusal, its code.
-async fn came_to(
+pub(super) async fn came_to(
     browser: &mut Browser,
     method: &str,
     uri: &str,

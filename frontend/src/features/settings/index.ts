@@ -3,7 +3,7 @@
 export { FolderPicker } from "./FolderPicker";
 export { OpenLine, SettingsLine } from "./OpenLine";
 export { formatWhen } from "./relativeTime";
-export { KeptNotice, SettingsPart } from "./SettingsPart";
+export { BackLink, KeptNotice, SettingsPart, type Back } from "./SettingsPart";
 export { SettingsModal } from "./SettingsModal";
 export { baseSourceForKind, createVault } from "./vaultCreation";
 export { generateMcpTokenCandidate, patchSettings } from "./settingsApi";

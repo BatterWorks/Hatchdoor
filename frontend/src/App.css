@@ -17,6 +17,7 @@
 @import "./features/signing-in/signing-in.css";
 @import "./features/people/people.css";
 @import "./features/vault-access/vault-access.css";
+@import "./features/vault-access/access-table.css";
 
 .write-notice {
   display: flex;

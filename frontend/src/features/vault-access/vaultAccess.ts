@@ -10,10 +10,17 @@ import type {
 } from "../../types";
 import { refreshVaultCollection } from "../../vaults";
 import { send, type Refusal } from "../signing-in";
+import type { Holder, Level } from "./reach";
 
 export const LEVELS: Record<GrantLevel, string> = {
   read: "Read",
   read_write: "Read and write",
+};
+
+/** The same, with what an owner has. */
+export const LEVEL_WORDS: Record<Level, string> = {
+  ...LEVELS,
+  owner: "Owner",
 };
 
 /** "read and change", to go after "You can". */
@@ -38,12 +45,16 @@ export const whose = ({ owner }: VaultAccess) =>
 
 async function change(
   vaultId: VaultId,
-  personId: string,
+  holder: Holder,
   body: object,
   method: "PUT" | "DELETE",
 ): Promise<Refusal | null> {
+  const who =
+    "group_id" in holder
+      ? `groups/${encodeURIComponent(holder.group_id)}`
+      : encodeURIComponent(holder.person_id);
   const answer = await send(
-    `/api/v1/vaults/${encodeURIComponent(vaultId)}/access/${encodeURIComponent(personId)}`,
+    `/api/v1/vaults/${encodeURIComponent(vaultId)}/access/${who}`,
     body,
     method,
   );
@@ -51,17 +62,17 @@ async function change(
   return answer instanceof Response ? null : answer;
 }
 
-/** Share it with somebody, or change what they can do with it. An admin's own
- * ID gives them access. */
-export const share = (vaultId: VaultId, personId: string, level: GrantLevel) =>
-  change(vaultId, personId, { level }, "PUT");
+/** Share it with somebody or a group, or change what they can do with it. An
+ * admin's own ID gives them access. */
+export const share = (vaultId: VaultId, holder: Holder, level: GrantLevel) =>
+  change(vaultId, holder, { level }, "PUT");
 
-/** Take somebody out of it. One's own ID leaves it. */
+/** Take somebody or a group out of it. One's own ID leaves it. */
 export async function stopSharing(
   vaultId: VaultId,
-  personId: string,
+  holder: Holder,
 ): Promise<Refusal | null> {
-  const refusal = await change(vaultId, personId, {}, "DELETE");
+  const refusal = await change(vaultId, holder, {}, "DELETE");
   // Out already, which is what was asked for.
   return refusal?.code === "vault_not_shared" ? null : refusal;
 }

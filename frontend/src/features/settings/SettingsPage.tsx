@@ -33,12 +33,14 @@ import {
 import { refreshVaultCollection, useVaultCollection } from "../../vaults";
 import { PeopleAndGroups, usePeople } from "../people";
 import { YourSignIn } from "../signing-in";
-import { isOwn } from "../vault-access";
+import { AccessTable, isOwn, type Card } from "../vault-access";
 import { formatWhen } from "./relativeTime";
 import { generateMcpTokenCandidate, patchSettings } from "./settingsApi";
 import { SettingsModal } from "./SettingsModal";
 import { UnsavedDrafts, type RestoreCreateDraft } from "./UnsavedDrafts";
 import { VaultSettingsDetail, VaultSettingsIndex } from "./VaultSettingsIndex";
+
+const NO_CARD: Card = { show: () => {}, close: () => {} };
 
 type SettingKind = "switch" | "number" | "text" | "secret" | "mode" | "choice";
 type Setting = {
@@ -359,11 +361,14 @@ function plaqueValue(setting: Setting): string {
 export function SettingsPage({
   vaults = [],
   onRestoreCreateDraft,
+  card = NO_CARD,
 }: {
   /** Enabled Vaults, for the held-draft destination picker (#151). */
   vaults?: VaultSummary[];
   /** Held drafts that need a new note stay unrecoverable without it. */
   onRestoreCreateDraft?: RestoreCreateDraft;
+  /** The corner card of the app, for what a press in the table did. */
+  card?: Card;
 } = {}) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -464,16 +469,19 @@ export function SettingsPage({
   const selectedVaultId =
     addressedVaultId ?? leavingVaultId ?? firstVaultId ?? null;
   const showPeople = !selectedVaultId && pageParam === "people";
+  // The table of who can open what, which takes the whole width.
+  const showAccess = !selectedVaultId && pageParam === "access";
   const showDrafts =
     !selectedVaultId && pageParam === "drafts" && heldDrafts.length > 0;
   const showYou =
     !selectedVaultId &&
     !showPeople &&
+    !showAccess &&
     !showDrafts &&
     (pageParam === "you" || !isAdmin);
   /** Whether the page is a section of settings. */
   const showSection =
-    !selectedVaultId && !showYou && !showPeople && !showDrafts;
+    !selectedVaultId && !showYou && !showPeople && !showAccess && !showDrafts;
   // Below 900px the index stacks above the page it opens, so choosing a row
   // changed nothing on screen (#844): bring the opened page into view.
   const indexRef = useRef<HTMLElement>(null);
@@ -974,407 +982,438 @@ export function SettingsPage({
           onSave={() => saveEverything(true)}
         />
       )}
-      <div className="settings-layout">
-        <aside className="settings-index" ref={indexRef}>
-          <VaultSettingsIndex
-            selectedVaultId={selectedVaultId}
-            onSelectVault={(vaultId) => {
-              setSearchParams({ vault: vaultId });
-              revealOpenedPage();
-            }}
-            autoOpenCreation={autoOpenCreation}
-            serverAwaySaid={loadFailure?.serverAway}
-            isAdmin={isAdmin}
-          />
-          <p className="settings-index-group">You</p>
-          <nav aria-label="You">
-            <button
-              type="button"
-              className="settings-index-item"
-              data-active={showYou}
-              onClick={() => {
-                setSearchParams({ page: "you" });
+      {showAccess ? (
+        <AccessTable
+          card={card}
+          onBack={() => setSearchParams({ page: "people" })}
+          onOpen={(what, id) =>
+            setSearchParams(
+              what === "vault"
+                ? { vault: id, from: "access" }
+                : { page: "people", [what]: id, from: "access" },
+            )
+          }
+        />
+      ) : (
+        <div className="settings-layout">
+          <aside className="settings-index" ref={indexRef}>
+            <VaultSettingsIndex
+              selectedVaultId={selectedVaultId}
+              onSelectVault={(vaultId) => {
+                setSearchParams({ vault: vaultId });
                 revealOpenedPage();
               }}
-            >
-              <span className="settings-index-title">Your sign-in</span>
-            </button>
-          </nav>
-          <p className="settings-index-group">This server</p>
-          <nav aria-label="Settings sections">
-            <button
-              type="button"
-              className="settings-index-item"
-              data-active={showPeople}
-              onClick={() => {
-                setSearchParams({ page: "people" });
-                revealOpenedPage();
-              }}
-            >
-              {isAdmin ? <span className="settings-index-num">01</span> : null}
-              <span className="settings-index-title">People and groups</span>
-              {people ? (
-                <span className="settings-index-count">{people.length}</span>
-              ) : null}
-            </button>
-            {heldDrafts.length > 0 ? (
+              autoOpenCreation={autoOpenCreation}
+              serverAwaySaid={loadFailure?.serverAway}
+              isAdmin={isAdmin}
+            />
+            <p className="settings-index-group">You</p>
+            <nav aria-label="You">
               <button
                 type="button"
                 className="settings-index-item"
-                data-active={showDrafts}
+                data-active={showYou}
                 onClick={() => {
-                  setSearchParams({ page: "drafts" });
+                  setSearchParams({ page: "you" });
                   revealOpenedPage();
                 }}
               >
-                <span className="settings-index-title">Unsaved drafts</span>
-                <span className="settings-index-count">
-                  {heldDrafts.length}
-                </span>
+                <span className="settings-index-title">Your sign-in</span>
               </button>
-            ) : null}
-            {(isAdmin ? SECTIONS : []).map((item) => {
-              const rows = inSection(item.id);
-              const dirty = rows.some(
-                (row) => drafts[row.key] !== undefined && !row.locked,
-              );
-              return (
+            </nav>
+            <p className="settings-index-group">This server</p>
+            <nav aria-label="Settings sections">
+              <button
+                type="button"
+                className="settings-index-item"
+                data-active={showPeople}
+                onClick={() => {
+                  setSearchParams({ page: "people" });
+                  revealOpenedPage();
+                }}
+              >
+                {isAdmin ? (
+                  <span className="settings-index-num">01</span>
+                ) : null}
+                <span className="settings-index-title">People and groups</span>
+                {people ? (
+                  <span className="settings-index-count">{people.length}</span>
+                ) : null}
+              </button>
+              {heldDrafts.length > 0 ? (
                 <button
-                  key={item.id}
                   type="button"
                   className="settings-index-item"
-                  // A Vault's page is open instead while one is selected, and
-                  // the row lit up beside it claimed two pages at once.
-                  data-active={showSection && item.id === active}
+                  data-active={showDrafts}
                   onClick={() => {
-                    setSearchParams({ page: item.id });
+                    setSearchParams({ page: "drafts" });
                     revealOpenedPage();
                   }}
                 >
-                  <span className="settings-index-num">{item.number}</span>
-                  <span className="settings-index-title">{item.title}</span>
-                  {dirty ? (
-                    <span className="settings-dirty" aria-label="unsaved" />
-                  ) : null}
-                  {loadFailure ? null : (
-                    <span className="settings-index-count">
-                      {rows.filter((row) => !row.locked).length}/{rows.length}
-                    </span>
-                  )}
+                  <span className="settings-index-title">Unsaved drafts</span>
+                  <span className="settings-index-count">
+                    {heldDrafts.length}
+                  </span>
                 </button>
-              );
-            })}
-          </nav>
-          {isAdmin ? (
-            <div className="settings-index-foot">
-              {loadFailure ? (
-                // A section's page says it in full, where its rows would be. A
-                // Vault's page and the drafts have rows of their own.
-                !showSection ? (
-                  <p>
-                    {loadFailureSentence}{" "}
-                    <button
-                      type="button"
-                      className="settings-link"
-                      onClick={tryAgain}
-                    >
-                      Try again
-                    </button>
-                  </p>
-                ) : null
-              ) : editableCount === 0 ? (
-                <p>
-                  Every setting is set in <code>.env</code>. Nothing on this
-                  page can be changed from here.
-                </p>
-              ) : (
-                <p>
-                  {editableCount} editable here, {pinnedCount} set in{" "}
-                  <code>.env</code>.
-                </p>
-              )}
-            </div>
-          ) : null}
-        </aside>
-
-        {selectedVaultId ? (
-          <VaultSettingsDetail
-            // One component per Vault, so nothing typed or announced on one
-            // Vault's page carries over to the next (#645).
-            key={selectedVaultId}
-            vaultId={selectedVaultId}
-            serverIdentity={
-              loadFailure || !isAdmin
-                ? null
-                : {
-                    name:
-                      settings.find(
-                        (item) => item.key === "HATCHDOOR_GIT_AUTHOR_NAME",
-                      )?.value ?? "",
-                    email:
-                      settings.find(
-                        (item) => item.key === "HATCHDOOR_GIT_AUTHOR_EMAIL",
-                      )?.value ?? "",
-                  }
-            }
-            otherUnsaved={{
-              count: unsavedRows.length,
-              message: unsavedMessage,
-              runningSave,
-              save: saveEverything,
-            }}
-            arrivedWith={left}
-            onDisconnect={() => setSearchParams({}, { replace: true })}
-            onLeave={() => {
-              // This page can be the one Settings opened on by itself. It
-              // has to outlive the Vault, to say how leaving went. Not by a
-              // change of address: the Vault can be off the list before the
-              // router has drawn one.
-              setLeaving({ vaultId: selectedVaultId, from: location.key });
-            }}
-            onLeft={(name) => {
-              const next = allVaults.find(
-                (vault) => vault.vault_id !== selectedVaultId,
-              );
-              setSearchParams(next ? { vault: next.vault_id } : {}, {
-                replace: true,
-                state: { left: `You left ${name}.` },
-              });
-            }}
-          />
-        ) : showYou ? (
-          <YourSignIn arrivedWith={left} />
-        ) : showPeople ? (
-          <PeopleAndGroups />
-        ) : showDrafts ? (
-          <UnsavedDrafts
-            drafts={heldDrafts}
-            vaults={vaults}
-            onRestoreCreateDraft={onRestoreCreateDraft}
-            onDiscard={handleDiscardHeldDraft}
-          />
-        ) : (
-          <div className="settings-main">
-            <div className="settings-sec-head">
-              <div>
-                <h2 className="settings-sec-title">
-                  <span className="settings-sec-num">{section.number}</span>{" "}
-                  {section.title}
-                </h2>
-                <p className="settings-sec-blurb">
-                  {section.blurb} <ContextualHelpLink to={section.manual} />
-                </p>
-                {active === "agents" && !loadFailure ? (
-                  <p className="settings-sec-blurb" data-testid="last-agent">
-                    {lastAgent
-                      ? `${lastAgent.name} connected ${
-                          formatWhen(lastAgent.connected_at) ?? "just now"
-                        }`
-                      : "No agent has connected yet"}
-                  </p>
-                ) : null}
-                {/* Set in .env only (ADR-56), so a line, not a row: there is
-                    nothing here to edit, and no line for a built-in model. */}
-                {active === "notes" && externalSearchModel ? (
-                  <p
-                    className="settings-sec-blurb"
-                    data-testid="external-search-model"
-                  >
-                    Search model: {externalSearchModel.model} at{" "}
-                    <code>{externalSearchModel.address}</code>, set in{" "}
-                    <code>.env</code>. {externalSearchModel.note}
-                  </p>
-                ) : null}
-              </div>
-              {/* A section with nothing to edit is a record, not a form: no dead
-                save button above a plaque holding all its content. */}
-              {editable.length === 0 ? null : (
-                <div className="settings-sec-actions">
-                  {saved ? <span className="settings-ok">{saved}</span> : null}
-                  <button
-                    type="button"
-                    className="settings-btn"
-                    onClick={discard}
-                    disabled={dirtyKeys.length === 0 || saving}
-                  >
-                    Discard
-                  </button>
-                  <button
-                    type="button"
-                    className="settings-btn settings-btn-hot"
-                    onClick={save}
-                    disabled={dirtyKeys.length === 0 || saving}
-                  >
-                    {saving ? "Saving…" : "Save"}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {loadFailure ? (
-              <StateBlock
-                tone="error"
-                title="Settings Unavailable"
-                description={loadFailureSentence}
-                actionLabel="Try again"
-                onAction={tryAgain}
-              />
-            ) : null}
-            {banner ? (
-              <div className="settings-notice settings-notice-err" role="alert">
-                {banner}
-              </div>
-            ) : null}
-            {busy ? (
-              <div
-                className="settings-notice settings-notice-warn"
-                role="alert"
-              >
-                {busy}
-              </div>
-            ) : null}
-
-            {/* A save drops the drafts it sent, so none is typed meanwhile. */}
-            <div
-              className="settings-rows"
-              data-empty={editable.length === 0}
-              inert={saving}
-            >
-              {editable.map((setting, index) => {
-                const copy = COPY[setting.key];
-                const error = errors[setting.key];
-                // The server-wide commit identity is history, not indexing
-                // (#530): a sub-heading sets the two rows apart.
-                const groupLabel =
-                  setting.key === "HATCHDOOR_GIT_AUTHOR_NAME" ||
-                  (setting.key === "HATCHDOOR_GIT_AUTHOR_EMAIL" &&
-                    editable[index - 1]?.key !== "HATCHDOOR_GIT_AUTHOR_NAME")
-                    ? "History (Git)"
-                    : null;
+              ) : null}
+              {(isAdmin ? SECTIONS : []).map((item) => {
+                const rows = inSection(item.id);
+                const dirty = rows.some(
+                  (row) => drafts[row.key] !== undefined && !row.locked,
+                );
                 return (
-                  <Fragment key={setting.key}>
-                    {groupLabel ? (
-                      <p className="settings-group-label">{groupLabel}</p>
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="settings-index-item"
+                    // A Vault's page is open instead while one is selected, and
+                    // the row lit up beside it claimed two pages at once.
+                    data-active={showSection && item.id === active}
+                    onClick={() => {
+                      setSearchParams({ page: item.id });
+                      revealOpenedPage();
+                    }}
+                  >
+                    <span className="settings-index-num">{item.number}</span>
+                    <span className="settings-index-title">{item.title}</span>
+                    {dirty ? (
+                      <span className="settings-dirty" aria-label="unsaved" />
                     ) : null}
-                    <div className={`settings-row${error ? " has-error" : ""}`}>
-                      <div>
-                        <div className="settings-row-label">
-                          {copy.label}
-                          {drafts[setting.key] !== undefined ? (
-                            <span
-                              className="settings-dirty"
-                              aria-label="unsaved"
-                            />
-                          ) : null}
-                        </div>
-                        <p className="settings-row-help">
-                          {copy.help}
-                          {copy.manual ? (
-                            <>
-                              {" "}
-                              <ContextualHelpLink to={copy.manual} />
-                            </>
-                          ) : null}
-                        </p>
-                        {copy.note ? (
-                          <p className="settings-row-note">{copy.note}</p>
-                        ) : null}
-                        {setting.class === "reindex" ? (
-                          <p className="settings-row-class">
-                            Saving this rebuilds the search index.
-                          </p>
-                        ) : null}
-                        {setting.key === "HATCHDOOR_MCP_BEARER_TOKEN" ? (
-                          <p className="settings-row-class">
-                            This password also controls who can upload files,
-                            not only who can talk to assistants.
-                          </p>
-                        ) : null}
-                        {error ? (
-                          <p className="settings-error">{error}</p>
-                        ) : null}
-                      </div>
-                      <div>{control(setting)}</div>
-                    </div>
-                  </Fragment>
+                    {loadFailure ? null : (
+                      <span className="settings-index-count">
+                        {rows.filter((row) => !row.locked).length}/{rows.length}
+                      </span>
+                    )}
+                  </button>
                 );
               })}
-            </div>
-
-            {locked.length ? (
-              <div className="settings-plaque">
-                <p className="settings-plaque-head">
-                  Managed outside this page
-                </p>
-                <dl>
-                  {locked.map((setting) => {
-                    const copy = COPY[setting.key];
-                    return (
-                      <div className="settings-plaque-row" key={setting.key}>
-                        <dt>
-                          {copy.label}
-                          <code>{setting.key}</code>
-                          {copy.manual ? (
-                            <ContextualHelpLink to={copy.manual} />
-                          ) : null}
-                        </dt>
-                        <dd>{plaqueValue(setting)}</dd>
-                      </div>
-                    );
-                  })}
-                </dl>
-                {[...new Set(locked.map((setting) => setting.locked!))].map(
-                  (reason) => (
-                    <p className="settings-plaque-why" key={reason}>
-                      {LOCK_WHY[reason]}
+            </nav>
+            {isAdmin ? (
+              <div className="settings-index-foot">
+                {loadFailure ? (
+                  // A section's page says it in full, where its rows would be. A
+                  // Vault's page and the drafts have rows of their own.
+                  !showSection ? (
+                    <p>
+                      {loadFailureSentence}{" "}
+                      <button
+                        type="button"
+                        className="settings-link"
+                        onClick={tryAgain}
+                      >
+                        Try again
+                      </button>
                     </p>
-                  ),
+                  ) : null
+                ) : editableCount === 0 ? (
+                  <p>
+                    Every setting is set in <code>.env</code>. Nothing on this
+                    page can be changed from here.
+                  </p>
+                ) : (
+                  <p>
+                    {editableCount} editable here, {pinnedCount} set in{" "}
+                    <code>.env</code>.
+                  </p>
                 )}
               </div>
             ) : null}
+          </aside>
 
-            {/* The server builds this text with the code that builds the real
-              report, so it is shown as it arrives and never reformatted. */}
-            {active === "usage" && usageReport ? (
-              <div className="settings-report" data-testid="usage-report">
-                {usageReport.install_id ? (
-                  <p className="settings-report-id">
-                    <span>Install ID</span>
-                    <code>{usageReport.install_id}</code>
+          {selectedVaultId ? (
+            <VaultSettingsDetail
+              // One component per Vault, so nothing typed or announced on one
+              // Vault's page carries over to the next (#645).
+              key={selectedVaultId}
+              vaultId={selectedVaultId}
+              serverIdentity={
+                loadFailure || !isAdmin
+                  ? null
+                  : {
+                      name:
+                        settings.find(
+                          (item) => item.key === "HATCHDOOR_GIT_AUTHOR_NAME",
+                        )?.value ?? "",
+                      email:
+                        settings.find(
+                          (item) => item.key === "HATCHDOOR_GIT_AUTHOR_EMAIL",
+                        )?.value ?? "",
+                    }
+              }
+              otherUnsaved={{
+                count: unsavedRows.length,
+                message: unsavedMessage,
+                runningSave,
+                save: saveEverything,
+              }}
+              arrivedWith={left}
+              back={
+                searchParams.get("from") === "access"
+                  ? {
+                      label: "Who can open what",
+                      onClick: () => setSearchParams({ page: "access" }),
+                    }
+                  : null
+              }
+              onDisconnect={() => setSearchParams({}, { replace: true })}
+              onLeave={() => {
+                // This page can be the one Settings opened on by itself. It
+                // has to outlive the Vault, to say how leaving went. Not by a
+                // change of address: the Vault can be off the list before the
+                // router has drawn one.
+                setLeaving({ vaultId: selectedVaultId, from: location.key });
+              }}
+              onLeft={(name) => {
+                const next = allVaults.find(
+                  (vault) => vault.vault_id !== selectedVaultId,
+                );
+                setSearchParams(next ? { vault: next.vault_id } : {}, {
+                  replace: true,
+                  state: { left: `You left ${name}.` },
+                });
+              }}
+            />
+          ) : showYou ? (
+            <YourSignIn arrivedWith={left} />
+          ) : showPeople ? (
+            <PeopleAndGroups />
+          ) : showDrafts ? (
+            <UnsavedDrafts
+              drafts={heldDrafts}
+              vaults={vaults}
+              onRestoreCreateDraft={onRestoreCreateDraft}
+              onDiscard={handleDiscardHeldDraft}
+            />
+          ) : (
+            <div className="settings-main">
+              <div className="settings-sec-head">
+                <div>
+                  <h2 className="settings-sec-title">
+                    <span className="settings-sec-num">{section.number}</span>{" "}
+                    {section.title}
+                  </h2>
+                  <p className="settings-sec-blurb">
+                    {section.blurb} <ContextualHelpLink to={section.manual} />
                   </p>
-                ) : null}
-                {usageReport.enabled && usageReport.install_id ? (
-                  <p
-                    className="settings-report-id"
-                    data-testid="usage-report-last-sent"
-                  >
-                    <span>Last report</span>{" "}
-                    {usageReport.last_sent_at ? (
-                      <time
-                        dateTime={usageReport.last_sent_at}
-                        title={usageReport.last_sent_at}
-                      >
-                        {formatWhen(usageReport.last_sent_at) ??
-                          usageReport.last_sent_at}
-                      </time>
-                    ) : (
-                      <span>None sent yet</span>
-                    )}
-                  </p>
-                ) : null}
-                <p className="settings-plaque-head">
-                  {usageReport.enabled && usageReport.install_id
-                    ? "The next report"
-                    : "The report this server would send"}
-                </p>
-                <pre className="settings-report-body" tabIndex={0}>
-                  {usageReport.report}
-                </pre>
+                  {active === "agents" && !loadFailure ? (
+                    <p className="settings-sec-blurb" data-testid="last-agent">
+                      {lastAgent
+                        ? `${lastAgent.name} connected ${
+                            formatWhen(lastAgent.connected_at) ?? "just now"
+                          }`
+                        : "No agent has connected yet"}
+                    </p>
+                  ) : null}
+                  {/* Set in .env only (ADR-56), so a line, not a row: there is
+                    nothing here to edit, and no line for a built-in model. */}
+                  {active === "notes" && externalSearchModel ? (
+                    <p
+                      className="settings-sec-blurb"
+                      data-testid="external-search-model"
+                    >
+                      Search model: {externalSearchModel.model} at{" "}
+                      <code>{externalSearchModel.address}</code>, set in{" "}
+                      <code>.env</code>. {externalSearchModel.note}
+                    </p>
+                  ) : null}
+                </div>
+                {/* A section with nothing to edit is a record, not a form: no dead
+                save button above a plaque holding all its content. */}
+                {editable.length === 0 ? null : (
+                  <div className="settings-sec-actions">
+                    {saved ? (
+                      <span className="settings-ok">{saved}</span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="settings-btn"
+                      onClick={discard}
+                      disabled={dirtyKeys.length === 0 || saving}
+                    >
+                      Discard
+                    </button>
+                    <button
+                      type="button"
+                      className="settings-btn settings-btn-hot"
+                      onClick={save}
+                      disabled={dirtyKeys.length === 0 || saving}
+                    >
+                      {saving ? "Saving…" : "Save"}
+                    </button>
+                  </div>
+                )}
               </div>
-            ) : null}
-          </div>
-        )}
-      </div>
+
+              {loadFailure ? (
+                <StateBlock
+                  tone="error"
+                  title="Settings Unavailable"
+                  description={loadFailureSentence}
+                  actionLabel="Try again"
+                  onAction={tryAgain}
+                />
+              ) : null}
+              {banner ? (
+                <div
+                  className="settings-notice settings-notice-err"
+                  role="alert"
+                >
+                  {banner}
+                </div>
+              ) : null}
+              {busy ? (
+                <div
+                  className="settings-notice settings-notice-warn"
+                  role="alert"
+                >
+                  {busy}
+                </div>
+              ) : null}
+
+              {/* A save drops the drafts it sent, so none is typed meanwhile. */}
+              <div
+                className="settings-rows"
+                data-empty={editable.length === 0}
+                inert={saving}
+              >
+                {editable.map((setting, index) => {
+                  const copy = COPY[setting.key];
+                  const error = errors[setting.key];
+                  // The server-wide commit identity is history, not indexing
+                  // (#530): a sub-heading sets the two rows apart.
+                  const groupLabel =
+                    setting.key === "HATCHDOOR_GIT_AUTHOR_NAME" ||
+                    (setting.key === "HATCHDOOR_GIT_AUTHOR_EMAIL" &&
+                      editable[index - 1]?.key !== "HATCHDOOR_GIT_AUTHOR_NAME")
+                      ? "History (Git)"
+                      : null;
+                  return (
+                    <Fragment key={setting.key}>
+                      {groupLabel ? (
+                        <p className="settings-group-label">{groupLabel}</p>
+                      ) : null}
+                      <div
+                        className={`settings-row${error ? " has-error" : ""}`}
+                      >
+                        <div>
+                          <div className="settings-row-label">
+                            {copy.label}
+                            {drafts[setting.key] !== undefined ? (
+                              <span
+                                className="settings-dirty"
+                                aria-label="unsaved"
+                              />
+                            ) : null}
+                          </div>
+                          <p className="settings-row-help">
+                            {copy.help}
+                            {copy.manual ? (
+                              <>
+                                {" "}
+                                <ContextualHelpLink to={copy.manual} />
+                              </>
+                            ) : null}
+                          </p>
+                          {copy.note ? (
+                            <p className="settings-row-note">{copy.note}</p>
+                          ) : null}
+                          {setting.class === "reindex" ? (
+                            <p className="settings-row-class">
+                              Saving this rebuilds the search index.
+                            </p>
+                          ) : null}
+                          {setting.key === "HATCHDOOR_MCP_BEARER_TOKEN" ? (
+                            <p className="settings-row-class">
+                              This password also controls who can upload files,
+                              not only who can talk to assistants.
+                            </p>
+                          ) : null}
+                          {error ? (
+                            <p className="settings-error">{error}</p>
+                          ) : null}
+                        </div>
+                        <div>{control(setting)}</div>
+                      </div>
+                    </Fragment>
+                  );
+                })}
+              </div>
+
+              {locked.length ? (
+                <div className="settings-plaque">
+                  <p className="settings-plaque-head">
+                    Managed outside this page
+                  </p>
+                  <dl>
+                    {locked.map((setting) => {
+                      const copy = COPY[setting.key];
+                      return (
+                        <div className="settings-plaque-row" key={setting.key}>
+                          <dt>
+                            {copy.label}
+                            <code>{setting.key}</code>
+                            {copy.manual ? (
+                              <ContextualHelpLink to={copy.manual} />
+                            ) : null}
+                          </dt>
+                          <dd>{plaqueValue(setting)}</dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                  {[...new Set(locked.map((setting) => setting.locked!))].map(
+                    (reason) => (
+                      <p className="settings-plaque-why" key={reason}>
+                        {LOCK_WHY[reason]}
+                      </p>
+                    ),
+                  )}
+                </div>
+              ) : null}
+
+              {/* The server builds this text with the code that builds the real
+              report, so it is shown as it arrives and never reformatted. */}
+              {active === "usage" && usageReport ? (
+                <div className="settings-report" data-testid="usage-report">
+                  {usageReport.install_id ? (
+                    <p className="settings-report-id">
+                      <span>Install ID</span>
+                      <code>{usageReport.install_id}</code>
+                    </p>
+                  ) : null}
+                  {usageReport.enabled && usageReport.install_id ? (
+                    <p
+                      className="settings-report-id"
+                      data-testid="usage-report-last-sent"
+                    >
+                      <span>Last report</span>{" "}
+                      {usageReport.last_sent_at ? (
+                        <time
+                          dateTime={usageReport.last_sent_at}
+                          title={usageReport.last_sent_at}
+                        >
+                          {formatWhen(usageReport.last_sent_at) ??
+                            usageReport.last_sent_at}
+                        </time>
+                      ) : (
+                        <span>None sent yet</span>
+                      )}
+                    </p>
+                  ) : null}
+                  <p className="settings-plaque-head">
+                    {usageReport.enabled && usageReport.install_id
+                      ? "The next report"
+                      : "The report this server would send"}
+                  </p>
+                  <pre className="settings-report-body" tabIndex={0}>
+                    {usageReport.report}
+                  </pre>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
+      )}
 
       {confirmation ? (
         <SettingsModal

@@ -68,9 +68,13 @@ type State = {
   answered: boolean;
   /** What the last change did, until it is closed. */
   said: string | null;
+  /** What takes that change back, where something can. */
+  undo: Undo | null;
 };
 
-const UNKNOWN: State = { page: null, answered: false, said: null };
+export type Undo = () => Promise<Refusal | null>;
+
+const UNKNOWN: State = { page: null, answered: false, said: null, undo: null };
 let state = UNKNOWN;
 let reads = 0;
 /** How far this device's clock is ahead of the server's, in milliseconds. */
@@ -98,7 +102,17 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** What stays at the top of the page after a change. */
-export const say = (said: string | null) => show({ said });
+export const say = (said: string | null, undo: Undo | null = null) =>
+  show({ said, undo });
+
+/** Take back the change the page tells of. What was said since then stays. */
+export async function takeBack(): Promise<void> {
+  const { undo } = state;
+  const refusal = undo && (await undo());
+  if (refusal || state.undo === undo) {
+    say(refusal?.message ?? null);
+  }
+}
 
 /** Read it again. A failure leaves what was on screen. */
 export async function loadOwnPage(): Promise<OwnPage | null> {

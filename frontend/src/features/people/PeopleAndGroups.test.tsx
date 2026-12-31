@@ -89,19 +89,25 @@ describe("the list", () => {
     expect(screen.getByRole("button", { name: "Add a person" })).toBeVisible();
   });
 
-  it("gives someone who is no admin the names and no button", async () => {
+  it("gives someone who is no admin the names and nothing to change", async () => {
     fakePeople([
       { ...NORA, you: false, signs_in_with: undefined },
       { ...TOMAS, you: true, signs_in_with: undefined },
     ]);
-    // Not at the address of a person either.
-    show("?page=people&person=id-nora");
+    show();
     expect(await screen.findByText("tomas (you)")).toBeVisible();
     expect(screen.getByText("nora")).toBeVisible();
     expect(
       screen.getByText("Who is on this server. Admins add and remove people."),
     ).toBeVisible();
-    expect(screen.queryByRole("button")).toBeNull();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["Who can open what", "nora", "tomas (you)"]);
+    press("nora");
+    expect(screen.getByRole("heading", { name: "nora" })).toBeVisible();
+    expect(
+      screen.getAllByRole("button").map((button) => button.textContent),
+    ).toEqual(["‹ People and groups"]);
   });
 
   it("says that it cannot be read, and reads it again", async () => {
@@ -132,7 +138,9 @@ describe("adding a person", () => {
     expect(
       await screen.findByRole("heading", { name: "Invite link for greet" }),
     ).toBeVisible();
-    expect(server.sent).toEqual([["POST", "", { sign_in_name: "greet" }]]);
+    expect(server.sent).toEqual([
+      ["POST", "", { sign_in_name: "greet", group_ids: [] }],
+    ]);
     const link = `${window.location.origin}/invite#fresh`;
     expect(screen.getByText(link)).toBeVisible();
     // It is gone once closed, so only its button closes it.
@@ -157,7 +165,9 @@ describe("adding a person", () => {
     type("Sign-in name", "Greet");
     answer("Add and make a link");
     await screen.findByRole("heading", { name: "Invite link for greet" });
-    expect(server.sent).toEqual([["POST", "", { sign_in_name: "greet" }]]);
+    expect(server.sent).toEqual([
+      ["POST", "", { sign_in_name: "greet", group_ids: [] }],
+    ]);
   });
 
   it("leaves a reader alone who went elsewhere before the answer", async () => {

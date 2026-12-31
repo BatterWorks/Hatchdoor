@@ -36,7 +36,7 @@ Admins add, rename and remove people, help them back in and decide who else is o
 
 ### Who can open which Vault
 
-Every Vault has an owner, and nobody else reads it until it is shared with them, to **Read** or to **Read and write**. [[How to share a Vault#Who can do what]] has the whole table. Hatchdoor checks it on every request, so somebody who is taken out loses the Vault at their next one, with no new sign-in needed.
+Every Vault has an owner, and nobody else reads it until it is shared with them, to **Read** or to **Read and write**. It can be shared with one person or with a **group** of people. Someone who gets in more than one way has the highest of those levels. Only admins make groups and decide who is in them, and everyone on the server can see every group and its people. A group's page names only the Vaults the reader can open. [[How to share a Vault#Who can do what]] has the whole table. Hatchdoor checks it on every request, so somebody who is taken out of the list, or out of the group that let them in, loses the Vault at their next one, with no new sign-in needed.
 
 A Vault that somebody has no access to is answered exactly like one that does not exist, on every route and in the stream of changes the browser listens to. Its name appears nowhere. Two Vaults cannot have the same name, though, so an owner who renames theirs to a name that is taken is refused.
 
@@ -93,7 +93,7 @@ The state folder holds no password and no sign-in that anyone could use. `people
 
 Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
-`vault-access.json` says who owns each Vault and who it is shared with, by person and Vault and with no names in it.
+`vault-access.json` says who owns each Vault and which people and groups it is shared with, with no names in it. The groups and who is in them are in `people.json`.
 
 If one of those files is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
 
@@ -107,7 +107,8 @@ If one of those files is damaged or missing, Hatchdoor lets nobody in and says s
 - somebody joins with an invite link;
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
 - somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
-- a Vault is shared with somebody, what they can do with it changes, or that ends, also when an agent disconnects the Vault or the person is removed, with the Vault, the person and what they could do before and after. An admin who gives themselves access is in it too;
+- an admin adds, renames or removes a group, or puts somebody in one or takes them out, with the name it had then. Somebody who is removed gets such a line for each group they were in;
+- a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when an agent disconnects the Vault or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
 - somebody leaves a Vault;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
 

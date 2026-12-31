@@ -85,6 +85,6 @@ If your codes were moved to a phone that is not yours, those steps can ask for a
 "Nobody can sign in right now" means that Hatchdoor cannot read the files that say who can sign in. No reset link helps, and the command makes none: it names the file instead. Stop Hatchdoor, put that file back from a backup of the state folder (`data/state`), and start it again.
 
 > [!warning] An older copy brings back that day's passwords
-> `people.json` from a backup undoes, for everyone, what changed since: people added, renamed or removed, new passwords and new phones. Somebody you removed since then can sign in again, and so can somebody who knows a password that was changed because of it. Look through **People and groups** right after, and use the newest copy you have.
+> `people.json` from a backup undoes, for everyone, what changed since: people added, renamed or removed, who is in which group, new passwords and new phones. Somebody you removed since then can sign in again, and so can somebody who knows a password that was changed because of it. Look through **People and groups** right after, and use the newest copy you have.
 
 If the whole state folder is gone, Hatchdoor starts as a fresh install, with a [[Install Hatchdoor with Docker Compose#Open the setup link|setup link]] and an empty Vault list. The notes in your Vault folders are still there, and you add those folders again. Git Vaults that Hatchdoor cloned itself were in the state folder, so changes it had not pushed yet are lost with it.

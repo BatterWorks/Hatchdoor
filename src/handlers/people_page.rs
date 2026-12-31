@@ -19,7 +19,7 @@ use crate::app_state::AppState;
 use crate::auth::presented_device_marks;
 use crate::people::Refused;
 use crate::people::{Actor, Joining, OneTimeLink, Resetting};
-use crate::vault_management::{remove_person, set_admin};
+use crate::vault_management::{add_person, remove_person, rename_person, set_admin};
 
 /// `GET /api/v1/people`
 pub async fn list_people_handler(
@@ -58,6 +58,14 @@ pub struct SignInNameRequest {
     sign_in_name: String,
 }
 
+#[derive(Deserialize)]
+pub struct AddPersonRequest {
+    sign_in_name: String,
+    /// The groups they are in from the start.
+    #[serde(default)]
+    group_ids: Vec<String>,
+}
+
 #[derive(Serialize)]
 struct AddedResponse {
     id: String,
@@ -71,17 +79,17 @@ pub async fn add_person_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<Actor>,
     RequestCaller(caller): RequestCaller,
-    request: Result<Json<SignInNameRequest>, JsonRejection>,
+    request: Result<Json<AddPersonRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let added = state
-        .people
-        .add_person(&actor, request.sign_in_name, caller)
-        .await;
-    match added {
+    let AddPersonRequest {
+        sign_in_name,
+        group_ids,
+    } = request;
+    match add_person(&state, &actor, sign_in_name, group_ids, caller).await {
         Ok(added) => {
             let added = AddedResponse {
                 id: added.id,
@@ -124,11 +132,7 @@ pub async fn rename_person_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let renamed = state
-        .people
-        .rename(&actor, id, request.sign_in_name, caller)
-        .await;
-    done(renamed)
+    done(rename_person(&state, &actor, id, request.sign_in_name, caller).await)
 }
 
 #[derive(Deserialize)]

@@ -1,11 +1,24 @@
-export { AccessList, SharedWith } from "./AccessList";
-export { CannotRead, LeaveVault } from "./OwnAccess";
+export { AccessList, LevelLabel, SharedWith } from "./AccessList";
+export { AccessTable, type Card } from "./AccessTable";
+export { EffectList } from "./EffectList";
+export { effectsOf, useHeldEffects } from "./effects";
+export { CannotLeave, CannotRead, LeaveVault, YourAccess } from "./OwnAccess";
+export {
+  grantOf,
+  groupBehind,
+  levelOf,
+  withoutGrant,
+  withoutMember,
+} from "./reach";
 export { ShareVault } from "./ShareVault";
+export { knownVaultsNow, useKnownVaults } from "./useKnownVaults";
 export {
   canChange,
   canDo,
   canRead,
   isOwn,
+  LEVEL_WORDS,
+  LEVELS,
   manages,
   whose,
 } from "./vaultAccess";
