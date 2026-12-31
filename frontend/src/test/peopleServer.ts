@@ -64,11 +64,13 @@ export function fakePeople(
     /** The changes sent, as `[method, route, body]`. */
     sent: [] as [string, string, Record<string, unknown>][],
   };
-  const invite = (code: string) => ({
+  const linkTo = (page: string, code: string, ends_at: string) => ({
     code,
-    link: server.address && `${server.address}/invite#${code}`,
-    ends_at: "2027-01-06T10:00:00Z",
+    link: server.address && `${server.address}/${page}#${code}`,
+    ends_at,
   });
+  const invite = (code: string) =>
+    linkTo("invite", code, "2027-01-06T10:00:00Z");
   const update = (id: string, part: Partial<ListedPerson>) => {
     server.people = server.people.map((person) =>
       person.id === id ? { ...person, ...part } : person,
@@ -94,7 +96,8 @@ export function fakePeople(
     if (server.refusal) {
       return json(server.refusal, 409);
     }
-    const [id, part] = route.split("/");
+    const [id, ...parts] = route.split("/");
+    const part = parts.length > 0 ? parts.join("/") : undefined;
     const person = server.people.find((each) => each.id === id);
     switch (part) {
       case undefined:
@@ -121,6 +124,20 @@ export function fakePeople(
       case "admin":
         return (
           lacksProof(body.proof) ?? update(id, { admin: body.admin === true })
+        );
+      case "reset-link": {
+        const refused = lacksProof(body.proof);
+        const ends_at = "2026-12-31T10:00:00Z";
+        if (!refused) {
+          update(id, { reset_link: { ends_at, made_on_server: false } });
+        }
+        return refused ?? json(linkTo("reset", "back-in", ends_at));
+      }
+      case "reset-link/cancel":
+        return update(id, { reset_link: undefined });
+      case "authenticator/remove":
+        return (
+          lacksProof(body.proof) ?? update(id, { signs_in_with: ["password"] })
         );
       default: {
         const refused = person?.admin ? lacksProof(body.proof) : null;

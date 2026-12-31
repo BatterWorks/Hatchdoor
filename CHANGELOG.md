@@ -15,6 +15,10 @@
 - An admin adds people in **Settings** → **People and groups**. Adding someone under a sign-in name shows an invite link once, for the admin to pass on. It works once, for 7 days, and whoever opens it chooses a password and adds a code from their phone. A new link ends the one before. Until a later version shares Vaults person by person, everyone who can sign in can open every Vault and change every setting. [#1037]
 - An admin renames and removes people, makes other people admins and takes the role away. Whatever makes or unmakes an admin asks for the code from the phone first. The last admin keeps the role and cannot be removed. A removed person is signed out at their next request. A sign-in name somebody used is never given to anyone else, and the activity record keeps the names as they were that day. Someone who is not an admin sees who is on the server and changes nothing. [#1037]
 - Scripts manage people at `/api/v1/people` and join with an invite link at `POST /api/v1/invite`. The HTTP API reference describes both. [#1037]
+- Somebody who forgot their password gets back in with a reset link. An admin makes it on that person's page in **Settings** → **People and groups** and passes it on. It works once, for 24 hours, and asks for the code from the person's phone before it takes a new password. The old password works until then, and using the link signs their other devices out. A link that waits shows on their page, where it can be cancelled, and a new one ends the one before. [#1038]
+- For a lost phone an admin removes a person's authenticator code. That signs them out everywhere at once, and they add a new phone at their next sign-in. Both this and a reset link ask the admin for the code from their own phone, and no admin can do either to themselves. The person reads about it in **Since you were last here**, and the activity record has a line for each step. **That wasn't me** now also says how to get back in when somebody moved your codes to another phone. [#1038]
+- `hatchdoor --reset-link <sign-in name>`, run on the server, prints a reset link for anyone, for an admin who has nobody to ask. It asks for neither the old password nor the old code, and nothing changes until it is used. [#1038]
+- Scripts reach this at `/api/v1/people/{person_id}/reset-link`, `/reset-link/cancel` and `/authenticator/remove`, and at `POST /api/v1/reset/check`, `/api/v1/reset/prove` and `/api/v1/reset`. The manual has a new page, **How to get back in when you are locked out**. [#1038]
 - Text you typed and had not saved waits in the browser for you alone. Somebody else who signs in on the same browser does not get it back into a note or a new note, does not see it under **Unsaved drafts**, and does not replace it by typing in the same note. A page left open while somebody else signs in from another tab loads again as theirs, and the server refuses to save anything of yours under their name. A half-filled new note now comes back in the **New note** dialog after the page loads again, instead of moving to **Unsaved drafts**. Text kept from before this change goes to the first person who signs in. The `person` in the answer of `GET /api/v1/session` has an `id`, which a change of sign-in name leaves as it is; a request that sends it in the header `X-Hatchdoor-Person` is refused with `401` once the sign-in is somebody else's. [#1062]
 
 ### Changed
@@ -29,6 +33,7 @@
 [#1035]: https://github.com/BatterWorks/Hatchdoor/issues/1035
 [#1036]: https://github.com/BatterWorks/Hatchdoor/issues/1036
 [#1037]: https://github.com/BatterWorks/Hatchdoor/issues/1037
+[#1038]: https://github.com/BatterWorks/Hatchdoor/issues/1038
 [#1062]: https://github.com/BatterWorks/Hatchdoor/issues/1062
 
 ## v2.12.1 - 2026-12-30

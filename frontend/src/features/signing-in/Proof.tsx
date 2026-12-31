@@ -3,7 +3,6 @@ import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { SettingsModal } from "../settings";
 import { DigitsField } from "./AccessBox";
-import { isWholeCode } from "./digits";
 import { ErrorLine } from "./ErrorLine";
 import { prove, say, type OwnPage } from "./ownPage";
 import type { Refusal } from "./signInApi";
@@ -181,13 +180,8 @@ export function ProofDialog({
         <DigitsField
           label={LABEL}
           value={proof.digits}
-          onChange={(typed) => {
-            proof.setDigits(typed);
-            // The sixth one sends the code.
-            if (isWholeCode(typed) && typed !== proof.digits) {
-              void give(typed);
-            }
-          }}
+          onChange={proof.setDigits}
+          onWhole={(typed) => void give(typed)}
           inputRef={proof.field}
           error={proof.error ?? error}
           hint="You won't be asked again for 15 minutes."

@@ -353,6 +353,24 @@ pub(super) fn refusal(refused: Refused) -> Response {
             ),
         )
             .into_response(),
+        Refused::DeadReset => (
+            StatusCode::GONE,
+            body(
+                "reset_link_dead",
+                "This reset link no longer works. It was used already, it is more than 24 hours old, or an admin cancelled it or made a newer one.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::PhoneProofNeeded => (
+            StatusCode::FORBIDDEN,
+            body(
+                "reset_proof_needed",
+                "Send the six digits your authenticator app shows for Hatchdoor to /api/v1/reset/prove first, then the proof it gives with the new password, within 15 minutes.",
+                Some("proof"),
+            ),
+        )
+            .into_response(),
         Refused::Renamed(name) => (
             StatusCode::CONFLICT,
             body(
@@ -370,6 +388,15 @@ pub(super) fn refusal(refused: Refused) -> Response {
             body(
                 "not_an_admin",
                 "Only an admin can do that.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::NotYourself => (
+            StatusCode::FORBIDDEN,
+            body(
+                "not_yourself",
+                "You can't do that for yourself. Change your own password and authenticator app on your own page, or ask another admin.",
                 None,
             ),
         )
@@ -396,7 +423,7 @@ pub(super) fn refusal(refused: Refused) -> Response {
             StatusCode::CONFLICT,
             body(
                 "not_joined",
-                "They have not joined yet. Make them an admin once they have.",
+                "They have not joined yet. This can wait until they have.",
                 None,
             ),
         )

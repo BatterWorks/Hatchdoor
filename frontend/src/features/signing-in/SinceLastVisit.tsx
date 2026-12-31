@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { CONTEXTUAL_HELP } from "../help";
 import { SettingsModal } from "../settings";
+import { ManualLink } from "./AccessBox";
 import { onDay, othersOf } from "./deviceWords";
 import { ErrorLine } from "./ErrorLine";
 import { ListOf } from "./ListOf";
@@ -196,6 +198,9 @@ function News({
 
 const WHAT_HAPPENED = {
   password_changed: "Your password was changed",
+  password_reset: "Your password was changed with a reset link",
+  password_reset_from_server:
+    "Your password was changed with a reset link made on the server",
   authenticator_added: "An authenticator app was added for your codes",
   authenticator_replaced: "Your codes were moved to another phone",
 };
@@ -220,7 +225,18 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
       </>
     );
   }
-  const what = WHAT_HAPPENED[notice.what];
+  if (notice.what === "authenticator_removed") {
+    // Done by somebody else, so it was on no device of theirs.
+    return (
+      <>
+        <b>{notice.by ?? "An admin"}</b> removed your authenticator code on{" "}
+        {day}. If you asked for that, it was you.
+      </>
+    );
+  }
+  const what = `${WHAT_HAPPENED[notice.what]}${
+    notice.what === "password_reset" && notice.by ? ` from ${notice.by}` : ""
+  }`;
   return before?.device_id === notice.device_id && onDay(before.at) === day ? (
     <>{what} there the same day.</>
   ) : (
@@ -228,6 +244,30 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
       {what} on {day}, on {device}
       {address ? ` (${address})` : ""}.
     </>
+  );
+}
+
+/** The way back for someone whose own phone no longer gives the code that both
+ * steps can ask for. */
+function CodesGone({ admins }: { admins: string[] }) {
+  return (
+    <div className="settings-notice settings-notice-warn">
+      Your phone no longer gives the code these steps ask for. If they don't
+      work,{" "}
+      {admins.length > 0 ? (
+        <>
+          ask <ListOf names={admins} last="or" bold /> to remove your
+          authenticator code and make you a reset link.
+        </>
+      ) : (
+        <>
+          run the command on the server that prints a reset link.{" "}
+          <ManualLink to={CONTEXTUAL_HELP.gettingBackIn}>
+            How to get back in
+          </ManualLink>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -254,6 +294,13 @@ function ShutThemOut({
       />
     );
   }
+  // Whoever signed in here after that has the phone that gives the codes now.
+  const since = page.sign_ins.find((signIn) => signIn.this_device);
+  const codesGone = steps.notices.some(
+    ({ what, at }) =>
+      what === "authenticator_replaced" &&
+      !(since && Date.parse(since.signed_in_at) >= Date.parse(at)),
+  );
   const alone = othersOf(page).length === 0;
   const changed = (page.password?.changed_at ?? null) !== steps.passwordWas;
   return (
@@ -266,6 +313,7 @@ function ShutThemOut({
         Shut them out
       </h3>
       <p>Someone may know your password. Do these in order.</p>
+      {codesGone ? <CodesGone admins={page.other_admins} /> : null}
       <ol className="access-todo own-steps">
         <li data-done={alone}>
           <b>Sign out everywhere else</b>
@@ -300,7 +348,7 @@ function ShutThemOut({
           )}
         </li>
       </ol>
-      {page.admin || page.other_admins.length === 0 ? null : (
+      {codesGone || page.admin || page.other_admins.length === 0 ? null : (
         <p className="settings-row-help">
           Tell an admin too: <ListOf names={page.other_admins} bold />.
         </p>

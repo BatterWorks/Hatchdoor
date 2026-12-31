@@ -225,13 +225,8 @@ function SignInPage({
           <AccessError message={error} />
           <DigitsField
             value={digits}
-            onChange={(typed) => {
-              setDigits(typed);
-              // The sixth one sends the code.
-              if (isWholeCode(typed) && typed !== digits) {
-                takeDigits(typed);
-              }
-            }}
+            onChange={setDigits}
+            onWhole={takeDigits}
             inputRef={digitsField}
             autoFocus
           />

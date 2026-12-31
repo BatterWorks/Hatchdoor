@@ -466,7 +466,9 @@ Key:          <the key>
   type a setup key, name it Hatchdoor and paste the key. Leave the other choices as
   they are (based on time, six digits). The app then shows the six-digit code that
   Hatchdoor asks for after your password, at every sign-in.
-Neither I nor Hatchdoor can show these two again, and this version cannot reset them.
+Neither I nor Hatchdoor can show these two again. If you lose one, run this on
+<computer>, in <deployment folder>, and open the link it prints:
+  docker compose exec hatchdoor /app/hatchdoor --reset-link <the sign-in name>
 Sign in once while this message is still open, to check that both work. Then delete the
 message if you can: whoever reads it can sign in as you.
 

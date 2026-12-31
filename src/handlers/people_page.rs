@@ -1,6 +1,6 @@
 //! The people of an instance over HTTP, under `/api/v1/people`: who is here,
-//! and what an admin does to them. And the two open routes an invite link
-//! leads to.
+//! and what an admin does to them. And the open routes an invite link and a
+//! reset link lead to.
 //!
 //! A sign-in guards `/api/v1/people`. Everyone who has one reads the list, and
 //! `people` refuses every change to someone who is not an admin. A demo has
@@ -17,36 +17,37 @@ use super::people::{RequestCaller, answer, done, no_store, refusal, unreadable};
 use super::spa::public_url;
 use crate::app_state::AppState;
 use crate::auth::presented_device_marks;
-use crate::people::{Actor, InviteLink, Joining};
+use crate::people::Refused;
+use crate::people::{Actor, Joining, OneTimeLink, Resetting};
 
 /// `GET /api/v1/people`
 pub async fn list_people_handler(
     State(state): State<AppState>,
     Extension(actor): Extension<Actor>,
 ) -> Response {
-    match state.people.list(&actor) {
+    match state.people.list(&actor).await {
         Ok(people) => no_store(Json(people).into_response()),
         Err(refused) => refusal(refused),
     }
 }
 
-/// An invite link, which no later answer shows again.
+/// An invite link or a reset link, which no later answer shows again.
 #[derive(Serialize)]
-struct InviteResponse {
+struct LinkResponse {
     /// What stands behind the `#` of the link.
     code: String,
     /// `null` when no public address is set. The link is then `/invite#<code>`
-    /// at whatever address people open this instance.
+    /// or `/reset#<code>` at whatever address people open this instance.
     link: Option<String>,
     ends_at: String,
 }
 
-impl InviteResponse {
-    fn of(state: &AppState, invite: InviteLink) -> Self {
+impl LinkResponse {
+    fn of(state: &AppState, made: OneTimeLink) -> Self {
         Self {
-            link: public_url(state).map(|address| invite.at(&address)),
-            code: invite.code,
-            ends_at: invite.ends_at,
+            link: public_url(state).map(|address| made.at(&address)),
+            code: made.code,
+            ends_at: made.ends_at,
         }
     }
 }
@@ -61,7 +62,7 @@ struct AddedResponse {
     id: String,
     sign_in_name: String,
     #[serde(flatten)]
-    invite: InviteResponse,
+    invite: LinkResponse,
 }
 
 /// `POST /api/v1/people`: add someone, and get the link they join with.
@@ -84,7 +85,7 @@ pub async fn add_person_handler(
             let added = AddedResponse {
                 id: added.id,
                 sign_in_name: added.sign_in_name,
-                invite: InviteResponse::of(&state, added.invite),
+                invite: LinkResponse::of(&state, added.invite),
             };
             no_store((StatusCode::CREATED, Json(added)).into_response())
         }
@@ -100,8 +101,12 @@ pub async fn invite_again_handler(
     RequestCaller(caller): RequestCaller,
     Path(id): Path<String>,
 ) -> Response {
-    match state.people.invite_again(&actor, id, caller).await {
-        Ok(invite) => no_store(Json(InviteResponse::of(&state, invite)).into_response()),
+    link_answer(&state, state.people.invite_again(&actor, id, caller).await)
+}
+
+fn link_answer(state: &AppState, made: Result<OneTimeLink, Refused>) -> Response {
+    match made {
+        Ok(link) => no_store(Json(LinkResponse::of(state, link)).into_response()),
         Err(refused) => refusal(refused),
     }
 }
@@ -175,8 +180,64 @@ pub async fn remove_person_handler(
     done(removed)
 }
 
+/// A change to somebody's ways in, which asks the admin for proof.
 #[derive(Deserialize)]
-pub struct InviteCheckRequest {
+pub struct WayInRequest {
+    proof: Option<String>,
+}
+
+/// `POST /api/v1/people/{person_id}/reset-link`: a link with which they choose
+/// a new password. It ends the one before it.
+pub async fn make_reset_link_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    Path(id): Path<String>,
+    request: Result<Json<WayInRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let made = state
+        .people
+        .make_reset_link(&actor, id, request.proof, caller)
+        .await;
+    link_answer(&state, made)
+}
+
+/// `POST /api/v1/people/{person_id}/reset-link/cancel`
+pub async fn cancel_reset_link_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    Path(id): Path<String>,
+) -> Response {
+    done(state.people.cancel_reset_link(&actor, id, caller).await)
+}
+
+/// `POST /api/v1/people/{person_id}/authenticator/remove`: for a lost phone.
+pub async fn remove_authenticator_handler(
+    State(state): State<AppState>,
+    Extension(actor): Extension<Actor>,
+    RequestCaller(caller): RequestCaller,
+    Path(id): Path<String>,
+    request: Result<Json<WayInRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let removed = state
+        .people
+        .remove_authenticator(&actor, id, request.proof, caller)
+        .await;
+    done(removed)
+}
+
+/// The code a one-time link carries.
+#[derive(Deserialize)]
+pub struct LinkCheckRequest {
     code: String,
 }
 
@@ -184,7 +245,7 @@ pub struct InviteCheckRequest {
 /// using it up. The code comes in the body, as for a setup link.
 pub async fn check_invite_handler(
     State(state): State<AppState>,
-    request: Result<Json<InviteCheckRequest>, JsonRejection>,
+    request: Result<Json<LinkCheckRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
         Ok(request) => request,
@@ -196,17 +257,36 @@ pub async fn check_invite_handler(
     }
 }
 
+/// What someone chooses on the page of a one-time link.
 #[derive(Deserialize)]
-pub struct JoinRequest {
-    /// Of the invite link, not of the authenticator app.
-    code: String,
-    /// The name the invite page showed. Left out, the one on file is it.
+struct ChosenRequest {
+    /// The name that page showed. Left out, the one on file is it.
     sign_in_name: Option<String>,
     password: String,
     authenticator_code: Option<String>,
     authenticator_key: Option<String>,
     #[serde(default)]
     keep_signed_in: bool,
+}
+
+impl From<ChosenRequest> for Joining {
+    fn from(chosen: ChosenRequest) -> Self {
+        Self {
+            sign_in_name: chosen.sign_in_name,
+            password: chosen.password,
+            authenticator_code: chosen.authenticator_code,
+            authenticator_key: chosen.authenticator_key,
+            keep: chosen.keep_signed_in,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct JoinRequest {
+    /// Of the invite link, not of the authenticator app.
+    code: String,
+    #[serde(flatten)]
+    chosen: ChosenRequest,
 }
 
 /// `POST /api/v1/invite`: join with the code an invite link carries, and be
@@ -222,13 +302,89 @@ pub async fn join_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    let given = Joining {
-        sign_in_name: request.sign_in_name,
-        password: request.password,
-        authenticator_code: request.authenticator_code,
-        authenticator_key: request.authenticator_key,
-        keep: request.keep_signed_in,
+    let made = state
+        .people
+        .join(request.code, request.chosen.into(), caller)
+        .await;
+    answer(&state.people, made)
+}
+
+/// `POST /api/v1/reset/check`: whom a reset link is for and what it asks first,
+/// without using it up.
+pub async fn check_reset_handler(
+    State(state): State<AppState>,
+    request: Result<Json<LinkCheckRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
     };
-    let made = state.people.join(request.code, given, caller).await;
+    match state.people.check_reset(request.code).await {
+        Ok(person) => no_store(Json(person).into_response()),
+        Err(refused) => refusal(refused),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ResetProofRequest {
+    /// Of the reset link.
+    code: String,
+    authenticator_code: String,
+}
+
+/// What the page sends back with the new password.
+#[derive(Serialize)]
+struct ResetProofResponse {
+    proof: String,
+}
+
+/// `POST /api/v1/reset/prove`: give the code of the person's app, where the
+/// link asks one, before the new password.
+pub async fn prove_for_reset_handler(
+    State(state): State<AppState>,
+    request: Result<Json<ResetProofRequest>, JsonRejection>,
+) -> Response {
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let proved = state
+        .people
+        .prove_for_reset(request.code, request.authenticator_code)
+        .await;
+    match proved {
+        Ok(proof) => no_store(Json(ResetProofResponse { proof }).into_response()),
+        Err(refused) => refusal(refused),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ResetRequest {
+    /// Of the reset link.
+    code: String,
+    /// What `/api/v1/reset/prove` gave, where the link asks for a code.
+    proof: Option<String>,
+    #[serde(flatten)]
+    chosen: ChosenRequest,
+}
+
+/// `POST /api/v1/reset`: choose a new password with the code a reset link
+/// carries, and be signed in.
+pub async fn finish_reset_handler(
+    State(state): State<AppState>,
+    RequestCaller(mut caller): RequestCaller,
+    headers: HeaderMap,
+    request: Result<Json<ResetRequest>, JsonRejection>,
+) -> Response {
+    caller.device_marks = presented_device_marks(&state.people, &headers);
+    let Json(request) = match request {
+        Ok(request) => request,
+        Err(rejection) => return unreadable(&rejection),
+    };
+    let given = Resetting {
+        proof: request.proof,
+        chosen: request.chosen.into(),
+    };
+    let made = state.people.finish_reset(request.code, given, caller).await;
     answer(&state.people, made)
 }

@@ -38,6 +38,7 @@ const notice = (over: Partial<Notice> = {}): Notice => ({
   device: "Chrome on Windows",
   address: "203.0.113.40",
   place: "outside",
+  by: null,
   ...over,
 });
 
@@ -146,6 +147,68 @@ it("tells what happened, once, before What's new", async () => {
   expect(server.sent).toEqual([
     ["notices/settle", { ids: ["n1", "n2", "n3"], mine: true }],
   ]);
+});
+
+it("names the admin or the server behind a way back in", async () => {
+  fakeOwnPage({
+    notices: [
+      notice({ what: "password_reset", by: "nora" }),
+      notice({ id: "n2", what: "password_reset_from_server" }),
+      notice({
+        id: "n3",
+        what: "authenticator_removed",
+        by: "ines",
+        device_id: "none",
+        device: null,
+        address: null,
+        place: null,
+      }),
+    ],
+  });
+  show();
+  const dialog = await screen.findByRole("dialog");
+  for (const line of [
+    "Your password was changed with a reset link from nora on 28 December, on Chrome on Windows (203.0.113.40).",
+    "Your password was changed with a reset link made on the server there the same day.",
+    "ines removed your authenticator code on 28 December. If you asked for that, it was you.",
+  ]) {
+    expect(dialog).toHaveTextContent(line);
+  }
+});
+
+it.each([
+  [["nora", "ines"], "ask nora or ines to remove your authenticator code"],
+  [[], "run the command on the server that prints a reset link"],
+])(
+  "names the way back in for someone whose codes went elsewhere, with %j to ask",
+  async (other_admins, way) => {
+    fakeOwnPage({
+      notices: [notice({ what: "authenticator_replaced" })],
+      other_admins,
+    });
+    show();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "That wasn't me" }),
+    );
+    const steps = screen.getByRole("dialog", { name: "Shut them out" });
+    expect(steps).toHaveTextContent(way);
+    expect(steps).not.toHaveTextContent("Tell an admin too");
+  },
+);
+
+it("says nothing about lost codes to someone who signed in after they moved", async () => {
+  fakeOwnPage({
+    notices: [
+      notice({ what: "authenticator_replaced", at: "2026-12-01T10:00:00Z" }),
+    ],
+  });
+  show();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "That wasn't me" }),
+  );
+  const steps = screen.getByRole("dialog", { name: "Shut them out" });
+  expect(steps).toHaveTextContent("Sign out everywhere else");
+  expect(steps).not.toHaveTextContent("no longer gives the code");
 });
 
 it("walks somebody who did not do it through shutting the other out", async () => {

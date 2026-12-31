@@ -15,9 +15,8 @@ use super::*;
 
 const LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// The page of the web app a link opens, with the code behind the `#` as in
-/// `setup_link`.
-const PAGE: &str = "/invite#";
+/// The page of the web app a link opens.
+const PAGE: &str = "/invite";
 
 /// An invite nobody has joined with yet, as `people.json` holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,35 +29,20 @@ pub struct Invite {
 }
 
 impl Invite {
-    /// One whose date cannot be read has run out.
     pub fn is_live(&self, now: SystemTime) -> bool {
-        read_time(&self.ends_at).is_some_and(|ends| now < ends)
-    }
-}
-
-/// A link just made. The code exists nowhere else.
-pub struct InviteLink {
-    pub code: String,
-    pub ends_at: String,
-}
-
-impl InviteLink {
-    /// The link itself, on an instance people open at `address`.
-    pub fn at(&self, address: &str) -> String {
-        format!("{address}{PAGE}{}", self.code)
+        one_time_link::is_live(&self.ends_at, now)
     }
 }
 
 /// An invite made by `actor`, as it goes on file and as the admin sees it.
-pub(super) fn fresh(actor: &Actor, now: SystemTime) -> Result<(Invite, InviteLink), Refused> {
-    let code = fingerprint::new_code().map_err(Refused::Failed)?;
-    let ends_at = written_time(now + LIFETIME);
+pub(super) fn fresh(actor: &Actor, now: SystemTime) -> Result<(Invite, OneTimeLink), Refused> {
+    let link = OneTimeLink::fresh(PAGE, LIFETIME, now).map_err(Refused::Failed)?;
     let invite = Invite {
-        fingerprint: fingerprint::of_code(&code),
-        ends_at: ends_at.clone(),
+        fingerprint: link.fingerprint(),
+        ends_at: link.ends_at.clone(),
         made_by: actor.person().id.clone(),
     };
-    Ok((invite, InviteLink { code, ends_at }))
+    Ok((invite, link))
 }
 
 /// Whom a link that works is for, and who sent it.
@@ -136,7 +120,7 @@ impl PeopleAccess {
             keep: given.keep,
         };
         let (way_in, authenticator) = self.first_way_in(&chosen)?;
-        self.sign_in_person(&person, chosen.keep, caller, |records| {
+        self.sign_in_person(&person, chosen.keep, caller, |records, act| {
             // Asked again now that nobody else can change the answer: the
             // link can have been used, replaced or taken away meanwhile.
             let id = records.invited_with(code, now)?.id.clone();
@@ -146,8 +130,8 @@ impl PeopleAccess {
             }
             here.invite = None;
             here.ways_in = vec![way_in];
-            here.authenticator = Some(authenticator);
-            Ok(vec![Action::InviteUsed])
+            here.use_authenticator(Some(authenticator));
+            Ok(act.only(Action::InviteUsed))
         })
     }
 }

@@ -18,7 +18,7 @@ pub struct Entry {
     pub at: String,
     pub action: Action,
     /// Who did it.
-    pub actor: EntryPerson,
+    pub actor: EntryActor,
     /// Whom an admin did it to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<EntryPerson>,
@@ -65,6 +65,33 @@ pub enum Action {
     AdminMade,
     AdminUnmade,
     PersonRemoved,
+    /// An admin made a link for someone who forgot their password.
+    ResetLinkMade,
+    ResetLinkCancelled,
+    /// Someone chose a new password with a reset link, and was signed in by it.
+    /// The actor is the server when the command there made the link.
+    ResetLinkUsed,
+    /// An admin took the authenticator app of someone else off file.
+    AuthenticatorRemoved,
+}
+
+/// Who did something: a person, or whoever ran a command on the server.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum EntryActor {
+    Person(EntryPerson),
+    Server { server: bool },
+}
+
+impl EntryActor {
+    pub const SERVER: Self = Self::Server { server: true };
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Person(person) => &person.sign_in_name,
+            Self::Server { .. } => "(the server)",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -137,9 +164,13 @@ pub fn log(entry: &Entry) {
         Action::AdminMade => "made a person an admin",
         Action::AdminUnmade => "took the admin role away",
         Action::PersonRemoved => "removed a person",
+        Action::ResetLinkMade => "made a reset link",
+        Action::ResetLinkCancelled => "cancelled a reset link",
+        Action::ResetLinkUsed => "chose a new password with a reset link",
+        Action::AuthenticatorRemoved => "removed the authenticator app of a person",
     };
     tracing::info!(
-        person = %entry.actor.sign_in_name,
+        person = %entry.actor.name(),
         done_to = entry.person.as_ref().map(|person| person.sign_in_name.as_str()),
         new_name = entry.new_name.as_deref(),
         way_in = entry.way_in,

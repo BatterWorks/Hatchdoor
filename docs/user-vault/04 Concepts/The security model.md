@@ -12,7 +12,7 @@ The rest of this page is the detail. Hatchdoor has three separate kinds of secre
 
 | Secret | Protects | Where it is set |
 | --- | --- | --- |
-| **Your password**, with the code from your phone | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install, or with an invite link |
+| **Your password**, with the code from your phone | The browser and the HTTP API: `/api/v1/vaults/...`, Settings, model setup | Chosen with the setup link of a fresh install, with an invite link or with a reset link |
 | **MCP bearer token** | Agent access via `/mcp`, further split into read and write | `HATCHDOOR_MCP_BEARER_TOKEN`, or **Settings** |
 | **Git HTTPS credentials** | Hatchdoor's own outbound connection to a Git remote | Per-Vault, entered in Settings or via `create_vault`/`edit_vault` |
 
@@ -32,10 +32,18 @@ A link works once, for 24 hours, and only the newest one works. `hatchdoor --set
 
 An admin adds a person under a sign-in name, and Hatchdoor shows an **invite link** once. The admin passes it on. It works once, for 7 days, and a newer one ends the one before. Whoever holds it chooses the password and adds the code from their own phone, so the admin never knows either. Like the setup link, it carries its code behind a `#`, which a browser does not send to a server, so it lands in no proxy's log. A link that no longer works gets one answer, whatever the reason.
 
-Admins add, rename and remove people and decide who else is one. All of them are equal. Hatchdoor refuses a change that would leave no admin, and asks for the code from the admin's phone before somebody becomes an admin or stops being one. A sign-in name that somebody used is never given to anyone else, so that an old line in the record below means one person for good. [[How to add people and choose admins]] walks through all of it.
+Admins add, rename and remove people, help them back in and decide who else is one. All of them are equal. Hatchdoor refuses a change that would leave no admin, and asks for the code from the admin's phone before somebody becomes an admin or stops being one. A sign-in name that somebody used is never given to anyone else, so that an old line in the record below means one person for good. [[How to add people and choose admins]] walks through all of it.
 
 > [!warning] An admin is not yet the only one with a say
 > In this version everyone who can sign in can open and change every Vault, and change Settings. Being an admin decides only who manages people. Sharing a Vault with some people and not with others comes later.
+
+### Getting back in
+
+An admin helps somebody who forgot a password with a **reset link**. It works once, for 24 hours, and it asks for the code from the person's phone before it takes a new password, so somebody who intercepts it still needs that phone. The code is asked first and counts for 15 minutes on that page. For a lost phone an admin removes the person's code instead, which ends all their sign-ins at once. A reset link for somebody without a code asks for none, and has them add a phone after the password.
+
+Both ask the admin for the code from their own phone, and no admin can do either to themselves, so a browser an admin left open does not give anyone the admin's own account. Using a reset link ends all other sign-ins of that person. The old password works until then, so a link that was never used changes nothing. A link that no longer works gets one answer, whatever the reason.
+
+`hatchdoor --reset-link <sign-in name>`, run on the server, prints a link that asks for neither the old password nor the old code. Being able to run it is the proof: whoever can, can already read and change the state folder. The command changes no password, signs nobody in and makes nobody an admin. [[How to get back in when you are locked out]] walks through every way back.
 
 ### The code from your phone
 
@@ -65,13 +73,13 @@ A wrong name, a wrong password and the name of somebody who was removed all get 
 
 **A change of password or phone signs your other devices out**, unless you untick that in the form. You cannot remove your password: it is your only way in.
 
-**You hear about it afterwards.** When your password or your codes changed on another device, or a device signed in as you for the first time, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else and then changing your password. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, any device answers for all.
+**You hear about it afterwards.** When your password or your codes changed on another device, somebody used a reset link for you, an admin removed your code, or a device signed in as you for the first time, Hatchdoor says so in a dialog the next time you open it: what happened, when, on which device and from where. **That was me** closes it for good. **That wasn't me** leads you through signing out everywhere else and then changing your password. The dialog stays until you answer it. The device that made the change does not get it, and neither does your very first device. You see a removed code on every device you use. One answer counts for all your devices when it comes from a confirmed one. Your first device is confirmed, and so is each new one after **That was me** on a confirmed device. A device that is not confirmed answers for itself only, and your others still ask, so that somebody who got in cannot answer for you. When no confirmed device signed in during the last 30 days, any device answers for all.
 
 To know a device again, Hatchdoor gives each browser a second cookie at its first sign-in. That cookie signs nobody in, no script can read it, and it stays for 400 days, also after signing out. A browser that clears its cookies counts as a new device.
 
 ### What is on disk
 
-The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from. An invite link leaves a fingerprint in `people.json` too, so nobody can read a working link back from the disk.
+The state folder holds no password and no sign-in that anyone could use. `people.json` keeps a fingerprint of each password, made with Argon2id: a check can tell whether a password matches, and nothing can turn the fingerprint back into the password. `sign-ins.json` keeps a fingerprint of each cookie's code, with the address and the browser it was made from. An invite link and a reset link leave a fingerprint in `people.json` too, and one the command on the server printed leaves it in `reset-links.json`, so nobody can read a working link back from the disk.
 
 Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
@@ -85,6 +93,8 @@ If one of those files is damaged or missing, Hatchdoor lets nobody in and says s
 - somebody changes their password;
 - an admin adds a person, makes a new invite link, renames or removes someone, or decides who is an admin, with the name that person had then;
 - somebody joins with an invite link;
+- an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
+- somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
 
 **Sign out** on the device you are using is not in it. Hatchdoor only ever adds to it, and writes each entry to its log as well. Wrong guesses are not in it.

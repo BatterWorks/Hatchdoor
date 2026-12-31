@@ -98,7 +98,8 @@ that production inventory are still checked for stale paths and duplicates.
   binaries.
 - `main.rs` selects serve, model-prefetch, model-fetch, setup-link
   (`--setup-link`, printed by `server::fresh_setup_link`: the link alone on
-  standard output, everything else on standard error) and
+  standard output, everything else on standard error), reset-link
+  (`--reset-link <sign-in name>`, printed the same way by `server::reset_link`) and
   container-healthcheck modes. Model-fetch (`--fetch-model <gemma|nomic>
   <models dir>`, `model_setup::run_fetch_child`) is the child process model
   setup starts and watches; it is never started by hand.
@@ -1408,7 +1409,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), access to Vaults (#1039), agent keys (#1042).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039), agent keys (#1042).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1422,13 +1423,16 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/device.rs`
 - `src/people/files.rs`
 - `src/people/fingerprint.rs`
+- `src/people/getting_back_in.rs`
 - `src/people/invite.rs`
 - `src/people/managing.rs`
+- `src/people/one_time_link.rs`
 - `src/people/own_page.rs`
 - `src/people/password_rules.rs`
 - `src/people/setup_link.rs`
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
+- `src/people/tests/getting_back_in.rs`
 - `src/people/tests/managing.rs`
 - `src/people/tests/own_page.rs`
 
@@ -1438,14 +1442,16 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 `offer_authenticator`, `replace_authenticator`,
 `end_sign_in`, `end_other_sign_ins`, `settle_notices`, for the people of the
 instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
-`remove_person`, and for an invite link `check_invite` and `join`), `OwnPage`,
-`PeopleList`, `Added`, `InviteLink`, `Invited`, `Joining`,
+`remove_person`, `make_reset_link`, `cancel_reset_link`, `remove_authenticator`,
+for an invite link `check_invite` and `join`, and for a reset link `check_reset`,
+`prove_for_reset` and `finish_reset`), `OwnPage`,
+`PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
 `NewPassword`, `Standing`, `Actor` and `PersonRef`, `Caller`, `NewSignIn`,
-`Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` for the command on
-the server. On disk, in the state folder: `people.json` and `sign-ins.json`
+`Credentials`, `NewAuthenticator`, `Key`, `WrongCode`, `Refused`, `LONGEST_SIGN_IN`, and `print_fresh_setup_link` and `print_reset_link` for the
+commands on the server. On disk, in the state folder: `people.json` and `sign-ins.json`
 (versioned, replaced whole in one step), `activity.jsonl` (one JSON object per
-line, only ever added to), `setup-link.txt` and `setup-link-fresh.txt`, all mode
-0600, and the `people` section of `instance.json`, which says the people files
+line, only ever added to), `reset-links.json` (written by the command alone),
+`setup-link.txt` and `setup-link-fresh.txt`, all mode 0600, and the `people` section of `instance.json`, which says the people files
 were written once.
 
 `actor` is the one place that turns a presented credential into an `Actor`,
@@ -1504,6 +1510,25 @@ fingerprint, for 7 days. A person has not joined for as long as the record has
 one (`Person::has_joined`), and `join` takes it away in the step that saves the
 way in. `check_invite` changes nothing. Every dead link gets `Refused::DeadInvite`.
 
+Getting back in (#1038, `getting_back_in.rs`) is for somebody else only:
+`require_admin_over` refuses an admin who picks themselves. An admin's reset link
+is on the person's record like an invite, for 24 hours; the command's is in
+`reset-links.json`, which the server reads and never writes, and
+`Person::spent_server_link` remembers that one of those was used, replaced or
+cancelled. `Person::live_reset` is the one place that says which link counts, and
+every other gets `Refused::DeadReset`. `prove_for_reset` takes the code of the
+person's app and gives a proof for 15 minutes, a fingerprint on the link, and
+`finish_reset` refuses a password without it (`Refused::PhoneProofNeeded`). A link
+from the command, and one for a person without an app, has them add an app in place of the proof.
+`Person::use_authenticator` is the one way to set or remove an app, because it
+also ends such a proof. Using a link ends every sign-in of that person in the
+step that saves the password. `one_time_link.rs` holds what an invite and a reset
+link share. A notice says which admin was behind it (`by`), and an entry in the
+activity record can name the server in place of a person (`EntryActor`).
+
+`save_change` writes the two people files in the order a crash between them
+leaves harmless: sign-ins that end first, the people next, new sign-ins last.
+
 A setup link works once and for 24 hours, and only while nobody is on file. The
 server writes `setup-link.txt` and the command `setup-link-fresh.txt`, so the
 two programs never write one file; the command's link is the one that counts for
@@ -1511,7 +1536,7 @@ as long as it works. A sign-in ends 30 days after it was made, and after a day
 without use when the person did not ask to stay signed in. Its last use is
 saved at most every ten minutes.
 
-**Consumers:** runtime composition (`AppState::people`, `--setup-link`), Web
+**Consumers:** runtime composition (`AppState::people`, `--setup-link`, `--reset-link`), Web
 authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs` and
 `src/handlers/people_page.rs`.
 
@@ -1530,7 +1555,9 @@ password and a removed person get one answer after the same work. Damaged or
 missing people files are never overwritten and let nobody in: files gone after
 they were first written are damage, not a fresh install. Wrong guesses are not
 in the activity record. A demo reads and writes none of these files. The module
-answers from memory; the server is the only writer of the people files.
+answers from memory, but for the command's reset links, which it reads from disk
+off the async threads before it holds any lock, or in the queue of changes;
+the server is the only writer of the people files.
 The module takes its own slow work off the async threads (ADR-19): a password
 check, four at a time whether or not its caller still waits, and every write.
 No request waits for a write: changes queue behind a lock of their own, and the
@@ -1543,7 +1570,8 @@ sign-out ends the sign-in also when the disk refuses the change.
 `scripts/dev-person.mjs`, which copies the file names, the names of both cookies, the `people` section, how a code is
 worked out and the refusals `authenticator_setup_needed` and
 `wrong_authenticator_code`. The manual reads the layout of `people.json` too:
-its troubleshooting page finds a key there by the field name `key`.
+its page on getting back in finds the names there by the field `sign_in_name`.
+`scripts/smoke-install.sh` runs both commands in the image.
 
 **Validation:** `cargo test people`, router tests, `node --test
 scripts/dev-person.test.mjs`.
@@ -4320,10 +4348,11 @@ refusals of the same shape and the codes `proof_needed`, `wrong_proof`,
 `wrong_current_password`, `sign_in_not_found` and `sign_in_ended`
 beside those above. `people_page.rs` (#1037) serves `/api/v1/people` and the
 changes under it behind `require_sign_in`, and the open routes `POST
-/api/v1/invite/check` and `POST /api/v1/invite`, with the codes `not_an_admin`,
-`last_admin`, `person_not_found`, `not_joined`, `already_joined`,
-`sign_in_name_taken`, `sign_in_name_used`, `sign_in_name_changed` and
-`invite_link_dead`. The HTTP API
+/api/v1/invite/check` and `POST /api/v1/invite`, and `POST /api/v1/reset/check`,
+`/api/v1/reset/prove` and `/api/v1/reset` (#1038), with the codes `not_an_admin`,
+`not_yourself`, `last_admin`, `person_not_found`, `not_joined`, `already_joined`,
+`sign_in_name_taken`, `sign_in_name_used`, `sign_in_name_changed`,
+`invite_link_dead`, `reset_link_dead` and `reset_proof_needed`. The HTTP API
 reference in the manual lists every route. `server.rs` leaves all three out in demo mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
@@ -5687,6 +5716,8 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/SignInPage.tsx`
 - `frontend/src/features/signing-in/SetupPage.tsx`
 - `frontend/src/features/signing-in/InvitePage.tsx`
+- `frontend/src/features/signing-in/ResetPage.tsx`
+- `frontend/src/features/signing-in/SentLink.tsx`
 - `frontend/src/features/signing-in/FirstWayIn.tsx`
 - `frontend/src/features/signing-in/useFirstWayIn.ts`
 - `frontend/src/features/signing-in/YourSignIn.tsx`
@@ -5709,14 +5740,15 @@ not verify Rust-to-TypeScript wire compatibility.
 (the sign-in page, "This Hatchdoor isn't set up yet" or "Nobody can sign in
 right now", as `GET /api/v1/session` answers); `SetupRoute`, the page `/setup`
 that a setup link opens; `InviteRoute`, the page `/invite` that an invite link
-opens (#1037), which asks first when somebody else is signed in; `YourSignIn`, the "Your sign-in" page in Settings, whose
+opens (#1037), and `ResetRoute`, the page `/reset` that a reset link opens (#1038),
+which both ask first when somebody else is signed in (`SentLink`); `YourSignIn`, the "Your sign-in" page in Settings, whose
 parts are at `?page=you&open=<part>`; `SinceLastVisit`, the dialog at the next
 visit, which shows What's new, its child, only once there is nothing to ask.
 `ownPage.ts` is the one client of `/api/v1/me` and holds the one copy both of
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
 the proof, for every later change that needs one. `useFirstWayIn` with
-`FirstWayIn` is the choice of a password and an authenticator app, for the setup
-and for an invite. For `features/people/`: `ProvedDialog`, `ErrorLine`, `ListOf`,
+`FirstWayIn` is the choice of a password and an authenticator app, for the setup,
+an invite and a reset link. For `features/people/`: `ProvedDialog`, `ErrorLine`, `ListOf`,
 `useStillHere`, `useOwnPage`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
 `NOT_REACHED`. `signInApi.ts` is the one client of the sign-in routes and owns
 their wire types, and keeps the last sign-in name in local storage
@@ -5727,7 +5759,7 @@ one person from the moment the page knows whom until it loads again, and
 this tab or another (#1062). `AddAuthenticator` is the one
 drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
-**Consumers:** `App.tsx` (`SignedOutPage`, `SetupRoute`, `InviteRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
+**Consumers:** `App.tsx` (`SignedOutPage`, `SetupRoute`, `InviteRoute`, `ResetRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
 `readSession`),
 `features/settings/SettingsPage.tsx` (`YourSignIn`), `features/people/`, and for `lib/appPerson.ts`
 `App.tsx`, `lib/writeDrafts.ts`, `api/api.ts` and `NotePage.tsx`.
@@ -5738,7 +5770,7 @@ drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 reader's links, and Settings' `SettingsModal`, `SettingsPart`, `KeptNotice`, `OpenLine`, `SettingsLine`, `formatWhen`
 and form classes.
 
-**Invariants:** the code of a setup or invite link stays behind the `#` of the
+**Invariants:** the code of a setup, invite or reset link stays behind the `#` of the
 address, travels in a request's body, and leaves the address bar once the person
 is in. A
 password is held in the form's own state and nowhere else. The screens follow
@@ -5770,8 +5802,8 @@ page load names somebody else than the browser remembers (#1062).
 
 ### People and groups
 
-**Status:** Added by #1037. Reset links (#1038), Vaults and groups (#1039, #1040)
-extend it.
+**Status:** Added by #1037. #1038 added reset links and removing a code. Vaults and
+groups (#1039, #1040) extend it.
 
 **Kind:** product capability/adapter.
 
@@ -5783,7 +5815,7 @@ extend it.
 - `frontend/src/features/people/PeopleAndGroups.tsx`
 - `frontend/src/features/people/PersonPage.tsx`
 - `frontend/src/features/people/NameDialog.tsx`
-- `frontend/src/features/people/InviteLinkDialog.tsx`
+- `frontend/src/features/people/OneTimeLinkDialog.tsx`
 - `frontend/src/features/people/people.css`
 
 **Public contract:** `PeopleAndGroups`, the page `?page=people` in Settings, with a
@@ -5797,7 +5829,7 @@ holds the one copy of the list, read again after every change.
 `SettingsModal`, `SettingsPart`, `KeptNotice`, `SettingsLine` and form classes, and
 Signing in's proof, own page and request helpers.
 
-**Invariants:** an invite link is held in the page's state until its dialog is
+**Invariants:** an invite or reset link is held in the page's state until its dialog is
 closed, and nowhere else. The buttons only follow the role the list gives; the
 server decides. The screens follow sections 32 and 39 to 41 of the design system.
 
@@ -7998,7 +8030,7 @@ packet scope:
   `.dev/state`, keeps the password, the key of its authenticator app
   and its last sign-in in `.dev/test-person.json` (mode 0600), works out the
   codes itself (#1035), and takes everybody off again for `just dev-people-reset`. It copies the sign-in
-  routes, the cookie's name, and the people and setup-link file names of
+  routes, the cookie's name, and the people, setup-link and reset-link file names of
   `src/people/`. `scripts/dev-browser-sign-in.mjs`, started by `just
   dev-browser-sign-in`, answers the dev frontend's own pages with that person's
   cookie, on a port of its own. `scripts/proto-new.mjs` and
@@ -8071,7 +8103,8 @@ packet scope:
   follows the README Quick Start there. It copies the deploy guide's API calls (`/api/model/decline-gemma`,
   `/api/settings`, `/api/v1/vaults`, `/ready`, `/api/startup-status`, MCP
   `list_vaults` and `search_notes`) and finishes the setup with the
-  link in `data/state/setup-link.txt` and the one `hatchdoor --setup-link` prints.
+  link in `data/state/setup-link.txt` and the one `hatchdoor --setup-link` prints,
+  then gets the same person back in with the one `hatchdoor --reset-link` prints.
   The docs-freshness table pairs it
   with the README and both install guides. The release checklist
   (`CHECKLIST_ITEMS` in `scripts/release-common.mjs`) asks for a pass. It has

@@ -4,13 +4,13 @@ import { isWholeCode, NOT_A_CODE } from "./digits";
 import { missingChars, tooShort } from "./passwordRules";
 import type { Credentials, NewAuthenticator, SignInAnswer } from "./signInApi";
 
-/** What someone who joins has chosen so far. The digits and the key come once
+/** What someone who comes in has chosen so far. The digits and the key come once
  * the server has asked for them. */
 export type Chosen = Omit<Credentials, "name">;
 
 /** How someone who comes in by a one-time link chooses their password and adds
- * their authenticator app, for the setup and for an invite. `FirstWayIn` draws
- * it. */
+ * their authenticator app, for the setup, an invite and a reset link.
+ * `FirstWayIn` draws it. */
 export type JoiningSteps = {
   step: "password" | "phone";
   password: string;
@@ -28,11 +28,14 @@ export type JoiningSteps = {
   takeDigits: (event: FormEvent) => void;
   /** To an empty slate, but for the password. */
   backToPassword: () => void;
+  /** Where to go once the server calls the link dead. */
+  onLinkDied: () => void;
 };
 
 export function useFirstWayIn({
   finish,
   deadLinkCode,
+  endsWithPassword = false,
   onSignedIn,
   onDeadLink,
   onNameRefused,
@@ -40,6 +43,8 @@ export function useFirstWayIn({
   finish: (chosen: Chosen) => Promise<SignInAnswer>;
   /** What the server calls a link that stopped working. */
   deadLinkCode: string;
+  /** Whether the password alone can finish it, with no digits after it. */
+  endsWithPassword?: boolean;
   onSignedIn: () => void;
   onDeadLink: () => void;
   /** Where the page asked for a sign-in name too. */
@@ -65,6 +70,10 @@ export function useFirstWayIn({
     setDigits("");
   };
 
+  // After a lost answer the app knows better what comes next: the sign-in
+  // page, once there is somebody to sign in as.
+  const onLinkDied = () => (unanswered.current ? onSignedIn : onDeadLink)();
+
   /** Ask the server, with the digits once there are any. */
   const send = async (typed?: { digits: string; key: string }) => {
     setError(null);
@@ -75,7 +84,7 @@ export function useFirstWayIn({
       return;
     }
     setBusy(false);
-    if (refused.code === null && typed) {
+    if (refused.code === null && (typed || endsWithPassword)) {
       unanswered.current = true;
     }
     if (refused.code === "authenticator_setup_needed") {
@@ -88,9 +97,7 @@ export function useFirstWayIn({
       );
       goTo("phone");
     } else if (refused.code === deadLinkCode) {
-      // After a lost answer the app knows better what comes next: the sign-in
-      // page, once there is somebody to sign in as.
-      (unanswered.current ? onSignedIn : onDeadLink)();
+      onLinkDied();
     } else if (refused.field === "sign_in_name" && onNameRefused) {
       goTo("password");
       onNameRefused(refused.message);
@@ -144,5 +151,6 @@ export function useFirstWayIn({
       void send({ digits, key: authenticator.key });
     },
     backToPassword: () => goTo("password"),
+    onLinkDied,
   };
 }

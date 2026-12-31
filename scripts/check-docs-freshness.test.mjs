@@ -561,16 +561,20 @@ test("a change to people and access names the security model", async () => {
   assert.match(result.stderr, /The security model\.md/);
 });
 
-test("a change to managing people names its guide", async () => {
+test("a change to managing people names its guides", async () => {
   const guide =
     "docs/user-vault/02 Guides/How to add people and choose admins.md";
+  const wayBack =
+    "docs/user-vault/02 Guides/How to get back in when you are locked out.md";
   for (const file of [
+    "src/people/getting_back_in.rs",
     "src/people/managing.rs",
     "frontend/src/features/people/PersonPage.tsx",
   ]) {
     const root = await fixture();
     git(root, ["switch", "--quiet", "development"]);
     await write(root, guide);
+    await write(root, wayBack);
     await commit(root, "guide");
     git(root, ["switch", "--quiet", "-c", "people"]);
     await write(root, file, "// a new action\n");
@@ -579,6 +583,7 @@ test("a change to managing people names its guide", async () => {
     const result = run(root);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /How to add people and choose admins\.md/);
+    assert.match(result.stderr, /How to get back in when you are locked out\.md/);
   }
 });
 

@@ -154,6 +154,13 @@ function screenIs(width: number) {
 const LOTTE = { id: "id-lotte", sign_in_name: "lotte", admin: true };
 const SIGNED_IN: Answer = () => json({ state: "signed_in", person: LOTTE });
 
+/** Somebody else than whom a link is for. */
+const NORA_SIGNED_IN: Answer = () =>
+  json({
+    state: "signed_in",
+    person: { id: "id-nora", sign_in_name: "nora", admin: true },
+  });
+
 const MODEL_BUTTON = { name: "Accept terms and set up Gemma" };
 
 function openApp() {
@@ -736,10 +743,6 @@ describe("signing in (#1034)", () => {
   });
 
   it("opens the manual above the page, signed out (#417)", async () => {
-    const scrolled: string[] = [];
-    Element.prototype.scrollIntoView = function (this: Element) {
-      scrolled.push(this.id);
-    };
     const { fetchMock } = serve({ "GET /api/v1/session": SIGNED_OUT });
     await openRefused();
     await screen.findByLabelText("Sign-in name");
@@ -749,10 +752,11 @@ describe("signing in (#1034)", () => {
 
     const help = screen.getByRole("complementary", { name: "Help" });
     expect(help).toHaveClass("is-above-dialogs");
-    const heading = await within(help).findByRole("heading", {
-      name: "You cannot sign in",
-    });
-    await waitFor(() => expect(scrolled).toContain(heading.id));
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+        "/docs/guides/how-to-get-back-in-when-you-are-locked-out.md",
+      ),
+    );
 
     press("Close this");
     expect(
@@ -1099,7 +1103,7 @@ describe("an invite link (#1037)", () => {
     expect(
       await screen.findByText(/Could not reach the Hatchdoor server/),
     ).toBeVisible();
-    session = SIGNED_IN;
+    session = NORA_SIGNED_IN;
     press("Try again");
     expect(
       await screen.findByRole("heading", { name: "This invite is for lotte" }),
@@ -1109,11 +1113,7 @@ describe("an invite link (#1037)", () => {
   it("signs somebody else out only when they say so, and then loads again", async () => {
     window.localStorage.setItem(SIGNED_IN_ID_KEY, "id-nora");
     resetAppPerson();
-    let session: Answer = () =>
-      json({
-        state: "signed_in",
-        person: { id: "id-nora", sign_in_name: "nora", admin: true },
-      });
+    let session = NORA_SIGNED_IN;
     const { sent } = serve({
       "POST /api/v1/invite/check": LIVE,
       "GET /api/v1/session": () => session(),
@@ -1146,7 +1146,7 @@ describe("an invite link (#1037)", () => {
   it("lets somebody else go back to their notes, still signed in", async () => {
     const { sent } = serve({
       "POST /api/v1/invite/check": LIVE,
-      "GET /api/v1/session": SIGNED_IN,
+      "GET /api/v1/session": NORA_SIGNED_IN,
     });
     openInvite();
     fireEvent.click(
@@ -1179,4 +1179,240 @@ describe("an invite link (#1037)", () => {
     press("Go to sign-in");
     expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
   });
+});
+
+describe("a reset link (#1038)", () => {
+  const about = (authenticator_code_needed: boolean): Answer => {
+    return () => json({ sign_in_name: "lotte", authenticator_code_needed });
+  };
+  const DEAD: Answer = () =>
+    json({ code: "reset_link_dead", error: "This link is dead." }, 410);
+  const PROVED: Answer = () => json({ proof: "the-proof" });
+  const PROOF_NEEDED: Answer = () =>
+    json({ code: "reset_proof_needed", error: "Prove it first." }, 403);
+  const openReset = (code?: string) => openLink("/reset", code);
+  const TITLE = { name: "Get back in, lotte" };
+  const PASSWORD = "three brown foxes";
+
+  it("asks for the code from the phone, then a new password, and opens the app", async () => {
+    const { sent } = serve({
+      "POST /api/v1/reset/check": about(true),
+      // Their own sign-in here is nobody else's.
+      "GET /api/v1/session": SIGNED_IN,
+      "POST /api/v1/reset/prove": inTurn(WRONG_CODE, PROVED),
+      "POST /api/v1/reset": SIGNED_IN,
+    });
+    openReset();
+    expect(await screen.findByRole("heading", TITLE)).toBeVisible();
+    expect(screen.getByText("Step 1 of 2")).toBeVisible();
+    expect(screen.queryByLabelText("New password")).toBeNull();
+    type("Six digits", "12345");
+    press("Next");
+    expect(sent).toHaveLength(1);
+    // The sixth one sends it.
+    type("Six digits", "123456");
+    expect(await screen.findByText(/That code isn't right/)).toBeVisible();
+    expect(screen.getByLabelText("Six digits")).toHaveValue("");
+    type("Six digits", "654321");
+
+    expect(await screen.findByText("Step 2 of 2")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByText("Your other devices get signed out."),
+    ).toBeVisible();
+    type("New password", PASSWORD);
+    fireEvent.click(screen.getByRole("checkbox"));
+    press("Save and sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(screen.getByTestId("address")).toHaveTextContent(/^\/$/);
+    expect(sent.map(({ to, body }) => [to, body])).toEqual([
+      ["POST /api/v1/reset/check", { code: "the-code" }],
+      [
+        "POST /api/v1/reset/prove",
+        { code: "the-code", authenticator_code: "123456" },
+      ],
+      [
+        "POST /api/v1/reset/prove",
+        { code: "the-code", authenticator_code: "654321" },
+      ],
+      [
+        "POST /api/v1/reset",
+        {
+          code: "the-code",
+          proof: "the-proof",
+          sign_in_name: "lotte",
+          password: PASSWORD,
+          keep_signed_in: true,
+        },
+      ],
+    ]);
+  });
+
+  it("asks for the code again once it no longer counts, and keeps the password", async () => {
+    serve({
+      "POST /api/v1/reset/check": about(true),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/reset/prove": PROVED,
+      "POST /api/v1/reset": inTurn(PROOF_NEEDED, SIGNED_IN),
+    });
+    openReset();
+    await screen.findByRole("heading", TITLE);
+    type("Six digits", "123456");
+    await screen.findByText("Step 2 of 2");
+    type("New password", PASSWORD);
+    press("Save and sign in");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Your code no longer counts. Type the one your phone shows now.",
+    );
+    type("Six digits", "123456");
+    await screen.findByText("Step 2 of 2");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("New password")).toHaveValue(PASSWORD);
+    press("Save and sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+  });
+
+  it("has someone without a code add their phone after the password", async () => {
+    const { sent } = serve({
+      "POST /api/v1/reset/check": about(false),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/reset": inTurn(PHONE_NEEDED, SIGNED_IN),
+    });
+    openReset();
+    expect(await screen.findByRole("heading", TITLE)).toBeVisible();
+    expect(
+      screen.getByText(/choose a new password and add your phone again/),
+    ).toBeVisible();
+    type("New password", PASSWORD);
+    press("Next");
+    expect(
+      await screen.findByRole("heading", {
+        name: "Add a code from your phone",
+      }),
+    ).toBeVisible();
+    type("Six digits", "123456");
+    press("Save and sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(sent.at(-1)?.body).toMatchObject({
+      authenticator_key: KEY,
+      authenticator_code: "123456",
+    });
+  });
+
+  it("asks for the code of a phone they added meanwhile", async () => {
+    serve({
+      "POST /api/v1/reset/check": inTurn(about(false), about(true)),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/reset": PROOF_NEEDED,
+    });
+    openReset();
+    await screen.findByRole("heading", TITLE);
+    type("New password", PASSWORD);
+    press("Next");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You added a phone since you opened this link. Type the code it shows now.",
+    );
+    expect(screen.getByLabelText("Six digits")).toBeVisible();
+  });
+
+  it("goes on under a new name for someone who is signed in here", async () => {
+    const renamed: Answer = () =>
+      json({ sign_in_name: "charlotte", authenticator_code_needed: true });
+    serve({
+      "POST /api/v1/reset/check": inTurn(about(true), renamed),
+      "GET /api/v1/session": SIGNED_IN,
+      "POST /api/v1/reset/prove": PROVED,
+      "POST /api/v1/reset": () =>
+        json(
+          { code: "sign_in_name_changed", error: "You are charlotte now." },
+          409,
+        ),
+    });
+    openReset();
+    await screen.findByRole("heading", TITLE);
+    type("Six digits", "123456");
+    await screen.findByText("Step 2 of 2");
+    type("New password", PASSWORD);
+    press("Save and sign in");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "You are charlotte now.",
+    );
+    expect(screen.getByLabelText("New password")).toHaveValue(PASSWORD);
+  });
+
+  it("opens the app when the reset went through but its answer was lost", async () => {
+    serve({
+      "POST /api/v1/reset/check": about(true),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/reset/prove": inTurn(PROVED, DEAD),
+      "POST /api/v1/reset": () => new Response("", { status: 502 }),
+    });
+    openReset();
+    await screen.findByRole("heading", TITLE);
+    type("Six digits", "123456");
+    await screen.findByText("Step 2 of 2");
+    type("New password", PASSWORD);
+    press("Save and sign in");
+    await screen.findByRole("alert");
+    press("Back");
+    type("Six digits", "654321");
+    // The app starts, and asks for a sign-in when it has none.
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    expect(screen.queryByText(/no longer works/)).toBeNull();
+  });
+
+  it("starts at the password when an admin removes the code meanwhile", async () => {
+    serve({
+      "POST /api/v1/reset/check": inTurn(about(true), about(false)),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/reset/prove": PHONE_NEEDED,
+    });
+    openReset();
+    await screen.findByRole("heading", TITLE);
+    type("Six digits", "123456");
+    expect(await screen.findByLabelText("New password")).toBeVisible();
+  });
+
+  it("asks who is there when somebody else is signed in", async () => {
+    serve({
+      "POST /api/v1/reset/check": about(true),
+      "GET /api/v1/session": NORA_SIGNED_IN,
+    });
+    openReset();
+    expect(
+      await screen.findByRole("heading", {
+        name: "This reset link is for lotte",
+      }),
+    ).toBeVisible();
+  });
+
+  it.each(["when it is opened", "at the code", "at the password"])(
+    "says a link no longer works %s",
+    async (when) => {
+      serve({
+        "POST /api/v1/reset/check":
+          when === "when it is opened" ? DEAD : about(true),
+        "GET /api/v1/session": SIGNED_OUT,
+        "POST /api/v1/reset/prove": when === "at the code" ? DEAD : PROVED,
+        "POST /api/v1/reset": DEAD,
+      });
+      openReset();
+      if (when !== "when it is opened") {
+        await screen.findByRole("heading", TITLE);
+        type("Six digits", "123456");
+      }
+      if (when === "at the password") {
+        await screen.findByText("Step 2 of 2");
+        type("New password", PASSWORD);
+        press("Save and sign in");
+      }
+      expect(
+        await screen.findByRole("heading", {
+          name: "This reset link no longer works",
+        }),
+      ).toBeVisible();
+      press("Go to sign-in");
+      expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    },
+  );
 });

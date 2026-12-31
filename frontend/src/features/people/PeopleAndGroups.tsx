@@ -3,14 +3,14 @@ import { useSearchParams } from "react-router-dom";
 
 import { KeptNotice, SettingsLine, SettingsPart } from "../settings";
 import { say, useOwnPage, useStillHere } from "../signing-in";
-import { InviteLinkDialog } from "./InviteLinkDialog";
 import { NameDialog } from "./NameDialog";
+import { OneTimeLinkDialog } from "./OneTimeLinkDialog";
 import {
   addPerson,
   loadPeople,
   usePeople,
-  type InviteLink,
   type ListedPerson,
+  type OneTimeLink,
 } from "./people";
 import { PersonPage } from "./PersonPage";
 import { timeLeft, waysIn } from "./words";
@@ -23,7 +23,7 @@ export function PeopleAndGroups() {
   const { said } = useOwnPage();
   const [searchParams, setSearchParams] = useSearchParams();
   const [isAdding, setIsAdding] = useState(false);
-  const [link, setLink] = useState<InviteLink | null>(null);
+  const [link, setLink] = useState<OneTimeLink | null>(null);
   const stillHere = useStillHere();
   const opened = searchParams.get("person");
   // What the last change did stays until it is closed or the reader goes on.
@@ -68,7 +68,7 @@ export function PeopleAndGroups() {
           people={people}
           notice={notice}
           onBack={() => goTo(null)}
-          onInvited={setLink}
+          onLink={setLink}
         />
       ) : (
         <SettingsPart
@@ -133,7 +133,7 @@ export function PeopleAndGroups() {
         </NameDialog>
       ) : null}
       {link ? (
-        <InviteLinkDialog link={link} onClose={() => setLink(null)} />
+        <OneTimeLinkDialog link={link} onClose={() => setLink(null)} />
       ) : null}
     </>
   );
@@ -147,7 +147,7 @@ function PersonLine({
   /** To their page, for an admin. */
   onOpen?: () => void;
 }) {
-  const { sign_in_name: name, invite } = person;
+  const { sign_in_name: name, invite, reset_link: reset } = person;
   const shown = person.you ? `${name} (you)` : name;
   return (
     <SettingsLine
@@ -161,7 +161,9 @@ function PersonLine({
         )
       }
       control={
-        person.admin ? (
+        reset ? (
+          <span className="settings-tag">reset link waiting</span>
+        ) : person.admin ? (
           <span className="settings-tag">admin</span>
         ) : invite?.ran_out ? (
           <span className="vault-slot-condition vault-tier-warn">ran out</span>
@@ -175,6 +177,9 @@ function PersonLine({
         : invite
           ? `Has not used the invite link yet. It runs out in ${timeLeft(invite.ends_at)}`
           : waysIn(person)}
+      {reset
+        ? ` · A reset link is waiting. It runs out in ${timeLeft(reset.ends_at)}`
+        : null}
     </SettingsLine>
   );
 }

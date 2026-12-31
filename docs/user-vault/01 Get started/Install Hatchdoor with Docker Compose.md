@@ -105,7 +105,7 @@ Open it in your browser. If you open Hatchdoor at another address, such as `http
 **Finish setup** signs you in, and the link stops working. From then on every browser asks for that sign-in name and password, and then for the six digits your app shows at that moment. Tick **Keep me signed in on this device** to stay signed in for 30 days. Without it you sign in again after closing the browser, or after a day without using Hatchdoor.
 
 > [!warning]
-> Keep the password somewhere safe, such as a password manager, and turn on your authenticator app's own backup if it has one. Hatchdoor cannot show you either of them again, and this version cannot reset a forgotten password or a lost phone. See [[How to troubleshoot common problems#You cannot sign in]].
+> Keep the password somewhere safe, such as a password manager, and turn on your authenticator app's own backup if it has one. Hatchdoor cannot show you either of them again. If you do lose one, [[How to get back in when you are locked out]] says how to choose a new one.
 
 This password is for your browser. It is not the password you will give an agent later; that one is made separately in Settings.
 

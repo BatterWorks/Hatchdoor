@@ -10,7 +10,6 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
-use super::invite::InviteLink;
 use super::*;
 
 /// The people of an instance, in the order they were added.
@@ -29,6 +28,9 @@ pub struct ListedPerson {
     /// The link they have not joined with yet. `None` for everyone who did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invite: Option<ListedInvite>,
+    /// The unused reset link they have, for admins only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_link: Option<ListedReset>,
     /// For admins only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signs_in_with: Option<Vec<&'static str>>,
@@ -44,12 +46,20 @@ pub struct ListedInvite {
 pub struct Added {
     pub id: String,
     pub sign_in_name: String,
-    pub invite: InviteLink,
+    pub invite: OneTimeLink,
 }
 
 impl PeopleAccess {
     /// Who is on this instance, as whoever `actor` is may see it.
-    pub fn list(&self, actor: &Actor) -> Result<PeopleList, Refused> {
+    pub async fn list(&self, actor: &Actor) -> Result<PeopleList, Refused> {
+        let actor = actor.clone();
+        self.off_the_async_threads(move |people| people.listed_for(&actor))
+            .await?
+    }
+
+    fn listed_for(&self, actor: &Actor) -> Result<PeopleList, Refused> {
+        // Before anything is held: this one reads a file.
+        let reset_link_of = self.unused_reset_links();
         let now = self.inner.clock.now();
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
@@ -63,6 +73,7 @@ impl PeopleAccess {
                 ends_at: invite.ends_at.clone(),
                 ran_out: !invite.is_live(now),
             }),
+            reset_link: reader.admin.then(|| reset_link_of(person)).flatten(),
             signs_in_with: reader.admin.then(|| person.signs_in_with()),
         };
         Ok(PeopleList {
@@ -111,7 +122,7 @@ impl PeopleAccess {
         actor: &Actor,
         id: String,
         caller: Caller,
-    ) -> Result<InviteLink, Refused> {
+    ) -> Result<OneTimeLink, Refused> {
         self.as_admin(actor, &caller, move |records, act| {
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
             if person.has_joined() {
@@ -219,7 +230,8 @@ impl PeopleAccess {
             if person.has_joined() {
                 person.removed_at = Some(written_time(act.now));
                 person.ways_in.clear();
-                person.authenticator = None;
+                person.reset_link = None;
+                person.use_authenticator(None);
                 person.devices.clear();
                 person.notices.clear();
             } else {
@@ -239,14 +251,14 @@ impl PeopleAccess {
 
     /// Before anything is asked of someone who may not make the change at
     /// all. The change itself asks again.
-    fn require_admin(&self, actor: &Actor) -> Result<(), Refused> {
+    pub(super) fn require_admin(&self, actor: &Actor) -> Result<(), Refused> {
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         records.admin_behind(actor, self.inner.clock.now())
     }
 
     /// Make `change` as an admin, off the async threads.
-    async fn as_admin<T: Send + 'static>(
+    pub(super) async fn as_admin<T: Send + 'static>(
         &self,
         actor: &Actor,
         caller: &Caller,
@@ -274,18 +286,31 @@ impl PeopleAccess {
 }
 
 /// Who makes a change, from where and when.
-struct Act<'a> {
-    actor: &'a Actor,
-    from: &'a CameFrom,
-    now: SystemTime,
+pub(super) struct Act<'a> {
+    pub(super) actor: &'a Actor,
+    pub(super) from: &'a CameFrom,
+    pub(super) now: SystemTime,
 }
 
 impl Act<'_> {
     /// The entry for doing `action` to `person`, by the name they have now.
-    fn entry(&self, action: Action, person: &Person) -> Entry {
+    pub(super) fn entry(&self, action: Action, person: &Person) -> Entry {
         Entry {
             person: Some((&person_ref(person)).into()),
-            ..entry(action, self.actor, self.from, self.now)
+            ..self.own_entry(action)
+        }
+    }
+
+    /// The entry for something they did to themselves.
+    pub(super) fn own_entry(&self, action: Action) -> Entry {
+        entry(action, self.actor, self.from, self.now)
+    }
+
+    /// That entry for a sign-in with nothing else to tell.
+    pub(super) fn only(&self, action: Action) -> Along {
+        Along {
+            entries: vec![self.own_entry(action)],
+            news: Vec::new(),
         }
     }
 }

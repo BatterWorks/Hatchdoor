@@ -9,7 +9,8 @@ Find what you are seeing in the list below and jump to its section. Each section
 - Hatchdoor stops right after starting, or the container keeps restarting: [[#Hatchdoor won't start]]
 - The browser says "Vaults Unavailable": [[#The workspace says "Vaults Unavailable"]]
 - The browser says "This Hatchdoor isn't set up yet", or your setup link no longer works: [[#This Hatchdoor isn't set up yet]]
-- The browser asks for a sign-in name and a password, and yours don't work or you forgot them: [[#You cannot sign in]]
+- The browser asks for a sign-in name and a password, and yours don't work: [[#You cannot sign in]]
+- You forgot your password or lost the phone with your codes: [[How to get back in when you are locked out]]
 - The browser says "Nobody can sign in right now": [[#Nobody can sign in right now]]
 - The browser says "Sign-in may be required": [[#Sign-in may be required]]
 - Your agent cannot connect, or gets "not found", "unauthorized" or "forbidden": [[#An agent can't connect over MCP]]
@@ -60,6 +61,10 @@ If you did set Hatchdoor up and it now says it isn't, it is not looking at the s
 
 An invite link works once, for 7 days, and only the newest one works. If you already chose your password with it, open Hatchdoor at its normal address and sign in. Otherwise ask the admin who sent it for a new one. [[How to add people and choose admins#"This invite no longer works"|Admins make one]] on your page in **Settings** → **People and groups**.
 
+## "This reset link no longer works"
+
+A reset link works once, for 24 hours, and only the newest one works. Ask for a new one, or see [[How to get back in when you are locked out]].
+
 ## You cannot sign in
 
 **"That sign-in name and password don't go together."** One of the two is wrong, and Hatchdoor does not say which, so that nobody can use the page to find out who has an account. Check for a typing mistake: **Show** in the password field shows what you typed. Capital letters count in the password and not in the sign-in name.
@@ -70,19 +75,13 @@ An invite link works once, for 7 days, and only the newest one works. If you alr
 
 **You are asked to add a code from your phone.** Everyone needs one, and you have none yet. Follow the three steps on the page: open an authenticator app, scan the square code or paste the key, and type the six digits. Nothing in Hatchdoor opens before that works.
 
-**You lost the phone with your codes.** Restore the app on a new phone from the app's own backup. Without such a backup, whoever runs the server can read the key behind the codes and put it in an app on the new phone, with the choice to type a setup key. In the folder with `compose.yaml`:
-
-```bash
-sudo grep -E '"(sign_in_name|key)"' data/state/people.json
-```
-
-It prints each person's sign-in name with their key on the line below, the 32 letters and digits after `"key":`. Take the one under your own name. Whoever has it can work out your codes, so do not leave it in a note or a chat. This version cannot replace the key of a phone that was stolen; that comes with a later version.
+**You lost the phone with your codes.** Restore them from the authenticator app's own backup, or have an admin remove your code so that you can add a new phone. [[How to get back in when you are locked out#You lost your phone]] says how, also when there is no admin to ask.
 
 **Your password is not the MCP password.** The MCP password connects an agent. It does not open the browser.
 
 **You have a new phone.** While the old one still shows codes, or a browser is still signed in and you can type one last code, move them in **Settings** → **Your sign-in** → **How you sign in** → **New phone**.
 
-**You forgot your password.** This version has no way to reset it, and no copy that it could show you. The only way back is a backup of the state folder (`data/state`) from a time when you still knew the password. Stop Hatchdoor, put the `people.json` of that backup back, and start it again. That also undoes, for everyone, what changed since: people added, renamed or removed, and new passwords and phones. A command on the server that prints a link to get back in comes with a later version. Your notes are plain files and stay readable without Hatchdoor.
+**You forgot your password.** Ask an admin for a reset link. If you are the only admin, a command on the server prints one. See [[How to get back in when you are locked out]].
 
 **You were signed out, and you did not do it.** You, or somebody who knows your password and has a code of yours, may have used **Sign out everywhere else** or changed your password on another device. Sign in again and look at **Settings** → **Your sign-in** → **Where you are signed in**. Sign out what you do not know, and change your password.
 
@@ -92,7 +91,7 @@ It prints each person's sign-in name with their key on the line below, the 32 le
 
 Hatchdoor could not read the files that say who can sign in, `people.json` and `sign-ins.json` in its state folder. It leaves them as they are and lets nobody in, rather than start over and let the next visitor become the admin. Your notes are not affected.
 
-The log has a line that starts `Nobody can sign in:` and names the file and what is wrong with it. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again.
+The log has a line that starts `Nobody can sign in:` and names the file and what is wrong with it. Fix: stop Hatchdoor, put that file back from a backup of the state folder, and start it again. An older copy also brings back the passwords and people of that day: [[How to get back in when you are locked out#A damaged file stops everyone]] says what to check afterwards.
 
 ## Sign-in may be required
 

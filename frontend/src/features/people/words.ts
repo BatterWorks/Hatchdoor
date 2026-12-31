@@ -9,7 +9,7 @@ export function timeLeft(until: string): string {
     return "less than an hour";
   }
   const [count, unit] =
-    Math.round(hours) < 24
+    Math.round(hours) <= 24
       ? [Math.round(hours), "hour"]
       : [Math.round(hours / 24), "day"];
   return `${count} ${unit}${count === 1 ? "" : "s"}`;

@@ -296,8 +296,11 @@ impl InstanceStateStore {
     /// Resolve the file beside the Vault registry, in the same durable state
     /// directory a deployment already backs up.
     pub fn beside_registry(registry_path: &Path) -> Self {
-        let parent = registry_path.parent().unwrap_or_else(|| Path::new("."));
-        Self::new(parent.join(INSTANCE_STATE_FILE_NAME))
+        Self::in_folder(registry_path.parent().unwrap_or_else(|| Path::new(".")))
+    }
+
+    pub fn in_folder(state_dir: &Path) -> Self {
+        Self::new(state_dir.join(INSTANCE_STATE_FILE_NAME))
     }
 
     pub fn path(&self) -> &Path {

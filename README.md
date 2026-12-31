@@ -522,6 +522,14 @@ server; `docker compose exec hatchdoor /app/hatchdoor --setup-link` prints a
 fresh one, and the one in that file then no longer works. An install that comes from 2.x is set up the same way once, and
 `HATCHDOOR_WEB_BEARER_TOKEN` no longer does anything.
 
+### You forgot your password or lost your phone
+
+For a forgotten password, ask an admin for a reset link. For a lost phone, ask
+them to remove your authenticator code. If you are the only admin, run
+`docker compose exec hatchdoor /app/hatchdoor --reset-link <your sign-in name>`
+on the server and open the link it prints. See
+[How to get back in when you are locked out](docs/user-vault/02%20Guides/How%20to%20get%20back%20in%20when%20you%20are%20locked%20out.md).
+
 ### The app opens with no Vaults, or your notes folder is not in the list
 
 A fresh install has no Vaults until you add one: choose **Add your notes** on the setup checklist, or **Settings** → **Add a Vault**. If the folder list is empty or your folder is missing from it, the container almost always mounted an empty directory. Check that `HOST_VAULT_PATH` in `.env` is not a typo and that no stale Docker volume shadows the mount.

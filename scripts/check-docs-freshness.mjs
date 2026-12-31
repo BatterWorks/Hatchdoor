@@ -224,12 +224,16 @@ const SURFACES = [
     id: "people",
     label: "People, invites and admins",
     paths: [
+      "src/people/getting_back_in.rs",
       "src/people/invite.rs",
       "src/people/managing.rs",
       "src/handlers/people_page.rs",
       "frontend/src/features/people/",
     ],
-    notes: [`${GUIDES}/How to add people and choose admins.md`],
+    notes: [
+      `${GUIDES}/How to add people and choose admins.md`,
+      `${GUIDES}/How to get back in when you are locked out.md`,
+    ],
   },
   {
     id: "web-ui",

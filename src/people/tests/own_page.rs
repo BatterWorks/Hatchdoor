@@ -134,7 +134,7 @@ impl Browser {
     }
 
     /// What the dialog would tell this browser.
-    async fn news(&mut self) -> Vec<(String, String)> {
+    pub(super) async fn news(&mut self) -> Vec<(String, String)> {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         self.page().await["notices"]
             .as_array()
@@ -166,7 +166,7 @@ pub(super) async fn begun(data: &TempDir, clock: &Clock) -> (TestInstance, Brows
     (instance, laptop)
 }
 
-fn said(what: &str, device: &str) -> (String, String) {
+pub(super) fn said(what: &str, device: &str) -> (String, String) {
     (what.to_string(), device.to_string())
 }
 
@@ -607,6 +607,7 @@ async fn each_kind_of_change_is_told_once_and_not_to_who_made_it() {
         json!({
             "what": "new_device",
             "at": "2027-01-15T08:00:30Z",
+            "by": null,
             "device": "Chrome on Windows",
             "address": "203.0.113.40",
             "place": "outside",

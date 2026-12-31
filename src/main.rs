@@ -3,7 +3,9 @@ use tracing::{error, info, warn};
 
 use hatchdoor::config::{init_logging, init_logging_beside_the_answer, version_string};
 use hatchdoor::embed::FastembedEmbedder;
-use hatchdoor::server::{SETUP_LINK_FLAG, fresh_setup_link, run_server};
+use hatchdoor::server::{
+    RESET_LINK_FLAG, SETUP_LINK_FLAG, fresh_setup_link, reset_link, run_server,
+};
 
 enum RunMode {
     Serve,
@@ -11,6 +13,7 @@ enum RunMode {
     FetchModel,
     Healthcheck,
     SetupLink,
+    ResetLink(Option<String>),
     Unknown(String),
 }
 
@@ -21,6 +24,11 @@ fn parse_run_mode(args: &[String]) -> RunMode {
         Some(hatchdoor::model_setup::FETCH_MODEL_FLAG) => RunMode::FetchModel,
         Some("--healthcheck") => RunMode::Healthcheck,
         Some(SETUP_LINK_FLAG) => RunMode::SetupLink,
+        // One name, or it is not clear whom the link would let in.
+        Some(RESET_LINK_FLAG) => RunMode::ResetLink(match &args[2..] {
+            [name] => Some(name.clone()),
+            _ => None,
+        }),
         Some(other) => RunMode::Unknown(other.to_string()),
     }
 }
@@ -52,7 +60,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode = parse_run_mode(&args);
     match mode {
-        RunMode::SetupLink => init_logging_beside_the_answer(),
+        RunMode::SetupLink | RunMode::ResetLink(_) => init_logging_beside_the_answer(),
         _ => init_logging(),
     }
     if let Some(path) = ignored_hf_home {
@@ -83,6 +91,7 @@ async fn run(mode: RunMode, args: &[String]) {
         )),
         RunMode::Healthcheck => run_healthcheck(),
         RunMode::SetupLink => run_setup_link(),
+        RunMode::ResetLink(name) => run_reset_link(name),
         RunMode::Unknown(flag) => {
             error!("Unknown flag: {flag}");
             std::process::exit(2);
@@ -99,6 +108,30 @@ fn run_setup_link() {
                 "Open this link in a browser within 24 hours to set up Hatchdoor. It works once, \
                  and the link before it no longer works. If you open Hatchdoor at another \
                  address, put that address in place of the part before /setup."
+            );
+            println!("{link}");
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Print a reset link for one person, in the same two places.
+fn run_reset_link(name: Option<String>) {
+    let Some(name) = name else {
+        eprintln!("Name the person to let back in: hatchdoor {RESET_LINK_FLAG} <sign-in name>");
+        std::process::exit(2);
+    };
+    match reset_link(&std::env::vars().collect(), &name) {
+        Ok(link) => {
+            eprintln!(
+                "Whoever opens this link within 24 hours becomes {name}: they choose a new \
+                 password and add an authenticator app, and neither old one is asked for. It \
+                 works once, and a reset link made for {name} before no longer works. Until it \
+                 is used, nothing changes. If you open Hatchdoor at another address, put that \
+                 address in place of the part before /reset."
             );
             println!("{link}");
         }
@@ -175,6 +208,24 @@ mod tests {
     fn cli_recognises_the_setup_link_flag() {
         let args = vec!["hatchdoor".to_string(), "--setup-link".to_string()];
         assert!(matches!(parse_run_mode(&args), RunMode::SetupLink));
+    }
+
+    #[test]
+    fn cli_takes_one_sign_in_name_with_the_reset_link_flag() {
+        let named = |names: &[&str]| {
+            let args: Vec<String> = ["hatchdoor", "--reset-link"]
+                .iter()
+                .chain(names)
+                .map(ToString::to_string)
+                .collect();
+            match parse_run_mode(&args) {
+                RunMode::ResetLink(name) => name,
+                _ => panic!("another mode"),
+            }
+        };
+        assert_eq!(named(&["tomas"]).as_deref(), Some("tomas"));
+        assert_eq!(named(&[]), None);
+        assert_eq!(named(&["tomas", "nora"]), None);
     }
 
     #[test]

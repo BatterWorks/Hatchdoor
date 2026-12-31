@@ -212,6 +212,109 @@ describe("adding a person", () => {
   });
 });
 
+describe("getting someone back in", () => {
+  it("makes a reset link after a proof, shows it once, and cancels it", async () => {
+    const server = fakePeople();
+    await showPerson("tomas");
+    press("Make a reset link");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "The link asks for their authenticator code before they choose a new one.",
+    );
+    type(CODE, RIGHT_CODE);
+    answer("Make the link");
+    const link = await screen.findByRole("dialog", {
+      name: "Reset link for tomas",
+    });
+    expect(link).toHaveTextContent(`${window.location.origin}/reset#back-in`);
+    expect(link).toHaveTextContent("It asks for their authenticator code");
+    expect(link).toHaveTextContent("It works once, for 24 hours.");
+    // Gone for good, so not by accident.
+    fireEvent.keyDown(document, { key: "Escape" });
+    answer("Done");
+
+    expect(
+      screen.getByText(
+        "A reset link is waiting to be used. It runs out in 24 hours.",
+      ),
+    ).toBeVisible();
+    press("Make a new link");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "The link that is waiting now stops working.",
+    );
+    answer("Cancel");
+    press("Cancel the link");
+    expect(
+      await screen.findByText("The reset link for tomas no longer works."),
+    ).toBeVisible();
+    expect(screen.queryByText(/is waiting to be used/)).toBeNull();
+    // The button went with the link.
+    expect(screen.getByRole("heading", { name: "tomas" })).toHaveFocus();
+    expect(server.sent).toEqual([
+      ["POST", "id-tomas/reset-link", { proof: RIGHT_CODE }],
+      ["POST", "id-tomas/reset-link/cancel", {}],
+    ]);
+  });
+
+  it("removes the code of a lost phone, and warns who gets a link after it", async () => {
+    const server = fakePeople();
+    await showPerson("ines");
+    press("Remove ines's authenticator code");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Until then their password alone lets someone in.",
+    );
+    type(CODE, RIGHT_CODE);
+    answer("Remove the code");
+    expect(
+      await screen.findByText(
+        "ines is signed out everywhere and sets up a new code at the next sign-in.",
+      ),
+    ).toBeVisible();
+    expect(server.sent).toEqual([
+      ["POST", "id-ines/authenticator/remove", { proof: RIGHT_CODE }],
+    ]);
+    expect(
+      screen.queryByRole("button", { name: /authenticator code/ }),
+    ).toBeNull();
+    expect(screen.getByRole("heading", { name: "ines" })).toHaveFocus();
+
+    press("Make a reset link");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "They have no authenticator code, so whoever opens the link gets in. Send it only to them.",
+    );
+    answer("Make the link");
+    expect(
+      await screen.findByText(/It lets them choose a password\./),
+    ).toBeVisible();
+  });
+
+  it("is offered for neither the reader nor someone who has not joined", async () => {
+    fakePeople();
+    await showPerson("nora");
+    expect(screen.queryByText("Ways in")).toBeNull();
+    cleanup();
+    await showPerson("lotte");
+    expect(screen.queryByText("Ways in")).toBeNull();
+  });
+
+  it("says in the list that a link waits, and lets the reader end their own", async () => {
+    const reset_link = {
+      ends_at: "2026-12-31T07:00:00Z",
+      made_on_server: true,
+    };
+    fakePeople([{ ...NORA, reset_link }, TOMAS]);
+    show();
+    await screen.findByText("nora (you)");
+    expect(lineOf("nora (you)")).toHaveTextContent(
+      "Signs in with a password and an authenticator code · A reset link is waiting. It runs out in 21 hoursreset link waiting",
+    );
+    press("nora (you)");
+    press("Cancel the link");
+    expect(
+      await screen.findByText("The reset link for nora no longer works."),
+    ).toBeVisible();
+  });
+});
+
 describe("the admin role", () => {
   it("is given after a proof, and says so", async () => {
     const server = fakePeople();

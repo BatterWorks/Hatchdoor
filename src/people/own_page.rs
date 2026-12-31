@@ -68,6 +68,8 @@ pub struct OwnNotice {
     pub id: String,
     pub what: NoticeOf,
     pub at: String,
+    /// The admin behind it, where one was.
+    pub by: Option<String>,
     /// The same for two notices about one device. Its kind and address do not
     /// tell that: behind a proxy every address is the proxy's.
     pub device_id: String,
@@ -163,6 +165,7 @@ impl PeopleAccess {
                     id: notice.id.clone(),
                     what: notice.what,
                     at: notice.at.clone(),
+                    by: notice.by.clone(),
                     device_id: public_id(&notice.on),
                     device: Device::of(&notice.from),
                 })
@@ -289,7 +292,7 @@ impl PeopleAccess {
                 |person, now| {
                     let app = Authenticator::proved(read_key(&key)?, &code, now)
                         .map_err(Refused::WrongNewCode)?;
-                    person.authenticator = Some(app);
+                    person.use_authenticator(Some(app));
                     Ok(())
                 },
             )
@@ -316,7 +319,7 @@ impl PeopleAccess {
                 .ok_or(Refused::SignInEnded)?;
             change(person, now)?;
             let from = caller.came_from();
-            person.tell(what, &on, &from, now)?;
+            person.tell(what, None, &on, &from, now)?;
             let mut entry = entry(action, actor, &from, now);
             if sign_out_others {
                 entry.signed_out = records.sign_out(&actor.person().id, |each| {
