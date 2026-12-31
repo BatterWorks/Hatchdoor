@@ -202,14 +202,14 @@ pub(super) async fn received(app: &Router, secret: &str) -> StatusCode {
     send(app, request).await.status()
 }
 
-fn modern() -> Value {
+pub(super) fn modern() -> Value {
     json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
         "io.modelcontextprotocol/clientCapabilities": {},
     })
 }
 
-fn to_mcp(secret: &str, method: &str, sent: Value) -> Request<Body> {
+pub(super) fn to_mcp(secret: &str, method: &str, sent: Value) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/mcp")
@@ -286,7 +286,7 @@ pub(super) async fn upload(
     refusal_of(answer).await
 }
 
-async fn refusal_of(answer: Response) -> (u16, String) {
+pub(super) async fn refusal_of(answer: Response) -> (u16, String) {
     let status = answer.status();
     if status.is_success() {
         return (status.as_u16(), String::new());
@@ -295,11 +295,11 @@ async fn refusal_of(answer: Response) -> (u16, String) {
     (status.as_u16(), code.unwrap_or_default())
 }
 
-fn attachments(vault: &str) -> String {
+pub(super) fn attachments(vault: &str) -> String {
     format!("/api/v1/vaults/{vault}/attachments")
 }
 
-fn asset(vault: &str, name: &str) -> String {
+pub(super) fn asset(vault: &str, name: &str) -> String {
     format!("/api/v1/vaults/{vault}/assets/{name}")
 }
 

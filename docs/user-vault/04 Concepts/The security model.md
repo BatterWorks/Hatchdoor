@@ -28,7 +28,7 @@ A fresh install has nobody on file, so nobody can sign in. At its start Hatchdoo
 
 A link works once, for 24 hours, and only the newest one works. `hatchdoor --setup-link`, run on the server, prints a fresh one and keeps it in `setup-link-fresh.txt` beside the first file. Once somebody is on file, no setup link works and the command refuses to make one. Anyone who opens Hatchdoor without the link before that sees a page that says it isn't set up yet, and can read the manual.
 
-After an update from 2.x, its web token opens the setup page too, because whoever knew it could already read and change everything. `people.json` holds a scrambled form of it until somebody finishes the setup, and from then on it opens nothing. Wrong tries slow down like those at a password. The first start of 3.0 also saves a copy of what 2.x needs: [[How to upgrade Hatchdoor#Go back from 3.0 to 2.x]]. That copy can hold the MCP password of 2.x, readable.
+After an update from 2.x, its web token opens the setup page too, because whoever knew it could already read and change everything. `people.json` holds a scrambled form of it until somebody finishes the setup, and from then on it opens nothing. Wrong tries slow down like those at a password. The first start of 3.0 also saves a copy of what 2.x needs: [[How to upgrade Hatchdoor#Go back from 3.0 to 2.x]]. That copy can hold the MCP password of 2.x, readable. Treat it as secret at least until that password stops, 30 days after the first start: [[#The shared token from 2.x]].
 
 ### More people, and who is an admin
 
@@ -118,7 +118,7 @@ Somebody else's guesses do not hold you up in these cases:
 
 - **A browser you signed in with before**, at a sign-in as you. It waits for its own wrong guesses only.
 - **A device you are signed in on.** It waits for the wrong codes given on it.
-- **An agent key or a one-time link that is right.** It always works at once. Both are so long that nobody gets one by guessing.
+- **An agent key or a one-time link that is right.** It always works at once. Both are so long that nobody gets one by guessing. [[#The shared token from 2.x]] is the exception, because somebody may have chosen it.
 
 One case stays hard. While many addresses keep guessing at your name, a device you never signed in on shares the turns with all of them, and may not get one for as long as that goes on. Sign in with a browser you used before, or ask an admin for a [[How to get back in when you are locked out|reset link]]: neither waits for them.
 
@@ -134,6 +134,8 @@ An IPv6 visitor counts by the first half of their address, because one connectio
 - **Signing in** has the rule about the code and the longest sign-in.
 - **No outside sign-in service**, or the name of the one that is connected, is where you [[How to connect a sign-in service|connect one]]. It says how many people use it, and warns when no admin has a password.
 - **How people reach this server** shows the address that Hatchdoor sees you at, the [[#Where a visitor comes from|trusted proxy]] and [[#HTTPS|"HTTPS only"]].
+
+After an update from 2.x two more lines can be there: one while agents still use [[#The shared token from 2.x|the shared token]], with the day it stops, and one while the server has no [[Install Hatchdoor with Docker Compose#Add the people folder to an older install|people folder]].
 
 **Sign everyone out**, on the first of those pages, ends every sign-in on the server except the one in front of you. For one person, use **Sign out everywhere** on their page under **People and groups**. An admin never sees which devices somebody else has. Neither one stops agents: cancel their keys for that.
 
@@ -252,9 +254,21 @@ Two switches in **Agent access (MCP)** count for every key at once. Changing eit
 
 The two leave the keys as they are, so turning one on again gives everyone back what they had.
 
-The shared MCP password of 2.x (`HATCHDOOR_MCP_BEARER_TOKEN`) opens nothing any more, and a value that is still set does nothing.
-
 MCP also checks the request's `Origin` header against an allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`) as a defense against DNS-rebinding attacks, and validates the `MCP-Protocol-Version` header. Neither is a secret. Both run before Hatchdoor looks at the key, on every request.
+
+### The shared token from 2.x
+
+After an update from 2.x, its MCP password (`HATCHDOOR_MCP_BEARER_TOKEN`) goes on working for 30 days as an agent key with the name **Shared token from 2.x**, so that no agent stops on the day of the update. The 30 days count from the first start of 3.0, also when you went back to 2.x in between. It is at **Manage** when **Let assistants change notes** was on under 2.x, and at **Read** when it was off. An install where agents were switched off gets no such key.
+
+It differs from the other keys in these ways:
+
+- Until somebody finishes the setup it belongs to nobody and reaches every Vault. Then it belongs to the first admin and reaches what they can.
+- It can only lose: an earlier end, a lower level, fewer Vaults, or cancelled. Nobody can extend it, raise it, rename it or make a second one, and a changed or new `HATCHDOOR_MCP_BEARER_TOKEN` does nothing.
+- At **Manage** it also connects a folder inside the Vault mount, as every agent could on 2.x. No other key below **Admin** does that. Once it is limited to some Vaults it adds none, and gives none another folder or repository. It also stops choosing folders when the person who has it is no longer an admin.
+- Its changes name the key and no person, because every agent of 2.x had the same token.
+- `agent-keys.json` has it in the slow scrambled form of a password, because somebody may have chosen it themselves. Wrong tries at it slow down like those at a password, and the right one waits with them at an address it has not come from since the last restart.
+
+The two switches above count for it too. **Security** has a line for it as long as it works. Everybody who knew the old password can use it until then, so give each agent its own key soon: [[How to upgrade Hatchdoor#Give each agent its own key]].
 
 ### Where a key works outside `/mcp`
 

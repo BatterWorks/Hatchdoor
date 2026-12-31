@@ -24,8 +24,10 @@ const NOTE_CHANGES: &str = "HATCHDOOR_MCP_WRITE_ENABLED";
 const NOTE_CHANGES_ON_2X: &str = "false";
 /// The web token of 2.x, which came from the environment alone.
 pub const WEB_TOKEN_OF_2X: &str = "HATCHDOOR_WEB_BEARER_TOKEN";
+/// Its MCP token, from the environment or else saved in Settings.
+const MCP_TOKEN_OF_2X: &str = "HATCHDOOR_MCP_BEARER_TOKEN";
 /// They stay in the old file for the way back and open nothing from here.
-const TOKENS_OF_2X: [&str; 2] = [WEB_TOKEN_OF_2X, "HATCHDOOR_MCP_BEARER_TOKEN"];
+const TOKENS_OF_2X: [&str; 2] = [WEB_TOKEN_OF_2X, MCP_TOKEN_OF_2X];
 
 pub struct SettingsPlace {
     file: PathBuf,
@@ -72,6 +74,18 @@ impl SettingsPlace {
     /// The file 2.x reads and writes.
     pub fn file_of_2x(&self) -> &Path {
         self.of_2x.as_deref().unwrap_or(&self.file)
+    }
+
+    /// The MCP token 2.x ran with. As there, one in the environment wins.
+    pub fn mcp_token_of_2x(
+        &self,
+        environment: &BTreeMap<String, String>,
+    ) -> Result<Option<String>, String> {
+        let pinned = environment.get(MCP_TOKEN_OF_2X);
+        match pinned.filter(|token| !token.trim().is_empty()) {
+            Some(pinned) => Ok(Some(pinned.clone())),
+            None => RuntimeConfig::stored_in(self.file_of_2x(), MCP_TOKEN_OF_2X),
+        }
     }
 
     /// Read them, writing nothing. `left_by_2x` is

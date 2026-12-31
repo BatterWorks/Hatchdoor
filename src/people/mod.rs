@@ -40,6 +40,7 @@ mod setup_link;
 mod sign_in_name;
 mod sign_in_service;
 mod tie;
+mod token_from_2x;
 #[cfg(test)]
 pub(crate) use service_exchange::reach_a_sign_in_service;
 mod vault_access;
@@ -71,8 +72,9 @@ pub use rules::{
 pub use security::SecurityReport;
 pub use sign_in_service::{NewService, OldService, SignInService};
 pub use tie::{Arrived, CameBack, CodeAlong, Departure, HalfWayIn, TRIP_LASTS};
+pub use token_from_2x::LeftBy2x;
 pub use vault_access::{
-    Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, VaultChange, WhoHasAccess,
+    Denied, Holder, Level, MadeBy, NamedVault, Need, Reach, VaultAccess, VaultChange, WhoHasAccess,
 };
 
 use crate::clock::Clock;
@@ -90,6 +92,7 @@ use managing::Act;
 use security::SecurityEvent;
 use service_sign_out::{Heard, SignedOutThere};
 use tie::{ErrandTrip, HalfWay, KeptProvider, Through};
+use token_from_2x::SeenToken;
 use vault_access::named_in;
 use wrong_guesses::{Key as CountedUnder, Try, Wrong, WrongGuesses};
 
@@ -397,6 +400,10 @@ pub enum Refused {
     /// It takes a person in the web app, whatever the key: it is about an admin
     /// or an admin key, or [`VaultAccess`] says it needs one.
     NotForAKey,
+    /// The token of 2.x ended at this moment, and an agent still sends it.
+    TokenFrom2xEnded(SystemTime),
+    /// Somebody limited the token of 2.x to some Vaults, so it adds none.
+    TokenFrom2xIsLimited,
     /// No outside sign-in service is connected.
     NoService,
     /// The environment names it, so nobody changes it in the web app.
@@ -471,6 +478,7 @@ struct Inner {
     /// The trips to it that are for more than to sign in.
     errand_trips: Mutex<Vec<ErrandTrip>>,
     wrong_guesses: Arc<WrongGuesses>,
+    token_from_2x: Mutex<SeenToken>,
     /// What happened that the admins hear of on the Security page.
     security_events: Mutex<Vec<SecurityEvent>>,
     /// What the setup link starts with, once the server knows.
@@ -520,6 +528,7 @@ impl PeopleAccess {
                 provider: Mutex::new(None),
                 half_way: Mutex::new(Vec::new()),
                 errand_trips: Mutex::new(Vec::new()),
+                token_from_2x: Mutex::default(),
                 security_events: Mutex::new(Vec::new()),
                 setup_address: OnceLock::new(),
             }),
@@ -531,16 +540,17 @@ impl PeopleAccess {
     /// error is a state folder that takes no files. `vaults` are those on the
     /// Vault list: where people signed in before Vaults had owners, the first
     /// admin owns them from now on, as after a setup (ADR-60 decision 11).
-    /// `old_web_token` is the one 2.x ran with, at a start right after it.
+    /// `left_by_2x` is what the tokens of 2.x open, at a start right after it.
     pub fn open(
         state_dir: &Path,
         instance_state: &InstanceStateStore,
         vaults: &[VaultId],
-        old_web_token: Option<&str>,
+        left_by_2x: LeftBy2x,
         homes: HomeFolders,
         clock: Clock,
     ) -> Result<Self, String> {
         let written_before = were_written(instance_state);
+        let old_web_token = left_by_2x.web_token.as_deref();
         let records = match files::load(state_dir) {
             Loaded::Usable(mut records) => {
                 // Back from 2.x before anybody finished the setup.
@@ -561,7 +571,9 @@ impl PeopleAccess {
                         }
                         files::write_vaults(state_dir, &records.vaults)?;
                     }
-                    if !state_dir.join(files::AGENT_KEYS_FILE).exists() {
+                    // A setup cut short before its last write.
+                    let handed_over = records.give_the_token_of_2x_away().is_some();
+                    if handed_over || !state_dir.join(files::AGENT_KEYS_FILE).exists() {
                         files::write_keys(state_dir, &records.keys)?;
                     }
                     Ok(records)
@@ -571,14 +583,33 @@ impl PeopleAccess {
                 Err(files::missing(&state_dir.join(files::PEOPLE_FILE)))
             }
             Loaded::Missing => {
+                let now = clock.now();
+                let token = token_from_2x::key_for(left_by_2x.agents.as_ref(), now)?;
                 let records = Box::new(Records {
                     old_web_token: old_web_token::fingerprint_of(old_web_token)?,
+                    keys: token.into_iter().collect(),
                     ..Records::default()
                 });
+                // First: once the people are there, no start makes the token of
+                // 2.x a key again.
+                files::write_keys(state_dir, &records.keys)?;
                 files::write_people(state_dir, &records)?;
                 files::write_sign_ins(state_dir, &[])?;
                 files::write_vaults(state_dir, &[])?;
-                files::write_keys(state_dir, &[])?;
+                let made = records.keys.iter().map(|key| Entry {
+                    key: Some(key.for_an_entry()),
+                    level: Some(key.level),
+                    ..Entry::new(
+                        Action::KeyMade,
+                        EntryActor::SERVER,
+                        ON_THE_SERVER,
+                        &CameFrom::default(),
+                        now,
+                    )
+                });
+                let made: Vec<Entry> = made.collect();
+                activity::append(state_dir, &made)?;
+                made.iter().for_each(activity::log);
                 Ok(records)
             }
             Loaded::Damaged(damage) => Err(damage),
@@ -815,6 +846,7 @@ impl PeopleAccess {
                 records.give_every_vault_to(&vaults(), &person.id);
                 records.people.push(person);
                 records.old_web_token = None;
+                records.tell_of_the_token_of_2x(act.now)?;
                 Ok(along)
             })?;
         if let Some(state_dir) = &self.inner.state_dir {
@@ -1256,11 +1288,12 @@ impl PeopleAccess {
 ///
 /// Agent keys go first, so that a change that ends one never stops short of it.
 /// A key that is new or can do more goes last: its person is told of it by then.
+/// So does the token of 2.x when it gets its person, who is on file by then.
 fn save_change(state_dir: &Path, before: &Records, after: &Records) -> Result<(), String> {
     let some_do_more = after.keys.iter().any(|key| {
         let mut was = before.keys.iter();
         was.find(|was| was.id == key.id)
-            .is_none_or(|was| key.gives_more_than(was))
+            .is_none_or(|was| key.gives_more_than(was) || key.person_id != was.person_id)
     });
     if after.keys != before.keys && !some_do_more {
         files::write_keys(state_dir, &after.keys)?;
@@ -1661,7 +1694,7 @@ mod for_tests {
             self.change(Unsaved::Undone, |records| {
                 records.keys.push(agent_keys::KeyOnFile {
                     id: format!("key-{secret}"),
-                    person_id: "test-admin".to_string(),
+                    person_id: Some("test-admin".to_string()),
                     name: secret.to_string(),
                     opened_by: agent_keys::OpenedBy::Secret {
                         fingerprint: fingerprint::of_code(secret),

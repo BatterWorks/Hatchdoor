@@ -786,7 +786,7 @@ impl PeopleAccess {
             };
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
             person.ways_in.retain(|way| !matches!(way, WayIn::Tie(_)));
-            let admin = act.by.person().sign_in_name.clone();
+            let admin = act.by.named_person()?.sign_in_name.clone();
             // As for an authenticator app.
             let nowhere = CameFrom::default();
             person.tell(NoticeOf::TieRemoved, Some(admin), "", &nowhere, act.now)?;

@@ -12,6 +12,13 @@ pub struct Told {
     pub field: Option<&'static str>,
 }
 
+/// A moment as an agent can say it to its person, such as "14 February 2027
+/// (08:00 UTC)".
+pub(super) fn spelled_day(at: SystemTime) -> String {
+    let at = chrono::DateTime::<chrono::Utc>::from(at);
+    at.format("%-d %B %Y (%H:%M UTC)").to_string()
+}
+
 impl Refused {
     /// The reason a change failed on the server goes to its log here, and is
     /// not told.
@@ -168,6 +175,16 @@ impl Refused {
             Refused::KeyEnded => (
                 "agent_key_ended",
                 "That agent key has ended. Make a new one.".to_string(),
+                None,
+            ),
+            Refused::TokenFrom2xEnded(at) => (
+                "agent_key_ended",
+                format!("The shared token from Hatchdoor 2.x stopped working on {}. This Hatchdoor gives each agent a key of its own now. Ask the person you work for to make one for you, on their own page in the Hatchdoor web app.", spelled_day(*at)),
+                None,
+            ),
+            Refused::TokenFrom2xIsLimited => (
+                "vault_access_too_low",
+                "This agent key is the shared token from Hatchdoor 2.x, and somebody limited it to some Vaults. So it can't add a Vault, or give one another folder or repository.".to_string(),
                 None,
             ),
             Refused::DeadInvite => (

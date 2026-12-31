@@ -29,6 +29,7 @@ import {
 } from "./serviceTrip";
 import { DamagedPage } from "./SignInPage";
 import {
+  agentsOf2xLast,
   checkSetupCode,
   finishSetup,
   readSession,
@@ -53,6 +54,7 @@ export function SetupRoute({
   const [link, setLink] = useState<SetupLink | null>(null);
   const [service, setService] = useState<string | null>(null);
   const [updated, setUpdated] = useState(false);
+  const [agentsLast, setAgentsLast] = useState<string | null>(null);
   // The outside service can have sent the reader back without letting them in.
   const [failure] = useState(tripFailure);
   useEffect(() => () => noteTripFailure(null), []);
@@ -64,6 +66,7 @@ export function SetupRoute({
       if (!gone) {
         setService(session?.sign_in_service ?? null);
         setUpdated(wasJustUpdated(session));
+        setAgentsLast(agentsOf2xLast(session));
         setLink(answer);
       }
     })();
@@ -84,6 +87,7 @@ export function SetupRoute({
           code={code}
           service={service}
           updated={updated}
+          agentsLast={agentsLast}
           failure={failure}
           onSignedIn={onSignedIn}
           onDeadLink={() => setLink("dead")}
@@ -114,6 +118,7 @@ function SetupPage({
   code,
   service,
   updated,
+  agentsLast,
   failure,
   onSignedIn,
   onDeadLink,
@@ -123,6 +128,8 @@ function SetupPage({
   service: string | null;
   /** It ran 2.x with a web token until now. */
   updated: boolean;
+  /** How long the agents of 2.x keep working, when there were any. */
+  agentsLast: string | null;
   failure: TripFailure | null;
   onSignedIn: () => void;
   onDeadLink: () => void;
@@ -226,8 +233,9 @@ function SetupPage({
             else, close this page and tell them.
           </p>
           <p className="access-text">
-            Your Vaults stay where they are, and they will be yours. The access
-            token you used until now stops once you finish.
+            Your Vaults stay where they are, and they will be yours.{" "}
+            {agentsLast ? `Your agents keep working for ${agentsLast}. ` : null}
+            The access token you used until now stops once you finish.
           </p>
         </>
       ) : (

@@ -160,8 +160,8 @@ pub enum Action {
     ServiceDisconnected,
 }
 
-/// Who did something: a person, one of their agents, or whoever ran a command
-/// on the server.
+/// Who did something: a person, one of their agents, an agent with the token of
+/// 2.x, or whoever ran a command on the server.
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum EntryActor {
@@ -169,6 +169,10 @@ pub enum EntryActor {
     Agent {
         #[serde(flatten)]
         person: EntryPerson,
+        key: EntryKey,
+    },
+    /// An agent nobody can say the person of: the token of 2.x was everybody's.
+    KeyAlone {
         key: EntryKey,
     },
     Server {
@@ -182,13 +186,14 @@ impl EntryActor {
     fn name(&self) -> &str {
         match self {
             Self::Person(person) | Self::Agent { person, .. } => &person.sign_in_name,
+            Self::KeyAlone { .. } => "(not known)",
             Self::Server { .. } => "(the server)",
         }
     }
 
     fn key(&self) -> Option<&str> {
         match self {
-            Self::Agent { key, .. } => Some(&key.name),
+            Self::Agent { key, .. } | Self::KeyAlone { key } => Some(&key.name),
             Self::Person(_) | Self::Server { .. } => None,
         }
     }

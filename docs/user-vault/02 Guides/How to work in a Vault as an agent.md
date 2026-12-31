@@ -125,6 +125,8 @@ Do not run git commands against the Vault yourself unless the user asks, or Hatc
 
 You work with an **agent key** that one person made, and you act for that person. It has a level, `read`, `read and write`, `manage` or `admin`, and reaches every Vault its person can reach or only the ones they picked. On each Vault the lower of the key's level and the person's own counts. All of it can change between two calls.
 
+When the server's instructions open with "The shared token you connected with stops working on" a date, you still use the password that all agents of Hatchdoor 2.x shared. Tell the person you work for, and ask them to make a key of your own for you before that day.
+
 - A Vault you do not reach answers `vault_not_found`, the same as one that does not exist. Do not tell the user that a Vault is gone: say that your key does not reach it.
 - `vault_access_too_low` means your key, or its person, has too low a level for this. The message names the level you have and the one it takes. Retrying will not help. Tell the user, who can raise the key's level on their own page in the web app.
 - Tools your key can never use are left out of your tool list. If you have none for what the user asks, say which level it takes. [[MCP tools reference#Permission model]] has the table.

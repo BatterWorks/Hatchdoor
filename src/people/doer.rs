@@ -1,6 +1,7 @@
 //! Whoever makes a change: a person signed in, or an agent of theirs with a
 //! key that is high enough (ADR-59 decision 3).
 
+use super::agent_keys::KeyOnFile;
 use super::*;
 
 #[derive(Clone, Debug)]
@@ -21,12 +22,19 @@ impl From<&Actor> for Doer {
 }
 
 impl Doer {
-    /// The person themselves, or the one the agent acts for.
-    pub fn person(&self) -> &PersonRef {
+    /// The person themselves, or the one the agent acts for. `None` for an
+    /// agent with the token of 2.x, as for [`Agent::person`].
+    pub fn person(&self) -> Option<&PersonRef> {
         match self {
-            Self::Person(actor) => actor.person(),
+            Self::Person(actor) => Some(actor.person()),
             Self::Agent { agent, .. } => agent.person(),
         }
+    }
+
+    /// The same where somebody has to be named, for what only an admin does. The
+    /// token of 2.x is refused. Whether they are an admin is asked elsewhere.
+    pub(super) fn named_person(&self) -> Result<&PersonRef, Refused> {
+        self.person().ok_or(Refused::NotAnAdmin)
     }
 
     /// The person with this ID, when it is them and no agent of theirs.
@@ -37,15 +45,24 @@ impl Doer {
         }
     }
 
+    /// The person whose key it is, when it is them and no agent of theirs.
+    pub(super) fn owner_of(&self, key: &KeyOnFile) -> Option<&Actor> {
+        self.in_person(key.person_id.as_deref()?)
+    }
+
     /// The activity record entry for something they do, with nothing yet about
     /// what they do it to.
     pub(super) fn entry(&self, action: Action, from: &CameFrom, now: SystemTime) -> Entry {
         let (actor, way_in) = match self {
             Self::Person(actor) => (EntryActor::Person(actor.person().into()), actor.way_in()),
             Self::Agent { agent, .. } => {
-                let actor = EntryActor::Agent {
-                    person: agent.person().into(),
-                    key: agent.into(),
+                let key = agent.into();
+                let actor = match agent.person() {
+                    Some(person) => EntryActor::Agent {
+                        person: person.into(),
+                        key,
+                    },
+                    None => EntryActor::KeyAlone { key },
                 };
                 (actor, AGENT_KEY)
             }

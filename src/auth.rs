@@ -1,6 +1,7 @@
 //! The guards in front of the web routes: which credential a request carries,
 //! and which site it came from. Who a sign-in belongs to is `people`'s answer.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -359,12 +360,12 @@ pub(crate) struct SignInOrAgentKey {
 /// The agent whose key a request carries, with the settings that admit it, or
 /// the refusal. While MCP is off no key works, on any route, and none is
 /// looked at.
-fn agent_of(
+async fn agent_of(
     people: &PeopleAccess,
     runtime_config: &crate::runtime_config::RuntimeConfig,
-    request: &Request,
+    headers: &HeaderMap,
+    address: Option<IpAddr>,
 ) -> Result<(Agent, crate::mcp::McpConfig), Box<Response>> {
-    let headers = request.headers();
     // A malformed runtime configuration must never turn a security gate into
     // an open route.
     let mcp = crate::mcp::McpConfig::from_snapshot(&runtime_config.snapshot())
@@ -373,11 +374,10 @@ fn agent_of(
     let (Some(mcp), Some(secret)) = (mcp, presented_bearer(headers)) else {
         return Err(Box::new(unauthorized()));
     };
-    let address = Arrival::read(request.extensions(), headers).address;
-    match people.agent_behind(secret, address) {
+    match people.agent_behind(secret, address).await {
         Ok(agent) => Ok((agent, mcp)),
-        Err(slowed @ Refused::TooManyTries(_)) => {
-            Err(Box::new(crate::handlers::people::refusal(slowed)))
+        Err(told @ (Refused::TooManyTries(_) | Refused::TokenFrom2xEnded(_))) => {
+            Err(Box::new(crate::handlers::people::refusal(told)))
         }
         Err(_) => Err(Box::new(unauthorized())),
     }
@@ -397,7 +397,9 @@ pub(crate) async fn require_sign_in_or_agent_key(
         admit(&accepted.people, actor, &mut request);
         return next.run(request).await;
     }
-    match agent_of(&accepted.people, &accepted.runtime_config, &request) {
+    let headers = request.headers();
+    let address = Arrival::read(request.extensions(), headers).address;
+    match agent_of(&accepted.people, &accepted.runtime_config, headers, address).await {
         Ok((agent, mcp)) if mcp.write_enabled => {
             let access = accepted.people.vaults_of_agent(&agent, true);
             request.extensions_mut().insert(access);
@@ -457,10 +459,13 @@ pub(crate) async fn require_sign_in_or_reading_key(
         return next.run(request).await;
     }
 
-    let (agent, mcp) = match agent_of(&readers.people, &readers.runtime_config, &request) {
-        Ok(admitted) => admitted,
-        Err(refusal) => return *refusal,
-    };
+    let headers = request.headers();
+    let address = Arrival::read(request.extensions(), headers).address;
+    let (agent, mcp) =
+        match agent_of(&readers.people, &readers.runtime_config, headers, address).await {
+            Ok(admitted) => admitted,
+            Err(refusal) => return *refusal,
+        };
 
     let access = readers.people.vaults_of_agent(&agent, mcp.write_enabled);
     request.extensions_mut().insert(access);

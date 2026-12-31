@@ -54,7 +54,7 @@ use crate::vault_registry::{
     PreparedEditError, VaultCommitIdentity, VaultDefinition, VaultDefinitionEdit,
     VaultDefinitionError, VaultGitMode, VaultId, VaultRegistryError, VaultRegistryRecovery,
     VaultRegistryRecoveryKind, VaultRegistrySnapshot, VaultRegistryState, VaultRegistryStore,
-    VaultSource, normalize_structural_source,
+    VaultSource, normalize_structural_source, same_source_identity,
 };
 use crate::vault_runtime::{
     CollectionVaultSnapshot, LocalContentStatus, RecoveryBranchStatus, VaultActivationStatus,
@@ -508,6 +508,32 @@ impl LocalFolders {
             read: resolve_folder(&folders.read),
         })
     }
+
+    /// Whether these are the notes `previous` is on, and no folder around them.
+    fn stay_on(&self, previous: &VaultSource) -> bool {
+        Self::as_written(previous).is_some_and(|saved| {
+            self.read == saved.read && self.checked.starts_with(&saved.checked)
+        })
+    }
+}
+
+/// Whether `source` keeps the notes of `previous` and names no repository or
+/// branch to get others from, as when Local history is turned on or off.
+fn only_its_kind_changes(previous: &VaultSource, source: &VaultSource) -> bool {
+    let names_a_repository = match source {
+        VaultSource::Local { .. } => false,
+        VaultSource::ManagedGit { .. } => true,
+        VaultSource::ExistingGit {
+            repository_url,
+            branch,
+            ..
+        } => {
+            let branch = branch.as_deref().unwrap_or_default();
+            repository_url.is_some() || !branch.trim().is_empty()
+        }
+    };
+    !names_a_repository
+        && LocalFolders::resolved(source).is_some_and(|folders| folders.stay_on(previous))
 }
 
 /// A folder resolved the way the registry will resolve it when it saves:
@@ -790,7 +816,7 @@ impl<'a> VaultCollectionManagement<'a> {
 
     /// Which folders this caller may name for a Vault that is there.
     fn scope_of_an_edit(&self) -> FolderScope {
-        if self.access.runs_the_instance().is_ok() {
+        if self.access.chooses_folders().is_ok() {
             self.folder_scope
         } else {
             FolderScope::TheVaultsOwn
@@ -832,12 +858,7 @@ impl<'a> VaultCollectionManagement<'a> {
         if scope == FolderScope::TheVaultsOwn {
             // Turning Local history on or off changes the kind of source on
             // the same notes, and that is the owner's to decide.
-            let stays = previous
-                .and_then(LocalFolders::as_written)
-                .is_some_and(|saved| {
-                    folders.read == saved.read && folders.checked.starts_with(&saved.checked)
-                });
-            return if stays {
+            return if previous.is_some_and(|previous| folders.stay_on(previous)) {
                 Ok(())
             } else {
                 Err(self.folder_needs_admin(vault_id))
@@ -958,7 +979,7 @@ impl<'a> VaultCollectionManagement<'a> {
         request: CreateVaultRequest,
     ) -> Result<VaultMutationResponse, VaultOperationError> {
         self.access
-            .key_has(KeyLevel::Manage)
+            .adds_vaults()
             .map_err(|refused| VaultOperationError::refused(&refused, None))?;
         // `VaultRegistryStore::add` generates the new Vault's ID internally
         // but returns only the resulting snapshot, so the created ID is
@@ -1009,13 +1030,7 @@ impl<'a> VaultCollectionManagement<'a> {
                 made.path.canonicalize().ok()
             });
             let people = &self.state.people;
-            // A folder of Hatchdoor's own choosing takes a key at manage, any
-            // other one an admin key.
-            let needs = match &made {
-                Some(_) => KeyLevel::Manage,
-                None => KeyLevel::Admin,
-            };
-            let owned = people.own_added_vault(&self.access, vault, cloned_into, needs);
+            let owned = people.own_added_vault(&self.access, vault, cloned_into, made.is_none());
             if let Err(refused) = owned.await {
                 error!(%vault_id, ?refused, "Could not save who owns a new Vault");
                 // Someone who is no admin would never see the Vault they made,
@@ -1062,8 +1077,8 @@ impl<'a> VaultCollectionManagement<'a> {
             HttpsCredentialsPatch::Replace { .. }
         );
 
-        let current = self
-            .listed()?
+        let listed = self.listed()?;
+        let current = listed
             .definition(vault_id)
             .ok_or_else(|| vault_not_found(vault_id))?;
         let own_clone = self.own_clone(vault_id, current.source());
@@ -1099,6 +1114,23 @@ impl<'a> VaultCollectionManagement<'a> {
             self.ensure_folder_allowed(&source, Some(previous), Some(vault_id))
         };
         ensure_allowed(current.source())?;
+        // Another repository can hold what the token of 2.x was kept from.
+        let ensure_no_other_repository = |previous: &VaultSource| {
+            if only_its_kind_changes(previous, &source) {
+                return Ok(());
+            }
+            let adds = self.access.adds_vaults();
+            adds.map_err(|refused| VaultOperationError::refused(&refused, Some(vault_id)))
+        };
+        // Asked before the save too, which first wants the Vault off: an agent
+        // would turn it off for nothing. One that read an older list hears that.
+        if made.is_none()
+            && listed.revision() == request.expected_registry_revision
+            && let Ok(as_listed) = normalize_structural_source(source.clone())
+            && !same_source_identity(current.source(), &as_listed)
+        {
+            ensure_no_other_repository(current.source())?;
+        }
         let replaced = own_clone
             .as_deref()
             .and_then(|clone| self.clone_replaced(clone, current.source(), &source));
@@ -1124,6 +1156,9 @@ impl<'a> VaultCollectionManagement<'a> {
             // The wait above can outlast a key or a role.
             self.may(vault_id, Need::Manage)?;
             ensure_allowed(pending.previous)?;
+            if pending.identity_changed {
+                ensure_no_other_repository(pending.previous)?;
+            }
             retired = match &replaced {
                 Some(replaced) => self.retire_home_clone(vault_id, replaced, &pending)?,
                 None => self.retire_managed_checkout(vault_id, &pending)?,
@@ -1348,14 +1383,14 @@ impl<'a> VaultCollectionManagement<'a> {
             Some(clone) => request.source.clone().into_clone_in(clone),
             None => request.source.clone(),
         };
-        let runs_the_instance = self.access.runs_the_instance().is_ok();
-        if request.source.names_a_folder() && !runs_the_instance {
+        let chooses_folders = self.access.chooses_folders().is_ok();
+        if request.source.names_a_folder() && !chooses_folders {
             return Err(self.folder_needs_admin(Some(vault_id)));
         }
         let was_managed = matches!(current, VaultSource::ManagedGit { .. });
         if matches!(asked, DescribedSource::ManagedGit { .. }) && !was_managed {
             // Another folder than the one it is on, wherever that is.
-            if !runs_the_instance {
+            if !chooses_folders {
                 return Err(self.folder_needs_admin(Some(vault_id)));
             }
             return self.place_clone(&request.name, asked);
@@ -1711,7 +1746,7 @@ impl<'a> VaultCollectionManagement<'a> {
         source: &VaultSource,
     ) -> VaultOperationError {
         let mut refused = registry_error(error, Some(vault_id));
-        if self.access.runs_the_instance().is_err()
+        if self.access.chooses_folders().is_err()
             && without_the_folders(
                 &refused.message,
                 source,
@@ -1760,7 +1795,7 @@ impl<'a> VaultCollectionManagement<'a> {
         summary.downloaded = self.own_clone(vault_id, definition.source()).is_some();
         if !reach.manages {
             withhold_settings(&mut summary);
-        } else if self.access.runs_the_instance().is_err() {
+        } else if self.access.chooses_folders().is_err() {
             withhold_folder(
                 &mut summary,
                 definition.source(),

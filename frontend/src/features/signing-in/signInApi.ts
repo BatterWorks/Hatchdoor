@@ -30,6 +30,8 @@ export type Session = {
       state: "not_set_up";
       /** It was updated from 2.x, and its old web token opens the setup. */
       old_web_token?: boolean;
+      /** Until when the agents of 2.x keep working with the token they share. */
+      agents_of_2x_until?: string;
     }
   | { state: "signed_in"; person: Person }
 );
@@ -38,6 +40,20 @@ export type Session = {
  * then opens the setup. */
 export const wasJustUpdated = (session: Session | null): boolean =>
   session?.state === "not_set_up" && session.old_web_token === true;
+
+/** "30 days", for how long the agents of 2.x keep working. Counted up: on the
+ * first day the last moment is just under 30 days away. */
+export function agentsOf2xLast(session: Session | null): string | null {
+  const until =
+    session?.state === "not_set_up" ? session.agents_of_2x_until : undefined;
+  if (!until) {
+    return null;
+  }
+  const days = Math.ceil(
+    (Date.parse(until) - Date.now()) / (24 * 60 * 60 * 1000),
+  );
+  return days > 0 ? `${days} day${days === 1 ? "" : "s"}` : null;
+}
 
 /** `id` outlives a rename. */
 export type Person = { id: string; sign_in_name: string; admin: boolean };

@@ -154,7 +154,7 @@ impl PeopleAccess {
             person.reset_link = Some(AdminLink {
                 fingerprint: link.fingerprint(),
                 ends_at: link.ends_at.clone(),
-                made_by: act.by.person().id.clone(),
+                made_by: act.by.named_person()?.id.clone(),
                 proof: None,
             });
             let entry = act.entry(Action::ResetLinkMade, person);
@@ -206,7 +206,7 @@ impl PeopleAccess {
                 return Ok(((), Vec::new()));
             }
             person.use_authenticator(None);
-            let admin = act.by.person().sign_in_name.clone();
+            let admin = act.by.named_person()?.sign_in_name.clone();
             // On no device of theirs, so each of them says it. Where the admin
             // was is not theirs to know.
             let nowhere = CameFrom::default();
@@ -449,7 +449,7 @@ impl PeopleAccess {
     /// their own locks this way.
     pub(super) fn require_admin_over(&self, by: &Doer, id: &str) -> Result<(), Refused> {
         self.require_admin_for(by, id)?;
-        if by.person().id == id {
+        if by.person().is_some_and(|person| person.id == id) {
             return Err(Refused::NotYourself);
         }
         Ok(())

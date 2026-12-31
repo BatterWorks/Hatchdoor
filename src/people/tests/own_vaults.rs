@@ -275,7 +275,7 @@ pub(super) fn remote(data: &TempDir, text: &str) -> String {
     folder.display().to_string()
 }
 
-fn from_git(url: &str) -> Value {
+pub(super) fn from_git(url: &str) -> Value {
     json!({ "type": "managed_git", "repository_url": url, "mode": "two_way" })
 }
 

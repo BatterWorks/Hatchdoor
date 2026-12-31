@@ -25,7 +25,7 @@ use std::sync::Arc;
 use crate::app_state::AppState;
 use crate::cache::SqliteCache;
 use crate::git::{WriteActor, WriteOrigin, WriteRecord};
-use crate::people::{Denied, Need, VaultAccess};
+use crate::people::{Denied, MadeBy, Need, VaultAccess};
 use crate::runtime_config::ConfigSnapshot;
 use crate::vault::{
     AttachmentOutcome, ExcludeMatcher, LayerMap, MovedFile, NoteEntry, SectionMode, TagDelete,
@@ -877,8 +877,9 @@ impl VaultMutation {
         // Nobody writes without a name. A visitor to a demo has none, and was
         // refused above.
         let actor = match access.names() {
-            Some((person, None)) => WriteActor::person(person),
-            Some((person, Some(key))) => WriteActor::agent(person, key),
+            Some(MadeBy::Person(person)) => WriteActor::person(person),
+            Some(MadeBy::Agent { person, key }) => WriteActor::agent(person, key),
+            Some(MadeBy::Key(key)) => WriteActor::key_alone(key),
             None => return Err(VaultOperationError::denied(vault_id, Denied::Unreachable)),
         };
         Ok(Self {

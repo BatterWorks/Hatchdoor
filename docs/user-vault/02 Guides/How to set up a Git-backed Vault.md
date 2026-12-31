@@ -70,6 +70,7 @@ Hatchdoor-Origin: mcp/cursor-vscode
 
 - `anna` is the sign-in name of somebody who made the change in the web app.
 - `marie, key "Cursor on the desktop"` is an agent that works for marie, with the name of its [[The security model#Agent keys|agent key]].
+- `key "Shared token from 2.x"`, without a person, is an agent that still uses the password all agents shared on 2.x: [[The security model#The shared token from 2.x]].
 - What follows after that is the summary the agent gave, if it gave one.
 
 Both names are the ones of that day. When somebody or a key gets another name later, the lines already written stay as they are. An admin can look up the old name in the [[The security model#What is on disk|activity record]].

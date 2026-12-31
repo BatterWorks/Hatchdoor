@@ -1035,7 +1035,13 @@ describe("the setup link (#1034)", () => {
 
 describe("after an update from 2.x (#1050)", () => {
   const UPDATED: Answer = () =>
-    json({ state: "not_set_up", old_web_token: true });
+    json({
+      state: "not_set_up",
+      old_web_token: true,
+      agents_of_2x_until: new Date(
+        Date.now() + 30 * 24 * 60 * 60 * 1000 - 60_000,
+      ).toISOString(),
+    });
   const WRONG = refusedWith("wrong_old_token", "That isn't the token.");
   const TRADED: Answer = () => json({ code: "a-fresh-code" });
   const LIVE: Answer = () => new Response(null, { status: 204 });
@@ -1054,13 +1060,30 @@ describe("after an update from 2.x (#1050)", () => {
 
     expect(await screen.findByText(YOU_GO_FIRST)).toBeVisible();
     expect(screen.getByText(/the access token you used/i)).toBeVisible();
-    // Until #1051 keeps them working, the page does not say they do.
-    expect(screen.queryByText(/agents/)).toBeNull();
+    expect(
+      screen.getByText(
+        /they will be yours\. Your agents keep working for 30 days\./,
+      ),
+    ).toBeVisible();
     expect(screen.getByLabelText("Sign-in name")).toHaveFocus();
     expect(sent).toEqual([
       { to: TRADE, body: { token: "the-old-token" } },
       { to: "POST /api/v1/setup/check", body: { code: "a-fresh-code" } },
     ]);
+  });
+
+  it("says nothing of agents where there were none", async () => {
+    window.localStorage.setItem(TOKEN_OF_2X_KEY, "the-old-token");
+    serve({
+      "GET /api/v1/session": () =>
+        json({ state: "not_set_up", old_web_token: true }),
+      [TRADE]: TRADED,
+      "POST /api/v1/setup/check": LIVE,
+    });
+    await openRefused();
+
+    expect(await screen.findByText(YOU_GO_FIRST)).toBeVisible();
+    expect(screen.queryByText(/agents/)).toBeNull();
   });
 
   it("asks for the token in a browser that has none", async () => {

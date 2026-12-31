@@ -121,6 +121,15 @@ export function SinceLastVisit({ children }: { children: ReactNode }) {
     );
   }
   const notices = page?.notices.filter(({ id }) => due?.includes(id)) ?? [];
+  const ofToken = notices.filter(({ what }) => what === "key_from_2x");
+  if (ofToken.length > 0) {
+    return (
+      <NewKeysNeeded
+        notices={ofToken}
+        onShowKeys={() => void navigate(OWN_KEYS)}
+      />
+    );
+  }
   if (page && notices.length > 0) {
     return (
       <News
@@ -160,6 +169,57 @@ function useSettle(notices: Notice[], mine: boolean, onSettled?: () => void) {
     busy,
     error: <ErrorLine message={error} />,
   };
+}
+
+/** After an update from 2.x, whose one token every agent still has. Nobody did
+ * it to the reader, so nothing asks whether it was them. */
+function NewKeysNeeded({
+  notices,
+  onShowKeys,
+}: {
+  notices: Notice[];
+  onShowKeys: () => void;
+}) {
+  const later = useSettle(notices, true);
+  const showKeys = useSettle(notices, true, onShowKeys);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const busy = later.busy || showKeys.busy;
+  return (
+    <SettingsModal
+      label="Your agents need a new key"
+      initialFocus={heading}
+      className="settings-modal-form own-dialog"
+    >
+      <h3 ref={heading} tabIndex={-1}>
+        Your agents need a new key
+      </h3>
+      <p>
+        Your agents still share the one token from 2.x. It stops on{" "}
+        <b>{onDay(notices[0].key?.ends_at ?? "")}</b>. Before then, make each
+        agent a key of its own.
+      </p>
+      {later.error}
+      {showKeys.error}
+      <div className="settings-modal-actions">
+        <button
+          type="button"
+          className="settings-btn"
+          onClick={later.settle}
+          disabled={busy}
+        >
+          Later
+        </button>
+        <button
+          type="button"
+          className="settings-btn settings-btn-hot"
+          onClick={showKeys.settle}
+          disabled={busy}
+        >
+          Go to my keys
+        </button>
+      </div>
+    </SettingsModal>
+  );
 }
 
 function News({
@@ -326,6 +386,10 @@ function NewsLine({ notice, before }: { notice: Notice; before?: Notice }) {
         {from}.
       </>
     );
+  }
+  if (notice.what === "key_from_2x") {
+    // It has a dialog of its own.
+    return null;
   }
   const isThere =
     before?.device_id === notice.device_id && onDay(before.at) === day;

@@ -52,6 +52,7 @@ export type Notice = Device & {
     | "key_made"
     | "key_changed"
     | "key_cancelled"
+    | "key_from_2x"
     | "tie_made"
     | "tie_removed";
   at: string;

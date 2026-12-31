@@ -88,6 +88,7 @@ export function fakeSecurity({
       guessing_from: 30,
       without_a_code: [],
       agent_keys: 0,
+      home_folders: { ready: true },
       service: null,
       an_admin_has_a_password: true,
       shipped_strong_words: ["phr", "phrh", "mfa"],

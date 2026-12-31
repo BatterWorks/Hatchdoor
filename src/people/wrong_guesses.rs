@@ -264,11 +264,7 @@ impl WrongGuesses {
         let now = self.clock.now();
         let mut counted = self.counted();
         let wait = counted.wait(&key, now);
-        let is_known = counted
-            .windows
-            .get(&key)
-            .is_some_and(|window| window.wrong.iter().any(|guess| guess.secret == secret));
-        if is_known {
+        if counted.knows(&key, secret) {
             return Ok(());
         }
         if let Some(wait) = wait {
@@ -477,6 +473,12 @@ impl Counted {
         self.windows.entry(key.clone()).or_default()
     }
 
+    /// Whether this wrong key or link is among the guesses counted there.
+    fn knows(&self, key: &Key, secret: Option<blake3::Hash>) -> bool {
+        (self.windows.get(key))
+            .is_some_and(|window| window.wrong.iter().any(|guess| guess.secret == secret))
+    }
+
     fn make_room(&mut self, now: SystemTime) {
         self.windows.retain(|_, window| {
             window.forget_the_old(now);
@@ -579,6 +581,27 @@ impl Try {
                 None => day.nobody += 1,
             }
         });
+    }
+}
+
+impl Try {
+    /// The same for a key somebody may have chosen themselves, which was looked
+    /// at slowly. As in [`WrongGuesses::wrong_secret`], the same one again is no
+    /// new guess, also when several with it were looked at together.
+    pub fn was_no_key(&self, secret: &str) {
+        let from = self.address.map(counted_as);
+        let at = self.guesses.clock.now();
+        let secret = Some(blake3::keyed_hash(&self.guesses.salt, secret.as_bytes()));
+        let key = Key::Address(from);
+        let mut counted = self.guesses.counted();
+        if counted.knows(&key, secret) {
+            return;
+        }
+        counted.window(&key, at).add(Guess { at, secret }, from);
+        drop(counted);
+        let wrong = Wrong::AgentKey;
+        self.guesses
+            .note(wrong.event(), self.address, at, |day| *wrong.of(day) += 1);
     }
 }
 

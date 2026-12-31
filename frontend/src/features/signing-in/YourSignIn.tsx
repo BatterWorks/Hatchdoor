@@ -11,10 +11,12 @@ import {
   MakeKey,
   OwnKeys,
   Pill,
+  SharedTokenNotice,
+  tokenFrom2x,
   usedWhen,
 } from "../agent-keys";
 import { KeptNotice, OpenLine, SettingsPart } from "../settings";
-import { othersOf, tieName } from "./deviceWords";
+import { onDay, othersOf, tieName } from "./deviceWords";
 import { ErrorLine } from "./ErrorLine";
 import { joinNames } from "./joinNames";
 import { EndOtherSignIns, EndSignIn, OwnDevices } from "./OwnDevices";
@@ -305,6 +307,7 @@ export function YourSignIn({
             switches={page.agents}
             isAdmin={page.admin}
           />
+          <SharedTokenNotice keys={page.agent_keys} isAdmin={page.admin} />
           <OwnKeys
             keys={page.agent_keys}
             switches={page.agents}
@@ -445,13 +448,16 @@ function keysOf({ agent_keys }: OwnPage): string {
 
 /** The one thing to know about the keys before opening their page. */
 function keyMark({ agent_keys, agents }: OwnPage) {
-  const word = !agents.connect
-    ? "switched off"
-    : agent_keys.some(endsIn)
-      ? "one ends soon"
-      : agent_keys.some((key) => isHeld(key, agents))
-        ? "only reading for now"
-        : null;
+  const token = tokenFrom2x(agent_keys);
+  const word = token?.ends_at
+    ? `2.x token ends ${onDay(token.ends_at)}`
+    : !agents.connect
+      ? "switched off"
+      : agent_keys.some(endsIn)
+        ? "one ends soon"
+        : agent_keys.some((key) => isHeld(key, agents))
+          ? "only reading for now"
+          : null;
   return word ? <Pill>{word}</Pill> : null;
 }
 

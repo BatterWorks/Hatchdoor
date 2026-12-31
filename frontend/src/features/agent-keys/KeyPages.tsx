@@ -259,8 +259,9 @@ export function ChangeKey({
         noValidate
       >
         <p>
-          The agent keeps the same key, so you don't have to paste anything
-          again. It was {madeOn(before)}.
+          {before.from_2x
+            ? "All your 2.x agents share this one. You can only take away from it: it can't get a later end date or do more than now."
+            : `The agent keeps the same key, so you don't have to paste anything again. It was ${madeOn(before)}.`}
         </p>
         <KeyFields
           form={form}
