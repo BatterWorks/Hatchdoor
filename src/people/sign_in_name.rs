@@ -2,6 +2,10 @@
 
 use unicode_normalization::UnicodeNormalization;
 
+/// A sign-in name is also the name of a folder, and is the same as another by
+/// the rule for those.
+pub use crate::folder_listing::name_key as key;
+
 /// The longest sign-in name, in characters. It is shown beside every change
 /// its person makes.
 const MAX_CHARS: usize = 40;
@@ -54,17 +58,6 @@ pub fn accept(raw: &str) -> Result<String, SignInNameError> {
         return Err(SignInNameError::Characters);
     }
     Ok(name)
-}
-
-/// What two spellings of one name share: names that differ only in capitals,
-/// or only in how an accent is encoded, are the same name (ADR-60 decision 3).
-pub fn key(name: &str) -> String {
-    name.trim()
-        .nfc()
-        .collect::<String>()
-        .to_lowercase()
-        .nfc()
-        .collect()
 }
 
 #[cfg(test)]

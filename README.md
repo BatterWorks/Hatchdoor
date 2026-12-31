@@ -186,9 +186,8 @@ branch each person already signs in as themselves and opens only the vaults they
 own or that were shared with them, with admins who manage the rest. A household
 or a small team can then run one Hatchdoor instead of one per person.
 
-Still to come before v3 ships: groups, a home folder for each person, and a key
-for each agent. Until then all agents share one password, which opens every
-vault. The released 2.x versions assume a single trusted user.
+Still to come before v3 ships: a key for each agent. Until then all agents share
+one password, which opens every vault. The released 2.x versions assume a single trusted user.
 
 Two other things are wanted but not slotted to a version yet:
 
@@ -238,23 +237,27 @@ HOST_VAULT_PATH=/absolute/path/to/your/markdown-vault
 What these mean:
 
 - `HOST_VAULT_PATH` is your Markdown vault on the host machine.
-- `HOST_CACHE_PATH`, `HOST_STATE_PATH`, and `HOST_MODELS_PATH` are optional
-  host-side locations for the generated cache, authoritative Vault registry,
-  and downloaded models; Compose defaults them beside the project.
+- `HOST_CACHE_PATH`, `HOST_STATE_PATH`, `HOST_PEOPLE_PATH`, and
+  `HOST_MODELS_PATH` are optional host-side locations for the generated cache,
+  the authoritative Vault registry, the people folder, and downloaded models;
+  Compose defaults them beside the project.
+- The people folder gets one folder per person. The Vaults they add by name or
+  from a Git address are in it, so back it up like your notes.
 
 Before the first start, create the data folders and hand them to the image's
 numeric `nonroot` user. Docker otherwise creates a missing bind source as root,
 and Hatchdoor cannot write its cache, its Vault registry or its model:
 
 ```bash
-mkdir -p data/cache data/state models
-chmod 700 data/cache data/state models
-sudo chown -R 65532:65532 data models
+mkdir -p data/cache data/state models people
+chmod 700 data/cache data/state models people
+sudo chown -R 65532:65532 data models people
 ```
 
-For rootless Podman, use `podman unshare chown -R 65532:65532 data models`
-instead of `sudo chown`. Apply the same ownership rule to a custom
-`HOST_CACHE_PATH`, `HOST_STATE_PATH` or `HOST_MODELS_PATH`.
+For rootless Podman, use
+`podman unshare chown -R 65532:65532 data models people` instead of
+`sudo chown`. Apply the same ownership rule to a custom `HOST_CACHE_PATH`,
+`HOST_STATE_PATH`, `HOST_PEOPLE_PATH` or `HOST_MODELS_PATH`.
 
 Do not add ordinary Settings values to `.env`: an unset value can be changed
 live in Settings. See [Configuration](#configuration) for the few deployment
@@ -330,6 +333,7 @@ Docker Compose mounts:
 | `/data/vault` | Markdown vault, source of truth |
 | `/data/cache` | Generated SQLite cache |
 | `/data/state` | Authoritative Vault identities and source definitions |
+| `/data/people` | One folder per person, for the Vaults they add by name or from a Git address |
 | `/models` | Downloaded search model and local Gemma terms receipt |
 
 ## Data And Safety Model

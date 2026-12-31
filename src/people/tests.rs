@@ -1450,6 +1450,9 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
 
 mod getting_back_in;
 mod groups;
+mod home_folders;
 mod managing;
+mod other_peoples_vaults;
 mod own_page;
+mod own_vaults;
 mod vault_access;

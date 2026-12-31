@@ -1,9 +1,10 @@
 //! Synchronization graphs for a validated, Vault-ID-owned managed checkout.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use git2::{FetchOptions, PushOptions, RemoteCallbacks, Repository, Signature};
 
@@ -1098,6 +1099,7 @@ fn move_branch(
 ) -> Result<(), ManagedSyncError> {
     let reference = format!("refs/heads/{}", config.branch);
     let local_tree = commit_tree(repository, local)?;
+    reject_a_link_out_of_the_repository(repository, config, &local_tree, tree)?;
     let hidden = hidden_files_changed(repository, &local_tree, tree)?;
     let on_disk = tree_for_disk(repository, &local_tree, tree, &hidden)
         .map_err(|_| ManagedSyncError::Validation)?;
@@ -1552,6 +1554,71 @@ fn large_files_changed_since_the_split(
         }
     }
     Ok(files)
+}
+
+/// Refuse a `target` whose symbolic links lead the Vault's subfolder out of the
+/// repository, where the Vault would be wherever the remote says. One that
+/// stays inside is the operator's to have, and so is one that leads where the
+/// local commit has it already.
+fn reject_a_link_out_of_the_repository(
+    repository: &Repository,
+    config: &ManagedSyncConfig,
+    local: &git2::Tree<'_>,
+    target: &git2::Tree<'_>,
+) -> Result<(), ManagedSyncError> {
+    let Ok(subdirectory) = config.vault_path.strip_prefix(&config.repository_path) else {
+        return Ok(());
+    };
+    let outside = leads_out(repository, target, subdirectory);
+    if outside.is_some() && outside != leads_out(repository, local, subdirectory) {
+        return Err(ManagedSyncError::Validation);
+    }
+    Ok(())
+}
+
+/// Where following `folder` in `tree`, link by link as the disk would, ends
+/// when that is not a folder of it. What a link names and the tree does not
+/// have is as bad as what is outside: it is `.git`, or nothing a Vault can be
+/// in.
+fn leads_out(repository: &Repository, tree: &git2::Tree<'_>, folder: &Path) -> Option<PathBuf> {
+    /// As many as Linux follows.
+    const LINKS: usize = 40;
+    let steps = |path: &Path| -> Vec<OsString> {
+        let steps = path.components().rev();
+        steps.map(|step| step.as_os_str().to_owned()).collect()
+    };
+    let mut ahead = steps(folder);
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    let ends =
+        |at: &Path, ahead: &[OsString]| Some(at.join(ahead.iter().rev().collect::<PathBuf>()));
+    while let Some(step) = ahead.pop() {
+        match Path::new(&step).components().next() {
+            Some(Component::Normal(_)) => at.push(&step),
+            Some(Component::ParentDir) if at.pop() => continue,
+            Some(Component::CurDir) | None => continue,
+            Some(_) => return ends(&at.join(&step), &ahead),
+        }
+        let entry = tracked_entry(tree, &at);
+        let link = entry.filter(|(_, mode)| *mode == i32::from(git2::FileMode::Link));
+        let Some((id, _)) = link else {
+            let is_folder = entry.is_some_and(|(_, mode)| mode == i32::from(git2::FileMode::Tree));
+            if links > 0 && !is_folder {
+                return ends(&at, &ahead);
+            }
+            continue;
+        };
+        links += 1;
+        let Ok(target) = repository.find_blob(id) else {
+            return ends(&at, &ahead);
+        };
+        if links > LINKS {
+            return ends(&at, &ahead);
+        }
+        at.pop();
+        ahead.extend(steps(Path::new(OsStr::from_bytes(target.content()))));
+    }
+    None
 }
 
 /// Refuse a checkout of `target` over `HEAD` that could not finish, or that

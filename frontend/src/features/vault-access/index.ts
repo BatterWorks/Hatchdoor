@@ -10,6 +10,9 @@ export {
   withoutGrant,
   withoutMember,
 } from "./reach";
+export { GiveVault } from "./GiveVault";
+export { RemovedVaults } from "./RemovedVaults";
+export { useRemovedVaults } from "./removedVaults";
 export { ShareVault } from "./ShareVault";
 export { knownVaultsNow, useKnownVaults } from "./useKnownVaults";
 export {

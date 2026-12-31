@@ -37,17 +37,19 @@ use crate::embed::{
 };
 use crate::handlers::{
     MAX_IN_MEMORY_UPLOAD_BYTES, PEOPLE_BODY_LIMIT, add_group_handler, add_person_handler,
-    cancel_reset_link_handler, change_password_handler, check_invite_handler, check_reset_handler,
-    check_setup_handler, create_folder_handler, create_vault_handler, demo_analytics_handler,
+    bring_vault_back_handler, cancel_reset_link_handler, change_password_handler,
+    check_invite_handler, check_reset_handler, check_setup_handler, create_folder_handler,
+    create_vault_handler, delete_vault_files_handler, demo_analytics_handler,
     demo_read_only_response, disable_vault_handler, disconnect_vault_handler, docs_router,
     download_transfer_handler, edit_vault_handler, enable_vault_handler,
     end_other_sign_ins_handler, end_sign_in_handler, finish_reset_handler, finish_setup_handler,
-    generate_mcp_token_handler, get_settings_handler, health_handler, invite_again_handler,
-    join_handler, list_folders_handler, list_people_handler, list_vaults_handler,
-    make_reset_link_handler, offer_authenticator_handler, own_page_handler, patch_settings_handler,
-    prove_for_reset_handler, prove_handler, publish_recovery_branch_handler, put_in_group_handler,
-    refresh_vault_handler, remove_authenticator_handler, remove_group_handler,
-    remove_person_handler, rename_group_handler, rename_person_handler,
+    forget_removed_vault_handler, generate_mcp_token_handler, get_settings_handler,
+    give_vault_handler, health_handler, invite_again_handler, join_handler, list_folders_handler,
+    list_people_handler, list_vaults_handler, make_reset_link_handler, offer_authenticator_handler,
+    own_page_handler, patch_settings_handler, prove_for_reset_handler, prove_handler,
+    publish_recovery_branch_handler, put_in_group_handler, refresh_vault_handler,
+    remove_authenticator_handler, remove_group_handler, remove_person_handler,
+    removed_vaults_handler, rename_group_handler, rename_person_handler,
     replace_authenticator_handler, retry_vault_handler, session_handler, set_admin_handler,
     settle_notices_handler, share_vault_handler, share_vault_with_group_handler, sign_in_handler,
     sign_out_handler, spa_index_handler, spa_not_found_handler, spa_note_handler,
@@ -64,6 +66,7 @@ use crate::handlers::{
     vault_scoped_update_note_handler, vault_scoped_upload_attachment_handler,
     vault_scoped_write_capabilities_handler, whats_new_handler,
 };
+use crate::home_folders::{ApartFrom, HomeFolders, PEOPLE_PATH};
 use crate::mcp::{HatchdoorMcpTransport, McpConfig};
 use crate::model_setup::{
     CacheIntegrity, GEMMA_REVISION, ModelSetup, NOMIC_REVISION, SelectedModel,
@@ -444,6 +447,26 @@ pub fn build_router(state: AppState) -> Router {
             .route(
                 "/api/v1/vaults/{vault_id}/refresh",
                 post(refresh_vault_handler).layer(demo_guard.clone()),
+            )
+            .route(
+                "/api/v1/vaults/{vault_id}/owner",
+                put(give_vault_handler).layer(demo_guard.clone()),
+            )
+            .route(
+                "/api/v1/removed-vaults",
+                get(removed_vaults_handler).layer(demo_guard.clone()),
+            )
+            .route(
+                "/api/v1/removed-vaults/{vault_id}",
+                delete(forget_removed_vault_handler).layer(demo_guard.clone()),
+            )
+            .route(
+                "/api/v1/removed-vaults/{vault_id}/bring-back",
+                post(bring_vault_back_handler).layer(demo_guard.clone()),
+            )
+            .route(
+                "/api/v1/removed-vaults/{vault_id}/delete-files",
+                post(delete_vault_files_handler).layer(demo_guard.clone()),
             )
             .route(
                 "/api/v1/vaults/{vault_id}/access/{person_id}",
@@ -1591,14 +1614,14 @@ fn where_links_go(
 
 /// The state folder: the one the Vault registry is in.
 fn state_directory(registry: &VaultRegistryStore) -> std::path::PathBuf {
-    registry
-        .path()
-        .parent()
+    directory_of(registry.path()).to_path_buf()
+}
+
+/// The folder a file is in, also when it is named without one.
+fn directory_of(file: &std::path::Path) -> &std::path::Path {
+    file.parent()
         .filter(|directory| !directory.as_os_str().is_empty())
-        .map_or_else(
-            || std::path::PathBuf::from("."),
-            std::path::Path::to_path_buf,
-        )
+        .unwrap_or(std::path::Path::new("."))
 }
 
 /// Run the instance this process was started for until it is told to stop.
@@ -1713,15 +1736,36 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
     let vault_registry = vault_registry.with_reserved_directories(
         [config.cache_db_path.as_path(), settings_path.as_path()]
             .into_iter()
-            .filter_map(std::path::Path::parent)
-            .map(|directory| {
-                if directory.as_os_str().is_empty() {
-                    std::path::PathBuf::from(".")
-                } else {
-                    directory.to_path_buf()
-                }
-            }),
+            .map(|file| directory_of(file).to_path_buf()),
     );
+    // ADR-60 decision 1. A path the operator chose refuses the start; the
+    // default one only means that there is no people folder.
+    let VaultSource::Local {
+        vault_path: vault_mount,
+    } = &config.vault_source;
+    let homes = HomeFolders::at_configured_path(
+        environment.get(PEOPLE_PATH).map(String::as_str),
+        &[
+            ApartFrom {
+                called: "the folder Hatchdoor looks for Vaults in",
+                path: vault_mount,
+            },
+            ApartFrom {
+                called: "the state folder",
+                path: &state_dir,
+            },
+            ApartFrom {
+                called: "the cache folder",
+                path: directory_of(&config.cache_db_path),
+            },
+            ApartFrom {
+                called: "the folder of the settings file",
+                path: directory_of(&settings_path),
+            },
+        ],
+        vault_registry.clone(),
+    )
+    .map_err(refuse_start)?;
     // The registry step below may write an empty registry, so it runs only
     // after the security and configuration refusals above.
     // ADR-40 decision 6: whether this install existed is read before anything
@@ -1747,8 +1791,24 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
             VaultRegistryState::Ready(listed) => listed.vault_ids().collect(),
             VaultRegistryState::Recovery(_) => Vec::new(),
         };
-        PeopleAccess::open(&state_dir, &instance_state, &listed, clock.clone())
-            .map_err(|error| refuse_start(format!("People and access startup failed: {error}")))?
+        PeopleAccess::open(
+            &state_dir,
+            &instance_state,
+            &listed,
+            homes.clone(),
+            clock.clone(),
+        )
+        .map_err(|error| refuse_start(format!("People and access startup failed: {error}")))?
+    };
+    // After the people files, which say how far it got, and before the first
+    // Vault runs.
+    let registry_state = if config.demo_mode {
+        registry_state
+    } else {
+        crate::vault_management::settle_stopped_moves(&vault_registry, &people);
+        vault_registry
+            .load()
+            .map_err(|error| refuse_start(format!("Vault registry startup failed: {error}")))?
     };
     let instance_versions = Arc::new(record_instance_start(&instance_state, existing_install));
     // One store for every section, so their writes share its lock (#426).

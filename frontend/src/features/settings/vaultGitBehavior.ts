@@ -55,11 +55,18 @@ export const DEFAULT_POLL_MINUTES = 1440;
 export const MAX_POLL_MINUTES = 1440;
 export const MIN_POLL_MINUTES = 1;
 
-export function sourceLabel(source: VaultSource | undefined): string {
+/** What a Vault is. */
+export function sourceLabel({ source, downloaded }: VaultSummary): string {
   if (!source) return "Vault source";
+  if (downloaded || source.type === "managed_git") return "Downloaded from Git";
   if (source.type === "local") return "A folder on this server";
-  if (source.type === "existing_git") return "An existing Git folder";
-  return "A managed Git checkout";
+  return "An existing Git folder";
+}
+
+/** The folder a Vault is in, where the reader is told it. */
+export function sourceFolder(source: VaultSource): string | undefined {
+  if (source.type === "local") return source.path;
+  return source.type === "existing_git" ? source.repository_path : undefined;
 }
 
 /** Issue #121: what the record stores is two facts (where the folder came

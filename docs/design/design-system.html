@@ -1887,6 +1887,7 @@
     <a href="#vault-access">Who can open a Vault</a>
     <a href="#access-table">Who can open what</a>
     <a href="#choice-chips">Names that are in or out</a>
+    <a href="#removed-vaults">Removing and giving away</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -4058,7 +4059,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb"><b>A change to who is in a group needs no question</b>, because it can be taken back. The kept <span class="key">.settings-notice</span> at the top says what it did, <i>lotte is out of Household and can no longer open Garden plans</i>, with <i>Undo</i> as a <span class="key">.settings-mini</span> before <i>Close</i>. Removing a group cannot be taken back, so its dialog first lists every Vault with who loses it and who drops to Read, in a <span class="key">.vault-access-effects</span>. The window of <a href="#vault-access">&sect;42</a> shows the same list before it stops sharing with a group.</p>
 
       <div class="tag-row">
-        <span class="key">features/people/PeopleAndGroups.tsx</span><span class="key">features/people/GroupPage.tsx</span><span class="key">features/people/PersonPage.tsx</span><span class="key">features/people/OneTimeLinkDialog.tsx</span><span class="key">features/people/people.css</span><span class="key">.person-waiting</span><span class="key">.person-dialog</span><span class="key">.person-actions</span><span class="key">.one-time-link</span>
+        <span class="key">features/people/PeopleAndGroups.tsx</span><span class="key">features/people/GroupPage.tsx</span><span class="key">features/people/PersonPage.tsx</span><span class="key">features/people/OneTimeLinkDialog.tsx</span><span class="key">features/people/people.css</span><span class="key">.person-waiting</span><span class="key">.person-dialog</span><span class="key">.person-actions</span><span class="key">.settings-copy-line</span>
       </div>
     </section>
 
@@ -4118,6 +4119,27 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb"><b>For one of a few</b>, use the <span class="key">.settings-segmented</span> of the settings. For a long list, use a choice field with a button, as a group&rsquo;s page does.</p>
 
       <div class="tag-row"><span class="key">features/people/Chips.tsx</span><span class="key">features/people/people.css</span><span class="key">.choice-chips</span><span class="key">.choice-chip</span></div>
+    </section>
+
+    <section class="doc-section" id="removed-vaults">
+      <div class="doc-section-num">&sect;45</div>
+      <h2>Adding, removing and giving away a Vault</h2>
+      <p class="blurb"><b>Add a Vault asks for a name and what to start from</b> (#843, option D; #1041), a <span class="key">.settings-segmented</span> with <i>A new empty Vault</i>, <i>A Git address</i> and, for an admin alone, <i>A folder on this server</i>, which brings the <a href="#folder-picker">folder picker</a>. The first two end in one sentence that says where the Vault is kept and that nobody else can open it yet. Somebody who is not an admin sees no folder and no path anywhere.</p>
+
+      <p class="blurb"><b>A line to copy</b> is a <span class="key">.settings-copy-line</span>: the text in mono in the box of an access key, with <i>Copy</i> as a <span class="key">.settings-mini</span> at its right end that reads <i>Copied</i> afterwards. It holds an invite or a reset link, and the line for the setup file when the server has no place for home folders. A sentence above it says where the line goes. The button of the dialog stays off until the place is there, and somebody who cannot add the line reads whom to ask instead.</p>
+
+      <div class="stage">
+        <div style="max-width:32rem;">
+          <div style="display:flex; gap:0.6rem; align-items:center; margin-bottom:1.2rem; padding:0.5rem 0.6rem; border:1px solid var(--rule-strong); background:var(--paper);"><code style="flex:1; font:0.8rem var(--font-mono);">- ./people:/data/people</code><span style="padding:0.35rem 0.6rem; border:1px solid var(--rule-strong); font:600 0.6rem var(--font-display); letter-spacing:0.08em; text-transform:uppercase;">Copy</span></div>
+          <div style="display:flex; gap:0.5rem; align-items:center; padding:0.75rem 0; border-bottom:1px solid var(--rule);"><span style="flex:1;"><span style="font:620 0.88rem var(--font-display);">Garden plans</span><span style="display:block; font-size:0.78rem; color:var(--muted);">tomas owned it &middot; removed 3 days ago</span><code style="font:0.72rem var(--font-mono); color:var(--muted);">/data/people/tomas/Garden plans</code></span><span style="padding:0.35rem 0.6rem; border:1px solid var(--rule-strong); font:600 0.6rem var(--font-display); letter-spacing:0.08em; text-transform:uppercase;">Bring back</span><span style="padding:0.35rem 0.6rem; border:1px solid var(--err-fg); color:var(--err-fg); font:600 0.6rem var(--font-display); letter-spacing:0.08em; text-transform:uppercase;">Delete files</span></div>
+        </div>
+      </div>
+
+      <p class="blurb"><b>Removed Vaults</b> is the last line under an admin&rsquo;s own Vaults in Settings, with the count at the right end, and is gone while there are none. Its page has one <span class="key">.settings-line</span> of <a href="#open-line">&sect;39</a> per Vault: whose it was, when it was removed and its folder in mono. <i>Bring back</i> asks once and says who gets it. <i>Delete files</i> is in <span class="key">--err-fg</span>, names the folder in its dialog and asks for the code of <a href="#proof">&sect;40</a>. A Vault whose folder is not there has <i>Take off the list</i> in the place of <i>Delete files</i>, a plain <span class="key">.settings-mini</span>.</p>
+
+      <p class="blurb"><b>Give to someone else</b> is a plain <span class="key">.settings-btn</span> between <i>Rebuild search index</i> and <i>Disconnect Vault</i>, for an admin. The dialog has one choice, the new owner, and a <span class="key">.settings-notice-warn</span> that the folder moves and that Obsidian or a sync app will not find it any more.</p>
+
+      <div class="tag-row"><span class="key">features/settings/VaultCreation.tsx</span><span class="key">features/settings/NoHomeFolders.tsx</span><span class="key">features/settings/CopyLine.tsx</span><span class="key">features/vault-access/RemovedVaults.tsx</span><span class="key">features/vault-access/GiveVault.tsx</span><span class="key">.settings-copy-line</span><span class="key">.vault-access-folder</span><span class="key">.vault-access-path</span></div>
     </section>
 
   </main>

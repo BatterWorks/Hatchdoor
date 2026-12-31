@@ -75,11 +75,17 @@ function joinedPath(repository: string, subdirectory?: string): string {
 const SUBFOLDER_MISSING =
   "This Vault's folder is not in the downloaded Git repository. Check the subfolder in this Vault's settings.";
 
+/** Whether Hatchdoor downloaded this Vault from Git itself, into its own state
+ * folder or into a home folder. */
+const isDownloaded = (vault: VaultSummary): boolean =>
+  vault.source?.type === "managed_git" || vault.downloaded === true;
+
 /** Whether a Vault downloaded from Git is kept in a subfolder of it. */
 function keptInSubfolder(vault: VaultSummary): boolean {
   return (
-    vault.source?.type === "managed_git" &&
-    insideFolder(vault.source.vault_subdirectory) !== ""
+    isDownloaded(vault) &&
+    vault.source?.type !== "local" &&
+    insideFolder(vault.source?.vault_subdirectory) !== ""
   );
 }
 
@@ -98,7 +104,7 @@ function refusedWithSubfolder(vault: VaultSummary): boolean {
  * (#968). */
 export function firstDownloadRunning(vault: VaultSummary): boolean {
   return (
-    vault.source?.type === "managed_git" &&
+    isDownloaded(vault) &&
     vault.git === "pending" &&
     vault.activation === "unavailable" &&
     vault.activation_error?.code !== "vault_path_unreadable" &&
@@ -115,13 +121,13 @@ function activationSentence(vault: VaultSummary): string | undefined {
   if (error?.code !== "vault_path_unavailable" || !error.retryable) {
     return error?.message;
   }
-  // A managed Git Vault's folder is Hatchdoor's own, made by the first clone:
+  // The folder of a downloaded Vault is Hatchdoor's own, made by the first clone:
   // its path means nothing to the reader, and its absence means no clone yet.
   // Unless what is missing is the subfolder this Vault is kept in: the server
   // says the repository is there without it, whatever stopped the last sync
   // (#968), Git is healthy, so the repository did download, or a first
   // download was refused for it.
-  if (vault.source?.type === "managed_git") {
+  if (isDownloaded(vault)) {
     if (firstDownloadRunning(vault)) {
       return "This Vault's notes are being downloaded from Git for the first time.";
     }
@@ -141,12 +147,17 @@ function activationSentence(vault: VaultSummary): string | undefined {
     return error.message;
   }
   const folder =
-    vault.source.type === "local"
-      ? vault.source.path
-      : joinedPath(
+    vault.source.type === "existing_git" && vault.source.repository_path
+      ? joinedPath(
           vault.source.repository_path,
           vault.source.vault_subdirectory,
-        );
+        )
+      : vault.source.type === "local"
+        ? vault.source.path
+        : undefined;
+  if (!folder) {
+    return "Hatchdoor can't find this Vault's folder. Ask an admin to check that it still exists, then press Try again.";
+  }
   return `Hatchdoor can't find this Vault's folder: ${folder}. Check that it still exists and that the server can reach it, then press Try again.`;
 }
 

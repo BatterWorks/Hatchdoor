@@ -19,6 +19,7 @@ mod files;
 mod fingerprint;
 mod getting_back_in;
 mod groups;
+mod homes;
 mod invite;
 mod managing;
 mod one_time_link;
@@ -45,6 +46,7 @@ pub use own_page::{NewPassword, OwnPage};
 pub use vault_access::{Denied, Holder, Level, NamedVault, Need, Reach, VaultAccess, WhoHasAccess};
 
 use crate::clock::Clock;
+use crate::home_folders::HomeFolders;
 use crate::instance_state::InstanceStateStore;
 use crate::vault_registry::VaultId;
 use activity::{Action, Entry, EntryActor, EntryPerson};
@@ -290,6 +292,8 @@ struct Inner {
     /// `None` keeps everything in memory: a demo, which never reads the
     /// people files or writes them (ADR-63), and a test's bare state.
     state_dir: Option<PathBuf>,
+    /// `None` where nobody is ever added: a demo, and a test's bare state.
+    homes: Option<HomeFolders>,
     clock: Clock,
     /// What every request looks at, so nobody holds it during slow work.
     on_file: Mutex<OnFile>,
@@ -308,14 +312,20 @@ struct OnFile {
 impl PeopleAccess {
     /// A demo's: nobody is on file, and nothing is read or written.
     pub fn of_a_demo(clock: Clock) -> Self {
-        Self::holding(None, clock, Some(Records::default()))
+        Self::holding(None, None, clock, Some(Records::default()))
     }
 
-    fn holding(state_dir: Option<PathBuf>, clock: Clock, records: Option<Records>) -> Self {
+    fn holding(
+        state_dir: Option<PathBuf>,
+        homes: Option<HomeFolders>,
+        clock: Clock,
+        records: Option<Records>,
+    ) -> Self {
         let uses_saved_at = clock.now();
         Self {
             inner: Arc::new(Inner {
                 state_dir,
+                homes,
                 clock,
                 on_file: Mutex::new(OnFile {
                     records,
@@ -336,6 +346,7 @@ impl PeopleAccess {
         state_dir: &Path,
         instance_state: &InstanceStateStore,
         vaults: &[VaultId],
+        homes: HomeFolders,
         clock: Clock,
     ) -> Result<Self, String> {
         let written_before = were_written(instance_state);
@@ -390,7 +401,9 @@ impl PeopleAccess {
                 );
             })
             .ok();
-        Ok(Self::holding(Some(state_dir.to_path_buf()), clock, records))
+        let people = Self::holding(Some(state_dir.to_path_buf()), Some(homes), clock, records);
+        people.make_missing_homes();
+        Ok(people)
     }
 
     fn on_file(&self) -> MutexGuard<'_, OnFile> {
@@ -831,6 +844,7 @@ impl PeopleAccess {
         let mut after = before.clone();
         after.sign_ins.retain(|sign_in| !has_ended(sign_in, now));
         let entries = change(&mut after)?;
+        self.make_homes_of_the_new(&before, &mut after);
         if after.took_the_last_way_in_since(&before) {
             return Err(Refused::LastWayIn);
         }
@@ -1206,6 +1220,7 @@ mod for_tests {
                 from: CameFrom::default(),
             };
             Self::holding(
+                None,
                 None,
                 Clock::default(),
                 Some(Records {

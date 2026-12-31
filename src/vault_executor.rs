@@ -2022,7 +2022,7 @@ fn finish_git_turn(
 /// `activation_snapshot` only stats `vault_path` once, at `reconcile()`
 /// time, before any managed checkout exists — authoritative local-content
 /// availability whenever a turn completes successfully. A failed turn changes
-/// it only as [`publish_managed_folder_after_git_failure`] describes, so a
+/// it only as [`publish_folder_after_git_failure`] describes, so a
 /// Vault that already has a usable checkout stays browsable through a later
 /// sync failure. [`finish_git_turn`] feeds the outcome back to the scheduler.
 ///
@@ -2075,14 +2075,15 @@ fn publish_managed_git_turn_outcome(
                     detail: error.detail().map(VaultRuntimeErrorDetail::from),
                 }),
             );
-            if publish_managed_folder_after_git_failure(control_block) {
+            if publish_folder_after_git_failure(control_block) {
                 coordinator.request(vault_id, VaultWorkKind::Index);
             }
         }
     }
 }
 
-/// Publish what a failed sync did to a managed Vault's own folder (#898). A
+/// Publish what a failed sync did to the folder of a Vault with a remote
+/// (#898). A
 /// pulled commit can remove the folder, which fails the turn: the Vault is then
 /// unavailable, as it would be after a restart. And a turn can bring the
 /// folder back and fail later, at a refused push for one: the Vault is then
@@ -2090,13 +2091,11 @@ fn publish_managed_git_turn_outcome(
 ///
 /// A failed turn may never have checked where the folder leads, so one that a
 /// symbolic link takes out of the checkout never makes a Vault available.
-fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -> bool {
-    if !matches!(
+fn publish_folder_after_git_failure(control_block: &VaultControlBlock) -> bool {
+    let is_managed = matches!(
         control_block.definition().source(),
         RegistryVaultSource::ManagedGit { .. }
-    ) {
-        return false;
-    }
+    );
     let was_active = control_block.snapshot().activation == VaultActivationStatus::Active;
     let (status, error) =
         stat_local_content(control_block.definition(), control_block.vault_path());
@@ -2104,7 +2103,7 @@ fn publish_managed_folder_after_git_failure(control_block: &VaultControlBlock) -
     // One that stays unavailable is published again: a checkout may have
     // landed without the folder, or gone, which its error says (#968).
     if (was_active && readable)
-        || (readable && !is_in_own_checkout(control_block))
+        || (readable && is_managed && !is_in_own_checkout(control_block))
         || control_block
             .set_local_content_status(status, error)
             .is_err()

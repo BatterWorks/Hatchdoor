@@ -1170,16 +1170,20 @@ impl VaultControlBlock {
             self.vault_path(),
             &crate::vault::VaultScanConfig { exclude },
         )
-        .map_err(|error| VaultRuntimeError {
+        .map_err(|error| self.unreadable(&error))
+    }
+
+    /// For whoever may read the Vault, who is not told where it is.
+    fn unreadable(&self, error: &dyn std::fmt::Display) -> VaultRuntimeError {
+        let vault_id = self.definition.vault_id();
+        let folder = self.vault_path().display();
+        tracing::warn!(%vault_id, %folder, %error, "Could not read a Vault");
+        VaultRuntimeError {
             code: "vault_read_unavailable".to_string(),
-            message: format!(
-                "Could not read Vault {} from '{}': {error}",
-                self.definition.vault_id(),
-                self.vault_path().display()
-            ),
+            message: format!("Could not read Vault {vault_id}: its folder can't be read"),
             retryable: true,
             detail: None,
-        })
+        }
     }
 
     /// This Vault's authoritative index with its link graph, for a links read.
@@ -1295,16 +1299,7 @@ impl VaultControlBlock {
             self.vault_path(),
             &crate::vault::VaultScanConfig { exclude },
         )
-        .map_err(|error| VaultRuntimeError {
-            code: "vault_read_unavailable".to_string(),
-            message: format!(
-                "Could not read Vault {} from '{}': {error}",
-                self.definition.vault_id(),
-                self.vault_path().display()
-            ),
-            retryable: true,
-            detail: None,
-        })
+        .map_err(|error| self.unreadable(&error))
     }
 
     /// The published status survives a panic raised while its lock was held:
@@ -2319,6 +2314,22 @@ impl VaultCollectionRuntime {
         .await;
     }
 
+    /// Wait for every change to this Vault's notes that was let in before it
+    /// was turned off, removed or edited.
+    pub(crate) async fn wait_for_retired(&self, vault_id: VaultId) {
+        let retiring: Vec<_> = {
+            let state = self
+                .state
+                .read()
+                .expect("Vault collection runtime poisoned");
+            let of_this = |block: &&VaultControlBlock| block.definition().vault_id() == vault_id;
+            state.retiring.iter().filter(of_this).cloned().collect()
+        };
+        for block in retiring {
+            block.wait_for_mutation_safe_boundary().await;
+        }
+    }
+
     async fn reconcile_and_reconstruct_with_mutation_boundary(
         &self,
         registry: &VaultRegistryStore,
@@ -3093,10 +3104,43 @@ fn retained_snapshot_search_status(
 /// at `reconcile()` time, and the Vault work executor uses it again after a
 /// managed-Git turn made the checkout or changed it, so the call sites can
 /// never drift on what "unavailable" means for a Vault path.
+///
+/// No message names the folder. Everyone who reads the Vault gets it with a
+/// refused read, and only an admin is told where on the server a Vault is
+/// (ADR-60); they see the folder beside the message.
 pub(crate) fn stat_local_content(
     definition: &VaultDefinition,
     vault_path: &Path,
 ) -> (LocalContentStatus, Option<VaultRuntimeError>) {
+    // A note written before the first download would be in its way.
+    if let RegistryVaultSource::ExistingGit {
+        repository_path, ..
+    } = definition.source()
+        && crate::git::home_clone::is_to_download(repository_path)
+    {
+        return (
+            LocalContentStatus::Unavailable,
+            Some(VaultRuntimeError {
+                code: "vault_path_unavailable".to_string(),
+                message: "The notes of this Vault have not been downloaded from Git yet"
+                    .to_string(),
+                retryable: true,
+                detail: None,
+            }),
+        );
+    }
+    if leads_out_of_its_repository(definition, vault_path) {
+        return (
+            LocalContentStatus::Unavailable,
+            Some(VaultRuntimeError {
+                code: "vault_path_unavailable".to_string(),
+                message: "The Vault's folder is a link that leads out of its Git repository"
+                    .to_string(),
+                retryable: false,
+                detail: None,
+            }),
+        );
+    }
     match std::fs::metadata(vault_path) {
         Ok(metadata) if metadata.is_dir() => {
             match directory_content_status(vault_path, &metadata) {
@@ -3108,7 +3152,7 @@ pub(crate) fn stat_local_content(
             LocalContentStatus::Unavailable,
             Some(VaultRuntimeError {
                 code: "vault_path_not_directory".to_string(),
-                message: format!("Vault path '{}' is not a directory", vault_path.display()),
+                message: "The Vault's folder is not a directory".to_string(),
                 retryable: false,
                 detail: None,
             }),
@@ -3127,10 +3171,7 @@ pub(crate) fn stat_local_content(
                 LocalContentStatus::Unavailable,
                 Some(VaultRuntimeError {
                     code: "vault_path_unreadable".to_string(),
-                    message: format!(
-                        "Vault directory '{}' is not readable: {error}",
-                        vault_path.display()
-                    ),
+                    message: format!("The Vault's folder is not readable: {error}"),
                     retryable: true,
                     detail: None,
                 }),
@@ -3140,15 +3181,30 @@ pub(crate) fn stat_local_content(
             LocalContentStatus::Unavailable,
             Some(VaultRuntimeError {
                 code: "vault_path_unavailable".to_string(),
-                message: format!(
-                    "Vault path '{}' is unavailable: {error}",
-                    vault_path.display()
-                ),
+                message: format!("The Vault's folder is unavailable: {error}"),
                 retryable: true,
                 detail: is_managed_checkout_downloaded(definition, vault_path)
                     .then_some(VaultRuntimeErrorDetail::NotInCheckout),
             }),
         ),
+    }
+}
+
+/// Whether a Vault that is a subfolder of an existing Git checkout is, with
+/// every symbolic link followed, outside that checkout. What is in a checkout
+/// is up to its remote, so such a Vault could be any folder of the server.
+fn leads_out_of_its_repository(definition: &VaultDefinition, vault_path: &Path) -> bool {
+    let RegistryVaultSource::ExistingGit {
+        repository_path,
+        vault_subdirectory: Some(_),
+        ..
+    } = definition.source()
+    else {
+        return false;
+    };
+    match (repository_path.canonicalize(), vault_path.canonicalize()) {
+        (Ok(repository), Ok(vault)) => !vault.starts_with(repository),
+        _ => false,
     }
 }
 
@@ -3182,10 +3238,7 @@ fn directory_content_status(
 ) -> Result<LocalContentStatus, VaultRuntimeError> {
     std::fs::read_dir(vault_path).map_err(|error| VaultRuntimeError {
         code: "vault_path_unreadable".to_string(),
-        message: format!(
-            "Vault directory '{}' is not readable: {error}",
-            vault_path.display()
-        ),
+        message: format!("The Vault's folder is not readable: {error}"),
         retryable: true,
         detail: None,
     })?;
@@ -3206,7 +3259,7 @@ fn directory_is_writable(
 
     let path = CString::new(vault_path.as_os_str().as_bytes()).map_err(|_| VaultRuntimeError {
         code: "vault_path_unavailable".to_string(),
-        message: format!("Vault path '{}' contains a null byte", vault_path.display()),
+        message: "The path of the Vault's folder contains a null byte".to_string(),
         retryable: false,
         detail: None,
     })?;
@@ -3217,7 +3270,7 @@ fn directory_is_writable(
     if result == 0 {
         return Ok(true);
     }
-    classify_write_probe_failure(vault_path, &std::io::Error::last_os_error())
+    classify_write_probe_failure(&std::io::Error::last_os_error())
 }
 
 #[cfg(not(unix))]
@@ -3237,10 +3290,7 @@ fn directory_is_writable(
 /// `EACCES`. Both mean the same thing to us - browse and index the Vault,
 /// refuse mutations - so both must classify as read-only.
 #[cfg(unix)]
-fn classify_write_probe_failure(
-    vault_path: &Path,
-    error: &std::io::Error,
-) -> Result<bool, VaultRuntimeError> {
+fn classify_write_probe_failure(error: &std::io::Error) -> Result<bool, VaultRuntimeError> {
     if matches!(
         error.kind(),
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
@@ -3249,10 +3299,7 @@ fn classify_write_probe_failure(
     }
     Err(VaultRuntimeError {
         code: "vault_path_unavailable".to_string(),
-        message: format!(
-            "Vault path '{}' availability check failed: {error}",
-            vault_path.display()
-        ),
+        message: format!("Checking the Vault's folder failed: {error}"),
         retryable: true,
         detail: None,
     })

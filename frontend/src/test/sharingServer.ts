@@ -6,7 +6,10 @@ import { vi } from "vitest";
 
 import type { ListedGroup, ListedPerson } from "../features/people/people";
 import type { GrantLevel, VaultSummary } from "../types";
+import type { HomeFolders } from "../features/signing-in";
+import type { RemovedVault } from "../features/vault-access/removedVaults";
 import { healthyVault } from "./fixtures/vaults";
+import { RIGHT_CODE } from "./peopleServer";
 
 export type SharedVault = {
   name: string;
@@ -37,20 +40,32 @@ export function fakeSharing({
   vaults,
   people = PEOPLE,
   groups = {},
+  homeFolders = { ready: true },
+  removed = [],
 }: {
   viewer: string;
   vaults: SharedVault[];
   people?: string[];
   /** Who is in each group, by its name. */
   groups?: Record<string, string[]>;
+  homeFolders?: HomeFolders;
+  removed?: RemovedVault[];
 }) {
   const server = {
     vaults,
     people,
     groups,
     admins: ["nora"],
+    homeFolders,
+    removed,
+    /** Counts the changes to the list of Vaults. */
+    revision: 1,
     /** What the next change is refused with. */
     refusal: null as { code: string; message?: string; error?: string } | null,
+    /** The folder a Vault that is given away leaves behind. */
+    leftBehind: undefined as string | undefined,
+    /** Whether a change to a Vault never gets an answer. */
+    isSilent: false,
     /** Whether the list of Vaults can't be read. */
     vaultsAway: false,
     /** What a read of the note counts, the last after a change, waits for. */
@@ -169,18 +184,69 @@ export function fakeSharing({
     });
     return new Response(null, { status: 204 });
   };
+  /** Add a Vault, remove one for everyone, or do what an admin does to one. */
+  const changeVaults = (
+    name: string | undefined,
+    part: string | undefined,
+    body: { name: string; person_id: string; proof?: string },
+  ) => {
+    const gone = server.removed.find((vault) => vault.name === name);
+    switch (part) {
+      case undefined: {
+        if (gone) {
+          break;
+        }
+        if (name) {
+          server.vaults = server.vaults.filter((vault) => vault.name !== name);
+          return json({ registry_revision: server.revision });
+        }
+        const added = { name: body.name, owner: viewer, grants: {} };
+        server.vaults = [...server.vaults, added];
+        return json({ vault: summaryOf(added) }, 201);
+      }
+      case "/owner":
+        server.vaults = server.vaults.map((vault) =>
+          vault.name === name
+            ? { ...vault, owner: body.person_id.slice("id-".length) }
+            : vault,
+        );
+        return json({
+          registry_revision: server.revision,
+          left_behind: server.leftBehind,
+        });
+      case "/delete-files":
+        if (body.proof !== RIGHT_CODE) {
+          return json(
+            { code: "proof_needed", error: "Type your code first." },
+            403,
+          );
+        }
+        break;
+      default:
+        server.vaults = [
+          ...server.vaults,
+          {
+            name: String(name),
+            owner: gone?.owner?.sign_in_name ?? null,
+            grants: {},
+          },
+        ];
+    }
+    server.removed = server.removed.filter((vault) => vault !== gone);
+    return new Response(null, { status: 204 });
+  };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
     server.asked.push(`${method} ${url}`);
-    if (url === "/api/v1/vaults") {
+    if (url === "/api/v1/vaults" && method === "GET") {
       if (server.vaultsAway) {
         return json({ error: "Away." }, 500);
       }
       const reached = server.vaults.filter((vault) => levelOf(vault));
       const others = server.vaults.filter((vault) => !levelOf(vault));
       return json({
-        registry_revision: 1,
+        registry_revision: server.revision,
         collection_revision: 1,
         demo_mode: false,
         vaults: reached.map(summaryOf),
@@ -193,6 +259,29 @@ export function fakeSharing({
         data: server.vaults
           .filter((vault) => levelOf(vault))
           .map((vault) => ({ vault_id: `vault-${vault.name}`, note_count: 7 })),
+      });
+    }
+    const changeOfVaults =
+      /^\/api\/v1\/(?:removed-)?vaults(?:\/vault-([^/?]+))?(\/owner|\/bring-back|\/delete-files)?(?:\?.*)?$/.exec(
+        url,
+      );
+    if (changeOfVaults && method !== "GET") {
+      const [, name, part] = changeOfVaults;
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      server.sent.push([method, `${name ?? ""}${part ?? ""}`, body]);
+      if (server.isSilent) {
+        throw new TypeError("no answer");
+      }
+      if (server.refusal) {
+        return json(server.refusal, 409);
+      }
+      server.revision += 1;
+      return changeVaults(name, part, body);
+    }
+    if (url === "/api/v1/removed-vaults") {
+      return json({
+        registry_revision: server.revision,
+        vaults: server.removed,
       });
     }
     if (url === "/api/v1/people") {
@@ -209,7 +298,8 @@ export function fakeSharing({
       return json({
         sign_in_name: viewer,
         admin: isAdmin(),
-        other_admins: [],
+        other_admins: server.admins.filter((name) => name !== viewer),
+        home_folders: server.homeFolders,
         password: null,
         authenticator: null,
         proved_until: null,

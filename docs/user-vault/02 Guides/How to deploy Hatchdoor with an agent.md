@@ -138,8 +138,8 @@ Create the deployment folder:
 
 ```bash
 mkdir -p ~/hatchdoor && cd ~/hatchdoor
-mkdir -p data/cache data/state models vault
-chmod 700 data/cache data/state models
+mkdir -p data/cache data/state models people vault
+chmod 700 data/cache data/state models people
 ```
 
 Create `compose.yaml` in it with exactly this content:
@@ -162,6 +162,7 @@ services:
       - ${HOST_VAULT_PATH:-./vault}:/data/vault
       - ${HOST_CACHE_PATH:-./data/cache}:/data/cache
       - ${HOST_STATE_PATH:-./data/state}:/data/state
+      - ${HOST_PEOPLE_PATH:-./people}:/data/people
       - ${HOST_MODELS_PATH:-./models}:/models
     restart: unless-stopped
     stop_grace_period: 3m
@@ -194,7 +195,7 @@ On Windows, write the folder with forward slashes, such as `C:/Users/alex/Docume
 Hatchdoor runs as user `65532`, not as the user. On Linux, give that user its folders:
 
 ```bash
-sudo chown -R 65532:65532 data models vault
+sudo chown -R 65532:65532 data models people vault
 ```
 
 On Linux with an existing notes folder, also let user `65532` read and write it, without changing its owner:
@@ -350,7 +351,7 @@ curl -sf -X POST "$HD/api/v1/vaults" \
        "source": {"type": "local", "path": "/data/vault"}}'
 ```
 
-For a Git repository, Hatchdoor clones it into its own data folder and pulls changes every 15 minutes. Add `https_credentials` only for a private repository:
+For a Git repository, Hatchdoor downloads it into the user's own folder, `people/<sign-in name>/Notes`, and pulls changes every 15 minutes. Add `https_credentials` only for a private repository:
 
 ```bash
 curl -sf -X POST "$HD/api/v1/vaults" \
@@ -476,6 +477,8 @@ Where your secrets live:
 - Hatchdoor keeps a scrambled form of your password, and the key for your codes as it
   is, in <deployment folder>/data/state on <computer>. Back that folder up, because
   without it nobody can sign in, and let nobody else read it.
+- Vaults you or others start in Hatchdoor, or download from Git, are in
+  <deployment folder>/people. Those are notes, so back that folder up too.
 - The MCP token, the separate password I use, is in Hatchdoor's own settings
   (Settings > Agent access (MCP)) and in my MCP configuration.
 

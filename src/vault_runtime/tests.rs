@@ -2972,16 +2972,12 @@ async fn an_in_process_edit_keeps_a_backoff_status_instead_of_the_remembered_tur
 #[cfg(unix)]
 #[test]
 fn read_only_filesystem_is_a_read_only_vault_not_an_unavailable_one() {
-    let vault_path = std::path::Path::new("/mnt/vault");
-
     for not_writable in [libc::EROFS, libc::EACCES] {
-        let writable = classify_write_probe_failure(
-            vault_path,
-            &std::io::Error::from_raw_os_error(not_writable),
-        )
-        .unwrap_or_else(|error| {
-            panic!("errno {not_writable} is browsable, not unavailable: {error:?}")
-        });
+        let writable =
+            classify_write_probe_failure(&std::io::Error::from_raw_os_error(not_writable))
+                .unwrap_or_else(|error| {
+                    panic!("errno {not_writable} is browsable, not unavailable: {error:?}")
+                });
         assert!(
             !writable,
             "errno {not_writable} must report a Vault that refuses writes"
@@ -2989,11 +2985,9 @@ fn read_only_filesystem_is_a_read_only_vault_not_an_unavailable_one() {
     }
 
     for genuinely_unavailable in [libc::ENOENT, libc::ENOTDIR, libc::EIO] {
-        let error = classify_write_probe_failure(
-            vault_path,
-            &std::io::Error::from_raw_os_error(genuinely_unavailable),
-        )
-        .expect_err("an unreachable Vault path must not pass as merely read-only");
+        let error =
+            classify_write_probe_failure(&std::io::Error::from_raw_os_error(genuinely_unavailable))
+                .expect_err("an unreachable Vault path must not pass as merely read-only");
         assert_eq!(
             error.code, "vault_path_unavailable",
             "errno {genuinely_unavailable} must keep surfacing as an unavailable Vault"

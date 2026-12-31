@@ -3,10 +3,33 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { apiFetch } from "../../api/api";
 import { HelpContext } from "../help/useHelp";
+import type { HomeFolders } from "../signing-in";
 import { VaultCreationDialog } from "./VaultCreation";
 
 vi.mock("../../api/api", () => ({ apiFetch: vi.fn() }));
 const mockedApiFetch = vi.mocked(apiFetch);
+
+const READY: HomeFolders = { ready: true };
+const NOT_READY: HomeFolders = {
+  ready: false,
+  to_add: { volume: "- ./people:/data/people" },
+};
+
+/** As an admin opens it where there are no home folders yet: it starts from a
+ * folder on the server. */
+const FolderDialog = (
+  props: Pick<
+    Parameters<typeof VaultCreationDialog>[0],
+    "onClose" | "onCreated"
+  >,
+) => (
+  <VaultCreationDialog
+    {...props}
+    isAdmin
+    homeFolders={NOT_READY}
+    otherAdmins={[]}
+  />
+);
 
 const json = (body: unknown, init?: ResponseInit) =>
   new Response(JSON.stringify(body), {
@@ -98,7 +121,7 @@ afterEach(() => {
 describe("VaultCreationDialog — opening", () => {
   it("renders the name field, source-kind toggle and the four own-folder behaviours", async () => {
     mockRoutes({});
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     expect(screen.getByRole("dialog", { name: "Add a Vault" })).toBeVisible();
     expect(screen.getByLabelText("Vault name")).toBeVisible();
@@ -139,7 +162,7 @@ describe("VaultCreationDialog — exclusion patterns", () => {
       },
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -184,7 +207,7 @@ describe("VaultCreationDialog — exclusion patterns", () => {
       },
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -224,7 +247,7 @@ describe("VaultCreationDialog — a successful local-Vault create", () => {
     });
     const onCreated = vi.fn();
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={onCreated} />);
+    render(<FolderDialog onClose={() => {}} onCreated={onCreated} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -267,7 +290,7 @@ describe("VaultCreationDialog — a successful local-Vault create", () => {
       },
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -310,7 +333,7 @@ describe("VaultCreationDialog — a folder picked from the list (#430)", () => {
       },
     });
     const onCreated = vi.fn();
-    render(<VaultCreationDialog onClose={() => {}} onCreated={onCreated} />);
+    render(<FolderDialog onClose={() => {}} onCreated={onCreated} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -363,7 +386,7 @@ describe("VaultCreationDialog — a folder picked from the list (#430)", () => {
       },
     });
     const onCreated = vi.fn();
-    render(<VaultCreationDialog onClose={() => {}} onCreated={onCreated} />);
+    render(<FolderDialog onClose={() => {}} onCreated={onCreated} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -394,7 +417,7 @@ describe("VaultCreationDialog — a folder picked from the list (#430)", () => {
 
   it("asks for a folder when none was picked, without contacting the server", async () => {
     mockRoutes({});
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -410,7 +433,7 @@ describe("VaultCreationDialog — a folder picked from the list (#430)", () => {
 
   it("carries a picked folder into the typed field and back", async () => {
     mockRoutes({});
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.click(await screen.findByRole("button", { name: /^Journal/ }));
     expect(typedPathField()).toHaveValue("/data/vault/Journal");
@@ -448,14 +471,12 @@ describe("VaultCreationDialog — a managed Git create", () => {
       },
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Clone" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "A managed Git checkout" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "A Git address" }));
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "https://example.test/repo.git" },
     });
@@ -495,7 +516,7 @@ describe("VaultCreationDialog — an API failure", () => {
     const onCreated = vi.fn();
     const onClose = vi.fn();
 
-    render(<VaultCreationDialog onClose={onClose} onCreated={onCreated} />);
+    render(<FolderDialog onClose={onClose} onCreated={onCreated} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -533,7 +554,7 @@ describe("VaultCreationDialog — an API failure", () => {
         ),
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -574,7 +595,7 @@ describe("VaultCreationDialog — double-submit", () => {
     });
     const onCreated = vi.fn();
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={onCreated} />);
+    render(<FolderDialog onClose={() => {}} onCreated={onCreated} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -603,14 +624,13 @@ describe("VaultCreationDialog — sign-in validation", () => {
         }),
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Clone" },
     });
-    fireEvent.click(
-      screen.getByRole("button", { name: "A managed Git checkout" }),
-    );
+    fireEvent.change(typedPathField(), { target: { value: "/notes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pull-only" }));
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "https://example.test/repo.git" },
     });
@@ -639,7 +659,7 @@ describe("VaultCreationDialog — an own-folder remote behaviour", () => {
         }),
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -682,7 +702,7 @@ describe("VaultCreationDialog — an own-folder remote behaviour", () => {
       },
     });
 
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
     fireEvent.change(screen.getByLabelText("Vault name"), {
       target: { value: "Field notes" },
@@ -717,11 +737,9 @@ describe("VaultCreationDialog — an own-folder remote behaviour", () => {
   });
 
   it("does not carry a repository URL typed for an abandoned choice back into a later one", async () => {
-    render(<VaultCreationDialog onClose={() => {}} onCreated={() => {}} />);
+    render(<FolderDialog onClose={() => {}} onCreated={() => {}} />);
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "A managed Git checkout" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "A Git address" }));
     fireEvent.change(screen.getByLabelText("Repository URL"), {
       target: { value: "https://example.test/abandoned.git" },
     });
@@ -739,7 +757,7 @@ describe("VaultCreationDialog — an own-folder remote behaviour", () => {
 describe("VaultCreationDialog — keyboard (#338)", () => {
   it("starts on the name field, keeps Tab inside, and closes on Escape", () => {
     const onClose = vi.fn();
-    render(<VaultCreationDialog onClose={onClose} onCreated={() => {}} />);
+    render(<FolderDialog onClose={onClose} onCreated={() => {}} />);
 
     const dialog = screen.getByRole("dialog", { name: "Add a Vault" });
     const name = screen.getByLabelText("Vault name");
@@ -764,7 +782,7 @@ describe("VaultCreationDialog — keyboard (#338)", () => {
       <HelpContext.Provider
         value={{ openHelp: () => {}, closeHelp, isOpen: true }}
       >
-        <VaultCreationDialog onClose={onClose} onCreated={() => {}} />
+        <FolderDialog onClose={onClose} onCreated={() => {}} />
       </HelpContext.Provider>,
     );
 
@@ -779,5 +797,173 @@ describe("VaultCreationDialog — keyboard (#338)", () => {
     expect(
       screen.getByRole("dialog", { name: "Add a Vault" }).parentElement,
     ).toHaveClass("is-beside-help");
+  });
+});
+
+describe("VaultCreationDialog: home folders (#1041)", () => {
+  const open = (
+    given: Partial<Parameters<typeof VaultCreationDialog>[0]> = {},
+  ) => {
+    const sent: Record<string, unknown>[] = [];
+    mockRoutes({
+      "/api/v1/vaults GET": () =>
+        json({
+          registry_revision: 5,
+          collection_revision: 5,
+          vaults: [],
+          demo_mode: false,
+        }),
+      "/api/v1/vaults POST": (init) => {
+        sent.push(JSON.parse(init!.body as string));
+        return json({ vault: CREATED_VAULT }, { status: 201 });
+      },
+    });
+    render(
+      <VaultCreationDialog
+        onClose={() => {}}
+        onCreated={() => {}}
+        isAdmin={false}
+        homeFolders={READY}
+        otherAdmins={["nora", "ines"]}
+        {...given}
+      />,
+    );
+    return sent;
+  };
+  const press = (name: string) =>
+    fireEvent.click(screen.getByRole("button", { name }));
+  const type = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  const starts = () =>
+    [
+      ...screen
+        .getByRole("group", { name: "Start from" })
+        .querySelectorAll("button"),
+    ].map((button) => button.textContent);
+
+  it("makes a new empty Vault from a name alone", async () => {
+    const sent = open();
+    expect(starts()).toEqual(["A new empty Vault", "A Git address"]);
+    expect(
+      screen.getByText(
+        "It is kept in your own folder on the server. Only you can open it until you share it.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Folder path")).toBeNull();
+    type("Vault name", " Garden ");
+    press("Create Vault");
+    await vi.waitFor(() =>
+      expect(sent).toEqual([
+        {
+          expected_registry_revision: 5,
+          name: "Garden",
+          source: { type: "new_folder" },
+        },
+      ]),
+    );
+    expect(mockedApiFetch).not.toHaveBeenCalledWith("/api/v1/folders");
+  });
+
+  it("downloads one from a Git address, with a token where one is needed", async () => {
+    const sent = open();
+    press("A Git address");
+    type("Vault name", "Garden");
+    press("Create Vault");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Enter the address of the repository.",
+    );
+    expect(sent).toEqual([]);
+
+    type("Repository URL", " https://example.test/garden.git ");
+    type("Access token (optional)", " secret ");
+    press("Create Vault");
+    await vi.waitFor(() =>
+      expect(sent).toEqual([
+        {
+          expected_registry_revision: 5,
+          name: "Garden",
+          source: {
+            type: "managed_git",
+            repository_url: "https://example.test/garden.git",
+            mode: "pull_only",
+            poll_interval_secs: 86400,
+          },
+          https_credentials: { token: "secret" },
+        },
+      ]),
+    );
+  });
+
+  it("offers an admin a folder on the server too", async () => {
+    open({ isAdmin: true });
+    expect(starts()).toEqual([
+      "A new empty Vault",
+      "A Git address",
+      "A folder on this server",
+    ]);
+    press("A folder on this server");
+    expect(
+      await screen.findByRole("button", { name: /^Journal/ }),
+    ).toBeVisible();
+  });
+
+  it("sends somebody to the admins while there is no place for home folders", () => {
+    open({ homeFolders: { ready: false } });
+    expect(
+      screen.getByRole("dialog", { name: "Add a Vault" }),
+    ).toHaveTextContent(
+      "This server has no place for Vaults of your own yet. An admin can set that up: ask nora and ines.",
+    );
+    expect(screen.queryByLabelText("Vault name")).toBeNull();
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Close",
+    ]);
+  });
+
+  it("gives an admin the line that makes the place, and the rest meanwhile", async () => {
+    const sent = open({ isAdmin: true, homeFolders: NOT_READY });
+    press("A new empty Vault");
+    expect(screen.getByText("- ./people:/data/people")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Create Vault" })).toBeDisabled();
+    press("A Git address");
+    expect(screen.queryByText("- ./people:/data/people")).toBeNull();
+    expect(
+      screen.getByText(
+        "It is kept in Hatchdoor's state folder, because this server has no place for home folders yet. Only you can open it until you share it.",
+      ),
+    ).toBeVisible();
+    type("Vault name", "Garden");
+    type("Repository URL", "https://example.test/garden.git");
+    press("Create Vault");
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+  });
+
+  it("names the variable to add as well, and a Vault that is in the way", () => {
+    open({
+      isAdmin: true,
+      homeFolders: {
+        ready: false,
+        to_add: {
+          volume: "- ./people:/people",
+          variable: "HATCHDOOR_PEOPLE_PATH: /people",
+        },
+      },
+    });
+    press("A new empty Vault");
+    expect(screen.getByText("- ./people:/people")).toBeVisible();
+    expect(screen.getByText("HATCHDOOR_PEOPLE_PATH: /people")).toBeVisible();
+    cleanup();
+
+    open({
+      isAdmin: true,
+      homeFolders: {
+        ready: false,
+        in_the_way: [{ vault_id: "v1", name: "Old notes" }],
+      },
+    });
+    press("A new empty Vault");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "The Vault Old notes is where the home folders go, so nobody can have one yet. Disconnect it, or move its folder.",
+    );
   });
 });

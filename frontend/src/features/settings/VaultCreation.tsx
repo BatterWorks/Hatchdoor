@@ -1,6 +1,8 @@
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
+import { joinNames, type HomeFolders } from "../signing-in";
 import { FolderPicker } from "./FolderPicker";
+import { NoHomeFolders } from "./NoHomeFolders";
 import { SettingsModal } from "./SettingsModal";
 import type { GitBehavior } from "./vaultGitBehavior";
 import {
@@ -17,43 +19,55 @@ import {
 } from "./vaultGitBehavior";
 import type { CreateVaultKind } from "./vaultCreation";
 import {
-  baseSourceForKind,
   createVault,
+  folderSource,
+  gitAddressSource,
   validateCreateSource,
 } from "./vaultCreation";
 import type { VaultSummary } from "../../types";
 
 const KIND_LABEL: Record<CreateVaultKind, string> = {
-  own: "A folder on this server",
-  managed: "A managed Git checkout",
+  empty: "A new empty Vault",
+  git: "A Git address",
+  folder: "A folder on this server",
 };
 
-function defaultBehaviorFor(kind: CreateVaultKind): GitBehavior {
-  return kind === "managed" ? "pull_only" : "no_git";
-}
+const NOBODY_ELSE = "Only you can open it until you share it.";
 
 /** The one creation flow every `Add a Vault` entry point opens (issue #153):
  * the settings index (#148) and the zero-Vault workspace state (#150) both
  * render their own button, but neither owned wiring it to a real flow — this
  * is that flow, mounted once per open by its callers rather than kept alive
- * hidden, so its form state always starts fresh. */
+ * hidden, so its form state always starts fresh.
+ *
+ * What it adds goes into the home folder of whoever adds it (ADR-60). Only an
+ * admin connects a folder that is already on the server. */
 export function VaultCreationDialog({
   onClose,
   onCreated,
+  isAdmin,
+  homeFolders,
+  otherAdmins,
 }: {
   onClose: () => void;
   onCreated: (vault: VaultSummary) => void;
+  isAdmin: boolean;
+  homeFolders: HomeFolders;
+  /** Whom to ask while there is no place for home folders. */
+  otherAdmins: string[];
 }) {
+  const hasHomes = homeFolders.ready;
+  const helpId = useId();
   const [name, setName] = useState("");
   const [excludeDraft, setExcludeDraft] = useState("");
-  const [kind, setKind] = useState<CreateVaultKind>("own");
+  const [kind, setKind] = useState<CreateVaultKind>(
+    hasHomes ? "empty" : "folder",
+  );
   const [pathDraft, setPathDraft] = useState("");
   // A folder is picked from the list (#430) unless the reader asks to type
   // a path, for a folder mounted somewhere the list does not cover.
   const [pathMode, setPathMode] = useState<"pick" | "type">("pick");
-  const [behavior, setBehavior] = useState<GitBehavior>(
-    defaultBehaviorFor("own"),
-  );
+  const [behavior, setBehavior] = useState<GitBehavior>("no_git");
   const [repoUrlDraft, setRepoUrlDraft] = useState("");
   const [branchDraft, setBranchDraft] = useState("");
   const [subdirDraft, setSubdirDraft] = useState("");
@@ -70,10 +84,10 @@ export function VaultCreationDialog({
   // is safe against that race.
   const submittingRef = useRef(false);
 
-  const baseSource = baseSourceForKind(kind, pathDraft);
+  const baseSource = folderSource(pathDraft);
   const behaviorOpts = behaviorOptions(baseSource);
   const remoteBacked = isRemoteBacked(behavior);
-  const finalSource = withIdentityFields(
+  const connectedFolder = withIdentityFields(
     buildSourceForBehavior(baseSource, behavior),
     {
       repositoryUrl: repoUrlDraft,
@@ -101,14 +115,29 @@ export function VaultCreationDialog({
 
   const selectKind = (next: CreateVaultKind) => {
     setKind(next);
-    const nextBehavior = defaultBehaviorFor(next);
-    setBehavior(nextBehavior);
-    if (!isRemoteBacked(nextBehavior)) resetRemoteFields();
+    setBehavior("no_git");
+    resetRemoteFields();
   };
 
   const selectBehavior = (next: GitBehavior) => {
     setBehavior(next);
     if (!isRemoteBacked(next)) resetRemoteFields();
+  };
+
+  const problemWithSource = (): string | null => {
+    if (kind === "empty") return null;
+    if (kind === "git")
+      return repoUrlDraft.trim()
+        ? null
+        : "Enter the address of the repository.";
+    if (pathMode === "pick" && !pathDraft.trim())
+      return "Pick the folder that holds your notes, or type its path.";
+    return (
+      validateCreateSource(connectedFolder) ??
+      (remoteBacked && signIn === "token" && !credToken.trim()
+        ? "Enter an access token, or choose No sign-in."
+        : null)
+    );
   };
 
   const handleSubmit = async () => {
@@ -119,17 +148,9 @@ export function VaultCreationDialog({
       setError("Enter a name for this Vault.");
       return;
     }
-    if (kind === "own" && pathMode === "pick" && !pathDraft.trim()) {
-      setError("Pick the folder that holds your notes, or type its path.");
-      return;
-    }
-    const sourceError = validateCreateSource(finalSource);
-    if (sourceError) {
-      setError(sourceError);
-      return;
-    }
-    if (remoteBacked && signIn === "token" && !credToken.trim()) {
-      setError("Enter an access token, or choose No sign-in.");
+    const problem = problemWithSource();
+    if (problem) {
+      setError(problem);
       return;
     }
     submittingRef.current = true;
@@ -143,16 +164,19 @@ export function VaultCreationDialog({
       setSubmitting(false);
       return;
     }
-    const credentials =
-      remoteBacked && signIn === "token"
-        ? { token: credToken.trim() }
-        : undefined;
+    const token = credToken.trim();
     const result = await createVault({
       expectedRegistryRevision: revision,
       name: trimmedName,
-      source: finalSource,
-      excludePatterns: parseExcludePatterns(excludeDraft),
-      credentials,
+      source:
+        kind === "empty"
+          ? { type: "new_folder" }
+          : kind === "git"
+            ? gitAddressSource(repoUrlDraft)
+            : connectedFolder,
+      excludePatterns:
+        kind === "folder" ? parseExcludePatterns(excludeDraft) : [],
+      credentials: token ? { token } : undefined,
     });
     submittingRef.current = false;
     setSubmitting(false);
@@ -167,6 +191,29 @@ export function VaultCreationDialog({
     onCreated(result.vault);
   };
 
+  if (!hasHomes && !isAdmin) {
+    return (
+      <SettingsModal label="Add a Vault" onClose={onClose}>
+        <h3>Add a Vault</h3>
+        <p>
+          This server has no place for Vaults of your own yet. An admin can set
+          that up: ask {joinNames(otherAdmins)}.
+        </p>
+        <div className="settings-modal-actions">
+          <button type="button" className="settings-btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </SettingsModal>
+    );
+  }
+
+  const kinds: CreateVaultKind[] = isAdmin
+    ? ["empty", "git", "folder"]
+    : ["empty", "git"];
+  // A Vault downloaded from Git has the state folder to go to.
+  const lacksHome = kind === "empty" && !hasHomes;
+
   return (
     <SettingsModal
       label="Add a Vault"
@@ -176,10 +223,8 @@ export function VaultCreationDialog({
     >
       <h3>Add a Vault</h3>
 
-      <label className="settings-row">
-        <span>
-          <span className="settings-row-label">Name</span>
-        </span>
+      <label className="settings-field">
+        <span className="settings-row-label">Name</span>
         <input
           className="settings-input"
           aria-label="Vault name"
@@ -188,33 +233,14 @@ export function VaultCreationDialog({
         />
       </label>
 
-      <label className="settings-row">
-        <span>
-          <span className="settings-row-label">
-            Ignore these files and folders
-          </span>
-          <span className="settings-row-help">
-            Comma-separated patterns left out of this Vault’s search.
-          </span>
-        </span>
-        <input
-          className="settings-input"
-          aria-label="Ignore these files and folders"
-          value={excludeDraft}
-          onChange={(event) => setExcludeDraft(event.target.value)}
-        />
-      </label>
-
-      <div className="settings-row">
-        <span>
-          <span className="settings-row-label">Where is this Vault?</span>
-        </span>
+      <div className="settings-field">
+        <span className="settings-row-label">Start from</span>
         <div
           className="settings-segmented settings-segmented-stackable"
           role="group"
-          aria-label="Where is this Vault?"
+          aria-label="Start from"
         >
-          {(Object.keys(KIND_LABEL) as CreateVaultKind[]).map((item) => (
+          {kinds.map((item) => (
             <button
               key={item}
               type="button"
@@ -227,7 +253,54 @@ export function VaultCreationDialog({
         </div>
       </div>
 
-      {kind === "own" && pathMode === "pick" ? (
+      {kind === "git" ? (
+        <>
+          <label className="settings-field">
+            <span className="settings-row-label">Repository URL</span>
+            <span className="settings-row-help" id={`${helpId}-url`}>
+              Hatchdoor downloads the notes from here.
+            </span>
+            <input
+              className="settings-input"
+              aria-label="Repository URL"
+              aria-describedby={`${helpId}-url`}
+              value={repoUrlDraft}
+              onChange={(event) => setRepoUrlDraft(event.target.value)}
+            />
+          </label>
+          <label className="settings-field">
+            <span className="settings-row-label">Access token (optional)</span>
+            <span className="settings-row-help" id={`${helpId}-token`}>
+              For a repository that needs a sign-in.
+            </span>
+            <input
+              className="settings-input"
+              type="password"
+              autoComplete="off"
+              aria-label="Access token (optional)"
+              aria-describedby={`${helpId}-token`}
+              value={credToken}
+              onChange={(event) => setCredToken(event.target.value)}
+            />
+          </label>
+        </>
+      ) : null}
+
+      {kind === "folder" ? null : lacksHome ? (
+        <>
+          <p>This server has no place for home folders yet.</p>
+          <NoHomeFolders homeFolders={homeFolders} />
+        </>
+      ) : (
+        <p className="settings-row-help">
+          {hasHomes
+            ? "It is kept in your own folder on the server."
+            : "It is kept in Hatchdoor's state folder, because this server has no place for home folders yet."}{" "}
+          {NOBODY_ELSE}
+        </p>
+      )}
+
+      {kind === "folder" && pathMode === "pick" ? (
         <div className="folder-picker-field">
           <span>
             <span className="settings-row-label">Folder</span>
@@ -246,7 +319,7 @@ export function VaultCreationDialog({
         </div>
       ) : null}
 
-      {kind === "own" && pathMode === "type" ? (
+      {kind === "folder" && pathMode === "type" ? (
         <div className="folder-picker-field">
           <label className="settings-row">
             <span>
@@ -272,27 +345,48 @@ export function VaultCreationDialog({
         </div>
       ) : null}
 
-      <div className="settings-row">
-        <span>
-          <span className="settings-row-label">Git behaviour</span>
-        </span>
-        <div
-          className="settings-segmented"
-          role="group"
-          aria-label="Git behaviour"
-        >
-          {behaviorOpts.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              aria-pressed={behavior === item.id}
-              onClick={() => selectBehavior(item.id)}
+      {kind === "folder" ? (
+        <>
+          <label className="settings-row">
+            <span>
+              <span className="settings-row-label">
+                Ignore these files and folders
+              </span>
+              <span className="settings-row-help">
+                Comma-separated patterns left out of this Vault’s search.
+              </span>
+            </span>
+            <input
+              className="settings-input"
+              aria-label="Ignore these files and folders"
+              value={excludeDraft}
+              onChange={(event) => setExcludeDraft(event.target.value)}
+            />
+          </label>
+
+          <div className="settings-row">
+            <span>
+              <span className="settings-row-label">Git behaviour</span>
+            </span>
+            <div
+              className="settings-segmented"
+              role="group"
+              aria-label="Git behaviour"
             >
-              {item.label}
-            </button>
-          ))}
-        </div>
-      </div>
+              {behaviorOpts.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={behavior === item.id}
+                  onClick={() => selectBehavior(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      ) : null}
 
       {remoteBacked ? (
         <>
@@ -413,7 +507,7 @@ export function VaultCreationDialog({
           type="button"
           className="settings-btn settings-btn-hot"
           onClick={() => void handleSubmit()}
-          disabled={submitting}
+          disabled={submitting || lacksHome}
         >
           {submitting ? "Creating…" : "Create Vault"}
         </button>

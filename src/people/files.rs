@@ -35,6 +35,11 @@ pub struct Person {
     /// What they were called before they were renamed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_names: Vec<String>,
+    /// What their home folder is called: the name they were added under, for
+    /// good. It is spelled as on disk once the folder is there. Someone from
+    /// before home folders gets it at the next start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_folder: Option<String>,
     pub admin: bool,
     pub added_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +134,7 @@ impl Person {
     pub fn new(id: String, sign_in_name: String, now: SystemTime) -> Self {
         Self {
             id,
+            home_folder: Some(sign_in_name.clone()),
             sign_in_name,
             earlier_names: Vec::new(),
             admin: false,

@@ -103,12 +103,13 @@ export type VaultGitMode = "local_history" | "pull_only" | "two_way";
 
 /** A Vault's origin, discriminated on `type` (`src/vault_registry.rs`'s
  * `#[serde(tag = "type")] VaultSource`). Never carries credentials — those
- * live behind `credential_configured` on `VaultSummary` instead. */
+ * live behind `credential_configured` on `VaultSummary` instead. The folder is
+ * there for an admin only, and an edit without it means the same one (ADR-60). */
 export type VaultSource =
-  | { type: "local"; path: string }
+  | { type: "local"; path?: string }
   | {
       type: "existing_git";
-      repository_path: string;
+      repository_path?: string;
       repository_url?: string;
       branch?: string;
       vault_subdirectory?: string;
@@ -133,6 +134,9 @@ export type VaultSummary = {
   enabled: boolean;
   /** The non-secret Vault source definition from discovery. */
   source?: VaultSource;
+  /** Whether Hatchdoor downloaded it from Git into a home folder itself. Its
+   * source is an `existing_git` one. */
+  downloaded?: boolean;
   exclude_patterns: string[];
   credential_configured: boolean;
   archive_folder?: string;

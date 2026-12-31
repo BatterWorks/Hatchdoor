@@ -38,6 +38,11 @@ pub(super) struct VaultOnFile {
     pub owner: Option<String>,
     #[serde(default)]
     pub grants: Vec<GrantOnFile>,
+    /// The folder Hatchdoor cloned a repository into for this Vault (ADR-60
+    /// decision 7). Only while the Vault is still on that folder does it say
+    /// anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloned_into: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,49 +320,165 @@ impl PeopleAccess {
         .await
     }
 
-    /// Whoever connected a Vault owns it. One that an agent connected with the
-    /// shared token is the first admin's, whose token that is (ADR-59), and
-    /// setup gives them every Vault there is before it.
-    pub async fn own_connected_vault(
+    /// Whoever added a Vault owns it. One that an agent added with the shared
+    /// token is the first admin's, whose token that is (ADR-59), and setup
+    /// gives them every Vault there is before it. `cloned_into` is as on
+    /// [`VaultOnFile`].
+    pub async fn own_added_vault(
+        &self,
+        access: &VaultAccess,
+        vault: NamedVault,
+        cloned_into: Option<PathBuf>,
+    ) -> Result<(), Refused> {
+        self.change_access(access, move |records, act| {
+            let owner = act.who.adds_for(records);
+            if owner.is_some() || cloned_into.is_some() {
+                let on_file = records.vault_mut(vault.id);
+                on_file.owner = owner;
+                on_file.cloned_into = cloned_into;
+            }
+            Ok(vec![act.entry(Action::VaultAdded, &vault, Named::Nobody)])
+        })
+        .await
+    }
+
+    /// Hatchdoor cloned a repository into this folder for a Vault that was
+    /// somewhere else before.
+    pub async fn note_clone(
         &self,
         access: &VaultAccess,
         vault_id: VaultId,
+        cloned_into: PathBuf,
     ) -> Result<(), Refused> {
-        self.change_access(access, move |records, act| {
-            let owner = match act.who {
-                Who::Person(actor) => Some(actor.person().id.clone()),
-                Who::SharedToken | Who::Visitor => records.first_admin(),
-            };
-            if owner.is_some() {
-                records.vault_mut(vault_id).owner = owner;
-            }
+        self.change_access(access, move |records, _| {
+            records.vault_mut(vault_id).cloned_into = Some(cloned_into);
             Ok(Vec::new())
         })
         .await
     }
 
-    /// End every grant on a Vault that was disconnected.
-    pub async fn forget_vault(
+    /// The folder Hatchdoor cloned a repository into for this Vault.
+    pub fn cloned_into(&self, vault_id: VaultId) -> Option<PathBuf> {
+        let on_file = self.on_file();
+        let vault = on_file.records.as_ref()?.vault(vault_id)?;
+        vault.cloned_into.clone()
+    }
+
+    /// A Vault was removed for everyone, which ends every grant on it. Who
+    /// owned it stays on file, for when an admin brings it back.
+    pub async fn vault_removed(
         &self,
         access: &VaultAccess,
         vault: NamedVault,
     ) -> Result<(), Refused> {
         self.change_access(access, move |records, act| {
-            let Some(place) = records
+            let removed = act.entry(Action::VaultRemoved, &vault, Named::Nobody);
+            let ended = act.end_all_sharing(records, &vault);
+            Ok(std::iter::once(removed).chain(ended).collect())
+        })
+        .await
+    }
+
+    /// An admin brought it back. Its sharing ended with the removal, unless the
+    /// server stopped in between.
+    pub async fn vault_came_back(
+        &self,
+        access: &VaultAccess,
+        vault: NamedVault,
+    ) -> Result<(), Refused> {
+        self.change_access(access, move |records, act| {
+            let back = act.entry(Action::VaultBroughtBack, &vault, Named::Nobody);
+            let ended = act.end_all_sharing(records, &vault);
+            Ok(std::iter::once(back).chain(ended).collect())
+        })
+        .await
+    }
+
+    /// The folder of a removed Vault is gone, and an admin took it off the
+    /// list.
+    pub async fn vault_forgotten(
+        &self,
+        access: &VaultAccess,
+        vault: NamedVault,
+    ) -> Result<(), Refused> {
+        self.change_access(access, move |records, act| {
+            records
                 .vaults
-                .iter()
-                .position(|on_file| on_file.vault_id == vault.id)
-            else {
-                return Ok(Vec::new());
-            };
-            let gone = records.vaults.remove(place);
-            let ended = gone.grants.iter().filter_map(|grant| {
-                let named = records.named(&grant.to).ok()?;
-                let mut entry = act.entry(Action::VaultSharingStopped, &vault, named);
-                entry.earlier_level = Some(grant.level);
-                Some(entry)
+                .retain(|on_file| on_file.vault_id != vault.id);
+            Ok(vec![act.entry(
+                Action::VaultForgotten,
+                &vault,
+                Named::Nobody,
+            )])
+        })
+        .await
+    }
+
+    /// The files of these removed Vaults are gone, and nothing is left to say
+    /// about them.
+    pub async fn vault_files_deleted(
+        &self,
+        access: &VaultAccess,
+        vaults: Vec<NamedVault>,
+    ) -> Result<(), Refused> {
+        self.change_access(access, move |records, act| {
+            records
+                .vaults
+                .retain(|on_file| vaults.iter().all(|gone| gone.id != on_file.vault_id));
+            let entries = vaults.iter();
+            Ok(entries
+                .map(|vault| act.entry(Action::VaultFilesDeleted, vault, Named::Nobody))
+                .collect())
+        })
+        .await
+    }
+
+    /// Who owns a Vault, one that was removed included.
+    /// Whether nothing can be said of who owns what.
+    pub fn is_damaged(&self) -> bool {
+        self.on_file().records.is_none()
+    }
+
+    pub fn owner_of(&self, vault_id: VaultId) -> Option<PersonRef> {
+        let on_file = self.on_file();
+        let records = on_file.records.as_ref()?;
+        let owner = records.vault(vault_id)?.owner.as_deref()?;
+        records.person(owner).map(person_ref)
+    }
+
+    /// Whether the Vault can go to this person, before its folder moves, and
+    /// the name of their home folder.
+    pub fn ready_to_own(&self, vault_id: VaultId, id: &str) -> Result<Option<String>, Refused> {
+        let on_file = self.on_file();
+        let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+        let person = records.next_owner(vault_id, id)?;
+        Ok(person.home_folder.clone())
+    }
+
+    /// Another person owns the Vault from now on. Whoever it is shared with
+    /// keeps it, and whoever owned it gets nothing for that.
+    pub async fn give_vault(
+        &self,
+        access: &VaultAccess,
+        vault: NamedVault,
+        to: String,
+        cloned_into: Option<PathBuf>,
+    ) -> Result<(), Refused> {
+        self.change_access(access, move |records, act| {
+            act.runs_the_instance(records)?;
+            let person = EntryPerson::from(&person_ref(records.next_owner(vault.id, &to)?));
+            let on_file = records.vault_mut(vault.id);
+            let had = on_file.end_grant_of(&Holder::Person(to.clone()));
+            on_file.owner = Some(to);
+            on_file.cloned_into = cloned_into;
+            let ended = had.map(|level| {
+                let whom = Named::Person(person.clone());
+                let mut entry = act.entry(Action::VaultSharingStopped, &vault, whom);
+                entry.earlier_level = Some(level);
+                entry
             });
-            Ok(ended.collect())
+            let given = act.entry(Action::VaultGivenAway, &vault, Named::Person(person));
+            Ok(std::iter::once(given).chain(ended).collect())
         })
         .await
     }
@@ -402,6 +523,33 @@ impl AccessAct<'_> {
             .reach(Some(records), vault_id)
             .allows(Need::Manage)
             .map_err(Refused::NoVaultAccess)
+    }
+
+    /// The same for what only an admin does.
+    fn runs_the_instance(&self, records: &Records) -> Result<(), Refused> {
+        match self.who {
+            Who::Person(actor) => records.admin_behind(actor, self.now),
+            Who::SharedToken => Ok(()),
+            Who::Visitor => Err(Refused::NotAnAdmin),
+        }
+    }
+
+    /// End every grant on a Vault, with an entry for each.
+    fn end_all_sharing(&self, records: &mut Records, vault: &NamedVault) -> Vec<Entry> {
+        let on_file = records
+            .vaults
+            .iter_mut()
+            .find(|each| each.vault_id == vault.id);
+        let ended = on_file.map_or_else(Vec::new, |gone| std::mem::take(&mut gone.grants));
+        ended
+            .into_iter()
+            .filter_map(|grant| {
+                let named = records.named(&grant.to).ok()?;
+                let mut entry = self.entry(Action::VaultSharingStopped, vault, named);
+                entry.earlier_level = Some(grant.level);
+                Some(entry)
+            })
+            .collect()
     }
 
     fn entry(&self, action: Action, vault: &NamedVault, about: Named) -> Entry {
@@ -449,6 +597,14 @@ impl From<&NamedVault> for EntryVault {
 }
 
 impl Who {
+    /// The person a Vault they add belongs to.
+    fn adds_for(&self, records: &Records) -> Option<String> {
+        match self {
+            Self::Person(actor) => Some(actor.person().id.clone()),
+            Self::SharedToken | Self::Visitor => records.first_admin(),
+        }
+    }
+
     /// `records` is `None` while a damaged file leaves nobody to tell who is
     /// who. The shared token names no person, so it goes on as before.
     fn reach(&self, records: Option<&Records>, vault_id: VaultId) -> Reach {
@@ -469,6 +625,10 @@ impl Who {
 }
 
 impl VaultAccess {
+    pub(super) fn adds_for(&self, records: &Records) -> Option<String> {
+        self.who.adds_for(records)
+    }
+
     /// What they can do with this Vault now.
     pub fn reach(&self, vault_id: VaultId) -> Reach {
         let on_file = self.people.on_file();
@@ -503,7 +663,7 @@ impl VaultAccess {
 
     /// Whether this is a person, who sees with whom a Vault is shared. A demo
     /// and the shared token name nobody.
-    fn person(&self) -> Option<&Actor> {
+    pub(super) fn person(&self) -> Option<&Actor> {
         match &self.who {
             Who::Person(actor) => Some(actor),
             Who::SharedToken | Who::Visitor => None,
@@ -581,6 +741,22 @@ impl VaultOnFile {
 }
 
 impl Records {
+    /// The person a Vault can go to: someone else here who has signed in.
+    fn next_owner(&self, vault_id: VaultId, id: &str) -> Result<&Person, Refused> {
+        let person = self.person(id).filter(|person| person.is_here());
+        let person = person.ok_or(Refused::NoSuchPerson)?;
+        let owner = self
+            .vault(vault_id)
+            .and_then(|vault| vault.owner.as_deref());
+        if owner == Some(id) {
+            return Err(Refused::OwnsTheVault);
+        }
+        if !person.has_joined() {
+            return Err(Refused::NotJoined);
+        }
+        Ok(person)
+    }
+
     /// The name an entry keeps for whoever holds a grant.
     fn named(&self, holder: &Holder) -> Result<Named, Refused> {
         match holder {
@@ -617,6 +793,7 @@ impl Records {
                     vault_id,
                     owner: None,
                     grants: Vec::new(),
+                    cloned_into: None,
                 });
                 self.vaults.len() - 1
             });
@@ -663,6 +840,9 @@ impl Records {
                 vault_id: *vault_id,
                 owner: Some(person_id.to_string()),
                 grants: Vec::new(),
+                cloned_into: self
+                    .vault(*vault_id)
+                    .and_then(|vault| vault.cloned_into.clone()),
             })
             .collect();
     }

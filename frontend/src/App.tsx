@@ -1940,8 +1940,10 @@ function ZeroVaultState({
         description={
           hasPaused
             ? "The Vaults you can open are paused. Settings shows which ones, and whose they are."
-            : "No Vault is shared with you yet. Ask whoever added you to this server to share one."
+            : "No Vault is shared with you yet. Add one of your own, or ask whoever added you to this server to share one."
         }
+        actionLabel="Add a Vault"
+        onAction={onAddVault}
       />
     );
   }

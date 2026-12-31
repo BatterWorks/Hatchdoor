@@ -1,6 +1,7 @@
 mod changes;
 pub mod commit_cooldown;
 pub mod config;
+pub mod home_clone;
 pub mod managed_checkout;
 pub mod managed_sync;
 pub mod managed_task;
@@ -23,12 +24,12 @@ pub use managed_sync::{
     synchronize_managed_checkout,
 };
 pub use managed_task::{
-    CONFLICT_CODE, DEFAULT_POLL_INTERVAL, DEFAULT_TICK_INTERVAL, GitPollingClock,
+    CONFLICT_CODE, DEFAULT_POLL_INTERVAL, DEFAULT_TICK_INTERVAL, GitPollingClock, HomeClone,
     ManagedGitOutcome, ManagedGitScheduler, ManagedGitTurnConfig, RecoveryFailure, RecoveryResult,
-    RetiredCheckout, restore_retired_checkout, retire_managed_checkout,
-    run_existing_git_commit_turn, run_existing_git_recovery_turn, run_existing_git_remote_turn,
-    run_managed_git_commit_turn, run_managed_git_turn, run_managed_recovery_turn,
-    spawn_scheduler_tick,
+    RetiredCheckout, restore_home_clone, restore_retired_checkout, retire_home_clone,
+    retire_managed_checkout, run_existing_git_commit_turn, run_existing_git_recovery_turn,
+    run_existing_git_remote_turn, run_managed_git_commit_turn, run_managed_git_turn,
+    run_managed_recovery_turn, spawn_scheduler_tick,
 };
 pub use message::{PendingBatch, WriteLedger, WriteOrigin, WriteRecord, build_commit_message};
 pub use note_history::{FirstAdd, FirstAdds, HistoryRead, NoteHistory};

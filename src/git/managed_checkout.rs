@@ -6,6 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::folder_move::{Route, move_folder};
 use crate::vault_registry::VaultId;
 
 const RECEIPT_FILE: &str = ".hatchdoor-managed-checkout.json";
@@ -281,6 +282,16 @@ pub fn reuse_recorded_checkout(
 /// set aside by an identity change. Nothing ever deletes from it.
 const RETIRED_DIRECTORY: &str = "retired-checkouts";
 
+/// The clone of this Vault is somewhere else now, or gone.
+pub(crate) fn forget_receipt(state_directory: &Path, vault_id: VaultId) {
+    let folder = state_directory.join("vaults").join(vault_id.to_string());
+    if let Err(error) = fs::remove_file(folder.join(RECEIPT_FILE))
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%vault_id, %error, "could not remove what was noted of a clone");
+    }
+}
+
 /// Move this Vault's checkout and its receipt into a new, timestamped folder
 /// under `retired-checkouts/`, so the next Git turn clones afresh (#639).
 /// Returns that folder, or `None` when there was no checkout to move.
@@ -291,11 +302,18 @@ const RETIRED_DIRECTORY: &str = "retired-checkouts";
 pub fn set_aside_checkout(
     lease: &ManagedCheckoutLease,
 ) -> Result<Option<PathBuf>, ManagedCheckoutError> {
+    set_aside_repository(lease, &lease.vault_directory.join("repository"))
+}
+
+/// The same for the clone at `repository`, which can be in a home folder.
+pub(super) fn set_aside_repository(
+    lease: &ManagedCheckoutLease,
+    repository: &Path,
+) -> Result<Option<PathBuf>, ManagedCheckoutError> {
     let set_aside_failed = |stage: &str, error: std::io::Error| {
         ManagedCheckoutError::SetAsideFailed(format!("{stage}: {error}"))
     };
-    let repository = lease.vault_directory.join("repository");
-    match fs::symlink_metadata(&repository) {
+    match fs::symlink_metadata(repository) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(set_aside_failed("inspect", error)),
@@ -325,8 +343,10 @@ pub fn set_aside_checkout(
     let archive = archive.ok_or_else(|| {
         ManagedCheckoutError::SetAsideFailed("no free archive folder name".to_string())
     })?;
-    fs::rename(&repository, archive.join("repository"))
-        .map_err(|error| set_aside_failed("move the checkout", error))?;
+    move_whole(repository, &archive.join("repository")).map_err(|error| {
+        let _ = fs::remove_dir(&archive);
+        set_aside_failed("move the checkout", error)
+    })?;
     // The receipt describes the checkout just moved, so it goes with it. A
     // receipt left behind is harmless: with no checkout beside it, the next
     // turn clones and writes a new one. So a failure here is logged rather
@@ -344,6 +364,26 @@ pub fn set_aside_checkout(
     Ok(Some(archive))
 }
 
+/// Move a checkout, or leave it where it is. When there is an error it did not
+/// move; what a copy left behind is only logged.
+fn move_whole(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut moved = move_folder(Route::new(from, to)?, false)?;
+    if let Err(error) = moved.let_go() {
+        if let Err(second) = moved.undo() {
+            tracing::warn!(folder = %to.display(), error = %second, "could not remove a copy");
+        }
+        return Err(error);
+    }
+    if let Err(error) = moved.finish() {
+        tracing::warn!(
+            folder = %from.display(),
+            %error,
+            "could not delete all of a checkout that was copied elsewhere"
+        );
+    }
+    Ok(())
+}
+
 /// Put a checkout [`set_aside_checkout`] moved back where it was, for an
 /// identity change that was then not saved (#639). Refuses rather than
 /// overwrite a checkout that appeared meanwhile; the archive then stays as
@@ -353,18 +393,29 @@ pub fn restore_set_aside_checkout(
     archive: &Path,
 ) -> Result<(), ManagedCheckoutError> {
     let repository = lease.vault_directory.join("repository");
-    if fs::symlink_metadata(&repository).is_ok() {
+    restore_set_aside_repository(lease, archive, &repository)
+}
+
+/// The same for a clone [`set_aside_repository`] moved from `repository`.
+pub(super) fn restore_set_aside_repository(
+    lease: &ManagedCheckoutLease,
+    archive: &Path,
+    repository: &Path,
+) -> Result<(), ManagedCheckoutError> {
+    if fs::symlink_metadata(repository).is_ok() {
         return Err(ManagedCheckoutError::SetAsideFailed(
             "a checkout already exists where the old one would go back".to_string(),
         ));
     }
-    fs::rename(archive.join("repository"), &repository).map_err(|error| {
+    move_whole(&archive.join("repository"), repository).map_err(|error| {
         ManagedCheckoutError::SetAsideFailed(format!("move the checkout back: {error}"))
     })?;
+    // A clone in a home folder has none.
     if let Err(error) = fs::rename(
         archive.join(RECEIPT_FILE),
         lease.vault_directory.join(RECEIPT_FILE),
-    ) {
+    ) && error.kind() != std::io::ErrorKind::NotFound
+    {
         tracing::warn!(%error, "could not move a restored checkout's receipt back with it");
     }
     let _ = fs::remove_dir(archive);
@@ -480,7 +531,7 @@ fn clone_repository(
 /// A clone asked for a branch the remote does not have fails looking up
 /// `refs/remotes/origin/<branch>` once the fetch is done: `NotFound` in the
 /// reference class. Nothing else a clone does produces that pair.
-fn classify_clone_error(
+pub(super) fn classify_clone_error(
     error: &git2::Error,
     offers: Option<&super::CredentialOffers>,
     branch_requested: bool,
@@ -653,7 +704,7 @@ fn validate_remotes(
     Ok(())
 }
 
-fn contained_vault_path(
+pub(super) fn contained_vault_path(
     repository_path: &Path,
     vault_subdirectory: Option<&Path>,
 ) -> Result<PathBuf, ManagedCheckoutError> {
@@ -862,7 +913,7 @@ fn install_without_noreplace(
     })
 }
 
-fn is_safe_managed_repository_url(url: &str) -> bool {
+pub(super) fn is_safe_managed_repository_url(url: &str) -> bool {
     if crate::vault_registry::is_safe_https_repository_url(url) {
         return true;
     }

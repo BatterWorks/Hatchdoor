@@ -29,6 +29,7 @@ All request and response bodies are JSON unless noted. Errors from the `/api/v1/
 | `/api/v1/vaults/...` reads (`GET`) | A sign-in with access to the Vault, see [[#Who can open a Vault]]; **none in demo mode** |
 | `/api/v1/vaults/...` writes and Vault control | A sign-in with enough access to the Vault; **refused with `403 demo_read_only` in demo mode**. The route exists there, so the answer is never `404` |
 | `/api/v1/vaults/{vault_id}/attachments` (upload) | A sign-in **or** a live MCP bearer token; same demo-mode refusal as other writes |
+| `/api/v1/removed-vaults*` | An admin's sign-in, otherwise `403 not_an_admin`; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/folders` (`GET` and `POST`) | An admin's sign-in, otherwise `403 not_an_admin`; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/whats-new` | A sign-in; **refused with `403 demo_read_only` in demo mode** |
 | `/api/v1/demo/analytics` | None. **Exists in demo mode only**; elsewhere it is a plain `404` |
@@ -122,6 +123,7 @@ What the page **Your sign-in** in Settings uses. Every route here works on the p
 - `password`: `{"changed_at"}`, and `authenticator`: `{"added_at"}`. The time inside is `null` when it is not known.
 - `proved_until`: until when no change asks for proof, or `null`.
 - `sign_ins`, the one the request carries first: `id`, `this_device`, `device` ("Firefox on Linux", or `null`), `address`, `place` (`home` for a private address, `outside` for any other, or `proxy` for a private address of a request that came through a proxy), `way_in`, `signed_in_at`, `last_used_at`, `kept` and `ends_at`.
+- `home_folders`: `{"ready"}`, whether this server has a place for home folders, so whether a Vault can be added by name. While it has none, an admin also gets what to do about it: `to_add`, `{"volume", "variable"?}`, the line to add under `volumes` in the setup file and, only when that is not enough, one for `environment`, or `in_the_way`, the Vaults that are where the home folders go, each with `vault_id` and `name`.
 - `notices`: `id`, `what` (`new_device`, `password_changed`, `authenticator_added`, `authenticator_replaced`, `authenticator_removed` by an admin, `password_reset` with an admin's link, or `password_reset_from_server` with a link of the command), `at`, `by` (the admin's sign-in name for `authenticator_removed` and `password_reset`, else `null`), `device_id` (the same for two notices about one device), `device`, `address` and `place`.
 
 Beside `unusable`, `invalid_request` and `internal_error` above, these refuse:
@@ -142,7 +144,7 @@ What the page **People and groups** in Settings uses. Everyone who is signed in 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/people` | Who is on this server, as `{"people": [...], "groups": [...]}`, in the order they were added. The fields are below. |
-| POST | `/api/v1/people` | Add a person. Body: `{"sign_in_name", "group_ids"?}`, the groups to put them in. `201` with `{"id", "sign_in_name", "code", "link", "ends_at"}`: the invite link, which no later answer shows again. |
+| POST | `/api/v1/people` | Add a person. Body: `{"sign_in_name", "group_ids"?}`, the groups to put them in. Their home folder is made too, where the server has a people folder. `201` with `{"id", "sign_in_name", "code", "link", "ends_at"}`: the invite link, which no later answer shows again. |
 | POST | `/api/v1/people/{person_id}/invite` | Make a new invite link for someone who has not joined yet, and end the one before it. `{"code", "link", "ends_at"}`. |
 | PUT | `/api/v1/people/{person_id}/sign-in-name` | Rename a person. Body: `{"sign_in_name"}`. `204`. |
 | PUT | `/api/v1/people/{person_id}/admin` | Make a person an admin, or take the role away. Body: `{"admin", "proof"?}`. `204`. |
@@ -299,8 +301,8 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 | Status | `code` | When |
 | --- | --- | --- |
 | `403` | `vault_access_too_low` | The caller reads the Vault, and this needs **Read and write**, or its owner or an admin. |
-| `403` | `not_an_admin` | Only an admin can do this, such as connecting a folder. |
-| `403` | `vault_folder_needs_admin` | The owner of a Vault tried to point it at another folder on the server. |
+| `403` | `not_an_admin` | Only an admin can do this, such as giving a Vault to somebody else. |
+| `403` | `vault_folder_needs_admin` | Somebody who is not an admin named a folder on the server, to add a Vault there or to point theirs at it. |
 | `404` | `person_not_found` | Nobody on this server has that `id`. |
 | `404` | `group_not_found` | No group on this server has that `id`. |
 | `404` | `vault_not_shared` | The person or the group has no share of this Vault that could end. A person who gets in through a group has none of their own. |
@@ -313,10 +315,11 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/vaults` | List every Vault the caller reads, plus `registry_revision`/`collection_revision`. An admin also gets the Vaults they manage and cannot read, under `unreadable_vaults`, which only an admin's answer has. In demo mode, only enabled Vaults, each `source` is omitted (never exposes host paths or remote URLs to a public visitor), and the `capabilities` block is rewritten for a visitor (see below). |
-| POST | `/api/v1/vaults` | Create a Vault, for admins. The caller owns it. Body: `CreateVaultRequest` (below). `201` with the new definition. |
+| POST | `/api/v1/vaults` | Add a Vault, which the caller then owns. Anyone who is signed in can add one with a `new_folder` or `managed_git` source, and only an admin one with a folder that is on the server already. Body: `CreateVaultRequest` (below). `201` with the new definition. |
 | GET | `/api/v1/vaults/events` | Server-Sent Events stream of collection-revision changes (`vault-collection-revision` events carrying `collection_revision`, affected `vault_ids`, and a change `category`). It names only Vaults the caller reaches. Carries no Note content. |
 | PATCH | `/api/v1/vaults/{vault_id}` | Replace a Vault's whole definition. Resend every field you want to keep. Body: `EditVaultRequest`. |
-| DELETE | `/api/v1/vaults/{vault_id}` | Disconnect a Vault from the registry. Deletes no files, checkout, Git history, or credentials outside the registry record itself. |
+| DELETE | `/api/v1/vaults/{vault_id}` | Remove a Vault for everyone. Deletes no files, checkout or Git history. It is kept among the [[#Removed Vaults|removed Vaults]], with its settings and its stored credentials, until an admin brings it back or deletes its files. |
+| PUT | `/api/v1/vaults/{vault_id}/owner` | Give a Vault to another person, for admins, and move its folder into their home folder. See [[#Give a Vault to another person]]. |
 | POST | `/api/v1/vaults/{vault_id}/enable` | Enable a disabled Vault. Query: `expected_registry_revision`. |
 | POST | `/api/v1/vaults/{vault_id}/disable` | Disable a Vault. Same query param. |
 | POST | `/api/v1/vaults/{vault_id}/sync` | Request an immediate Git turn, bypassing the poll schedule: a remote sync on a Vault with a remote, a local commit on one that only keeps history. `202` with `{"schedule": "queued"\|"coalesced"}`, or `409`/`503` if the Vault has no Git at all or isn't accepting work. |
@@ -339,11 +342,12 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 }
 ```
 
-`source` is one of three shapes (`type` discriminates):
+`source` is one of four shapes (`type` discriminates):
 
+- **`new_folder`**: `{ "type": "new_folder" }`, only to add a Vault. Hatchdoor makes a new, empty folder named after the Vault in the caller's home folder, and the Vault is a `local` one from then on.
 - **`local`**: `{ "type": "local", "path": "<absolute container path>" }`. Hatchdoor never runs Git for it.
-- **`existing_git`**: `{ "type": "existing_git", "repository_path": "...", "repository_url": "...|null", "branch": "...|null", "vault_subdirectory": "...|null", "mode": "local_history"|"pull_only"|"two_way", "poll_interval_secs": 86400 }`. A Git working copy that already exists on disk; Hatchdoor uses it in place and never clones it. With `local_history`, `repository_path` may also be a plain folder: Hatchdoor creates the repository there when the Vault is added or switched to Local history, with no commit of its own. Enabling a Local history Vault whose repository has gone missing is refused instead. `repository_url` is required for `pull_only`/`two_way`, may be null only for `local_history`.
-- **`managed_git`**: `{ "type": "managed_git", "repository_url": "...", "branch": "...|null", "vault_subdirectory": "...|null", "mode": "pull_only"|"two_way", "poll_interval_secs": 900 }`. Hatchdoor clones and owns the checkout; no `local_history` mode (there is always a remote to track). `poll_interval_secs` minimum 60, default 86400. There is no maximum, but the scheduler treats anything beyond ten years as ten years, so a very large value is stored as sent and read back unchanged while still producing a `next_attempt_at` you can read.
+- **`existing_git`**: `{ "type": "existing_git", "repository_path": "...", "repository_url": "...|null", "branch": "...|null", "vault_subdirectory": "...|null", "mode": "local_history"|"pull_only"|"two_way", "poll_interval_secs": 86400 }`. A Git working copy that already exists on disk; Hatchdoor uses it in place. With `local_history`, `repository_path` may also be a plain folder: Hatchdoor creates the repository there when the Vault is added or switched to Local history, with no commit of its own. Enabling a Local history Vault whose repository has gone missing is refused instead. `repository_url` is required for `pull_only`/`two_way`, may be null only for `local_history`.
+- **`managed_git`**: `{ "type": "managed_git", "repository_url": "...", "branch": "...|null", "vault_subdirectory": "...|null", "mode": "pull_only"|"two_way", "poll_interval_secs": 900 }`. Hatchdoor clones the repository into a folder named after the Vault in the caller's home folder, and the Vault is listed as an `existing_git` one with `downloaded: true` from then on. On a server without a people folder only an admin can add one: it is cloned into the state folder and stays listed as `managed_git`, with no `local_history` mode (there is always a remote to track). `poll_interval_secs` minimum 60, default 86400. There is no maximum, but the scheduler treats anything beyond ten years as ten years, so a very large value is stored as sent and read back unchanged while still producing a `next_attempt_at` you can read.
 
 **Git schedule fields on a listed Vault.** Alongside the status fields, a Vault whose source has a remote to poll (`managed_git`, or `existing_git` in `pull_only`/`two_way`) carries two optional RFC 3339 UTC timestamps: `last_checked_at`, when its last completed Git turn finished, and `next_attempt_at`, when the next scheduled one is due. Both are absent for a source with no remote and in demo mode. They are the supported way to tell a Vault that checked and found nothing from one that has stopped checking, because a fetch that brings nothing new leaves no trace in the repository.
 
@@ -355,7 +359,9 @@ A signed-in caller reaches the Vaults they own and the ones shared with them. [[
 
 **Link style fields on a listed Vault.** `GET /api/v1/vaults` also reports the form the Vault writes new links in, so a client adding links can match it: `link_style` is `wikilink` (`[[Note]]`, `![[file.png]]`) or `markdown` (`[Note](Note.md)`, `![](file.png)`), and `link_path_form` is `relative`, `absolute` or `shortest`, the path form a Markdown link takes. `link_path_form` is present whenever `link_style` is, whichever style that is. Both are read from the Vault on every request, from Obsidian's `.obsidian/app.json` when it exists and otherwise from the links the Vault already has; [[Supported Markdown reference#Which link style Hatchdoor writes]] gives the rule. Both are absent for a Vault Hatchdoor cannot read, which is still listed, in demo mode, and in the `vault` a create or edit returns. Hatchdoor never rewrites a client's links into this style. Without an Obsidian settings file, working out the style means checking every note in the Vault and reading the ones that changed since the last listing, so this listing costs more on a large Vault that has none, most of all the first time after a restart.
 
-**The `access` field on a listed Vault.** Present for a signed-in caller, absent in demo mode. `level` is what the caller can do with the notes, `owner`, `read_write` or `read`, and is absent for an admin who cannot read the Vault. `manages` says whether they may share, rename, change, pause and disconnect it. `owner` is `{"person_id", "sign_in_name", "you"}`, absent while the Vault has no owner, and `shared_with` lists everyone else with access as the same fields, their `level`, and `joined`, `false` for someone who never signed in. A group in that list has `group_id`, `name`, `level` and `people`, each person in it with the same fields, in place of the fields of a person. Someone who gets in several ways has the highest level, and `level` of the Vault already counts the caller's groups. A caller who does not manage the Vault gets no `source`, no `commit_identity`, no `archive_folder`, no `recovery_branch`, an empty `exclude_patterns`, `credential_configured` as `false` and no error details.
+**The `downloaded` field on a listed Vault.** `true` on an `existing_git` Vault whose folder is a clone Hatchdoor made in a home folder, and absent on any other. Changing its repository, branch or folder sets that clone aside and downloads again, where Hatchdoor would refuse the change on a checkout that somebody else made.
+
+**The `access` field on a listed Vault.** Present for a signed-in caller, absent in demo mode. `level` is what the caller can do with the notes, `owner`, `read_write` or `read`, and is absent for an admin who cannot read the Vault. `manages` says whether they may share, rename, change, pause and remove it. `owner` is `{"person_id", "sign_in_name", "you"}`, absent while the Vault has no owner, and `shared_with` lists everyone else with access as the same fields, their `level`, and `joined`, `false` for someone who never signed in. A group in that list has `group_id`, `name`, `level` and `people`, each person in it with the same fields, in place of the fields of a person. Someone who gets in several ways has the highest level, and `level` of the Vault already counts the caller's groups. A caller who does not manage the Vault gets no `source`, no `commit_identity`, no `archive_folder`, no `recovery_branch`, an empty `exclude_patterns`, `credential_configured` as `false` and no error details.
 
 **The `capabilities` block on a listed Vault.** Nine booleans: `browse`, `search`, `mutate`, `pull`, `push`, `retry`, `commit`, `sync`, `publish_recovery`. On a normal instance they are derived from the Vault itself, whether its directory is readable and writable, whether its source has a remote to pull or push, whether a failure is worth retrying, and `search` only while the Vault is `active`. For a signed-in caller, what their access does not allow is `false` as well. `commit` (this Vault keeps Git history of its own: `local_history` or `two_way`) and `sync` (this Vault has a remote: `pull_only` or `two_way`) come from the Vault's definition rather than its current status, unlike `pull` and `push`, so they keep their answer while the Vault is failing. Between them they say whether `POST .../sync` will do anything and which of the two things it will do. `publish_recovery` is true for a Two-way Vault whose `git_error` is `managed_git_conflict`, and is the one state `POST .../recovery-branch` accepts. To find out whether this caller may write, read `GET /api/v1/vaults/{vault_id}/write-capabilities`, which answers for the caller and is what the Web UI gates its write controls on.
 
@@ -365,7 +371,49 @@ In demo mode the block answers the visitor's question instead. `mutate`, `pull`,
 
 `https_credentials`, `archive_folder`, and `commit_identity` are all optional; omitted, the server-wide defaults apply (`HATCHDOOR_GIT_HTTPS_*`, `HATCHDOOR_ARCHIVE_PREFIX`, `HATCHDOOR_GIT_AUTHOR_*`). Credentials embedded in `repository_url` are rejected. Send them in `https_credentials`.
 
-`EditVaultRequest` is the same shape, plus `vault_id` in the path and `confirm_identity_change: bool`. It replaces the whole definition: `name` and `source` are required on every edit, and omitting `exclude_patterns`, `archive_folder`, or `commit_identity` clears the stored value rather than preserving it. The one exception is `https_credentials`, which takes an explicit `{"action": "keep"}` / `{"action": "remove"}` / `{"action": "replace", "username": "...", "token": "..."}` so an edit never has to resend a secret to keep it. An identity change on a `managed_git` Vault sets the old checkout aside first and reports it in the reply's optional `retired_checkout` (`archive`, `committed`, `unpushed_commits`); when the old checkout's notes cannot be committed, or that checkout no longer matches what Hatchdoor cloned, the edit is refused with `409 checkout_set_aside_failed` and nothing changes. Once saved, the Vault clones the new source as soon as it is enabled again. See [[How to set up a Git-backed Vault#Editing an existing Vault's Git settings]].
+`path` and `repository_path` are an admin's. An owner who is not one gets their Vault's `source` without them, and leaves them out of an edit, which then keeps the folder. Naming a folder is refused with `403 vault_folder_needs_admin`, whether or not it exists.
+
+`EditVaultRequest` is the same shape, plus `vault_id` in the path and `confirm_identity_change: bool`. It replaces the whole definition: `name` and `source` are required on every edit, and omitting `exclude_patterns`, `archive_folder`, or `commit_identity` clears the stored value rather than preserving it. The one exception is `https_credentials`, which takes an explicit `{"action": "keep"}` / `{"action": "remove"}` / `{"action": "replace", "username": "...", "token": "..."}` so an edit never has to resend a secret to keep it. An identity change on a Vault that Hatchdoor downloaded, a `managed_git` one or one with `downloaded: true`, sets the old checkout aside first and reports it in the reply's optional `retired_checkout` (`archive`, `committed`, `unpushed_commits`); when the old checkout's notes cannot be committed, or that checkout no longer matches what Hatchdoor cloned, the edit is refused with `409 checkout_set_aside_failed` and nothing changes. Once saved, the Vault clones the new source as soon as it is enabled again. See [[How to set up a Git-backed Vault#Editing an existing Vault's Git settings]].
+
+These refuse a Vault that needs a home folder:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `409` | `no_people_folder` | The server has no people folder, or a Vault is in its place. `message` has the line to add to the setup file, or names that Vault to an admin. |
+| `400` | `vault_name_is_no_folder_name` | A new folder would be named after the Vault, and its name cannot be that of a folder. The rules are those of `name` under [[#Make a new folder]]. |
+| `409` | `vault_folder_taken` | The home folder already has something with that name, in these or other capitals. |
+| `409` | `people_folder_not_writable` | Hatchdoor may not write in the people folder or the home folder. `message` has the command that puts it right, for an admin. |
+| `400` | `vault_folder_is_a_home` | An admin named the people folder or a home folder itself. A folder inside a home folder is fine. |
+
+### Give a Vault to another person
+
+`PUT /api/v1/vaults/{vault_id}/owner`, for admins. Body: `{"expected_registry_revision", "person_id"}`. The answer is that of an edit, and comes once the folder is in its new place, which takes as long as the copy when that is on another disk or mount. The Vault is off meanwhile. Everyone it is shared with keeps it, the old owner has what a group gives them, and a share the new owner had of their own ends. `left_behind` in the answer is there only when some of the old folder could not be removed after a copy, and says where that is.
+
+Beside the codes above, these refuse, and leave the Vault and its owner as they were:
+
+| Status | `code` | When |
+| --- | --- | --- |
+| `404` | `person_not_found` | Nobody on this server has that `id`. |
+| `409` | `not_joined` | The person has not used their invite link yet. |
+| `409` | `owns_the_vault` | They own it already. |
+| `409` | `vault_folder_on_the_move` | The folder is being moved or deleted right now. Every other change to that Vault gets this answer too. |
+| `409` | `vault_folder_unavailable` | The folder is not there. |
+| `409` | `vault_folder_holds_another` | Another Vault, or a removed one, is inside the folder, so it would go along. Or the folder is inside that of another Vault. |
+| `409` | `vault_is_part_of_a_repository` | The Vault is one part of a larger Git repository that Hatchdoor did not clone. |
+| `500` | `vault_folder_not_moved` | The disk refused. `message` says why. |
+
+### Removed Vaults
+
+For admins. A Vault that was removed is kept here until its files are deleted, it is back, or its folder is gone and an admin takes it off the list.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/removed-vaults` | The removed Vaults, the last one first, as `{"registry_revision", "vaults": [...]}`. Each has `vault_id`, `name`, `removed_at`, `owner` (`{"person_id", "sign_in_name"}`, or `null` when the owner was removed too), `folder`, and `folder_present`, `false` when that folder is not on the server. |
+| POST | `/api/v1/removed-vaults/{vault_id}/bring-back` | Put it on the list again, with the same `vault_id`, its settings and its owner. Nobody else has access until it is shared again. Body: `{"expected_registry_revision"}`. The answer is that of an edit. Refused with `409 duplicate_vault_name` or `409 vault_path_overlap` while another Vault has its name or its folder. |
+| POST | `/api/v1/removed-vaults/{vault_id}/delete-files` | Delete its folder and everything in it, for good. Body: `{"proof"?}`, which works as it does [[#Your own sign-in|for your own sign-in]]. `204`. Another removed Vault on the same folder goes with it. |
+| DELETE | `/api/v1/removed-vaults/{vault_id}` | Take it off this list, with the settings kept for it, once its folder is gone from the server. `204`. While the folder is there it is refused with `409 vault_folder_is_there`. |
+
+A deletion is refused with `vault_folder_unavailable`, `vault_folder_holds_another`, `vault_is_part_of_a_repository` and `vault_folder_on_the_move` as above. `500 vault_files_not_deleted` means that the disk refused part of it: the Vault stays in the list, so it can be tried again.
 
 ## Folders under the Vault mount
 
@@ -413,7 +461,7 @@ The listing never returns file names or file contents and changes nothing on dis
 
 ### Make a new folder
 
-`POST /api/v1/folders` makes one new, empty folder, so a Vault can be started without a shell. It is the only write Hatchdoor makes outside a Vault and its own state.
+`POST /api/v1/folders` makes one new, empty folder, so a Vault can be started without a shell. Beside this, Hatchdoor makes folders only in the people folder.
 
 ```json
 { "parent": "Work", "name": "Journal" }
@@ -437,7 +485,7 @@ The answer is `201` with the new folder in the shape the listing uses:
 
 Join the listing's `root` and this `path` to get the `path` for `POST /api/v1/vaults`. Creating the Vault is a separate request and is unchanged: it still refuses a folder that does not exist.
 
-Exactly one directory is made and nothing is written into it. The parent is reached without following a symlink. A folder is never made inside a registered Vault, and an existing folder is never reused. Hatchdoor does not delete or rename folders, so a folder made and then not used stays on disk. This route is not available over MCP.
+Exactly one directory is made and nothing is written into it. The parent is reached without following a symlink. A folder is never made inside a registered Vault, and an existing folder is never reused. Hatchdoor does not delete or rename folders in the listing, so a folder made and then not used stays on disk. This route is not available over MCP.
 
 | Status | `code` | When |
 | --- | --- | --- |

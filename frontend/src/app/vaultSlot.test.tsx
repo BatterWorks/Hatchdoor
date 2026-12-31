@@ -296,6 +296,30 @@ describe("deriveVaultSlot", () => {
       });
     });
 
+    it("sends an owner who is not told the folder to an admin (#1041)", () => {
+      const vault = missing({ source: { type: "local" } });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence:
+          "Hatchdoor can't find this Vault's folder. Ask an admin to check that it still exists, then press Try again.",
+      });
+    });
+
+    it("says a Vault on its way into a home folder is being downloaded (#1041)", () => {
+      const vault = missing({
+        source: {
+          ...gitSource,
+          type: "existing_git",
+          repository_url: "https://git.example/notes.git",
+        },
+        downloaded: true,
+        git: "pending",
+      });
+      expect(deriveVaultSlot(vault, undefined)).toMatchObject({
+        sentence:
+          "This Vault's notes are being downloaded from Git for the first time.",
+      });
+    });
+
     it("says a Git Vault that was never cloned is not downloaded yet", () => {
       const vault = missing({
         source: {

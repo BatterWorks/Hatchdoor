@@ -211,7 +211,7 @@ impl Household {
         json!({
             "expected_registry_revision": self.list_revision(),
             "name": name,
-            "source": { "type": "local", "path": self.data.path().join("vault/family") },
+            "source": { "type": "local" },
         })
     }
 
@@ -422,7 +422,7 @@ async fn each_row_of_the_access_table_holds_for_each_person() {
         "source": { "type": "local", "path": elsewhere },
     });
     let came = came_to(&mut here.owner, "POST", "/api/v1/vaults", Some(connecting)).await;
-    assert_eq!(came, (403, "not_an_admin".to_string()));
+    assert_eq!(came, (403, "vault_folder_needs_admin".to_string()));
     here.instance.stop().await;
 }
 
@@ -709,11 +709,18 @@ async fn who_is_no_admin_gets_no_setting_of_the_instance() {
             "{hidden}: {family}"
         );
     }
-    for hidden in ["vault/family", "notes@example.com", "old"] {
+    for hidden in ["notes@example.com", "old"] {
         assert!(!seen.to_string().contains(hidden), "{hidden}: {seen}");
         let managed = listing(&mut here.owner).await.to_string();
         assert!(managed.contains(hidden), "{hidden}: {managed}");
     }
+    // Where it is on the server only an admin hears.
+    for browser in [&mut here.reader, &mut here.owner] {
+        let seen = listing(browser).await.to_string();
+        assert!(!seen.contains("vault/family"), "{seen}");
+    }
+    let managed = listing(&mut here.admin).await.to_string();
+    assert!(managed.contains("vault/family"), "{managed}");
     assert_eq!(family["capabilities"]["mutate"], false);
     here.instance.stop().await;
 }

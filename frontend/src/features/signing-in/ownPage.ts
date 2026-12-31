@@ -50,10 +50,20 @@ export type Notice = Device & {
   by: string | null;
 };
 
+/** Whether people can have Vaults of their own on this server (ADR-60). */
+export type HomeFolders = {
+  ready: boolean;
+  /** For an admin: the lines the setup file needs. */
+  to_add?: { volume: string; variable?: string };
+  /** For an admin: the Vaults that are where the home folders go. */
+  in_the_way?: { vault_id: string; name: string }[];
+};
+
 export type OwnPage = {
   sign_in_name: string;
   admin: boolean;
   other_admins: string[];
+  home_folders: HomeFolders;
   password: { changed_at: string | null } | null;
   authenticator: { added_at: string | null } | null;
   /** Until when no change asks for proof on this device. */

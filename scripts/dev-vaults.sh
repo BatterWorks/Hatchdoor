@@ -57,6 +57,9 @@ reset_tree() {
         chmod -R u+w "$vaults_dir" 2>/dev/null || true
         rm -rf "$vaults_dir"
     fi
+    # Vaults added in the app are in the home folders, and the list about to be
+    # written has none of them. The backend makes the homes again as it starts.
+    rm -rf "$dev_dir/people" "$state_dir/removed-vaults.json"
     mkdir -p "$vaults_dir" "$state_dir"
 }
 

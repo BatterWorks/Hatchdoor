@@ -125,6 +125,8 @@ Do not run git commands against the Vault yourself unless the user asks, or Hatc
 
 `create_vault` and `edit_vault` accept a folder on this machine only inside the Vault mount, the folder `VAULT_PATH` names (`/data/vault` in the stock install). That covers a `local` Vault's `path` and an `existing_git` Vault's `repository_path`, after symlinks and `..` are resolved. Any other folder is refused with `vault_path_outside_mount`, and retrying will not help: only the user can add such a folder, from **Settings** in the web app. Tell them so instead of looking for a way around it. A `managed_git` Vault is not affected, since Hatchdoor places its checkout itself.
 
+To start an empty Vault you need no path: `create_vault` with the source `{"type": "new_folder"}` has Hatchdoor make the folder, named after the Vault. If that is refused with `no_people_folder`, the message says what is missing from the server's setup. Pass it on to the user, who has to add it.
+
 A Vault the user added outside the mount still works for you like any other: you can read and write its notes, and `edit_vault` changes its name, exclusions or anything else as long as you send its path back unchanged and keep its `type`.
 
 ## Security boundary

@@ -9,6 +9,7 @@ frontend/dist
 /data
 /models
 /vault
+/people
 /demo-vaults
 /.fastembed_cache
 # Local agent files, except the cloud machine preparation (AGENTS.md)

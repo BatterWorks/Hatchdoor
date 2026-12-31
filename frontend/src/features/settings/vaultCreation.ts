@@ -20,33 +20,31 @@ import {
   requestJson,
 } from "./vaultGitBehavior";
 
-/** The top-level creation choice: a folder this server already has on disk
- * (which `buildSourceForBehavior` — reused unchanged from the edit flow —
- * turns into `local` or `existing_git` depending on the chosen Git
- * behaviour), or a fresh clone Hatchdoor manages itself. */
-export type CreateVaultKind = "own" | "managed";
+/** What a new Vault starts from: nothing, a repository Hatchdoor downloads, or
+ * a folder this server already has on disk (which `buildSourceForBehavior`,
+ * the edit flow's own, turns into `local` or `existing_git` depending on the
+ * chosen Git behaviour). */
+export type CreateVaultKind = "empty" | "git" | "folder";
+
+/** The first two go into the home folder of whoever adds them (ADR-60). */
+type CreatedSource = VaultSource | { type: "new_folder" };
+
+/** The source of a Vault downloaded from `url`. The rest is set on its own
+ * page once it is there. */
+export const gitAddressSource = (url: string): VaultSource => ({
+  type: "managed_git",
+  repository_url: url.trim(),
+  mode: "pull_only",
+  poll_interval_secs: DEFAULT_POLL_MINUTES * 60,
+});
 
 /** The starting point `buildSourceForBehavior`/`withIdentityFields` (both
  * reused from `vaultGitBehavior.ts`) then transform as the form's behaviour
- * and identity fields are edited — the same two-step composition the edit
- * flow already uses, just starting from an empty source instead of an
- * existing Vault's. */
-export function baseSourceForKind(
-  kind: CreateVaultKind,
-  path: string,
-): VaultSource {
-  if (kind === "managed") {
-    return {
-      type: "managed_git",
-      repository_url: "",
-      branch: undefined,
-      vault_subdirectory: undefined,
-      mode: "pull_only",
-      poll_interval_secs: DEFAULT_POLL_MINUTES * 60,
-    };
-  }
-  return { type: "local", path: path.trim() };
-}
+ * and identity fields are edited, as the edit flow does. */
+export const folderSource = (path: string): VaultSource => ({
+  type: "local",
+  path: path.trim(),
+});
 
 /** The one field each source kind cannot be created without. Everything else
  * `POST /api/v1/vaults` accepts is optional or already defaulted. The
@@ -55,8 +53,8 @@ export function baseSourceForKind(
  * duplicated, since the backend enforces one rule for both. */
 export function validateCreateSource(source: VaultSource): string | null {
   if (source.type === "local")
-    return source.path.trim() ? null : "Enter the folder path.";
-  if (source.type === "existing_git" && !source.repository_path.trim())
+    return source.path?.trim() ? null : "Enter the folder path.";
+  if (source.type === "existing_git" && !source.repository_path?.trim())
     return "Enter the folder path.";
   if (missingRequiredRepositoryUrl(source))
     return REPOSITORY_URL_REQUIRED_MESSAGE;
@@ -78,7 +76,7 @@ export type CreateVaultResult =
 export async function createVault(params: {
   expectedRegistryRevision: number;
   name: string;
-  source: VaultSource;
+  source: CreatedSource;
   excludePatterns: string[];
   credentials?: { token: string };
 }): Promise<CreateVaultResult> {

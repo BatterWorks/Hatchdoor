@@ -126,19 +126,19 @@ describe("the first-run checklist in the app (#419)", () => {
     expect(introHelpLink()).toBeVisible();
   });
 
-  it("leaves someone who is no admin without it, and without a Vault to add", async () => {
+  it("leaves someone who is no admin without it, and with a Vault of their own to add", async () => {
     mockServer({ freshInstall: true, isAdmin: false });
     renderApp();
 
     expect(
       await screen.findByText(
-        "No Vault is shared with you yet. Ask whoever added you to this server to share one.",
+        "No Vault is shared with you yet. Add one of your own, or ask whoever added you to this server to share one.",
       ),
     ).toBeVisible();
     expect(
       screen.queryByRole("heading", { name: "Set up Hatchdoor" }),
     ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add a Vault" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Add a Vault" })).toBeVisible();
     // The server refuses them its settings, so nothing asks for those once it
     // is known who they are, also when the tab comes back into view.
     vi.mocked(globalThis.fetch).mockClear();
@@ -154,22 +154,19 @@ describe("the first-run checklist in the app (#419)", () => {
     let isAdmin = true;
     mockServer({ freshInstall: false, isAdmin: () => isAdmin });
     renderApp();
-    expect(
-      await screen.findByRole("button", { name: "Add a Vault" }),
-    ).toBeVisible();
+    const forAnAdmin = /^Add a Vault to start browsing/;
+    expect(await screen.findByText(forAnAdmin)).toBeVisible();
 
     isAdmin = false;
     fireEvent(window, new Event("online"));
     expect(
       await screen.findByText(/^No Vault is shared with you yet/),
     ).toBeVisible();
-    expect(screen.queryByRole("button", { name: "Add a Vault" })).toBeNull();
+    expect(screen.queryByText(forAnAdmin)).toBeNull();
 
     isAdmin = true;
     fireEvent(window, new Event("online"));
-    expect(
-      await screen.findByRole("button", { name: "Add a Vault" }),
-    ).toBeVisible();
+    expect(await screen.findByText(forAnAdmin)).toBeVisible();
   });
 
   it("lists no note of a Vault that is no longer theirs", async () => {

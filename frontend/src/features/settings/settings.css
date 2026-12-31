@@ -335,6 +335,11 @@
   color: var(--ink);
 }
 
+/* Beside the Vaults, which fill the column. */
+.settings-vault-index > .settings-index-item {
+  width: 100%;
+}
+
 .settings-index-item[data-active="true"] {
   border-left-color: var(--hot);
   background: var(--paper-2);
@@ -1062,6 +1067,15 @@
   font-size: inherit;
 }
 
+/* One line to copy, in a dialog. */
+.settings-modal .settings-copy-line {
+  margin: 0 0 1rem;
+}
+
+.settings-copy-line .settings-mini {
+  flex: none;
+}
+
 /* ── a form with labels above its fields, in a dialog or on a page ──────── */
 
 .settings-form.is-page {
@@ -1083,6 +1097,11 @@
 
 .settings-field .settings-input {
   max-width: none;
+}
+
+/* As wide as its options. The dialog is a grid, which would stretch it. */
+.settings-field .settings-segmented {
+  justify-self: start;
 }
 
 .settings-field .settings-row-help {

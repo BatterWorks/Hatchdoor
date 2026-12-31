@@ -2821,3 +2821,77 @@ fn sweeping_a_missing_state_directory_removes_nothing() {
     let store = VaultRegistryStore::new(directory.path().join("absent/vaults.json"));
     assert_eq!(store.remove_stale_temporary_files(), 0);
 }
+
+#[test]
+fn no_other_vault_gets_a_folder_somebody_holds() {
+    let root = tempfile::tempdir().expect("folder");
+    let store = VaultRegistryStore::new(root.path().join("state/vaults.json"));
+    let around = root.path().join("notes");
+    let folder = around.join("garden");
+    std::fs::create_dir_all(folder.join("beds")).expect("folder");
+    let named = |name: &str, path: &std::path::Path| NewVaultDefinition {
+        name: name.to_string(),
+        enabled: true,
+        source: VaultSource::Local {
+            path: path.to_path_buf(),
+        },
+        exclude_patterns: Vec::new(),
+        https_credentials: None,
+        archive_folder: None,
+        commit_identity: None,
+    };
+    let listed = store.add(0, named("Garden", &folder)).expect("added");
+    let garden = listed.vault_ids().next().expect("id");
+    let listed = store
+        .remove(listed.revision(), garden, String::new())
+        .expect("removed");
+
+    let held = store.hold(garden).expect("free");
+    held.with_folder(&folder);
+    for path in [around.clone(), folder.clone(), folder.join("beds")] {
+        store
+            .add(listed.revision(), named("Other", &path))
+            .expect_err("it is held");
+    }
+    std::fs::create_dir(root.path().join("elsewhere")).expect("folder");
+    let listed = store
+        .add(
+            listed.revision(),
+            named("Elsewhere", &root.path().join("elsewhere")),
+        )
+        .expect("it is not in the way");
+    drop(held);
+    store
+        .add(listed.revision(), named("Other", &folder))
+        .expect("free again");
+}
+
+#[test]
+fn a_vault_taken_off_is_not_among_the_removed_ones() {
+    let root = tempfile::tempdir().expect("folder");
+    let store = VaultRegistryStore::new(root.path().join("state/vaults.json"));
+    std::fs::create_dir(root.path().join("garden")).expect("folder");
+    let listed = store
+        .add(
+            0,
+            NewVaultDefinition {
+                name: "Garden".to_string(),
+                enabled: true,
+                source: VaultSource::Local {
+                    path: root.path().join("garden"),
+                },
+                exclude_patterns: Vec::new(),
+                https_credentials: None,
+                archive_folder: None,
+                commit_identity: None,
+            },
+        )
+        .expect("added");
+    let garden = listed.vault_ids().next().expect("id");
+    store.take_off(garden).expect("taken off");
+    let VaultRegistryState::Ready(listed) = store.load().expect("load") else {
+        panic!("ready");
+    };
+    assert_eq!(listed.vault_ids().count(), 0);
+    assert!(store.removed().expect("read").is_empty());
+}

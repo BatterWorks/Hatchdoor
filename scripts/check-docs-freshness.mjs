@@ -105,6 +105,7 @@ const SURFACES = [
       "src/vault_registry.rs",
       "src/vault_registry/",
       "src/vault_management.rs",
+      "src/vault_management/",
       "src/vault_migration.rs",
       "src/vault_runtime.rs",
       "src/vault_runtime/",
@@ -190,7 +191,10 @@ const SURFACES = [
   {
     id: "vault-shape",
     label: "The Vault shape list_vaults and GET /api/v1/vaults return",
-    paths: ["src/vault_management.rs"],
+    paths: [
+      "src/vault_management.rs",
+      "src/vault_management/described_source.rs",
+    ],
     notes: [
       `${REFERENCE}/HTTP API reference.md`,
       `${REFERENCE}/MCP tools reference.md`,
@@ -243,6 +247,26 @@ const SURFACES = [
     paths: ["src/people/vault_access.rs", "frontend/src/features/vault-access/"],
     notes: [
       `${GUIDES}/How to share a Vault.md`,
+      `${CONCEPTS}/The security model.md`,
+    ],
+  },
+  {
+    id: "home-folders",
+    label: "Home folders, and removing or giving away a Vault",
+    paths: [
+      "src/home_folders.rs",
+      "src/folder_move.rs",
+      "src/people/homes.rs",
+      "src/vault_management/placing.rs",
+      "src/vault_management/removed_and_given.rs",
+      "src/handlers/removed_vaults.rs",
+    ],
+    notes: [
+      `${GET_STARTED}/Install Hatchdoor with Docker Compose.md`,
+      `${GET_STARTED}/Understand where your data lives.md`,
+      `${GUIDES}/How to add people and choose admins.md`,
+      `${GUIDES}/How to manage multiple Vaults.md`,
+      `${REFERENCE}/Settings and environment variables reference.md`,
       `${CONCEPTS}/The security model.md`,
     ],
   },

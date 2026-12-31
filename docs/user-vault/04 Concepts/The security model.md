@@ -44,6 +44,16 @@ An admin manages every Vault and reads only their own and the ones shared with t
 
 Only admins see and change this server's settings, choose the search model, see the folders on the server and hear about a new release.
 
+### Where people's own Vaults are
+
+Somebody who is not an admin can add Vaults, by name or from a Git address, and Hatchdoor puts each in their **home folder** in the people folder. They cannot name a folder on the server on any route, and Hatchdoor does not tell them where theirs is. Without that rule, anyone who can sign in could open somebody else's notes or a system folder by typing its path. Connecting a folder that is on the server already is for admins.
+
+A home folder never becomes somebody else's. It keeps the name it was made with, it stays on disk when the person is removed, and their sign-in name is not given out again. The name of somebody who was removed before they ever joined is free again, and whoever gets it gets that folder. A Vault already in it does not open for them.
+
+Hatchdoor moves or deletes a Vault's folder in two cases only, and both take an admin who is signed in: giving a Vault to somebody else moves its folder into their home folder, and deleting the files of a removed Vault asks for the code from the admin's phone first. No agent can do either.
+
+Home folders keep people apart in Hatchdoor and not on the disk. Every file belongs to the user Hatchdoor runs as, so whoever can open those folders on the server reads all of them.
+
 > [!warning] The MCP password opens every Vault
 > Sharing decides what people see. Agents use one shared password in this version, and it still reads every Vault, and changes every Vault while agent writes are on.
 
@@ -93,9 +103,9 @@ The state folder holds no password and no sign-in that anyone could use. `people
 
 Beside a [[#The three secrets|Git token]], two things about signing in are kept readable. The setup link is, because you have to read it there, and it is deleted when the setup is finished. The key behind each person's codes is too, in `people.json`, because Hatchdoor needs the key itself to work out the code. Only the user Hatchdoor runs as can open that file. Somebody who copies it still lacks the passwords, but treat a copy or a backup of the state folder as a secret, and encrypt one that leaves your house.
 
-`vault-access.json` says who owns each Vault and which people and groups it is shared with, with no names in it. The groups and who is in them are in `people.json`.
+`vault-access.json` says who owns each Vault and which people and groups it is shared with, with no names in it, and which folders Hatchdoor cloned a repository into. `vaults-on-the-move.json` says where from and where to a Vault's folder is moving, and goes away once the old folder is gone. `removed-vaults.json` keeps what it takes to bring a removed Vault back, its Git token included, so only the user Hatchdoor runs as can open it, like `vaults.json`. The groups and who is in them are in `people.json`.
 
-If one of those files is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
+If `people.json`, `sign-ins.json` or `vault-access.json` is damaged or missing, Hatchdoor lets nobody in and says so in its log. It never starts over by itself, because then the next visitor could become the admin.
 
 `activity.jsonl` in the same folder is the **activity record**. It gets one line for each of these, with the time, the person, the address and the browser:
 
@@ -108,7 +118,8 @@ If one of those files is damaged or missing, Hatchdoor lets nobody in and says s
 - an admin makes or cancels a reset link, or removes somebody's code, with a list of the devices that signed out;
 - somebody uses a reset link, with a list of the devices that signed out. When the command on the server made it, the line names the server as the one who did it, and the person it was for;
 - an admin adds, renames or removes a group, or puts somebody in one or takes them out, with the name it had then. Somebody who is removed gets such a line for each group they were in;
-- a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when an agent disconnects the Vault or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
+- somebody adds a Vault or removes one, and an admin brings one back, deletes its files, takes it off the list or gives one to somebody else;
+- a Vault is shared with somebody or with a group, what they can do with it changes, or that ends, also when the Vault is removed or given away or the person or the group is removed, with the Vault, the person or the group and what they could do before and after. An admin who gives themselves access is in it too;
 - somebody leaves a Vault;
 - somebody signs out other devices of theirs, with a list of those devices. A change of password or phone that signs them out lists them in its own line.
 
@@ -142,7 +153,7 @@ Two switches apply on top of the token, each on its own:
 - **`HATCHDOOR_MCP_ENABLED`**: off by default. While it is off, `/mcp` returns `404`, as if the endpoint did not exist.
 - **`HATCHDOOR_MCP_WRITE_ENABLED`**: off by default, even when MCP is on. It separates an agent that can only read from one that can also create, edit, move or delete notes. [[MCP tools reference]] lists the tools each switch allows.
 
-Even with writes on, an agent can add or move a Vault only to a folder inside the Vault mount (`VAULT_PATH`). A note can hold text written to steer an agent, and without this limit such a note could get a folder like `/etc` or a home folder registered as a Vault and then read and changed through the note tools. A folder outside the mount can still be added from **Settings** in the web app, and an agent can then work in it like any other Vault.
+Even with writes on, an agent can add or move a Vault only to a folder inside the Vault mount (`VAULT_PATH`). A note can hold text written to steer an agent, and without this limit such a note could get a folder like `/etc` or somebody's home directory registered as a Vault and then read and changed through the note tools. A Vault it starts by name or from a Git address goes into the first admin's home folder, and it cannot choose another place. A folder outside the mount can still be added from **Settings** in the web app, and an agent can then work in it like any other Vault.
 
 MCP also checks the request's `Origin` header against an allow-list (`HATCHDOOR_MCP_ALLOWED_ORIGINS`) as a defense against DNS-rebinding attacks, and validates the `MCP-Protocol-Version` header. Neither is a secret. Both run before the token check on every request.
 
