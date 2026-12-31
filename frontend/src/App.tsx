@@ -56,6 +56,7 @@ import {
   type AuthRefusal,
   noteSignedIn,
   noteSignedInAgain,
+  onHttpsNeeded,
   onUnauthorized,
 } from "./api/api";
 import { signInAlreadyTried, startProxySignIn } from "./api/proxySignIn";
@@ -76,6 +77,7 @@ import {
   type KeptEdit,
   lastSignedInAs,
   readSession,
+  HttpsNeededPage,
   InviteRoute,
   ResetRoute,
   SetupRoute,
@@ -1639,6 +1641,15 @@ export function App() {
   // loads again, since a save or a read still on its way would go on as
   // theirs (#1062).
   const [isSomeoneElses, setIsSomeoneElses] = useState(false);
+  // Plain HTTP the server refuses, whatever the page asks: from outside, or
+  // from everywhere.
+  const [needsHttps, setNeedsHttps] = useState<"outside" | "everywhere">();
+  useLayoutEffect(() => {
+    onHttpsNeeded((everywhere) =>
+      setNeedsHttps(everywhere ? "everywhere" : "outside"),
+    );
+    return () => onHttpsNeeded(null);
+  }, []);
   const navigate = useNavigate();
   const giveUpIfSomeoneElses = useCallback(() => {
     const given = isSomeoneElseSignedIn();
@@ -1664,6 +1675,13 @@ export function App() {
       reloadByItself();
     }
   }, [isSomeoneElses, onLink]);
+  if (needsHttps) {
+    return (
+      <HelpProvider signedOut>
+        <HttpsNeededPage from={needsHttps} />
+      </HelpProvider>
+    );
+  }
   if (isSomeoneElses) {
     return null;
   }

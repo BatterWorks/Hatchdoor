@@ -1,14 +1,19 @@
 import type { ReactNode } from "react";
 
+import { sendLabel } from "./useSlowed";
+
 /** The buttons under a form that is a page. All of them wait for an answer that
  * is on its way: it can hold a key that is shown this once. */
 export function FormButtons({
   busy,
+  wait = 0,
   action,
   onCancel,
   children,
 }: {
   busy: boolean;
+  /** Seconds until the form can be sent. */
+  wait?: number;
   action: string;
   onCancel: () => void;
   /** Another thing to do from here, at the end. */
@@ -19,9 +24,9 @@ export function FormButtons({
       <button
         type="submit"
         className="settings-btn settings-btn-hot"
-        disabled={busy}
+        disabled={busy || wait > 0}
       >
-        {action}
+        {sendLabel(wait, action)}
       </button>
       <button
         type="button"

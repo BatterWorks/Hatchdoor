@@ -175,7 +175,7 @@ By default only the computer running Hatchdoor can open it. If an agent or brows
 Do not change `HOST: 0.0.0.0`. After saving the file, run `docker compose up -d` and open `http://<address-of-the-hatchdoor-computer>:42824` from the other device.
 
 > [!warning]
-> This lets every device on your network reach Hatchdoor, protected by your sign-in and your agent keys. Use it only on a network you trust. Never put Hatchdoor directly on the internet. If you need to reach it from outside, put it behind a service that adds its own sign-in and encryption, such as a VPN.
+> This lets every device on your network reach Hatchdoor, protected by your sign-in and your agent keys. Use it only on a network you trust. Do not forward a port of your router to it: Hatchdoor refuses plain HTTP from the internet, and some container set-ups [[The security model#What Docker and Podman pass on|cannot tell the internet from home]]. To reach it from outside, use a VPN or [[#Behind a reverse proxy|a proxy that adds HTTPS]].
 
 ## Using Podman instead of Docker
 
@@ -239,9 +239,32 @@ A nightly says which build it is in its first log lines, such as `Hatchdoor 2.10
 
 ## Behind a reverse proxy
 
+Hatchdoor refuses plain HTTP from outside your home network, so reaching it from the internet takes HTTPS. A reverse proxy such as Caddy, Traefik or Nginx Proxy Manager, or a tunnel, adds that in front of Hatchdoor. A VPN such as Tailscale or WireGuard needs none of this: its addresses count as home.
+
+1. Have the proxy serve Hatchdoor at an `https://` address, and pass requests on to port 42824.
+2. Have it send `X-Forwarded-For` and `X-Forwarded-Proto`. Caddy, Traefik and Nginx Proxy Manager do so by themselves. Plain nginx needs two lines in the `location` block:
+
+   ```nginx
+   proxy_set_header X-Forwarded-For $remote_addr;
+   proxy_set_header X-Forwarded-Proto $scheme;
+   ```
+
+3. Tell Hatchdoor which address the proxy comes from, in `.env`, and run `docker compose up -d`. For a proxy on another computer that is its address. For one in a container on the same Docker network, give the range of that network, which `docker network inspect <network>` shows under `Subnet`, because a container can get another address after a restart:
+
+   ```text
+   HATCHDOOR_TRUSTED_PROXY=172.18.0.0/16
+   ```
+
+> [!warning] With a range, let only the proxy reach port 42824
+> Hatchdoor believes everything in the range. That includes every other container on the network, so keep only the proxy and Hatchdoor on it. It also includes the gateway, the address at which the computer itself and some visitors from outside [[The security model#What Docker and Podman pass on|arrive]]. If one of them can open port 42824 directly, they can pretend to come from any address, and over HTTPS. The proxy reaches Hatchdoor through the Docker network and does not need the port. So take the `ports` section out of `compose.yaml`, or keep `127.0.0.1:` in front of the port as this guide has it, which leaves it to the computer itself. To keep the port open to your home network, or to share the network with other containers, give the proxy's container a fixed address (`ipv4_address` in its Compose file) and name that one address instead of the range.
+
+Without step 3 the proxy still works, and Hatchdoor cannot tell its visitors apart. They all look like the proxy: they count as home, and share one count of wrong guesses. To see whether it worked, sign in through the proxy and look at **Settings** → **Your sign-in and agent keys** → **Where you are signed in**. It shows your own address, and no longer says "through a proxy".
+
+Once HTTPS works, you can have Hatchdoor refuse plain HTTP at home as well, with `HATCHDOOR_HTTPS_ONLY=true`. [[The security model#HTTPS]] says what that does and how to get back in if it shuts you out.
+
 If the proxy also signs people in, as Cloudflare Access or an SSO gateway does, pass Hatchdoor's `X-Hatchdoor-Auth` response header through unchanged. Hatchdoor marks its own refusals with it, so the browser can tell Hatchdoor's own sign-in from a proxy session that has ended, and send you to sign in with the proxy again. See [[How to troubleshoot common problems#Sign-in may be required]].
 
-Agents download and upload files through short-lived links that carry the server's address. Behind a proxy that adds HTTPS, Hatchdoor learns the address agents used from the proxy's `Forwarded` header, or its `X-Forwarded-Proto` and `X-Forwarded-Host` headers. Caddy, Traefik and Nginx Proxy Manager send them by default. Plain nginx and openresty need `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-Host $http_host;` (`$http_host` keeps a non-standard port, `$host` drops it) in the `location` block. If your proxy cannot send them, or serves Hatchdoor under a path such as `/notes`, set **Public address** in **Settings** → **Agent access (MCP)** instead.
+Agents download and upload files through short-lived links that carry the server's address. For those links Hatchdoor learns the address agents used from the proxy's `Forwarded` header, or its `X-Forwarded-Proto` and `X-Forwarded-Host` headers. Caddy, Traefik and Nginx Proxy Manager send them by default. Plain nginx and openresty need `proxy_set_header X-Forwarded-Proto $scheme;` and `proxy_set_header X-Forwarded-Host $http_host;` (`$http_host` keeps a non-standard port, `$host` drops it) in the `location` block. If your proxy cannot send them, or serves Hatchdoor under a path such as `/notes`, set **Public address** in **Settings** → **Agent access (MCP)** instead.
 
 ## If your filesystem cannot swap two files in one step
 

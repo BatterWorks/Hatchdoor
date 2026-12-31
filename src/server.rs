@@ -764,7 +764,11 @@ pub fn build_router(state: AppState) -> Router {
     };
 
     web.merge(mcp)
-        .layer(axum::middleware::from_fn(refuse_framing))
+        // Around every route, `/mcp` and the fallback included.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::door::pass,
+        ))
         .layer(
             TraceLayer::new(MakeFailureClassifier)
                 // Custom span so the URI logged never contains a transfer
@@ -783,35 +787,7 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
-const READINESS_PATH: &str = "/ready";
-
-const FRAME_ANCESTORS_NONE: &str = "frame-ancestors 'none'";
-
-/// #702: tells the browser never to show any response inside a frame, another
-/// site's or Hatchdoor's own, so a hidden frame cannot trick a click
-/// (clickjacking). The app frames nothing of its own: PDFs draw on a canvas,
-/// Mermaid renders inline. Layered over
-/// every route, `/mcp` and the fallback included. A response that already
-/// sets a policy, such as an SVG asset's `sandbox`, keeps it and gains
-/// `frame-ancestors 'none'`; no other directive is added.
-async fn refuse_framing(request: Request, next: Next) -> Response {
-    let mut response = next.run(request).await;
-    let headers = response.headers_mut();
-    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    let policy = match headers.get(header::CONTENT_SECURITY_POLICY) {
-        Some(existing) if !existing.is_empty() => {
-            let mut combined = existing.as_bytes().to_vec();
-            combined.extend_from_slice(b"; ");
-            combined.extend_from_slice(FRAME_ANCESTORS_NONE.as_bytes());
-            // Cannot fail: a valid header value followed by ASCII is still one.
-            HeaderValue::from_bytes(&combined)
-                .unwrap_or_else(|_| HeaderValue::from_static(FRAME_ANCESTORS_NONE))
-        }
-        _ => HeaderValue::from_static(FRAME_ANCESTORS_NONE),
-    };
-    headers.insert(header::CONTENT_SECURITY_POLICY, policy);
-    response
-}
+pub(crate) const READINESS_PATH: &str = "/ready";
 
 /// Which responses the trace layer logs as failed, at `ERROR`: every 5xx
 /// except the readiness probe's `503`. An installing agent polls `/ready`
@@ -1733,6 +1709,11 @@ pub async fn start_instance(start: InstanceStart) -> Result<RunningInstance, Sta
 
     let mcp_config = McpConfig::from_snapshot(&startup_snapshot)
         .map_err(|e| refuse_start(format!("MCP configuration error: {e}")))?;
+    let arrival_rules = crate::arrival::ArrivalRules::from_snapshot(&startup_snapshot)
+        .map_err(|e| refuse_start(format!("Configuration error: {e}")))?;
+    if let Some(message) = arrival_rules.warning() {
+        warn!("{message}");
+    }
 
     // Only the registry's location is read here; nothing is written to it
     // before the refusals below have passed.
@@ -2142,6 +2123,10 @@ impl RunningInstance {
         serve_until_shutdown(listener, app, state.shutdown.clone()).await?;
 
         state.vaults.shutdown(&state.vault_work).await;
+        let people = state.people.clone();
+        if let Err(error) = tokio::task::spawn_blocking(move || people.save_wrong_guesses()).await {
+            error!(%error, "Saving the count of wrong guesses stopped");
+        }
         // The scheduler's own timer has nothing left to protect once the
         // coordinator has stopped accepting work; the dispatch loop drains and
         // exits on its own now that `shutdown()` above reached quiescence.
@@ -5385,8 +5370,13 @@ mod tests {
         assert_eq!(&body[..], b"ok");
     }
 
-    /// Both framing headers, and exactly `expected_policy` as the one CSP.
-    fn assert_framing_refused(response: &Response, uri: &str, expected_policy: &str) {
+    /// ADR-58 decision 11.
+    const OWN_POLICY: &str = "script-src 'self'; connect-src 'self'; object-src 'none'; \
+                              base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+    /// The headers every response has, with exactly `expected_policy` as the
+    /// one CSP, and none that needs "HTTPS only".
+    fn assert_protected(response: &Response, uri: &str, expected_policy: &str) {
         assert_eq!(
             response.headers().get(header::X_FRAME_OPTIONS),
             Some(&HeaderValue::from_static("DENY")),
@@ -5399,14 +5389,26 @@ mod tests {
             .collect();
         assert_eq!(policies.len(), 1, "{uri}: {policies:?}");
         assert_eq!(policies[0], expected_policy, "{uri}");
+        for (name, value) in [
+            ("x-content-type-options", Some("nosniff")),
+            ("referrer-policy", Some("same-origin")),
+            ("strict-transport-security", None),
+        ] {
+            let sent = response.headers().get(name);
+            assert_eq!(
+                sent.map(HeaderValue::as_bytes),
+                value.map(str::as_bytes),
+                "{uri} {name}"
+            );
+        }
     }
 
-    /// #702: no other site may show Hatchdoor in a frame, so a hidden frame
-    /// cannot trick a click (clickjacking). Every kind of response says so:
-    /// the app's page, a note address, the API, a built asset, the health
-    /// check, the manual and MCP.
+    /// ADR-58 decision 11, and #702: no other site may show Hatchdoor in a
+    /// frame, so a hidden frame cannot trick a click (clickjacking). Every
+    /// kind of response says so: the app's page, a note address, the API, a
+    /// built asset, the health check, the manual and MCP.
     #[tokio::test]
-    async fn every_response_refuses_to_be_shown_in_another_sites_frame() {
+    async fn every_response_has_the_browser_security_headers() {
         let (app, _tmp) = app_for_tests();
         for uri in [
             "/",
@@ -5429,8 +5431,7 @@ mod tests {
                 )
                 .await
                 .expect("response");
-            // No directive besides frame-ancestors.
-            assert_framing_refused(&response, uri, FRAME_ANCESTORS_NONE);
+            assert_protected(&response, uri, OWN_POLICY);
         }
     }
 
@@ -5447,7 +5448,8 @@ mod tests {
     }
 
     /// ADR-55: a demo given its Umami script names it to the app, fresh on
-    /// every page load, and the policy every response carries is unchanged.
+    /// every page load, and the policy lets that script load and count, and
+    /// nothing else.
     #[tokio::test]
     async fn a_counting_demo_names_its_umami_script_to_the_app() {
         let (_app, _tmp, mut state) = demo_app_for_tests();
@@ -5461,7 +5463,10 @@ mod tests {
             response.headers().get(header::CACHE_CONTROL),
             Some(&HeaderValue::from_static("no-store"))
         );
-        assert_framing_refused(&response, "/api/v1/demo/analytics", FRAME_ANCESTORS_NONE);
+        let policy = "script-src 'self' https://counter.example.com; \
+                      connect-src 'self' https://counter.example.com; object-src 'none'; \
+                      base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+        assert_protected(&response, "/api/v1/demo/analytics", policy);
         assert_eq!(
             json_body(response).await,
             serde_json::json!({
@@ -5495,7 +5500,7 @@ mod tests {
         });
         let response = demo_analytics_answer(state).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_framing_refused(&response, "/api/v1/demo/analytics", FRAME_ANCESTORS_NONE);
+        assert_protected(&response, "/api/v1/demo/analytics", OWN_POLICY);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("body");
@@ -5506,9 +5511,9 @@ mod tests {
     }
 
     /// #702: an SVG asset already carries `sandbox`, which must survive next to
-    /// the framing rule rather than be replaced by it.
+    /// the policy of every response rather than be replaced by it.
     #[tokio::test]
-    async fn a_response_with_its_own_policy_keeps_it_and_gains_frame_ancestors() {
+    async fn a_response_with_its_own_policy_keeps_it_and_gains_the_others() {
         let (app, tmp) = app_for_tests();
         let root = tmp.path().join("svg-vault");
         let vault_id =
@@ -5524,7 +5529,7 @@ mod tests {
             .await
             .expect("response");
         assert_eq!(response.status(), StatusCode::OK);
-        assert_framing_refused(&response, &uri, &format!("sandbox; {FRAME_ANCESTORS_NONE}"));
+        assert_protected(&response, &uri, &format!("sandbox; {OWN_POLICY}"));
     }
 
     #[tokio::test]

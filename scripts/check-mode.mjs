@@ -54,6 +54,7 @@ export const DOCS_ONLY = "docs-only";
 // names the manual is missing here.
 export const MANUAL_RUST_TESTS = [
   "docs_bundle::",
+  "door::",
   "usage_report::",
   "server::",
   "handlers::docs::",

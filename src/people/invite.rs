@@ -66,7 +66,11 @@ pub struct Joining {
 impl PeopleAccess {
     /// Whom the invite link with this `code` is for. It works as before after
     /// that.
-    pub fn check_invite(&self, code: &str) -> Result<Invited, Refused> {
+    pub fn check_invite(&self, code: &str, address: Option<IpAddr>) -> Result<Invited, Refused> {
+        self.counting_dead_links(self.invited(code), code, address)
+    }
+
+    fn invited(&self, code: &str) -> Result<Invited, Refused> {
         let on_file = self.on_file();
         let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
         let person = records.invited_with(code, self.inner.clock.now())?;
@@ -90,8 +94,11 @@ impl PeopleAccess {
         given: Joining,
         caller: Caller,
     ) -> Result<NewSignIn, Refused> {
-        self.with_a_password_turn(move |people| people.finish_invite(&code, given, &caller))
-            .await
+        self.with_a_password_turn(move |people| {
+            let answer = people.finish_invite(&code, given, &caller);
+            people.counting_dead_links(answer, &code, caller.address)
+        })
+        .await
     }
 
     fn finish_invite(

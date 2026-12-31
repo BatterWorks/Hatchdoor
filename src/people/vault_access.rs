@@ -781,6 +781,11 @@ impl Who {
 }
 
 impl VaultAccess {
+    /// Where the request it belongs to came from.
+    pub(super) fn came_from_address(&self) -> Option<IpAddr> {
+        self.from.address.as_deref()?.parse().ok()
+    }
+
     pub(super) fn adds_for(&self) -> Option<String> {
         self.who.adds_for()
     }

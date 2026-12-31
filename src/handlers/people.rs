@@ -4,20 +4,20 @@
 //! they are given goes to `people`, which decides. A demo has none of them
 //! (`src/server.rs`).
 
-use std::net::SocketAddr;
-
 use axum::Json;
+use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::app_state::AppState;
+use crate::arrival::Arrival;
 use crate::auth::{
-    AUTH_REQUIRED_HEADER, actor_of, device_cookie, presented_device_marks, presented_sign_ins,
-    sign_in_cookie, signed_out_cookie,
+    AUTH_REQUIRED_HEADER, actor_of, all_presented_sign_ins, device_cookie, presented_device_marks,
+    sign_in_cookie, signed_out_cookies,
 };
+use crate::mcp::limits::retry_after_seconds;
 use crate::people::{
     Actor, Caller, Credentials, Denied, NewAuthenticator, NewSignIn, PeopleAccess, Refused,
     Standing,
@@ -76,8 +76,12 @@ impl From<NewAuthenticator> for AuthenticatorResponse {
 }
 
 /// `GET /api/v1/session`
-pub async fn session_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let session = match actor_of(&state.people, &headers) {
+pub async fn session_handler(
+    State(state): State<AppState>,
+    arrival: Arrival,
+    headers: HeaderMap,
+) -> Response {
+    let session = match actor_of(&state.people, &arrival, &headers) {
         Some(actor) => signed_in(&actor),
         None => SessionResponse {
             state: match state.people.standing() {
@@ -111,13 +115,18 @@ pub struct SetupCheckRequest {
 /// body so that the code stays out of every address and log.
 pub async fn check_setup_handler(
     State(state): State<AppState>,
+    arrival: Arrival,
     request: Result<Json<SetupCheckRequest>, JsonRejection>,
 ) -> Response {
     let Json(request) = match request {
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
-    match state.people.check_setup_code(request.code).await {
+    match state
+        .people
+        .check_setup_code(request.code, arrival.address)
+        .await
+    {
         Ok(()) => no_store(StatusCode::NO_CONTENT.into_response()),
         Err(refused) => refusal(refused),
     }
@@ -165,8 +174,9 @@ pub async fn finish_setup_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
+    let https = caller.https;
     let made = finish_setup(&state, request.code, request.chosen.into(), caller).await;
-    answer(&state.people, made)
+    answer(&state.people, https, made)
 }
 
 /// `POST /api/v1/sign-in`. Without a code, a right password gets the answer
@@ -182,30 +192,38 @@ pub async fn sign_in_handler(
         Ok(request) => request,
         Err(rejection) => return unreadable(&rejection),
     };
+    let https = caller.https;
     let made = state.people.sign_in(request.into(), caller).await;
-    answer(&state.people, made)
+    answer(&state.people, https, made)
 }
 
 /// `POST /api/v1/sign-out`: end this sign-in, here and on file. Someone who
 /// is not signed in gets the same answer.
-pub async fn sign_out_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let codes = presented_sign_ins(&state.people, &headers)
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+pub async fn sign_out_handler(
+    State(state): State<AppState>,
+    arrival: Arrival,
+    headers: HeaderMap,
+) -> Response {
+    let codes = all_presented_sign_ins(&state.people, &headers);
     state.people.sign_out(codes).await;
-    with_cookie(
-        StatusCode::NO_CONTENT.into_response(),
-        signed_out_cookie(&state.people),
-    )
+    signed_out_cookies(&state.people, arrival.https)
+        .into_iter()
+        .fold(StatusCode::NO_CONTENT.into_response(), |answer, cookie| {
+            with_cookie(answer, Some(cookie))
+        })
 }
 
-pub(super) fn answer(people: &PeopleAccess, made: Result<NewSignIn, Refused>) -> Response {
+/// `https` is whether the sign-in came over it.
+pub(super) fn answer(
+    people: &PeopleAccess,
+    https: bool,
+    made: Result<NewSignIn, Refused>,
+) -> Response {
     match made {
         Ok(sign_in) => {
             let response = Json(signed_in(&sign_in.actor)).into_response();
-            let response = with_cookie(response, sign_in_cookie(people, &sign_in));
-            with_cookie(response, device_cookie(people, &sign_in))
+            let response = with_cookie(response, sign_in_cookie(people, https, &sign_in));
+            with_cookie(response, device_cookie(people, https, &sign_in))
         }
         Err(refused) => refusal(refused),
     }
@@ -232,6 +250,10 @@ pub(super) fn unreadable(rejection: &JsonRejection) -> Response {
 pub(crate) fn refusal(refused: Refused) -> Response {
     let told = refused.told();
     let status = status_of(&refused);
+    let wait = match &refused {
+        Refused::TooManyTries(wait) => Some(retry_after_seconds(*wait)),
+        _ => None,
+    };
     let body = Json(RefusedResponse {
         code: told.code,
         error: told.message,
@@ -241,13 +263,18 @@ pub(crate) fn refusal(refused: Refused) -> Response {
             _ => None,
         },
     });
-    let response = if status == StatusCode::UNAUTHORIZED {
+    let mut response = if status == StatusCode::UNAUTHORIZED {
         // Marked as Hatchdoor's own, so the page can tell it from a sign-in
         // proxy's refusal.
         (status, [AUTH_REQUIRED_HEADER], body).into_response()
     } else {
         (status, body).into_response()
     };
+    if let Some(wait) = wait {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, wait.into());
+    }
     no_store(response)
 }
 
@@ -286,6 +313,7 @@ fn status_of(refused: &Refused) -> StatusCode {
         | Refused::GroupNameTaken(_) => StatusCode::CONFLICT,
         Refused::DeadSetupLink | Refused::DeadInvite | Refused::DeadReset => StatusCode::GONE,
         Refused::Unusable { .. } | Refused::WrongNewCode(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        Refused::TooManyTries(_) => StatusCode::TOO_MANY_REQUESTS,
         Refused::Damaged => StatusCode::SERVICE_UNAVAILABLE,
         Refused::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -306,25 +334,15 @@ pub(super) fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// Where a request comes from: the address of its connection, and nothing a
-/// header claims (ADR-58 decision 9).
+/// Where a request comes from, as the door worked it out.
 pub struct RequestCaller(pub(super) Caller);
 
-/// The headers a proxy adds. They say that there is one, whoever sent them,
-/// and what they hold is not read.
-fn came_through_a_proxy(headers: &HeaderMap) -> bool {
-    headers.keys().any(|name| {
-        let name = name.as_str();
-        name == "forwarded" || name == "x-real-ip" || name.starts_with("x-forwarded-")
-    })
-}
-
 pub(crate) fn caller_of(extensions: &axum::http::Extensions, headers: &HeaderMap) -> Caller {
+    let arrival = Arrival::read(extensions, headers);
     Caller {
-        address: extensions
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|ConnectInfo(address)| address.ip()),
-        through_proxy: came_through_a_proxy(headers),
+        address: arrival.address,
+        https: arrival.https,
+        through_proxy: arrival.through_proxy,
         user_agent: headers
             .get(header::USER_AGENT)
             .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),

@@ -137,7 +137,7 @@ impl PeopleAccess {
     ) -> Result<OneTimeLink, Refused> {
         let by = by.into();
         self.require_admin_over(&by, &id)?;
-        self.prove_by(&by, proof).await?;
+        self.prove_by(&by, proof, caller.address).await?;
         let state_dir = self.inner.state_dir.clone();
         self.as_admin(by, &caller, move |records, act| {
             records.proved_by(act.by, act.now)?;
@@ -194,7 +194,7 @@ impl PeopleAccess {
     ) -> Result<(), Refused> {
         let by = by.into();
         self.require_admin_over(&by, &id)?;
-        self.prove_by(&by, proof).await?;
+        self.prove_by(&by, proof, caller.address).await?;
         self.as_admin(by, &caller, move |records, act| {
             records.proved_by(act.by, act.now)?;
             records.spares_admins(act.by, &id)?;
@@ -223,19 +223,28 @@ impl PeopleAccess {
 
     /// Whom the reset link with this `code` is for. It works as before after
     /// that.
-    pub async fn check_reset(&self, code: String) -> Result<GettingBackIn, Refused> {
+    pub async fn check_reset(
+        &self,
+        code: String,
+        address: Option<IpAddr>,
+    ) -> Result<GettingBackIn, Refused> {
         self.off_the_async_threads(move |people| {
-            let from_server = made_on_server(people.inner.state_dir.as_deref());
-            let on_file = people.on_file();
-            let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
-            let now = people.inner.clock.now();
-            let (person, link) = records.reset_with(&code, &from_server, now)?;
-            Ok(GettingBackIn {
-                sign_in_name: person.sign_in_name.clone(),
-                authenticator_code_needed: link.asks_for_code_of(person),
-            })
+            let answer = people.getting_back_in(&code);
+            people.counting_dead_links(answer, &code, address)
         })
         .await?
+    }
+
+    fn getting_back_in(&self, code: &str) -> Result<GettingBackIn, Refused> {
+        let from_server = made_on_server(self.inner.state_dir.as_deref());
+        let on_file = self.on_file();
+        let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+        let now = self.inner.clock.now();
+        let (person, link) = records.reset_with(code, &from_server, now)?;
+        Ok(GettingBackIn {
+            sign_in_name: person.sign_in_name.clone(),
+            authenticator_code_needed: link.asks_for_code_of(person),
+        })
     }
 
     /// Take the code of the person's authenticator app on the page of their
@@ -245,35 +254,58 @@ impl PeopleAccess {
         &self,
         code: String,
         authenticator_code: String,
+        address: Option<IpAddr>,
     ) -> Result<String, Refused> {
         self.off_the_async_threads(move |people| {
-            let given = fingerprint::new_code().map_err(Refused::Failed)?;
-            let from_server = made_on_server(people.inner.state_dir.as_deref());
-            people.change(Unsaved::Undone, |records| {
-                let now = people.inner.clock.now();
-                let (person, link) = records.reset_with(&code, &from_server, now)?;
-                if !link.asks_for_code_of(person) {
-                    let offered = NewAuthenticator::for_person(&person.sign_in_name)?;
-                    return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
-                }
-                let id = person.id.clone();
-                let person = records.person_mut(&id).ok_or(Refused::DeadReset)?;
-                if let Some(app) = &mut person.authenticator {
-                    app.take(&authenticator_code, now)
-                        .map_err(Refused::WrongCode)?;
-                }
-                if let Some(link) = &mut person.reset_link {
-                    link.proof = Some(PhoneProof {
-                        fingerprint: fingerprint::of_code(&given),
-                        ends_at: written_time(now + PROOF_LASTS),
-                    });
-                }
-                // Not a change to how they get in, so the record has no entry.
-                Ok(Vec::new())
-            })?;
-            Ok(given)
+            let answer = people.take_code_for_reset(&code, &authenticator_code, address);
+            people.counting_dead_links(answer, &code, address)
         })
         .await?
+    }
+
+    fn take_code_for_reset(
+        &self,
+        code: &str,
+        authenticator_code: &str,
+        address: Option<IpAddr>,
+    ) -> Result<String, Refused> {
+        let given = fingerprint::new_code().map_err(Refused::Failed)?;
+        let from_server = made_on_server(self.inner.state_dir.as_deref());
+        let id = {
+            let on_file = self.on_file();
+            let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+            let (person, _) = records.reset_with(code, &from_server, self.inner.clock.now())?;
+            person.id.clone()
+        };
+        // By the person and not by the link, or a new link would start a new
+        // count of guesses at one app.
+        let own = CountedUnder::ResetOf(id.clone());
+        let attempt = (self.inner.wrong_guesses).begin(address, Some(own), None)?;
+        let proved = self.change(Unsaved::Undone, |records| {
+            let now = self.inner.clock.now();
+            let (person, link) = records.reset_with(code, &from_server, now)?;
+            if !link.asks_for_code_of(person) {
+                let offered = NewAuthenticator::for_person(&person.sign_in_name)?;
+                return Err(Refused::AuthenticatorNeeded(Box::new(offered)));
+            }
+            let person = records.person_mut(&id).ok_or(Refused::DeadReset)?;
+            if let Some(app) = &mut person.authenticator {
+                app.take(authenticator_code, now)
+                    .map_err(Refused::WrongCode)?;
+            }
+            if let Some(link) = &mut person.reset_link {
+                link.proof = Some(PhoneProof {
+                    fingerprint: fingerprint::of_code(&given),
+                    ends_at: written_time(now + PROOF_LASTS),
+                });
+            }
+            // Not a change to how they get in, so the record has no entry.
+            Ok(Vec::new())
+        });
+        if proved == Err(Refused::WrongCode(WrongCode::Wrong)) {
+            attempt.was(Wrong::Code, Some(&id));
+        }
+        proved.map(|()| given)
     }
 
     /// Give the person a reset link is for the password they chose, and an app
@@ -285,8 +317,11 @@ impl PeopleAccess {
         given: Resetting,
         caller: Caller,
     ) -> Result<NewSignIn, Refused> {
-        self.with_a_password_turn(move |people| people.reset_way_in(&code, given, &caller))
-            .await
+        self.with_a_password_turn(move |people| {
+            let answer = people.reset_way_in(&code, given, &caller);
+            people.counting_dead_links(answer, &code, caller.address)
+        })
+        .await
     }
 
     fn reset_way_in(

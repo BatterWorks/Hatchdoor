@@ -72,13 +72,20 @@
   font: 650 1rem var(--font-display);
 }
 
-.access-error {
+.access-error,
+.access-warn {
   padding: 0.65rem 0.8rem;
   border: 1px solid var(--err-border);
   background: var(--err-bg);
   color: var(--err-fg);
   font-size: 0.88rem;
   line-height: 1.5;
+}
+
+.access-warn {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+  color: var(--warn-fg);
 }
 
 .access-hint {
@@ -208,6 +215,11 @@
   box-sizing: border-box;
   width: 100%;
   min-height: 2.75rem;
+}
+
+/* As drawn in #1022: its countdown has to be readable while it is off. */
+.ui-button.access-submit:disabled {
+  opacity: 0.55;
 }
 
 .access-more {

@@ -29,8 +29,12 @@ fn data_folder() -> TempDir {
     TempDir::new_in("/tmp").expect("data folder")
 }
 
+/// The proxy [`start`] names. Whoever comes from outside comes through it.
+const PROXY: &str = "10.11.12.13";
+const WITH_A_PROXY: (&str, &str) = (crate::arrival::TRUSTED_PROXY, PROXY);
+
 async fn start(data: &TempDir, clock: &Clock) -> TestInstance {
-    TestInstance::start(data.path(), &[], clock)
+    TestInstance::start(data.path(), &[WITH_A_PROXY], clock)
         .await
         .expect("start")
 }
@@ -1459,3 +1463,4 @@ mod own_page;
 mod own_vaults;
 mod vault_access;
 mod who_did_what;
+mod wrong_guesses;

@@ -49,6 +49,10 @@ pub fn live_settings_defaults() -> BTreeMap<String, String> {
             "http://127.0.0.1,http://localhost",
         ),
         ("HATCHDOOR_PUBLIC_URL", ""),
+        // ADR-58: how people reach this instance. No page and no tool sets
+        // them so far; `arrival.rs` reads them.
+        (crate::arrival::TRUSTED_PROXY, ""),
+        (crate::arrival::HTTPS_ONLY, "false"),
         ("HATCHDOOR_GIT_SYNC_ENABLED", "false"),
         ("HATCHDOOR_GIT_HTTPS_TOKEN", ""),
         ("HATCHDOOR_GIT_REMOTE", "origin"),

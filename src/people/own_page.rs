@@ -236,7 +236,12 @@ impl PeopleAccess {
     /// Take `proof`, the code the person's app shows, for the changes of the
     /// next 15 minutes. While an earlier one counts, nothing is asked and a
     /// code sent all the same is not used up.
-    pub async fn prove(&self, actor: &Actor, proof: Option<String>) -> Result<(), Refused> {
+    pub async fn prove(
+        &self,
+        actor: &Actor,
+        proof: Option<String>,
+        address: Option<IpAddr>,
+    ) -> Result<(), Refused> {
         let actor = actor.clone();
         self.off_the_async_threads(move |people| {
             let now = people.inner.clock.now();
@@ -246,12 +251,17 @@ impl PeopleAccess {
             {
                 return Ok(());
             }
-            people.change(Unsaved::Undone, |records| {
+            let proof = proof.as_deref().ok_or(Refused::ProofNeeded);
+            let attempt = match proof {
+                Ok(_) => Some(people.try_as(&actor, address)?),
+                Err(_) => None,
+            };
+            let proved = people.change(Unsaved::Undone, |records| {
                 match records.proved(&actor, now) {
                     Err(Refused::ProofNeeded) => {}
                     answered => return answered.map(|()| Vec::new()),
                 }
-                let proof = proof.as_deref().ok_or(Refused::ProofNeeded)?;
+                let proof = proof?;
                 let person = records
                     .person_mut(&actor.person().id)
                     .ok_or(Refused::SignInEnded)?;
@@ -262,9 +272,28 @@ impl PeopleAccess {
                 records.sign_in_of(&actor)?.proved_at = Some(written_time(now));
                 // Not a change to anything, so the record has no entry.
                 Ok(Vec::new())
-            })
+            });
+            if let Some(attempt) = attempt
+                && proved == Err(Refused::WrongProof(WrongCode::Wrong))
+            {
+                attempt.was(Wrong::Code, Some(&actor.person().id));
+            }
+            proved
         })
         .await?
+    }
+
+    /// A try at a secret of whoever is signed in, counted by the device they
+    /// are on.
+    fn try_as(&self, actor: &Actor, address: Option<IpAddr>) -> Result<Try, Refused> {
+        let device = {
+            let on_file = self.on_file();
+            let records = on_file.records.as_ref().ok_or(Refused::Damaged)?;
+            let (here, _) = records.behind(actor, self.inner.clock.now())?;
+            here.known_as().to_string()
+        };
+        let guesses = &self.inner.wrong_guesses;
+        guesses.begin(address, Some(CountedUnder::Device(device)), None)
     }
 
     /// Change the password of someone who knows the one they have.
@@ -275,6 +304,7 @@ impl PeopleAccess {
         caller: Caller,
     ) -> Result<(), Refused> {
         let actor = actor.clone();
+        let attempt = self.try_as(&actor, caller.address)?;
         self.with_a_password_turn(move |people| {
             let before = {
                 let on_file = people.on_file();
@@ -286,6 +316,7 @@ impl PeopleAccess {
                 person.password_fingerprint().map(str::to_string)
             };
             if !fingerprint::password_matches(&given.current, before.as_deref()) {
+                attempt.was(Wrong::Password, Some(&actor.person().id));
                 return Err(Refused::WrongCurrentPassword);
             }
             let unusable = |message| Refused::Unusable {

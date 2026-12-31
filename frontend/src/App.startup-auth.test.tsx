@@ -141,6 +141,17 @@ function inTurn(...answers: Answer[]): Answer {
   return () => answers[Math.min(next++, answers.length - 1)]();
 }
 
+/** Too many wrong tries from here, for `wait` seconds more. */
+const slowedDown = (wait: number): Answer => {
+  return () =>
+    new Response(
+      JSON.stringify({ code: "too_many_tries", error: TOO_MANY_TRIES }),
+      { status: 429, headers: { "Retry-After": String(wait) } },
+    );
+};
+const TOO_MANY_TRIES =
+  "Too many wrong tries. Wait a moment, then try again. Nobody gets locked out.";
+
 /** The screen is `width` pixels wide. */
 function screenIs(width: number) {
   vi.spyOn(window, "matchMedia").mockImplementation((query) => {
@@ -1415,6 +1426,146 @@ describe("a reset link (#1038)", () => {
       ).toBeVisible();
       press("Go to sign-in");
       expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+    },
+  );
+});
+
+describe("too many wrong tries (#1045)", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const stopTheClock = () => vi.useFakeTimers({ shouldAdvanceTime: true });
+  const pass = (seconds: number) =>
+    act(() => vi.advanceTimersByTimeAsync(seconds * 1000));
+
+  it("counts down on the button, and lets the same password go after", async () => {
+    stopTheClock();
+    const { sent } = serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": inTurn(slowedDown(24), SIGNED_IN),
+    });
+    await openRefused();
+    await screen.findByLabelText("Sign-in name");
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+
+    const button = await screen.findByRole("button", {
+      name: "Try again in 24 s",
+    });
+    expect(button).toBeDisabled();
+    expect(screen.getByText(TOO_MANY_TRIES)).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.submit(button.closest("form")!);
+    expect(sent).toHaveLength(1);
+
+    await pass(14);
+    expect(screen.getByRole("button", { name: /^Try again in/ })).toBeVisible();
+    await pass(11);
+    expect(screen.queryByText(TOO_MANY_TRIES)).toBeNull();
+    expect(screen.getByLabelText("Password")).toHaveValue("three brown foxes");
+    press("Sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+  });
+
+  it("does not send a code by itself while it waits", async () => {
+    stopTheClock();
+    const { sent } = serve({
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/sign-in": inTurn(CODE_NEEDED, slowedDown(30), SIGNED_IN),
+    });
+    await openRefused();
+    await screen.findByLabelText("Sign-in name");
+    type("Sign-in name", "lotte");
+    type("Password", "three brown foxes");
+    press("Sign in");
+    await screen.findByLabelText("Six digits");
+    type("Six digits", "123456");
+    expect(await screen.findByText(TOO_MANY_TRIES)).toBeVisible();
+    // The code will have changed by then.
+    expect(screen.getByLabelText("Six digits")).toHaveValue("");
+    type("Six digits", "654321");
+    expect(sent).toHaveLength(2);
+    await pass(31);
+    press("Sign in");
+    expect(await screen.findByRole("button", MODEL_BUTTON)).toBeVisible();
+  });
+
+  it("holds back the pages of a one-time link too", async () => {
+    stopTheClock();
+    serve({
+      "POST /api/v1/reset/check": () =>
+        json({ sign_in_name: "lotte", authenticator_code_needed: true }),
+      "GET /api/v1/session": SIGNED_OUT,
+      "POST /api/v1/reset/prove": inTurn(slowedDown(5), () =>
+        json({ proof: "the-proof" }),
+      ),
+      "POST /api/v1/reset": slowedDown(7),
+    });
+    openLink("/reset");
+    await screen.findByLabelText("Six digits");
+    type("Six digits", "123456");
+    expect(
+      await screen.findByRole("button", { name: "Try again in 5 s" }),
+    ).toBeDisabled();
+    await pass(6);
+    type("Six digits", "123456");
+    expect(await screen.findByText("Step 2 of 2")).toBeVisible();
+    type("New password", "three brown foxes");
+    press("Save and sign in");
+    expect(
+      await screen.findByRole("button", { name: "Try again in 7 s" }),
+    ).toBeDisabled();
+    expect(screen.getByText(TOO_MANY_TRIES)).toBeVisible();
+  });
+
+  it("calls a link dead that was refused for it: one that works never waits", async () => {
+    serve({ "POST /api/v1/reset/check": slowedDown(30) });
+    openLink("/reset");
+    expect(
+      await screen.findByText("This reset link no longer works"),
+    ).toBeVisible();
+  });
+});
+
+describe("plain HTTP from outside the home network (#1045)", () => {
+  const httpsNeeded = (mark: string) => () =>
+    new Response(JSON.stringify({ code: "https_needed", error: "HTTPS." }), {
+      status: 403,
+      headers: { "X-Hatchdoor-Https": mark },
+    });
+  const HTTPS_NEEDED: Answer = httpsNeeded("required");
+  const TITLE = { name: "Hatchdoor won't sign you in here" };
+
+  it("says why there is nothing to sign in to, and opens the manual", async () => {
+    const { fetchMock } = serve({ "GET /api/v1/session": HTTPS_NEEDED });
+    openApp();
+    expect(await screen.findByRole("heading", TITLE)).toBeVisible();
+    expect(screen.getByText("https://")).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", MODEL_BUTTON)).toBeNull();
+    press("How to add HTTPS");
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.at(-1)?.[0]).toBe(
+        "/docs/get-started/install-hatchdoor-with-docker-compose.md",
+      ),
+    );
+  });
+
+  it("does not tell somebody at home that they are outside", async () => {
+    serve({ "GET /api/v1/session": httpsNeeded("required-everywhere") });
+    openApp();
+    expect(await screen.findByRole("heading", TITLE)).toBeVisible();
+    expect(screen.getByText(/encrypted connections only/)).toBeVisible();
+    expect(screen.queryByText(/outside|keeps working/)).toBeNull();
+  });
+
+  it.each(["/setup", "/invite", "/reset"])(
+    "says so at %s too",
+    async (page) => {
+      serve({ [`POST /api/v1${page}/check`]: HTTPS_NEEDED });
+      openLink(page);
+      expect(await screen.findByRole("heading", TITLE)).toBeVisible();
     },
   );
 });

@@ -17,6 +17,7 @@ import {
   type Refusal,
 } from "./signInApi";
 import { useFirstWayIn } from "./useFirstWayIn";
+import { useSlowed } from "./useSlowed";
 
 const THING = "reset link";
 const DEAD = "reset_link_dead";
@@ -185,9 +186,10 @@ function CodeFirst({
 }) {
   const [digits, setDigits] = useState("");
   const [busy, setBusy] = useState(false);
+  const slowed = useSlowed();
   const field = useRef<HTMLInputElement>(null);
   const take = async (typed: string) => {
-    if (busy) {
+    if (busy || slowed.wait > 0) {
       return;
     }
     if (!isWholeCode(typed)) {
@@ -201,6 +203,10 @@ function CodeFirst({
     setBusy(false);
     if ("proof" in answer) {
       onProved(answer.proof);
+      return;
+    }
+    if (slowed.by(answer)) {
+      setDigits("");
       return;
     }
     onError(answer.message);
@@ -228,7 +234,7 @@ function CodeFirst({
           Open your authenticator app and type the six digits it shows for
           Hatchdoor.
         </p>
-        <AccessError message={error} />
+        <AccessError message={error} slowed={slowed} />
         <DigitsField
           value={digits}
           onChange={setDigits}
@@ -237,7 +243,9 @@ function CodeFirst({
           autoFocus
           hint="Lost that phone too? Ask the admin to clear it, then open this link again."
         />
-        <SubmitButton busy={busy}>Next</SubmitButton>
+        <SubmitButton busy={busy} wait={slowed.wait}>
+          Next
+        </SubmitButton>
       </form>
     </AccessPage>
   );

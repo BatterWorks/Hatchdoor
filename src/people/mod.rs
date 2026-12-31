@@ -33,6 +33,7 @@ mod server_settings;
 mod setup_link;
 mod sign_in_name;
 mod vault_access;
+mod wrong_guesses;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -71,6 +72,7 @@ use files::{
 use getting_back_in::ListedReset;
 use managing::Act;
 use vault_access::named_in;
+use wrong_guesses::{Key as CountedUnder, Try, Wrong, WrongGuesses};
 
 /// How long a sign-in lasts at most, however much it is used (ADR-58
 /// decision 5).
@@ -131,7 +133,10 @@ pub enum Standing {
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
     pub address: Option<IpAddr>,
-    /// The request has a header that only a proxy adds.
+    /// The request came over HTTPS.
+    pub https: bool,
+    /// The request has a header that only a proxy adds, and nobody named that
+    /// proxy.
     pub through_proxy: bool,
     /// The browser's or script's own description of itself.
     pub user_agent: Option<String>,
@@ -305,6 +310,9 @@ pub enum Refused {
     /// It takes a person in the web app, whatever the key: it is about an admin
     /// or an admin key, or [`VaultAccess`] says it needs one.
     NotForAKey,
+    /// Too many wrong guesses came before this try, so nothing it sent was
+    /// looked at. It may come again after this long.
+    TooManyTries(Duration),
     /// The people files cannot be read.
     Damaged,
     /// The state folder did not take the change. The reason is for the log.
@@ -330,6 +338,7 @@ struct Inner {
     /// changes come one after the other. Always taken before `on_file`.
     changing: Mutex<()>,
     password_checks: Arc<Semaphore>,
+    wrong_guesses: Arc<WrongGuesses>,
 }
 
 struct OnFile {
@@ -343,11 +352,12 @@ struct OnFile {
 impl PeopleAccess {
     /// A demo's: nobody is on file, and nothing is read or written.
     pub fn of_a_demo(clock: Clock) -> Self {
-        Self::holding(None, None, clock, Some(Records::default()))
+        Self::holding(None, None, None, clock, Some(Records::default()))
     }
 
     fn holding(
         state_dir: Option<PathBuf>,
+        instance_state: Option<InstanceStateStore>,
         homes: Option<HomeFolders>,
         clock: Clock,
         records: Option<Records>,
@@ -357,6 +367,7 @@ impl PeopleAccess {
             inner: Arc::new(Inner {
                 state_dir,
                 homes,
+                wrong_guesses: Arc::new(WrongGuesses::new(instance_state, clock.clone())),
                 clock,
                 on_file: Mutex::new(OnFile {
                     records,
@@ -437,7 +448,13 @@ impl PeopleAccess {
                 );
             })
             .ok();
-        let people = Self::holding(Some(state_dir.to_path_buf()), Some(homes), clock, records);
+        let people = Self::holding(
+            Some(state_dir.to_path_buf()),
+            Some(instance_state.clone()),
+            Some(homes),
+            clock,
+            records,
+        );
         people.make_missing_homes();
         Ok(people)
     }
@@ -505,11 +522,46 @@ impl PeopleAccess {
     }
 
     /// Whether `code`, from a setup link, still opens the setup.
-    pub async fn check_setup_code(&self, code: String) -> Result<(), Refused> {
+    pub async fn check_setup_code(
+        &self,
+        code: String,
+        address: Option<IpAddr>,
+    ) -> Result<(), Refused> {
         self.off_the_async_threads(move |people| {
-            people.setup_code_is_good(people.standing(), &code)
+            let answer = people.setup_code_is_good(people.standing(), &code);
+            people.counting_dead_links(answer, &code, address)
         })
         .await?
+    }
+
+    /// `answer`, where a link code that opens nothing counts as a wrong guess.
+    /// Nobody can guess the setup link of an instance that is set up.
+    fn counting_dead_links<T>(
+        &self,
+        answer: Result<T, Refused>,
+        code: &str,
+        address: Option<IpAddr>,
+    ) -> Result<T, Refused> {
+        let is_guess = match &answer {
+            Err(Refused::DeadInvite | Refused::DeadReset) => true,
+            Err(Refused::DeadSetupLink) => self.standing() == Standing::NotSetUp,
+            _ => false,
+        };
+        if is_guess {
+            let guesses = &self.inner.wrong_guesses;
+            guesses.wrong_secret(Wrong::Link, address, code)?;
+        }
+        answer
+    }
+
+    /// Plain HTTP from outside the home network, which the door refused.
+    pub fn refused_plain_http(&self, address: Option<IpAddr>) {
+        self.inner.wrong_guesses.plain_http(address);
+    }
+
+    /// Save how many wrong guesses there were. Waits for the disk.
+    pub fn save_wrong_guesses(&self) {
+        self.inner.wrong_guesses.save();
     }
 
     fn setup_code_is_good(&self, standing: Standing, code: &str) -> Result<(), Refused> {
@@ -536,7 +588,8 @@ impl PeopleAccess {
         caller: Caller,
     ) -> Result<NewSignIn, Refused> {
         self.with_a_password_turn(move |people| {
-            people.make_first_admin(&code, chosen, vaults, &caller)
+            let answer = people.make_first_admin(&code, chosen, vaults, &caller);
+            people.counting_dead_links(answer, &code, caller.address)
         })
         .await
     }
@@ -616,14 +669,42 @@ impl PeopleAccess {
     /// Sign someone in with their name, their password and a code. Someone
     /// with no authenticator app on file adds one with it.
     pub async fn sign_in(&self, given: Credentials, caller: Caller) -> Result<NewSignIn, Refused> {
-        self.with_a_password_turn(move |people| people.check_and_sign_in(&given, &caller))
+        let attempt = self.try_to_sign_in(&given.sign_in_name, &caller)?;
+        self.with_a_password_turn(move |people| people.check_and_sign_in(&given, &caller, &attempt))
             .await
+    }
+
+    /// Asked before the password is looked at, so a try that waits costs no
+    /// turn and its answer says nothing about the name.
+    fn try_to_sign_in(&self, sign_in_name: &str, caller: &Caller) -> Result<Try, Refused> {
+        let guesses = &self.inner.wrong_guesses;
+        let name = sign_in_name::key(sign_in_name);
+        let own = {
+            let on_file = self.on_file();
+            let person = on_file
+                .records
+                .as_ref()
+                .and_then(|each| each.person_named(&name));
+            person.and_then(|person| {
+                let marks = caller.device_marks.iter();
+                marks.map(|mark| fingerprint::of_code(mark)).find(|mark| {
+                    let mut devices = person.devices.iter();
+                    devices.any(|device| device.fingerprint == *mark)
+                })
+            })
+        };
+        guesses.begin(
+            caller.address,
+            own.map(CountedUnder::Device),
+            Some(guesses.name(&name)),
+        )
     }
 
     fn check_and_sign_in(
         &self,
         given: &Credentials,
         caller: &Caller,
+        attempt: &Try,
     ) -> Result<NewSignIn, Refused> {
         match self.standing() {
             Standing::Damaged => return Err(Refused::Damaged),
@@ -631,20 +712,15 @@ impl PeopleAccess {
             Standing::SetUp => {}
         }
         let key = sign_in_name::key(&given.sign_in_name);
-        let find = |records: &Records| {
-            records
-                .people
-                .iter()
-                .find(|person| person.is_here() && sign_in_name::key(&person.sign_in_name) == key)
-                .cloned()
-        };
+        let find = |records: &Records| records.person_named(&key).cloned();
         let person = self.on_file().records.as_ref().and_then(find);
         let fingerprint = person.as_ref().and_then(Person::password_fingerprint);
-        if !fingerprint::password_matches(&given.password, fingerprint) {
+        let is_right = fingerprint::password_matches(&given.password, fingerprint);
+        let Some(person) = person.as_ref().filter(|_| is_right) else {
+            attempt.was(Wrong::Password, person.as_ref().map(|each| &*each.id));
             return Err(Refused::WrongNameOrPassword);
-        }
-        let person = person.ok_or(Refused::WrongNameOrPassword)?;
-        self.sign_in_person(&person, given.keep, caller, |records, act| {
+        };
+        let made = self.sign_in_person(person, given.keep, caller, |records, act| {
             // The person can have changed while the password was checked.
             let here = records
                 .people
@@ -678,7 +754,14 @@ impl PeopleAccess {
                     news: vec![(NoticeOf::AuthenticatorAdded, None)],
                 })
             }
-        })
+        });
+        // Not the code of an app they are adding: its key came with it.
+        if matches!(made, Err(Refused::WrongCode(WrongCode::Wrong)))
+            && person.authenticator.is_some()
+        {
+            attempt.was(Wrong::Code, Some(&person.id));
+        }
+        made
     }
 
     /// Give `person` a sign-in, together with `also`, in one change. `also`
@@ -991,6 +1074,13 @@ impl Records {
         } else {
             Standing::SetUp
         }
+    }
+
+    /// Who is here under a sign-in name, given as names are compared.
+    fn person_named(&self, name: &str) -> Option<&Person> {
+        self.people
+            .iter()
+            .find(|person| person.is_here() && sign_in_name::key(&person.sign_in_name) == name)
     }
 
     fn person_mut(&mut self, id: &str) -> Option<&mut Person> {
@@ -1350,6 +1440,7 @@ mod for_tests {
                 from: CameFrom::default(),
             };
             Self::holding(
+                None,
                 None,
                 None,
                 Clock::default(),

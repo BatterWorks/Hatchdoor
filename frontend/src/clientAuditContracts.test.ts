@@ -18,6 +18,7 @@ import searchCss from "./features/search/search.css?raw";
 import topbarCss from "./styles/topbar.css?raw";
 import uiCss from "./styles/ui-common.css?raw";
 import indexHtml from "../index.html?raw";
+import themeScript from "../public/theme.js?raw";
 import viteConfig from "../vite.config.ts?raw";
 
 describe("client audit launch contracts", () => {
@@ -44,17 +45,25 @@ describe("client audit launch contracts", () => {
   // blocked (#339). The pre-paint theme script runs before React, outside any
   // boundary, so it has to guard its own read and still pick a theme.
   it("applies the auto theme pre-paint when reading storage throws", () => {
-    const script = /<script>([\s\S]*?)<\/script>/.exec(indexHtml)?.[1];
-    expect(script).toBeTruthy();
+    expect(indexHtml).toContain('<script src="/theme.js"></script>');
     const blockedStorage = {
       getItem() {
         throw new DOMException("The operation is insecure.", "SecurityError");
       },
     };
     const root = { dataset: {} as Record<string, string> };
-    const run = new Function("localStorage", "document", script!);
+    const run = new Function("localStorage", "document", themeScript);
     expect(() => run(blockedStorage, { documentElement: root })).not.toThrow();
     expect(root.dataset.theme).toBe("auto");
+  });
+
+  // Hatchdoor's own policy lets the page run files only (ADR-58), so a script
+  // written in the page would silently do nothing.
+  it("has no script inside the page", () => {
+    for (const [, attributes] of indexHtml.matchAll(/<script\b([^>]*)>/g)) {
+      expect(attributes).toContain("src=");
+    }
+    expect(indexHtml).not.toMatch(/\son[a-z]+=/);
   });
 
   it("checks for service-worker updates during long-lived PWA sessions", () => {

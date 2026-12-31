@@ -40,7 +40,7 @@ export function FirstWayIn({
   /** To what came before the password. */
   onBack?: () => void;
 }) {
-  const { busy, error } = joining;
+  const { busy, error, slowed } = joining;
   const ask = isReset ? "Choose a new password" : "Choose a password";
   // Not while an answer is on its way, which says itself where to go.
   const back = (go: () => void) => ({
@@ -61,7 +61,7 @@ export function FirstWayIn({
         footLink={back(joining.backToPassword)}
       >
         <form onSubmit={joining.takeDigits} noValidate>
-          <AccessError message={error} />
+          <AccessError message={error} slowed={slowed} />
           <AddAuthenticator
             authenticator={joining.authenticator}
             digits={joining.digits}
@@ -69,7 +69,9 @@ export function FirstWayIn({
             digitsRef={joining.digitsField}
           />
           <KeepSignedIn checked={joining.keep} onChange={joining.setKeep} />
-          <SubmitButton busy={busy}>{end}</SubmitButton>
+          <SubmitButton busy={busy} wait={slowed.wait}>
+            {end}
+          </SubmitButton>
         </form>
       </AccessPage>
     );
@@ -84,7 +86,7 @@ export function FirstWayIn({
       {welcome?.text}
       <form onSubmit={joining.takePassword} noValidate>
         {welcome ? <h3 className="access-ask">{ask}</h3> : null}
-        <AccessError message={error} />
+        <AccessError message={error} slowed={slowed} />
         {/* For a password manager, which saves the two together. */}
         <input
           type="text"
@@ -109,7 +111,7 @@ export function FirstWayIn({
         {endsWithPassword ? (
           <KeepSignedIn checked={joining.keep} onChange={joining.setKeep} />
         ) : null}
-        <SubmitButton busy={busy}>
+        <SubmitButton busy={busy} wait={slowed.wait}>
           {endsWithPassword ? end : "Next"}
         </SubmitButton>
       </form>

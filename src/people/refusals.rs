@@ -195,6 +195,11 @@ impl Refused {
                 "This Vault is not shared with them any more.".to_string(),
                 None,
             ),
+            Refused::TooManyTries(_) => (
+                "too_many_tries",
+                "Too many wrong tries. Wait a moment, then try again. Nobody gets locked out.".to_string(),
+                None,
+            ),
             Refused::Damaged => (
                 "people_files_damaged",
                 "Nobody can sign in right now. Ask the person who runs this Hatchdoor to look at its log.".to_string(),

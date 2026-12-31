@@ -186,6 +186,7 @@ export function MakeKey({
         <ErrorLine message={wrong?.at === null ? wrong.message : null} />
         <FormButtons
           busy={busy}
+          wait={proof.slowed.wait}
           action="Make the key"
           onCancel={back.onClick}
         />
@@ -272,7 +273,12 @@ export function ChangeKey({
         />
         <ProofField proof={proof} />
         <ErrorLine message={wrong?.at === null ? wrong.message : null} />
-        <FormButtons busy={busy} action="Save" onCancel={back.onClick}>
+        <FormButtons
+          busy={busy}
+          wait={proof.slowed.wait}
+          action="Save"
+          onCancel={back.onClick}
+        >
           <button
             type="button"
             className="settings-btn settings-btn-danger"

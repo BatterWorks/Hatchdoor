@@ -552,13 +552,15 @@ test("a usage report change names its reference page", async () => {
 
 // #1034: who can sign in is a promise of the security page.
 test("a change to people and access names the security model", async () => {
-  const root = await fixture();
-  await write(root, "src/people/mod.rs", "// a new rule\n");
-  await commit(root, "people");
+  for (const file of ["src/people/mod.rs", "src/arrival.rs", "src/door.rs"]) {
+    const root = await fixture();
+    await write(root, file, "// a new rule\n");
+    await commit(root, "people");
 
-  const result = run(root);
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /The security model\.md/);
+    const result = run(root);
+    assert.equal(result.status, 1, file);
+    assert.match(result.stderr, /The security model\.md/, file);
+  }
 });
 
 test("a change to managing people names its guides", async () => {

@@ -19,6 +19,7 @@ import {
 import {
   loadOwnPage,
   ProofField,
+  sendLabel,
   useOwnPage,
   useProof,
   type OwnPage,
@@ -593,9 +594,11 @@ function ConnectForm({
         <button
           type="submit"
           className="settings-btn settings-btn-hot"
-          disabled={busy}
+          disabled={busy || proof.slowed.wait > 0}
         >
-          {busy ? "Connecting…" : "Connect an agent"}
+          {busy
+            ? "Connecting…"
+            : sendLabel(proof.slowed.wait, "Connect an agent")}
         </button>
         <ContextualHelpLink to={CONTEXTUAL_HELP.agentSettings} />
       </div>

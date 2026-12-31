@@ -207,7 +207,7 @@ impl PeopleAccess {
     ) -> Result<(), Refused> {
         let by = Doer::from(actor);
         self.require_admin(&by)?;
-        self.prove_by(&by, proof).await?;
+        self.prove_by(&by, proof, caller.address).await?;
         self.as_admin(by, &caller, move |records, act| {
             records.proved_by(act.by, act.now)?;
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
@@ -260,7 +260,7 @@ impl PeopleAccess {
         let by = by.into();
         self.require_admin_for(&by, &id)?;
         if self.is_admin(&id) {
-            self.prove_by(&by, proof).await?;
+            self.prove_by(&by, proof, caller.address).await?;
         }
         self.as_admin(by, &caller, move |records, act| {
             // Asked here again: they can have become one meanwhile.
@@ -323,7 +323,7 @@ impl PeopleAccess {
         proof: Option<String>,
     ) -> Result<(), Refused> {
         let actor = self.admin_in_person(access)?;
-        self.prove(actor, proof).await
+        self.prove(actor, proof, access.came_from_address()).await
     }
 
     /// The admin behind `access`, when it is them and no agent of theirs.

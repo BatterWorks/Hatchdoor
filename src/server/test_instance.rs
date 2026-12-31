@@ -469,7 +469,7 @@ mod tests {
             .await
             .expect("start");
         instance.set_up(data.path()).await;
-        for address in ["192.168.1.20:50001", "[2001:db8::7]:50002"] {
+        for address in ["192.168.1.20:50001", "[fd00::7]:50002"] {
             let response = instance
                 .app_from(address.parse().expect("address"))
                 .oneshot(post_json("/api/v1/sign-in", sign_in_body(&instance)))
@@ -479,7 +479,7 @@ mod tests {
         }
         assert_eq!(
             recorded_addresses(data.path()),
-            ["127.0.0.1", "192.168.1.20", "2001:db8::7"]
+            ["127.0.0.1", "192.168.1.20", "fd00::7"]
         );
         instance.stop().await;
     }

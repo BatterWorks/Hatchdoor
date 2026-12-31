@@ -21,6 +21,7 @@ import {
   type Person,
   type Session,
 } from "./signInApi";
+import { useSlowed } from "./useSlowed";
 
 /** An edit that waits under the page while its writer signs in again. */
 export type KeptEdit = HeldEdit & { person: string };
@@ -108,6 +109,7 @@ function SignInPage({
   const [keep, setKeep] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const slowed = useSlowed();
   const [helpOpen, setHelpOpen] = useState(false);
   const nameField = useRef<HTMLInputElement>(null);
   const passwordField = useRef<HTMLInputElement>(null);
@@ -145,6 +147,10 @@ function SignInPage({
     }
     setBusy(false);
     const { code, message, authenticator } = answer.refused;
+    if (slowed.by(answer.refused)) {
+      setDigits("");
+      return;
+    }
     switch (code) {
       case "authenticator_code_needed":
         goTo({ at: "digits" });
@@ -171,7 +177,7 @@ function SignInPage({
 
   const takePassword = (event: FormEvent) => {
     event.preventDefault();
-    if (busy) {
+    if (busy || slowed.wait > 0) {
       return;
     }
     if (name === "" || password === "") {
@@ -187,7 +193,7 @@ function SignInPage({
   };
 
   const takeDigits = (typed: string) => {
-    if (busy) {
+    if (busy || slowed.wait > 0) {
       return;
     }
     if (!isWholeCode(typed)) {
@@ -222,7 +228,7 @@ function SignInPage({
           Hatchdoor.
         </p>
         <form onSubmit={submitDigits} noValidate>
-          <AccessError message={error} />
+          <AccessError message={error} slowed={slowed} />
           <DigitsField
             value={digits}
             onChange={setDigits}
@@ -230,7 +236,9 @@ function SignInPage({
             inputRef={digitsField}
             autoFocus
           />
-          <SubmitButton busy={busy}>Sign in</SubmitButton>
+          <SubmitButton busy={busy} wait={slowed.wait}>
+            Sign in
+          </SubmitButton>
         </form>
         {help}
       </AccessPage>
@@ -243,7 +251,7 @@ function SignInPage({
           Your password is right, but you haven't added your phone yet.
         </p>
         <form onSubmit={submitDigits} noValidate>
-          <AccessError message={error} />
+          <AccessError message={error} slowed={slowed} />
           <AddAuthenticator
             authenticator={step.authenticator}
             digits={digits}
@@ -251,7 +259,9 @@ function SignInPage({
             digitsRef={digitsField}
           />
           <KeepSignedIn checked={keep} onChange={setKeep} />
-          <SubmitButton busy={busy}>Sign in</SubmitButton>
+          <SubmitButton busy={busy} wait={slowed.wait}>
+            Sign in
+          </SubmitButton>
         </form>
       </AccessPage>
     );
@@ -276,7 +286,7 @@ function SignInPage({
         </p>
       ) : null}
       <form onSubmit={takePassword} noValidate>
-        <AccessError message={error} />
+        <AccessError message={error} slowed={slowed} />
         {kept ? (
           // For a password manager, which fills in the password of this name.
           <input
@@ -301,7 +311,9 @@ function SignInPage({
           autoFocus={kept !== null}
         />
         <KeepSignedIn checked={keep} onChange={setKeep} />
-        <SubmitButton busy={busy}>Sign in</SubmitButton>
+        <SubmitButton busy={busy} wait={slowed.wait}>
+          Sign in
+        </SubmitButton>
       </form>
       {help}
     </AccessPage>

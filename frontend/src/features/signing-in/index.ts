@@ -10,6 +10,7 @@ export {
 export { lastUsed, onDay } from "./deviceWords";
 export { ErrorLine } from "./ErrorLine";
 export { FormButtons } from "./FormButtons";
+export { HttpsNeededPage } from "./HttpsNeededPage";
 export { InviteRoute } from "./InvitePage";
 export { joinNames } from "./joinNames";
 export { ListOf } from "./ListOf";
@@ -25,6 +26,7 @@ export {
 } from "./ownPage";
 export { ProofField, ProvedDialog } from "./Proof";
 export { useProof } from "./useProof";
+export { sendLabel } from "./useSlowed";
 export { useStillHere } from "./useStillHere";
 export { SinceLastVisit } from "./SinceLastVisit";
 export { SetupRoute } from "./SetupPage";

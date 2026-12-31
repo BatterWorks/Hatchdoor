@@ -84,6 +84,8 @@ that production inventory are still checked for stale paths and duplicates.
 - `src/server.rs`
 - `src/server/test_instance.rs` (tests only)
 - `src/app_state.rs`
+- `src/arrival.rs`
+- `src/door.rs`
 - `src/clock.rs`
 - `src/config.rs`
 - `src/startup.rs`
@@ -132,13 +134,12 @@ that production inventory are still checked for stale paths and duplicates.
   requests until `begin_shutdown`, then waits for background work.
 - Every served request carries the address of its connection as
   `ConnectInfo<SocketAddr>` (`serve_until_shutdown`). The activity record
-  keeps it (`handlers::people::CallerOf`). Whether a proxy's word replaces it
-  is ADR-58's decision 9.
+  keeps the visitor's address `arrival.rs` makes of it (`handlers::people::CallerOf`).
 - `clock.rs` holds `Clock` (`AppState::clock`), the moment for transfer links,
   the update check, the usage report, the last-agent record, setup links and
   sign-ins. Outside tests
   it is the system clock and cannot be set. Its header lists what does not
-  read it (waits, rate limits, the managed-Git countdown, note dates). A new
+  read it (rate limits and other waits than the one after wrong guesses, the managed-Git countdown, note dates). A new
   rule with a deadline reads this clock, never `SystemTime::now`.
 - `server/test_instance.rs` is the seam for a rule stated from outside:
   `TestInstance::start` over a prepared data folder (`start_indexed` where a
@@ -165,14 +166,25 @@ that production inventory are still checked for stale paths and duplicates.
   settings, `vaults_v1`, folders and What's new), so it runs only for a
   request that was let in. The asset and attachment routes are left out because the MCP
   token opens them too.
-- `refuse_framing` (#702) is the outermost middleware inside the trace layer,
-  over every route, `/mcp` and the fallback included. Every response carries
-  `X-Frame-Options: DENY` and a `Content-Security-Policy` holding
-  `frame-ancestors 'none'`; a response that already sets a policy (the SVG
-  asset's `sandbox`, `handlers/assets.rs`) keeps it with that directive
-  appended. It adds no other directive. Any frame of Hatchdoor is refused,
-  one on Hatchdoor's own pages included, so the frontend must not show its own
-  routes or Vault assets in an `<iframe>`, `<object>` or `<embed>`.
+- `door::pass` (`src/door.rs`, #1045) is the outermost middleware inside the
+  trace layer, over every route, `/mcp` and the fallback included. It works out
+  the request's `Arrival`, which every later reader takes from the extensions,
+  refuses plain HTTP from outside the home network (ADR-58 decision 8), and puts
+  the browser security headers on every answer (decision 11, #702). It lets
+  the health checks from inside the container and the built app's and the
+  manual's files through, the files with the request's `Cookie` and
+  `Authorization` taken off. A response that already sets a policy (the SVG
+  asset's `sandbox`, `handlers/assets.rs`) keeps it with this one appended.
+  Scripts may come from files of Hatchdoor's own only, so nothing may put a
+  script inside `index.html` or load one from elsewhere. Any frame of Hatchdoor
+  is refused, one on Hatchdoor's own pages included, so the frontend must not
+  show its own routes or Vault assets in an `<iframe>`, `<object>` or `<embed>`.
+- `arrival.rs` (#1045) is the one answer to where a request comes from:
+  the visitor's address, whether it used HTTPS and whether it is at home. It
+  reads `HATCHDOOR_TRUSTED_PROXY` and `HATCHDOOR_HTTPS_ONLY` from the live
+  snapshot, and `start_instance` refuses a value it cannot read. Only the named
+  proxy's `X-Forwarded-For` and `X-Forwarded-Proto` count. A transfer
+  link's address keeps its own rule (`mcp/adapter.rs`, ADR-34).
 - `ShutdownSignal` (`AppState::shutdown`) fires once when the process starts
   shutting down. `server.rs` stops accepting on it, and every response that
   would otherwise stay open forever ends on it: the collection events stream
@@ -1000,7 +1012,8 @@ against the snapshot current at the moment the write lock is taken and only
 persists on success, so validation and persistence serialize behind the same
 lock (no separate read-then-write race). `ConfigSnapshot::required` is the one
 accessor for "this key's value, or a descriptive error" that `src/config.rs`,
-`src/mcp/config.rs`, and `src/git/config.rs` all call rather than each keeping
+`src/mcp/config.rs`, `src/git/config.rs` and `src/arrival.rs` (which also owns
+the names of its two keys) all call rather than each keeping
 its own copy; `ConfigSnapshot::pinned_count` and `RuntimeConfig::settings_path`
 support the startup pinned-setting log line and local-versioning `.gitignore`
 setup respectively.
@@ -1459,7 +1472,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), home folders (#1041, built), agent keys (#1042, built), the levels manage and admin of one (#1043, built), who did what (#1044, built), wrong guesses (#1045, built).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1498,9 +1511,11 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/tests/other_peoples_vaults.rs`
 - `src/people/tests/own_page.rs`
 - `src/people/tests/own_vaults.rs`
+- `src/people/tests/wrong_guesses.rs`
 - `src/people/tests/vault_access.rs`
 - `src/people/tests/who_did_what.rs`
 - `src/people/vault_access.rs`
+- `src/people/wrong_guesses.rs`
 
 **Public contract:** `PeopleAccess` (`open`, `of_a_demo`, `standing`,
 `offer_setup_link`, `check_setup_code`, `finish_setup`, `sign_in`, `actor`,
@@ -1677,6 +1692,18 @@ the question. Nothing turns a group's grant into personal ones. A door goes thro
 `vault_management::add_person` and `change_group`, which also tell open event streams that
 access changed.
 
+Wrong guesses (#1045, `wrong_guesses.rs`): every place that takes a password, a code,
+an agent key or the code of a link asks `WrongGuesses` first, or once it knows the
+secret is wrong for the two that nobody can guess. It counts per address (an IPv6
+one by its /64), per sign-in name, and per person's own device or reset link, and
+answers with how long to wait, never with a lock. A try holds its place in the
+window until it is known what it was, so a burst gets no further than one after the
+other. Somebody who showed they are no stranger waits for their own guesses only. The running
+windows live in memory, a name in them as a salted hash; the counts of each day are the
+`wrong_guesses` section of `instance.json`, for 30 days. The module also writes the
+`Security:` log lines, whose format the manual promises. A new route that takes one of these
+secrets has to go through it.
+
 `save_change` writes the people files in the order a crash between them
 leaves harmless: sign-ins that end first, the people next, new sign-ins last.
 
@@ -1694,8 +1721,8 @@ authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
 `src/handlers/transfer.rs`, `src/settings.rs` and `src/mcp/` (`Agent`, its `VaultAccess`, and in
 `mcp/tools/managing.rs` the changes to people, groups and keys).
 
-**Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`
-and `environment_settings` sections), `runtime_config::ConfigSnapshot` (which settings the
+**Consumed dependencies:** `clock::Clock`, `home_folders::HomeFolders`, `InstanceStateStore` (the `people`,
+`environment_settings` and `wrong_guesses` sections), `arrival` (`is_home`, `network_of`), `runtime_config::ConfigSnapshot` (which settings the
 environment pins), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
 `instance_state::is_invisible_format` for the sign-in name,
 `instance_state::clean_line` for the device, `argon2`, `blake3`, `ring` (HMAC-SHA1), `qrcodegen`, `getrandom`,
@@ -1750,9 +1777,11 @@ routes (`src/handlers/docs.rs`), which show private pages without gating the
 route, and for `GET /api/v1/session`. Crate-internal: `presented_device_marks`
 and `device_cookie`, for the cookie `hatchdoor_device_<mark>` that tells a known
 browser from a new one and signs nobody in (#1036), and `presented_sign_ins`,
-`sign_in_cookie` and `signed_out_cookie`, the one reader and the writers of the
+`sign_in_cookie` and `signed_out_cookies`, the one reader and the writers of the
 cookie `hatchdoor_sign_in_<mark>` (`HttpOnly`, `SameSite=Lax`, `Path=/`; ADR-58
-decision 10, whose `Secure` form is #1045's). The mark is the start of the first
+decision 10). A sign-in over HTTPS has one of its own,
+`__Host-hatchdoor_sign_in_<mark>` with `Secure`, and each counts over its own
+kind of connection only (#1045). The mark is the start of the first
 person's ID, because cookies ignore the port and two instances can share a host
 name. Also `bearer_credential` and
 `presented_bearer`, the one parser of `Authorization: Bearer`, for `/mcp` and
@@ -1801,7 +1830,7 @@ header passes and still needs a credential.
 `src/handlers/docs.rs`, and `mcp/auth.rs` (`presented_bearer`).
 
 **Consumed dependencies:** People and access (`PeopleAccess::actor` and `vaults_of`, and
-for a key `agent_behind` and `vaults_of_agent`),
+for a key `agent_behind` and `vaults_of_agent`), `arrival.rs`,
 `handlers/people.rs` for who a request came from and the status of a refusal,
 `people/refusals.rs` for its words, live
 runtime configuration and `McpConfig` parsing for per-request attachment
@@ -4953,7 +4982,9 @@ That list mirrors the path prefixes in the service worker's
 `NAVIGATION_DENYLIST` in `frontend/vite.config.ts`, and a test in `spa.rs`
 fails if the two drift. The list's one query pattern, the sign-in marker
 (#812), reserves no path and is left out of that comparison.
-Outside demo mode all three return the built `index.html` byte for byte. In
+`needs_https_page` is a fourth, for `src/door.rs` alone: the built page with the
+words of the plain-HTTP refusal in a `<noscript>` (#1045). Outside demo mode
+the first three return the built `index.html` byte for byte. In
 demo mode they write a link preview (#512, ADR-47) in place of its `<title>`:
 `link_preview.rs` builds the tags, the
 general wording, and a note's description (its `description` property, else its
@@ -5338,7 +5369,9 @@ itself is rmcp-owned rather than hand-implemented, and the advertised revision
 set stays narrowed to `2026-07-28` + `2025-11-25` (ADR-17). Per-request security
 ordering is preserved across the swap: enabled check →
 Origin allowlist → the agent behind the key (`PeopleAccess::agent_behind`) →
-protocol-version header. Every tool gets that agent's `VaultAccess`, and
+protocol-version header. A key that opens nothing is a wrong guess of the address
+`src/arrival.rs` gives, and too many of those get `429` with `Retry-After` in
+place of the `401` (#1045); a key that works never waits. Every tool gets that agent's `VaultAccess`, and
 `tools/list` leaves out what its level can never do.
 The bearer credential is parsed by `auth::presented_bearer`, shared with the web
 gates, so the scheme name is case-insensitive (#629).
@@ -5957,6 +5990,8 @@ valid UTF-8 from one that is not a regular file; `apiError.test.ts` holds
 tells the unauthorized handler who refused a request (`AuthRefusal`): a `401`
 marked `X-Hatchdoor-Auth: required` is `"hatchdoor"`; an unmarked `401` or an
 `opaqueredirect` is `"proxy"`. `notifyUnauthorized()` reports `"hatchdoor"`.
+A `403` marked `X-Hatchdoor-Https` (`src/door.rs`), `required` or
+`required-everywhere`, goes to the handler of `onHttpsNeeded`, and `App.tsx` then shows `HttpsNeededPage` in place of everything (#1045).
 `proxySignIn.ts` owns `SIGN_IN_MARKER`, the query parameter that sends one
 navigation past the worker to the proxy: `signInAddress` builds the marked
 address, `startProxySignIn` notes the trip in session storage and replaces
@@ -6027,6 +6062,8 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/Proof.tsx`
 - `frontend/src/features/signing-in/useProof.ts`
 - `frontend/src/features/signing-in/useStillHere.ts`
+- `frontend/src/features/signing-in/useSlowed.ts`
+- `frontend/src/features/signing-in/HttpsNeededPage.tsx`
 - `frontend/src/features/signing-in/SinceLastVisit.tsx`
 - `frontend/src/features/signing-in/ListOf.tsx`
 - `frontend/src/features/signing-in/joinNames.ts`
@@ -6053,8 +6090,10 @@ visit, which shows What's new, its child, only once there is nothing to ask.
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
 the proof, for every later change that needs one. `useFirstWayIn` with
 `FirstWayIn` is the choice of a password and an authenticator app, for the setup,
-an invite and a reset link. For `features/people/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
-`joinNames`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
+an invite and a reset link. `useSlowed` is the wait after too many wrong tries, for every
+form that sends a secret: `useProof` carries it as `slowed`, and a form with a button of its own
+gives that button `sendLabel` (#1045). For `features/people/`, `features/vault-access/` and `features/agent-keys/`: `ProvedDialog`, `FormButtons`, `lastUsed`, `onDay`, `ErrorLine`, `ListOf`,
+`joinNames`, `sendLabel`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `useOwnPageAsRead`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
 `NOT_REACHED`. `useAmAdmin` tells the app whether the reader is an admin, `null`
 until the server said so; `App.tsx` reads the session again when the Vault list
 disagrees (#1039). `signInApi.ts` is the one client of the sign-in routes and owns
@@ -6066,7 +6105,7 @@ one person from the moment the page knows whom until it loads again, and
 this tab or another (#1062). `AddAuthenticator` is the one
 drawing of adding an authenticator app, for setup and for a sign-in (#1035).
 
-**Consumers:** `App.tsx` (`SignedOutPage`, `SetupRoute`, `InviteRoute`, `ResetRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
+**Consumers:** `App.tsx` (`SignedOutPage`, `HttpsNeededPage`, `SetupRoute`, `InviteRoute`, `ResetRoute` and `SinceLastVisit`, with `KeptEdit`, `lastSignedInAs` and
 `readSession`),
 `features/settings/SettingsPage.tsx` (`YourSignIn`), `features/settings/settingsApi.ts` (`send`), `features/people/`,
 Agent keys UI, the First-run checklist, and for `lib/appPerson.ts`

@@ -3,19 +3,24 @@
 //! gate the `/mcp` transport runs before dispatching any tool; it is distinct
 //! from the static configuration parsing in `config`.
 
+use std::net::IpAddr;
+use std::time::Duration;
+
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
 use crate::mcp::protocol::jsonrpc_error_response;
-use crate::people::{Agent, PeopleAccess};
+use crate::people::{Agent, PeopleAccess, Refused};
 
 use super::config::{McpConfig, is_supported_protocol_version};
+use super::limits::retry_after_seconds;
 
 /// Who is asking, once MCP is on, the page that asks is an allowed one and the
 /// key works, in that order. Counts as a use of the key.
 pub fn validate_mcp_request(
     headers: &HeaderMap,
+    address: Option<IpAddr>,
     config: &McpConfig,
     people: &PeopleAccess,
 ) -> Result<Agent, Box<Response>> {
@@ -34,13 +39,34 @@ pub fn validate_mcp_request(
         )));
     }
 
-    crate::auth::presented_bearer(headers)
-        .and_then(|secret| people.agent_behind(secret))
-        .ok_or_else(|| {
-            Box::new(unauthorized(
+    let agent = crate::auth::presented_bearer(headers).map_or(Err(Refused::NoSuchKey), |secret| {
+        people.agent_behind(secret, address)
+    });
+    agent.map_err(|refused| {
+        Box::new(match refused {
+            Refused::TooManyTries(wait) => too_many_tries(wait),
+            _ => unauthorized(
                 "Missing or unknown agent key. It may have ended or been cancelled: ask the person you work for to make one on their own page in the Hatchdoor web app.",
-            ))
+            ),
         })
+    })
+}
+
+/// Another unknown key, after too many of them from the same address.
+fn too_many_tries(wait: Duration) -> Response {
+    (
+        [(
+            header::RETRY_AFTER,
+            retry_after_seconds(wait).to_string(),
+        )],
+        jsonrpc_error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            Value::Null,
+            -32001,
+            "Unknown agent key, after too many wrong tries from this address. Wait before the next one. A key that works is let in at once.".to_string(),
+        ),
+    )
+        .into_response()
 }
 
 /// Hatchdoor's own refusal, marked so the web app can tell it from
@@ -138,7 +164,7 @@ mod tests {
             if let Some(value) = value {
                 headers.insert(header::AUTHORIZATION, HeaderValue::from_static(value));
             }
-            let result = validate_mcp_request(&headers, &config, &people);
+            let result = validate_mcp_request(&headers, None, &config, &people);
             assert_eq!(result.is_ok(), accepted, "{value:?}");
             if let Err(response) = result {
                 assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
