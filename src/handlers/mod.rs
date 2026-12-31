@@ -5,6 +5,7 @@ pub mod diagnostics;
 mod docs;
 mod downloads;
 mod folders;
+mod groups;
 mod link_preview;
 mod own_page;
 pub(crate) mod people;
@@ -22,6 +23,10 @@ pub use api::health_handler;
 pub use demo_analytics::demo_analytics_handler;
 pub use docs::docs_router;
 pub use folders::{create_folder_handler, list_folders_handler};
+pub use groups::{
+    add_group_handler, put_in_group_handler, remove_group_handler, rename_group_handler,
+    take_out_of_group_handler,
+};
 pub use own_page::{
     change_password_handler, end_other_sign_ins_handler, end_sign_in_handler,
     offer_authenticator_handler, own_page_handler, prove_handler, replace_authenticator_handler,
@@ -70,7 +75,8 @@ pub(crate) use vaults::demo_read_only_response;
 pub use vaults::{
     create_vault_handler, disable_vault_handler, disconnect_vault_handler, edit_vault_handler,
     enable_vault_handler, list_vaults_handler, publish_recovery_branch_handler,
-    refresh_vault_handler, retry_vault_handler, share_vault_handler, stop_sharing_vault_handler,
-    sync_vault_handler, vault_collection_events_handler,
+    refresh_vault_handler, retry_vault_handler, share_vault_handler,
+    share_vault_with_group_handler, stop_sharing_vault_handler,
+    stop_sharing_vault_with_group_handler, sync_vault_handler, vault_collection_events_handler,
 };
 pub use whats_new::{PAGE as WHATS_NEW_PAGE, whats_new_handler};

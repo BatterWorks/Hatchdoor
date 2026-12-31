@@ -470,11 +470,29 @@ pub(crate) fn refusal(refused: Refused) -> Response {
             ),
         )
             .into_response(),
+        Refused::NoSuchGroup => (
+            StatusCode::NOT_FOUND,
+            body(
+                "group_not_found",
+                "That group is not on this server any more.",
+                None,
+            ),
+        )
+            .into_response(),
+        Refused::GroupNameTaken(name) => (
+            StatusCode::CONFLICT,
+            body(
+                "group_name_taken",
+                &format!("There is already a group called {name}."),
+                Some("name"),
+            ),
+        )
+            .into_response(),
         Refused::NoSuchGrant => (
             StatusCode::NOT_FOUND,
             body(
                 "vault_not_shared",
-                "This Vault is not shared with that person any more.",
+                "This Vault is not shared with them any more.",
                 None,
             ),
         )

@@ -9,9 +9,10 @@ export {
 } from "./signInApi";
 export { ErrorLine } from "./ErrorLine";
 export { InviteRoute } from "./InvitePage";
+export { joinNames } from "./joinNames";
 export { ListOf } from "./ListOf";
 export { ResetRoute } from "./ResetPage";
-export { loadOwnPage, say, useOwnPage } from "./ownPage";
+export { loadOwnPage, say, takeBack, useOwnPage } from "./ownPage";
 export { ProvedDialog } from "./Proof";
 export { useStillHere } from "./useStillHere";
 export { SinceLastVisit } from "./SinceLastVisit";

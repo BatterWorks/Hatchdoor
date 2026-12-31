@@ -288,6 +288,27 @@
   text-transform: uppercase;
   color: var(--ink);
 }
+
+/* A group label with a button at its right end, on one rule. */
+.settings-label-row {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-end;
+  margin-top: 1.6rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--rule-strong);
+}
+
+.settings-label-row .settings-group-label {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.settings-row-label .settings-tag {
+  margin-right: 0.35rem;
+}
 .settings-vault-disconnect-note {
   margin: 0.6rem 0 0;
   max-width: 34rem;
@@ -1021,6 +1042,10 @@
   margin: 0 0 1rem;
 }
 
+.settings-notice.is-kept > span {
+  flex: 1;
+}
+
 @media (max-width: 640px) {
   .settings-line {
     flex-wrap: wrap;
@@ -1032,7 +1057,8 @@
 }
 
 /* A link in the middle of a sentence is as large as the sentence. */
-.settings-modal p .settings-link {
+.settings-modal p .settings-link,
+.settings-row-label .settings-link {
   font-size: inherit;
 }
 

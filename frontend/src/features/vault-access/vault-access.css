@@ -23,6 +23,13 @@
   font-family: var(--font-sans);
 }
 
+.vault-access-effects {
+  margin: 0 0 1rem;
+  padding: 0 0 0 1.1rem;
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+
 .vault-access-level {
   font-size: 0.82rem;
   color: var(--muted);

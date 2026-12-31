@@ -251,8 +251,8 @@ describe("sharing a Vault", () => {
         "Nobody else can open this Vault. Admins can't read it either, unless they give themselves access, and then you see them here.",
       ),
     ).toBeVisible();
-    await inDialog().findByLabelText("Person");
-    choose("Person", "id-wim");
+    await inDialog().findByLabelText("Person or group");
+    choose("Person or group", "person:id-wim");
     choose("Level", "read_write");
     answer("Share");
     await inDialog().findByLabelText("Level for wim");
@@ -270,9 +270,10 @@ describe("sharing a Vault", () => {
     );
     // Whoever is in the list is not offered again.
     expect(
-      [...inDialog().getByLabelText<HTMLSelectElement>("Person").options].map(
-        (option) => option.text,
-      ),
+      [
+        ...inDialog().getByLabelText<HTMLSelectElement>("Person or group")
+          .options,
+      ].map((option) => option.text),
     ).toEqual(["tomas", "lotte"]);
     answer("Done");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -308,7 +309,7 @@ describe("sharing a Vault", () => {
     const server = fakeSharing({ viewer: "nora", vaults: ALL });
     await showVault("Journal");
     press("Share");
-    await inDialog().findByLabelText("Person");
+    await inDialog().findByLabelText("Person or group");
     server.refusal = { code: "person_not_found", error: "Nobody has that ID." };
     answer("Share");
     expect(await inDialog().findByRole("alert")).toHaveTextContent(
@@ -470,6 +471,156 @@ describe("leaving a Vault", () => {
     expect(
       await screen.findByText(
         "House is no longer shared with you, or it was disconnected. Its notes are untouched.",
+      ),
+    ).toBeVisible();
+  });
+});
+
+describe("a group on a Vault", () => {
+  const GROUPS = { Household: ["nora", "tomas", "lotte"], Allotment: [] };
+  const PAPERS: SharedVault = {
+    name: "Papers",
+    owner: "nora",
+    grants: { tomas: "read", wim: "read" },
+    groups: { Household: "read_write" },
+  };
+
+  it("is offered before the people, and given like to a person", async () => {
+    const server = fakeSharing({
+      viewer: "nora",
+      vaults: [PAPERS],
+      groups: GROUPS,
+    });
+    await showVault("Papers");
+    expect(
+      screen.getByText(/^Shared with tomas, wim and Household\./),
+    ).toBeVisible();
+    press("Share");
+    const box = await inDialog().findByLabelText("Person or group");
+    expect(
+      [...box.querySelectorAll("optgroup")].map(
+        (part) => `${part.label}: ${part.textContent}`,
+      ),
+    ).toEqual(["Groups: Allotment", "People: lotte"]);
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "Can read and write anyway, through Household",
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "group Householdnora (you), tomas and lotte",
+    );
+    answer("Share");
+    expect(
+      await inDialog().findByText("Nobody is in this group yet"),
+    ).toBeVisible();
+    choose("Level for Allotment", "read_write");
+    await waitFor(() =>
+      expect(server.sent).toEqual([
+        ["PUT", "Papers", "Allotment", "read"],
+        ["PUT", "Papers", "Allotment", "read_write"],
+      ]),
+    );
+  });
+
+  it("lists who loses the Vault before its share ends", async () => {
+    const server = fakeSharing({
+      viewer: "nora",
+      vaults: [PAPERS],
+      groups: GROUPS,
+    });
+    await showVault("Papers");
+    press("Share");
+    answer("Stop sharing with Household");
+    expect(inDialog().getByRole("listitem")).toHaveTextContent(
+      "Papers: lotte loses it; tomas drops to Read",
+    );
+    answer("Stop sharing");
+    await waitFor(() => expect(server.vaults[0].groups).toEqual({}));
+    expect(
+      await inDialog().findByRole("heading", { name: "Share Papers" }),
+    ).toBeVisible();
+  });
+
+  it("still lets in somebody whose own share ends, and says so", async () => {
+    fakeSharing({ viewer: "nora", vaults: [PAPERS], groups: GROUPS });
+    await showVault("Papers");
+    press("Share");
+    answer("Stop sharing with tomas");
+    expect(
+      inDialog().getByText(
+        "tomas still gets in through Household, at read and write. To keep them out, stop sharing with Household too.",
+      ),
+    ).toBeVisible();
+  });
+
+  it("can be shared with by somebody who is alone on the server", async () => {
+    fakeSharing({
+      viewer: "nora",
+      vaults: [JOURNAL],
+      people: ["nora"],
+      groups: { Family: [] },
+    });
+    await showVault("Journal");
+    press("Share");
+    expect(
+      await inDialog().findByRole("option", { name: "Family" }),
+    ).toBeVisible();
+  });
+
+  it("is named to somebody it still lets in once they left", async () => {
+    const server = fakeSharing({
+      viewer: "tomas",
+      vaults: [PAPERS],
+      groups: GROUPS,
+    });
+    await showVault("Papers");
+    expect(
+      screen.getByText(
+        "You can read and change these notes. nora shared it with you, and you also get in through Household.",
+      ),
+    ).toBeVisible();
+    press("Leave this Vault");
+    expect(
+      inDialog().getByText(
+        "You still reach this Vault through Household, at read and write. To leave it fully, ask an admin to take you out of the group.",
+      ),
+    ).toBeVisible();
+    answer("Leave");
+    expect(
+      await screen.findByText("You still reach Papers through Household."),
+    ).toBeVisible();
+    expect(server.sent).toEqual([["DELETE", "Papers", "tomas", null]]);
+    // Only the group is left, and nobody leaves that by themselves.
+    expect(
+      screen.getByText(
+        "You can read and change these notes. You get in through Household.",
+      ),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "Leave this Vault" }),
+    ).toBeNull();
+    expect(
+      screen.getByText(/^You reach this Vault through Household, so you/),
+    ).toBeVisible();
+  });
+});
+
+describe("a Vault without an owner", () => {
+  it("tells a reader of their own share first, with the group beside it", async () => {
+    fakeSharing({
+      viewer: "wim",
+      vaults: [
+        {
+          ...RECIPES,
+          grants: { wim: "read_write" },
+          groups: { Choir: "read" },
+        },
+      ],
+      groups: { Choir: ["wim"] },
+    });
+    await showVault("Recipes");
+    expect(
+      await screen.findByText(
+        "You can read and change these notes. It is shared with you, and you also get in through Choir. Its owner was removed, so the admins look after it.",
       ),
     ).toBeVisible();
   });

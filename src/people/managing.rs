@@ -1,5 +1,6 @@
 //! What an admin does to the people of an instance: add, rename, make an
-//! admin, remove. And the list of who is here, which everyone signed in reads.
+//! admin, remove. And the list of who is here and in which groups, which
+//! everyone signed in reads.
 //!
 //! Each change checks in the same step that makes it that whoever asks is an
 //! admin by then, with [`Records::admin_behind`]. That the last admin stays one
@@ -10,12 +11,15 @@ use std::time::SystemTime;
 
 use serde::Serialize;
 
+use super::groups::ListedGroup;
 use super::*;
 
-/// The people of an instance, in the order they were added.
+/// The people and the groups of an instance, each in the order they were
+/// added.
 #[derive(Debug, Serialize)]
 pub struct PeopleList {
     pub people: Vec<ListedPerson>,
+    pub groups: Vec<ListedGroup>,
 }
 
 #[derive(Debug, Serialize)]
@@ -83,14 +87,17 @@ impl PeopleAccess {
                 .filter(|person| person.is_here())
                 .map(listed)
                 .collect(),
+            groups: records.listed_groups(),
         })
     }
 
     /// Add someone under `sign_in_name`, who joins with the link this gives.
+    /// They are in the groups with these IDs from the start.
     pub async fn add_person(
         &self,
         actor: &Actor,
         sign_in_name: String,
+        groups: Vec<String>,
         caller: Caller,
     ) -> Result<Added, Refused> {
         self.as_admin(actor, &caller, move |records, act| {
@@ -101,15 +108,18 @@ impl PeopleAccess {
                 ..Person::new(new_id()?, sign_in_name.clone(), act.now)
             };
             let id = person.id.clone();
-            let entry = act.entry(Action::PersonAdded, &person);
+            let mut entries = vec![act.entry(Action::PersonAdded, &person)];
             records.people.push(person);
+            for group_id in groups {
+                entries.extend(records.put_in_group(&group_id, &id, act)?);
+            }
             Ok((
                 Added {
                     id,
                     sign_in_name,
                     invite: link,
                 },
-                vec![entry],
+                entries,
             ))
         })
         .await
@@ -204,7 +214,8 @@ impl PeopleAccess {
     }
 
     /// Remove someone: their sign-ins and their way in end here and now. Their
-    /// names stay on file, so that nobody else gets them. Someone who never
+    /// names stay on file, so that nobody else gets them. They leave every group,
+    /// and what was shared with them ends. Someone who never
     /// joined leaves nothing behind, and their name is free again.
     ///
     /// Removing an admin unmakes one, so it asks for `proof` as
@@ -228,14 +239,12 @@ impl PeopleAccess {
                 records.proved(act.actor, act.now)?;
             }
             let ended = records.take_out_of_every_vault(&id);
+            let person = person_ref(records.person(&id).ok_or(Refused::NoSuchPerson)?);
+            let left = records.take_out_of_every_group(&person, act);
             let person = records.person_mut(&id).ok_or(Refused::NoSuchPerson)?;
             let mut entry = act.entry(Action::PersonRemoved, person);
             let ended = ended.into_iter().map(|(vault_id, level)| {
-                let known = vaults.iter().find(|vault| vault.id == vault_id).cloned();
-                let vault = known.unwrap_or(NamedVault {
-                    id: vault_id,
-                    name: None,
-                });
+                let vault = named_in(&vaults, vault_id);
                 Entry {
                     vault: Some((&vault).into()),
                     earlier_level: Some(level),
@@ -254,7 +263,10 @@ impl PeopleAccess {
                 records.people.retain(|person| person.id != id);
             }
             entry.signed_out = records.sign_out(&id, |_| true);
-            Ok(((), std::iter::once(entry).chain(ended).collect()))
+            Ok((
+                (),
+                std::iter::once(entry).chain(left).chain(ended).collect(),
+            ))
         })
         .await
     }

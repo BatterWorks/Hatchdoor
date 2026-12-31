@@ -23,7 +23,7 @@ import { useVaultCollection, useVaultProjection } from "../../vaults";
 import { useAmAdmin } from "../signing-in";
 import {
   AccessList,
-  canDo,
+  CannotLeave,
   CannotRead,
   isOwn,
   LeaveVault,
@@ -31,11 +31,13 @@ import {
   SharedWith,
   ShareVault,
   whose,
+  YourAccess,
   canChange,
   canRead,
 } from "../vault-access";
 import { formatWhen } from "./relativeTime";
 import { SettingsModal } from "./SettingsModal";
+import { BackLink, type Back } from "./SettingsPart";
 import { VaultCreationDialog } from "./VaultCreation";
 import {
   behaviorOf,
@@ -540,6 +542,7 @@ export function VaultSettingsDetail({
   serverIdentity,
   otherUnsaved = NOTHING_ELSE_UNSAVED,
   arrivedWith = null,
+  back = null,
   onDisconnect,
   onLeave = () => {},
   onLeft = onDisconnect,
@@ -552,6 +555,8 @@ export function VaultSettingsDetail({
   otherUnsaved?: OtherUnsavedSettings;
   /** What the change that brought the reader here did. */
   arrivedWith?: string | null;
+  /** The way back to the table this page was opened from. */
+  back?: Back | null;
   onDisconnect: () => void;
   /** The reader is about to leave a Vault that was shared with them, and
    * then did. */
@@ -771,9 +776,11 @@ export function VaultSettingsDetail({
     };
   }, [missing, refreshCollection]);
 
+  const wayBack = back ? <BackLink {...back} /> : null;
   if (!page)
     return (
       <div className="settings-main">
+        {wayBack}
         {idleGuard}
         {missing && lookedAgain && !collectionError ? (
           <StateBlock
@@ -793,6 +800,7 @@ export function VaultSettingsDetail({
   if (gone)
     return (
       <div className="settings-main settings-vault-detail">
+        {wayBack}
         {idleGuard}
         {canManage ? (
           <StateBlock
@@ -1232,6 +1240,7 @@ export function VaultSettingsDetail({
 
   return (
     <div className="settings-main settings-vault-detail">
+      {wayBack}
       <VaultLeaveGuard
         vaultId={vaultId}
         otherUnsaved={otherUnsaved}
@@ -1287,12 +1296,7 @@ export function VaultSettingsDetail({
       ) : null}
       {access && !canManage ? (
         <>
-          <p className="settings-vault-condition">
-            You can {canDo(access.level)} these notes.
-            {access.owner
-              ? ` ${access.owner.sign_in_name} shared it with you.`
-              : " Its owner was removed, so the admins look after it."}
-          </p>
+          <YourAccess access={access} />
           <p className="settings-group-label">Who has access</p>
           <AccessList access={access} />
         </>
@@ -1758,6 +1762,7 @@ export function VaultSettingsDetail({
             }}
             onStayed={() => setDisconnecting(false)}
             onLeft={() => onLeft(vault.name)}
+            onStillIn={setMessage}
           />
         ) : null}
       </div>
@@ -1770,6 +1775,7 @@ export function VaultSettingsDetail({
           with. It never deletes your notes, the folder or its history.
         </p>
       ) : null}
+      {access && !canManage ? <CannotLeave access={access} /> : null}
       {access && canManage && sharing ? (
         <ShareVault
           vault={vault}

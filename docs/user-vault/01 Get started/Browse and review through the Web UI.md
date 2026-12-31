@@ -91,7 +91,7 @@ Both sign your other devices out. Untick **Sign out my other devices** in the fo
 
 Signing out another device, or changing your password or phone, asks for the code from your phone, and then not again for 15 minutes.
 
-**Settings** → **People and groups** shows who else is on this server. [[How to add people and choose admins]] is for the admins.
+**Settings** → **People and groups** shows who else is on this server and who is in which group. **Who can open what**, on the same page, is a table of who can open the Vaults you can open ([[How to share a Vault#See who can open what]]). [[How to add people and choose admins]] is for the admins.
 
 After your password or your codes changed on another device, a new device signed in as you, somebody used a reset link for you or an admin removed your code, Hatchdoor opens with **Since you were last here**. Select **That was me** if you know about it. Select **That wasn't me** if you don't, and follow the two steps. [[The security model#Your own page]] says what counts as a new device.
 

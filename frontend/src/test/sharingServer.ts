@@ -1,10 +1,10 @@
 // A server for the tests of who can open a Vault: it keeps the people, the
-// Vaults and their grants in memory, and tells each reader what the real one
-// tells them.
+// groups, the Vaults and their grants in memory, and tells each reader what the
+// real one tells them.
 
 import { vi } from "vitest";
 
-import type { ListedPerson } from "../features/people/people";
+import type { ListedGroup, ListedPerson } from "../features/people/people";
 import type { GrantLevel, VaultSummary } from "../types";
 import { healthyVault } from "./fixtures/vaults";
 
@@ -12,6 +12,8 @@ export type SharedVault = {
   name: string;
   owner: string | null;
   grants: Record<string, GrantLevel>;
+  /** What each group may do, by its name. */
+  groups?: Record<string, GrantLevel>;
   summary?: Partial<VaultSummary>;
 };
 
@@ -34,19 +36,27 @@ export function fakeSharing({
   viewer,
   vaults,
   people = PEOPLE,
+  groups = {},
 }: {
   viewer: string;
   vaults: SharedVault[];
   people?: string[];
+  /** Who is in each group, by its name. */
+  groups?: Record<string, string[]>;
 }) {
   const server = {
     vaults,
     people,
+    groups,
     admins: ["nora"],
     /** What the next change is refused with. */
     refusal: null as { code: string; message?: string; error?: string } | null,
+    /** Whether the list of Vaults can't be read. */
+    vaultsAway: false,
+    /** What a read of the note counts, the last after a change, waits for. */
+    held: Promise.resolve(),
     /** The changes sent to a Vault's access list. */
-    sent: [] as unknown[],
+    sent: [] as unknown[][],
     /** Every address asked for. */
     asked: [] as string[],
   };
@@ -56,8 +66,24 @@ export function fakeSharing({
     sign_in_name: name,
     you: name === viewer,
   });
-  const levelOf = (vault: SharedVault) =>
-    vault.owner === viewer ? "owner" : vault.grants[viewer];
+  const maybeJoined = (name: string) => ({
+    ...person(name),
+    joined: name !== "lotte",
+  });
+  const levelOf = (vault: SharedVault) => {
+    if (vault.owner === viewer) {
+      return "owner";
+    }
+    const routes = [
+      vault.grants[viewer],
+      ...Object.entries(vault.groups ?? {})
+        .filter(([name]) => server.groups[name]?.includes(viewer))
+        .map(([, level]) => level),
+    ];
+    return routes.includes("read_write")
+      ? "read_write"
+      : routes.find((level) => level);
+  };
   const summaryOf = (vault: SharedVault): VaultSummary => {
     const level = levelOf(vault);
     const manages = level === "owner" || isAdmin();
@@ -77,11 +103,18 @@ export function fakeSharing({
         ...(level && { level }),
         manages,
         ...(vault.owner !== null && { owner: person(vault.owner) }),
-        shared_with: Object.entries(vault.grants).map(([name, given]) => ({
-          ...person(name),
-          level: given,
-          joined: name !== "lotte",
-        })),
+        shared_with: [
+          ...Object.entries(vault.grants).map(([name, given]) => ({
+            ...maybeJoined(name),
+            level: given,
+          })),
+          ...Object.entries(vault.groups ?? {}).map(([name, given]) => ({
+            group_id: `group-${name}`,
+            name,
+            level: given,
+            people: (server.groups[name] ?? []).map(maybeJoined),
+          })),
+        ],
       },
     };
   };
@@ -90,12 +123,60 @@ export function fakeSharing({
     sign_in_name: name,
     admin: server.admins.includes(name),
     you: name === viewer,
+    ...(name === "lotte" && {
+      invite: { ends_at: "2027-01-04T10:00:00Z", ran_out: false },
+    }),
   });
+  const listedGroups = (): ListedGroup[] =>
+    Object.entries(server.groups).map(([name, members]) => ({
+      id: `group-${name}`,
+      name,
+      people: members.map((member) => `id-${member}`),
+    }));
+  /** What an admin does to a group. */
+  const changeGroup = (method: string, url: string, body: never) => {
+    const { name, person_ids } = (body ?? {}) as {
+      name?: string;
+      person_ids?: string[];
+    };
+    server.sent.push([method, url.slice("/api/v1/".length), body]);
+    if (server.refusal) {
+      return json(server.refusal, 409);
+    }
+    if (method === "POST") {
+      const members = (person_ids ?? []).map((id) => id.slice("id-".length));
+      server.groups = { ...server.groups, [String(name)]: members };
+      return json({ id: `group-${name}`, name }, 201);
+    }
+    const [, group, member] =
+      /group-([^/]+)(?:\/people\/id-(.+)|\/name)?$/.exec(url) ?? [];
+    const { [group]: members = [], ...others } = server.groups;
+    if (member) {
+      const rest = members.filter((each) => each !== member);
+      server.groups = {
+        ...server.groups,
+        [group]: method === "PUT" ? [...rest, member] : rest,
+      };
+      return new Response(null, { status: 204 });
+    }
+    server.groups = name ? { ...others, [name]: members } : others;
+    server.vaults = server.vaults.map((vault) => {
+      const { [group]: level, ...left } = vault.groups ?? {};
+      return {
+        ...vault,
+        groups: name && level ? { ...left, [name]: level } : left,
+      };
+    });
+    return new Response(null, { status: 204 });
+  };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
     server.asked.push(`${method} ${url}`);
     if (url === "/api/v1/vaults") {
+      if (server.vaultsAway) {
+        return json({ error: "Away." }, 500);
+      }
       const reached = server.vaults.filter((vault) => levelOf(vault));
       const others = server.vaults.filter((vault) => !levelOf(vault));
       return json({
@@ -107,6 +188,7 @@ export function fakeSharing({
       });
     }
     if (url === "/api/v1/vaults/all/stats") {
+      await server.held;
       return json({
         data: server.vaults
           .filter((vault) => levelOf(vault))
@@ -114,7 +196,14 @@ export function fakeSharing({
       });
     }
     if (url === "/api/v1/people") {
-      return json({ people: server.people.map(listed) });
+      return json({
+        people: server.people.map(listed),
+        groups: listedGroups(),
+      });
+    }
+    if (url.startsWith("/api/v1/groups")) {
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      return changeGroup(method, url, body as never);
     }
     if (url === "/api/v1/me") {
       return json({
@@ -133,7 +222,10 @@ export function fakeSharing({
         ? json({ settings: [] })
         : json({ code: "not_an_admin", error: "Only an admin can." }, 403);
     }
-    const access = /^\/api\/v1\/vaults\/vault-(.+)\/access\/id-(.+)$/.exec(url);
+    const access =
+      /^\/api\/v1\/vaults\/vault-(.+)\/access\/(?:id-|groups\/group-)(.+)$/.exec(
+        url,
+      );
     if (access) {
       const [, name, whom] = access;
       const body = init?.body ? JSON.parse(String(init.body)) : null;
@@ -145,13 +237,14 @@ export function fakeSharing({
         if (vault.name !== name) {
           return vault;
         }
-        const grants = { ...vault.grants };
+        const part = url.includes("/access/groups/") ? "groups" : "grants";
+        const grants = { ...vault[part] };
         if (method === "PUT") {
           grants[whom] = body.level;
         } else {
           delete grants[whom];
         }
-        return { ...vault, grants };
+        return { ...vault, [part]: grants };
       });
       return new Response(null, { status: 204 });
     }

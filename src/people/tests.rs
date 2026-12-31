@@ -1178,6 +1178,7 @@ async fn a_demo_has_no_sign_in_and_touches_no_people_file() {
             "/api/settings",
             "/api/v1/me",
             "/api/v1/people",
+            "/api/v1/groups",
         ] {
             let unknown = status(&demo.app, uri, Some(&cookie)).await;
             assert_eq!(unknown, StatusCode::NOT_FOUND, "{uri}");
@@ -1448,6 +1449,7 @@ async fn a_password_check_keeps_its_turn_when_its_caller_leaves() {
 }
 
 mod getting_back_in;
+mod groups;
 mod managing;
 mod own_page;
 mod vault_access;

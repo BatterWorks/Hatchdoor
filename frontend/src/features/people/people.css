@@ -22,6 +22,45 @@
   line-height: 1.6;
 }
 
+/* Names that are in or out at one press (design system §44). */
+.choice-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  padding: 0.7rem 0;
+}
+
+.settings-field .choice-chips {
+  padding: 0.2rem 0 0;
+}
+
+.choice-chip {
+  padding: 0.4rem 0.7rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 0;
+  background: var(--paper);
+  font: 0.82rem var(--font-sans);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.choice-chip::before {
+  content: "+ ";
+  content: "+ " / "";
+  font-family: var(--font-mono);
+}
+
+.choice-chip[aria-pressed="true"] {
+  border-color: var(--hot);
+  background: var(--hot-soft);
+  color: var(--ink);
+}
+
+.choice-chip[aria-pressed="true"]::before {
+  content: "✓ ";
+  content: "✓ " / "";
+}
+
 .settings-modal .one-time-link {
   margin: 0 0 1rem;
 }

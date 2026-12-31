@@ -1399,6 +1399,7 @@ function VaultWorkspace({
                 ) : (
                   <SettingsPage
                     vaults={vaults}
+                    card={{ show: setWriteNotice, close: dismissWriteNotice }}
                     onRestoreCreateDraft={(
                       targetVaultId,
                       folder,

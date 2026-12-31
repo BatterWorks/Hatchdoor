@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::authenticator::Authenticator;
 use super::getting_back_in::AdminLink;
+use super::groups::GroupOnFile;
 use super::invite::Invite;
 use super::vault_access::VaultOnFile;
 
@@ -211,6 +212,7 @@ impl SignIn {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Records {
     pub people: Vec<Person>,
+    pub groups: Vec<GroupOnFile>,
     pub sign_ins: Vec<SignIn>,
     pub(super) vaults: Vec<VaultOnFile>,
 }
@@ -219,6 +221,10 @@ pub struct Records {
 struct PeopleFile {
     schema_version: u32,
     people: Vec<Person>,
+    /// Beside the people, so that removing somebody and taking them out of
+    /// their groups is one write.
+    #[serde(default)]
+    groups: Vec<GroupOnFile>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,6 +262,7 @@ pub fn load(state_dir: &Path) -> Loaded {
         (Ok(None), Ok(None)) => Loaded::Missing,
         (Ok(Some(people)), Ok(Some(sign_ins))) => Loaded::Usable(Records {
             people: people.people,
+            groups: people.groups,
             sign_ins: sign_ins.sign_ins,
             vaults,
         }),
@@ -312,12 +319,17 @@ pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     serde_json::from_slice(&bytes).map(Some).map_err(damaged)
 }
 
-pub fn write_people(state_dir: &Path, people: &[Person]) -> Result<(), String> {
+pub fn write_people(
+    state_dir: &Path,
+    people: &[Person],
+    groups: &[GroupOnFile],
+) -> Result<(), String> {
     write_json(
         &state_dir.join(PEOPLE_FILE),
         &PeopleFile {
             schema_version: SCHEMA_VERSION,
             people: people.to_vec(),
+            groups: groups.to_vec(),
         },
         None,
     )

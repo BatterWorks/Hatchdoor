@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::activity::EntryVault;
+use super::activity::{EntryGroup, EntryVault};
 use super::*;
 use crate::vault_registry::VaultId;
 
@@ -42,9 +42,20 @@ pub(super) struct VaultOnFile {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct GrantOnFile {
-    pub person_id: String,
+    #[serde(flatten)]
+    pub to: Holder,
     pub level: Level,
     pub granted_at: String,
+}
+
+/// Whom a Vault is shared with, by an ID that outlives a rename.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Holder {
+    #[serde(rename = "person_id")]
+    Person(String),
+    /// Everyone who is in the group at the time.
+    #[serde(rename = "group_id")]
+    Group(String),
 }
 
 /// What an operation on a Vault asks of whoever wants it.
@@ -174,11 +185,28 @@ pub struct SomeoneWithAccess {
     pub you: bool,
 }
 
+/// A person or a group a Vault is shared with, and the level that gives. A
+/// person can hold more through another route.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SharedWith {
+#[serde(untagged)]
+pub enum SharedWith {
+    Person {
+        #[serde(flatten)]
+        person: MaybeJoined,
+        level: Level,
+    },
+    Group {
+        group_id: String,
+        name: String,
+        level: Level,
+        people: Vec<MaybeJoined>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaybeJoined {
     #[serde(flatten)]
     pub person: SomeoneWithAccess,
-    pub level: Level,
     /// Whether they ever signed in.
     pub joined: bool,
 }
@@ -188,6 +216,13 @@ pub struct SharedWith {
 pub struct NamedVault {
     pub id: VaultId,
     pub name: Option<String>,
+}
+
+/// The Vault with this ID as it is among `vaults`. One that is on file and not
+/// on the list any more has no name.
+pub(super) fn named_in(vaults: &[NamedVault], id: VaultId) -> NamedVault {
+    let known = vaults.iter().find(|vault| vault.id == id).cloned();
+    known.unwrap_or(NamedVault { id, name: None })
 }
 
 impl PeopleAccess {
@@ -214,26 +249,20 @@ impl PeopleAccess {
         }
     }
 
-    /// Let someone into a Vault, or change what they can do with it.
+    /// Let someone or a group into a Vault, or change what they can do with it.
     pub async fn share_vault(
         &self,
         access: &VaultAccess,
         vault: NamedVault,
-        person_id: String,
+        to: Holder,
         level: Level,
     ) -> Result<(), Refused> {
         self.change_access(access, move |records, act| {
             act.may_manage(records, vault.id)?;
-            let person = records.person(&person_id).ok_or(Refused::NoSuchPerson)?;
-            let person = EntryPerson::from(&person_ref(person));
+            let named = records.named(&to)?;
             let on_file = records.vault_mut(vault.id);
-            if on_file.owner.as_ref() == Some(&person_id) {
-                return Err(Refused::OwnsTheVault);
-            }
-            let has = on_file
-                .grants
-                .iter_mut()
-                .find(|grant| grant.person_id == person_id);
+            on_file.refuse_owner(&to)?;
+            let has = on_file.grants.iter_mut().find(|grant| grant.to == to);
             let (action, was) = match has {
                 Some(grant) if grant.level == level => return Ok(Vec::new()),
                 Some(grant) => (
@@ -242,14 +271,14 @@ impl PeopleAccess {
                 ),
                 None => {
                     on_file.grants.push(GrantOnFile {
-                        person_id,
+                        to,
                         level,
                         granted_at: written_time(act.now),
                     });
                     (Action::VaultShared, None)
                 }
             };
-            let mut entry = act.entry(action, &vault, Some(person));
+            let mut entry = act.entry(action, &vault, named);
             entry.level = Some(level);
             entry.earlier_level = was;
             Ok(vec![entry])
@@ -257,37 +286,30 @@ impl PeopleAccess {
         .await
     }
 
-    /// Take someone out of a Vault. Whoever holds the grant can do it too,
-    /// which is how they leave.
+    /// Take someone or a group out of a Vault. A person who holds a grant of
+    /// their own can end it too, which is how they leave. Nobody leaves a grant
+    /// their group holds.
     pub async fn stop_sharing_vault(
         &self,
         access: &VaultAccess,
         vault: NamedVault,
-        person_id: String,
+        from: Holder,
     ) -> Result<(), Refused> {
         self.change_access(access, move |records, act| {
-            let own = matches!(act.who, Who::Person(actor) if actor.person().id == person_id);
+            let own = matches!((act.who, &from), (Who::Person(actor), Holder::Person(id)) if actor.person().id == *id);
             if !own {
                 act.may_manage(records, vault.id)?;
             }
             let on_file = records.vault_mut(vault.id);
-            if on_file.owner.as_ref() == Some(&person_id) {
-                return Err(Refused::OwnsTheVault);
-            }
-            let place = on_file
-                .grants
-                .iter()
-                .position(|grant| grant.person_id == person_id)
-                .ok_or(Refused::NoSuchGrant)?;
-            let grant = on_file.grants.remove(place);
+            on_file.refuse_owner(&from)?;
+            let level = on_file.end_grant_of(&from).ok_or(Refused::NoSuchGrant)?;
             let mut entry = if own {
-                act.entry(Action::VaultLeft, &vault, None)
+                act.entry(Action::VaultLeft, &vault, Named::Nobody)
             } else {
-                let person = records.person(&person_id).map(person_ref);
-                let person = person.as_ref().map(EntryPerson::from);
-                act.entry(Action::VaultSharingStopped, &vault, person)
+                let named = records.named(&from).unwrap_or(Named::Nobody);
+                act.entry(Action::VaultSharingStopped, &vault, named)
             };
-            entry.earlier_level = Some(grant.level);
+            entry.earlier_level = Some(level);
             Ok(vec![entry])
         })
         .await
@@ -330,9 +352,8 @@ impl PeopleAccess {
             };
             let gone = records.vaults.remove(place);
             let ended = gone.grants.iter().filter_map(|grant| {
-                let person = person_ref(records.person(&grant.person_id)?);
-                let mut entry =
-                    act.entry(Action::VaultSharingStopped, &vault, Some((&person).into()));
+                let named = records.named(&grant.to).ok()?;
+                let mut entry = act.entry(Action::VaultSharingStopped, &vault, named);
                 entry.earlier_level = Some(grant.level);
                 Some(entry)
             });
@@ -383,7 +404,12 @@ impl AccessAct<'_> {
             .map_err(Refused::NoVaultAccess)
     }
 
-    fn entry(&self, action: Action, vault: &NamedVault, person: Option<EntryPerson>) -> Entry {
+    fn entry(&self, action: Action, vault: &NamedVault, about: Named) -> Entry {
+        let (person, group) = match about {
+            Named::Person(person) => (Some(person), None),
+            Named::Group(group) => (None, Some(group)),
+            Named::Nobody => (None, None),
+        };
         let (actor, way_in) = match self.who {
             Who::Person(actor) => (EntryActor::Person(actor.person().into()), PASSWORD),
             Who::SharedToken | Who::Visitor => (EntryActor::SHARED_TOKEN, SHARED_TOKEN),
@@ -395,6 +421,7 @@ impl AccessAct<'_> {
             way_in,
             person,
             vault: Some(vault.into()),
+            group,
             level: None,
             earlier_level: None,
             new_name: None,
@@ -403,6 +430,13 @@ impl AccessAct<'_> {
             signed_out: Vec::new(),
         }
     }
+}
+
+/// Whom an entry is about, by the name of that day.
+enum Named {
+    Person(EntryPerson),
+    Group(EntryGroup),
+    Nobody,
 }
 
 impl From<&NamedVault> for EntryVault {
@@ -487,6 +521,13 @@ impl VaultAccess {
             sign_in_name: person.sign_in_name.clone(),
             you: person.id == *reader,
         };
+        let maybe_joined = |id: &String| {
+            let person = records.person(id)?;
+            Some(MaybeJoined {
+                person: someone(person),
+                joined: person.has_joined(),
+            })
+        };
         let vault = records.vault(vault_id);
         let owner = vault
             .and_then(|vault| vault.owner.as_deref())
@@ -494,13 +535,20 @@ impl VaultAccess {
         let shared_with = vault
             .iter()
             .flat_map(|vault| &vault.grants)
-            .filter_map(|grant| {
-                let person = records.person(&grant.person_id)?;
-                Some(SharedWith {
-                    person: someone(person),
+            .filter_map(|grant| match &grant.to {
+                Holder::Person(id) => Some(SharedWith::Person {
+                    person: maybe_joined(id)?,
                     level: grant.level,
-                    joined: person.has_joined(),
-                })
+                }),
+                Holder::Group(id) => {
+                    let group = records.group(id).ok()?;
+                    Some(SharedWith::Group {
+                        group_id: group.id.clone(),
+                        name: group.name.clone(),
+                        level: grant.level,
+                        people: group.people.iter().filter_map(maybe_joined).collect(),
+                    })
+                }
             })
             .collect();
         Some(WhoHasAccess {
@@ -516,7 +564,44 @@ impl VaultAccess {
     }
 }
 
+impl VaultOnFile {
+    /// Its owner has the Vault whole, so no grant is given to them or taken.
+    fn refuse_owner(&self, holder: &Holder) -> Result<(), Refused> {
+        match holder {
+            Holder::Person(id) if self.owner.as_ref() == Some(id) => Err(Refused::OwnsTheVault),
+            _ => Ok(()),
+        }
+    }
+
+    /// The level it gave, when there was one.
+    fn end_grant_of(&mut self, holder: &Holder) -> Option<Level> {
+        let place = self.grants.iter().position(|grant| grant.to == *holder)?;
+        Some(self.grants.remove(place).level)
+    }
+}
+
 impl Records {
+    /// The name an entry keeps for whoever holds a grant.
+    fn named(&self, holder: &Holder) -> Result<Named, Refused> {
+        match holder {
+            Holder::Person(id) => {
+                let person = self.person(id).ok_or(Refused::NoSuchPerson)?;
+                Ok(Named::Person((&person_ref(person)).into()))
+            }
+            Holder::Group(id) => Ok(Named::Group(self.group(id)?.into())),
+        }
+    }
+
+    /// Whether a grant to `holder` lets this person in.
+    fn lets_in(&self, holder: &Holder, person_id: &str) -> bool {
+        match holder {
+            Holder::Person(id) => id == person_id,
+            Holder::Group(id) => self
+                .group(id)
+                .is_ok_and(|group| group.people.iter().any(|each| each == person_id)),
+        }
+    }
+
     fn vault(&self, vault_id: VaultId) -> Option<&VaultOnFile> {
         self.vaults.iter().find(|vault| vault.vault_id == vault_id)
     }
@@ -553,11 +638,13 @@ impl Records {
         };
         let vault = self.vault(vault_id);
         let owns = vault.is_some_and(|vault| vault.owner.as_deref() == Some(person_id));
+        // The highest of their own grant and those of the groups they are in.
         let granted = vault
             .iter()
             .flat_map(|vault| &vault.grants)
-            .find(|grant| grant.person_id == person_id)
-            .map(|grant| grant.level);
+            .filter(|grant| self.lets_in(&grant.to, person_id))
+            .map(|grant| grant.level)
+            .max();
         Reach {
             level: if owns {
                 Some(Level::ReadWrite)
@@ -583,19 +670,19 @@ impl Records {
     /// End what a person holds: their grants, which it gives back, and their
     /// ownership, which nobody gets.
     pub(super) fn take_out_of_every_vault(&mut self, person_id: &str) -> Vec<(VaultId, Level)> {
-        let mut ended = Vec::new();
         for vault in &mut self.vaults {
             if vault.owner.as_deref() == Some(person_id) {
                 vault.owner = None;
             }
-            let of_theirs = vault
-                .grants
-                .iter()
-                .position(|grant| grant.person_id == person_id);
-            if let Some(place) = of_theirs {
-                ended.push((vault.vault_id, vault.grants.remove(place).level));
-            }
         }
-        ended
+        self.end_grants_of(&Holder::Person(person_id.to_string()))
+    }
+
+    /// End every grant a person or a group holds, and give those back.
+    pub(super) fn end_grants_of(&mut self, holder: &Holder) -> Vec<(VaultId, Level)> {
+        let vaults = self.vaults.iter_mut();
+        vaults
+            .filter_map(|vault| Some((vault.vault_id, vault.end_grant_of(holder)?)))
+            .collect()
     }
 }

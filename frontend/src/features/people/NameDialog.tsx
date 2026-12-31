@@ -3,9 +3,25 @@ import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { SettingsModal } from "../settings";
 import { ErrorLine, type Refusal } from "../signing-in";
 
-/** A dialog that asks for a sign-in name, for someone new or in place of the
- * one somebody has. */
+/** What a name is for: the field the server names in a refusal, what an empty
+ * one is told, and how it is sent. */
+const NAMES = {
+  person: {
+    field: "sign_in_name",
+    missing: "Type a sign-in name.",
+    kept: (typed: string) => typed.toLowerCase(),
+  },
+  group: {
+    field: "name",
+    missing: "Type a name.",
+    kept: (typed: string) => typed,
+  },
+};
+
+/** A dialog that asks for the name of a person or a group, for a new one or in
+ * place of the one it has. */
 export function NameDialog({
+  kind = "person",
   title,
   label,
   help,
@@ -15,19 +31,22 @@ export function NameDialog({
   onCancel,
   children,
 }: {
+  /** Whose name it is. */
+  kind?: keyof typeof NAMES;
   title: string;
   label: string;
   help?: string;
   initial?: string;
   /** What the button says. */
   action: string;
-  /** Do it with the name, in small letters, and close the dialog when it is
-   * done. */
+  /** Do it with the name, a person's in small letters, and close the dialog
+   * when it is done. */
   run: (name: string) => Promise<Refusal | null>;
   onCancel: () => void;
   children?: ReactNode;
 }) {
   const id = useId();
+  const { field: about, missing, kept } = NAMES[kind];
   const field = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initial);
   const [error, setError] = useState<Pick<Refusal, "message" | "field"> | null>(
@@ -45,16 +64,16 @@ export function NameDialog({
     const typed = name.trim();
     const refusal =
       typed === ""
-        ? { message: "Type a sign-in name.", field: "sign_in_name" }
+        ? { message: missing, field: about }
         : // One they have already stays as it is.
-          await run(typed === initial ? typed : typed.toLowerCase());
+          await run(typed === initial ? typed : kept(typed));
     setBusy(false);
     if (refusal) {
       setError(refusal);
       field.current?.focus();
     }
   };
-  const isAboutName = error?.field === "sign_in_name";
+  const isAboutName = error?.field === about;
   return (
     <SettingsModal
       label={title}

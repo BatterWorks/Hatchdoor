@@ -46,7 +46,8 @@ To see what changed in a release, read [[What's new]].
 
 - A **Vault** is one folder of Markdown notes that Hatchdoor knows about. You can have several.
 - Your **sign-in** is the sign-in name and password your browser asks for, and the six-digit code from an app on your phone. You set them up once, with the setup link of a fresh install or the invite link an admin sent you.
-- An **admin** is a person who can add, rename and remove people, and help them back in.
+- An **admin** is a person who can add, rename and remove people, put them in groups, and help them back in.
+- A **group** is a list of people that a Vault can be shared with in one go.
 - The **MCP password** (also called the MCP token) is the separate password your agent uses. You make it in **Settings** → **Agent access (MCP)**.
 - **MCP** is the standard way AI agents connect to tools like Hatchdoor.
 

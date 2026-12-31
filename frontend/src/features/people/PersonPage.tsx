@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-import { SettingsLine, SettingsPart } from "../settings";
+import { SettingsLine, SettingsPart, type Back } from "../settings";
 import {
   ListOf,
   ProvedDialog,
@@ -8,8 +8,8 @@ import {
   useOwnPage,
   type Refusal,
 } from "../signing-in";
-import { SharedWith } from "../vault-access";
-import { useVaultCollection } from "../../vaults";
+import { SharedWith, useKnownVaults } from "../vault-access";
+import { Chips } from "./Chips";
 import { NameDialog } from "./NameDialog";
 import {
   cancelResetLink,
@@ -20,10 +20,13 @@ import {
   removePerson,
   renamePerson,
   setAdmin,
+  type ListedGroup,
   type ListedPerson,
   type OneTimeLink,
 } from "./people";
-import { timeLeft, waysIn } from "./words";
+import { useMembership } from "./useMembership";
+import { VaultsOfPerson } from "./VaultLines";
+import { shownName, timeLeft, waysIn } from "./words";
 
 type Question = "invite" | "rename" | "admin" | "reset" | "code" | "remove";
 
@@ -31,14 +34,20 @@ type Question = "invite" | "rename" | "admin" | "reset" | "code" | "remove";
 export function PersonPage({
   person,
   people,
+  groups,
   notice,
-  onBack,
+  back,
+  onOpenVault,
+  onRemoved,
   onLink,
 }: {
   person: ListedPerson;
   people: ListedPerson[];
+  groups: ListedGroup[];
   notice: ReactNode;
-  onBack: () => void;
+  back: Back;
+  onOpenVault: (vaultId: string) => void;
+  onRemoved: () => void;
   /** A new link was made, to show once. */
   onLink: (link: OneTimeLink) => void;
 }) {
@@ -47,6 +56,7 @@ export function PersonPage({
   const otherAdmins = people.filter(
     (other) => other.admin && other.id !== person.id,
   );
+  const move = useMembership();
   const isLastAdmin = person.admin && otherAdmins.length === 0;
   const ask = (question: Question) => {
     say(null);
@@ -55,12 +65,12 @@ export function PersonPage({
   const close = () => setAsking(null);
   return (
     <SettingsPart
-      title={person.you ? `${name} (you)` : name}
+      title={shownName(person)}
       blurb={[person.admin ? "Admin" : null, waysIn(person)]
         .filter(Boolean)
         .join(" · ")}
       notice={notice}
-      back={{ label: "People and groups", onClick: onBack }}
+      back={back}
     >
       {invite ? (
         <div
@@ -164,6 +174,29 @@ export function PersonPage({
           </SettingsLine>
         </>
       )}
+      <p className="settings-group-label">Groups</p>
+      {groups.length > 0 ? (
+        <Chips
+          label="Groups"
+          options={groups}
+          picked={groups
+            .filter((group) => group.people.includes(person.id))
+            .map(({ id }) => id)}
+          onToggle={(id) => {
+            const group = groups.find((each) => each.id === id);
+            if (group) {
+              void move(group, person);
+            }
+          }}
+        />
+      ) : (
+        <p className="settings-muted settings-line-empty">No groups yet.</p>
+      )}
+      <VaultsOfPerson
+        person={person}
+        title={person.you ? "Vaults you reach" : "Vaults they reach"}
+        onOpen={onOpenVault}
+      />
       {isLastAdmin ? null : (
         <div className="settings-vault-actions person-actions">
           <button
@@ -190,8 +223,52 @@ export function PersonPage({
       ) : asking === "code" ? (
         <RemoveCode person={person} onClose={close} />
       ) : asking === "remove" ? (
-        <Remove person={person} onCancel={close} onRemoved={onBack} />
+        <Remove
+          person={person}
+          isInAGroup={groups.some((group) => group.people.includes(person.id))}
+          onCancel={close}
+          onRemoved={onRemoved}
+        />
       ) : null}
+    </SettingsPart>
+  );
+}
+
+/** One person, as somebody who is not an admin sees them. */
+export function PersonSeen({
+  person,
+  groups,
+  notice,
+  back,
+  onOpenVault,
+}: {
+  person: ListedPerson;
+  groups: ListedGroup[];
+  notice: ReactNode;
+  back: Back;
+  onOpenVault: (vaultId: string) => void;
+}) {
+  const { you } = person;
+  const isIn = groups.filter((group) => group.people.includes(person.id));
+  return (
+    <SettingsPart
+      title={shownName(person)}
+      blurb={person.admin ? "Admin" : null}
+      notice={notice}
+      back={back}
+    >
+      <SettingsLine title="Groups" control={null}>
+        {isIn.length > 0 ? (
+          <ListOf names={isIn.map((group) => group.name)} />
+        ) : (
+          "In no group."
+        )}
+      </SettingsLine>
+      <VaultsOfPerson
+        person={person}
+        title={you ? "Vaults you reach" : "Vaults you both reach"}
+        onOpen={onOpenVault}
+      />
     </SettingsPart>
   );
 }
@@ -442,17 +519,19 @@ function ChangeAdmin({
 
 function Remove({
   person,
+  isInAGroup,
   onCancel,
   onRemoved,
 }: {
   person: ListedPerson;
+  isInAGroup: boolean;
   onCancel: () => void;
   onRemoved: () => void;
 }) {
   const { page } = useOwnPage();
   const { sign_in_name: name, you, invite, admin } = person;
-  const { allVaults, unreadableVaults } = useVaultCollection();
-  const owned = [...allVaults, ...unreadableVaults].filter(
+  const { vaults, isListRead } = useKnownVaults();
+  const owned = vaults.filter(
     (vault) => vault.access?.owner?.person_id === person.id,
   );
   return (
@@ -475,10 +554,16 @@ function Remove({
         {invite
           ? "They have not signed in yet. Their invite link stops working."
           : you
-            ? "You are signed out everywhere, here too."
-            : "They are signed out everywhere."}{" "}
+            ? `You are signed out everywhere, here too${isInAGroup ? ", and leave every group" : ""}.`
+            : `They are signed out everywhere${isInAGroup ? " and leave every group" : ""}.`}{" "}
         No note is deleted.
       </p>
+      {isListRead ? null : (
+        <p>
+          Could not read the list of Vaults, so this can't say which ones lose
+          their owner.
+        </p>
+      )}
       {owned.length > 0 ? (
         <>
           <p>

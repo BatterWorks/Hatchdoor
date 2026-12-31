@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { GrantLevel, VaultAccess, VaultSummary } from "../../types";
 import { usePeople } from "../people";
 import { NOT_REACHED, ProvedDialog } from "../signing-in";
+import { grantOf, isGroup, throughGroup } from "./reach";
 import { canDo, LEVELS, share, stopSharing } from "./vaultAccess";
 
 type Shared = { vault: VaultSummary; access: VaultAccess };
@@ -74,7 +75,11 @@ function GiveYourselfAccess({
         if (!you) {
           return NOT_REACHED;
         }
-        const refusal = await share(vault.vault_id, you.id, level);
+        const refusal = await share(
+          vault.vault_id,
+          { person_id: you.id },
+          level,
+        );
         if (!refusal) {
           // The notice this was asked from is gone with the refusal to read.
           onDone(`You can ${canDo(level)} ${vault.name} now. ${seen}`);
@@ -109,6 +114,46 @@ function GiveYourselfAccess({
   );
 }
 
+/** The reader's own grant on a Vault, and the group that lets them in. */
+function yourRoutes(access: VaultAccess) {
+  const you = access.shared_with
+    .flatMap((grant) => (isGroup(grant) ? grant.people : [grant]))
+    .find((person) => person.you);
+  const own = you && grantOf(access, { person_id: you.person_id });
+  return {
+    own: own && !isGroup(own) ? own : undefined,
+    group: you && throughGroup(access, you.person_id),
+  };
+}
+
+/** What somebody who does not decide about a Vault can do there, and why. */
+export function YourAccess({ access }: { access: VaultAccess }) {
+  const { own, group } = yourRoutes(access);
+  const owner = access.owner?.sign_in_name;
+  return (
+    <p className="settings-vault-condition">
+      You can {canDo(access.level)} these notes.
+      {own
+        ? ` ${owner ? `${owner} shared it with you` : "It is shared with you"}${group ? `, and you also get in through ${group.name}` : ""}.`
+        : group
+          ? ` You get in through ${group.name}.`
+          : ""}
+      {owner ? "" : " Its owner was removed, so the admins look after it."}
+    </p>
+  );
+}
+
+/** Said to somebody only a group lets in, in place of the way out. */
+export function CannotLeave({ access }: { access: VaultAccess }) {
+  const { own, group } = yourRoutes(access);
+  return group && !own ? (
+    <p className="settings-vault-disconnect-note">
+      You reach this Vault through {group.name}, so you can't leave it by
+      yourself. Ask an admin to take you out of the group.
+    </p>
+  ) : null;
+}
+
 /** The way out of a Vault somebody shared with the reader. */
 export function LeaveVault({
   vault,
@@ -116,14 +161,17 @@ export function LeaveVault({
   onLeave,
   onLeft,
   onStayed,
+  onStillIn,
 }: Shared & {
   /** It is about to go, and that is what was asked for. */
   onLeave: () => void;
   onLeft: () => void;
   onStayed: () => void;
+  /** They left, and a group still lets them in. Takes what the page says. */
+  onStillIn: (said: string) => void;
 }) {
   const [asking, setAsking] = useState(false);
-  const you = access.shared_with.find((grant) => grant.you);
+  const { own: you, group } = yourRoutes(access);
   if (!you) {
     return null;
   }
@@ -144,22 +192,35 @@ export function LeaveVault({
           page={null}
           isProofAsked={false}
           run={async () => {
-            onLeave();
-            const refusal = await stopSharing(vault.vault_id, you.person_id);
+            if (!group) {
+              onLeave();
+            }
+            const refusal = await stopSharing(vault.vault_id, you);
             if (refusal) {
               onStayed();
+            } else if (group) {
+              // The button this was asked from is gone with the grant.
+              onStillIn(`You still reach ${vault.name} through ${group.name}.`);
             }
             return refusal;
           }}
           done={null}
-          onDone={onLeft}
+          onDone={group ? () => setAsking(false) : onLeft}
           onCancel={() => setAsking(false)}
         >
-          <p>
-            You lose it at once.{" "}
-            {access.owner ? access.owner.sign_in_name : "An admin"} can share it
-            with you again.
-          </p>
+          {group ? (
+            <div className="settings-notice settings-notice-warn">
+              You still reach this Vault through {group.name}, at{" "}
+              {LEVELS[group.level].toLowerCase()}. To leave it fully, ask an
+              admin to take you out of the group.
+            </div>
+          ) : (
+            <p>
+              You lose it at once.{" "}
+              {access.owner ? access.owner.sign_in_name : "An admin"} can share
+              it with you again.
+            </p>
+          )}
         </ProvedDialog>
       ) : null}
     </>

@@ -154,7 +154,7 @@ export function fakePeople(
     }
     const url = String(input);
     if (url === "/api/v1/people" && !init?.method) {
-      return json({ people: server.people });
+      return json({ people: server.people, groups: [] });
     }
     if (url.startsWith("/api/v1/people")) {
       const route = url.slice("/api/v1/people/".length);

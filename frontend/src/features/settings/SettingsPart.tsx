@@ -1,4 +1,15 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+export type Back = { label: string; onClick: () => void };
+
+/** The way back to the page this one was opened from. */
+export const BackLink = ({ label, onClick }: Back) => (
+  <p className="settings-back">
+    <button type="button" className="settings-link" onClick={onClick}>
+      ‹ {label}
+    </button>
+  </p>
+);
 
 /** A page of Settings that is no list of settings. One opened from a line on
  * another carries the way back there, and takes the focus. */
@@ -13,7 +24,7 @@ export function SettingsPart({
   title: string;
   blurb?: ReactNode;
   notice?: ReactNode;
-  back?: { label: string; onClick: () => void };
+  back?: Back;
   actions?: ReactNode;
   children: ReactNode;
 }) {
@@ -38,17 +49,7 @@ export function SettingsPart({
   }, [opened, isSaid]);
   return (
     <div className="settings-main is-part" ref={main}>
-      {back ? (
-        <p className="settings-back">
-          <button
-            type="button"
-            className="settings-link"
-            onClick={back.onClick}
-          >
-            ‹ {back.label}
-          </button>
-        </p>
-      ) : null}
+      {back ? <BackLink {...back} /> : null}
       {notice}
       <div className="settings-sec-head">
         <div>
@@ -67,14 +68,33 @@ export function SettingsPart({
 /** What the last change did, until it is closed. */
 export function KeptNotice({
   said,
+  onUndo,
   onClose,
 }: {
   said: string;
+  /** Takes the change back, where something can. */
+  onUndo?: () => Promise<void>;
   onClose: () => void;
 }) {
+  const [undoing, setUndoing] = useState(false);
   return (
     <div className="settings-notice is-kept" role="status">
       <span>{said}</span>
+      {onUndo ? (
+        <button
+          type="button"
+          className="settings-mini"
+          aria-disabled={undoing}
+          onClick={() => {
+            if (!undoing) {
+              setUndoing(true);
+              void onUndo().finally(() => setUndoing(false));
+            }
+          }}
+        >
+          Undo
+        </button>
+      ) : null}
       <button type="button" className="settings-link" onClick={onClose}>
         Close
       </button>

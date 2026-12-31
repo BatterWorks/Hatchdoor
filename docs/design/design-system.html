@@ -1885,6 +1885,8 @@
     <a href="#proof">Field for the proof</a>
     <a href="#people">People and groups</a>
     <a href="#vault-access">Who can open a Vault</a>
+    <a href="#access-table">Who can open what</a>
+    <a href="#choice-chips">Names that are in or out</a>
 
     <div class="doc-theme">
       <button data-set="light">Light</button>
@@ -4032,7 +4034,7 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
     <section class="doc-section" id="people">
       <div class="doc-section-num">&sect;41</div>
       <h2>People and groups</h2>
-      <p class="blurb"><b>A list of people, and a page for each</b> (#843, option D; #1037). It is the first row under <i>This server</i> in Settings, numbered 01, with how many people there are in the count column. Each person is a <span class="key">.settings-line</span> of <a href="#open-line">&sect;39</a> whose name is a <span class="key">.settings-link</span> to their page. The right end says what is special about them, and stays empty for most: <span class="key">.settings-tag</span> reads <i>admin</i>, <i>invited</i> or, before either, <i>reset link waiting</i> (#1038), and an invite that ran out is a warning, so it takes &sect;27&rsquo;s amber word instead. Someone who is not an admin reads the same list with the names as plain text and no button.</p>
+      <p class="blurb"><b>A list of people, and a page for each</b> (#843, option D; #1037). It is the first row under <i>This server</i> in Settings, numbered 01, with how many people there are in the count column. Each person is a <span class="key">.settings-line</span> of <a href="#open-line">&sect;39</a> whose name is a <span class="key">.settings-link</span> to their page. The right end says what is special about them, and stays empty for most: <span class="key">.settings-tag</span> reads <i>admin</i>, <i>invited</i> or, before either, <i>reset link waiting</i> (#1038), and an invite that ran out is a warning, so it takes &sect;27&rsquo;s amber word instead. Someone who is not an admin reads the same list, and a name leads to a page with that person&rsquo;s groups and the Vaults both of them reach (#1040).</p>
 
       <div class="stage">
         <div style="max-width:36rem;">
@@ -4051,8 +4053,12 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
 
       <p class="blurb"><b>A link that is shown once</b> stands in mono in the dashed box of <a href="#signing-in">&sect;38</a>&rsquo;s key, with a <span class="key">.settings-mini</span> <i>Copy</i> that then reads <i>Copied</i>. The words <i>You see it only now</i> are bold. Escape does not close this dialog, since the link would be gone.</p>
 
+      <p class="blurb"><b>Groups</b> (#1040) come under the people, below a <span class="key">.settings-label-row</span>: a <span class="key">.settings-group-label</span> with <i>Add a group</i> as a <span class="key">.settings-mini</span> at its right end, on one rule. While there are none, a sentence says what a group is for, with the button under it. Each line reads <i>tomas and lotte &middot; Opens House papers</i>, or <i>Nobody yet</i>. A group&rsquo;s page lists <i>People in it</i>, each with <i>Take out</i>, a row to add one, and <i>Vaults it opens</i> with the level at the right end. A person&rsquo;s page has their groups as the buttons of <a href="#choice-chips">&sect;44</a> and <i>Vaults they reach</i>, which says for each how: <i>Shared with them directly</i> or <i>Through Household</i>.</p>
+
+      <p class="blurb"><b>A change to who is in a group needs no question</b>, because it can be taken back. The kept <span class="key">.settings-notice</span> at the top says what it did, <i>lotte is out of Household and can no longer open Garden plans</i>, with <i>Undo</i> as a <span class="key">.settings-mini</span> before <i>Close</i>. Removing a group cannot be taken back, so its dialog first lists every Vault with who loses it and who drops to Read, in a <span class="key">.vault-access-effects</span>. The window of <a href="#vault-access">&sect;42</a> shows the same list before it stops sharing with a group.</p>
+
       <div class="tag-row">
-        <span class="key">features/people/PeopleAndGroups.tsx</span><span class="key">features/people/PersonPage.tsx</span><span class="key">features/people/OneTimeLinkDialog.tsx</span><span class="key">features/people/people.css</span><span class="key">.person-waiting</span><span class="key">.person-dialog</span><span class="key">.person-actions</span><span class="key">.one-time-link</span>
+        <span class="key">features/people/PeopleAndGroups.tsx</span><span class="key">features/people/GroupPage.tsx</span><span class="key">features/people/PersonPage.tsx</span><span class="key">features/people/OneTimeLinkDialog.tsx</span><span class="key">features/people/people.css</span><span class="key">.person-waiting</span><span class="key">.person-dialog</span><span class="key">.person-actions</span><span class="key">.one-time-link</span>
       </div>
     </section>
 
@@ -4072,6 +4078,46 @@ mood        = <span class="str">"calm; not on a Sunday"</span></pre>
       <p class="blurb"><b>The list in Settings has two groups</b>, <i>Your Vaults</i> and <i>Shared with you</i>. An admin has a link under them, <i>Show 4 more you can&rsquo;t read</i>, that unfolds the rest in <span class="key">--muted</span> with <i>no access</i> in the count column. Such a Vault&rsquo;s page has a <span class="key">.settings-notice</span> on top that says so, with <i>Give yourself access</i> in it. That dialog asks for the level with a <span class="key">.settings-segmented</span> no wider than its two words, and says who will see it.</p>
 
       <p class="blurb"><b>A Vault shared with the reader</b> has no fields. Its page says what they can do and who shared it, then lists <i>Who has access</i> in the same lines without controls. <i>Leave this Vault</i> stands apart at the foot, in <span class="key">--err-fg</span>, at the right edge and on a phone at the left, as removing a person does in <a href="#people">&sect;41</a>.</p>
+
+      <p class="blurb"><b>A group in the list</b> (#1040) has the word <i>group</i> in a <span class="key">.settings-tag</span> before its name and its people under it. A person whom a group gives more than their own share has a line that says so: <i>Can read and write anyway, through Household</i>. In the choice on top the groups come first, under a heading of their own.</p>
+    </section>
+
+    <section class="doc-section" id="access-table">
+      <div class="doc-section-num">&sect;43</div>
+      <h2>Who can open what</h2>
+      <p class="blurb"><b>One table for the whole server</b> (#843, option D; #1040), opened from <i>People and groups</i>. It takes the full width, without the list of Settings beside it, and has the link of a page opened from another on top. Groups and people go down the side under two labels, Vaults across the top. For an admin the Vaults they can&rsquo;t read come last, in columns on <span class="key">--paper-2</span>. For everyone else the two parts are <i>Your Vaults</i> and <i>Shared with you</i>.</p>
+
+      <div class="stage">
+        <table style="border-collapse:collapse; font-size:0.84rem; text-align:center;">
+          <tr style="border-bottom:1px solid var(--rule);"><td style="width:7rem;"></td><td style="padding:0.5rem 0.4rem; font:620 0.82rem var(--font-display); text-decoration:underline; text-decoration-color:var(--rule-strong);">House papers</td><td style="padding:0.5rem 0.4rem; font:620 0.82rem var(--font-display); text-decoration:underline; text-decoration-color:var(--rule-strong);">Garden plans</td><td style="padding:0.5rem 0.4rem; background:var(--paper-2); font:620 0.82rem var(--font-display); text-decoration:underline; text-decoration-color:var(--rule-strong);">Choir scores</td></tr>
+          <tr style="border-bottom:1px solid var(--rule);"><td style="padding:0.4rem 0; text-align:left; font:620 0.82rem var(--font-display);">Household<small style="display:block; font:0.62rem var(--font-mono); color:var(--muted);">3 people</small></td><td style="width:7rem; background:var(--hot-soft); font:600 0.76rem var(--font-sans);">Read and write</td><td style="width:7rem; background:var(--paper); font:600 0.76rem var(--font-sans);">Read</td><td style="width:7rem; background:var(--paper-2); color:var(--tertiary);">&middot;</td></tr>
+          <tr style="border-bottom:1px solid var(--rule);"><td style="padding:0.4rem 0; text-align:left; font:620 0.82rem var(--font-display);">tomas</td><td style="background:var(--hot-soft); border:1px solid var(--hot); font:0.76rem var(--font-sans);">Read and write<small style="display:block; font:0.62rem var(--font-mono); color:var(--muted);">via Household</small></td><td style="font:0.76rem var(--font-sans); color:var(--muted);">Owner</td><td style="background:var(--paper-2); color:var(--tertiary);">&middot;</td></tr>
+        </table>
+      </div>
+
+      <p class="blurb"><b>A square says the level that counts</b>, in words and in a ground of its own: <i>Read</i> on <span class="key">--paper</span>, <i>Read and write</i> on <span class="key">--hot-soft</span>, a dot for no access, and <i>Owner</i> in <span class="key">--muted</span>. What somebody has of their own is in weight 600. What a group gives them is in 400, with <i>via Household</i> in mono under it. A square that can be pressed gets a hot edge under the pointer, with the focus and while its menu is open. One that can&rsquo;t is text.</p>
+
+      <p class="blurb"><b>The menu is the one of the top bar</b>, a <span class="key">.topbar-menu</span> 15.5rem wide that hangs from its square, above it where there is no room below, on a phone too. Its first line names who and which Vault. The three choices follow with the current one in <span class="key">--hot</span>, and the lowest reads <i>Only through Household</i> when a group lets the person in as well. A choice counts at once. The corner card <span class="key">.write-notice.is-toast</span> then names everyone it moved and offers <i>Undo</i>, and leaves together with the table.</p>
+
+      <p class="blurb"><b>On a phone it stays a table.</b> The names hold their place in a column of 6.4rem and the squares, 6rem each, go by under them, past a line that shows while there is more to the side. The words over a part of the columns stay in sight for as long as one of its columns is. The box that scrolls is positioned, so that the words for a screen reader stay inside it.</p>
+
+      <div class="tag-row">
+        <span class="key">features/vault-access/AccessTable.tsx</span><span class="key">features/vault-access/SquareMenu.tsx</span><span class="key">features/vault-access/access-table.css</span><span class="key">.access-table</span><span class="key">.access-square</span><span class="key">.access-menu</span>
+      </div>
+    </section>
+
+    <section class="doc-section" id="choice-chips">
+      <div class="doc-section-num">&sect;44</div>
+      <h2>Names that are in or out</h2>
+      <p class="blurb"><b>A row of buttons, one per name, for picking any number of a few</b> (#843; #1040): the groups on a person&rsquo;s page and in <i>Add a person</i>, and the people in <i>Add a group</i>. Each is a <span class="key">.choice-chip</span> with <span class="key">aria-pressed</span>. One that is out has a plus and is <span class="key">--muted</span> on <span class="key">--paper</span>. One that is in has a check and a hot edge, in <span class="key">--ink</span> on <span class="key">--hot-soft</span>, so the colour is never the only sign. On a person&rsquo;s page a press counts at once. In a dialog it waits for the button.</p>
+
+      <div class="stage">
+        <div style="display:flex; flex-wrap:wrap; gap:0.45rem;"><span style="padding:0.4rem 0.7rem; border:1px solid var(--hot); background:var(--hot-soft); font:0.82rem var(--font-sans); color:var(--ink);">&#10003; Household</span><span style="padding:0.4rem 0.7rem; border:1px solid var(--rule-strong); background:var(--paper); font:0.82rem var(--font-sans); color:var(--muted);">+ Choir</span></div>
+      </div>
+
+      <p class="blurb"><b>For one of a few</b>, use the <span class="key">.settings-segmented</span> of the settings. For a long list, use a choice field with a button, as a group&rsquo;s page does.</p>
+
+      <div class="tag-row"><span class="key">features/people/Chips.tsx</span><span class="key">features/people/people.css</span><span class="key">.choice-chips</span><span class="key">.choice-chip</span></div>
     </section>
 
   </main>

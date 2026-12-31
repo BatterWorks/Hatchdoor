@@ -1413,7 +1413,7 @@ followed by the full backend checks.
 
 **Status:** Added by #1034 (ADR-58, ADR-61, ADR-62). Later tickets of the 3.0
 people programme extend it: codes and password rules (#1035, built), the "You" page
-(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), agent keys (#1042).
+(#1036, built), adding people (#1037, built), getting back in (#1038, built), access to Vaults (#1039, built), groups (#1040, built), agent keys (#1042).
 
 **Kind:** core/security. The fifth core beside those of ADR-19.
 
@@ -1428,6 +1428,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/files.rs`
 - `src/people/fingerprint.rs`
 - `src/people/getting_back_in.rs`
+- `src/people/groups.rs`
 - `src/people/invite.rs`
 - `src/people/managing.rs`
 - `src/people/one_time_link.rs`
@@ -1437,6 +1438,7 @@ people programme extend it: codes and password rules (#1035, built), the "You" p
 - `src/people/sign_in_name.rs`
 - `src/people/tests.rs`
 - `src/people/tests/getting_back_in.rs`
+- `src/people/tests/groups.rs`
 - `src/people/tests/managing.rs`
 - `src/people/tests/own_page.rs`
 - `src/people/tests/vault_access.rs`
@@ -1452,7 +1454,9 @@ instance `list`, `add_person`, `invite_again`, `rename`, `set_admin`,
 for an invite link `check_invite` and `join`, for a reset link `check_reset`,
 `prove_for_reset` and `finish_reset`, and for access to Vaults `vaults_of`,
 `vaults_of_the_shared_token`, `vaults_of_a_visitor`, `share_vault`,
-`stop_sharing_vault`, `own_connected_vault` and `forget_vault`), `VaultAccess` (`reach`,
+`stop_sharing_vault`, `own_connected_vault` and `forget_vault`, and for groups `add_group`,
+`rename_group`, `remove_group`, `put_in_group` and `take_out_of_group`), `Holder` (the person
+or the group a grant is to), `AddedGroup`, `VaultAccess` (`reach`,
 `allows`, `reads`, `runs_the_instance`, `who_has_access`) with `Level`, `Need`, `Reach`,
 `Denied`, `WhoHasAccess` and `NamedVault`, `OwnPage`,
 `PeopleList`, `Added`, `OneTimeLink`, `Invited`, `Joining`, `GettingBackIn`, `Resetting`,
@@ -1552,6 +1556,15 @@ the shared token connects is the first admin's. An owner is no grant, so
 `Refused::OwnsTheVault` keeps them in their own list. Removing a person ends their
 grants and leaves their Vaults without an owner, in the step that removes them.
 
+Groups (#1040, `groups.rs`) are lists of people in `people.json`, so removing a person
+and taking them out of their groups is one write. An admin alone changes them; everyone
+sees them all through `list`. A grant is to a `Holder` and names a group by its ID, so a
+rename touches no grant and one left to a group that is gone opens nothing. `reach` takes
+the highest of a person's own grant and those of the groups they are in, at the moment of
+the question. Nothing turns a group's grant into personal ones. A door goes through
+`vault_management::add_person` and `change_group`, which also tell open event streams that
+access changed.
+
 `save_change` writes the people files in the order a crash between them
 leaves harmless: sign-ins that end first, the people next, new sign-ins last.
 
@@ -1564,8 +1577,8 @@ saved at most every ten minutes.
 
 **Consumers:** runtime composition (`AppState::people`, `--setup-link`, `--reset-link`), the Vault
 read, search, mutation and management cores (`VaultAccess`), Web
-authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs` and
-`src/handlers/people_page.rs`.
+authentication, `src/handlers/people.rs`, `src/handlers/own_page.rs`,
+`src/handlers/people_page.rs` and `src/handlers/groups.rs`.
 
 **Consumed dependencies:** `clock::Clock`, `InstanceStateStore` (the `people`
 section), `auth::constant_time_eq`, `folder_listing::is_plain_name` and
@@ -3136,9 +3149,11 @@ Since #1039 the core is built with the caller's `VaultAccess`. `list` gives a
 manage a Vault what its owner set. `share` and `stop_sharing` change who opens a
 Vault and refuse with `SharingRefused`. `create` records the owner before the
 collection takes the Vault in, and `disconnect` ends its grants. `news` is one
-subscriber's `CollectionNews`, which leaves out what they do not see. `finish_setup`,
-`remove_person` and `set_admin` are the three changes to people that need the Vault
-list, and the last two have open pages read it again.
+subscriber's `CollectionNews`, which leaves out what they do not see. `finish_setup`
+and `remove_person` need the Vault list. `remove_person`, `set_admin`, `add_person`,
+`rename_person`, `add_group` and `change_group` (with its `GroupChange`, #1040) have open
+pages read the Vaults, the people and the groups again, so a door calls these and not
+`PeopleAccess` for them.
 
 Discovery reports registry recovery as `recovery` when the persisted registry
 file itself is unreadable, and lists no Vaults then (#150). The
@@ -3164,7 +3179,8 @@ for the mount rule, and `AppState`'s composed handles including `demo_mode` and
 `vault_mount_root`.
 
 **Consumers:** `handlers/vaults.rs` (every `/api/v1/vaults` route),
-`handlers/people.rs` and `handlers/people_page.rs` (the three changes to people), and
+`handlers/people.rs`, `handlers/people_page.rs` and `handlers/groups.rs` (the changes to
+people and groups), and
 `mcp/tools/read.rs` (`list_vaults`, `create_vault`, `edit_vault`,
 `enable_vault`, `disable_vault`, `disconnect_vault`, `sync_vault`,
 `retry_vault`, `publish_recovery_branch`, `refresh_vault`).
@@ -4356,6 +4372,7 @@ vault_runtime`.
 - `src/handlers/docs.rs`
 - `src/handlers/downloads.rs`
 - `src/handlers/folders.rs`
+- `src/handlers/groups.rs`
 - `src/handlers/link_preview.rs`
 - `src/handlers/own_page.rs`
 - `src/handlers/people.rs`
@@ -4395,8 +4412,10 @@ changes under it behind `require_sign_in`, and the open routes `POST
 `/api/v1/reset/prove` and `/api/v1/reset` (#1038), with the codes `not_an_admin`,
 `not_yourself`, `last_admin`, `person_not_found`, `not_joined`, `already_joined`,
 `sign_in_name_taken`, `sign_in_name_used`, `sign_in_name_changed`,
-`invite_link_dead`, `reset_link_dead` and `reset_proof_needed`. The HTTP API
-reference in the manual lists every route. `server.rs` leaves all three out in demo mode. The one non-handler seam this module used to export
+`invite_link_dead`, `reset_link_dead` and `reset_proof_needed`. `groups.rs` (#1040) serves
+the changes under `/api/v1/groups`, with the codes `group_not_found` and
+`group_name_taken` beside those; `/api/v1/people` lists the groups. The HTTP API
+reference in the manual lists every route. `server.rs` leaves all four out in demo mode. The one non-handler seam this module used to export
 for the MCP `get_attachment` tool (#176) went with #188: attachment resolution,
 the servable-extension allow-list, the content-type table, and the size bound
 now belong to the read core (`src/vault_read/assets.rs`), which applies
@@ -4508,7 +4527,8 @@ a change to them still reaches the next turn without a restart.
 `vaults.rs` is the HTTP adapter over **Vault collection management**: it owns
 the `/api/v1/vaults` routes — discovery, collection management (create/edit/
 enable/disable/disconnect), sharing (`PUT` and `DELETE` on
-`/api/v1/vaults/{vault_id}/access/{person_id}`, #1039), manual Git sync/retry,
+`/api/v1/vaults/{vault_id}/access/{person_id}`, #1039, and on `access/groups/{group_id}`,
+#1040), manual Git sync/retry,
 one-Vault Index refresh, and the collection-wide SSE event stream — and nothing else. Since #187 each route parses its own path, query,
 and body, calls `vault_management::VaultCollectionManagement` once, and maps
 the typed response or the structured `VaultOperationError` onto a status code
@@ -5221,6 +5241,7 @@ boundaries are currently documentation-enforced.
 - `frontend/src/hooks/useTheme.ts`
 - `frontend/src/hooks/useVaultScope.ts`
 - `frontend/src/lib/storage.ts`
+- `frontend/src/lib/inTurn.ts`
 - `frontend/src/styles/home.css`
 
 **Contract and responsibility:** bootstraps React/router/PWA, composes feature
@@ -5777,6 +5798,7 @@ not verify Rust-to-TypeScript wire compatibility.
 - `frontend/src/features/signing-in/useStillHere.ts`
 - `frontend/src/features/signing-in/SinceLastVisit.tsx`
 - `frontend/src/features/signing-in/ListOf.tsx`
+- `frontend/src/features/signing-in/joinNames.ts`
 - `frontend/src/features/signing-in/ErrorLine.tsx`
 - `frontend/src/features/signing-in/looks.ts`
 - `frontend/src/features/signing-in/deviceWords.ts`
@@ -5797,8 +5819,8 @@ visit, which shows What's new, its child, only once there is nothing to ask.
 them show. `useProof` with `ProofField`, `ProvedDialog` and `ProofDialog` ask for
 the proof, for every later change that needs one. `useFirstWayIn` with
 `FirstWayIn` is the choice of a password and an authenticator app, for the setup,
-an invite and a reset link. For `features/people/`: `ProvedDialog`, `ErrorLine`, `ListOf`,
-`useStillHere`, `useOwnPage`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
+an invite and a reset link. For `features/people/` and `features/vault-access/`: `ProvedDialog`, `ErrorLine`, `ListOf`,
+`joinNames`, `useStillHere`, `takeBack` (what the notice kept by `say` undoes, #1040), `useOwnPage`, `loadOwnPage`, `say`, `send`, `readSession`, `Refusal` and
 `NOT_REACHED`. `useAmAdmin` tells the app whether the reader is an admin, `null`
 until the server said so; `App.tsx` reads the session again when the Vault list
 disagrees (#1039). `signInApi.ts` is the one client of the sign-in routes and owns
@@ -5854,7 +5876,7 @@ page load names somebody else than the browser remembers (#1062).
 ### People and groups
 
 **Status:** Added by #1037. #1038 added reset links and removing a code, #1039 the
-Vaults a removed person leaves without an owner. Groups (#1040) extend it.
+Vaults a removed person leaves without an owner, and #1040 the groups.
 
 **Kind:** product capability/adapter.
 
@@ -5865,36 +5887,46 @@ Vaults a removed person leaves without an owner. Groups (#1040) extend it.
 - `frontend/src/features/people/words.ts`
 - `frontend/src/features/people/PeopleAndGroups.tsx`
 - `frontend/src/features/people/PersonPage.tsx`
+- `frontend/src/features/people/GroupPage.tsx`
+- `frontend/src/features/people/VaultLines.tsx`
+- `frontend/src/features/people/Chips.tsx`
+- `frontend/src/features/people/useMembership.ts`
 - `frontend/src/features/people/NameDialog.tsx`
 - `frontend/src/features/people/OneTimeLinkDialog.tsx`
 - `frontend/src/features/people/people.css`
 
 **Public contract:** `PeopleAndGroups`, the page `?page=people` in Settings, with a
-person's page at `&person=<id>` for an admin; `usePeople`, the list, for the count
-in the index of Settings, and `loadPeople` for Vault access. `people.ts` is the one client of `/api/v1/people` and
-holds the one copy of the list, read again after every change.
+person's page at `&person=<id>` and a group's at `&group=<id>`, which lead back to the
+table of who can open what with `&from=access`; `usePeople`, the people and the groups, for
+the count in the index of Settings and for Vault access, with `ListedPerson` and
+`ListedGroup`, and `loadPeople`. `people.ts` is the one client of `/api/v1/people` and
+`/api/v1/groups` and holds the one copy of the list, read again after every change.
 
 **Consumers:** `features/settings/SettingsPage.tsx` and `features/vault-access/`.
 
 **Consumed dependencies:** `api/api.ts`, `lib/clipboard.ts`, `vaults/` and Vault access
-UI's words for the Vaults a removal leaves without an owner, Settings'
+UI's words for the Vaults a removal leaves without an owner and its account of who loses
+what (`effectsOf`, `useHeldEffects`, `EffectList`), its reading of access lists (`levelOf`,
+`groupBehind`, `grantOf`, `withoutGrant`, `withoutMember`, `useKnownVaults`) and its words for
+a level (`LEVELS`, `LEVEL_WORDS`, `LevelLabel`), Settings'
 `SettingsModal`, `SettingsPart`, `KeptNotice`, `SettingsLine` and form classes, and
 Signing in's proof, own page and request helpers.
 
 **Invariants:** an invite or reset link is held in the page's state until its dialog is
 closed, and nowhere else. The buttons only follow the role the list gives; the
-server decides. The screens follow sections 32 and 39 to 41 of the design system.
+server decides. The screens follow sections 32, 39 to 41 and 44 of the design system.
 
 **Coordination paths:** `SettingsPage.tsx`, `App.css` (which imports the
-stylesheet), `src/handlers/people_page.rs`.
+stylesheet), `src/handlers/people_page.rs`, `src/handlers/groups.rs`.
 
 **Validation:** `PeopleAndGroups.test.tsx` (against
-`frontend/src/test/peopleServer.ts`), `SettingsPage.test.tsx`, and full frontend
+`frontend/src/test/peopleServer.ts`), `Groups.test.tsx` (against
+`frontend/src/test/sharingServer.ts`), `SettingsPage.test.tsx`, and full frontend
 checks.
 
 ### Vault access UI
 
-**Status:** Added by #1039. Groups (#1040) extend it.
+**Status:** Added by #1039. #1040 added groups and the table of who can open what.
 
 **Kind:** product capability/adapter.
 
@@ -5905,33 +5937,48 @@ checks.
 - `frontend/src/features/vault-access/AccessList.tsx`
 - `frontend/src/features/vault-access/ShareVault.tsx`
 - `frontend/src/features/vault-access/OwnAccess.tsx`
+- `frontend/src/features/vault-access/AccessTable.tsx`
+- `frontend/src/features/vault-access/SquareMenu.tsx`
+- `frontend/src/features/vault-access/EffectList.tsx`
+- `frontend/src/features/vault-access/effects.ts`
+- `frontend/src/features/vault-access/useKnownVaults.ts`
+- `frontend/src/features/vault-access/pressed.ts`
+- `frontend/src/features/vault-access/reach.ts`
+- `frontend/src/features/vault-access/access-table.css`
 - `frontend/src/features/vault-access/vault-access.css`
 
 **Public contract:** for a Vault's page in Settings: `ShareVault` (the window),
 `SharedWith` (the line under the title), `AccessList`, `CannotRead` (what an admin
-reads on a Vault they have no access to, with the step that gives it) and
-`LeaveVault`. `isOwn`, `manages`, `canRead`, `canChange`, `canDo` and `whose` read a
+reads on a Vault they have no access to, with the step that gives it), `YourAccess`,
+`CannotLeave` and `LeaveVault`; and `AccessTable`, the page `?page=access`. `reach.ts`
+works out levels and routes from a Vault's `access`, and what a change to it would take
+from whom (`movesBetween`); `effects.ts` does so for several Vaults. `useKnownVaults` says
+whether the list could be read at all: nothing is said of who loses what without it. `isOwn`, `manages`, `canRead`, `canChange`, `canDo` and `whose` read a
 Vault's `access`.
-`vaultAccess.ts` is the one client of `/api/v1/vaults/{vault_id}/access/{person_id}`
-and reads the Vault collection again after every change.
+`vaultAccess.ts` is the one client of `/api/v1/vaults/{vault_id}/access/{person_id}` and
+`access/groups/{group_id}`, and reads the Vault collection again after every change.
 
 **Consumers:** `features/settings/VaultSettingsIndex.tsx` and `SettingsPage.tsx`, and
-`features/people/PersonPage.tsx`.
+`features/people/`.
 
-**Consumed dependencies:** `vaults/`, `features/people`'s `usePeople` and `loadPeople`, Signing in's
+**Consumed dependencies:** `vaults/`, the corner card (`setWriteNotice`, handed down by
+`App.tsx`), `features/people`'s `usePeople` and `loadPeople`, Signing in's
 request helper and `ProvedDialog`, and Settings' modal, line and form classes.
 
 **Invariants:** a Vault without `access` (a demo's) counts as the reader's own. What is
 shown follows `level` and `manages` as the server gave them; the server decides. The
-screens follow section 42 of the design system. When access ends with a note open,
+screens follow sections 42 and 43 of the design system. The list of who loses what is
+worked out in the browser from what the server listed, for the reader to decide on; the
+server decides who has access. When access ends with a note open,
 `NotePage` keeps what is not saved and moves it to Unsaved drafts on leaving
 (`savingEndedBy` in `api/writeApi.ts` names the refusals); a note with nothing unsaved
 leaves the screen once its Vault is out of reach.
 
 **Coordination paths:** `VaultSettingsIndex.tsx`, `SettingsPage.tsx`, `App.css` (which
-imports the stylesheet), `frontend/src/types.ts`, `src/handlers/vaults.rs`.
+imports the stylesheet), `App.tsx`, `frontend/src/types.ts`, `src/handlers/vaults.rs`.
 
-**Validation:** `VaultAccess.test.tsx` (against `frontend/src/test/sharingServer.ts`),
+**Validation:** `VaultAccess.test.tsx` and `AccessTable.test.tsx` (against
+`frontend/src/test/sharingServer.ts`), `reach.test.ts`,
 `VaultSettingsIndex.test.tsx`, `SettingsPage.test.tsx`, and full frontend checks.
 
 ### Startup and model setup UI
@@ -7613,7 +7660,9 @@ route tests, and full frontend checks.
 **Public contract:** `frontend/src/features/settings/index.ts` is what other
 features may import (#419): `FolderPicker`, `formatWhen`, `SettingsModal`,
 `OpenLine` and `SettingsLine` (#1036), `SettingsPart` and `KeptNotice` (the frame
-of a page in Settings that is no list of settings, #1037), `createVault`,
+of a page in Settings that is no list of settings, #1037, with an `onUndo` for a change that
+can be taken back, #1040), `BackLink` and `Back` (the way back from a page opened from
+another), `createVault`,
 `baseSourceForKind`, `useLayoutSettings` with its `SidebarSections` and
 `NoteWidth` types, `ALL_SIDEBAR_SECTIONS` and `DEFAULT_NOTE_WIDTH`, and `settingsApi.ts`'s `patchSettings` and
 `generateMcpTokenCandidate`, the one definition of the `PATCH /api/settings`
@@ -7749,7 +7798,10 @@ group with the same documented error block `App.tsx`'s note-pane shows,
 omitting `Add a Vault`; `You` (#1034, the page `?page=you`, drawn by `features/signing-in`'s
 `YourSignIn`) and `This server` are separate groups and keep working. `This server`
 starts with `People and groups` (#1037, the page `?page=people`, drawn by
-`features/people`), numbered 01 before the sections of settings. Someone who is no admin
+`features/people`), numbered 01 before the sections of settings. `?page=access` (#1040) is
+the table of who can open what, drawn by `features/vault-access` without the list beside
+it; `App.tsx` hands `SettingsPage` its corner card for it (`card`), and a page opened from
+the table carries `from=access`. Someone who is no admin
 (#1039) gets no section and no numbers, and the page opens on their first Vault. The
 `Vaults` group is `Your Vaults` and `Shared with you`, with the Vaults an admin cannot read
 in a fold under them (`unreadable_vaults`).

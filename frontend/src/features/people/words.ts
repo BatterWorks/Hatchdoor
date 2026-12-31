@@ -1,5 +1,12 @@
 import type { ListedPerson } from "./people";
 
+/** Their name, and that it is the reader's own. */
+export const shownName = ({
+  sign_in_name: name,
+  you,
+}: Pick<ListedPerson, "sign_in_name" | "you">) =>
+  you ? `${name} (you)` : name;
+
 const HOUR = 60 * 60 * 1000;
 
 /** "5 days", to go after "It runs out in". */
